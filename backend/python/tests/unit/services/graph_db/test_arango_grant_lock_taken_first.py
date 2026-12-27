@@ -49,13 +49,31 @@ def test_a_lock_document_is_replaced_by_itself_never_updated_with_nothing() -> N
 
 def test_every_node_a_grant_goes_into_is_locked_and_one_that_names_no_org_locks_the_bound_org() -> None:
     _, binds = ArangoHTTPProvider._app_lock_aql([("organizations", "o", "records", "r"), ("users", "u", "apps", "kb"), ("users", "u", "agentInstances", "a")])
-    assert binds["lock_targets"] == [{"c": "agentInstances", "k": "a"}, {"c": "apps", "k": "kb"}, {"c": "records", "k": "r"}]
+    assert binds["lock_targets"] == [{"c": "agentInstances", "k": "a", "i": False}, {"c": "apps", "k": "kb", "i": False},
+                                     {"c": "records", "k": "r", "i": False}]
     assert "(t == null OR unnamed ? @lock_org : t.orgId)" in module._LOCK_NODES_AQL
     assert '(g.c == "apps" ? t._key : t.connectorId)' in module._LOCK_NODES_AQL
     # a connector with no app document locks its org's instead, and a node with no lock document at all fails the statement
     assert 'DOCUMENT(CONCAT("apps/", app)) != null' in module._LOCK_NODES_AQL
     head, _ = ArangoHTTPProvider._app_lock_aql([("users", "u", "records", "r")])
     assert "ASSERT(LENGTH(lock_missing) == 0" in head and "lock_checked ?" in head
+
+
+def test_a_grant_inserted_into_a_node_with_no_document_fails_the_statement() -> None:
+    """The writer creating a node locks by what it wrote; one that cannot see the node yet would lock another document."""
+    head, binds = ArangoHTTPProvider._app_lock_aql([("users", "u", "records", "r")], inserts=[("records", "r"), ("records", "n")])
+    assert binds["lock_targets"] == [{"c": "records", "k": "n", "i": True}, {"c": "records", "k": "r", "i": True}]
+    assert "unseen: t == null AND g.i == true" in module._LOCK_NODES_AQL
+    assert f'ASSERT(LENGTH(lock_unseen) == 0, "{module._NO_NODE}")' in head
+
+
+async def test_a_grant_into_a_node_with_no_document_is_refused_not_written(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[Exception(
+        'Query failed (status=400): {"errorNum":1598,"errorMessage":"' + module._NO_NODE + '"}')])
+    edge = {"from_id": "u", "from_collection": "users", "to_id": "r", "to_collection": "records", "type": "USER", "role": "READER"}
+    with pytest.raises(GraphWriteError, match="no document"):
+        await provider.batch_create_edges([edge], "permission", "t0")
+    assert provider.http_client.execute_aql.await_count == 1
 
 
 async def test_a_grant_with_no_lock_document_is_refused_not_written(provider: ArangoHTTPProvider) -> None:
@@ -105,7 +123,7 @@ async def test_an_org_grant_written_alone_still_takes_its_nodes_lock(provider: A
     edge = {"from_id": "o", "from_collection": "organizations", "to_id": "r", "to_collection": "records", "type": "ORG", "role": "READER"}
     await provider.batch_create_edges([edge], "permission", "t0")
     statement, binds = provider.http_client.execute_aql.await_args.args[:2]
-    assert "LET lock_apps" in statement and binds["lock_targets"] == [{"c": "records", "k": "r"}]
+    assert "LET lock_apps" in statement and binds["lock_targets"] == [{"c": "records", "k": "r", "i": True}]
 
 
 async def test_a_revoke_holds_the_lock_before_it_deletes(provider: ArangoHTTPProvider) -> None:
@@ -134,7 +152,7 @@ async def test_a_conflict_at_a_grant_notes_its_lock_documents_for_the_next_attem
             await provider._run_under_app_lock("RETURN 1", {}, [("users", "u", "records", "r")], set(), "t0")
         noted = provider.http_client.execute_aql.await_args_list[1]
         assert noted.kwargs["txn_id"] == "t0"
-        assert noted.args[1]["lock_targets"] == [{"c": "records", "k": "r"}]
+        assert noted.args[1]["lock_targets"] == [{"c": "records", "k": "r", "i": False}]
         assert module._LOCKS_LOST.get() == (work(), {"apps/a1", "organizations/o1"})
 
 
@@ -204,3 +222,38 @@ async def test_a_transaction_that_cannot_write_the_lock_documents_begins_as_it_i
         module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
         assert await provider.begin_transaction(["records"], ["records"]) == "t1"
     provider.http_client.execute_aql.assert_not_awaited()
+
+
+async def test_an_app_that_comes_or_goes_writes_its_orgs_document_in_the_same_transaction(provider: ArangoHTTPProvider) -> None:
+    """Whether an app has a document decides its records' lock (the app's or the org's): its making and its removal take the org's too."""
+    sent = []
+
+    async def answer(q: str, binds: dict, *_: object, **kw: object) -> list:
+        sent.append((q, binds, kw.get("txn_id")))
+        return ["o1"] if "lock_apps" in q or "lock_orgs" in q else [1]
+    provider.http_client.execute_aql = answer
+    provider.http_client.batch_insert_documents = AsyncMock(return_value={"errors": 0})
+    await provider.batch_upsert_nodes([{"id": "a1", "orgId": "o1", "name": "a"}], "apps", "t0")
+    (read, binds, txn), (lock, held, txn2) = sent[:2]
+    assert txn == txn2 == "t0" and "REPLACE" not in read and binds["lock_apps"] == [{"k": "a1", "o": "o1"}] and binds["stored"] is False
+    assert "REPLACE d WITH UNSET" in lock and "IN organizations" in lock and held == {"orgs": ["o1"]}
+    assert provider.http_client.batch_insert_documents.await_args.kwargs["txn_id"] == "t0"
+    provider.http_client.batch_delete_documents = AsyncMock(return_value=1)
+    sent.clear()
+    provider._forget_held("t1")
+    await provider.delete_nodes(["a1"], "apps", "t1")
+    assert sent[0][1]["stored"] is True and sent[0][2] == "t1" and "lock_orgs" in sent[1][0]
+
+
+async def test_a_write_of_an_app_that_is_already_there_writes_no_org(provider: ArangoHTTPProvider) -> None:
+    """A status write of a stored app reads, finds nothing to lock and writes no org (its transaction may not declare organizations)."""
+    provider.http_client.execute_aql = AsyncMock(return_value=[])
+    provider.http_client.batch_insert_documents = AsyncMock(return_value={"errors": 0})
+    await provider.batch_upsert_nodes([{"id": "a1", "orgId": "o1", "name": "a"}], "apps", "t0")
+    assert provider.http_client.execute_aql.await_count == 1
+    assert "REPLACE" not in provider.http_client.execute_aql.await_args.args[0]
+
+
+def test_a_transaction_that_removes_apps_with_their_edges_may_write_their_orgs() -> None:
+    """An app removed writes its org's document in the same transaction (_lock_orgs_of_apps): delete_nodes_and_edges declares it."""
+    assert module._APP_LOCKS == {"apps": ("organizations",)}

@@ -2081,6 +2081,7 @@ class TestDeleteKbHubApp:
             [{"belongs_to_refs": 0, "permission_refs": 0}],  # safety check
             [],  # org edges
             [],  # user edges
+            [],  # the hub's org: none to write (_lock_orgs_of_apps)
             [],  # delete
         ]
         connected_provider.delete_edge = AsyncMock()
