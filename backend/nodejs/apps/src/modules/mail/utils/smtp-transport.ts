@@ -64,6 +64,8 @@ export async function smtpSettingsProblem(
   smtpConfig: SmtpConfig,
   onError?: (error: unknown) => void,
 ): Promise<SmtpSettingsProblem | null> {
+  // The host may not be reached: refused as sending refuses it, without connecting by name.
+  if (smtpConfig.connectAddress === null) return 'unreachable';
   const transporter = nodemailer.createTransport({
     ...smtpTransportOptions(smtpConfig),
     dnsTimeout: SMTP_CHECK_TIMEOUT_MS,

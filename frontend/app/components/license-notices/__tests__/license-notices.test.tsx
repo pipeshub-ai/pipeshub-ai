@@ -249,7 +249,7 @@ describe('LicenseBanners', () => {
       served.notice = notice({ seatLimit: seats(true) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or install a key with more users.",
+        "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or license more users.",
       );
       expect(container.textContent).not.toContain('active users');
     });

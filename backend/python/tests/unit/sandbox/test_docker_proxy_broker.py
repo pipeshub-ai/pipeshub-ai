@@ -252,9 +252,10 @@ BROKER_CALLS: dict[str, tuple[str, str]] = {
     "create": ("POST", "/networks/create"),
     "remove": ("DELETE", "/networks/x"),
 }
-# Builders that send nothing (they shape a request body), and the client's own lifecycle.
+# Builders that send nothing (they shape a request body), and the client's own lifecycle: `base_url`, `get_adapter` and `mount`
+# set the size of its HTTP connection pool (#9111).
 _NOT_CALLS = {"create_host_config", "create_networking_config", "create_endpoint_config", "headers", "close", "attrs",
-              "id", "api"}
+              "id", "api", "base_url", "get_adapter", "mount"}
 # The modules the broker process runs Docker calls from.
 BROKER_MODULES = ("harness/sandbox/docker_broker.py", "harness/sandbox/docker_egress.py",
                   "harness/sandbox/image_binaries.py", "harness/sandbox/engine_images.py",

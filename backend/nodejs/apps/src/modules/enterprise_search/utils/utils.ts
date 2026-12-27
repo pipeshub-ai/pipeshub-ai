@@ -72,6 +72,7 @@ import {
   type QuestionFiles,
   type QuestionWriter,
   type SessionActor,
+  type SessionLookup,
   type SessionScope,
   type RunStateChange,
   type SessionListQuery,
@@ -3143,8 +3144,9 @@ export const reserveRun = (
   id: string,
   actor: SessionActor,
   settleMs?: number,
+  lookup?: Pick<SessionLookup, 'editionFilter'>,
 ): Promise<RunReservation | null> =>
-  getConversationRepository().reserveRun(scope, id, actor, settleMs);
+  getConversationRepository().reserveRun(scope, id, actor, settleMs, lookup);
 
 /**
  * Gives the thread back when a reserved run never got going, or as a safety net once one finished; only while this

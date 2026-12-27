@@ -59,6 +59,9 @@ RUN_TIME_LIMIT_S = 120.0
 # A folded node is deleted only this long after it was taken off its key: longer than a record transaction that
 # read its id before then can live, so that transaction's edge has landed and been moved.
 MERGE_DELETE_GRACE_S = 3600
+# Off until the merge's three-store contract tests have passed on real stores: the job deletes person nodes, and
+# a sync leaves duplicate nodes per account when it does not run, which loses no record and grants nothing.
+PEOPLE_MERGE_ENABLED = False
 _NEVER = float("inf")
 
 
@@ -231,6 +234,8 @@ async def run_people_merge(
 ) -> MergeRun | None:
     """The job after a sync run of ``connector``: None for a connector in no namespace. Never fails the sync: a
     failure is logged and the next run tries again."""
+    if not PEOPLE_MERGE_ENABLED:
+        return None
     namespace = identity_namespace(getattr(connector, "connector_name", None))
     if namespace is None or not org_id:
         return None

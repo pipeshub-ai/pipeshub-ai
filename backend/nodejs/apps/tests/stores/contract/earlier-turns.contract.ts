@@ -299,7 +299,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       sourcesRead: { recordIds: [READ], complete: true },
       // A copied answer that keeps no list of what its run was given is unconfirmed to everyone but who asked for it.
       sourcesGiven: { recordIds: [], complete: true },
-      parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }],
+      parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'knowledgegraph__search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }],
       referenceData: [{ name: 'the reference', id: READ, type: 'record' }],
     };
     const made = () => inOrg(
@@ -331,7 +331,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   for (const named of [false, true])
     it(`an earlier owner's answer from before one said what its run read is shown on the page by what it names, and goes to a model as another person's turn (${named ? 'naming' : 'not naming'} them)`, async () => {
       const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
-      const parts = [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }];
+      const parts = [{ type: 'tool_call', toolCallId: 't1', toolName: 'knowledgegraph__search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }];
       const made = () => inOrg(
         org,
         async () => {
