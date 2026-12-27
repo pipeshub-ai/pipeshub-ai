@@ -1,13 +1,16 @@
 """What turning ``attr_rev.ATTR_REV_WRITE`` on costs the connector's batch upsert, on a real Neo4j, ArangoDB and PostgreSQL.
 
-A re-upsert of N typed records (Jira tickets: a record and its type row each) with the switch on takes at most
-``MAX_RATIO`` times as long as with it off, with and without a caller transaction. The bump was once a request per record on
+A re-upsert of N typed records (Jira tickets: a record and its type row each) with the switch on costs at most
+``MAX_RATIO`` times what it costs with it off, with and without a caller transaction. The bump was once a request per record on
 ArangoDB and a nested update per type row on PostgreSQL, which made the cost grow faster than the batch.
 
-Each side is timed ``ROUNDS`` times, alternating, and the fastest of each is compared, so a busy host slows both alike. Every
-off round must leave each record's ``attrRev`` where it was and every on round must move it by one; otherwise the ratio
-compares two runs of the same work and passes whatever the bump costs. Run on a quiet host before the release that turns the
-switch on.
+On ArangoDB and PostgreSQL the cost is time: each side is timed ``ROUNDS`` times, alternating, and the fastest of each is
+compared, so a busy host slows both alike. On Neo4j it is the database hits of the statements an upsert sends, at most
+``MAX_HITS_RATIO``, and no more statements than with the switch off. The hits hardly move between runs (104 a record and
+108 with the switch on, 1.04), so the bound can be close enough to fail on one more lookup a record (110, 1.06); the fastest of five timed rounds was over
+``MAX_RATIO`` in 1 of 9 comparisons of that same bump. Every off round must leave each record's ``attrRev`` where it was and
+every on round must move it by one; otherwise the ratio compares two runs of the same work and passes whatever the bump costs.
+Run on a quiet host before the release that turns the switch on.
 
 Environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD, ARANGO_IT_URL/ARANGO_IT_PASSWORD, PG_CORE_URL (scripts/prepare_pg_test_db.sh).
 """
@@ -31,6 +34,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.slow, pytest.mark.timeout(360
 logger = logging.getLogger("attr-rev-write-cost")
 
 MAX_RATIO = 1.15
+MAX_HITS_RATIO = 1.05
 ROUNDS = 5
 _TXN_COLLECTIONS = [CollectionNames.RECORDS.value, CollectionNames.TICKETS.value, CollectionNames.IS_OF_TYPE.value,
                     CollectionNames.CODE_FILES.value, CollectionNames.RECORD_GROUPS.value, "deletionLog"]
@@ -50,6 +54,34 @@ async def _upsert_seconds(provider: object, org: str, keys: list[str], *, caller
     else:
         await provider.batch_upsert_records(records)
     return time.perf_counter() - started
+
+
+def _hits(plan: dict) -> int:
+    return plan.get("dbHits", 0) + sum(_hits(child) for child in plan.get("children", []))
+
+
+async def _upsert_db_hits(provider: object, org: str, keys: list[str], monkeypatch: pytest.MonkeyPatch, *, caller_txn: bool, name: str) -> tuple[int, int]:
+    """The database hits of the statements one upsert sends, and how many it sends: each is run again under PROFILE and rolled back."""
+    sent: list[tuple[str, dict]] = []
+    run = provider.client.execute_query
+
+    async def recorded(query: str, parameters: dict | None = None, *args: object, **kw: object) -> list[dict]:
+        sent.append((query, parameters or {}))
+        return await run(query, parameters, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider.client, "execute_query", recorded)
+        await _upsert_seconds(provider, org, keys, caller_txn=caller_txn, name=name)
+    assert sent, "the upsert sent no statement through the client"
+    hits = 0
+    async with provider.client.driver.session(database=provider.client.database) as session:
+        for query, parameters in sent:
+            txn = await session.begin_transaction()
+            summary = await (await txn.run(f"PROFILE {query}", parameters)).consume()
+            await txn.rollback()
+            hits += _hits(summary.profile)
+    assert hits, "PROFILE reported no database hits"
+    return hits, len(sent)
 
 
 async def _revs(provider: object, org: str) -> dict[str, object]:
@@ -91,13 +123,18 @@ async def test_the_switch_costs_the_batch_upsert_at_most_the_ratio(
         keys = [str(uuid.uuid4()) for _ in range(n)]
         await provider.batch_upsert_records([_ticket(org, k) for k in keys])
         original = await _arango_computed_values(provider) if backend == "arango" else []
-        times: dict[bool, list[float]] = {False: [], True: []}
+        costs: dict[bool, list[float]] = {False: [], True: []}
+        statements: dict[bool, int] = {}
         try:
-            for i in range(ROUNDS):
+            for i in range(1 if backend == "neo4j" else ROUNDS):
                 for switch in (False, True):
                     await _switch(provider, backend, switch, monkeypatch, original)
                     before = await _revs(provider, org)
-                    times[switch].append(await _upsert_seconds(provider, org, keys, caller_txn=caller_txn, name=f"n{i}{switch}"))
+                    if backend == "neo4j":
+                        hits, statements[switch] = await _upsert_db_hits(provider, org, keys, monkeypatch, caller_txn=caller_txn, name=f"n{i}{switch}")
+                        costs[switch].append(hits)
+                    else:
+                        costs[switch].append(await _upsert_seconds(provider, org, keys, caller_txn=caller_txn, name=f"n{i}{switch}"))
                     after = await _revs(provider, org)
                     assert sorted(before) == sorted(after) == sorted(keys)
                     moved = {k: (before[k], after[k]) for k in keys if after[k] != (before[k] + 1 if switch else before[k])}
@@ -105,7 +142,9 @@ async def test_the_switch_costs_the_batch_upsert_at_most_the_ratio(
         finally:
             if backend == "arango":
                 await _arango_computed_values(provider, put=original)
-        off, on = min(times[False]), min(times[True])
-        logger.warning("attr_rev.write_cost backend=%s n=%d caller_txn=%s off_s=%.3f on_s=%.3f ratio=%.2f",
-                       backend, n, caller_txn, off, on, on / off)
-        assert on <= off * MAX_RATIO, f"{backend} n={n} caller_txn={caller_txn}: off {off:.3f}s, on {on:.3f}s"
+        off, on = min(costs[False]), min(costs[True])
+        unit, bound = ("db hits", MAX_HITS_RATIO) if backend == "neo4j" else ("s", MAX_RATIO)
+        logger.warning("attr_rev.write_cost backend=%s n=%d caller_txn=%s off=%.3f on=%.3f unit=%s ratio=%.3f",
+                       backend, n, caller_txn, off, on, unit, on / off)
+        assert on <= off * bound, f"{backend} n={n} caller_txn={caller_txn}: off {off:.3f} {unit}, on {on:.3f} {unit}"
+        assert statements.get(True, 0) <= statements.get(False, 0), f"the switch sends more statements: {statements}"
