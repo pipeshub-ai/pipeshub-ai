@@ -185,10 +185,7 @@ class KBAppsMigrationService:
             hub_apps_deleted += 1
             self.logger.info(f"Deleted legacy KB hub app for org {org_id}")
         elif remaining > 0:
-            self.logger.info(
-                f"{remaining} legacy KB(s) still remain for org {org_id}; "
-                "leaving the shared hub app in place"
-            )
+            raise KBAppsMigrationError(f"{remaining} legacy KB(s) still remain; they are tried again on the next startup")
         else:  # -1: the count failed, so whether the hub app can go is not known
             raise KBAppsMigrationError("the legacy KBs that remain could not be counted; it is tried again on the next startup")
 
@@ -206,10 +203,9 @@ class KBAppsMigrationService:
         (MIGRATION_FLAG_KEY) already completed before this step existed.
 
         `mark_done` must be False when called from a run where the KB
-        recordGroup->app migration itself had failures — an org with
-        unmigrated KBs has no target per-KB apps yet, so this step is a
-        harmless no-op for it *this run*, but marking the flag done here
-        would permanently skip it even after that org's KBs do migrate.
+        recordGroup->app migration itself had failures: `orgs` leaves out the
+        orgs with unmigrated KBs, and marking the flag done here would
+        permanently skip them even after their KBs do migrate.
         """
         if await self._is_agent_knowledge_migration_already_done():
             return 0
@@ -294,7 +290,7 @@ class KBAppsMigrationService:
             kbs_skipped_degenerate = 0
             hub_apps_deleted = 0
             failed_orgs = []
-            kbs_moved = True  # False once an org may still hold a legacy KB
+            unmoved_orgs: set[str] = set()  # may still hold a legacy KB
 
             for org in orgs:
                 org_id = org.get("_key") or org.get("id")
@@ -317,11 +313,14 @@ class KBAppsMigrationService:
                 except Exception as e:
                     self.logger.error(f"Error processing org {org_id}: {error_text(e)}")
                     failed_orgs.append({"org_id": org_id, "error": str(e)})
-                    kbs_moved = kbs_moved and isinstance(e, HubAppNotDeletedError)
+                    if not isinstance(e, HubAppNotDeletedError):
+                        unmoved_orgs.add(org_id)
                     continue
 
+            # Not for an org with a KB still to move: the step replaces an agent's source by the KBs that have moved and drops
+            # the old one with its selection, so a selected KB that moves later would be lost.
             agents_migrated = await self._migrate_agent_hub_knowledge_all_orgs(
-                orgs, mark_done=(len(failed_orgs) == 0)
+                [o for o in orgs if (o.get("_key") or o.get("id")) not in unmoved_orgs], mark_done=(len(failed_orgs) == 0)
             )
 
             self.logger.info("=" * 70)
@@ -346,7 +345,7 @@ class KBAppsMigrationService:
 
             result: Dict[str, Any] = {
                 "success": len(failed_orgs) == 0,
-                "kbs_moved": kbs_moved,
+                "kbs_moved": not unmoved_orgs,
                 "orgs_processed": orgs_processed,
                 "kbs_migrated": kbs_migrated,
                 "kbs_skipped_degenerate": kbs_skipped_degenerate,

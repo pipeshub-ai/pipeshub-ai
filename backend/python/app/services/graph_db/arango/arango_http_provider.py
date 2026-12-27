@@ -69,6 +69,7 @@ from app.core.org_context import (
     org_optional,
     require_system,
     spawn_detached,
+    spawn_in_request,
     system_unscoped,
 )
 from app.edition import extra_node_collections
@@ -3091,7 +3092,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                         op="_give_back", step="abort_transaction")
-        aborting = asyncio.create_task(abort())
+        aborting = spawn_in_request(abort())
         running = self.__dict__.setdefault("_aborts_running", set())      # the loop keeps only a weak reference
         running.add(aborting)
         aborting.add_done_callback(running.discard)
@@ -13745,69 +13746,39 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         """Delete the org's legacy shared KB hub app plus its orgAppRelation/
         userAppRelation edges. Only call once count_legacy_kb_record_groups
         returns 0. Safety-checks for lingering references before deleting.
+        One transaction: a hub app that cannot be deleted keeps its edges.
         """
         hub_app_key = f"knowledgeBase_{org_id}"
-        hub_app_id = f"{CollectionNames.APPS.value}/{hub_app_key}"
-        try:
-            safety_query = f"""
-            RETURN {{
-                belongs_to_refs: LENGTH(FOR e IN {CollectionNames.BELONGS_TO.value} FILTER e._to == @hub_app_id LIMIT 1 RETURN 1),
-                permission_refs: LENGTH(FOR e IN {CollectionNames.PERMISSION.value} FILTER e._to == @hub_app_id LIMIT 1 RETURN 1)
-            }}
-            """
-            safety_results = await self.execute_query(safety_query, bind_vars={"hub_app_id": hub_app_id})
-            safety = safety_results[0] if safety_results else {}
+        hub = {"hub_app_id": f"{CollectionNames.APPS.value}/{hub_app_key}"}
+        links = [CollectionNames.ORG_APP_RELATION.value, CollectionNames.USER_APP_RELATION.value]
+        safety_query = f"""
+        RETURN {{
+            belongs_to_refs: LENGTH(FOR e IN {CollectionNames.BELONGS_TO.value} FILTER e._to == @hub_app_id LIMIT 1 RETURN 1),
+            permission_refs: LENGTH(FOR e IN {CollectionNames.PERMISSION.value} FILTER e._to == @hub_app_id LIMIT 1 RETURN 1)
+        }}
+        """
+        delete_query = f"""
+        FOR app IN {CollectionNames.APPS.value}
+            FILTER app._key == @hub_app_key
+            REMOVE app IN {CollectionNames.APPS.value}
+            {_aql_log_removed(CollectionNames.APPS.value)}
+        """
+
+        async def remove_hub(txn: str) -> bool:
+            await self._lock_orgs_of_apps([(hub_app_key, None)], txn, stored=True)
+            safety = (await self.execute_query(safety_query, bind_vars=hub, transaction=txn) or [{}])[0]
             if safety.get("belongs_to_refs") or safety.get("permission_refs"):
                 self.logger.error(
                     f"Refusing to delete legacy KB hub app {hub_app_key}: still referenced by belongsTo/permission edges"
                 )
                 return False
-
-            org_edge_query = f"""
-            FOR e IN {CollectionNames.ORG_APP_RELATION.value}
-                FILTER e._to == @hub_app_id
-                RETURN e
-            """
-            org_edges = await self.execute_query(org_edge_query, bind_vars={"hub_app_id": hub_app_id})
-            for e in org_edges or []:
-                from_collection, from_key = e["_from"].split("/", 1)
-                await self.delete_edge(
-                    from_id=from_key,
-                    from_collection=from_collection,
-                    to_id=hub_app_key,
-                    to_collection=CollectionNames.APPS.value,
-                    collection=CollectionNames.ORG_APP_RELATION.value,
-                )
-
-            user_edge_query = f"""
-            FOR e IN {CollectionNames.USER_APP_RELATION.value}
-                FILTER e._to == @hub_app_id
-                RETURN e
-            """
-            user_edges = await self.execute_query(user_edge_query, bind_vars={"hub_app_id": hub_app_id})
-            for e in user_edges or []:
-                from_collection, from_key = e["_from"].split("/", 1)
-                await self.delete_edge(
-                    from_id=from_key,
-                    from_collection=from_collection,
-                    to_id=hub_app_key,
-                    to_collection=CollectionNames.APPS.value,
-                    collection=CollectionNames.USER_APP_RELATION.value,
-                )
-
-            delete_query = f"""
-            FOR app IN {CollectionNames.APPS.value}
-                FILTER app._key == @hub_app_key
-                REMOVE app IN {CollectionNames.APPS.value}
-                {_aql_log_removed(CollectionNames.APPS.value)}
-            """
-            await self._ensure_deletion_log()
-
-            async def remove_hub(txn: str) -> None:      # with its org's document (_lock_orgs_of_apps)
-                await self._lock_orgs_of_apps([(hub_app_key, None)], txn, stored=True)
-                await self.execute_query(delete_query, bind_vars={"hub_app_key": hub_app_key}, transaction=txn)
-            await self._in_grant_transaction([], remove_hub)
+            for collection in links:
+                await self.execute_query(f"FOR e IN {collection} FILTER e._to == @hub_app_id REMOVE e IN {collection}", bind_vars=hub, transaction=txn)
+            await self.execute_query(delete_query, bind_vars={"hub_app_key": hub_app_key}, transaction=txn)
             return True
+
+        try:
+            return await self._in_grant_transaction(links, remove_hub)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="delete_kb_hub_app")
             return False

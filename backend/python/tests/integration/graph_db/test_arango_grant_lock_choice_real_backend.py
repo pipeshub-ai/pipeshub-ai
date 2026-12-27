@@ -220,3 +220,36 @@ async def test_records_moved_to_another_app_take_turns_with_a_writer_that_locked
             await arango.http_client.execute_aql("FOR d IN recordGroups FILTER d._key == @k REMOVE d IN recordGroups", {"k": kb})
             await arango.delete_nodes([kb, hub], A)
         await gw.remove(arango, w)
+
+
+async def test_a_hub_app_whose_removal_meets_a_held_lock_keeps_its_links(arango: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    """The legacy hub app goes with its organization and user links, or stays with them (``delete_kb_hub_app``)."""
+    w = await gw.seed(arango, 3, 1)
+    hub, u1 = f"knowledgeBase_{w.org}", w.users[1]
+    links = {"orgAppRelation": (w.org, ORGS), "userAppRelation": (u1, U)}
+
+    async def linked() -> dict[str, list[str]]:
+        return {c: await arango.http_client.execute_aql(f"FOR e IN {c} FILTER e._to == @hub RETURN e._from", {"hub": f"{A}/{hub}"}) for c in links}
+
+    monkeypatch.setattr(arango_http_provider, "_LOCK_WAIT_SECONDS", 1.0)
+    try:
+        with for_org(w.org, job=JOB):
+            await arango.batch_upsert_nodes([_app(w, hub, type="KB", appGroup="Local Storage")], A)
+            for collection, holder in links.items():
+                extra = {"syncState": "NOT_STARTED", "lastSyncUpdate": 1} if collection == "userAppRelation" else {}
+                assert await arango.batch_create_edges([{"from_id": holder[0], "from_collection": holder[1], "to_id": hub, "to_collection": A,
+                                                         "createdAtTimestamp": 1, **extra}], collection)
+            before = await linked()
+            assert before == {c: [f"{coll}/{key}"] for c, (key, coll) in links.items()}
+            a = await _begin(arango)
+            await arango.http_client.execute_aql("FOR o IN organizations FILTER o._key == @k REPLACE o WITH o IN organizations", {"k": w.org}, txn_id=a)
+            refused = await arango.delete_kb_hub_app(w.org)
+            await arango.rollback_transaction(a)
+            assert refused is False
+            assert await linked() == before
+            assert await arango.get_document(hub, A) is not None
+            assert await arango.delete_kb_hub_app(w.org) is True
+            assert not any((await linked()).values())
+            assert await arango.get_document(hub, A) is None
+    finally:
+        await gw.remove(arango, w)

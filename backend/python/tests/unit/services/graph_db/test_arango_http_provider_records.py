@@ -2078,13 +2078,12 @@ class TestDeleteKbHubApp:
 
     async def test_success_no_refs(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = [
+            [],  # the hub's org: none to write (_lock_orgs_of_apps)
             [{"belongs_to_refs": 0, "permission_refs": 0}],  # safety check
             [],  # org edges
             [],  # user edges
-            [],  # the hub's org: none to write (_lock_orgs_of_apps)
             [],  # delete
         ]
-        connected_provider.delete_edge = AsyncMock()
         result = await connected_provider.delete_kb_hub_app("org1")
         assert result is True
 

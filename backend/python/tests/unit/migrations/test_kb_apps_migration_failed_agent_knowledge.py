@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.migrations.kb_apps_migration import KBAppsMigrationService
+from tests.support.log_capture import assert_text_free
 
 
 def _service(results: dict[str, dict]) -> KBAppsMigrationService:
@@ -50,7 +51,7 @@ def _org_service(*, remaining: int, deleted: bool) -> KBAppsMigrationService:
     return svc
 
 
-@pytest.mark.parametrize(("remaining", "deleted"), [(0, False), (-1, True)], ids=["hub-not-deleted", "count-failed"])
+@pytest.mark.parametrize(("remaining", "deleted"), [(0, False), (-1, True), (2, True)], ids=["hub-not-deleted", "count-failed", "some-left"])
 async def test_a_hub_app_that_is_still_there_leaves_the_migration_unmarked(remaining: int, deleted: bool) -> None:
     svc = _org_service(remaining=remaining, deleted=deleted)
 
@@ -70,8 +71,8 @@ async def test_a_deleted_hub_app_marks_the_migration_done() -> None:
     assert svc.config_service.update_config.await_count + svc.config_service.set_config.await_count == 2
 
 
-@pytest.mark.parametrize(("remaining", "deleted", "moved"), [(0, False, True), (-1, True, False), (0, True, True)],
-                         ids=["hub-not-deleted", "count-failed", "done"])
+@pytest.mark.parametrize(("remaining", "deleted", "moved"), [(0, False, True), (-1, True, False), (2, True, False), (0, True, True)],
+                         ids=["hub-not-deleted", "count-failed", "some-left", "done"])
 async def test_only_a_hub_app_left_behind_still_says_the_knowledge_bases_moved(remaining: int, deleted: bool, moved: bool) -> None:
     """The start-up steps that need the moved knowledge bases run on this answer."""
     assert (await _org_service(remaining=remaining, deleted=deleted).migrate_all_orgs())["kbs_moved"] is moved
@@ -95,4 +96,16 @@ async def test_an_unreadable_org_list_marks_nothing_done(already_done: bool, cap
     assert result["success"] is already_done
     svc.config_service.update_config.assert_not_awaited()
     svc.config_service.set_config.assert_not_awaited()
-    assert "secret-host" not in caplog.text + str(result)
+    assert "secret-host" not in str(result)
+    assert_text_free(caplog.records, "secret-host")
+
+
+@pytest.mark.parametrize(("remaining", "deleted", "expanded"), [(2, True, False), (-1, True, False), (0, False, True), (0, True, True)],
+                         ids=["some-left", "count-failed", "hub-not-deleted", "done"])
+async def test_an_agents_source_is_replaced_only_when_every_knowledge_base_has_moved(remaining: int, deleted: bool, expanded: bool) -> None:
+    """The step drops the old source with its selection, so a selected knowledge base that moves later would be lost."""
+    svc = _org_service(remaining=remaining, deleted=deleted)
+
+    await svc.migrate_all_orgs()
+
+    assert bool(svc.graph_provider.migrate_agent_hub_knowledge.await_count) is expanded

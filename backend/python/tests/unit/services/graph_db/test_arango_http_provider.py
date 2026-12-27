@@ -17501,46 +17501,19 @@ class TestDeleteKbHubApp:
         assert result is True
 
     @pytest.mark.asyncio
-    async def test_org_edges_deleted_successfully(self, connected_provider):
-        """Should delete all org edges pointing to hub app."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [
-                {"_from": "orgs/org123", "_to": "apps/knowledgeBase_org123"},
-                {"_from": "orgs/org456", "_to": "apps/knowledgeBase_org123"}
-            ],
-            [],
-            None
-        ])
-        connected_provider.delete_edge = AsyncMock()
-        
-        result = await connected_provider.delete_kb_hub_app("org123")
-        
-        assert result is True
-        assert connected_provider.delete_edge.call_count == 2
-        
-        first_call = connected_provider.delete_edge.call_args_list[0][1]
-        assert first_call["from_id"] == "org123"
-        assert first_call["from_collection"] == "orgs"
+    async def test_the_hub_app_goes_with_its_links_in_one_transaction(self, connected_provider) -> None:
+        """Lock, reference check, organization links, user links, app: all in the transaction that commits them, or none of it."""
+        connected_provider.execute_query = AsyncMock(side_effect=[[{"belongs_to_refs": 0, "permission_refs": 0}], [], [], None])
+        connected_provider._lock_orgs_of_apps = AsyncMock()
 
-    @pytest.mark.asyncio
-    async def test_user_edges_deleted_successfully(self, connected_provider):
-        """Should delete all user edges pointing to hub app."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [],
-            [
-                {"_from": "users/user1", "_to": "apps/knowledgeBase_org123"},
-                {"_from": "users/user2", "_to": "apps/knowledgeBase_org123"}
-            ],
-            None
-        ])
-        connected_provider.delete_edge = AsyncMock()
-        
-        result = await connected_provider.delete_kb_hub_app("org123")
-        
-        assert result is True
-        assert connected_provider.delete_edge.call_count == 2
+        assert await connected_provider.delete_kb_hub_app("org123") is True
+
+        calls = connected_provider.execute_query.call_args_list
+        txn = connected_provider._lock_orgs_of_apps.await_args.args[1]
+        assert txn and {c.kwargs["transaction"] for c in calls} == {txn}
+        for call, collection in zip(calls[1:3], ("orgAppRelation", "userAppRelation"), strict=True):
+            assert f"REMOVE e IN {collection}" in call.args[0]
+            assert call.kwargs["bind_vars"] == {"hub_app_id": "apps/knowledgeBase_org123"}
 
     @pytest.mark.asyncio
     async def test_app_document_deleted(self, connected_provider):
@@ -17583,47 +17556,13 @@ class TestDeleteKbHubApp:
         """Should return False when edge deletion fails."""
         connected_provider.execute_query = AsyncMock(side_effect=[
             [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [{"_from": "orgs/org123", "_to": "apps/knowledgeBase_org123"}]
+            Exception("Edge deletion failed"),
         ])
-        connected_provider.delete_edge = AsyncMock(side_effect=Exception("Edge deletion failed"))
-        
-        result = await connected_provider.delete_kb_hub_app("org123")
-        
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_full_cleanup_success(self, connected_provider):
-        """Should perform full cleanup: safety check, org edges, user edges, app."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [{"_from": "orgs/org123", "_to": "apps/knowledgeBase_org123"}],
-            [{"_from": "users/user1", "_to": "apps/knowledgeBase_org123"}],
-            None
-        ])
-        connected_provider.delete_edge = AsyncMock()
         connected_provider._lock_orgs_of_apps = AsyncMock()
 
         result = await connected_provider.delete_kb_hub_app("org123")
-
-        assert result is True
-        assert connected_provider.execute_query.call_count == 4
-        assert connected_provider.delete_edge.call_count == 2
-
-    @pytest.mark.asyncio
-    async def test_empty_org_edges_skips_deletion(self, connected_provider):
-        """Should skip edge deletion if no org edges found."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [],
-            [],
-            None
-        ])
-        connected_provider.delete_edge = AsyncMock()
         
-        result = await connected_provider.delete_kb_hub_app("org123")
-        
-        assert result is True
-        connected_provider.delete_edge.assert_not_called()
+        assert result is False
 
 
 # ---------------------------------------------------------------------------
