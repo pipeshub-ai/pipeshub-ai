@@ -228,6 +228,25 @@ describe('agent-harness: turn labels (P2.5a)', () => {
     ).to.equal(false);
   });
 
+  it('a call that failed without a record of it, whoever wrote its ending; the record or the refusal may be on a later page', () => {
+    type Event = Parameters<AttemptMarks['note']>[0][number];
+    const by = (type: string, data: object = {}, writer: 'worker' | 'node' = 'worker', runId = 'run-1') =>
+      ({ type, data: { invocationId: 't1.0', ...data }, writer, runId, attemptId: 'att-a' }) as Event;
+    const failed = (...pages: Event[][]) => pages.reduce((marks, page) => marks.note(page), new AttemptMarks()).failedUnrecorded;
+    const intent = (toolId: string) => by('tool.intent', { toolId });
+    const sql = intent('pipeshub@sql/execute_sql_query');
+    for (const status of ['error', 'timeout']) for (const writer of ['worker', 'node'] as const)
+      expect(failed([sql], [by('tool.outcome', { status }, writer)]), `${status}, ${writer}`).to.equal(true);
+    const error = by('tool.outcome', { status: 'error' });
+    expect(failed([error]), 'nobody can tell the tool').to.equal(true);
+    for (const told of ['x.pipeshub.provenance.recorded', 'tool.denied']) {
+      expect(failed([sql, error], [by(told)]), told).to.equal(false);
+      expect(failed([sql, error, by(told, {}, 'worker', 'run-2')]), `${told} of another run`).to.equal(true);
+    }
+    expect(failed([intent('pipeshub@coding_sandbox/run_code'), error]), 'accounted for').to.equal(false);
+    for (const status of ['ok', 'cancelled']) expect(failed([sql, by('tool.outcome', { status })]), status).to.equal(false);
+  });
+
   describe('where the label comes from and goes (pure)', () => {
     const event = (type: string, runId: string, data: Record<string, unknown>) => ({ type, runId, data });
 

@@ -35,6 +35,7 @@ from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.utils import execute_query
 from harness_core.effects.types import ToolExecution
 from harness_core.kernel.core.messages import ToolCall
+from harness_core.kernel.core.types import ToolResult as CoreToolResult
 from harness_core.kernel.durable import ToolContext, classify_tool_effect
 from harness_core.provenance.rules import OPAQUE_RULE
 from harness_core.provenance.stamp import PROVENANCE_EVENT, ProvenanceStamp
@@ -181,7 +182,36 @@ def test_a_record_tells_a_call_that_failed_from_one_that_never_ran() -> None:
 
     assert rule(ToolExecution("ok", "found")) == "opaque"
     assert rule(ToolExecution("error", "x", error_code="failed")) == rule(ToolExecution("timeout", "x", error_code="timeout")) == "opaque_failed"
-    assert rule(ToolExecution("error", "not approved")) == rule(ToolExecution("error", "bad arguments", error_code="invalid_call")) == "opaque_refused"
+    assert rule(ToolExecution("error", "not approved", refused=True)) == rule(ToolExecution("error", "bad arguments", error_code="invalid_call")) == "opaque_refused"
+    # One that says neither why it failed nor that it was refused may have run.
+    assert rule(ToolExecution("error", "x")) == rule(ToolExecution("timeout", "x")) == "opaque_failed"
+
+
+@pytest.mark.parametrize(("ending", "recorded"), [
+    ({}, "opaque_failed"), ({"error_code": "a_code_nobody_knows"}, "opaque_failed"), ({"error_code": "timeout"}, "opaque_failed"),
+    ({"denied": True}, "opaque_refused"), ({"error_code": "invalid_call"}, "opaque_refused"),
+], ids=["no code", "an unknown code", "out of time", "refused by a hook", "called in a way it does not take"])
+async def test_only_a_call_known_to_be_refused_is_recorded_as_one_that_never_ran(
+    monkeypatch: pytest.MonkeyPatch, ending: dict[str, Any], recorded: str,
+) -> None:
+    registry = ToolRegistry()
+    registry.register_tool(PipesHubStructuredToolAdapter(
+        execute_query.create_execute_query_tool(config_service=MagicMock(), graph_provider=MagicMock(), org_id="org1", user_id="u1", allowed_connector_ids={"db-1"}),
+        "sql", "execute_sql_query", effect=TAG_EFFECT_WRITE, provider=TAG_PROVIDER_PLATFORM,
+    ))
+    tool_id = f"{PLATFORM}@sql/execute_sql_query"
+    port = RegistryToolPort(
+        registry, {NAME: classify_tool_effect(tool_id, registry.tags_for_name(NAME))}, provenance=ProvenanceStamp({NAME: OPAQUE_RULE}, journal=True),
+    )
+    result = CoreToolResult.model_construct(**{**CoreToolResult(tool_call_id="c1", name=NAME, content="x", is_error=True).__dict__, **ending})
+    monkeypatch.setattr(port._executor, "call_tool", AsyncMock(return_value=result))
+    done = await port.execute(ToolCall(id="c1", name=NAME, arguments={}), ToolContext("run1", "org1", "inv-1", "a1", "org1:run1:inv-1"))
+    assert cast("dict[str, Any]", done.events[-1].data)["rule"] == recorded
+
+
+def test_a_call_whose_worker_died_counts_though_no_record_of_it_was_kept() -> None:
+    """The next attempt settles it with an outcome alone (``_settle_dead_effects``)."""
+    assert _unnamed(f"{PLATFORM}@sql/execute_sql_query", status="error") and _unnamed(f"{PLATFORM}@sql/execute_sql_query", status="timeout")
 
 
 @pytest.mark.parametrize(("answer", "error"), [

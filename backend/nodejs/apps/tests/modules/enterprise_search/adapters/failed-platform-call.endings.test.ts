@@ -41,6 +41,7 @@ describe('a platform tool\'s call that ended without an answer', () => {
   const cases: Array<[string, string, boolean, Array<[string, Record<string, unknown>]>]> = [
     ['it failed', 'failed', true, [['tool.outcome', { status: 'error', ...result('failed') }]]],
     ['it failed, kept before a step said why', 'failed', true, [['tool.outcome', { status: 'error', ...result() }]]],
+    ['its worker died, and the next attempt settled it', 'failed', true, [['tool.intent', { toolId: 'pipeshub@sql/execute_sql_query', effect: 'read' }], ['tool.outcome', { status: 'error', ...result() }]]],
     ['it ran out of time', 'failed', true, [['tool.outcome', { status: 'timeout', ...result('timeout') }]]],
     ['it was stopped', 'failed', true, [['tool.outcome', { status: 'cancelled' }]]],
     ['called in a way it does not take', 'failed', false, [['tool.outcome', { status: 'error', ...result('invalid_call') }]]],

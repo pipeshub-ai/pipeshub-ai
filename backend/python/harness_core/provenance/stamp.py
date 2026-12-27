@@ -167,11 +167,11 @@ class ProvenanceStamp:
         decided = provenance if provenance is not None else self.provenance(name, execution)
         named = rule.name if rule is not None else "undeclared"
         if rule is CONNECTOR_RULE and execution.status != "ok":
-            # A call a hook refused has no error code: it never went out.
-            named = CONNECTOR_FAILED if execution.error_code is not None else CONNECTOR_REFUSED
+            # A call a hook refused never went out. One that does not say so may have, whatever else it lacks.
+            named = CONNECTOR_REFUSED if execution.refused else CONNECTOR_FAILED
         elif rule is OPAQUE_RULE and execution.status != "ok":
             # Nor did one run that it does not take: the platform answered it.
-            named = OPAQUE_REFUSED if execution.error_code in (None, "invalid_call") else OPAQUE_FAILED
+            named = OPAQUE_REFUSED if execution.refused or execution.error_code == "invalid_call" else OPAQUE_FAILED
         data: dict[str, JsonValue] = {
             "invocationId": invocation_id,
             # An id the event cannot hold is left empty, as for a call the catalog could not describe.

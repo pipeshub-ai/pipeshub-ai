@@ -397,12 +397,16 @@ const TOOK_IN: Readonly<
 };
 
 /**
- * Which attempts took something in, and which said that they mark what no id names: noted page by page, asked at the
- * end, since an attempt says it beside what it first took in. The worker's ledger reads its session by the same rule.
+ * Which attempts took something in, which said that they mark what no id names, and which calls failed without a record:
+ * noted page by page, asked at the end, since an attempt says it beside what it first took in. The worker's ledger reads
+ * its session by the same rule.
  */
 export class AttemptMarks {
   private readonly took = new Set<string>();
   private readonly said = new Set<string>();
+  private readonly tools = new Map<string, unknown>();
+  private readonly failed = new Set<string>();
+  private readonly recorded = new Set<string>();
 
   note(
     events: ReadonlyArray<
@@ -410,6 +414,15 @@ export class AttemptMarks {
     >,
   ): this {
     for (const { type, data, writer, runId, attemptId } of events) {
+      const call = JSON.stringify([runId, data?.['invocationId']]);
+      if (type === 'tool.intent') this.tools.set(call, data?.['toolId']);
+      if (type === PROVENANCE_EVENT || type === 'tool.denied')
+        this.recorded.add(call);
+      if (
+        type === 'tool.outcome' &&
+        (data?.['status'] === 'error' || data?.['status'] === 'timeout')
+      )
+        this.failed.add(call);
       if (writer !== 'worker') continue;
       const attempt = JSON.stringify([runId, attemptId]);
       if (TOOK_IN[type]?.(data ?? {}) === true) this.took.add(attempt);
@@ -424,6 +437,18 @@ export class AttemptMarks {
         this.said.add(attempt);
     }
     return this;
+  }
+
+  /**
+   * Whether a call failed and no record says what became of it: its worker died, or it ended outside the tool's own
+   * path. `isUnnamedFailure` reads the records of the others.
+   */
+  get failedUnrecorded(): boolean {
+    return [...this.failed].some(
+      (call) =>
+        !this.recorded.has(call) &&
+        !isAccountedCall(String(this.tools.get(call) ?? '')),
+    );
   }
 
   /** Whether an attempt that took something in never said it. */

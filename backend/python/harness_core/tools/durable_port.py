@@ -333,6 +333,7 @@ class RegistryToolPort:
             ),
             read_hosts=result.read_hosts,
             read_addresses=result.read_addresses,
+            refused=result.is_error and result.denied,
         )
         decided: ResultProvenance | None = None
         if cached is None and self._provenance is not None:
