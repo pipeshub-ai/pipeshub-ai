@@ -301,7 +301,7 @@ describe("another person's answer whose label names memories", () => {
 
   for (const [what, verdict, reason] of [
     ['open', { asked: ['i:rec-open'], ids: ['rec-open'] }, 'open'],
-    ['closed', { asked: ['i:rec-open'], ids: [] }, 'no_access'],
+    ['closed', { asked: ['i:rec-open'], ids: [] }, 'no_longer_accessible'],
     ['not checked', { asked: [], ids: [] }, 'access_check_unavailable'],
   ] as const)
     it(`when the memories took all the time, only what the read already knows of their records counts: ${what}`, async () => {
