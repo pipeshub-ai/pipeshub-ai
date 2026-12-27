@@ -97,8 +97,8 @@ die_locked() { # args: install-folder [message while the owner runs]
 
 # Leaves a file of secrets readable by its owner only; fails when that could not be done. Git Bash's chmod does not
 # change an NTFS ACL, so a file that inherits a shared folder's ACL stays readable by other users: there the ACL is
-# replaced instead. A cut-off swap is finished before the installer has set IS_WINDOWS: then uname tells.
-restrict_env_file() { # args: file
+# replaced instead. A cut-off swap is finished before the installer has set IS_WINDOWS: then uname tells. args: file
+restrict_env_file() {
   local windows="${IS_WINDOWS:-}" win_path="$1"
   if [[ -z "$windows" ]]; then
     case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=true ;; esac
