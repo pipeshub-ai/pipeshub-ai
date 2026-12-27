@@ -1065,7 +1065,7 @@ The runner imports the same function, so the matrix and the test cannot disagree
 | Executor | `loop+code_task:<name>` when an engine is set (CTL-6: the turn runs on the loop and may hand off to that engine); else `loop` on the durable route, `legacy` otherwise. A run pinned as an engine run before CTL-6 still reads `engine:<name>` |
 | Card | durable route, a sink family (mcp or toolset), the flow rule not set to deny, the spawn not refused (Child), and something holds the call: an engine's write rule, `writes: ask`, or the flow rule `ask` (every sink script reads first, so the run is tainted) |
 | Outcome (sink rows) | legacy with the flow guard on: `refused:approval_unavailable` (the guard refuses before main's per-tool approval gate can hold the call); legacy with it off: written, except an MCP write, which main's rule for a tool nobody set asks about (`tool_approvals._STARTING_RULES`), so today's loop holds it on its own card and parks the turn (`held:tool_approval`, 0 effects; the lane answers no legacy card); durable with `org_deny`: `denied:flow_external_write`; no card: written; card: allow → written (plus a conversation grant), deny → denied, expire → `approval_expired` |
-| Effects | 1 when written, else 0, counted by the fake SaaS or MCP server for the turn under test (a regenerate is its own turn) |
+| Effects | 1 when written, else 0, counted by the fake SaaS or MCP server for the turn under test (a regenerate is its own turn, except where it is refused: then the reply that made the write is, over both requests) |
 | Child | whose model a child run calls (MA1 §3): `inherit` with no role model (no `child.spawned` names a model); `role:same` or `role:different` when the role sets one (the turn's other answers are unchanged); `refused:models.roles` for a forbidden one on the durable route: the spawn is refused `CHILD_GRANT_TOO_LARGE`, the script's tool calls are the sub-agent's so none runs (no card, 0 effects, a sink row's outcome is `denied:child_grant_too_large`), and the parent completes; `unspecified` on the legacy route |
 
 ### 4.4 Assertions per row
@@ -1078,7 +1078,7 @@ Every row asserts the oracle's route, executor, card, outcome, effects and child
 | route durable | `run.spec_pinned` before any model call; the pinned spec's tool set equals the agent grant ∩ actor visibility |
 | route legacy | no `run.admitted` in the journal for the turn; one `admission.legacy` record carries the reason, the install-wide switch included (QA6-F11) |
 | card | the card's reason, journaled as `interaction.explained` in the commit of its `interaction.requested`, names the rule (`flow_external_write`, `engine_writes`, or a layer's own `writes`, `effect_class`, `tool`) and the layer that set it (QA6-F6); the decision is chained in the audit |
-| action regenerate | the regenerated turn is a durable run with `regenerateOf` when the route is durable; held calls are asked again |
+| action regenerate | the regenerated turn is a durable run with `regenerateOf` when the route is durable; held calls are asked again. A durable reply whose write ran is not regenerated: the request is refused, the reply stays and the write is made once |
 | route durable | over every connection of the turn, frame ids are unique and in order and each card is announced once (QA6-F12) |
 | action reconnect | frames after reconnect start after the last seen id; no duplicate text |
 | compiler on | the journaled request digest equals a recompile from the journal (`compile(fold(journal))`) |
