@@ -16,6 +16,15 @@ refuses it, and the sync reports that object type as unread.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
+
+# REST answers 414 past 16,384 bytes of URI, and 431 past 16,384 bytes of URI and headers together (REST API
+# Developer Guide, "Status Codes and Error Responses"), and a query travels in the URI. The rest of the request line
+# and the headers (a bearer token among them) take the difference.
+MAX_QUERY_BYTES = 14_000
+# What the custom fields added to one record query may take, so the query and its WHERE clause (a backfill's id list
+# included) still fit in MAX_QUERY_BYTES.
+MAX_ADDED_FIELD_BYTES = 6_000
 
 # Per object, the selected fields that only describe a record (lower case). Every other field is
 # needed to place the record or to link it, so a query is never sent without it.
@@ -147,3 +156,39 @@ def with_fields(soql: str, fields: list[str]) -> str:
     if not extra:
         return soql
     return f"{soql[:cut]}, {', '.join(extra)}{soql[cut:]}"
+
+
+def query_bytes(soql: str) -> int:
+    """``soql``'s length once percent-encoded into the URI (an upper bound: a space may travel as one byte)."""
+    return len(quote(soql, safe=""))
+
+
+def fields_within(fields: list[str], budget: int = MAX_ADDED_FIELD_BYTES) -> list[str]:
+    """The leading ``fields`` whose addition to a SELECT (``, name`` each) takes at most ``budget`` encoded bytes."""
+    out: list[str] = []
+    used = 0
+    for name in fields:
+        used += query_bytes(f", {name}")
+        if used > budget:
+            break
+        out.append(name)
+    return out
+
+
+def id_batches(base_bytes: int, ids: list[str], most: int) -> list[list[str]]:
+    """``ids`` in batches of at most ``most``, each small enough that its quoted IN list, added to a query of
+    ``base_bytes`` encoded bytes, keeps the query within MAX_QUERY_BYTES. A batch holds one id at least."""
+    room = MAX_QUERY_BYTES - base_bytes
+    batches: list[list[str]] = []
+    batch: list[str] = []
+    used = 0
+    for value in ids:
+        cost = query_bytes(f"'{value}',")
+        if batch and (len(batch) >= most or used + cost > room):
+            batches.append(batch)
+            batch, used = [], 0
+        batch.append(value)
+        used += cost
+    if batch:
+        batches.append(batch)
+    return batches

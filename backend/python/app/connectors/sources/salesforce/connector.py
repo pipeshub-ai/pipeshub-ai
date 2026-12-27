@@ -110,7 +110,14 @@ from app.connectors.core.attributes.kit import AttributeKit, DefinitionsUnreadab
 from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.sources.salesforce import custom_fields as salesforce_attributes
 from app.connectors.sources.salesforce.declaration import SALESFORCE_DECLARATION
-from app.connectors.sources.salesforce.soql_fields import DROPPABLE, readable_select, with_fields
+from app.connectors.sources.salesforce.soql_fields import (
+    DROPPABLE,
+    fields_within,
+    id_batches,
+    query_bytes,
+    readable_select,
+    with_fields,
+)
 from app.connectors.sources.salesforce.steps import (
     ACCOUNT_SOQL,
     CASE_SOQL,
@@ -2768,17 +2775,30 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             error_class.log_failure(self.logger, "salesforce.attributes.not_registered", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)
             return
+        fetched = self._fetched_within_query_limit(found.fetched)
         log_event(self.logger, "salesforce.attributes.registered", connector_id=self.connector_id,
                   definitions=len(found.definitions), left_out=found.left_out, restricted=found.restricted,
-                  fetched=len(found.fetched) if entities.SOURCE_ATTRIBUTES_WRITE else 0)
+                  fetched=len(fetched) if entities.SOURCE_ATTRIBUTES_WRITE else 0,
+                  fetched_cut=len(found.fetched) - len(fetched) if entities.SOURCE_ATTRIBUTES_WRITE else 0)
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             return
-        self._attribute_fields = dict(found.fetched)
+        self._attribute_fields = fetched
         self._attribute_definitions = found.definitions
         self._attribute_multi = frozenset(
-            fid for fid, d in found.fetched.items() if d.cardinality is Cardinality.MANY
+            fid for fid, d in fetched.items() if d.cardinality is Cardinality.MANY
         )
         self._attribute_fields_read = True
+
+    @staticmethod
+    def _fetched_within_query_limit(fetched: Dict[str, Any]) -> dict[str, Any]:
+        """The fetched fields each object's record query can carry within the URI limit (``soql_fields``), in the
+        kit's order. One left out is read like a field past the fetched window: no value, and ``building``."""
+        kept: dict[str, Any] = {}
+        for sobject in salesforce_attributes.SOBJECTS:
+            for name in fields_within(salesforce_attributes.selected_fields(fetched, sobject)):
+                fid = salesforce_attributes.qualified_name(sobject, name)
+                kept[fid] = fetched[fid]
+        return kept
 
     def _with_attribute_fields(self, sobject: str, soql: str) -> str:
         """A record step's query with the fetched custom fields of ``sobject`` added: each comes from the same
@@ -4616,20 +4636,16 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self.logger.debug("Tasks pass 1: %d unique", pass1_count)
             return
 
-        parent_ids = list(newly_synced_parent_ids)
-        _BATCH = 500
-        queries: List[str] = []
-        for i in range(0, len(parent_ids), _BATCH):
-            safe_ids = _sanitize_soql_ids_batch(
-                parent_ids[i : i + _BATCH], self.logger, "task backfill",
-            )
-            if not safe_ids:
-                continue
-            ids_clause = "','".join(safe_ids)
-            queries.append(
-                f"{base_tasks_soql} WHERE WhatId IN ('{ids_clause}') "
-                f"ORDER BY LastModifiedDate ASC"
-            )
+        safe_ids = _sanitize_soql_ids_batch(list(newly_synced_parent_ids), self.logger, "task backfill")
+
+        def _backfill_query(ids_clause: str) -> str:
+            return f"{base_tasks_soql} WHERE WhatId IN ('{ids_clause}') ORDER BY LastModifiedDate ASC"
+
+        # The task query carries the custom fields too, so a fixed count of ids could push it past the URI limit.
+        queries: List[str] = [
+            _backfill_query("','".join(batch))
+            for batch in id_batches(query_bytes(_backfill_query("")), safe_ids, 500)
+        ]
 
         supplemental_count = 0
         for q in queries:

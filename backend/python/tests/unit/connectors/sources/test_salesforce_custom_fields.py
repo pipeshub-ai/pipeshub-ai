@@ -8,8 +8,10 @@ import ast
 import contextlib
 import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -185,15 +187,19 @@ def _describe_payload(sobject: str) -> dict[str, Any]:
 
 
 class _Describes:
-    def __init__(self, failing: frozenset[str] = frozenset()) -> None:
+    def __init__(self, failing: frozenset[str] = frozenset(),
+                 extra: dict[str, list[dict[str, Any]]] | None = None) -> None:
         self.failing = failing
+        self.extra = extra or {}
         self.asked: list[str] = []
 
     async def sobject_describe(self, api_version: str, sobject: str) -> SalesforceResponse:
         self.asked.append(sobject)
         if sobject in self.failing:
             return SalesforceResponse(success=False, error="HTTP 503", status_code=503)
-        return SalesforceResponse(success=True, data=_describe_payload(sobject), status_code=200)
+        data = _describe_payload(sobject)
+        data["fields"].extend(self.extra.get(sobject, ()))
+        return SalesforceResponse(success=True, data=data, status_code=200)
 
 
 def _connector(describes: _Describes) -> Any:  # noqa: ANN401
@@ -315,6 +321,73 @@ class TestCoverage:
 
     async def test_no_coverage_is_written_while_values_are_off(self) -> None:
         assert await self._states(complete=True) == {}
+
+
+class TestQueryLength:
+    """REST answers 414 past 16,384 bytes of URI (and 431 past 16,384 of URI and headers): every record query the
+    custom fields join must stay below it, or the whole step fails on every sync."""
+
+    _URI_LIMIT = 16_384
+    # The request line's path before the query, plus room for the headers (a bearer token among them).
+    _OVERHEAD = len("/services/data/v68.0/query/?q=") + 2_000
+
+    @classmethod
+    def _fits(cls, soql: str) -> bool:
+        return len(quote(soql, safe="")) + cls._OVERHEAD <= cls._URI_LIMIT
+
+    @staticmethod
+    def _many(sobject: str, count: int) -> list[dict[str, Any]]:
+        return [{"name": f"{sobject}_Field_With_A_Fairly_Long_Name_{i:03d}__c", "label": f"{sobject} field {i}",
+                 "type": "string", "custom": True} for i in range(count)]
+
+    async def test_the_fetched_fields_fit_one_query_and_the_rest_read_building(self, values_on) -> None:
+        connector = _connector(_Describes(extra={"Opportunity": self._many("Opportunity", 400)}))
+        await connector._load_attribute_fields("59.0")
+        opp = connector._with_attribute_fields(
+            "Opportunity", await connector._readable_soql("59.0", "Opportunity", OPPORTUNITY_SOQL))
+        assert self._fits(opp)
+        selected = set(custom_fields.selected_fields(connector._attribute_fields, "Opportunity"))
+        assert selected and all(name in opp for name in selected)
+        left = [f"Opportunity.{f['name']}" for f in self._many("Opportunity", 400) if f["name"] not in selected]
+        assert left
+        await connector._record_attribute_coverage(complete=True)
+        states = await CoverageStore(connector.config_service).load(ORG, CONN)
+        assert {states[_key(fid)] for fid in left} == {BUILDING}
+        assert {states[_key(f"Opportunity.{name}")] for name in selected} == {INDEXED}
+
+    async def test_a_task_backfill_splits_its_parents_so_each_query_fits(self, values_on) -> None:
+        connector = _connector(_Describes(extra={"Task": self._many("Task", 400)}))
+        await connector._load_attribute_fields("59.0")
+        base = connector._with_attribute_fields("Task", await connector._readable_soql("59.0", "Task", TASK_SOQL))
+        asked: list[str] = []
+
+        async def _pages(api_version: str, q: str, queryAll: bool = False):  # noqa: N803
+            asked.append(q)
+            yield []
+
+        connector._soql_query_paginated = _pages
+        parents = {f"001{i:015d}" for i in range(500)}
+        async for _ in connector._get_updated_task("59.0", 1_000_000, base, parents):
+            pass
+        backfills = [q for q in asked if "WhatId IN" in q]
+        assert backfills and all(self._fits(q) for q in backfills)
+        assert set().union(*(set(re.findall(r"001\d{15}", q)) for q in backfills)) == parents
+
+    async def test_without_custom_fields_a_backfill_still_asks_for_500_parents_at_once(self) -> None:
+        connector = _connector(_Describes())
+        asked: list[str] = []
+
+        async def _pages(api_version: str, q: str, queryAll: bool = False):  # noqa: N803
+            asked.append(q)
+            yield []
+
+        connector._soql_query_paginated = _pages
+        parents = {f"001{i:015d}" for i in range(501)}
+        async for _ in connector._get_updated_task("59.0", 1_000_000, TASK_SOQL, parents):
+            pass
+        backfills = [q for q in asked if "WhatId IN" in q]
+        assert sorted(len(re.findall(r"001\d{15}", q)) for q in backfills) == [1, 500]
+        assert all(self._fits(q) for q in backfills)
 
 
 # ------------------------------------------------------------------- hidden twin on the query side, for any reader
