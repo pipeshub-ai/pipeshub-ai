@@ -101,7 +101,7 @@ tags:
 
       **Who can see which apps**
       - **Members** see and manage only OAuth apps **they created** (`createdBy`). Other members' apps are hidden (not listed; individual operations return not found).
-      - **Org admins** see every OAuth app of their organization (internal and dynamically registered clients excepted), with its creator, and may view, suspend, activate or delete any of them and list or revoke its tokens. Changing an app (`PUT /oauth-clients/{appId}`, `regenerate-secret`, `token-identity`) stays with its creator; an admin gets `404` on someone else's app there, as a member does.
+      - **Org admins** see every OAuth app of their organization (internal and dynamically registered clients excepted), with its creator, and may view, suspend, activate or delete any of them and list or revoke its tokens. An admin may also choose the service account an app's tokens act as (`token-identity`). Changing the app itself (`PUT /oauth-clients/{appId}`, `regenerate-secret`) stays with its creator; an admin gets `404` on someone else's app there, as a member does.
       - **Deleting a user** hands the apps they created to the admin who deleted them, so other people's connections keep working. An app whose own `client_credentials` tokens act as that user (no service account named) is deleted instead, with its tokens.
 
       **Session only**
@@ -45110,9 +45110,12 @@ paths:
         application visible to nobody, since no person can sign in as a
         service account.
 
-        Only the application's creator, who must also be an administrator, may
-        call this. An administrator gets `404` for an application someone else
-        created.
+        Only an administrator may call this. Choosing a service account works
+        for any application of the organization that an administrator can
+        open, whether or not the caller created it. Passing `null`
+        works only on an application the caller
+        created (`404` otherwise). An application of another organization is
+        `404`.
       operationId: setOAuthAppTokenIdentity
       security:
         - bearerAuth: []
@@ -45187,7 +45190,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: No such application created by the caller, or no such service account in this organisation
+          description: No such application in this organisation, or no such service account in it
           content:
             application/json:
               schema:

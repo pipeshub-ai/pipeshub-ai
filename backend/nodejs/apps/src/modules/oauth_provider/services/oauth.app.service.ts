@@ -408,12 +408,20 @@ export class OAuthAppService {
     orgId: string,
     userId: string,
     serviceAccountId: string | null,
+    isAdmin = false,
   ): Promise<OAuthAppResponse> {
     if (!isValidId(appId)) {
       throw new NotFoundError('OAuth app not found');
     }
     const repo = getOAuthAppRepository();
-    const app = await repo.findOwned(orgId, userId, appId);
+    // An administrator chooses an account for anyone's app. Putting an app back on
+    // its creator (null) stays with the creator.
+    const app = await this.findManageable(
+      orgId,
+      userId,
+      isAdmin && serviceAccountId !== null,
+      appId,
+    );
     if (!app) {
       throw new NotFoundError('OAuth app not found');
     }
@@ -460,7 +468,9 @@ export class OAuthAppService {
       });
     }
 
-    const updated = await repo.updateOwned(orgId, userId, appId, {
+    // Writes name the app's creator as its owner; the caller may be an administrator.
+    const ownerId = idOf(app.createdBy);
+    const updated = await repo.updateOwned(orgId, ownerId, appId, {
       tokenIdentityUserId: newIdentity,
     });
     if (!updated) {
@@ -483,7 +493,7 @@ export class OAuthAppService {
       // still carries the old one. Putting the identity back leaves the
       // application as it was rather than half-changed, and the caller is
       // told the change did not happen.
-      await repo.updateOwned(orgId, userId, appId, {
+      await repo.updateOwned(orgId, ownerId, appId, {
         tokenIdentityUserId: previousIdentity,
       });
       throw error;
@@ -1346,11 +1356,11 @@ export class OAuthAppService {
    * administrator any app of the org. Writes after it name `app.createdBy` as
    * the owner, so an administrator's write still targets that exact app.
    *
-   * Only for reading, suspending, activating and deleting. Changing what an app
-   * is (redirect URIs, scopes, knowledge limit, secret, token identity) stays
-   * with its creator: an administrator who could change those on someone
-   * else's app could capture the codes of everyone consenting to it, or mint
-   * tokens that act as its creator.
+   * For reading, suspending, activating, deleting and choosing the account the
+   * app's tokens act as. Changing what an app is (redirect URIs, scopes,
+   * knowledge limit, secret) stays with its creator: an administrator who could
+   * change those on someone else's app could capture the codes of everyone
+   * consenting to it, or mint tokens that act as its creator.
    */
   private findManageable(
     orgId: string,

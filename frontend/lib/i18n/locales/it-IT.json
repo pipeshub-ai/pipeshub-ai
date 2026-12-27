@@ -3179,6 +3179,7 @@
         "saveDisabledInvalid": "Correggi gli errori di convalida prima di salvare.",
         "tabAdvanced": "Avanzate",
         "creatorOnlyNotice": "Solo la persona che ha creato questa app può modificarla. Puoi comunque sospenderla o eliminarla in Avanzate.",
+        "creatorOnlyNoticeAccount": "Solo la persona che ha creato questa app può modificarla. Puoi comunque scegliere il suo account di servizio e sospenderla o eliminarla in Avanzate.",
         "aboutHeading": "Informazioni",
         "aboutHelper": "Usa questo Client ID nei tuoi flussi OAuth.",
         "copyClientIdAria": "Copia client ID",
@@ -3250,6 +3251,7 @@
         "identityAdminOnly": "Solo un amministratore può associare questa applicazione a un account di servizio. Chiedi a uno di farlo.",
         "identityBindAction": "Usa questo account",
         "identityBindRevokes": "Questo revoca i token già emessi dall'applicazione. Tutto ciò che li usa avrà bisogno di un nuovo token.",
+        "identityBindHolder": "Da quel momento, chiunque possieda il client secret di questa applicazione agisce come l'account che scegli.",
         "identityBound": "L'applicazione ora agisce come quell'account di servizio.",
         "identityBindFailed": "Impossibile cambiare l'account di servizio. Riprova tra poco."
       },

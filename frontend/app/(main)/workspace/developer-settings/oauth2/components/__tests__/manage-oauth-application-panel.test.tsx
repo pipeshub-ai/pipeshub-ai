@@ -16,16 +16,19 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/connectors-collections', 
 const getOAuthClient = vi.hoisted(() => vi.fn());
 const updateOAuthClient = vi.hoisted(() => vi.fn());
 const regenerateOAuthClientSecret = vi.hoisted(() => vi.fn());
+const setOAuthClientTokenIdentity = vi.hoisted(() => vi.fn());
+const listServiceAccounts = vi.hoisted(() => vi.fn().mockResolvedValue({ serviceAccounts: [] }));
 vi.mock('../../api', () => ({
   Oauth2Api: {
     getOAuthClient,
     updateOAuthClient,
     getScopes: vi.fn().mockResolvedValue({ scopes: {} }),
     regenerateOAuthClientSecret,
+    setOAuthClientTokenIdentity,
   },
 }));
 vi.mock('../../../../service-accounts/api', () => ({
-  ServiceAccountsApi: { list: vi.fn().mockResolvedValue({ serviceAccounts: [] }) },
+  ServiceAccountsApi: { list: listServiceAccounts },
 }));
 
 import { ManageOAuthApplicationPanel } from '../manage-oauth-application-panel';
@@ -45,7 +48,10 @@ const app = (createdBy: string): OAuthClient => ({
   createdBy,
 });
 
-async function openPanelFor(createdBy: string, { profileLoaded = true } = {}) {
+async function openPanelFor(
+  createdBy: string,
+  { profileLoaded = true, isAdmin = true, grants = app(createdBy).allowedGrantTypes } = {}
+) {
   installBrowserShims();
   useUserStore.setState({
     profile: !profileLoaded ? null : {
@@ -54,12 +60,12 @@ async function openPanelFor(createdBy: string, { profileLoaded = true } = {}) {
       lastName: null,
       fullName: 'Admin',
       email: 'admin@example.com',
-      isAdmin: true,
+      isAdmin,
       avatarUrl: null,
       hasLoggedIn: true,
     },
   });
-  getOAuthClient.mockResolvedValue(app(createdBy));
+  getOAuthClient.mockResolvedValue({ ...app(createdBy), allowedGrantTypes: grants });
   renderInTheme(
     <ManageOAuthApplicationPanel open onOpenChange={() => {}} clientId="a1" onSaved={() => {}} />
   );
@@ -111,6 +117,62 @@ describe('ManageOAuthApplicationPanel for an app someone else created', () => {
     expect(screen.queryByText(text.manageApplication.creatorOnlyNotice)).toBeNull();
     expect(screen.getByText(text.manageApplication.generateSecret)).toBeTruthy();
     expect(nameInput().matches(':disabled')).toBe(false);
+  });
+});
+
+describe('ManageOAuthApplicationPanel, an admin and an app of another person with no service account', () => {
+  const manage = text.manageApplication;
+
+  afterEach(() => {
+    cleanup();
+    setOAuthClientTokenIdentity.mockReset();
+    useUserStore.setState({ profile: null });
+  });
+
+  it('chooses the account for it, and nothing else of the app', async () => {
+    listServiceAccounts.mockResolvedValueOnce({
+      serviceAccounts: [{ id: 's1', fullName: 'Export robot', email: 'robot@example.com', isDisabled: false }],
+    });
+    setOAuthClientTokenIdentity.mockResolvedValue({ ...app(SOMEONE_ELSE), tokenIdentityUserId: 's1' });
+    await openPanelFor(SOMEONE_ELSE, { grants: ['client_credentials'] });
+
+    // The select of the picker, opened from the keyboard: jsdom has no pointer capture.
+    const picker = await screen.findByRole('combobox');
+    expect(picker.matches(':disabled')).toBe(false);
+    // Said before anything is saved: who will be able to act as the chosen account.
+    expect(screen.getByText(manage.identityBindHolder, { exact: false })).toBeTruthy();
+    // The notice does not say "only the creator" about the one thing this administrator can do.
+    expect(screen.getByText(manage.creatorOnlyNoticeAccount)).toBeTruthy();
+    expect(screen.queryByText(manage.creatorOnlyNotice)).toBeNull();
+    fireEvent.keyDown(picker, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Export robot/ }));
+    const use = screen.getByRole('button', { name: manage.identityBindAction }) as HTMLButtonElement;
+    expect(use.matches(':disabled')).toBe(false);
+    fireEvent.click(use);
+
+    await waitFor(() => expect(setOAuthClientTokenIdentity).toHaveBeenCalledWith('a1', 's1'));
+    expect(await screen.findByText(manage.identityBoundNote)).toBeTruthy();
+    // With an account chosen there is no picker, and the notice says so no longer.
+    expect(screen.getByText(manage.creatorOnlyNotice)).toBeTruthy();
+    expect(nameInput().matches(':disabled')).toBe(true);
+    expect(screen.queryByText(manage.generateSecret)).toBeNull();
+  });
+});
+
+describe('ManageOAuthApplicationPanel, a creator who is not an admin', () => {
+  afterEach(() => {
+    cleanup();
+    listServiceAccounts.mockClear();
+    useUserStore.setState({ profile: null });
+  });
+
+  it('is offered no account to choose', async () => {
+    listServiceAccounts.mockClear();
+    await openPanelFor(ME, { isAdmin: false, grants: ['client_credentials'] });
+
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button', { name: text.manageApplication.identityBindAction })).toBeNull();
+    expect(listServiceAccounts).not.toHaveBeenCalled();
   });
 });
 
