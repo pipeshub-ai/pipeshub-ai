@@ -7815,3 +7815,72 @@ class TestAStatusOfARunWhoseRecordLeftItsCopy:
         finally:
             run_copy.end()
         assert doc["indexingStatus"] == "AUTO_INDEX_OFF"
+
+    async def _end_run(self, handler: RecordEventHandler, read: dict[str, Any], *, defer: bool) -> object:
+        """A run that read the record as ``read`` ends it: a rate limit, or its last failure."""
+        run_copy.begin("r1", read)
+        try:
+            if defer:
+                return await handler._defer_for_rate_limit(30.0, record_id="r1", record=read, source="Notion")
+            return await handler._RecordEventHandler__update_document_status(
+                record_id="r1", indexing_status="FAILED", extraction_status="FAILED", completion_seen=(None,))
+        finally:
+            run_copy.end()
+
+    @pytest.mark.parametrize("defer", [True, False])
+    @pytest.mark.parametrize("late", [True, False])
+    async def test_a_record_switched_off_on_the_same_copy_stays_off(self, defer: bool, late: bool) -> None:
+        """``late``: switched off between the handler's last read and its write."""
+        handler = _make_handler()
+        doc = self._stored(handler, indexingStatus="QUEUED")
+        read = dict(doc)
+        gp = handler.event_processor.graph_provider
+        off = {"indexingStatus": "AUTO_INDEX_OFF", "reason": INDEXING_STOPPED}
+        if late:
+            for name in ("update_node_fields_if", "update_node_fields_if_match"):
+                async def off_first(*args: Any, _write: Any = getattr(gp, name)) -> bool:  # noqa: ANN401
+                    doc.update(off)
+                    return await _write(*args)
+                setattr(gp, name, off_first)
+        else:
+            doc.update(off)
+        assert await self._end_run(handler, read, defer=defer) is None
+        assert (doc["indexingStatus"], doc["reason"]) == ("AUTO_INDEX_OFF", INDEXING_STOPPED)
+
+    @pytest.mark.parametrize(("defer", "ends"), [(True, "QUEUED"), (False, "FAILED")])
+    async def test_a_run_asked_for_on_a_switched_off_record_ends_it(self, defer: bool, ends: str) -> None:
+        handler = _make_handler()
+        doc = self._stored(handler, indexingStatus="AUTO_INDEX_OFF")
+        assert await self._end_run(handler, dict(doc), defer=defer) is not None
+        assert doc["indexingStatus"] == ends
+
+    async def test_a_run_from_a_switched_off_record_does_not_end_one_switched_off_after_it_started(self) -> None:
+        handler = _make_handler()
+        doc = self._stored(handler, indexingStatus="AUTO_INDEX_OFF")
+        run_copy.begin("r1", doc)
+        run_copy.status_stored("r1")  # the attempt start
+        try:
+            assert await handler._RecordEventHandler__update_document_status(
+                record_id="r1", indexing_status="FAILED", extraction_status="FAILED") is None
+        finally:
+            run_copy.end()
+        assert doc["indexingStatus"] == "AUTO_INDEX_OFF"
+
+    async def test_the_last_failure_of_a_switched_off_record_gives_its_queued_copies_their_turn(self) -> None:
+        handler = _make_handler()
+        doc = self._stored(handler, origin="UPLOAD", connectorId=None, indexingStatus="QUEUED")
+        handler._trigger_next_queued_duplicate = AsyncMock()
+
+        async def off_during_the_download(*_a: Any, **_k: Any) -> None:  # noqa: ANN401
+            doc.update(indexingStatus="AUTO_INDEX_OFF")
+            raise DocumentProcessingError("download failed")
+
+        handler.config_service.get_config = AsyncMock(return_value={"connectors": {"endpoint": "http://localhost:8088"}})
+        payload = {"recordId": "r1", "virtualRecordId": "old", "orgId": "org-1", "mimeType": "application/pdf", "extension": "pdf",
+                   "is_final_failure": True}
+        with patch("app.services.messaging.kafka.handlers.record.generate_jwt", AsyncMock(return_value="token")), \
+                patch("app.services.messaging.kafka.handlers.record.make_api_call", off_during_the_download), \
+                pytest.raises(DocumentProcessingError):
+            await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
+        assert doc["indexingStatus"] == "AUTO_INDEX_OFF"
+        handler._trigger_next_queued_duplicate.assert_awaited_once()

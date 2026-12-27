@@ -151,6 +151,17 @@ async def test_a_stale_run_does_not_start_an_attempt_on_a_record_that_left() -> 
 
 
 @pytest.mark.usefixtures("no_scope_fence")
+async def test_a_started_attempt_ends_the_run_s_right_over_a_switched_off_record() -> None:
+    graph = _Graph(virtualRecordId="X", indexingStatus="AUTO_INDEX_OFF")
+    graph.write_attempt_start = AsyncMock(return_value=True)
+    processor = EventProcessor(MagicMock(), MagicMock(), graph, MagicMock())
+    run_copy.begin("r1", graph.doc)
+    assert not run_copy.switched_off_since("r1", graph.doc)
+    await processor.mark_record_status({"_key": "r1", "virtualRecordId": "X"}, ProgressStatus.IN_PROGRESS)
+    assert run_copy.switched_off_since("r1", graph.doc)
+
+
+@pytest.mark.usefixtures("no_scope_fence")
 async def test_an_attach_that_fails_after_the_drop_does_not_put_the_old_copy_back() -> None:
     graph = _Graph(virtualRecordId="twin")
     processor = EventProcessor(MagicMock(), MagicMock(), graph, MagicMock())

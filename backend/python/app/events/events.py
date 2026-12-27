@@ -1833,6 +1833,8 @@ class EventProcessor:
                 raise
             # The write landed, so a retry sees the new id and cannot redo this; the failed connector stays not current, and the caller still owes the old id's clean-up.
             self.logger.error("Could not register the records still sharing VRID %s after updating %s: %s", left_vrid, record_id, error_text(e))
+        if success and "indexingStatus" in fields:
+            run_copy.status_stored(record_id)
         if not success:
             self.logger.warning(
                 f"Failed to update record {record_id} fields {tuple(fields)}"

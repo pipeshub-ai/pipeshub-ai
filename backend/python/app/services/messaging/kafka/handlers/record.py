@@ -2087,6 +2087,7 @@ class RecordEventHandler(BaseEventService):
             reason = rate_limited_will_retry(source, plan.not_before_ms, now)
             if not await run_copy.write_while_held(
                 graph, record_id, deferral_updates(plan, reason=reason, record=record, now_ms=now),
+                {"indexingStatus": record.get("indexingStatus")},  # switched off meanwhile, it must not wait for its turn again
             ):
                 return None
         except run_copy.RecordLeftCopy:
@@ -2634,6 +2635,20 @@ class RecordEventHandler(BaseEventService):
             record_id, record.get("virtualRecordId"),
             fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
         )
+
+    async def _release_copies_of_switched_off(self, record_id: str) -> None:
+        """After a last attempt whose failure was not stored: a record switched off meanwhile gets no other delivery, so the copies
+        queued behind it get their turn here. Never raises: the run's own error is on its way out."""
+        try:
+            record = await self.event_processor.graph_provider.get_document(
+                record_id, CollectionNames.RECORDS.value, raise_on_error=True,
+            )
+            if record and record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
+                await self._skip_auto_index_off(record_id, record)
+        except Exception as exc:
+            log_failure(
+                self.logger, "index.queued_copies_release_failed", exc, level=logging.WARNING, include_error_text=False, record_id=record_id,
+            )
 
     async def _end_request_unserved(self, record_id: str, run: RefreshRun | None) -> None:
         """The record's connector is off or gone, so no run will serve the request it holds: it ends here (as it does in the intent
@@ -4292,7 +4307,9 @@ class RecordEventHandler(BaseEventService):
                             )
                             await self._trigger_next_queued_duplicate(record_id, virtual_record_id)
                     elif record is None:
-                        self.logger.warning(f"Record {record_id} not found, skipping duplicate handling")
+                        self.logger.debug("The status of record %s was not written by this run", record_id)
+                        if not store_only:
+                            await self._release_copies_of_switched_off(record_id)
                 else:
                     # Clear IN_PROGRESS so the record stops counting against
                     # concurrency limits while it waits in the broker re-queue.
@@ -4392,7 +4409,8 @@ class RecordEventHandler(BaseEventService):
         newer run of it has indexed meanwhile.
 
         A status given by a run applies only while the record is on the run's copy (``run_copy``). When the record was
-        taken off it and waits for a new copy, ``RecordLeftCopy`` has the event delivered again."""
+        taken off it and waits for a new copy, ``RecordLeftCopy`` has the event delivered again. A record whose indexing was
+        switched off during the run, on the same copy, stays off (None)."""
         record = await self.event_processor.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value
         )
@@ -4432,6 +4450,12 @@ class RecordEventHandler(BaseEventService):
         if (run := run_copy.held(record_id)) is not None:
             run_copy.raise_if_dropped(record_id, record)
             conditions.append(Cond("virtualRecordId", EQ, run.vrid) if run.vrid else Cond("virtualRecordId", IS_NULL))
+            if not store_only_active():  # such a run writes no status
+                if run_copy.switched_off_since(record_id, record):
+                    self.logger.info("Indexing of record %s was switched off while it ran; it stays off", record_id)
+                    return None
+                stored = record.get("indexingStatus")
+                conditions.append(Cond("indexingStatus", EQ, stored) if stored else Cond("indexingStatus", IS_NULL))
         if conditions:
             graph = self.event_processor.graph_provider
             if not all(holds(cond, record) for cond in conditions):
@@ -4444,8 +4468,10 @@ class RecordEventHandler(BaseEventService):
                     run_copy.raise_if_dropped(
                         record_id, await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True) or {},
                     )
-                self.logger.info("Record %s was indexed by a newer run (or is gone); its status is left as it is", record_id)
+                self.logger.info("Record %s was indexed by a newer run, given another status, or is gone; its status is left as it is", record_id)
                 return None
+            if not store_only_active():
+                run_copy.status_stored(record_id)
             self.logger.debug(f"Updated document status for record {record_id}")
             return record
         success = await self.event_processor.graph_provider.update_node(
