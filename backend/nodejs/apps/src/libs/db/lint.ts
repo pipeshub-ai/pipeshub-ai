@@ -10,9 +10,20 @@ export function sqlTag(text: string): string | undefined {
   return TAG_RE.exec(text)?.[1];
 }
 
-// What the server reads as one piece, left to right: comments, strings (E'..' with its backslashes), dollar-quoted text and quoted names.
-const PIECES =
-  /\/\*[\s\S]*?\*\/|--[^\n\r]*|(?<![\w$\u0080-\uffff])(\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$)[\s\S]*?\1|(?<![\w$\u0080-\uffff])[eE]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"/g;
+// What the server reads as one piece, left to right: comments, strings (E'..' with its backslashes, also where it goes on after a line
+// break), dollar-quoted text and quoted names.
+const E_BODY = String.raw`'(?:[^'\\]|\\[\s\S]|'')*'`;
+const NEXT_LINE = String.raw`[ \t\f\v]*(?:--[^\n\r]*)?[\n\r](?:[ \t\n\r\f\v]|--[^\n\r]*[\n\r])*`;
+const NOT_IN_NAME = String.raw`(?<![\w$\u0080-\uffff])`;
+const PIECES = new RegExp(
+  [
+    String.raw`/\*[\s\S]*?\*/|--[^\n\r]*`,
+    String.raw`${NOT_IN_NAME}(\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$)[\s\S]*?\1`,
+    `${NOT_IN_NAME}[eE]${E_BODY}(?:${NEXT_LINE}${E_BODY})*`,
+    `'(?:[^']|'')*'|"(?:[^"]|"")*"`,
+  ].join('|'),
+  'g',
+);
 
 /** Blank out comments and quoted text so keywords inside them do not match. */
 export function stripSql(text: string): string {
@@ -20,7 +31,7 @@ export function stripSql(text: string): string {
     // comments nest on the server, not here: such a text is refused, as no statement starts like this
     if (piece.startsWith('/*')) return piece.includes('/*', 2) ? ';/*' : ' ';
     if (piece.startsWith('--')) return ' ';
-    return piece.startsWith('"') ? '""' : "''";
+    return piece.startsWith('"') ? ' "" ' : "''"; // SET"x" is SET "x"
   });
 }
 
