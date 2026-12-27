@@ -280,10 +280,18 @@ const attachmentRefSchema = z.object({
   source: z.enum(['upload', 'paste-text']).optional(),
 });
 
+/**
+ * Half an emoji, left by a program that cut the text at a fixed length, becomes the replacement character: UTF-8 cannot
+ * hold it, so the search and the model call failed on it.
+ */
+const wellFormed = (text: string): string =>
+  Buffer.from(text, 'utf8').toString('utf8');
+
 /** A chat message's text, the same limit on a new chat and on every follow-up. */
 // Spaces alone are no question: they started a blank chat.
 const chatQuerySchema = z
   .string(messageWhenMissing('Query is required'))
+  .overwrite(wellFormed)
   .max(100000, {
     message: 'Query exceeds maximum length of 100000 characters',
   })
@@ -1479,6 +1487,7 @@ export const enterpriseSearchSearchSchema = z.object({
     query: z
       .string()
       .trim()
+      .overwrite(wellFormed)
       .min(1, { message: 'Search query is required' })
       .max(100000, {
         message: 'Search query exceeds maximum length of 100000 characters',
@@ -1526,6 +1535,7 @@ export const enterpriseSearchRetrieveSchema = z.object({
       // words a missing query gets.
       query: z
         .string()
+        .overwrite(wellFormed)
         .max(100000, {
           message: 'Query exceeds maximum length of 100000 characters',
         })
