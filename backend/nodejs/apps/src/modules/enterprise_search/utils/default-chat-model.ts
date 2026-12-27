@@ -218,7 +218,15 @@ export const fillDefaultChatModel = (container: Container) => {
         delete body.modelProvider;
         delete body.modelFriendlyName;
       }
-      Object.assign(body, model);
+      // Field by field: the model comes from the org's settings, and only these four names are written.
+      body.modelKey = model.modelKey;
+      body.modelName = model.modelName;
+      if (model.modelProvider !== undefined) {
+        body.modelProvider = model.modelProvider;
+      }
+      if (model.modelFriendlyName !== undefined) {
+        body.modelFriendlyName = model.modelFriendlyName;
+      }
     }
     next();
   };

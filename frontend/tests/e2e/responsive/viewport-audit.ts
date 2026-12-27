@@ -166,7 +166,9 @@ function measure(touch: boolean): Measurement {
     for (const el of document.querySelectorAll('button, [role=button], a[href]')) {
       if (!visible(el)) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < 44 || r.height < 44) small.push(name(el));
+      // To a hundredth of a pixel: a 44px control can be measured a float's rounding short (43.9999924).
+      const side = Math.round(Math.min(r.width, r.height) * 100) / 100;
+      if (side < 44) small.push(name(el));
     }
   }
 

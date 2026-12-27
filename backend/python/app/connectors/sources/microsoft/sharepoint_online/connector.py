@@ -1418,7 +1418,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         A site Graph still reads is classed as discovery would class it: the ones the site filter includes are
         returned, to sync with the rest so their access follows SharePoint's, and the others join the excluded ones.
-        A person's OneDrive, which joined when Graph once listed it without its address, is removed.
+        A person's OneDrive, which joined when Graph once listed it without its address, is removed, with its delta tokens:
+        it still exists, so one brought back later must be listed in full.
         On a full sync, which forgets the remembered sites, the stored ones stand in for them. One that could not be
         read goes in ``_unread_site_ids``: the caller keeps it once it knows whether the site filter holds.
         """
@@ -1440,6 +1441,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             personal = read and self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site)
             if gone or personal:
                 self.logger.debug(f"🗑️ Site {site_id} is {'gone at the source' if gone else 'a OneDrive site'}; removing it")
+                if personal:
+                    # Before the delete: a run that stops in between leaves no token behind for the records it removed.
+                    await self._forget_site(site_id)
                 if not await self._delete_stored_group(site_id):
                     keep.add(site_id)  # remembered, so the next run asks Graph and deletes again
                 continue
