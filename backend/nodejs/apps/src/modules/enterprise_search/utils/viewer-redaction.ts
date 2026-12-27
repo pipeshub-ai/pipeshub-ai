@@ -4148,10 +4148,12 @@ export const withMemoryWord = async <R extends object>(
   rows: readonly R[],
   so: CopiedMemories = {},
 ): Promise<R[]> => {
-  if (so.earlier === 'unnamed') return [...rows];
+  // After one that a memory nothing names reached, only an answer whose list says it was given none can still say so.
+  const isSettled = (row: R): boolean =>
+    so.earlier === 'unnamed' && !saysNoneUnnamed(row);
   const labelOf = (row: R): unknown => (row as { label?: unknown }).label;
   const own = await mapWithConcurrency(rows, RUN_JOURNAL_READS, async (row) =>
-    isAnswer(row as ViewerMessage)
+    isAnswer(row as ViewerMessage) && !isSettled(row)
       ? ownMemoryDoubt(row, labelOf(row), async (runId) =>
           memoryReached?.(orgId, runId).catch((error: unknown) => {
             logger.warn('conversation.copy_check_failed', {
