@@ -206,34 +206,33 @@ export async function plainFollowUpContext(
     String(conversation.orgId),
   );
   const [{ history, sourcesGiven }, project] = await Promise.all([
-    (isThreadTurn(req)
-      ? Promise.resolve([])
-      : deps.feed.historyBefore(conversation._id, userRow.seq, {
-          orgId: String(conversation.orgId),
-          withLabels: true,
-        })
-    ).then(async (rows) => {
-      // What the stored history read (FG2): every row before the question, as regenerate reads it.
-      label = historyLabel(rows);
-      const given = await historyForSender(deps, turn, rows);
-      return {
-        history: given,
-        sourcesGiven: await givenWithPicks(
-          deps.appConfig,
-          sender,
-          userRow.appliedFilters,
-          sourcesGivenBy(sender, rows, given, {
-            ownerId: String(conversation.userId),
-            ...(isAgents && { agentKey }),
-            ...(agentChat && { agentChat }),
-          }),
-          {
-            agentChat,
-            sent: searchedScopeOf(req?.body as Record<string, unknown>),
-          },
-        ),
-      };
-    }),
+    deps.feed
+      .historyBefore(conversation._id, userRow.seq, {
+        orgId: String(conversation.orgId),
+        withLabels: true,
+      })
+      .then(async (rows) => {
+        // What the stored history read (FG2): every row before the question, as regenerate reads it.
+        label = historyLabel(rows);
+        const given = await historyForSender(deps, turn, rows);
+        return {
+          history: given,
+          sourcesGiven: await givenWithPicks(
+            deps.appConfig,
+            sender,
+            userRow.appliedFilters,
+            sourcesGivenBy(sender, rows, given, {
+              ownerId: String(conversation.userId),
+              ...(isAgents && { agentKey }),
+              ...(agentChat && { agentChat }),
+            }),
+            {
+              agentChat,
+              sent: searchedScopeOf(req?.body as Record<string, unknown>),
+            },
+          ),
+        };
+      }),
     loadProjectForSession(
       conversation.orgId.toString(),
       conversation.userId.toString(),
@@ -241,7 +240,10 @@ export async function plainFollowUpContext(
       ownerProjectOptions(req, deps, conversation._id),
     ),
   ]);
-  const turns = formatPreviousConversations(history);
+  // A thread's turn is given none of them, nor their files. What the thread says can still repeat them, so its answer
+  // is labelled as made from them.
+  const fromThread = isThreadTurn(req);
+  const turns = fromThread ? [] : formatPreviousConversations(history);
   return {
     // In a chat others read, the earlier answers' text only: what their tools returned is never given again.
     previousConversations: readByOthers(conversation)
@@ -250,6 +252,7 @@ export async function plainFollowUpContext(
     ...(label !== undefined ? { historyLabel: label } : {}),
     sourcesGiven,
     project,
+    ...(fromThread && { aiPayload: { thisRunFilesOnly: true } }),
   };
 }
 

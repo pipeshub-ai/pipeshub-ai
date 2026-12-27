@@ -332,6 +332,35 @@ export function describeAdmissionCases(
     });
   });
 
+  describe('a turn whose host gives it none of the earlier turns of its chat', () => {
+    beforeEach(() => h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const }));
+
+    for (const pinned of [true, false]) {
+      it(pinned ? 'carries nothing of them, in its input, its spec or its history' : 'and one whose host says nothing is given them, as before', async () => {
+        const input = (query: string) => ({ query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } });
+        const first = await h.admit({ input: input('asked webonly') });
+        const claimed = await h.claim(first.run);
+        await h.service.commit({
+          commandId: `complete-${first.run.runId}`,
+          orgId: first.run.orgId,
+          runId: first.run.runId,
+          workerId: 'worker-a',
+          attemptId: claimed.attemptId as string,
+          fence: claimed.fence,
+          events: [],
+          legacyEvents: [],
+          transition: { status: 'completed', outcome: 'answer' },
+          outbox: [],
+        });
+        const next = await h.admit({ sessionId: first.sessionId, input: input('the next question'), ...(pinned && { pinnedHistory: [] }) });
+        await h.claim(next.run);
+        const subject = await h.backend.executionStore.readClaimSubject(next.run.orgId, next.run.runId);
+        const given = JSON.stringify([subject, await admittedHistory(h.backend, next.run)]);
+        expect(given.includes('webonly')).to.equal(!pinned);
+      });
+    }
+  });
+
   describe('SLASH2 C2: the /compact waiting on a session', () => {
     const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
     beforeEach(() => h.setRollout(V2));

@@ -26,6 +26,7 @@ import {
   regenerateAgentAnswers,
   regenerateAnswers,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { threadTurn } from '../../../src/modules/enterprise_search/services/conversation/http/thread-turn';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
@@ -201,7 +202,13 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   };
 
   /** What the AI service is told came before the question `user` asks. */
-  const told = async (how: (typeof ASKS)[number], org: string, user: string, chat: ToldChat, open: string[] = [], reads?: string[]): Promise<Array<{ role: string; content: string }>> => {
+  const told = async (how: (typeof ASKS)[number], org: string, user: string, chat: ToldChat, open: string[] = [], reads?: string[]): Promise<Array<{ role: string; content: string }>> =>
+    (await sentFor(how, org, user, chat, { open, reads })).previousConversations as Array<{ role: string; content: string }>;
+
+  /** All the AI service is sent for the question `user` asks; `channel`: the bot asks it, in a thread there. */
+  const sentFor = async (
+    how: (typeof ASKS)[number], org: string, user: string, chat: ToldChat, { open = [], reads, channel }: { open?: string[]; reads?: string[]; channel?: string },
+  ): Promise<Record<string, unknown>> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
@@ -210,7 +217,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     ai.refuseStream(503, {});
     const deps = turnDeps({ appConfig });
     const [followUp, regenerate] = chat.agentKey ? [addMessageStreamToAgentConversation, regenerateAgentAnswers] : [addMessageStream, regenerateAnswers];
-    const handler = how === 'follow-up' ? followUp(appConfig, deps) : regenerate(appConfig, deps);
+    const answered = how === 'follow-up' ? followUp(appConfig, deps) : regenerate(appConfig, deps);
+    const handler =
+      channel === undefined
+        ? answered
+        : (req: never, response: never, next: never) => (threadTurn(req, response, (() => undefined) as never), (answered as unknown as (...args: never[]) => unknown)(req, response, next));
     const res = new FakeSSEResponse();
     let refused: unknown;
     await inOrg(
@@ -220,7 +231,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           {
             headers: { authorization: 'Bearer token' },
             params: { ...paramsOf(chat), ...(how !== 'follow-up' && { messageId: chat.lastAnswer }) },
-            body: how === 'regenerate' ? {} : { query: 'the next question' },
+            body: how === 'regenerate' ? {} : { query: 'the next question', ...(channel !== undefined && { slackThread: { channel, threadTs: '1792183630.868055' } }) },
             query: {},
             user: { userId: user, orgId: org, email: 'ann@example.com' },
             context: { requestId: 'req-1' },
@@ -232,7 +243,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     );
     expect(refused, 'refused').to.equal(undefined);
     expect(ai.streamCalls, res.body).to.have.length(1);
-    return ai.streamCalls[0]!.body.previousConversations as Array<{ role: string; content: string }>;
+    return ai.streamCalls[0]!.body as Record<string, unknown>;
   };
 
   /** What the model is given of that turn's answer. */
@@ -898,6 +909,62 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(words).to.not.include.members(['heron answered']);
     expect(words).to.not.include.members(['osprey answered']);
   });
+
+  for (const agentKey of [undefined, AGENT])
+    describe(`the Slack bot's next turn in ${agentKey ? "an agent's chat" : 'a chat'} its person also used in the web app`, () => {
+      const file = { recordId: 'rec-webonly', recordName: 'webonly.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'virtual-webonly' };
+      const sent = async (end: 'answered' | 'failed', channel: string): Promise<Record<string, unknown>> => {
+        const org = fx.newId(), ann = fx.newId();
+        const chat = await inOrg(
+          org,
+          async (): Promise<ToldChat> => {
+            const [first, ...rest] = plainTurn('thread', { sourcesRead: { recordIds: [], complete: true } });
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(agentKey ? ofAgent : { sessionType: 'chat' }) } as never,
+              first!,
+            );
+            const [asked, answer] = plainTurn('webonly', {
+              sourcesRead: { recordIds: [READ], complete: true },
+              parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'search', args: { query: 'webonly' }, status: 'success', result: 'webonly result' }],
+            }, { attachments: [file] });
+            const rows = await repo.appendMessages(_id, org, [
+              ...rest,
+              asked!,
+              end === 'answered' ? answer! : ({ ...question('webonly failed'), messageType: 'error' } as NewMessage),
+            ]);
+            return { chatId: _id, lastAnswer: rows.at(-1)!._id, ...(agentKey && { agentKey }) };
+          },
+          ann,
+        );
+        return sentFor('follow-up', org, ann, chat, { open: [READ, file.recordId], channel });
+      };
+
+      for (const end of ['answered', 'failed'] as const) {
+        it(`in a channel is sent nothing of a turn typed there that ${end}, and none of the chat's files`, async () => {
+          const body = await sent(end, 'C0123456789');
+          expect(body.previousConversations).to.deep.equal([]);
+          expect(body.thisRunFilesOnly).to.equal(true);
+          // The label of the answer keeps the ids of what the earlier turns read; the model is not told them.
+          const { sourcesGiven, ...told } = body;
+          expect(sourcesGiven).to.be.an('object');
+          expect(JSON.stringify(told)).to.not.contain('webonly');
+        });
+
+        it(`in a direct message is sent the chat's turns as before, one typed there that ${end} too`, async () => {
+          const body = await sent(end, 'D0123456789');
+          expect(JSON.stringify(body.previousConversations)).to.contain('thread answered').and.to.contain('webonly asked');
+          expect(body).to.not.have.property('thisRunFilesOnly');
+        });
+      }
+
+      it('is still labelled as made from what the earlier answers read, which the thread can repeat', async () => {
+        const channel = await sent('answered', 'C0123456789');
+        sinon.restore();
+        const direct = await sent('answered', 'D0123456789');
+        expect(channel.sourcesGiven).to.deep.equal(direct.sourcesGiven);
+        expect(JSON.stringify(channel.sourcesGiven)).to.contain(READ);
+      });
+    });
 
   for (const how of ASKS)
     describe(`by a ${how}`, () => {

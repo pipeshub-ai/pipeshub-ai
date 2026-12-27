@@ -31,7 +31,11 @@ from app.config.constants.arangodb import (
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.citations import CitationJournal
-from app.harness.engines.inputs import RegistryInputSource, input_listing
+from app.harness.engines.inputs import (
+    RegistryInputSource,
+    input_listing,
+    readable_input,
+)
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
 from app.modules.agents.privacy.sources_read import (
     MAX_SOURCES_READ,
@@ -2193,3 +2197,25 @@ async def test_another_org_s_input_artifact_names_no_source(world: World) -> Non
     report = await world.make([], input_artifacts=[ArtifactVersionPin(artifact_id=foreign, version=1)])
     [entry] = await world.registry.lineage.provenance_of(report)
     assert entry.named_record_ids is None and entry.source_record_ids is None
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_finds_no_file_of_another_run(world: World) -> None:
+    """Not in a listing, by id, by name, nor as an input; what its own run made and what the request picked, it does."""
+    from app.modules.agents.context.told_files import ToldFiles
+
+    earlier, picked = await world.make(["other"], name="earlier.md"), await world.make(["other"], name="picked.md")
+    writer = MAKER.model_copy(update={"run_id": "this-run"})
+    own = await world.registry.register(
+        actor=writer, name="own.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=b"own",
+        conversation_id=CHAT,
+    )
+    told = ToldFiles(this_run_only=True, picked=frozenset({picked}), run_ids=frozenset({"this-run"}))
+    listed = await world.registry.list_for_conversation(actor=writer, conversation_id=CHAT, told=told)
+    assert {f.artifact_id for f in listed} == {picked, own.artifact_id}
+    for ref in (earlier, "earlier.md", "earlier"):
+        with pytest.raises(ArtifactNotFoundError):
+            _ = await world.registry.resolve(actor=writer, ref=ref, conversation_id=CHAT, told=told)
+        assert (await world.registry.resolve(actor=writer, ref=ref, conversation_id=CHAT)).artifact_id == earlier
+    assert (await world.registry.resolve(actor=writer, ref="own.md", conversation_id=CHAT, told=told)).artifact_id == own.artifact_id
+    assert await readable_input(world.registry, writer, InputArtifactRef(earlier), CHAT, told) is None
+    assert await readable_input(world.registry, writer, InputArtifactRef(picked), CHAT, told) is not None

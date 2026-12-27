@@ -229,6 +229,14 @@ def _metadata_at(record: dict, artifact_doc: dict, version: int) -> ArtifactMeta
     })
 
 
+def _of_another_run(told: ToldFiles | None, artifact_doc: Mapping[str, Any], version: int) -> bool:
+    """Whether `told` keeps the run to its own files and `version` of this one is not known to be its own, nor picked."""
+    if told is None or not told.this_run_only or (artifact_doc.get("_key") or artifact_doc.get("id")) in told.picked:
+        return False
+    writer = artifact_version_writer(dict(artifact_doc), version)
+    return writer is None or writer.run_id not in told.run_ids
+
+
 def _without_first(metadata: ArtifactMetadata) -> ArtifactMetadata:
     """`metadata` for someone who may not be given the first version: without what was written with that one."""
     name = neutral_name(metadata.mime_type)
@@ -928,13 +936,15 @@ class ArtifactRegistryService:
     async def is_untold(self, told: ToldFiles | None, artifact: str | Mapping[str, Any], version: int) -> bool:
         """Whether the run may not be given what is in `version` of the file (`untold_versions`), its name being the first
         version's. What this run made itself of sources it can't all name holds nothing it was not given."""
-        if told is None or told.read_as is None:
+        if told is None or (told.read_as is None and not told.this_run_only):
             return False
         artifact_doc: Mapping[str, Any] = (
             await self._graph_provider.get_document(artifact, CollectionNames.ARTIFACTS.value, raise_on_error=True) or {}
             if isinstance(artifact, str) else artifact
         )
         artifact_id = str(artifact_doc.get("_key") or artifact_doc.get("id") or "")
+        if _of_another_run(told, artifact_doc, version):
+            return True
         hidden = (await self.untold_versions(told, [artifact_doc])).get(artifact_id, ())
         made = {entry.version: entry for entry in parse_provenance(artifact_id, artifact_doc.get("provenance"))}
 
@@ -963,7 +973,7 @@ class ArtifactRegistryService:
             return None
         # The name shown is the first version's.
         hidden = (untold or {}).get(artifact_id, ())
-        if served in hidden or 1 in hidden:
+        if served in hidden or 1 in hidden or _of_another_run(told, artifact_doc, served):
             return None
         # A listing names it; the reminder puts that name in front of a model.
         _note_read(artifact_id, artifact_doc, served, record)

@@ -109,6 +109,7 @@ import {
   MAX_ATTACHMENTS_PER_QUESTION,
   resolveThreadUserLabels,
   inferThreadMessageSpeaker,
+  threadMessageText,
   threadHasOtherParticipants,
   formatUntrustedThreadContextQuery,
   removeContinuousDuplicateMarkdownLinks,
@@ -140,7 +141,9 @@ async function buildThreadContextualQuery(
 ): Promise<string> {
   const contextLines = await Promise.all(
     priorMessages.map(async (message) => {
-      const withoutActivity = stripSlackActivityTimeline(message.text || "");
+      const withoutActivity = stripSlackActivityTimeline(
+        threadMessageText(message, botUserId),
+      );
       const normalizedText = await resolveMentionsInText(
         withoutActivity,
         typedClient,

@@ -77,6 +77,7 @@ export interface SlackMessagePayload {
   user?: string;
   files?: unknown[];
   text?: string;
+  blocks?: unknown[];
   thread_ts?: string;
   ts: string;
   channel?: string;
@@ -219,6 +220,9 @@ export const DEFAULT_SLACK_ERROR_MESSAGE = "Something went wrong! Please try aga
 export const MAX_USER_VISIBLE_ERROR_LENGTH = 320;
 export const SLACK_BACKEND_TROUBLE_MESSAGE =
   "PipesHub is having trouble right now. Try again in a minute.";
+/** The web app's words for the same refusal (`chatStream.admission.runActive`). */
+export const RUN_ACTIVE_MESSAGE =
+  "The agent is still working on this conversation. Wait for it to finish, or stop it, then try again.";
 export const STREAM_FAILURE_MESSAGE =
   "I ran into an issue while streaming the response. Please try again.";
 export const BACKEND_STREAM_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -638,6 +642,7 @@ export function readMessageFromObject(value: unknown): string | null {
   }
 
   const record = value as Record<string, unknown>;
+  if (record.code === "RUN_ACTIVE") return RUN_ACTIVE_MESSAGE;
   const directKeys = ["message", "error", "detail", "reason", "msg"] as const;
 
   for (const key of directKeys) {
@@ -2022,6 +2027,30 @@ export function inferThreadMessageSpeaker(
   }
   return "User";
 }
+
+/** What a block shows, as text: its own text and that of every part of it, in order. */
+const blockText = (part: unknown): string => {
+  if (Array.isArray(part)) return part.map(blockText).join('');
+  if (part === null || typeof part !== 'object') return '';
+  return Object.entries(part)
+    .map(([key, value]) =>
+      key === 'text' && typeof value === 'string' ? value : blockText(value),
+    )
+    .join('');
+};
+
+/**
+ * What a thread's message says. This bot posts its finished answers as blocks with no text beside them, so an answer
+ * of its own without one is read from its blocks.
+ */
+export const threadMessageText = (
+  message: SlackMessagePayload,
+  botUserId: string | undefined,
+): string =>
+  message.text ||
+  (isSet(botUserId) && message.user === botUserId
+    ? (message.blocks ?? []).map(blockText).filter(Boolean).join('\n')
+    : '');
 
 export async function resolveThreadUserLabels(
   typedClient: TypedSlackClient,
