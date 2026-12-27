@@ -1905,6 +1905,10 @@ export async function buildFinalSlackChunks(
         continue;
       }
       const slackMrkdwn = markdownToSlackMrkdwn(segment.content);
+      // Slack refuses a section with no text, and a heading of only #s converts to none.
+      if (slackMrkdwn.trim().length === 0) {
+        continue;
+      }
       const markdownBlocks = [{
         "type": "section",
         "text": {
@@ -1918,6 +1922,14 @@ export async function buildFinalSlackChunks(
     }
 
     combinedBlocks.push(...buildSlackTableBlocksFromMarkdownSegment(segment));
+  }
+
+  if (combinedBlocks.length === 0 && answerBody.trim()) {
+    // Both senders need a block: to end a live stream, and so the person is not left without a reply.
+    combinedBlocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: 'The answer has no text to show.' },
+    });
   }
 
   return splitSlackBlocksByLimit(combinedBlocks);
