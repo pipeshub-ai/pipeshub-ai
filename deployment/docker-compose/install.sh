@@ -87,11 +87,26 @@ _ENV_REF_DEFAULT='^\{([A-Za-z_][A-Za-z0-9_]*)(:?)-([A-Za-z0-9_.:/@%+=,-]*)\}(.*)
 # readings differ on is left to that code.
 _ENV_OWN_KEYS=" MONGO_APP_PASSWORD MONGO_APP_USERNAME ARANGO_APP_PASSWORD ARANGO_APP_USERNAME ARANGO_FENCER_PASSWORD NEO4J_MIGRATOR_PASSWORD PIPESHUB_LOCAL_LLM_URL LOCAL_LLM_API_KEY LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODELS_DIR "
 
+# The one rule against a file reaching what reads it: a line with one of these names is never assigned in this shell.
+# These are every variable the loading code uses, and those of bash's own that change how it reads or what it runs.
+# Compose reads the file itself, and a later line can still use the value (_ENV_KEPT). installer_day2_test.sh takes the
+# names from the code and fails when one is missing.
+_ENV_LOADER_NAMES=" _ea_filter _ea_project _ed_c _ed_out _ed_s _ee_colon _ee_default _ee_has _ee_kv _ee_name _ee_out _ee_s _ee_value \
+_ENV_CONTROL _ENV_FILE_VALUES _ENV_KEPT _ENV_LOADER_NAMES _ENV_NUMBERS _ENV_OWN_KEYS _ENV_PLAIN_BAD _ENV_REF \
+_ENV_REF_BRACED _ENV_REF_DEFAULT _ENV_SEEN _ENV_SHELL_NAMES _ENV_SWITCHES _ENV_TILDE _ENV_UNQUOTED _env_value \
+_ENV_WIDE_BLANKS _le_at _le_blank _le_body _le_export _le_file _le_head _le_key _le_line _le_mode _le_more _le_n \
+_le_quote _le_rest _le_tail _le_why _name BASH_ENV BASH_REMATCH ENV IFS LC_ALL "
+# Settings used as numbers, and bash's integers, which run what an assigned expression holds: a[$(command)] is one. A
+# line that is not a whole number is not assigned either.
+_ENV_NUMBERS=" ENGINES_DOCTOR_WAIT_SECS HEALTH_WAIT_SECS QDRANT_STEP_READY_SECS SANDBOX_BROKER_WAIT_SECS HISTCMD \
+MAILCHECK OPTIND RANDOM SECONDS SRANDOM "
+_ENV_KEPT=()
+
 # Sets $_env_value with $name, ${name} and ${name:-default} filled in. A name is taken only if an earlier line set it
 # (_ENV_SEEN), or it is HOME or USER: anything else may be the shell's own, or differ from one run to the next. Fails
 # for that, and for any other use of $.
 _env_expand() { # args: text
-  local _ee_s="$1" _ee_out="" _ee_name _ee_value _ee_colon _ee_default _ee_has
+  local _ee_s="$1" _ee_out="" _ee_name _ee_value _ee_colon _ee_default _ee_has _ee_kv
   while [[ "$_ee_s" == *\$* ]]; do
     _ee_out+="${_ee_s%%\$*}"; _ee_s="${_ee_s#*\$}"; _ee_has=false; _ee_colon=""; _ee_default=""
     if [[ "$_ee_s" =~ $_ENV_REF_BRACED || "$_ee_s" =~ $_ENV_REF ]]; then
@@ -104,7 +119,12 @@ _env_expand() { # args: text
     [[ "$_ENV_SHELL_NAMES" != *" $_ee_name "* && "$_ee_name" != BASH* ]] || return 1
     [[ "$_ENV_SEEN" == *" $_ee_name "* || "$_ee_name" == HOME || "$_ee_name" == USER ]] || return 1
     # printenv, not ${!name}: this shell's own variables are not Compose's to see.
-    if _ee_value="$(printenv "$_ee_name")"; then
+    # A name this shell is never given has its value in _ENV_KEPT.
+    _ee_value=""; _ee_kv=""
+    for _ee_kv in ${_ENV_KEPT[@]+"${_ENV_KEPT[@]}"}; do
+      [[ "${_ee_kv%%=*}" != "$_ee_name" ]] || _ee_value="=${_ee_kv#*=}"
+    done
+    if [[ -n "$_ee_value" ]] && _ee_value="${_ee_value#=}" || _ee_value="$(printenv "$_ee_name")"; then
       [[ -n "$_ee_value" || -z "$_ee_colon" ]] || _ee_value="$_ee_default"
     else
       $_ee_has || return 1
@@ -140,35 +160,56 @@ _env_advice() { # args: file key
   printf '  Write what it shows as %s='\''value'\''. If it has a '\'' in it, write %s="value" with \\$ for $, \\" for " and \\\\ for \\. A value with both a '\'' and a backtick cannot be written so that both read it alike: change it in the service first.\n' "$2" "$2"
 }
 
-# What the installer runs as a command, evals or decides by. A file it loads may name one (a later line can use the value,
+# What the installer runs as a command, evals, decides by or puts in arithmetic. A file it loads may name one (a later line can use the value,
 # and Compose reads the file), but never sets it. installer_day2_test.sh checks this list against the script.
-_ENV_SWITCHES="BANNER_IN_CLONE CONTAINER_HEALTHY DETECTED_ARANGO DETECTED_ETCD DETECTED_KAFKA DETECTED_NEO4J DETECTED_POSTGRES \
-DO_CUSTOMIZE ENGINES_CHECK_BROKER_AFTER_LAUNCH ENGINES_ENV_CHANGED ENGINES_ONLY ENGINES_REQUESTED ENV_EXISTS \
-ETCD_CAN_GO ETCD_COPY_PENDING FLAG_ADD_CLAUDE_CODE FLAG_ALLOW_HTTP FLAG_BUILD FLAG_DELETE_POSTGRES \
-FLAG_DISABLE_ENGINES FLAG_DOCTOR FLAG_ENABLE_ENGINES FLAG_INSTALL_GVISOR FLAG_JSON FLAG_LOGS FLAG_NO_PULL \
-FLAG_PRINT_ENV_ONLY FLAG_RECONFIGURE FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR \
-FLAG_STATUS FLAG_STOP FLAG_SUPPORT_BUNDLE FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES GVISOR_RUNSC_REGISTERED \
-INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MONGO_RSEQ_HEAL_TRIED READY REDIS_AOF_HEAL_TRIED \
-REPLACE_OVERRIDES SKIP_WIZARD _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS _KEEP_VERSION _STOP_ONLY \
-_USE_BUILD _bind_kept _cached _ee_has _engines_app_ok _engines_app_running _engines_broker_registry_differs \
-_engines_broker_started _engines_migrated _engines_plane_changed _engines_plane_down _has_arango _has_neo4j \
-_is_tty _keep_pg _le_export bad do_backup docker_ok found guessed have marked_here mongo_tuned ok"
+_ENV_SWITCHES="BANNER_IN_CLONE CHECK_EVERY CONTAINER_HEALTHY CRASH_LOOP_THRESHOLD DESIRED_PORT DETECTED_ARANGO DETECTED_ETCD \
+DETECTED_KAFKA DETECTED_NEO4J DETECTED_POSTGRES DO_CUSTOMIZE ELAPSED ENGINES_CHECK_BROKER_AFTER_LAUNCH \
+ENGINES_ENV_CHANGED ENGINES_ONLY ENGINES_REQUESTED ENV_EXISTS ETCD_CAN_GO ETCD_COPY_PENDING \
+FLAG_ADD_CLAUDE_CODE FLAG_ALLOW_HTTP FLAG_BUILD FLAG_DELETE_POSTGRES FLAG_DISABLE_ENGINES FLAG_DOCTOR \
+FLAG_ENABLE_ENGINES FLAG_INSTALL_GVISOR FLAG_JSON FLAG_LOGS FLAG_NO_PULL FLAG_PRINT_ENV_ONLY FLAG_RECONFIGURE \
+FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR FLAG_STATUS FLAG_STOP FLAG_SUPPORT_BUNDLE \
+FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_GB FREE_KB GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
+INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
+MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
+REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
+_APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
+_KEEP_VERSION _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
+_bind_kept _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
+_engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
+_engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
+_has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _llm_mem_mb _mem_bytes \
+_mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count bytes \
+count cp cpus derived distinct do_backup docker_ok elapsed floor_mb found free from from_minor guessed have hex \
+hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need ok poll rc \
+reply rerank restarts rocksdb skip st started status target target_minor text timeout total wait waited x y"
 
 # Exports the file's values. A line that cannot be taken stops the run, naming the line and the key and never the value;
 # "lenient" (for stopping and removing, which only need Compose to read the project) leaves such a line to Compose, and
 # "append" reads a file whose lines follow the last one's.
+# The values the files gave to the installer's switches, for a later line of an appended file to use.
+_ENV_FILE_VALUES=()
+
 load_env_file() { # args: file [lenient|append]
   local LC_ALL=C _name
-  [[ "${2:-}" == append ]] || _ENV_SEEN=" "
-  # The installer's switches are what they were before the file. Kept in the positional parameters, which no line of the
-  # file can reach.
+  [[ "${2:-}" == append ]] || { _ENV_SEEN=" "; _ENV_KEPT=(); }
+  # The installer's switches are what they were before the file; what the file says of them is for its references and
+  # for Compose. Kept in the positional parameters, which no line of the file can reach.
   set -- "$1" "${2:-}"
   for _name in $_ENV_SWITCHES; do
     if [[ -n "${!_name+x}" ]]; then set -- "$@" "$_name=${!_name}"; else set -- "$@" "$_name"; fi
   done
+  [[ "$2" != append ]] || for _name in ${_ENV_FILE_VALUES[@]+"${_ENV_FILE_VALUES[@]}"}; do export "${_name?}"; done
   if _env_read "$1" "$2"; then set -- read "$@"; else set -- refused "$@"; fi
+  _ENV_FILE_VALUES=()
+  for _name in $_ENV_SWITCHES; do
+    [[ "$_ENV_SEEN" != *" $_name "* ]] || _ENV_FILE_VALUES+=("$_name=${!_name-}")
+  done
   for _name in "${@:4}"; do
     case "$_name" in *=*) printf -v "${_name%%=*}" '%s' "${_name#*=}" ;; *) unset "$_name" ;; esac
+  done
+  # Compose prefers an exported value to --env-file's, and the installer's own is not what the file says.
+  for _name in $_ENV_SWITCHES; do
+    [[ "$_ENV_SEEN" != *" $_name "* ]] || export -n "${_name?}"
   done
   [[ "$1" == read ]] || die_env
 }
@@ -258,8 +299,16 @@ _env_read() { # args: file [lenient|append]
     fi
     # bash does not let these be set.
     case "$_le_key" in UID|EUID|PPID|SHELLOPTS|BASHOPTS|BASH_VERSINFO) continue ;; esac
-    export "$_le_key=$_env_value"
     _ENV_SEEN+="$_le_key "
+    if [[ "$_ENV_LOADER_NAMES" == *" $_le_key "* ]]; then _ENV_KEPT+=("$_le_key=$_env_value"); continue; fi
+    if [[ "$_ENV_NUMBERS" == *" $_le_key "* ]]; then
+      _ENV_KEPT+=("$_le_key=$_env_value")
+      if [[ -n "$_env_value" && ! "$_env_value" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+        printf '! %s line %s: %s is not a whole number, so the installer uses its default.\n' "$_le_file" "$_le_at" "$_le_key" >&2
+        continue
+      fi
+    fi
+    export "$_le_key=$_env_value"
   done 9<"$_le_file"
 }
 die_env() { printf 'Nothing was changed.\n' >&2; exit 1; }
@@ -275,6 +324,7 @@ INSTALLER_VERSION="1.0.0"
 ETCD_COPY_PENDING=false
 ETCD_CAN_GO=false
 ENGINES_ONLY=false
+_bind_kept=false
 # The operator's security-profile request (ADR-OPS-07), read before an .env is sourced over it.
 PIPESHUB_HARDENED_REQUESTED="${PIPESHUB_HARDENED-}"
 
@@ -2162,25 +2212,52 @@ derive_compose_profiles() {
   (IFS=','; echo "${p[*]}")
 }
 
+# The key-value store a store record names, or nothing where the app would not take the record (store-record.ts): no
+# final newline, no format line first, a newer format, or a value that names no store. Its names are the app's; the last
+# line of a key counts.
+record_kv_store() { # args: file
+  [[ -s "$1" && -z "$(tail -c 1 "$1")" ]] || return 0
+  awk '
+    function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+    NR == 1 { if ($0 !~ /^format=[0-9]+[[:space:]]*$/ || substr($0, 8) + 0 > 1) bad = 1; next }
+    { at = index($0, "="); if (at > 1) value[trim(substr($0, 1, at - 1))] = trim(substr($0, at + 1)) }
+    END {
+      names["documents"] = " mongo postgres "
+      names["graph"] = " arangodb neo4j postgres "
+      names["vectors"] = " qdrant opensearch redis pgvector "
+      names["key-value"] = " redis postgres etcd "
+      for (kind in names)
+        if (kind in value && (value[kind] ~ /[[:space:]]/ || index(names[kind], " " value[kind] " ") == 0 || value[kind] == "")) bad = 1
+      if (!bad && "key-value" in value) print value["key-value"]
+    }' "$1"
+}
+
 # The key-value store this install last ran on, from its store record; nothing when no record can be read. The app
 # writes the record to the data volume once an etcd install's settings are in Redis.
 recorded_kv_store() {
-  local id file volume="${PROJECT_NAME}_pipeshub_data" image
+  local id file volume="${PROJECT_NAME}_pipeshub_data" image reader
   file="$(mktemp)" || return 0
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || id=""
-  # From the app's container, running or not: this starts nothing. Without one, from the volume with the image .env
-  # names, except under --print-env-only, which starts no container.
+  # From the app's container, running or not. Without one, through a container made from the image .env names and never
+  # started, so nothing from an image whose signature is not checked yet runs; none is made under --print-env-only.
   if [[ -z "$id" ]] || ! docker cp "${id}:/data/pipeshub/stores.record" "$file" >/dev/null 2>&1; then
     : >"$file"
     image="${_PRE_APP_PIN:-${_PRE_IMAGE:-pipeshubai/pipeshub-ai}:${_PRE_TAG:-latest}}"
     if ! ${FLAG_PRINT_ENV_ONLY:-false} && volume_exists "$volume"; then
-      docker run --rm --pull=never --network none -v "${volume}:/data:ro" --entrypoint cat "$image" \
-        /data/stores.record >"$file" 2>/dev/null || : >"$file"
+      # nocopy: Docker would fill an empty volume from the image, read-only or not. Named, so that one a stopped run left
+      # behind, which would hold the volume, is removed by the next read.
+      reader="${PROJECT_NAME}-store-record-reader"
+      docker rm -v "$reader" >/dev/null 2>&1 || true
+      trap 'docker rm -v "$reader" >/dev/null 2>&1; builtin exit 130' INT TERM HUP
+      if docker create --name "$reader" --pull=never --network none -v "${volume}:/data:ro,nocopy" "$image" >/dev/null 2>&1; then
+        docker cp "${reader}:/data/stores.record" "$file" >/dev/null 2>&1 || : >"$file"
+        docker rm -v "$reader" >/dev/null 2>&1 || true
+      fi
+      trap - INT TERM HUP
     fi
   fi
-  # Read as the app reads it: blanks and CR trimmed, and the last line of a key counts.
-  sed -n 's/^[[:space:]]*key-value[[:space:]]*=[[:space:]]*//p' "$file" | sed 's/[[:space:]]*$//' | sed -n '$p'
+  record_kv_store "$file"
   rm -f "${file:?}"
 }
 
@@ -2217,7 +2294,8 @@ etcd_copy_state() {
 }
 
 say_etcd_can_go() {
-  info "Your settings are in Redis, so etcd is no longer needed. To remove its container (the volume ${PROJECT_NAME}_etcd_data is kept):"
+  info "PipesHub runs on Redis and no longer needs etcd; the next run does not start it. Before you remove its container, sign in and check that your settings (AI models, connectors) are there."
+  info "To remove it (the volume ${PROJECT_NAME}_etcd_data is kept either way):"
   info "  docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} --profile kv-etcd rm -sf etcd"
 }
 
