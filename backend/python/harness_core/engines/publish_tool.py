@@ -86,8 +86,8 @@ def unchanged(path: str) -> McpResult:
 def refused(path: str, reason_code: str) -> McpResult:
     if reason_code == ArtifactNotFinished.reason_code:
         return McpResult(
-            f"{path} is stored, but could not be read back to finish it. It is finished with the turn's next save or "
-            "when the turn ends: do not write it again.",
+            f"{path} is stored, but could not be finished: only its owner is shown it until a changed version of it is "
+            "saved.",
             is_error=False,
             disposition="executed",
             retryable=False,

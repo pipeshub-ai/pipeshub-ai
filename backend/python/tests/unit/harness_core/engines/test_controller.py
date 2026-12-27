@@ -460,27 +460,46 @@ async def test_ct6_a_draft_that_cannot_be_read_at_the_end_is_told_and_the_turn_e
     assert sorted(c.name for c in cards if c.lifecycle == "final") == ["b.md", "c.md"]
 
 
-@pytest.mark.parametrize("failures", [1, 2, 9])
-async def test_ct6_a_draft_stored_and_not_finished_is_finished_by_the_turns_end_or_told_as_stored(
-    world: World, monkeypatch: pytest.MonkeyPatch, failures: int,
+async def test_ct6_a_draft_stored_and_not_finished_is_told_as_stored_and_the_turn_ends_as_it_did(
+    world: World, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     record, tried = world.artifacts.record_provenance, 0
 
-    async def away(*args: object) -> None:
+    async def away_once(*args: object) -> None:
         nonlocal tried
         tried += 1
-        if tried <= failures:
+        if tried == 1:
+            raise ArtifactNotFinished("down")
+        await record(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(world.artifacts, "record_provenance", away_once)
+    outcome = await world.controller.run_turn(world.run(), task(0, "write out/a.md one\nwrite out/b.md two\nsay ok"))
+    assert (outcome.reason, outcome.final_text) == ("completed", "ok")
+    assert [(r.path, r.reason_code) for r in outcome.refused_outputs] == [("a.md", "artifact_not_finished")]
+    cards = [(c.name, c.lifecycle) for c in (await world.publications.history(world.run().binding)).cards]
+    assert cards == [("b.md", "draft"), ("b.md", "final")]
+    answer = refused_output("a.md", "artifact_not_finished")
+    assert not answer.is_error and "is stored" in answer.text and "not published" not in answer.text
+
+
+async def test_ct6_a_file_not_finished_is_no_longer_told_so_once_a_later_save_of_it_is(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record, failing = world.artifacts.record_provenance, True
+
+    async def away(*args: object) -> None:
+        nonlocal failing
+        if failing:
+            failing = False
             raise ArtifactNotFinished("down")
         await record(*args)  # type: ignore[arg-type]
 
     monkeypatch.setattr(world.artifacts, "record_provenance", away)
-    outcome = await world.controller.run_turn(world.run(), task(0, "write out/a.md one\nsay ok"))
-    assert (outcome.reason, outcome.final_text) == ("completed", "ok")
-    told = [(r.path, r.reason_code) for r in outcome.refused_outputs]
-    cards = [c.lifecycle for c in (await world.publications.history(world.run().binding)).cards]
-    assert (told, cards) == (([("a.md", "artifact_not_finished")], []) if failures == 9 else ([], ["draft", "final"]))
-    answer = refused_output("a.md", "artifact_not_finished")
-    assert not answer.is_error and "is stored" in answer.text and "not published" not in answer.text
+    prompt = 'write out/a.md one\ntool lookup {"q": "z"}\nwrite out/a.md two\nsay ok'
+    outcome = await world.controller.run_turn(world.run(), task(0, prompt))
+    assert (outcome.reason, outcome.refused_outputs) == ("completed", ())
+    cards = [(c.name, c.lifecycle) for c in (await world.publications.history(world.run().binding)).cards]
+    assert cards == [("a.md", "draft"), ("a.md", "final")]
 
 
 async def _bash(sandbox: FakeSandboxHandle, workdir: str, command: str) -> ToolOutcome:

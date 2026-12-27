@@ -1239,12 +1239,6 @@ class _Turn:
             if log:
                 self.log.warning("engine.output.refused", reasonCode=refusal.reason_code)
 
-    def record_finished(self, paths: Iterable[str]) -> None:
-        """An output told as stored and not finished is not one any more."""
-        finished = {OutputRefusal(path, ArtifactNotFinished.reason_code) for path in paths}
-        self.refused = [refusal for refusal in self.refused if refusal not in finished]
-        self._seen_refusals -= finished
-
     async def _publish(self, manifest: WorkspaceManifest, outputs: list[OutputFile]) -> None:
         if not outputs:
             return
@@ -1256,7 +1250,9 @@ class _Turn:
             derivation=self.run.derivation(),
         )
         self.published.extend(report.published)
-        self.record_finished(p.path for p in report.published)
+        # Told as stored and not finished before: a version of it is, now.
+        done = {OutputRefusal(p.path, ArtifactNotFinished.reason_code) for p in report.published}
+        self.refused, self._seen_refusals = [r for r in self.refused if r not in done], self._seen_refusals - done
         # The publisher logs its own refusals.
         self.record_refusals(OutputRefusal(r.path, r.reason_code) for r in report.refused)
         await afailpoint("engine.turn.after_publish")
@@ -2454,7 +2450,6 @@ class EngineController:
             )
             checkpoint = await self._checkpoint(turn)
         if settled is not None:
-            turn.record_finished(card.name for card in settled.settled)
             turn.record_refusals(OutputRefusal(r.path, r.reason_code) for r in settled.refused)
         turn.log.info(
             "engine.turn.finished",

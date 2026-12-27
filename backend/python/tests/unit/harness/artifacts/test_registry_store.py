@@ -619,19 +619,12 @@ async def test_whichever_read_of_one_file_fails_only_that_file_is_left_and_the_r
             assert [files.stored(name) for name in NAMES] == [(1, "PUBLISHED", [1])] * 3
         else:
             assert others == [whole, whole], first
-        # The reads are back: the run's next step finishes the file, and nothing is left open.
-        if act == "save a draft":
-            if refused == unread:
-                assert (await files.save("last", draft=True)).refused == ()
-            else:
-                assert (await files.save("other", draft=True, names=("d.md",))).refused == ()
-            assert files.stored("a.md") == whole, first
-        elif act in ("save", "publish pending"):
-            if refused == unread:
-                assert (await files.save("last")).refused == ()
-            else:
-                assert (await files.publisher.finalize(binding())).refused == ()
-            assert files.stored("a.md") == whole, first
+        # The reads are back: the same step again finishes the file, and nothing is left open.
+        if act in ("save", "save a draft", "publish pending"):
+            again = await files.act(act)
+            assert again is not None and again.refused == ()
+            # A version already there as final is not made a draft again.
+            assert files.stored("a.md") in ((whole,) if act != "save a draft" else (whole, (newest, "PUBLISHED", whole[2]))), first
         elif act == "finalize":
             left = [card.name for card in (await files.publisher.finalize(binding())).settled]
             assert left == [path for path, _ in refused] and files.stored("a.md") == whole, first
@@ -668,28 +661,118 @@ async def test_a_storage_outage_ends_the_call_and_the_next_one_goes_on(monkeypat
     assert [files.stored(name) for name in NAMES] == [(newest, "PUBLISHED", list(range(1, newest + 1)))] * 3
 
 
-@pytest.mark.parametrize(("failures", "left"), [(2, 0), (3, 0), (9, 2)])
-async def test_a_newer_save_of_a_file_never_goes_under_the_one_before_it(
-    monkeypatch: pytest.MonkeyPatch, failures: int, left: int,
-) -> None:
-    """The first save is stored and not finished; it is finished, or waited for, before the next one is written."""
+def unfinished(patch: pytest.MonkeyPatch) -> None:
+    """Every version is stored, and what it was made from is not."""
     from harness_core.artifacts.errors import ArtifactNotFinished
 
+    async def away(*_: object) -> None:
+        raise ArtifactNotFinished("down")
+
+    patch.setattr(RegistryArtifactStore, "record_provenance", away)
+
+
+def holds(files: ThreeFiles, name: str, text: str) -> bool:
+    (doc,) = [doc for doc in files.world.graph.nodes["artifacts"].values() if doc["name"] == name]
+    return doc["contentHash"].removeprefix("sha256:") == sha256(text.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("draft", [False, True])
+@pytest.mark.parametrize("then", ["finalize", "discard", "save"])
+async def test_a_version_not_finished_is_never_put_over_a_newer_one_of_another_writer(
+    monkeypatch: pytest.MonkeyPatch, then: str, draft: bool,
+) -> None:
     files = ThreeFiles(served(registry_world(), monkeypatch), told=False)
-    record, tried = RegistryArtifactStore.record_provenance, 0
+    with monkeypatch.context() as down:
+        unfinished(down)
+        report = await files.save("old", names=("a.md",), draft=draft)
+        assert [(r.path, r.reason_code) for r in report.refused] == [("a.md", "artifact_not_finished")]
+    await files.world.registry.register_output(
+        actor=Actor(org_id=TENANT, user_id=USER, run_id="run-1"), name="a.md", artifact_type=ArtifactType.DOCUMENT,
+        mime_type="text/markdown", content=b"newer", conversation_id=SCOPE,
+    )
+    if then == "finalize":
+        assert (await files.publisher.finalize(binding())).refused == ()
+    elif then == "discard":
+        assert (await files.publisher.discard_drafts(binding())).refused == ()
+    else:
+        assert [p.path for p in (await files.save("other", names=("b.md",))).published] == ["b.md"]
+    assert holds(files, "a.md", "newer") and files.stored("a.md")[0] == 2
 
-    async def away(self: RegistryArtifactStore, *args: object) -> None:
-        nonlocal tried
-        tried += 1
-        if tried <= failures:
-            raise ArtifactNotFinished("down")
-        await record(self, *args)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(RegistryArtifactStore, "record_provenance", away)
-    first = await files.save("one", names=("a.md",))
-    assert [r.reason_code for r in first.refused] == ["artifact_not_finished"]
-    second = await files.save("two", names=("a.md",))
-    ((_, doc),) = files.world.graph.nodes["artifacts"].items()
-    text = b"one a.md" if left else b"two a.md"
-    assert (len(second.refused), doc["contentHash"].removeprefix("sha256:")) == (left, sha256(text).hexdigest())
-    assert files.stored("a.md") == ((1, "PUBLISHED", []) if left else (2, "PUBLISHED", [1, 2]))
+async def test_a_newer_save_of_a_file_follows_the_one_not_finished_and_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = ThreeFiles(served(registry_world(), monkeypatch), told=False)
+    with monkeypatch.context() as down:
+        unfinished(down)
+        assert (await files.save("one", names=("a.md",), draft=True)).published == ()
+    assert (await files.save("two", names=("a.md",), draft=True)).refused == ()
+    assert [card.name for card in (await files.publisher.finalize(binding())).settled] == ["a.md"]
+    # What the first was made from stays unknown: only its owner is shown that version.
+    assert holds(files, "a.md", "two a.md") and files.stored("a.md") == (2, "PUBLISHED", [2])
+
+
+@pytest.mark.parametrize("carded", [False, True])
+@pytest.mark.parametrize("failing", ["x.md", "report.md", None])
+async def test_a_cut_short_turn_names_its_partial_answer_only_when_that_file_is_saved_whole(
+    monkeypatch: pytest.MonkeyPatch, failing: str | None, carded: bool,
+) -> None:
+    """`x.md`: another file of the run is not finished, and the partial answer itself cannot be stored. `carded`: the
+    file's placeholder was saved before, and is never what the run ends with as its file."""
+    from harness_core.artifacts.errors import ArtifactNotReadable
+    from harness_core.engines.durable.handoff import save_handoff
+    from harness_core.engines.outcome.deliverable import Deliverable
+    from harness_core.workspace.memory import InMemoryWorkspaceStore
+
+    files = ThreeFiles(served(registry_world(), monkeypatch), told=False)
+    if carded:
+        assert (await files.save("placeholder", names=("report.md",), draft=True)).refused == ()
+    with monkeypatch.context() as down:
+        unfinished(down)
+        assert (await files.save("placeholder", names=("x.md",), draft=True)).published == ()
+        if failing != "report.md":
+            down.undo()
+        if failing == "x.md":
+            async def unread(*_: object) -> None:
+                raise ArtifactNotReadable("down")
+
+            down.setattr(RegistryArtifactStore, "current" if carded else "find_by_name", unread)
+        saved = await save_handoff(
+            store=InMemoryWorkspaceStore(), objects=files.objects, publisher=files.publisher, binding=binding(),
+            object_scope=files.scope, workspace_id="ws1", request="q", answer="the partial answer", reason="time",
+            calls=[], wrote_outputs=False, derivation=DERIVATION, deliverable=Deliverable("file", "report.md"), banner="B",
+        )
+    assert saved.deliverable == ("report.md" if failing is None else None)
+    # As the run's end does: a file it still owes stays a draft.
+    owed = frozenset({"report.md"}) if saved.deliverable is None else frozenset[str]()
+    settled = await files.publisher.finalize(binding(), keep_drafts=owed)
+    assert "report.md" not in [card.name for card in settled.settled]
+    if failing is None:
+        assert files.stored("report.md") == ((2, "PUBLISHED", [1, 2]) if carded else (1, "PUBLISHED", [1]))
+    assert files.stored("x.md") == (1, "DRAFT", [])
+
+
+@pytest.mark.parametrize("other", [None, "a newer text", "one a.md"])
+async def test_a_changed_save_follows_the_runs_own_version_not_finished_and_no_other(
+    monkeypatch: pytest.MonkeyPatch, other: str | None,
+) -> None:
+    """`other`: what another run stores on top of it. The very text the run stored counts as the run's own version."""
+    files = ThreeFiles(served(registry_world(), monkeypatch), told=False)
+    assert (await files.save("zero", names=("a.md",), draft=True)).refused == ()
+    with monkeypatch.context() as down:
+        unfinished(down)
+        assert (await files.save("one", names=("a.md",), draft=True)).published == ()
+    if other is not None:
+        _, version = await files.world.registry.register_output(
+            actor=Actor(org_id=TENANT, user_id=USER, run_id="run-2"), name="a.md", artifact_type=ArtifactType.DOCUMENT,
+            mime_type="text/markdown", content=other.encode(), conversation_id=SCOPE,
+        )
+        assert version is not None and version.deduplicated is (other == "one a.md")
+    report = await files.save("two", names=("a.md",), draft=True)
+    if other == "a newer text":
+        assert [(r.path, r.reason_code) for r in report.refused] == [("a.md", "artifact_version_conflict")]
+        assert holds(files, "a.md", other) and files.stored("a.md")[0] == 3
+        return
+    assert report.refused == ()
+    final = (await files.publisher.finalize(binding())).settled
+    assert [(card.name, card.version, card.lifecycle) for card in final] == [("a.md", 3, "final")]
+    # The version not finished stays without its sources, so only its owner is shown it.
+    assert holds(files, "a.md", "two a.md") and files.stored("a.md") == (3, "PUBLISHED", [1, 3])
