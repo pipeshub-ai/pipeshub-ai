@@ -68,15 +68,16 @@ async function serveAgents(page: Page, n: number): Promise<void> {
     const params = new URL(route.request().url()).searchParams;
     const pageNo = Number(params.get('page') ?? '1');
     const limit = Number(params.get('limit') ?? '20');
-    const rows = Array.from({ length: n }, (_, i) => agent(i)).slice((pageNo - 1) * limit, pageNo * limit);
+    // An owner each, so a page that names them one at a time is over its budget.
+    const rows = Array.from({ length: n }, (_, i) => ({ ...agent(i), createdBy: hex24('e', i) })).slice((pageNo - 1) * limit, pageNo * limit);
     const totalPages = Math.ceil(n / limit);
     return json(route, { success: true, agents: rows, pagination: { currentPage: pageNo, limit, totalItems: n, totalPages, hasNext: pageNo < totalPages, hasPrev: pageNo > 1 } });
   });
 }
 
-test("VOL-1: the chat sidebar's agents at hundreds of agents asks for one page, never one per agent", async ({ browser }) => {
+test('VOL-1: the Agents page at hundreds of agents asks for one page, never one per agent', async ({ browser }) => {
   test.setTimeout(240_000);
-  await holdVolume(browser, 'agents-sidebar', '/chat/', serveAgents, async (page) => {
+  await holdVolume(browser, 'agents', '/agents/', serveAgents, async (page) => {
     await expect(page.getByText('Volume agent 0000', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
   });
 });
@@ -243,6 +244,10 @@ async function serveCatalogs(page: Page, n: number): Promise<void> {
       filters: { applied: {}, available: {} },
     });
   });
+  // A palette search reads the MCP servers on offer as well; this org has none.
+  await page.route((url) => url.pathname === '/api/v1/mcp-servers/catalog', (route) =>
+    json(route, { templates: [], total: 0, page: 1, limit: 200, customStdioAllowed: false }),
+  );
   await page.route((url) => url.pathname === '/api/v1/toolsets/my-toolsets', (route) => {
     const params = new URL(route.request().url()).searchParams;
     const limit = Math.min(Number(params.get('limit') ?? '20'), 200);
@@ -257,9 +262,30 @@ async function serveCatalogs(page: Page, n: number): Promise<void> {
   });
 }
 
+/** An agent just made, with nothing in it yet: the first the palette can be used on. */
+const NEW_AGENT_URL = `/agents/edit/?agentKey=${KEY}`;
+async function serveNewAgent(page: Page, n: number): Promise<void> {
+  await serveGrantedAgent(page, 0);
+  await serveCatalogs(page, n);
+}
+
+/** Opens the palette's Knowledge section and the Collections group in it: both start closed. */
+async function openCollections(page: Page): Promise<void> {
+  await page.getByRole('button', { name: /^Knowledge/ }).click({ timeout: 30_000 });
+  await page.getByText('Collections', { exact: true }).click();
+}
+
 test("VOL-8: the builder in an org with hundreds of collections, apps and actions asks for each catalog's first page, never the whole catalog", async ({ browser }) => {
   test.setTimeout(240_000);
+  // A new agent is named first: until then the palette is drawn behind that dialog, its catalogs read and counted.
   await holdVolume(browser, 'builder-catalogs', '/agents/new/', serveCatalogs, async (page) => {
+    await expect(page.getByRole('dialog', { name: 'Create agent' })).toBeVisible({ timeout: 30_000 });
+    for (const section of ['Knowledge', 'Tools']) {
+      await expect(page.locator('button[aria-expanded]', { hasText: new RegExp(`${section}\\s*[1-9]`) }), section).toBeVisible({ timeout: 30_000 });
+    }
+  });
+  await holdVolume(browser, 'builder-catalogs', NEW_AGENT_URL, serveNewAgent, async (page) => {
+    await openCollections(page);
     await expect(page.getByText('Volume collection 0000', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
   });
 });
@@ -267,8 +293,9 @@ test("VOL-8: the builder in an org with hundreds of collections, apps and action
 test('VOL-8b: the palette still finds a collection, an app and an action past the first page, by asking the server', async ({ page }) => {
   test.setTimeout(120_000);
   await serveShell(page);
-  await serveCatalogs(page, 500);
-  await page.goto('/agents/new/');
+  await serveNewAgent(page, 500);
+  await page.goto(NEW_AGENT_URL);
+  await openCollections(page);
   await expect(page.getByText('Volume collection 0000', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
   const search = page.getByPlaceholder(/search/i).first();
   for (const name of ['Volume collection 0450', 'Volume drive 0450', 'Volume action 0450']) {
