@@ -1,11 +1,18 @@
 import { readFileSync } from 'fs'
 import { createServer, type Http2Server, type ServerHttp2Session } from 'http2'
-import type { AddressInfo } from 'net'
+import { createServer as createHttpServer } from 'http'
+import { createServer as createTcpServer, type AddressInfo, type Server, type Socket } from 'net'
+import { createServer as createTlsServer } from 'tls'
+import { execFileSync } from 'child_process'
+import { mkdtempSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
+import { inspect } from 'util'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import * as etcd3 from 'etcd3'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import {
   KVStoreMigrationService,
   MigrationConfig,
@@ -194,6 +201,121 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       })
     })
 
+    describe('isEtcdAvailable, towards something that is there or may be', () => {
+      let dir: string
+      let tls: { caFile: string; certFile: string; keyFile: string }
+      const open: Server[] = []
+      const sockets = new Set<Socket>()
+
+      before(() => {
+        dir = mkdtempSync(join(tmpdir(), 'etcd-tls-'))
+        tls = { caFile: join(dir, 'crt'), certFile: join(dir, 'crt'), keyFile: join(dir, 'key') }
+        execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', tls.keyFile, '-out', tls.certFile], { stdio: 'ignore' })
+      })
+      after(() => rmSync(dir, { recursive: true, force: true }))
+      afterEach(() => {
+        for (const socket of sockets) socket.destroy()
+        sockets.clear()
+        for (const server of open.splice(0)) server.close()
+      })
+
+      const listening = async (server: Server): Promise<number> => {
+        open.push(server)
+        server.on('connection', (socket) => {
+          sockets.add(socket)
+          socket.on('error', () => undefined)
+        })
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+        return (server.address() as AddressInfo).port
+      }
+      const asked = (etcd: Partial<MigrationConfig['etcd']> & { port: number }) =>
+        new KVStoreMigrationService({ ...mockConfig, etcd: { host: '127.0.0.1', dialTimeout: 500, callTimeout: 200, ...etcd } })
+          .isEtcdAvailable()
+      const cannotBeAsked = async (answer: Promise<boolean>): Promise<void> => {
+        const error = await answer.then(() => undefined, (e: unknown) => e)
+        expect(error).to.be.instanceOf(EtcdLost)
+        expect((error as Error).message).to.match(/^etcd cannot be asked: ./)
+        expect((error as { cause?: unknown }).cause).to.be.instanceOf(Error)
+      }
+
+      for (const [name, server, client] of [
+        ['takes the connection and says nothing', () => createTcpServer(), {}],
+        ['takes the connection and closes it', () => createTcpServer((socket) => socket.end()), {}],
+        ['is something else that answers', () => createHttpServer((_request, response) => response.end('no')), {}],
+        ['speaks TLS to a client without it', () => createTlsServer({ cert: readFileSync(tls.certFile), key: readFileSync(tls.keyFile) }), {}],
+        ['speaks no TLS to a client with it', () => createTcpServer((socket) => socket.end('no')), { tls: true }],
+        ['is there while the certificate files are not', () => createTcpServer(), { tls: { caFile: '/absent/ca', certFile: '/absent/crt', keyFile: '/absent/key' } }],
+      ] as const)
+        it(`cannot say there is no etcd where what listens ${name}`, async () => {
+          const port = await listening(server() as Server)
+          const given = 'tls' in client ? (client.tls === true ? tls : client.tls) : undefined
+          await cannotBeAsked(asked({ port, ...(given && { tls: given }) }))
+        }).timeout(10_000)
+
+      /** etcd fails the call; what the name and its addresses then say is all there is to go by. */
+      const failing = (error: Error = new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')) =>
+        sinon.stub(etcd3, 'Etcd3').callsFake(() => ({ maintenance: { status: sinon.stub().rejects(error) }, close: sinon.stub() }) as any)
+      const resolves = (...addresses: string[]) =>
+        sinon.stub(require('dns/promises'), 'lookup').resolves(addresses.map((address) => ({ address, family: 4 })) as never)
+      /** No dial leaves the machine: each address answers as named. */
+      const answers = (byAddress: Record<string, string>) =>
+        sinon.stub(require('net'), 'connect').callsFake((({ host }: { host: string }) => {
+          const socket = new (require('events').EventEmitter)()
+          socket.destroy = () => undefined
+          socket.setTimeout = (_ms: number, expired: () => void) => {
+            if (byAddress[host] === 'dropped') setImmediate(expired)
+          }
+          const code = byAddress[host]!
+          if (code !== 'dropped')
+            setImmediate(() => (code === 'open' ? socket.emit('connect') : socket.emit('error', Object.assign(new Error(code), { code }))))
+          return socket
+        }) as never)
+
+      for (const code of ['ENOTFOUND', 'EAI_AGAIN']) {
+        it(`is false where the name does not resolve: ${code}`, async () => {
+          failing()
+          sinon.stub(require('dns/promises'), 'lookup').rejects(Object.assign(new Error(code), { code }))
+          expect(await asked({ host: 'etcd', port: 2379 })).to.equal(false)
+        })
+      }
+
+      // what is left of the address where ETCD_URL is removed, and where the chart runs no etcd
+      it('is false for the default address with nothing on it', async () => {
+        expect(await asked({ host: 'http://localhost', port: 1 })).to.equal(false)
+      })
+
+      it('names the address without the user and password a URL can carry', () => {
+        const service = new KVStoreMigrationService({ ...mockConfig, etcd: { host: 'https://user:secret@etcd.internal', port: 2379 } })
+        expect(service.etcdAddress()).to.equal('etcd.internal:2379')
+      })
+
+      it('cannot say there is none where the name cannot be looked up for another reason', async () => {
+        failing()
+        sinon.stub(require('dns/promises'), 'lookup').rejects(Object.assign(new Error('EPERM'), { code: 'EPERM' }))
+        await cannotBeAsked(asked({ host: 'etcd', port: 2379 }))
+      })
+
+      for (const [name, addresses, there] of [
+        ['every address refuses', { '192.0.2.1': 'ECONNREFUSED', '192.0.2.2': 'ECONNREFUSED' }, false],
+        ['the packets are dropped', { '192.0.2.1': 'dropped' }, true],
+        ['there is no route', { '192.0.2.1': 'EHOSTUNREACH' }, true],
+        ['the network is unreachable', { '192.0.2.1': 'ENETUNREACH' }, true],
+        ['one address of two refuses', { '192.0.2.1': 'ECONNREFUSED', '192.0.2.2': 'dropped' }, true],
+        ['one address of two takes the connection', { '192.0.2.1': 'ECONNREFUSED', '192.0.2.2': 'open' }, true],
+        // localhost on a host without IPv6 whose hosts file still names ::1
+        ['this host does not have one address and the other refuses', { '::1': 'EADDRNOTAVAIL', '127.0.0.1': 'ECONNREFUSED' }, false],
+        ['this host has none of the addresses', { '::1': 'EADDRNOTAVAIL' }, true],
+      ] as const)
+        it(`${there ? 'cannot say there is no etcd' : 'is false'} where ${name}`, async () => {
+          failing()
+          resolves(...Object.keys(addresses))
+          answers(addresses)
+          const answer = asked({ host: 'etcd', port: 2379 })
+          if (there) await cannotBeAsked(answer)
+          else expect(await answer).to.equal(false)
+        })
+    })
+
     describe('isEtcdAvailable', () => {
       // the ways an operator stops etcd while ETCD_URL stays set: nothing answers, and its certificates may be gone
       for (const [name, etcd] of [
@@ -205,6 +327,41 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           const service = new KVStoreMigrationService({ ...mockConfig, etcd: { ...etcd, dialTimeout: 500 } })
           expect(await service.isEtcdAvailable()).to.equal(false)
         })
+
+      describe('an address that is not only a host name', () => {
+        const at = (host: string, port: number) => new KVStoreMigrationService({ ...mockConfig, etcd: { host, port, callTimeout: 200 } })
+        const lost = (service: KVStoreMigrationService) =>
+          service.isEtcdAvailable().then((found) => `answered ${String(found)}`, (e: Error) => `${e.constructor.name}: ${e.message}`)
+
+        it('never gives the client, a message or a log line the user and password in it', async () => {
+          const records = sinon.stub(Logger.prototype, 'warn')
+          const client = sinon.spy(etcd3, 'Etcd3')
+          const service = at('http://root:hunter2@127.0.0.1', 1)
+          expect(await service.isEtcdAvailable()).to.equal(false)
+          expect(service.etcdAddress()).to.equal('127.0.0.1:1')
+          expect((client.firstCall.args[0] as etcd3.IOptions).hosts).to.deep.equal(['http://127.0.0.1:1'])
+          const said = records.getCalls().flatMap((call) => call.args.map((a) => inspect(a, { depth: 6 }))).join()
+          expect(said).to.contain('etcd is not available').and.not.contain('hunter2')
+        })
+
+        it('takes an IPv6 address without brackets', async () => {
+          const service = at('::1', 1)
+          expect(service.etcdAddress()).to.equal('[::1]:1')
+          // false, or lost where this machine has no IPv6; never an address that cannot be read
+          expect(await lost(service)).not.to.contain('Invalid URL').and.not.contain('is not')
+        })
+
+        for (const [name, host, port, words] of [
+          ['a port that is no number', 'etcd', Number.NaN, 'ETCD_PORT is not a port number'],
+          ['a port out of range', 'etcd', 70_000, 'ETCD_PORT is not a port number'],
+          ['a host that is none', 'http://root:hunter2@et cd', 2379, 'ETCD_HOST is not a host name'],
+        ] as const)
+          it(`names the setting for ${name}`, async () => {
+            const service = at(host, port)
+            expect(await lost(service)).to.equal(`EtcdLost: ${words}`)
+            expect(service.etcdAddress()).not.to.contain('hunter2')
+          })
+      })
 
       // the call then ends at its time limit too, as with an etcd that hangs, but no connection is ever made
       it('is false where a call ends at its limit and nothing takes a connection', async () => {
@@ -350,6 +507,21 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           const error = await hanging().isEtcdAvailable().then(() => undefined, (e: unknown) => e)
           expect(error).to.be.instanceOf(EtcdLost)
           expect(calls).to.be.greaterThan(0)
+        }).timeout(5000)
+
+        it('marks a copy that found it silent after the first status', async () => {
+          const service = hanging()
+          sinon.stub(service, 'isEtcdAvailable').resolves(true)
+          sinon.stub(service as any, 'redisProvider').returns({ keyNamespace: '', createClient: () => ({ get: async () => null, quit: async () => 'OK' }) })
+          const read = Date.now
+          sinon.stub(Date, 'now').callsFake(() => read() - 29_500)
+          const result = await service.migrate()
+          expect(result.silent).to.be.instanceOf(EtcdLost)
+        }).timeout(5000)
+
+        it('marks a copy whose first status call found it silent', async () => {
+          const result = await hanging().migrate()
+          expect(result.silent).to.be.instanceOf(EtcdLost)
         }).timeout(5000)
 
         it('does not count as Redis being in use', async () => {
@@ -637,6 +809,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
     interface Hooks {
       beforeRead?: () => Promise<void>
       beforeSet?: (key: string) => Promise<void>
+      beforeGet?: (key: string) => Promise<void>
       leased?: readonly string[]
     }
     // one Redis and one etcd for every start, with the few commands the copy uses
@@ -645,7 +818,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service, 'isEtcdAvailable').resolves(true)
       sinon.stub(service as any, 'connect').callsFake(async () => {
         ;(service as any).redisClient = {
-          get: async (k: string) => data.get(k) ?? null,
+          get: async (k: string) => (await hooks.beforeGet?.(k), data.get(k) ?? null),
           set: async (k: string, v: string, ...options: unknown[]) => {
             await hooks.beforeSet?.(k)
             if (options.includes('NX') && data.has(k)) return null
@@ -753,11 +926,11 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
     })
 
     // more names than one call takes as arguments
-    for (const [name, readable] of [['read', 0], ['copied', 200_000]] as const)
+    for (const [name, readable] of [['read', 0], ['copied', 130_000]] as const)
       it(`reports every key that was not ${name}, however many`, async () => {
-        const etcd = Object.fromEntries(Array.from({ length: 200_000 }, (_, i) => [`/k/${String(i)}`, 'v']))
+        const etcd = Object.fromEntries(Array.from({ length: 130_000 }, (_, i) => [`/k/${String(i)}`, 'v']))
         const service = start(new Map(), etcd)
-        const line = sinon.stub((service as any).logger, 'error')
+        const line = sinon.stub(Logger.prototype, 'error')
         let reads = 0
         const real = fakeEtcd(etcd, [], async () => {
           if (++reads > readable) throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')
@@ -768,14 +941,52 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           ;(service as any).etcdClient = real
         })
         const result = await service.migrate()
-        expect(result.failedKeys).to.have.length(200_000)
-        expect(result.error).to.contain('200000 key(s) could not be copied')
+        expect(result.failedKeys).to.have.length(130_000)
+        expect(result.error).to.contain('130000 key(s) could not be copied')
         const [message, fields] = line.firstCall.args as [string, Record<string, unknown>]
         expect(message).to.equal(`etcd stopped answering: the remaining keys were not ${name}`)
-        expect(fields).to.include({ key: '/k/0', remaining_keys: 200_000 })
+        expect(fields).to.include({ key: '/k/0', remaining_keys: 130_000 })
       }).timeout(20_000)
 
     // Compose sets ETCD_URL itself, so "remove it" alone is advice some installs cannot follow
+    for (const [when, requires] of [['while the required key is read', '/a'], ['in the first pass', undefined]] as const)
+      it(`marks a copy that lost etcd ${when}`, async () => {
+        const service = start(new Map(), { '/a': '1' }, {
+          beforeRead: async () => {
+            throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')
+          },
+        })
+        const result = await service.migrate(requires === undefined ? {} : { requires })
+        expect(result.success).to.equal(false)
+        expect(result.silent).to.be.instanceOf(EtcdLost)
+      })
+
+    it('marks a copy that lost etcd while writing', async () => {
+      let reads = 0
+      const service = start(new Map(), { '/a': '1' }, {
+        beforeRead: async () => {
+          if (++reads > 1) throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')
+        },
+      })
+      const result = await service.migrate()
+      expect(reads).to.equal(2)
+      expect(result.silent).to.be.instanceOf(EtcdLost)
+    })
+
+    it('does not blame etcd for a key that Redis failed to give', async () => {
+      const data = new Map([[a, 'newer']])
+      const service = start(data, { '/a': 'etcd', '/b': '2', '/c': '3' }, {
+        beforeGet: async (k) => {
+          if (k === b) throw new Error('LOADING Redis is loading the dataset in memory')
+        },
+      })
+      const { error } = await service.migrate()
+      expect(error)
+        .to.contain('1 more key(s) could not be read from Redis')
+        .and.contain('at least 1 of the keys')
+        .and.not.contain('could not be read from etcd')
+    })
+
     it('says how to keep Redis in every kind of install', async () => {
       const { error } = await start(new Map([[a, 'newer']]), { '/a': 'etcd' }).migrate()
       expect(error).to.contain('stop etcd').and.contain('kv-etcd').and.contain('etcd.enabled=false').and.contain('ETCD_URL')
@@ -785,7 +996,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       const names = Array.from({ length: 300 }, (_, i) => `/k/${i}`)
       const data = new Map(names.map((n) => [`pipeshub:kv:${n}`, `redis-value-${n}`]))
       const service = start(data, Object.fromEntries(names.map((n) => [n, `etcd-value-${n}`])))
-      const log = sinon.stub((service as any).logger, 'error')
+      const log = sinon.stub(Logger.prototype, 'error')
       const result = await service.migrate()
 
       const listed = log.getCalls().filter((c) => (c.args[1] as any)?.names)

@@ -2012,7 +2012,9 @@ export class Application {
     // Not asked over the mark of a copy: what is in the namespace then came from etcd, also where etcd has changed since
     const silent = (error: unknown): never => {
       throw error instanceof EtcdLost
-        ? new StoreRecordRefused(etcdSilentMessage(error))
+        ? new StoreRecordRefused(
+            etcdSilentMessage(error, migration.etcdAddress()),
+          )
         : error;
     };
     if (
@@ -2025,18 +2027,25 @@ export class Application {
       return;
     }
     // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
-    const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
+    // these starts are refused below without a copy, each with the code or the flag that is its way on
+    const refusedBelow = async (): Promise<boolean> =>
+      copy === 'required' || lost || (await migration.isCopyUnfinished());
+    let migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
       // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
       // nor where the install lacks its settings: an empty etcd must not end the chance to copy from the right one
       markEmpty: copy !== 'required' && outside === false && !lost,
       ...(lost && { requires: configPaths.secretKeys }),
       ...(copy === 'required' && { moveCode: pendingMoveCode(process.env) }),
-    }).catch(async (error: unknown) => {
-      // these starts are refused below without a copy, each with the code or the flag that is its way on
-      const refusedBelow =
-        copy === 'required' || lost || (await migration.isCopyUnfinished());
-      return error instanceof EtcdLost && refusedBelow ? null : silent(error);
-    });
+    }).catch(async (error: unknown) =>
+      error instanceof EtcdLost && (await refusedBelow())
+        ? null
+        : silent(error),
+    );
+    // the same, where the copy says so itself; a difference it found first is the operator's to settle
+    if (migrationResult?.silent && !migrationResult.conflicts) {
+      if (!(await refusedBelow())) silent(migrationResult.silent);
+      migrationResult = null;
+    }
 
     if (migrationResult !== null) {
       if (migrationResult.success) {
