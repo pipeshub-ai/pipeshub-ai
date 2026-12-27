@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import re
 import time
 import uuid
 import weakref
@@ -1246,7 +1247,10 @@ class EntityVectorStore:
         if not self._sparse_embedder:
             return [None] * len(texts)
         # File names join their words with underscores, which the embedder takes for letters: "Protocol_Harbor_77" would be one word.
-        return await self._sparse_embedder.embed_documents([text.replace("_", " ") for text in texts])
+        # That word stays beside its parts: it is all that a point stored before has, and an unchanged point is not written again.
+        return await self._sparse_embedder.embed_documents([
+            " ".join([text.replace("_", " "), *(word for word in re.findall(r"\w+", text) if "_" in word)]) for text in texts
+        ])
 
     # ------------------------------------------------------------------
     # Public API — upsert
