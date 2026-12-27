@@ -1084,6 +1084,14 @@ the person, for kept memories (memory v2 F; `harness_core/memories/standing.py`)
   typed, and any directive from a child run or a fired run (`MEMORY_UNTRUSTED_SOURCE`, fixed text, never the quoted
   words). Words are Node's `memoryTerms` tokens; a run of a script written without spaces counts by character pairs.
   The after-turn pass is shown only the typed text, each quoted range a fixed marker.
+- **Where withdrawal stops** (PR #9153 review). Withdrawal follows the reviewer: an agent-scoped correction, which no
+  OSS route reviews, withdraws nothing, or any run of the agent could hide shared memory from everyone for good; it
+  ships with an agent-scope review route. The after-turn pass's `known` read keeps withdrawn memories in: a worker
+  mode on the attempt's worker-only route, not an authority boundary, and only `MemoryExtractionStep` makes it (a
+  test pins it). Nor does that pass take a call's raw `remember` items as known: Node's list of what the turn
+  proposed holds only what passed the guard. The switch is read per Node process, so it must be the same on every
+  replica; a replica with it off, or a rollback, serves an original while its correction waits, as main does, and
+  the correction stays reviewable. When the switch is retired the scan runs on the persisted state alone.
 - **Derived data (enterprise E2, E5).** A held or accepted memory keeps the proposing turn's label and is re-checked
   at every recall; `eraseSession` removes every memory derived from the conversation whatever its status, and review
   never detaches it.
