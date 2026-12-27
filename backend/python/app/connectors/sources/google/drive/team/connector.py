@@ -203,7 +203,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import RecordVisibility, returns_from_trash
 from app.sources.client.google.google import GoogleClient
 from app.sources.client.utils.utils import merge_scopes
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
@@ -4708,6 +4708,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         shared_with_me_record_group_ids.append(group_id)
 
             file_record.shared_with_me_record_group_ids = shared_with_me_record_group_ids
+
+            if returns_from_trash(existing_record):
+                file_record.rewrite_permissions = True  # not the grants it had when it went
+                is_new, is_updated = True, False
 
             return RecordUpdate(
                 record=file_record,

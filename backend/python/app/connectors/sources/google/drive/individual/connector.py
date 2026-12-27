@@ -158,6 +158,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import returns_from_trash
 from app.sources.client.google.google import GOOGLE_HTTP_TIMEOUT_SECONDS, GoogleClient
 from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
@@ -667,6 +668,9 @@ class GoogleDriveIndividualConnector(BaseConnector):
 
             # Compare permissions
             old_permissions = []
+
+            if returns_from_trash(existing_record):
+                is_new, is_updated = True, False
 
             return RecordUpdate(
                 record=file_record,

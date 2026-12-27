@@ -63,7 +63,10 @@ from app.models.entities import (
     Record,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    returns_from_trash,
+)
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
@@ -1783,13 +1786,14 @@ class GoogleDriveWorkspacePermissionsMixin:
     async def _folder_is_unknown(self, metadata: dict, existing_record: Record | None, user_email: str | None) -> bool:
         """Whether a shared drive item's place is not known: the reader is not shown its folder (Drive leaves out
         ``parents``) and what is stored does not tell. One stored as inheriting without a folder sits at the drive's
-        root, but a stand-in made for a child was never placed there. A member of the drive is shown every folder but
+        root, but a stand-in made for a child was never placed there, and one that comes back from the trash may have been
+        moved while nobody read it. A member of the drive is shown every folder but
         those behind a limited one, so what is stored holds for them only below a limited folder; for anyone else a
         hidden folder says nothing about it."""
         drive_id = metadata.get("driveId")
         if not drive_id or metadata.get("parents"):
             return False
-        if existing_record is None or existing_record.is_placeholder is True:
+        if existing_record is None or existing_record.is_placeholder is True or returns_from_trash(existing_record):
             return True
         if await self._moved_between_drives(metadata, existing_record):
             return True
