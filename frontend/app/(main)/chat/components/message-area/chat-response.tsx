@@ -335,6 +335,8 @@ function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string 
     case 'agent':
     case 'stopped':
       return `chat.answerHidden.notTheirs.${reason}`;
+    case 'sources_not_known':
+      return 'chat.answerHidden.notTheirs.sourcesNotKnown';
     case 'deleted':
       return offersAskAgain ? 'chat.answerHidden.sourceDeleted' : 'chat.answerHidden.notTheirs.deleted';
     case 'no_longer_accessible':

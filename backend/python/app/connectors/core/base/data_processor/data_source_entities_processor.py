@@ -9063,8 +9063,13 @@ class DataSourceEntitiesProcessor:
                      If not provided, a new transaction will be created.
 
         Returns:
-            True when every grant of the group is now the user's (or it had none); False when the
-            user is not found in this org or a grant could not be moved, so the group must be kept.
+            True when the group may go: every grant of it whose node exists is now the user's (or it had none).
+            A grant is written only after its node, so one whose node is missing outlived a deletion: it opens
+            nothing and goes with the group (a record in the trash still has its node, and one made again is
+            written with the grants its source lists then). False when the user is not found in this org or a
+            grant could not be moved, so the group must be kept.
+
+        Raises when the grants, or which of their nodes exist, could not be read: nothing is moved then.
         """
         if await self.skips_permission_writes(connector_id):
             return False
@@ -9192,6 +9197,17 @@ class DataSourceEntitiesProcessor:
                 failed_count += 1
                 continue
 
+        # A grant can outlive its node on ArangoDB, which refuses to write one into a node that is gone, and the whole batch with it:
+        # such a grant opens nothing, so it is left out and the others move. The nodes are read in the transaction that writes.
+        targets: dict[str, list[str]] = {}
+        for edge_data in new_permission_edges:
+            targets.setdefault(edge_data["to_collection"], []).append(edge_data["to_id"])
+        there = {collection: await tx_store.get_existing_keys(collection, keys) for collection, keys in targets.items()}
+        new_permission_edges = [e for e in new_permission_edges if e["to_id"] in there[e["to_collection"]]]
+        if gone := migrated_count - len(new_permission_edges):
+            migrated_count -= gone
+            self.logger.info("Permissions into missing nodes were not moved", extra={"group_id": group_id, "skipped_count": gone})
+
         # Batch create all new permission edges
         if new_permission_edges:
             await tx_store.batch_create_edges(
@@ -9219,7 +9235,7 @@ class DataSourceEntitiesProcessor:
 
         This method:
         1. Finds the group by external ID
-        2. Migrates all permissions from group to user
+        2. Migrates all permissions from group to user (one into a node that is gone goes with the group)
         3. Deletes the group
         All in a single transaction.
 

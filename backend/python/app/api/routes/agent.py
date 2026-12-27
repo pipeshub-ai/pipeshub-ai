@@ -2618,7 +2618,9 @@ async def get_agent_run_definition(
             mcp_enabled=mcp_enabled,
             web_search_provider=_parse_web_search(agent.get("webSearch")),
         )
-        definition = definition.model_copy(update={"owner": owner})
+        definition = definition.model_copy(
+            update={"owner": owner, "owner_published": owner is not None and pinned.published_by == owner}
+        )
         definition = await with_offered_skills(
             definition, graph_provider, org_key, viewers, enabled=await _skills_on(config_service),
             replaced=agent.get(REPLACED_SKILLS_FIELD) or (),

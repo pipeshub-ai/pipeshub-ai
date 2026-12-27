@@ -217,8 +217,16 @@ export class MemoryPacketService {
       authorization,
       answers,
       ...(subject.agentDefinition !== null && {
+        // The owner and publisher are what let a person's own agent read their memory (PersonalAgentConsent):
+        // without them every person-scope passage is withheld as agent_consent.
         agentDefinition: {
           definitionVersion: subject.agentDefinition.definitionVersion,
+          ...(subject.agentDefinition.owner !== undefined && {
+            owner: subject.agentDefinition.owner,
+          }),
+          ...(subject.agentDefinition.ownerPublished !== undefined && {
+            ownerPublished: subject.agentDefinition.ownerPublished,
+          }),
         },
       }),
     };
