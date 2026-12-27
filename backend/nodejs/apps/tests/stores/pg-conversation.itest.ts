@@ -145,6 +145,14 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
             );
             expect(rowCount).to.equal(1);
           }),
+        redactionWaits: () =>
+          waitUntil('the redaction waits for a row the unit holds', () =>
+            stack.admin(async (c) =>
+              Number((await c.query(
+                `SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%pipeshub:conversation.redact_%'`,
+              )).rows[0].n) > 0,
+            ),
+          ),
         stampsOf: (ref) =>
           stack.admin(async (c) => {
             const { rows } = await c.query<{ rev: string; change_rev: string; updated_at: Date }>(

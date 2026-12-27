@@ -96,6 +96,25 @@ export class HarnessUnavailableError extends Error {
   }
 }
 
+/** A copy is for good, and something it depends on could not be checked: none is made, and trying again may settle it. */
+export class CopyUncheckedError extends HarnessUnavailableError {
+  constructor() {
+    super(
+      'This conversation cannot be copied right now. Please try again in a moment.',
+    );
+  }
+}
+
+/** The chat's earlier answers could not be checked: an outage, so a message that waits keeps its place. */
+export class HistoryUncheckedError extends HarnessUnavailableError {
+  constructor() {
+    super('The conversation’s earlier answers could not be checked');
+  }
+}
+
+/** An answer was written after the chat's earlier answers were checked: they are checked again before the run starts. */
+export class HistoryMovedError extends HistoryUncheckedError {}
+
 /**
  * The org's memory policy or the person's memory switch could not be read. Memory is unavailable for that run:
  * nothing is served and nothing settles until it can be read. Never read as "off" or as "always review".

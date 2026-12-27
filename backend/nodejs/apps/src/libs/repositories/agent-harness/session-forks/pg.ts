@@ -2,6 +2,7 @@ import { getConversationRepository, type NewMessage } from '../../conversation';
 import { wasFirstAnothers } from '../../conversation/chat-files';
 import type { Tx } from '../../uow';
 import {
+  copiedParts,
   type ForkKey,
   forkRecordId,
   type ForkResult,
@@ -18,7 +19,7 @@ import {
 import { decodeDoc, docParam, orgUnit, rowRegion } from '../pg-documents/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
 import { sessionParticipantsOf } from '../session-roles/mongo';
-import { copiedAt, sourceMessage } from './mongo';
+import { copiedAt, sourceMessages } from './mongo';
 
 interface ForkRow {
   fork_session_id: string;
@@ -106,9 +107,11 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
           ? row.session.modelInfo
           : null,
         durable: sessionIs.durable(row),
-        messages: messages.map((message) =>
-          sourceMessage(message.dto as unknown as Record<string, unknown>),
-        ),
+        ...(await sourceMessages(
+          scope.orgId,
+          messages.map((message) => message.dto),
+          row.session.conversationErrors,
+        )),
       };
     });
   }
@@ -182,6 +185,7 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
           ({
             messageType: message.messageType,
             content: message.content,
+            ...copiedParts(message),
             ...message.fields,
             ...copiedAt(message.fields),
             citations: message.citations.map(({ data: _data, ...use }) => ({

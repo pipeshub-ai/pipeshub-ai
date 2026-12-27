@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'util';
 import {
   type StoredConfig,
   NO_CHANGE,
@@ -82,23 +83,42 @@ export interface KafkaConfig {
   };
 }
 
+export const KAFKA_CONFIG_FROM_ENV = 'KAFKA_CONFIG_FROM_ENV';
+
+/**
+ * Whether brokers, TLS and login come from the environment at every start, as one set (the Helm chart sets this for an
+ * external Kafka). Only "true" says so; any other value stops the service, as in the Python services.
+ */
+export const kafkaConfigFromEnv = (): boolean => {
+  const value = process.env[KAFKA_CONFIG_FROM_ENV] ?? '';
+  if (value !== '' && value !== 'true') {
+    throw new Error(`${KAFKA_CONFIG_FROM_ENV} must be "true" or unset`);
+  }
+  return value === 'true';
+};
+
 /**
  * SEC-D-06: the broker login the environment declares wins over a stored one for the same brokers, so an install
  * whose Kafka config was stored before the bundled broker required SCRAM (or before KAFKA_PASSWORD rotated) moves
  * onto the login without anyone editing the store. A config pointing at other brokers (an admin's external Kafka)
  * is the admin's, and stays as stored. Returns null when nothing changes.
+ *
+ * Without a login, only KAFKA_SSL=true is followed: Compose sets KAFKA_SSL=false by default, and that must not turn
+ * off TLS a stored config has.
  */
 export const reconcileKafkaLogin = (
   stored: KafkaConfig,
   fromEnv: KafkaConfig,
 ): KafkaConfig | null => {
-  if (!fromEnv.sasl) return null;
   const brokerSet = (brokers: string[] = []): string =>
     brokers
       .map((b) => b.trim())
       .sort()
       .join(',');
   if (brokerSet(stored.brokers) !== brokerSet(fromEnv.brokers)) return null;
+  if (!fromEnv.sasl) {
+    return fromEnv.ssl && !stored.ssl ? { ...stored, ssl: true } : null;
+  }
   const login = stored.sasl;
   if (
     login &&
@@ -277,6 +297,25 @@ export class ConfigService {
     return null;
   }
 
+  // The environment is the whole configuration. The record follows it, for whatever reads the record only.
+  private async storeDeclaredKafkaConfig(
+    fromEnv: KafkaConfig,
+  ): Promise<KafkaConfig> {
+    const brokers = fromEnv.brokers.map((b) => b.trim()).filter(Boolean);
+    if (brokers.length === 0) {
+      throw new Error(`${KAFKA_CONFIG_FROM_ENV}=true needs KAFKA_BROKERS`);
+    }
+    const declared: KafkaConfig = { ...fromEnv, brokers };
+    const stored = await this.getEncryptedConfig<KafkaConfig>(
+      configPaths.broker.kafka,
+      declared,
+    );
+    if (!isDeepStrictEqual(stored, declared)) {
+      await this.saveConfigToEtcd(configPaths.broker.kafka, declared);
+    }
+    return declared;
+  }
+
   // Kafka Configuration (supports standard Kafka and AWS MSK with SASL/SCRAM)
   public async getKafkaConfig(): Promise<KafkaConfig> {
     const fromEnv: KafkaConfig = {
@@ -293,6 +332,9 @@ export class ConfigService {
         },
       }),
     };
+    if (kafkaConfigFromEnv()) {
+      return this.storeDeclaredKafkaConfig(fromEnv);
+    }
     const config = await this.getEncryptedConfig<KafkaConfig>(
       configPaths.broker.kafka,
       fromEnv,

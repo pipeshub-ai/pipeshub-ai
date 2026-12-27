@@ -625,6 +625,207 @@ eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
   check "the retry after Redis's repair still builds" "$out" "up#3:--build"
 )
 
+echo "== In-tree installer: a start from cached images builds nothing =="
+# On an offline host `up` must not build: the builds fetch from the internet. Compose rebuilds a pull_policy: build image
+# on every `up`, even when its tag is present (docs.docker.com/reference/compose-file/container-spec/#pull_policy).
+_pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
+  "$COMPOSE_DIR"/docker-compose*.yml)"
+check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
+for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
+  migrate_image_is_this_checkouts resolved_path; do
+  eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
+done
+# The migration image's source digest: one script, run on the image's /app at build time and by the installer on the
+# same files exported from the build context.
+_digest_sh="$REPO_ROOT/backend/db/source-digest.sh"
+_src="$TMP_ROOT/digest-src"; mkdir -p "$_src/db/versions" "$_src/python/app"
+printf 'a\n' >"$_src/db/migrate.py"; printf 'b\n' >"$_src/db/versions/0001.py"; printf 'c\n' >"$_src/python/app/edition.py"
+_d1="$(sh "$_digest_sh" "$_src" 2>/dev/null)"
+check "the source digest is a SHA-256" "$(grep -cE '^[0-9a-f]{64}$' <<<"$_d1")" "1"
+cp -R "$_src" "$TMP_ROOT/digest-copy"; touch -t 202001010000 "$TMP_ROOT/digest-copy/db/migrate.py"
+check_exact "it reads names and contents, not times: a copy has the same digest" "$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)" "$_d1"
+printf 'x\n' >"$TMP_ROOT/digest-copy/source-sha256"
+check_exact "the image's own stamp is not part of it" "$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)" "$_d1"
+printf 'd\n' >"$TMP_ROOT/digest-copy/db/versions/0002.py"
+_d2="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
+[[ -n "$_d2" && "$_d2" != "$_d1" ]] && pass "a file added under backend/db changes it" || fail "a file added under backend/db changes it"
+mv "$TMP_ROOT/digest-copy/db/versions/0002.py" "$TMP_ROOT/digest-copy/db/0002.py"
+_d3="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
+[[ -n "$_d3" && "$_d3" != "$_d2" ]] && pass "so does a file moved" || fail "so does a file moved"
+printf 'e\n' >"$TMP_ROOT/digest-copy/db/migrate.py"
+_d4="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
+[[ -n "$_d4" && "$_d4" != "$_d3" ]] && pass "so do a file's contents alone (same name and size)" || fail "so do a file's contents alone (same name and size)"
+# The recipe is part of the source: a checkout that only moves the base image's pin needs a new image. The root
+# .dockerignore drops every Dockerfile, and its last matching line wins, so the migration one must be let back in after.
+check_exact "the build context keeps the migration Dockerfile, which backend/db copies into the source" \
+  "$(grep -E '^(!?backend/db/Dockerfile|\*\*/Dockerfile\*)$' "$REPO_ROOT/.dockerignore" | tail -1)" "!backend/db/Dockerfile"
+# The image gets /app only from the stage the installer exports, then stamps it with the same script.
+_mdf="$REPO_ROOT/backend/db/Dockerfile"
+_final="$(awk '/^FROM /{n++} n==2' "$_mdf")"
+check "the migration Dockerfile's first stage is the source the installer exports" "$(awk '/^FROM /{print; exit}' "$_mdf")" "FROM scratch AS source"
+check_exact "the source stage copies backend/db, edition.py and the services' TLS note under /app" \
+  "$(awk '/^FROM /{n++} n==1 && /^COPY /' "$_mdf")" "$(printf '%s\n' 'COPY backend/db /app/db' 'COPY backend/python/app/edition.py /app/python/app/edition.py' \
+    'COPY backend/python/app/core/db/tls.py /app/python/app/core/db/tls.py')"
+check_exact "the image takes /app from that stage, and nothing else from the context but the lock file it installs" \
+  "$(grep '^COPY ' <<<"$_final")" "$(printf '%s\n' 'COPY backend/db/requirements.lock /tmp/requirements.lock' 'COPY --from=source /app /app')"
+check "and stamps it with the installer's script before anything else writes to /app" \
+  "$(grep -A1 '^COPY --from=source /app /app' <<<"$_final")" "RUN sh /app/db/source-digest.sh /app > /app/source-sha256"
+(
+  SCRIPT_DIR="$TMP_ROOT/nobuild"; COMPOSE_FILES=(-f docker-compose.yml); PROJECT_NAME=p; ENV_FILE=.env; _PROGRESS=(--progress plain)
+  unset DOCKER_DEFAULT_PLATFORM
+  # The migration service is built from a checkout: CTX holds the digest script and the files `--target source` exports.
+  CTX="$TMP_ROOT/nobuild-repo"; mkdir -p "$CTX/backend/db"; cp "$_digest_sh" "$CTX/backend/db/"
+  STAMP="$_d1"
+  # PRESENT holds IMAGE@PLATFORM for each image on the host. OLD_CLI is a Docker CLI before 28.1, which has no
+  # `image inspect --platform`; OLD_ENGINE is a newer CLI on an engine before API 1.49, which refuses it. Both fail with
+  # the CLI's own words. The `config` output is Compose's canonical form; the image under networks is no service.
+  # The stamp as `docker cp CONTAINER:FILE -` gives it: a tar stream holding the one file; none when STAMP is empty.
+  tar_stamp() { [[ -n "$1" ]] || return 1; local d; d="$(mktemp -d)"; printf '%s\n' "$1" >"$d/source-sha256"; tar -cf - -C "$d" source-sha256; rm -rf "$d"; }
+  CALLS="$TMP_ROOT/nobuild-calls"
+  docker() {
+    local entry arg ctx_lines=("      context: $CTX") extra=()
+    # Compose folds a long value at a space onto a deeper-indented line, as YAML allows
+    [[ -z "${FOLD_CTX:-}" ]] || ctx_lines=("      context: ${CTX% *}" "        ${CTX##* }")
+    # WORKER_PLATFORM: a worker on the migration image, set to its own platform by an override. OTHER_REBUILT: a service
+    # Compose rebuilds on every up (pull_policy: build) from a recipe that records no source digest.
+    [[ -z "${WORKER_PLATFORM:-}" ]] || extra+=("  worker:" "    image: migrate:1" "    platform: $WORKER_PLATFORM" "    build:" \
+      "${ctx_lines[@]}" "      dockerfile: backend/db/Dockerfile")
+    [[ -z "${OTHER_REBUILT:-}" ]] || extra+=("  rebuilt:" "    image: rebuilt:1" "    pull_policy: build" "    build:" \
+      "${ctx_lines[@]}" "      dockerfile: other/Dockerfile")
+    case "$*" in
+      "build --quiet --file "*" --target source --output type=local,dest="*)
+        [[ -z "${EXPORT_FAILS:-}" ]] || return 1
+        for arg in "$@"; do [[ "$arg" != type=local,dest=* ]] || cp -R "$_src" "${arg#type=local,dest=}/app"; done ;;
+      "create --pull=never --network none --platform linux/arm64 migrate:1") echo "created migrate:1 arm64" >>"$CALLS"; echo c-arm64 ;;
+      "create --pull=never --network none "*"migrate:1") echo "created migrate:1" >>"$CALLS"; echo c-amd64 ;;
+      "cp c-arm64:/app/source-sha256 -") tar_stamp "${STAMP_ARM64-$STAMP}" ;;
+      "cp c-amd64:/app/source-sha256 -") tar_stamp "${STAMP:-}" ;;
+      "rm c-"*) echo "removed $2" >>"$CALLS" ;;
+      "run "*"migrate:1"*) echo "ran migrate:1" >>"$CALLS" ;;
+      *" config")
+        [[ -z "${CONFIG_FAILS:-}" ]] || return 1
+        printf '%s\n' "name: p" "services:" "  app:" "    image: app:1" "  builtonly:" "    build:" "      context: ." \
+          "  migrate:" "    image: migrate:1" ${MIGRATE_PLATFORM:+"    platform: $MIGRATE_PLATFORM"} "    pull_policy: build" \
+          "    build:" "${ctx_lines[@]}" "      dockerfile: ${MIGRATE_DF:-backend/db/Dockerfile}" ${extra[@]+"${extra[@]}"} \
+          "  postgres:" "    image: pipeshubai/postgres:18-6" "networks:" "  pipeshub:" "    image: not-a-service:1" ;;
+      "image inspect --platform "*)
+        [[ -z "${OLD_CLI:-}" ]] || { echo "unknown flag: --platform" >&2; return 125; }
+        [[ -z "${OLD_ENGINE:-}" ]] || { echo '"--platform" requires API version 1.49, but the Docker daemon API version is 1.47' >&2; return 1; }
+        [[ " $PRESENT " == *" $5@$4 "* ]] && return 0
+        echo "Error response from daemon: image with reference $5 was found but does not provide the specified platform ($4)" >&2; return 1 ;;
+      "image inspect --format "*)
+        for entry in $PRESENT; do [[ "${entry%@*}" != "$5" ]] || { printf '%s/\n' "${entry#*@}"; return 0; }; done; return 1 ;;
+      "image inspect "*) for entry in $PRESENT; do [[ "${entry%@*}" != "$3" ]] || return 0; done; return 1 ;;
+      *) echo "docker $*" ;;
+    esac
+  }
+  amd="@linux/amd64"
+  all="app:1$amd p-builtonly$amd pipeshubai/postgres:18-6$amd migrate:1$amd"
+  PRESENT="$all"; no_build_when_images_cached false
+  check_exact "no pull, every image here: up builds nothing" "$(compose_up)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d --no-build"
+  PRESENT="$all"; no_build_when_images_cached true
+  check_exact "a run that pulled starts as before (a pull_policy: build image is rebuilt)" "$(compose_up)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d"
+  warned="$TMP_ROOT/nobuild-warn"; warn() { printf '%s\n' "$*" >>"$warned"; }
+  PRESENT="$all"; no_build_when_images_cached false
+  PRESENT="app:1$amd p-builtonly$amd"; no_build_when_images_cached false
+  check_exact "no pull, an image missing (a new revision): Compose may build it" "$(compose_up)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d"
+  check "and the warning names every image to docker load" "$(cat "$warned" 2>/dev/null)" "Not on this host: migrate:1 pipeshubai/postgres:18-6."
+  PRESENT="app:1$amd pipeshubai/postgres:18-6$amd migrate:1$amd"; no_build_when_images_cached false
+  check_exact "a service Compose builds, under the name it gives that image (PROJECT-SERVICE), counts" "${_UP_ARGS[*]-}" ""
+  : >"$warned"
+  PRESENT="$all"; MIGRATE_PLATFORM=linux/arm64 no_build_when_images_cached false
+  check_exact "a service set to another platform than its tag's image: Compose may build it" "${_UP_ARGS[*]-}" ""
+  check "and the warning names the platform" "$(cat "$warned" 2>/dev/null)" "Not on this host: migrate:1 (linux/arm64)."
+  PRESENT="$all migrate:1@linux/arm64"; MIGRATE_PLATFORM=linux/arm64 no_build_when_images_cached false
+  check_exact "its image here for that platform: up builds nothing" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="app:1$amd p-builtonly$amd pipeshubai/postgres:18-6$amd migrate:1@linux/arm64"
+  OLD_CLI=1 MIGRATE_PLATFORM=linux/arm64/v8 no_build_when_images_cached false
+  check_exact "a Docker without image inspect --platform compares the image's own platform (an unrecorded variant matches)" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="$all"; OLD_CLI=1 MIGRATE_PLATFORM=linux/arm64 no_build_when_images_cached false
+  check_exact "and still finds another platform's image missing" "${_UP_ARGS[*]-}" ""
+  PRESENT="app:1$amd p-builtonly$amd pipeshubai/postgres:18-6$amd migrate:1@linux/arm64"
+  OLD_ENGINE=1 MIGRATE_PLATFORM=linux/arm64 no_build_when_images_cached false
+  check_exact "an engine before API 1.49 also compares the image's own platform" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="$all"; OLD_CLI=1 MIGRATE_PLATFORM=linux/amd64/v3 no_build_when_images_cached false
+  check_exact "an unrecorded variant is the default one only: an amd64 image is not amd64/v3" "${_UP_ARGS[*]-}" ""
+  PRESENT="$all"; OLD_CLI=1 MIGRATE_PLATFORM=linux/amd64/v1 no_build_when_images_cached false
+  check_exact "and is amd64/v1, the default" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="app:1$amd p-builtonly$amd pipeshubai/postgres:18-6$amd migrate:1@linux/arm64"
+  MIGRATE_PLATFORM=linux/arm64/v8 no_build_when_images_cached false
+  check_exact "an engine that answers for the platform is not second-guessed by the image's own platform" "${_UP_ARGS[*]-}" ""
+  PRESENT="$all"; DOCKER_DEFAULT_PLATFORM=linux/arm64 no_build_when_images_cached false
+  check_exact "DOCKER_DEFAULT_PLATFORM names the platform of a service that sets none" "${_UP_ARGS[*]-}" ""
+  PRESENT="app:1@linux/arm64 p-builtonly@linux/arm64 pipeshubai/postgres:18-6@linux/arm64 migrate:1$amd"
+  DOCKER_DEFAULT_PLATFORM=linux/arm64 MIGRATE_PLATFORM=linux/amd64 no_build_when_images_cached false
+  check_exact "a service's own platform wins over DOCKER_DEFAULT_PLATFORM" "${_UP_ARGS[*]-}" "--no-build"
+  : >"$warned"
+  PRESENT="$all"; STAMP=0000 no_build_when_images_cached false
+  check_exact "a migration image built from another checkout: Compose rebuilds it from this one" "${_UP_ARGS[*]-}" ""
+  check "and the warning names it" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
+  PRESENT="$all"; STAMP="" no_build_when_images_cached false
+  check_exact "one with no stamp (built before it had one) is rebuilt too" "${_UP_ARGS[*]-}" ""
+  : >"$CALLS"; PRESENT="$all"; no_build_when_images_cached false
+  check_exact "the stamp is read from a created container: no process from the image runs, and the container is removed" \
+    "$(cat "$CALLS")" $'created migrate:1\nremoved c-amd64'
+  : >"$warned"
+  PRESENT="$all"; EXPORT_FAILS=1 no_build_when_images_cached false
+  check_exact "a checkout whose source cannot be read (no BuildKit) rebuilds it" "${_UP_ARGS[*]-}" ""
+  check "and the warning names that cause and its fix" "$(cat "$warned" 2>/dev/null)" \
+    "Could not check that migrate:1 was built from this checkout: exporting its source needs BuildKit"
+  check_exact "not a checkout mismatch, which reloading the image would fix" "$(grep -c 'another checkout' "$warned")" "0"
+  # The records keep a context path with a space whole: split at the space, the image went unchecked and was used.
+  : >"$warned"
+  _ctx="$CTX"; CTX="$TMP_ROOT/nobuild repo"; mkdir -p "$CTX/backend/db"; cp "$_digest_sh" "$CTX/backend/db/"
+  PRESENT="$all"; STAMP=0000 no_build_when_images_cached false
+  check_exact "a checkout path with a space: an image from another checkout is still rebuilt" "${_UP_ARGS[*]-}" ""
+  check "and named" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
+  PRESENT="$all"; no_build_when_images_cached false
+  check_exact "and this checkout's image is used" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="$all"; FOLD_CTX=1 STAMP=0000 no_build_when_images_cached false
+  check_exact "a long path Compose folds onto two lines is read whole: an image from another checkout is rebuilt" "${_UP_ARGS[*]-}" ""
+  check "and named as one, not as a checkout that cannot be read" "$(tail -1 "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
+  PRESENT="$all"; FOLD_CTX=1 no_build_when_images_cached false
+  check_exact "and this checkout's image is used" "${_UP_ARGS[*]-}" "--no-build"
+  CTX="$_ctx"
+  PRESENT="$all"; no_build_when_images_cached false
+  check_exact "the image of this checkout is used as it is" "${_UP_ARGS[*]-}" "--no-build"
+  # An override may spell the migration Dockerfile another way: it is the same file, and still checked.
+  for _df in ./backend/db/Dockerfile backend//db/./Dockerfile "$CTX/backend/db/Dockerfile"; do
+    : >"$warned"
+    PRESENT="$all"; MIGRATE_DF="$_df" STAMP=0000 no_build_when_images_cached false
+    check_exact "the migration Dockerfile spelled $_df: an image from another checkout is rebuilt" "${_UP_ARGS[*]-}" ""
+    check "and named" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
+    PRESENT="$all"; MIGRATE_DF="$_df" no_build_when_images_cached false
+    check_exact "and this checkout's image under $_df is used" "${_UP_ARGS[*]-}" "--no-build"
+  done
+  # Compose rebuilds a pull_policy: build image on every up, so --no-build may only skip one the installer has checked.
+  : >"$warned"
+  PRESENT="$all rebuilt:1$amd"; OTHER_REBUILT=1 no_build_when_images_cached false
+  check_exact "an image Compose rebuilds on every up, from a recipe that records no source: Compose rebuilds it" "${_UP_ARGS[*]-}" ""
+  check "and the warning names it" "$(cat "$warned" 2>/dev/null)" "Cannot check that rebuilt:1 was built from this checkout"
+  # One tag can hold an image per platform, each built from its own checkout: each one the stack runs is checked.
+  : >"$warned"
+  PRESENT="$all migrate:1@linux/arm64"; WORKER_PLATFORM=linux/arm64 STAMP_ARM64=0000 no_build_when_images_cached false
+  check_exact "a worker on another platform of the migration tag, that platform's image from another checkout: rebuilt" \
+    "${_UP_ARGS[*]-}" ""
+  check "and named with its platform" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1 (linux/arm64)."
+  PRESENT="$all migrate:1@linux/arm64"; WORKER_PLATFORM=linux/arm64 no_build_when_images_cached false
+  check_exact "both platforms' images from this checkout: up builds nothing" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="$all"; CONFIG_FAILS=1 no_build_when_images_cached false
+  check_exact "images that cannot be listed: start as before" "${_UP_ARGS[*]-}" ""
+  _UP_ARGS=(); check_exact "a source install's flags still reach up" "$(compose_up --build)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d --build"
+)
+# --build and --no-build together are refused, so the source install never makes the decision.
+_build_branch="$(awk '/^if \$_USE_BUILD; then/{g=1} g&&/^else/{exit} g{print}' "$INNER_INSTALLER")"
+check "the source install's start is found" "$_build_branch" 'compose_up_with_mongo_heal "up --build" --build'
+check_exact "the source install's start never passes --no-build" "$(grep -c no_build_when_images_cached <<<"$_build_branch")" "0"
+# At any indent: the pin runs inside the block that keeps an install's pins.
+_pin_line="$(grep -nE '^ +pin_release_images "\$_DO_PULL"' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
+_nobuild_line="$(grep -n '^  no_build_when_images_cached "\$_DO_PULL"$' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
+[[ -n "$_pin_line" && -n "$_nobuild_line" && -n "$_start_line" && "$_pin_line" -lt "$_nobuild_line" && "$_nobuild_line" -lt "$_start_line" ]] \
+  && pass "the prebuilt start decides after the images are settled and before up" \
+  || fail "the prebuilt start decides after the images are settled and before up"
+
 # --stop must tear down ALL profile-gated containers (not just the active
 # profile) so leftover graph/broker containers do not block network removal.
 stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
@@ -985,6 +1186,22 @@ echo "== In-tree installer: env_file_set replaces only a real assignment =="
   check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_pin_before" && echo same)" "same"
 )
 
+echo "== scripts/pipeshub-compose.sh reads the saved override list as install.sh does =="
+(
+  work="$TMP_ROOT/compose-wrapper"; mkdir -p "$work/bin" "$work/scripts"
+  cp "$COMPOSE_DIR/scripts/pipeshub-compose.sh" "$work/scripts/"
+  printf '#!/bin/sh\necho "$COMPOSE_FILE"\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+  for line in 'PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml' 'PIPESHUB_COMPOSE_OVERRIDES="a.yml:b.yml"' \
+    "PIPESHUB_COMPOSE_OVERRIDES='a.yml:b.yml'" 'export PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml' \
+    '  PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml' 'PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml # ours' 'PIPESHUB_COMPOSE_OVERRIDES="a.yml:b.yml" # ours'; do
+    printf 'PIPESHUB_COMPOSE_OVERRIDES=old.yml\n%s\n' "$line" >"$work/.env"
+    check_exact "reads $line" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:a.yml:b.yml"
+  done
+  printf 'export COMPOSE_FILE=c.yml\nPIPESHUB_COMPOSE_OVERRIDES=a.yml\n' >"$work/.env"
+  check_exact "an exported COMPOSE_FILE line comes first" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
+  echo 'IMAGE_TAG=x' >"$work/.env"
+  check_exact "no saved list keeps the default file" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
+)
 echo "== In-tree installer: the opt-in postgres profiles =="
 # SANDBOX_MODE=docker without the harness (the compatibility default, R51-COMPAT): broker mode, or the harness on in
 # docker mode, would add the sandbox-broker profile too.
@@ -1227,7 +1444,7 @@ STUB
       *"config --images qdrant"*) echo qdrant/qdrant:v1.19.2 ;;
     esac
   }
-  for fn in external_store_override migrate_mongo_to_replset upgrade_qdrant_storage_locked qdrant_image_version qdrant_minor; do
+  for fn in external_store_override project_has_mongodb migrate_mongo_to_replset upgrade_qdrant_storage_locked qdrant_image_version qdrant_minor; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml:docker-compose.external-mongodb.yml
@@ -3624,11 +3841,77 @@ STUB
   check "once the image has the broker, asking for the harness moves it" "$out" "moving to the sandbox broker"
 )
 
+echo "== A project without a mongodb service leaves an old MongoDB volume alone; a Compose error is named =="
+(
+  for fn in _unquote env_assignments get_existing_val env_unquoted external_store_override project_has_mongodb mongo_auth_enforced mongo_root_user_state \
+            ensure_mongo_root_user migrate_mongo_to_replset; do
+    extract_fn "$fn" "$INNER_INSTALLER"
+  done >"$TMP_ROOT/mongo-less.sh"
+  printf 'MONGO_PASSWORD=\n' >"$TMP_ROOT/mongo-less.env"
+  # Runs one function as install.sh does (set -e, pipefail) with the MongoDB volume of an earlier install present.
+  # SERVICES is what Compose lists; BROKEN makes every Compose command fail.
+  run() {
+    bash -c 'set -euo pipefail; source "$1"
+      die() { echo "x $*"; exit 1; }; info() { :; }; warn() { :; }; error() { :; }; success() { :; }
+      volume_exists() { return 0; }; mongo_container_ids() { :; }; mongo_probe_name() { echo probe; }; stop_mongo_probe() { :; }
+      start_mongo_probe() { echo "probe $2"; exit 0; }
+      docker() {
+        [[ -z "${BROKEN:-}" ]] || return 1
+        case "$*" in
+          *"config --services") printf "%s\n" $SERVICES ;;
+          *"config --images mongodb") [[ " $SERVICES " == *" mongodb "* ]] || return 1; echo mongo:test ;;
+        esac
+      }
+      PROJECT_NAME=p; ENV_FILE="$2"; COMPOSE_FILE=c.yml; COMPOSE_FILES=(-f c.yml); FLAG_YES=true
+      "$3"; echo returned' _ "$TMP_ROOT/mongo-less.sh" "$TMP_ROOT/mongo-less.env" "$1" 2>&1
+  }
+  for fn in migrate_mongo_to_replset ensure_mongo_root_user; do
+    check_exact "$fn: no mongodb service, nothing to do" "$(SERVICES="postgres pipeshub-ai" run "$fn")" "returned"
+    check_exact "$fn: with one, the volume is opened" "$(SERVICES="mongodb pipeshub-ai" run "$fn")" "probe mongo:test"
+    check_exact "$fn: a Compose error is not silent" "$(BROKEN=1 run "$fn")" "x Could not resolve the MongoDB image from c.yml."
+  done
+  check_exact "the hardened check of a reused .env passes too" "$(SERVICES="postgres pipeshub-ai" run mongo_root_user_state)" "$(printf 'none\nreturned')"
+)
+
+echo "== The installer says that backups are off, and where to turn them on =="
+(
+  eval "$(extract_fn backup_notice "$INNER_INSTALLER")"
+  BOLD=""; YELLOW=""; RESET=""; COMPOSE_PROFILES=graph-neo4j,sandbox; PIPESHUB_COMPOSE_OVERRIDES=""
+  out="$(backup_notice)"
+  check "a default install is told" "$out" "Backups are off:"
+  check "and where to read on" "$out" "/BACKUP.md"
+  check_exact "the guide and the script are there" "$(ls "$COMPOSE_DIR/BACKUP.md" "$COMPOSE_DIR/scripts/pipeshub-backup.sh" 2>/dev/null | wc -l | tr -d ' ')" "2"
+  check "PostgreSQL only is sent to its backups" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml backup_notice)" "postgres/README.md"
+  check "so is the postgres profile" "$(COMPOSE_PROFILES=graph-neo4j,postgres backup_notice)" "postgres/README.md"
+  check_exact "nothing is said once the backup file is in use" \
+    "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml:docker-compose.postgres-backup.yml backup_notice)" ""
+  check_exact "the end of the install prints it" "$(grep -c '^backup_notice$' "$INNER_INSTALLER")" "1"
+)
+
+echo "== PostgreSQL and its helpers have the app's log driver and limit =="
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  : >"$TMP_ROOT/pgbackrest.env"
+  for v in ADMIN NODE CONNECTORS INDEXING QUERY JOBS MIGRATE BACKUP KV; do echo "PG_${v}_PASSWORD=x"; done >"$TMP_ROOT/log-limit.env"
+  printf 'LOG_DRIVER=json-file\nLOG_MAX_SIZE=7m\nLOG_MAX_FILE=3\nPGBACKREST_ENV_FILE=%s\n' "$TMP_ROOT/pgbackrest.env" >>"$TMP_ROOT/log-limit.env"
+  limits="$(cd "$COMPOSE_DIR" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" COMPOSE_PROFILES='*' docker compose --env-file "$TMP_ROOT/log-limit.env" -p logs \
+    -f docker-compose.yml -f docker-compose.postgres-only.yml -f docker-compose.postgres-backup.yml config --format json | python3 -c '
+import json, sys
+for name, s in json.load(sys.stdin)["services"].items():
+    log = s.get("logging") or {}; opt = log.get("options") or {}
+    print(name, log.get("driver"), opt.get("max-size"), opt.get("max-file"))')"
+  for svc in pipeshub-ai postgres pgbouncer pipeshub-migrate pipeshub-placement pipeshub-fold pipeshub-upkeep postgres-exporter \
+             pgbouncer-exporter pg-backup; do
+    check_exact "$svc" "$(grep "^$svc " <<<"$limits")" "$svc json-file 7m 3"
+  done
+else
+  pass "log limits (skipped: no docker compose here)"
+fi
+
 echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root user (mocked docker) =="
 (
   for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret generate_mongo_password volume_exists mongo_container_ids \
             mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
-            mongo_root_user_state give_mongo_app_login ensure_mongo_root_user; do
+             project_has_mongodb mongo_root_user_state give_mongo_app_login ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }

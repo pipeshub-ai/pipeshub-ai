@@ -112,17 +112,30 @@ async def test_a_token_that_cannot_be_minted_is_docling_not_serving_and_sends_no
     assert isinstance(raised.value.__cause__.__cause__, ValueError)  # generate_jwt's, kept as the cause
 
 
-def _post_tables(token: str | None) -> int:
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return TestClient(mod.app).post("/table-structure", data={"meta": "{}"}, headers=headers).status_code
+# --- /table-structure: the same token as /parse-pdf, checked before the form is read -------------------------------------
 
 
 @pytest.fixture
-def body_spy(parse_spy, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """Whether the table route got as far as reading the multipart body."""
-    spy = MagicMock(wraps=mod._table_body_limited)
-    monkeypatch.setattr(mod, "_table_body_limited", spy)
-    return spy
+def table_spy(parse_spy, monkeypatch: pytest.MonkeyPatch) -> Iterator[AsyncMock]:
+    """The real route with the model run replaced by a spy."""
+    monkeypatch.setenv("PDF_DOCLING_TABLE_MODE", "accurate")
+    run = AsyncMock(return_value=([], None))
+    monkeypatch.setattr(mod.table_model, "run_tables", run)
+    yield run
+
+
+def _post_table(token: str | None, form_reads: list[int]) -> int:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    real_form = mod.Request.form
+
+    def counting_form(self, *a, **k):  # noqa: ANN202
+        form_reads.append(1)
+        return real_form(self, *a, **k)
+
+    with patch.object(mod.Request, "form", counting_form):
+        return TestClient(mod.app).post(
+            "/table-structure", data={"meta": '{"v": 1, "tables": []}'}, headers=headers
+        ).status_code
 
 
 @pytest.mark.parametrize(
@@ -135,14 +148,63 @@ def body_spy(parse_spy, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     ],
     ids=["no-token", "forged", "other-service-scope", "user-session"],
 )
-def test_table_structure_is_refused_before_the_body_is_read(body_spy, claims, secret, status) -> None:
-    assert _post_tables(_sign(claims, secret) if claims is not None else None) == status
-    body_spy.assert_not_called()
+def test_table_structure_refuses_before_reading_the_form(table_spy, claims, secret, status) -> None:
+    reads: list[int] = []
+    assert _post_table(_sign(claims, secret) if claims is not None else None, reads) == status
+    assert reads == []
+    table_spy.assert_not_awaited()
 
 
-@pytest.mark.parametrize("claims", [{"orgId": "org-1"}, {}], ids=["with-org", "without-org"])
-def test_table_structure_admits_the_parse_token(body_spy, monkeypatch: pytest.MonkeyPatch, claims) -> None:
-    monkeypatch.setenv("PDF_DOCLING_TABLE_MODE", "accurate")
-    # Past auth, the empty form is the request's own fault, not the caller's identity.
-    assert _post_tables(_sign({"scopes": [TokenScopes.DOCUMENT_PARSE.value], **claims})) == 422
-    body_spy.assert_called_once()
+@pytest.mark.asyncio
+async def test_the_token_the_table_clients_mint_is_admitted(table_spy) -> None:
+    from app.modules.parsers.pdf.table_hybrid_client import table_structure_token
+
+    with for_org("org-7", job="test"):
+        token = await table_structure_token(_ConfigService())
+    claims = jwt.decode(token, SCOPED_SECRET, algorithms=["HS256"])
+    assert claims["scopes"] == [TokenScopes.DOCUMENT_PARSE.value] and claims["orgId"] == "org-7"
+    reads: list[int] = []
+    # past the auth check: the route reads the form and judges the (empty) request itself
+    assert _post_table(token, reads) not in (401, 403)
+    assert reads == [1]
+
+
+def _bearer_spy() -> tuple[list[str | None], object]:
+    import httpx
+
+    seen: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json={"tables": []})
+
+    return seen, handler
+
+
+@pytest.mark.asyncio
+async def test_the_shadow_client_sends_the_bearer() -> None:
+    import httpx
+
+    from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
+
+    seen, handler = _bearer_spy()
+    client = TableStructureClient("http://svc", httpx.MockTransport(handler))
+    out = await client.post_batch({"v": 1, "tables": []}, {}, deadline_ms=1000, timeout_s=1.0, token="tok-1")
+    assert out.kind == "ok" and seen == ["Bearer tok-1"]
+
+
+def test_the_emit_client_sends_the_bearer_of_its_cfg() -> None:
+    import httpx
+
+    from app.modules.parsers.pdf import table_hybrid_emit
+    from app.modules.parsers.pdf.table_hybrid_sync_client import SyncTableClient
+
+    cfg = table_hybrid_emit.make_cfg("rec-1", "req-1", "http://svc", record_timeout_s=3600.0, token="tok-2")
+    assert "tok-2" not in repr(cfg)  # the cfg is logged in places; its token never is
+    seen, handler = _bearer_spy()
+    out = SyncTableClient(cfg.base_url, httpx.MockTransport(handler), token=cfg.token).post_batch(
+        {"v": 1, "tables": []}, {}, deadline_ms=1000, timeout_s=1.0
+    )
+    assert out.kind == "ok" and seen == ["Bearer tok-2"]
+    emitter = table_hybrid_emit.TableEmitter(cfg, "/nonexistent.pdf")
+    assert emitter._client._token == "tok-2"

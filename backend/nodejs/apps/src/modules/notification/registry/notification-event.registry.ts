@@ -13,6 +13,8 @@ export interface NotificationEventDefinition<D = Record<string, unknown>> {
   readonly message: (data: D) => string;
   /** App-relative path the notification opens. */
   readonly link?: (data: D) => string | undefined;
+  /** What is stored with the notification, such as the id of the source it is about. */
+  readonly payload?: (data: D) => Record<string, unknown>;
   /** One notification per recipient and key; without it every emit is stored. */
   readonly dedupeKey?: (data: D) => string | undefined;
   /** An email goes with the notification, built from this template by the email dispatcher. */

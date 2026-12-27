@@ -27,11 +27,11 @@ lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "     
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 # The constants and helpers the functions read.
 eval "$(grep -E '^(PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
-for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image env_assignments env_copy_left write_env_file persist_env_var env_file_set pin_release_images; do
+for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
   eval "$(extract_fn "$fn" "$INSTALLER")"
 done
 info() { printf '  > %s\n' "$*"; }; success() { printf '  + %s\n' "$*"; }
-warn() { printf '  ! %s\n' "$*"; }; error() { printf '  x %s\n' "$*" >&2; }
+warn() { printf '  ! %s\n' "$*"; }; error() { printf '  x %s\n' "$*" >&2; }; die() { error "$*"; exit 1; }
 
 echo "== The mode fails closed =="
 check "default mode" "$(image_verify_mode '')" "$IMAGE_VERIFY_DEFAULT"
@@ -129,13 +129,18 @@ lacks "and the identity flags are gone" "$(cat "$STUB_LOG")" "certificate-identi
 echo "== .env gets the pins, mode 600, nothing else changed =="
 ENV_FILE="$TMP_ROOT/.env"; printf 'IMAGE_TAG=1.2.3\nPIPESHUB_APP_PINNED=old\nSECRET_KEY=keep\n' >"$ENV_FILE"; chmod 644 "$ENV_FILE"
 _APP_IMAGE=pipeshubai/pipeshub-ai:1.2.3 _SANDBOX_IMAGE=pipeshubai/pipeshub-sandbox:1.2.3
+_REQUESTED_SOURCE_VARS=()
+cp "$ENV_FILE" "$TMP_ROOT/env.before"
 PIPESHUB_IMAGE_VERIFY=warn pin_release_images true true >/dev/null 2>&1
+check "Compose gets the pin at once" "$(bash -c 'printf %s "$PIPESHUB_APP_PINNED"')" "pipeshubai/pipeshub-ai:1.2.3@$D1"
+check "and .env is not written before the tag is" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env.before" && echo same)" same
+persist_requested_image_source
 envtext="$(cat "$ENV_FILE")"
 check "the app pin is written" "$envtext" "PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.2.3@$D1"
 check "the sandbox pin is written" "$envtext" "PIPESHUB_SANDBOX_PINNED=pipeshubai/pipeshub-sandbox:1.2.3@$D2"
 lacks "the old pin is replaced" "$envtext" "PIPESHUB_APP_PINNED=old"
 check "other keys are kept" "$envtext" "SECRET_KEY=keep"
-check "the file stays private" "$(stat -c %a "$ENV_FILE")" "600"
+check "the file stays private" "$(stat -c %a "$ENV_FILE" 2>/dev/null || stat -f %Lp "$ENV_FILE")" "600"
 status=0; (PIPESHUB_IMAGE_VERIFY=require pin_release_images true true >/dev/null 2>&1) || status=$?
 check "require stops the install on the unsigned sandbox" "$status" "1"
 
@@ -149,7 +154,7 @@ proxy_block="$(awk '/^  docker-socket-proxy:/{g=1;next} g&&/^  [a-z]/{exit} g{pr
 check "the proxy holds the firewall helper to the pinned sandbox" "$proxy_block" 'SANDBOX_DOCKER_IMAGE: ${PIPESHUB_SANDBOX_PINNED:-${SANDBOX_DOCKER_IMAGE:-pipeshubai/pipeshub-sandbox:${IMAGE_TAG:-latest}}}'
 inner="$(cat "$INSTALLER")"
 check "the installer pins after every prebuilt pull" "$inner" 'pin_release_images "$_DO_PULL"'
-check "the pull fetches the tag, not an old pin" "$inner" $'# The pull must fetch the tag, not the digest an earlier run pinned.\n    env_file_set PIPESHUB_APP_PINNED ""'
+check "the pull fetches the tag, not an old pin" "$inner" $'# The pull must fetch the tag, not the digest an earlier run pinned.\n    export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""'
 
 if [[ "${IMAGE_SIG_LIVE:-}" == 1 ]]; then
   echo "== Live: a throwaway key, a local registry, a signed and a re-tagged unsigned image =="

@@ -19,7 +19,8 @@ export type SourcesForCopier = (
 
 /**
  * The answers of a chat as its page has them for a person now, by row id: `shown`, and `unconfirmed`, those hidden only
- * because their access could not be checked. Throws when the chat can't be read.
+ * because their access could not be checked. A copy takes another person's turn only when they are shown it there.
+ * Throws when the chat can't be read.
  */
 export type ShownAnswers = (
   scope: Pick<SessionExecutionScope, 'orgId' | 'sessionId' | 'actorId'>,
@@ -48,6 +49,8 @@ export interface ForkSource {
   durable: boolean;
   /** In conversation order. */
   messages: ForkSourceMessage[];
+  /** What a copy has to say of a message could not be read: nothing is copied now. */
+  unchecked?: true;
 }
 
 /** A fork request's record: the new session's id is chosen once, its result kept when done. */

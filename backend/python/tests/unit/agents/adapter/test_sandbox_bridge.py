@@ -494,7 +494,7 @@ class TestCodingSandboxArtifactStaging:
         `files` maps a ref (as the model would pass it) to its content."""
         registry = MagicMock()
 
-        async def _resolve(*, actor: Any, ref: str, conversation_id: str | None) -> ArtifactMetadata:
+        async def _resolve(*, actor: Any, ref: str, conversation_id: str | None, told: object = None) -> ArtifactMetadata:
             if ref not in files:
                 raise ArtifactNotFoundError(f"No artifact named {ref!r} in this conversation")
             return _make_metadata(artifact_id=f"art-{ref}", name=ref, logical_name=ref)

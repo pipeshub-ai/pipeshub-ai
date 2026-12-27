@@ -69,6 +69,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 
 # App-specific Nextcloud client imports
@@ -1778,13 +1779,14 @@ class NextcloudConnector(BaseConnector):
         await self.activity_sync_point.update_sync_point(sync_point_key, done)
 
         if unread:
+            note_unread_parts(len(unread))
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 severity=NotificationSeverity.WARNING,
                 title=f"{self.display_name}: some Nextcloud folders could not be read",
                 message=f"{self.display_name}: {FOLDERS_UNREADABLE_MESSAGE}{describe_failures(unread)}",
             )
-        self.logger.info("✅ [Full Sync] Nextcloud full sync completed successfully.")
+        log_sync_finished(self.logger, "✅ [Full Sync] Nextcloud full")
 
     async def _run_incremental_sync_internal(self) -> None:
         """
@@ -2485,8 +2487,10 @@ class NextcloudConnector(BaseConnector):
         except FileNotFoundError:
             return None
         except NextcloudSyncError as e:
+            note_unread_parts()
             return f"its contents could not be listed: {e}"
         if unread:
+            note_unread_parts(len(unread))
             return f"folders inside it could not be read: {describe_failures(unread)}"
         below = self._sort_entries_by_hierarchy(entries[1:])
         path_to_external_id.update(await self._build_path_to_external_id_map(below))

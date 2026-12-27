@@ -205,17 +205,18 @@ function readIdArray(value: unknown): string[] | undefined {
 }
 
 /**
- * Narrows one request-supplied list to a project's allowed set: an empty/
- * absent request list means "the caller didn't narrow this turn" and falls
- * back to the *whole* project set (the composer's default, fully-selected
- * state); a non-empty request list is intersected with the project set so
- * the caller can only deselect, never add beyond what the project allows.
+ * Narrows one request-supplied list to a project's allowed set: an absent
+ * request list means "the caller didn't narrow this turn" and falls back to
+ * the *whole* project set (the composer's default, fully-selected state); a
+ * list that was sent is intersected with the project set so the caller can
+ * only deselect, never add beyond what the project allows. An empty list is
+ * everything deselected.
  */
 function narrowToProjectScope(
   requested: string[] | undefined,
   projectSet: string[],
 ): string[] {
-  if (!requested || requested.length === 0) return projectSet;
+  if (!requested) return projectSet;
   const allowed = new Set(projectSet);
   return requested.filter((id) => allowed.has(id));
 }
@@ -252,11 +253,12 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    (Python) to return *no* records for an empty effective scope instead
  *    of falling back to "search everything the user can access" (see
  *    `ChatQuery.strictScope` in chatbot.py/agent.py).
- *  - `tools` — `requested ∩ project.tools`, same empty-means-whole-set
- *    fallback. Agent mode only; `chatbot.py`'s `ChatQuery` has no `tools`
- *    field so plain chat mode silently ignores it.
+ *  - `tools` — `requested ∩ project.tools`; the whole project set only when
+ *    the request carried no list. Unlike the sources, an empty list is every
+ *    tool turned off, as outside a project. Agent mode only; `chatbot.py`'s
+ *    `ChatQuery` has no `tools` field so plain chat mode silently ignores it.
  *
- * Without a `project` it only keeps an asked-for strict scope, so call sites can call this
+ * Without a `project` it only keeps an asked-for strict scope, and no source for `noSources`, so call sites can call this
  * unconditionally after resolving (or not) a project link. `noSources` is `asksNoSources`'s answer.
  */
 export function applyProjectScope(
@@ -270,6 +272,13 @@ export function applyProjectScope(
       strictScope?: unknown;
     };
     if (noSources || strictScope === true) aiPayload.strictScope = true;
+    // A list left out would be filled with every source by the assistant's agent; one sent empty stays empty.
+    if (noSources)
+      aiPayload.filters = {
+        ...((aiPayload.filters ?? {}) as Record<string, unknown>),
+        apps: [],
+        kb: [],
+      };
     return;
   }
   const context = ProjectService.buildContext(project);
@@ -313,9 +322,10 @@ export function applyProjectScope(
       ]),
     ),
   );
-  const hasSelection = SELECTION_FILTER_KEYS.some(
-    (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
-  );
+  // An entry that is no id still counts as a choice: it selects nothing, never everything.
+  const names = (list: unknown): boolean =>
+    Array.isArray(list) && list.length > 0;
+  const hasSelection = SELECTION_FILTER_KEYS.some((key) => names(chosen[key]));
   // Ids sent on below app level, chosen or added, still get the project bound to be checked against.
   const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
@@ -327,17 +337,14 @@ export function applyProjectScope(
   // deselected (only a Collection, or only a connector): it stays empty.
   // Only a request naming nothing at all is the whole project.
   const namesSources =
-    noSources ||
-    hasSelection ||
-    (requestedApps?.length ?? 0) > 0 ||
-    (requestedKb?.length ?? 0) > 0;
+    noSources || hasSelection || names(requested?.apps) || names(requested?.kb);
   const narrow = (
     requested: string[] | undefined,
     projectSet: string[],
   ): string[] =>
     namesSources
       ? (requested ?? []).filter((id) => projectSet.includes(id))
-      : narrowToProjectScope(requested, projectSet);
+      : projectSet;
   // A collection may be sent under `apps` like any other app.
   const collectionsUnderApps = (requestedApps ?? []).filter((id) =>
     projectKb.includes(id),

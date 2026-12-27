@@ -279,6 +279,8 @@ def kubectl():
         finish("secret annotated")
     if args[:2] == ["get", "ingress"]:
         finish(state["alb"] if state["release"] and "-o" in args else "")
+    if args[:2] == ["get", "deployment"] and args[2] == "pipeshub-ai":
+        finish(state.get("app_image", ""))
     if args[:2] == ["get", "storageclass"]:
         finish("WaitForFirstConsumer" if any("volumeBindingMode" in a for a in args) else "gp3")
     if args[:2] == ["get", "nodes"]:
@@ -439,6 +441,11 @@ class SavedKey(EksCase):
         self.assertEqual(self.state["secrets"][SAVED], self.state["k8s"]["secret-key"])
         self.assertEqual(len(self.state["k8s"]), 6)
         self.assertEqual(self.state["k8s"]["mongodb-username"], "root")
+
+    def test_the_image_it_reports_is_the_one_the_cluster_runs(self):
+        self.state["app_image"] = "pipeshubai/pipeshub-ai:9.9.9"
+        self.assert_ok(self.deploy())
+        self.assertRegex(self.output, r"Image +pipeshubai/pipeshub-ai:9\.9\.9\n")
 
     def test_same_key_is_reported_and_left_alone(self):
         self.installed(KEY_A)

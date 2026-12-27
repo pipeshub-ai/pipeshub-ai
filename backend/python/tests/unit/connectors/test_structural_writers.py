@@ -690,6 +690,8 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/connectors/services/trash_purge.py", "purge_trashed_records"): "removes records already soft-deleted (that moved the generation)",
     # the indexing status of the record a run just indexed, written only while the record is live: no scope field
     ("app/modules/transformers/sink_orchestrator.py", "update_node_fields_if"): "the run's own status fields on a live record, no scope field",
+    # a re-index's type conversion of a page stored as text/html; test_reindex_guarded_writes pins the calls and their fields
+    ("app/connectors/core/base/data_processor/data_source_entities_processor.py", "update_nodes_if"): "a live record's mimeType and previewRenderable, or its content state: no scope field",
     ("app/modules/transformers/swap_commit.py", "update_node_fields_if"): "a record's switch to its finished replacement copy, no scope field",
     # a push that finds its knowledge base being deleted removes the record it created a moment earlier in the same request;
     # that record was never indexed, so no point or stamp exists for it
@@ -744,9 +746,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # the organisation-to-app edge of a new connector instance
     ("app/connectors/core/registry/connector_registry.py", "update_node_fields_if_match"): "the permissionModel of a connector instance (an app), written only while its access limit is still the one read; not of a record group",
     # A deleted user's ownership passing to an heir: user-to-resource permission edges, never hierarchy, group or inherit edges
-    ("app/services/principal_lifecycle/user_transfer.py", "batch_create_edges"): "the heir's OWNER permission edge",
-    ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the deleted user's permission edge",
-    ("app/services/principal_lifecycle/user_handover.py", "batch_delete_edges"): "a former owner's user-to-app edge, not a record or group",
+    ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the membership of someone whose collection moved to another owner",
     ("app/services/principal_lifecycle/project_access.py", "update_edge"): "a person's own permission and user-to-app edges on a collection, not a record or group",
     ("app/services/principal_lifecycle/project_access.py", "create_edges_if_absent"): "a person's own permission and user-to-app edges on a collection, not a record or group",
     # erases a deleted organisation's whole graph: no connector of it is left to be current
