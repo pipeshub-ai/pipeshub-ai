@@ -7,6 +7,7 @@ variant being a bound flag or a second literal.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
@@ -193,14 +194,16 @@ _LINKED_DATED_SQL = """/* pipeshub:graph.get_linked_records_dated */ SELECT DIST
 
 
 class LookupsMixin(PgBase):
-    async def _lrows(self, sql: str, *args: Any, transaction: str | None = None, write: bool = False, by_key: bool = False) -> list:  # noqa: ANN401
-        """``by_key``: a read whose parts each ask for their index's order, under kg.reader.seeks, so that no plan of it depends on statistics."""
-        if not by_key:
-            return await self._q(lambda tx: tx.fetch(sql, *args), transaction, write=write)
-
+    async def _lrows(self, sql: str, *args: Any, transaction: str | None = None, write: bool = False, by_key: bool = False, tx: Tx | None = None) -> list:  # noqa: ANN401
+        """``by_key``: a read whose parts each ask for their index's order, under kg.reader.seeks, so that no plan of it depends on statistics.
+        ``tx``: the open unit to read in."""
         async def read(tx: Tx) -> list:
-            async with seeks(tx):
+            async with seeks(tx) if by_key else nullcontext():
                 return await tx.fetch(sql, *args)
+        if tx is not None:
+            return await read(tx)
+        if not by_key:
+            return await self._q(read, transaction, write=write)
         if transaction:
             return await self._txn(transaction).run(read)
         return await self._db.run(read, idempotent=True, jobs=current_or_system().kind == "system")      # idempotent: as in _keyed_rows
@@ -338,7 +341,10 @@ class LookupsMixin(PgBase):
         """Records by status (None or empty: any), keyset-paged by ``after_key``; a read that fails raises GraphQueryError.
 
         The ids are limited in id order before the records are read with their types (``_listed_records``). One with no type is not a record: when
-        a page held any, the next page fills the answer."""
+        a page held any, the next page fills the answer.
+
+        Every statement reads one snapshot, so an empty answer means that at one moment nothing matched: the vector store's maintenance takes it for
+        an idle connector. In a caller's transaction, which sees each commit as it comes, it means only that what matched at first has stopped since."""
         if offset:
             raise ValueError("get_records_by_status pages by after_key; an offset re-reads every earlier page")
         attr = record_status_field(status_field)      # a known field name, bound as a parameter
@@ -346,14 +352,12 @@ class LookupsMixin(PgBase):
             raise ValueError("status_filters holds a None: pass None or [] for any status")
         rules = (current_org_id(), org_id, connector_id, list(dict.fromkeys(status_filters or [])), record_group_id, is_placeholder, exclude_statuses, attr,
                  _vis_code(visibility))
-        if record_group_id and len(record_group_id) <= 200 and len(after_key or "") <= 200 and (limit is None or limit > 0):
-            try:
-                found = await self._records_of_group(rules, limit, record_group_id, after_key, transaction)
+
+        async def listing(tx: Tx) -> list[Record]:
+            if record_group_id and len(record_group_id) <= 200 and len(after_key or "") <= 200 and (limit is None or limit > 0):
+                found = await self._records_of_group(tx, rules, limit, record_group_id, after_key)
                 if found is not None:
                     return found
-            except Exception as e:
-                raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
-        try:
             out: list[Record] = []
             after, page = after_key, max(limit, 100) if limit and limit > 0 else limit
             while True:
@@ -363,17 +367,22 @@ class LookupsMixin(PgBase):
                     AND ($5::text IS NULL OR n.doc->>'recordGroupId' = $5)
                     AND ($6::boolean IS NULL OR (coalesce(n.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $6)
                     AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[])) AND ($10::text IS NULL OR n.id > $10)
-                  ORDER BY n.id LIMIT $11::int""", *rules, after, page, transaction=transaction)
-                out += await self._listed_records(rules, [r["id"] for r in rows], transaction)
+                  ORDER BY n.id LIMIT $11::int""", *rules, after, page, tx=tx)
+                out += await self._listed_records(tx, rules, [r["id"] for r in rows])
                 if page is None or len(rows) < page or len(out) >= limit:
                     return out[:limit]
                 after = rows[-1]["id"]
+        try:
+            if transaction:
+                return await self._txn(transaction).run(listing)
+            return await self._db.run(listing, isolation="repeatable_read", idempotent=True, jobs=current_or_system().kind == "system")      # idempotent: as in _keyed_rows
         except Exception as e:
             raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
 
-    async def _listed_records(self, rules: tuple, ids: list[str], transaction: str | None) -> list[Record]:
+    async def _listed_records(self, tx: Tx, rules: tuple, ids: list[str]) -> list[Record]:
         """These records with their types, in the order of ``ids``. A record and its type are written together, so one statement reads both, and the
-        listing's rules again: a record saved since its id was read is listed as saved, or not at all when it no longer matches.
+        listing's rules again: in a caller's transaction, a record saved since its id was read is listed as saved, or not at all when it no longer
+        matches.
 
         The record and its type edge are each a range of one id in the primary key's order, read under kg.reader.seeks: as an equality the edges'
         index by target answers too, and with no statistics, or ones that do not know the org, the planner took it once the primary key was a level
@@ -390,10 +399,10 @@ class LookupsMixin(PgBase):
                     AND ($5::text IS NULL OR n.doc->>'recordGroupId' = $5)
                     AND ($6::boolean IS NULL OR (coalesce(n.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $6)
                     AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[]))
-                ORDER BY x.place""", *rules, ids, transaction=transaction, by_key=True) if ids else []
+                ORDER BY x.place""", *rules, ids, tx=tx, by_key=True) if ids else []
         return [_typed(r["rec"], r["typ"]) for r in rows]
 
-    async def _records_of_group(self, rules: tuple, limit: int | None, group_id: str, after_key: str | None, transaction: str | None) -> list[Record] | None:
+    async def _records_of_group(self, tx: Tx, rules: tuple, limit: int | None, group_id: str, after_key: str | None) -> list[Record] | None:
         """``get_records_by_status`` of one record group: the group's records in id order, a page at a time (graph.records_page_by_group of
         graph_0044), each kept or not by the same rules, until ``limit`` are kept or the group ends. None when a page ends at an id
         the function refuses as a cursor (over 200 characters): the caller then runs its plain statement."""
@@ -406,8 +415,8 @@ class LookupsMixin(PgBase):
                     AND ($6::boolean IS NULL OR (coalesce(n.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $6)
                     AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[])) AS keep
                 FROM (SELECT p.node_id AS id, p.doc FROM graph.records_page_by_group($10, $11, $12) p) n
-                ORDER BY n.id""", *rules, group_id, after, page, transaction=transaction)
-            out += await self._listed_records(rules, [r["id"] for r in rows if r["keep"]], transaction)
+                ORDER BY n.id""", *rules, group_id, after, page, tx=tx)
+            out += await self._listed_records(tx, rules, [r["id"] for r in rows if r["keep"]])
             if limit is not None and len(out) >= limit:
                 return out[:limit]
             if len(rows) < page:

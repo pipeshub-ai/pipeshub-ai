@@ -424,6 +424,17 @@ def test_an_edge_field_named_for_its_collection_keys_an_edge_of_its_own(monkeypa
     assert _ekey("permission", {"type": "USER", "pinned": "yes"}) == "USER"                # the collections with keys of their own keep them
 
 
+OPEN_UNIT = object()
+
+
+class _OneSnapshot:
+    """The store of a listing: every page and record of it is read in one repeatable-read unit."""
+
+    async def run(self, fn, *, isolation: str, **_options: object) -> list:
+        assert isolation == "repeatable_read"
+        return await fn(OPEN_UNIT)
+
+
 @pytest.mark.asyncio
 async def test_a_group_listing_reads_the_groups_pages_until_it_has_kept_the_limit() -> None:
     from app.core.org_context import OrgContext, bind
@@ -435,7 +446,8 @@ async def test_a_group_listing_reads_the_groups_pages_until_it_has_kept_the_limi
     ]
     calls: list[tuple] = []
 
-    async def lrows(sql: str, *args: object, transaction: str | None = None, by_key: bool = False) -> list:
+    async def lrows(sql: str, *args: object, tx: object, by_key: bool = False) -> list:
+        assert tx is OPEN_UNIT
         if sql.startswith("/* pipeshub:graph.listed_records */"):
             assert by_key      # these are seeks: without their settings the planner may read every type edge of the org per record
             return [{"rec": {}, "typ": {}} for i in args[-1] if not i.startswith("b00")]
@@ -444,7 +456,7 @@ async def test_a_group_listing_reads_the_groups_pages_until_it_has_kept_the_limi
         assert sql.startswith("/* pipeshub:graph.get_records_by_status_in_group */") and "graph.records_page_by_group($10, $11, $12)" in sql
         return pages[len(calls) - 1]
 
-    provider._lrows = lrows
+    provider._lrows, provider._db = lrows, _OneSnapshot()
     with bind(OrgContext("o", None, "job", "job:test", "t")), patch("app.services.graph_db.postgres.lookups._typed", side_effect=lambda rec, typ: rec):
         got = await provider.get_records_by_status("o", "c", None, limit=80, record_group_id="g1", after_key="a")
     assert len(got) == 80
@@ -459,12 +471,13 @@ async def test_a_group_page_ending_at_an_id_too_long_for_a_cursor_is_read_by_the
     group_page = [{"id": f"a{i:03}", "rec": {}, "keep": False} for i in range(99)] + [{"id": "b" * 201, "rec": {}, "keep": False}]
     calls: list[tuple] = []
 
-    async def lrows(sql: str, *args: object, transaction: str | None = None, by_key: bool = False) -> list:
+    async def lrows(sql: str, *args: object, tx: object, by_key: bool = False) -> list:
+        assert tx is OPEN_UNIT
         calls.append((sql.split("pipeshub:graph.")[1].split(" ")[0], args))
         assert by_key == (len(calls) == 3)
         return [group_page, [{"id": "c"}], [{"rec": {"id": "c"}, "typ": {}}]][len(calls) - 1]
 
-    provider._lrows = lrows
+    provider._lrows, provider._db = lrows, _OneSnapshot()
     with bind(OrgContext("o", None, "job", "job:test", "t")), patch("app.services.graph_db.postgres.lookups._typed", side_effect=lambda rec, typ: rec):
         assert await provider.get_records_by_status("o", "c", None, limit=5, record_group_id="g1", after_key="a") == [{"id": "c"}]
     assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status", "listed_records"]

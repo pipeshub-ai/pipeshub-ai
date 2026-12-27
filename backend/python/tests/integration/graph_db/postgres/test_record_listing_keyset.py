@@ -6,8 +6,11 @@ Needs a migrated database: PG_CORE_URL, PG_POOLER=none.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import logging
 import os
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import pytest
@@ -17,6 +20,9 @@ from tests.support import plan_gate
 from .pg_support import OrgBound, StandInProvider, new_org
 from .test_connector_stats_counts import NO_GRAPH_STATS, RESTORE_GRAPH, _admin
 from .test_lookups import raw
+
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
 
 pytestmark = pytest.mark.integration
 
@@ -75,11 +81,17 @@ async def test_a_record_that_leaves_the_filter_during_the_walk_does_not_make_it_
     assert seen == queued
 
 
+async def _by_another_task(write: Coroutine[Any, Any, object]) -> None:
+    """``write`` in a unit of its own while the listing's is open, as another worker's would be: a fresh context does not know the open one."""
+    await asyncio.create_task(write, context=contextvars.Context())
+
+
 @pytest.mark.parametrize("group", [None, "g1"], ids=["connector", "group"])
 @pytest.mark.parametrize("in_transaction", [False, True], ids=["own-unit", "callers-transaction"])
-async def test_a_record_saved_while_it_is_listed_is_listed_as_saved(pg_db, monkeypatch: pytest.MonkeyPatch, in_transaction: bool, group: str | None) -> None:
+async def test_a_record_saved_while_it_is_listed_is_listed_whole(pg_db, monkeypatch: pytest.MonkeyPatch, in_transaction: bool, group: str | None) -> None:
     """The listing reads the page's ids first, then the records. A save that commits in between changes a record and its type together, so the record
-    is listed with both of the save's halves; one that the save took out of the filter is not listed."""
+    is listed with both halves of one save: as it was when the listing began or, in a caller's transaction, which sees the save, as saved; one that
+    the save took out of the filter is not listed there."""
     p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
 
     async def save(version: str, status_of_b: str) -> None:
@@ -95,7 +107,7 @@ async def test_a_record_saved_while_it_is_listed_is_listed_as_saved(pg_db, monke
         rows = await original(sql, *args, **kw)
         if not saved:
             saved.append(sql)
-            await save("2", "COMPLETED")
+            await _by_another_task(save("2", "COMPLETED"))
         return rows
     tid = await p.begin_transaction([], []) if in_transaction else None
     try:
@@ -105,7 +117,30 @@ async def test_a_record_saved_while_it_is_listed_is_listed_as_saved(pg_db, monke
         if tid:
             await p.rollback_transaction(tid)
     assert saved
-    assert [(r.id, r.external_revision_id, r.etag) for r in page] == [("a", "rev-2", "etag-2"), ("c", "rev-2", "etag-2")]
+    ids, version = ("ac", 2) if in_transaction else ("abc", 1)
+    assert [(r.id, r.external_revision_id, r.etag) for r in page] == [(i, f"rev-{version}", f"etag-{version}") for i in ids]
+
+
+@pytest.mark.parametrize("group", [None, "g1"], ids=["connector", "group"])
+async def test_a_connector_that_is_busy_throughout_is_never_listed_as_idle(pg_db, monkeypatch: pytest.MonkeyPatch, group: str | None) -> None:
+    """Each time the listing has read which records are being indexed, the next record starts and then that one finishes. At every moment one is being
+    indexed, so an empty answer, for which the vector store's maintenance starts to rebuild, would be wrong."""
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    keys = [f"r{i}" for i in range(9)]
+    await p.batch_upsert_nodes([raw(p.org, k, recordGroupId="g1", indexingStatus="IN_PROGRESS" if k == "r8" else "COMPLETED") for k in keys], "records")
+    await p.batch_upsert_nodes([{"_key": k, "isFile": True, "extension": "txt", "mimeType": "text/plain"} for k in keys], "files")
+    await p.batch_create_edges([{"from_id": k, "from_collection": "records", "to_id": k, "to_collection": "files"} for k in keys], "isOfType")
+    inner, busy = p._p, keys[:]
+    original = inner._lrows
+
+    async def the_next_starts_after_each_read(sql: str, *args: object, **kw: object) -> list:
+        rows = await original(sql, *args, **kw)
+        await _by_another_task(p.update_indexing_status_for_record_ids([busy[-2]], "IN_PROGRESS"))
+        await _by_another_task(p.update_indexing_status_for_record_ids([busy.pop()], "COMPLETED"))
+        return rows
+    monkeypatch.setattr(inner, "_lrows", the_next_starts_after_each_read)
+    page = await p.get_records_by_status(p.org, "c1", ["IN_PROGRESS"], limit=1, record_group_id=group)
+    assert [r.id for r in page] == ["r8"] and len(busy) < len(keys)
 
 
 async def test_a_type_edge_whose_target_is_gone_takes_no_slot_of_a_page(world) -> None:
