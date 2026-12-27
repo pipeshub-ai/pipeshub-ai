@@ -122,7 +122,9 @@ class _NodeWorld:
         claim = await self.journal.claim(run_id, worker_id="w1", org_id=ORG)
         assert claim is not None
         route = self.journal.attempt_route(AttemptToken(claim.run_id, claim.attempt_id, claim.fence))
-        return NodeMemorySource(route if created_at is None else cast("Any", _SendsCreatedAt(route, created_at)))
+        return NodeMemorySource(
+            route if created_at is None else cast("Any", _SendsCreatedAt(route, created_at)), known_query=True
+        )
 
     async def forget(self, memory_id: str) -> None:
         _ = self.control.post("/memory/delete", json={"memoryId": memory_id}).raise_for_status()
@@ -204,6 +206,22 @@ async def test_what_node_says_of_a_memory_s_unnamed_reads_goes_with_its_label_wh
     assert data is not None
     _ = validate_contract(PipeshubMemoryRecalledData, data)
     assert data["entries"][0]["label"] == label  # type: ignore[index, call-overload]
+
+
+@pytest.mark.parametrize("standing", [True, False], ids=["node-takes-known", "older-node"])
+async def test_memf_the_after_turn_reads_ask_for_known_only_of_a_node_that_takes_it(standing: bool) -> None:
+    asked: list[object] = []
+
+    async def get(_path: str, *, params: object = None, operation: str) -> SimpleNamespace:
+        asked.append(params)
+        return SimpleNamespace(status_code=200, json=lambda: {"memories": [], "proposed": []})
+
+    source = NodeMemorySource(cast("Any", SimpleNamespace(get=get, log=lambda _: LOG)), known_query=standing)
+    _ = await source.recall()
+    _ = await source.known()
+    _ = await source.turn_proposals()
+    known = {"known": "true"} if standing else None
+    assert asked == [None, known, known]
 
 
 async def test_b3_an_unreadable_policy_makes_memory_unavailable_for_the_run(node_server: _NodeServer) -> None:

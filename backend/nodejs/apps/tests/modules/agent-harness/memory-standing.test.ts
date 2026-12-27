@@ -232,6 +232,38 @@ describe('memory v2 F: the standing layer is shown to its person first', () => {
     expect(await given(service)).to.deep.equal([first.memoryId]);
   });
 
+  it('a waiting correction whose version walk runs out serves nothing on a guess', async () => {
+    const chain = async (length: number): Promise<MemoryEntry[]> => {
+      const ids = Array.from({ length }, (_, i) => `v${length}-${i}`);
+      const versions: MemoryEntry[] = [];
+      for (const [i, memoryId] of ids.entries()) {
+        versions.push(
+          await seed({
+            memoryId,
+            content: `Answer in language ${length}-${i}.`,
+            supersededBy: ids[i + 1] ?? null,
+          }),
+        );
+      }
+      await seed({
+        status: 'proposed',
+        content: `Answer in Hindi ${length}.`,
+        replaces: ids[0],
+      });
+      return versions;
+    };
+    const service = serviceWith(true);
+    // Twenty versions: the walk reaches the current one and withdraws it.
+    await chain(20);
+    expect(await given(service)).to.deep.equal([]);
+    store = new InMemoryMemoryStore();
+    const longer = serviceWith(true);
+    const versions = await chain(22);
+    expect(versions.at(-1)?.supersededBy ?? null).to.equal(null);
+    // Admission reads the failed check as nothing to recall; the current version is never served beside the correction.
+    expect(await given(longer)).to.deep.equal([]);
+  });
+
   it("the after-turn pass's read keeps a withdrawn memory and never needs the withdrawal scan; the serving read fails on it", async () => {
     const old = await seed({ content: 'Always answer in French.' });
     await seed({
@@ -281,6 +313,37 @@ describe('memory v2 F: the standing layer is shown to its person first', () => {
       failed = true;
     }
     expect(failed).to.equal(true);
+  });
+
+  it('the after-turn pass knows a memory its waiting correction withdrew at admission, so it is not proposed again', async () => {
+    const old = await seed({ content: 'Always answer in French.' });
+    await seed({
+      runId: 'run-other',
+      status: 'proposed',
+      content: 'Answer in English.',
+      replaces: old.memoryId,
+    });
+    // Admitted after the correction was proposed: the withdrawn memory was never pinned.
+    const subject = {
+      run: RUN,
+      agentDefinition: null,
+      via: 'session',
+      pinned: {
+        spec: {
+          extensions: {
+            'x.pipeshub': { memory: { recalled: [], writeScopes: ['user'] } },
+          },
+        },
+      },
+    } as unknown as Awaited<ReturnType<ExecutionStore['readClaimSubject']>>;
+    const service = serviceWith(true, {
+      runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+    });
+    expect(
+      (await service.recallForRun(ORG, RUN.runId, { known: true })).map((m) => m.memoryId),
+    ).to.deep.equal([old.memoryId]);
+    // Nothing is served: an empty pin serves nothing.
+    expect(await service.recallForRun(ORG, RUN.runId)).to.deep.equal([]);
   });
 
   it('a waiting correction still withdraws its memory under more than a page of newer proposals', async () => {

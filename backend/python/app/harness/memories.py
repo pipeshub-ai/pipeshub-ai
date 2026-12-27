@@ -90,19 +90,21 @@ def _recalled(item: Mapping[str, JsonValue], *, unnamed_reads: bool) -> Recalled
 class NodeMemorySource:
     """One attempt's memory: the run's pinned memories and its proposals, through Node."""
 
-    def __init__(self, route: AttemptRoute, *, unnamed_reads: bool = False) -> None:
+    def __init__(self, route: AttemptRoute, *, unnamed_reads: bool = False, known_query: bool = False) -> None:
         """``unnamed_reads``: the claim's journal accepts ``LABEL_UNNAMED_READS``. Without it what Node says of them is
         left out, which reads as not known: with two Node versions running, the run's event may reach the older one,
-        which refuses a label that has the field."""
+        which refuses a label that has the field. ``known_query``: the claim names ``MEMORY_STANDING``, whose Node
+        takes ``known``; an older Node refuses the field, and withdraws nothing, so its plain read is the same."""
         self._route = route
         self._unnamed_reads = unnamed_reads
+        self._known = _KNOWN if known_query else None
         self._log = route.log(LOGGER)
 
     async def recall(self) -> Sequence[RecalledMemory]:
         return await self._memories("memory.recall")
 
     async def known(self) -> Sequence[RecalledMemory]:
-        return await self._memories("memory.known", params=_KNOWN)
+        return await self._memories("memory.known", params=self._known)
 
     async def _memories(self, operation: str, params: dict[str, str | int] | None = None) -> Sequence[RecalledMemory]:
         response = await self._call(lambda: self._route.get(_PATH, params=params, operation=operation))
@@ -131,7 +133,7 @@ class NodeMemorySource:
             raise MemoryUnavailable("invalid search answer from Node") from exc
 
     async def turn_proposals(self) -> Sequence[RecalledMemory]:
-        response = await self._call(lambda: self._route.get(_PATH, params=_KNOWN, operation="memory.turn_proposals"))
+        response = await self._call(lambda: self._route.get(_PATH, params=self._known, operation="memory.turn_proposals"))
         if response.status_code != 200:
             raise self._refusal(response, "memory.turn_proposals")
         try:

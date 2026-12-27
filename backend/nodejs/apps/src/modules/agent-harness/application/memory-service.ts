@@ -368,6 +368,20 @@ export class MemoryService {
     policy: MemoryPolicy,
     unasked = false,
   ): Promise<MemoryEntry[]> {
+    return this.withoutWithdrawn(
+      orgId,
+      subject,
+      await this.ownAndAgent(orgId, subject, policy, unasked),
+    );
+  }
+
+  /** `eligible` before the memories its owner's waiting corrections name are left out. */
+  private async ownAndAgent(
+    orgId: string,
+    subject: RecallSubject,
+    policy: MemoryPolicy,
+    unasked: boolean,
+  ): Promise<MemoryEntry[]> {
     const fromNothing = unasked && { fromNothing: true as const };
     // Replaced memories and other conversations' ones are never served, so they never use up the limit.
     const own = await this.store.list(orgId, {
@@ -390,7 +404,7 @@ export class MemoryService {
             limit: MAX_MEMORY_LIST,
           })
         : [];
-    return this.withoutWithdrawn(orgId, subject, [...own, ...agent]);
+    return [...own, ...agent];
   }
 
   /** Memory v2 F: what `entries` keeps once the memories its owner's waiting corrections name are left out. */
@@ -421,7 +435,12 @@ export class MemoryService {
         }
         // The version its card names was replaced since (another correction accepted): it now corrects the successor.
         const target = await this.versionReplacedBy(entry);
-        if (target !== null) withdrawn.add(target.memoryId);
+        if (target === null) continue;
+        // A walk that ran out names a retired version: the current one is not known, so none is served on a guess.
+        if (!isCurrent(target)) {
+          throw new MemoryCheckUnavailableError('version_walk');
+        }
+        withdrawn.add(target.memoryId);
       }
       const last = waiting[waiting.length - 1];
       if (waiting.length < MAX_MEMORY_LIST || last === undefined) break;
@@ -677,8 +696,9 @@ export class MemoryService {
    * deleted or narrowed since admission is not served; the policy turned off
    * since serves none. Each label is checked again for the run's person as
    * they are now (`passingNow`), so a source lost since admission is not
-   * served; a check that cannot run throws `HarnessUnavailableError`. `known`: what an after-turn pass must not propose
-   * again, never served, so a memory its owner's waiting correction withdraws stays in and that scan is not read.
+   * served; a check that cannot run throws `HarnessUnavailableError`. `known`: the after-turn pass's list of what the
+   * person has that it must not propose again, never served: what was pinned plus what a waiting correction withdrew
+   * at admission, and the withdrawal scan is not read.
    */
   async recallForRun(
     orgId: string,
@@ -690,7 +710,7 @@ export class MemoryService {
     const pin = pinnedMemory(subject.pinned);
     if (pin?.unavailable === true)
       throw new MemoryCheckUnavailableError('admission');
-    if (pin === null || pin.recalled.length === 0) return [];
+    if (pin === null || (pin.recalled.length === 0 && !known)) return [];
     const policy = await this.policy(orgId);
     if (policy.mode === 'off') return [];
     const run = subject.run;
@@ -721,6 +741,20 @@ export class MemoryService {
         continue;
       }
       candidates.push(entry);
+    }
+    if (known) {
+      // A memory withdrawn at admission was never pinned, yet the person has it: the after-turn pass must still know it,
+      // or it proposes the fact again as a new card.
+      const pinnedIds = new Set(candidates.map((entry) => entry.memoryId));
+      for (const entry of await this.ownAndAgent(orgId, owner, policy, true)) {
+        if (
+          pinnedIds.has(entry.memoryId) ||
+          entry.label?.complete !== true ||
+          !recallableFor(entry, owner, policy)
+        )
+          continue;
+        candidates.push(entry);
+      }
     }
     // A run in a shared conversation is never served personal memory, whatever its pin names.
     const givable = await this.withoutPersonalWhereShared(
