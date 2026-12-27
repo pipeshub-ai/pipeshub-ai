@@ -525,7 +525,7 @@ class JiraCloudPermissionsMixin:
                             ))
             elif self._app_roles_unread or self._app_roles_forbidden:
                 # Unread or refused (403): the role's groups are unknown, not none. run_sync keeps this
-                # project's stored access, or saves what was read when nothing is stored.
+                # project's stored access (after a refusal, its stored groups), or saves what was read when nothing is stored.
                 self._projects_naming_unread_roles.add(project_key)
                 self.logger.log(
                     # A refused list has already been logged as this run's one warning.

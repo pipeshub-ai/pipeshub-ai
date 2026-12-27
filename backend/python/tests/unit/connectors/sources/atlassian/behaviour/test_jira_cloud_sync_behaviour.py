@@ -10,6 +10,7 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -61,6 +62,7 @@ from app.models.entities import (
     RecordType,
     TicketRecord,
 )
+from app.models.permission import EntityType
 from app.sources.client.jira.jira import JiraRESTClientViaToken
 from app.sources.external.jira.jira import JiraDataSource
 
@@ -434,10 +436,28 @@ class SiteDb(CloudRecordsDb):
         super().__init__()
         self.active_users = [type("U", (), {"email": "ana@acme.com"})()]
         self.app_roles: dict[str, list[Any]] = {}
+        self.fail_stored_grant_lists = False
 
     async def on_new_app_roles(self, roles: list[tuple[Any, list[Any]]]) -> None:
         for role, members in roles:
             self.app_roles[role.source_role_id] = list(members)
+
+    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=external_id)
+
+    async def get_groups_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        if self.fail_stored_grant_lists:
+            raise RuntimeError("database unavailable")
+        return [SimpleNamespace(source_user_group_id=p.external_id) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.GROUP]
+
+    async def get_users_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        return [SimpleNamespace(email=p.email) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.USER]
 
     async def withdraw_team_app_edge(self, connector_id: str) -> None:
         self.team_gate_open = False
@@ -2100,6 +2120,92 @@ class TestUnreadApplicationRoles:
         assert saved_members(site_db, "grp-dev") == [], "Jira answered this one"
         assert acl(site_db) == before
 
+    @staticmethod
+    def _grants(*holders: dict[str, Any]) -> dict[str, Any]:
+        return {"permissions": [{"permission": "BROWSE_PROJECTS", "holder": h} for h in holders]}
+
+    @pytest.mark.parametrize("person_goes_through", ["the project", "a group too"])
+    async def test_a_person_taken_off_the_project_loses_that_grant_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search, person_goes_through
+    ) -> None:
+        self._stub_application_role(api)
+        role = {"type": "applicationRole", "parameter": "jira-software"}
+        devs = {"type": "group", "parameter": "devs", "value": "grp-dev"}
+        ana = {"type": "user", "parameter": "acc-ana"}
+        if person_goes_through == "the project":
+            api.on("GET", f"{JIRA}/group/member", lambda r: json_response({
+                "values": [{"accountId": "acc-ana"}] if AtlassianApiStub.query(r).get("groupId") == "grp-sw" else [],
+                "isLast": True}))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(devs, role, ana))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        groups = [("EntityType.GROUP", "grp-dev", None), ("EntityType.GROUP", "grp-sw", None)]
+        assert acl(site_db) == [*groups, ("EntityType.USER", "acc-ana", "ana@acme.com")]
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        await connector.run_sync()
+        assert ("EntityType.USER", "acc-ana", "ana@acme.com") in acl(site_db), "Jira still names her"
+
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(devs, role))
+        await connector.run_sync()
+
+        assert acl(site_db) == groups, "her own grant goes, and the connected account is not added"
+        in_devs = person_goes_through == "a group too"
+        assert saved_members(site_db, "grp-dev") == (["ana@acme.com"] if in_devs else [])
+        assert connector.kept_unread_access is True, "a kept group was not confirmed"
+
+    async def test_a_group_taken_off_the_project_stays_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        """The known gap: a stored group may come from the refused role, so none is removed."""
+        self._stub_application_role(api)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(
+            {"type": "applicationRole", "parameter": "jira-software"}, {"type": "group", "parameter": "qa", "value": "grp-qa"}))
+        await connector.run_sync()
+
+        assert acl(site_db) == [("EntityType.GROUP", g, None) for g in ("grp-dev", "grp-qa", "grp-sw")]
+
+    async def test_a_project_already_cut_down_keeps_the_jira_account_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        cut_down = acl(site_db)
+        assert ("EntityType.USER", "me", "sync@acme.com") in cut_down
+
+        await connector.run_sync()
+
+        assert acl(site_db) == cut_down
+
+    @pytest.mark.parametrize("unread", ["user list", "stored groups"])
+    async def test_a_forbidden_application_role_list_with_something_else_unread_changes_no_grant(
+        self, api, site_db, checkpoints, search, monkeypatch, unread
+    ) -> None:
+        self._stub_application_role(api)
+        role = {"type": "applicationRole", "parameter": "jira-software"}
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(role, {"type": "user", "parameter": "acc-ana"}))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        before = acl(site_db)
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(role))
+        if unread == "user list":
+            monkeypatch.setattr(connector, "_directory_read_complete", lambda: False)
+            await connector.run_sync()
+        else:
+            site_db.fail_stored_grant_lists = True
+            with pytest.raises(StoredAccessReadError):
+                await connector.run_sync()
+
+        assert acl(site_db) == before
+
     async def test_a_forbidden_application_role_list_finishes_in_part_with_one_warning(
         self, api, site_db, checkpoints, search, fresh_notification_memory, caplog
     ) -> None:
@@ -2128,7 +2234,7 @@ class TestUnreadApplicationRoles:
         await drain_notifications(connector)
         [notice] = [n for n in connector._notification_service.sent if "application roles" in n["title"]]
         assert "finish only in part" in notice["message"]
-        assert "keep the access they had" in notice["message"]
+        assert "even a group since taken off the project" in notice["message"]
         assert '"Administer Jira" global permission' in notice["message"]
 
     @pytest.mark.parametrize("holder", [

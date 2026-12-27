@@ -213,7 +213,7 @@ from app.models.entities import (
     SourcePerson,
     TicketRecord,
 )
-from app.models.permission import EntityType, Permission
+from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
@@ -1845,21 +1845,57 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self, projects: list[tuple[RecordGroup, list[Permission]]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
         """Leave out the projects whose access list may be partial this sync and that already
-        have stored access, so their stored list is kept. The rest are saved as read."""
+        have stored access, so their stored list is kept. The rest are saved as read, and so is one
+        held back only by a refused role list (403), together with its stored groups."""
         kept: list[tuple[RecordGroup, list[Permission]]] = []
         for group, permissions in projects:
             if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
                 "record_group", str(group.external_group_id)
             ):
-                # A refused role list has already been logged as this run's one warning.
-                self.logger.log(
-                    logging.INFO if self._app_roles_forbidden else logging.WARNING,
+                # A user list not read in full can miss a person who still has access, so it keeps the whole list.
+                if self._app_roles_forbidden and self._directory_read_complete():
+                    kept.append((group, await self._with_stored_groups(group, permissions)))
+                    continue
+                self.logger.warning(
                     "Keeping the stored access of project %s: its access list may be incomplete this sync",
                     group.short_name,
                 )
                 continue
             kept.append((group, permissions))
         return kept
+
+    async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
+        """What was read of a project's access, plus every group already stored on it.
+
+        An application role only ever grants groups, so after a refused role list any stored group may
+        come from it and is kept. People, project roles and everyone else were read, removals included.
+        """
+        external_id = str(group.external_group_id)
+        processor = self.data_entities_processor
+        collection = CollectionNames.RECORD_GROUPS.value
+        try:
+            stored = await processor.get_record_group_by_external_id(self.connector_id, external_id)
+            groups = await processor.get_groups_with_permission_to_node(stored.id, collection, raise_on_error=True)
+            users = await processor.get_users_with_permission_to_node(stored.id, collection, raise_on_error=True)
+        except Exception as e:
+            raise StoredAccessReadError(f"Could not read the stored access of project {external_id}: {e}") from e
+        # The connected account is added for a project with nothing stored; elsewhere it only keeps what it had.
+        own_email = (self._authenticated_jira_email or "").lower()
+        if own_email and own_email not in {(u.email or "").lower() for u in users}:
+            permissions = [
+                p for p in permissions
+                if p.entity_type != EntityType.USER or (p.email or "").lower() != own_email
+            ]
+        read = {p.external_id for p in permissions if p.entity_type == EntityType.GROUP}
+        unread = [g.source_user_group_id for g in groups if g.source_user_group_id not in read]
+        if unread:
+            self.kept_unread_access = True
+            self.logger.info("Keeping %d stored group(s) of project %s that this sync could not confirm",
+                             len(unread), group.short_name)
+        return permissions + [
+            Permission(entity_type=EntityType.GROUP, external_id=group_id, type=PermissionType.READ)
+            for group_id in unread
+        ]
 
     async def _update_issues_sync_checkpoint(self, stats: dict[str, int], project_count: int) -> None:
         """
@@ -3025,7 +3061,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     self.logger.warning(
                         "⚠️ Jira refused the application role list (403): the connected account needs the "
                         "Administer Jira global permission. Projects that grant access through an application "
-                        "role keep their stored access; one with nothing stored is saved with the grants that "
+                        "role keep their stored groups; one with nothing stored is saved with the grants that "
                         "were read and, when its email is known, the connected account"
                     )
                     await self.notify(
@@ -3034,8 +3070,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         title=self._notification_title("is missing the admin permission for application roles"),
                         message=(
                             "Jira refused to share its list of application roles, so the sync can finish only in "
-                            "part. Projects that depend on that list keep the access they had, and changes to who "
-                            "can open them in Jira are not picked up. A project synced for the first time may be "
+                            "part. Projects that depend on that list stay open to every group that could open "
+                            "them, even a group since taken off the project in Jira. A project synced for the first time may be "
                             "open to fewer people than in Jira. Ask a Jira admin to give the connector's Jira "
                             "account the \"Administer Jira\" global permission; the next sync then updates access."
                         ),
