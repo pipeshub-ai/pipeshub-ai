@@ -116,10 +116,20 @@ async def test_an_archived_page_is_not_told_as_without_a_value_nor_as_not_judged
 
     by_label = await run(rows, q(group_by={"field": "labels"}))
     assert (by_label.total, [(g.label, g.count) for g in by_label.unassigned]) == (
-        4, [("(no labels)", 3), ("unknown (labels not stored)", 1)])
+        4, [("(no labels kept)", 3), ("unknown (labels not stored)", 1)])
 
     labelled = await run(rows, q(where=[{"field": "record_type", "in": ["TICKET"]}, {"field": "labels", "in": ["x"]}]))
     assert (labelled.total, labelled.unknown, labelled.unjudged) == (0, {"labels": 1}, 1)
+
+
+async def test_an_archived_page_is_not_told_as_one_whose_labels_are_not_kept(readable: set[str]) -> None:
+    rows = _space(3, 2)
+    readable.update(r["_key"] for r in rows)
+
+    result = await run(rows, q(where=[{"field": "labels", "in": ["x"]}]))
+
+    assert (result.total, result.unknown, result.unjudged) == (0, {}, 0)
+    assert (result.never_carried, result.archived_not_counted) == ({"labels": 3}, 0)
 
 
 async def test_naming_content_state_counts_the_archived_pages_and_says_nothing(readable: set[str]) -> None:
