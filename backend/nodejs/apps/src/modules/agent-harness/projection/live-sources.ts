@@ -142,8 +142,8 @@ export class LiveSources implements SourceAccess {
   private readonly agentRead = new Set<string>();
   private isLost = false;
   private timer: NodeJS.Timeout | null = null;
-  /** The clock's last check is still out. */
-  private asking = false;
+  /** The clock's last check, or the one that followed it at once, while it is still out. */
+  private asking: Promise<void> | undefined;
   private closed = false;
   private told: () => void = () => undefined;
   /** A read from the start waits for a check that says all of it is open. */
@@ -161,16 +161,18 @@ export class LiveSources implements SourceAccess {
   /** The last check got no whole answer: words wait until one of everything does. */
   private isUnsure = false;
   private hasEnded = false;
-  /** Something came during a pause that the last check was not asked about: one more is made before words go on. */
-  private isBehind = false;
   /** How many whole checks in a row got no answer: the clock asks less often with each (`ASK_AGAIN_MS`). */
   private misses = 0;
   private missedAt = 0;
   /** The newest check that got no answer, and the newest of everything that did. */
   private missed = 0;
   private answeredAll = 0;
-  /** How often something new came, and how much of that the last check that answered was asked about. */
+  /**
+   * How often something new came, during a pause or not; how much of that the last check of everything was asked about,
+   * and the last one that answered (none since a check got no answer: -1). A pause ends only with nothing uncovered.
+   */
   private came = 0;
+  private askedTo = 0;
   private coveredTo = -1;
   /** The characters that ever waited for a check, those that no longer do, and whether what waits grew past `MAX_PAUSED`. */
   private heldBack = 0;
@@ -216,6 +218,7 @@ export class LiveSources implements SourceAccess {
       this.agentRead.add(id);
       this.asAgent.add(id);
     }
+    if (isNew) this.came += 1;
     return isNew;
   }
 
@@ -224,7 +227,10 @@ export class LiveSources implements SourceAccess {
     for (const file of files) {
       const id = (file as { recordId?: unknown } | null)?.recordId;
       if (typeof id !== 'string' || id === '') continue;
-      if (this.asAgent.has(id) && !this.broughtNow.has(id)) this.again = true;
+      if (this.asAgent.has(id) && !this.broughtNow.has(id)) {
+        this.again = true;
+        this.came += 1;
+      }
       this.broughtNow.add(id);
     }
   }
@@ -402,6 +408,7 @@ export class LiveSources implements SourceAccess {
     };
     for (const id of recordIds) add(id, true);
     for (const id of picked) add(id, false);
+    if (isNew) this.came += 1;
     return isNew;
   }
 
@@ -457,10 +464,7 @@ export class LiveSources implements SourceAccess {
     const all = this.all();
     if (all.length === 0 || this.isLost || this.isLeftOut) return undefined;
     // In a pause only the clock asks, however much the run goes on to read.
-    if (this.isPaused && again !== true) {
-      this.isBehind = true;
-      return undefined;
-    }
+    if (this.isPaused && again !== true) return undefined;
     this.start();
     return within(this.ask(all, { again }), LAST_WAIT_MS);
   }
@@ -469,17 +473,23 @@ export class LiveSources implements SourceAccess {
     if (this.timer !== null || this.closed || this.isLost) return;
     this.timer = detachedInterval(
       () => {
-        if (this.asking || this.now() < this.askAt()) return;
-        this.asking = true;
-        const asked = this.checkAll(true);
-        if (asked === undefined && this.held && !this.isUnnamed) this.open();
-        void (asked ?? Promise.resolve()).then(() => {
-          this.asking = false;
-        });
+        if (this.asking !== undefined || this.now() < this.askAt()) return;
+        this.askAgain();
+        if (this.asking === undefined && this.held && !this.isUnnamed)
+          this.open();
       },
       ASK_AGAIN_MS,
       { name: 'live-sources' },
     );
+  }
+
+  /** One check of everything, beside which the clock asks nothing for as long as it is waited for. */
+  private askAgain(): void {
+    const asked = this.checkAll(true);
+    this.asking = asked;
+    void asked?.then(() => {
+      if (this.asking === asked) this.asking = undefined;
+    });
   }
 
   /** When the clock may ask again: after each check in a row that got no answer it waits twice as long, to a limit. */
@@ -540,19 +550,14 @@ export class LiveSources implements SourceAccess {
       this.decisions.set(id, 'unverifiable');
       isNew = true;
     }
+    if (isNew) this.came += 1;
     const waits = afresh || isNew;
     // A new source is waited for on the words' way out: its check asks for no more than the answer names.
     const whole = afresh || !isNew;
     const asking = whole ? this.all() : this.named();
     if (asking.length === 0 || this.isLost) return undefined;
     if (this.isLeftOut && !this.hasEnded) return undefined;
-    if (this.isPaused && !afresh) {
-      if (waits) {
-        this.isBehind = true;
-        this.came += 1;
-      }
-      return undefined;
-    }
+    if (this.isPaused && !afresh) return undefined;
     this.start();
     if (!waits && !due && this.now() - this.askedAt < ASK_AGAIN_MS)
       return undefined;
@@ -571,7 +576,7 @@ export class LiveSources implements SourceAccess {
   ): Promise<void> {
     this.askedAt = this.now();
     this.asked += 1;
-    if (whole) this.isBehind = false;
+    if (whole) this.askedTo = this.came;
     const turn = this.asked;
     const { came, heldBack } = this;
     const settle = (found: OwnSources | null): void => {
@@ -592,7 +597,7 @@ export class LiveSources implements SourceAccess {
       }
       if (found === null) return;
       this.judge(found);
-      if (!this.held || this.isUnnamed || !whole || this.isBehind) return;
+      if (!this.held || this.isUnnamed || !whole || came !== this.came) return;
       if (!asking.every((id) => found.open.has(id))) return;
       this.open();
     };
@@ -637,14 +642,14 @@ export class LiveSources implements SourceAccess {
             this.answeredAll = Math.max(this.answeredAll, turn);
             this.misses = 0;
             // What came while it was out is asked about before anything goes on.
-            this.isUnsure &&= this.isBehind;
+            this.isUnsure &&= came !== this.came;
           }
           settle(found);
           if (!this.isUnsure) this.goOn();
           else if (whole && !this.unanswered && turn === this.answeredAll) {
             this.covers(came, heldBack);
             // One for all that came meanwhile, so never more than the run reads.
-            if (this.isBehind) void this.checkAll(true);
+            if (this.askedTo < this.came) this.askAgain();
           }
         },
         () => {

@@ -244,6 +244,42 @@ describe('the sources a running answer names to its asker', () => {
       expect(atEnd).to.deep.include({ answer: '', steps: [], citations: { settledLength: 0, items: [] } })
     })
 
+    it(`${flow.name}: a copy for the asker's other tabs holds only what was sent before it, not what came while it waited`, async () => {
+      const told: string[] = []
+      const extension: TurnStreamExtension = {
+        respondingAgentView: () => Promise.resolve(undefined),
+        runLimits: () => DEFAULT_RUN_LIMITS,
+        liveAnswer: () => ({ text: (copy) => told.push(JSON.stringify(copy)), done: () => undefined }),
+      }
+      sinon.stub(conversationExtensions().turns, 'streamFor').returns(extension)
+      open = ['kept']
+      const run = await start(flow)
+      const reads = (toolCallId: string, recordIds: string[]) => {
+        run.ai.send('TOOL_CALL_RESULT', { runId: RUN, toolCallId, content: 'Found', role: 'tool', sourcesRead: { recordIds, complete: true } })
+      }
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('First.'))
+      await settle(20)
+      delayMs = 300
+      const copy = numbered('First [1].', [KEPT])
+      copy.delta.push({ op: 'replace', path: '/rawLength', value: 6 })
+      run.ai.send('STATE_DELTA', copy)
+      await settle(20)
+      // The same words become a step, then a call's inputs and more words follow from a source that is closed.
+      delayMs = 900
+      run.ai.send('TOOL_CALL_START', { runId: RUN, toolCallId: 'c2', toolCallName: 'search' })
+      reads('c2', ['kept', 'lost'])
+      run.ai.send('TOOL_CALL_ARGS', { runId: RUN, toolCallId: 'c2', argsSummary: 'MARK-input' })
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('MARK-word'))
+      await wait(600)
+      expect(JSON.parse(told.at(-1)!)).to.deep.include({ answer: 'First [1].', steps: [] })
+      await wait(700)
+      expect(JSON.parse(told.at(-1)!)).to.deep.include({ answer: '', steps: [] })
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(told.join('')).to.not.include('MARK-')
+    }).timeout(10000)
+
     it(`${flow.name}: a frame in the middle that can't be made is left out, and those after it go`, async () => {
       const run = await start(flow)
       const made = sinon.stub(OwnerRecords.prototype, 'citations').callThrough()
@@ -339,6 +375,86 @@ describe('the sources a running answer names to its asker', () => {
       relay.close()
       clock.restore()
     }
+  })
+
+  describe('a word from a new source that is closed, while checks overlap', () => {
+    let clock: sinon.SinonFakeTimers
+    let out: Array<{ ids: readonly string[]; answer: (isUp: boolean) => void }>
+    let written: string[]
+    let sources: LiveSources
+    let relay: CheckedRelay
+    const nothing = { read: undefined, readSoFar: undefined, asAgent: false }
+    const says = (text: string, recordIds?: string[]) => {
+      relay.send(`event: TEXT_MESSAGE_CONTENT\ndata: {"delta":"${text}"}\n\n`, { ...nothing, readSoFar: recordIds && { recordIds, complete: true } })
+    }
+    const answers = async (n: number, isUp = true) => {
+      out.splice(n, 1)[0]!.answer(isUp)
+      await clock.tickAsync(0)
+    }
+    const words = () => written.join('')
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers()
+      out = []
+      written = []
+      sources = new LiveSources(
+        (ids) => new Promise((resolve, reject) => out.push({ ids, answer: (isUp) => {
+          if (isUp) resolve({ open: new Set(ids.filter((id) => id !== 'closed')), denied: new Set(ids.filter((id) => id === 'closed')), deleted: new Set() })
+          else reject(new Error('down'))
+        } })),
+        () => Promise.resolve(new Set()),
+      )
+      relay = new CheckedRelay((text) => written.push(text), sources)
+    })
+    afterEach(() => {
+      relay.close()
+      clock.restore()
+    })
+    /** A pause with the clock's check of r1 out. */
+    const pause = async () => {
+      says('a', ['r1'])
+      await answers(0, false)
+      await clock.tickAsync(5000)
+      expect([sources.isPaused, out.map(({ ids }) => ids)]).to.deep.equal([true, [['r1']]])
+    }
+
+    it('the final state asks afresh beside the check of a pause: that one does not let it out', async () => {
+      await pause()
+      says('MARK', ['r1', 'closed'])
+      relay.send('event: STATE_SNAPSHOT\ndata: {"runId":"x","snapshot":{"final":true,"answer":"MARK","citations":[]}}\n\n', { ...nothing, read: { recordIds: ['r1', 'closed'], complete: true } })
+      expect(out).to.have.length(2)
+      await answers(0)
+      expect(words()).to.include('"a"').and.not.include('MARK')
+      await answers(0)
+      expect([sources.lost, words().includes('MARK')]).to.deep.equal([true, false])
+    })
+
+    it('the clock asks nothing beside the check that follows one that answered, and that one does not let it out', async () => {
+      await pause()
+      says('b', ['r1', 'r2'])
+      await clock.tickAsync(1000)
+      await answers(0)
+      expect(out.map(({ ids }) => ids)).to.deep.equal([['r1', 'r2']])
+      says('MARK', ['r1', 'r2', 'closed'])
+      await clock.tickAsync(4100)
+      expect(out, 'one check at a time').to.have.length(1)
+      await answers(0)
+      expect(words()).to.include('"b"').and.not.include('MARK')
+      await answers(0)
+      expect([sources.lost, words().includes('MARK')]).to.deep.equal([true, false])
+    })
+
+    it('a source read just before the pause: an older check that answers in it does not end it', async () => {
+      says('a', ['r1'])
+      void sources.refresh([], { afresh: true })
+      sources.watch(['closed'])
+      await answers(0, false)
+      expect(sources.isPaused).to.equal(true)
+      await answers(0)
+      expect([sources.isPaused, out.map(({ ids }) => ids)]).to.deep.equal([true, [['r1', 'closed']]])
+      await answers(0)
+      expect(sources.lost).to.equal(true)
+    })
   })
 })
 

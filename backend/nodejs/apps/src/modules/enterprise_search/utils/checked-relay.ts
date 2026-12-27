@@ -310,9 +310,14 @@ export class CheckedRelay {
       : { ...copy, citations: { ...citations, items } };
   }
 
+  /** Whether something sent still waits, so that `after` does too. */
+  get isWaiting(): boolean {
+    return this.waiting > 0 || this.sources?.isPaused === true;
+  }
+
   /** Runs `step` once every frame sent before it is written: at once when none waits. */
   after(step: () => void): void {
-    if (this.waiting === 0 && this.sources?.isPaused !== true) step();
+    if (!this.isWaiting) step();
     else void this.tail.then(() => this.sources?.passes()).then(step);
   }
 

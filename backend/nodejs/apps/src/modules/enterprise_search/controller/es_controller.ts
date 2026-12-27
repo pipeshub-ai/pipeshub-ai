@@ -339,13 +339,13 @@ import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { ConversationNotFoundError } from '../services/conversation/domain/errors';
 import {
   gateTellingLive,
+  LiveCopies,
   RunWatchdog,
   REGENERATE_SHUTDOWN_FRAME,
   SHUTDOWN_FRAME,
   STOPPED_FRAME,
   stoppedAnswer,
   StreamedTranscript,
-  tellLiveAnswer,
   TIMEOUT_FRAME,
 } from '../utils/turn-stream';
 import { CheckedRelay } from '../utils/checked-relay';
@@ -3740,27 +3740,20 @@ async function regenerateAnswersInternal(
         String(liveConversationId),
       ),
       () => {
-        if (!finished) tellLive();
+        if (!finished) copies?.tell();
       },
     );
-    const tellLive = (): void => {
-      if (liveAnswer === undefined) return;
-      checked.after(() => {
-        tellLiveAnswer(() => {
-          liveAnswer.text(checked.shown(contentAccumulator.getLiveAnswer()));
-        }, liveConversationId);
-      });
-    };
-    relayed = checked;
-    checked.given(turnRun.sourcesGiven);
-    if (liveAnswer)
-      gate = gateTellingLive(
-        gate,
+    const copies =
+      liveAnswer &&
+      new LiveCopies(
         liveAnswer,
         contentAccumulator,
         checked,
         liveConversationId,
       );
+    relayed = checked;
+    checked.given(turnRun.sourcesGiven);
+    if (copies) gate = gateTellingLive(gate, copies);
     const watchdog = new RunWatchdog(
       streamExtension.runLimits(turnRun, existingConversation),
       (limit) => {
@@ -3819,7 +3812,7 @@ async function regenerateAnswersInternal(
         streamExtension.answer,
         checked,
       );
-      tellLive();
+      copies?.tell();
     });
 
     const writeAnswered = async (): Promise<void> => {
