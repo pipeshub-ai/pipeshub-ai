@@ -229,6 +229,29 @@ async def test_the_capped_count_reads_a_few_pages_a_batch_whatever_the_batch_hol
     assert sizes[25] <= 3 * sizes[1] and sizes[25] <= 40 * 20, sizes          # a climb of one level at most; a read of every record was 60 to 260 pages a batch
 
 
+@pytest.mark.pg_table_lock           # vacuums and analyzes the shared kg.records
+async def test_the_capped_count_keeps_to_its_index_after_an_earlier_trash_was_emptied(pg_provider, pg_db, kg_statistics_held) -> None:
+    """A large trash that was emptied leaves the trash indexes with many pages and few rows, so the planner counts several pages for a row of the index the count is ordered by,
+    and fewer for the index of the connector's records. With the full sort off alone the count then read all of the connector's records by that one, and sorted them, for every batch."""
+    earlier = new_org()
+    await _world(pg_provider, pg_db, earlier, ["r0"], [], {"r0"})
+    await _admin("""INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, deleted, deleted_ms, delete_batch, leaf)
+        SELECT $1, 72000000 + g, 3, 'e-' || g, 3, a.sk, g > 6000, CASE WHEN g > 6000 THEN g END, CASE WHEN g > 6000 THEN gen_random_uuid()::text END, true
+        FROM generate_series(1, 26000) g, (SELECT sk FROM kg.records WHERE org_id = $1 AND coll = 1 AND id = $2) a""", earlier, KB)
+    await _admin("DELETE FROM kg.records WHERE org_id = $1 AND deleted AND sk > 72006005", earlier)
+    await _admin("VACUUM (ANALYZE) kg.records")
+    org = new_org()
+    records = [f"r{b:02d}x{i:02d}" for b in range(40) for i in range(25)]
+    await _world(pg_provider, pg_db, org, records, [], set(records))
+    for b in range(40):
+        await _trash(pg_provider, org, records[b * 25:b * 25 + 25])
+    await flip(pg_db, org)
+    with ctx(org):
+        assert (await pg_provider.list_trashed_records(KB, org, limit=1, count_cap=10_000))["total"] == 40
+    hits = await _count_hits(pg_db, org)
+    assert hits <= 40 * 20, f"the count of 40 batches read {hits} buffers"
+
+
 async def test_a_change_waiting_in_the_log_takes_the_walk_until_it_is_drained(pg_provider, pg_db, tally, monkeypatch) -> None:
     org = new_org()
     await _tree(pg_provider, pg_db, org)

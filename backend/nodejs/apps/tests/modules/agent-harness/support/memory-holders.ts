@@ -41,6 +41,7 @@ export class MemoryHolderFixture {
     ownerId: string,
     sessionId: string | null,
     label: TurnLabel = { complete: true, sources: [] },
+    said: { unnamedReads?: boolean } = { unnamedReads: false },
   ): Promise<void> {
     const entry: MemoryEntry = {
       memoryId,
@@ -59,6 +60,7 @@ export class MemoryHolderFixture {
       updatedAt: 1,
       reviewedBy: null,
       reviewedAt: null,
+      ...said,
     };
     await this.memories.propose(entry);
   }
