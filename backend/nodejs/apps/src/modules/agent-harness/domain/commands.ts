@@ -46,7 +46,9 @@ export const keepsTypedOnly = (command: RunCommand | undefined): boolean =>
  * Slack thread says beside it.
  */
 export const storedQuestion = (query: string, command?: RunCommand): string =>
-  command !== undefined && keepsTypedOnly(command) ? command.typed : typedQuestion(query);
+  command !== undefined && keepsTypedOnly(command)
+    ? command.typed
+    : typedQuestion(query);
 
 /**
  * The command as a run's input carries it to the worker: S1's fields only.

@@ -26,6 +26,7 @@ import {
   regenerateAgentAnswers,
   regenerateAnswers,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { formatUntrustedThreadContextQuery } from '../../../src/integrations/slack-bot/src/helpers';
 import { threadTurn } from '../../../src/modules/enterprise_search/services/conversation/http/thread-turn';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
@@ -207,7 +208,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
 
   /** All the AI service is sent for the question `user` asks; `channel`: the bot asks it, in a thread there. */
   const sentFor = async (
-    how: (typeof ASKS)[number], org: string, user: string, chat: ToldChat, { open = [], reads, channel }: { open?: string[]; reads?: string[]; channel?: string },
+    how: (typeof ASKS)[number], org: string, user: string, chat: ToldChat, { open = [], reads, channel, query = 'the next question' }: { open?: string[]; reads?: string[]; channel?: string; query?: string },
   ): Promise<Record<string, unknown>> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
@@ -231,7 +232,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           {
             headers: { authorization: 'Bearer token' },
             params: { ...paramsOf(chat), ...(how !== 'follow-up' && { messageId: chat.lastAnswer }) },
-            body: how === 'regenerate' ? {} : { query: 'the next question', ...(channel !== undefined && { slackThread: { channel, threadTs: '1792183630.868055' } }) },
+            body: how === 'regenerate' ? {} : { query, ...(channel !== undefined && { slackThread: { channel, threadTs: '1792183630.868055' } }) },
             query: {},
             user: { userId: user, orgId: org, email: 'ann@example.com' },
             context: { requestId: 'req-1' },
@@ -956,6 +957,32 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect(body).to.not.have.property('thisRunFilesOnly');
         });
       }
+
+      it("keeps what its person typed, and a later turn is given that alone, whose thread's words an older chat kept too", async () => {
+        const org = fx.newId(), ann = fx.newId();
+        const inThread = (typed: string): string => formatUntrustedThreadContextQuery(typed, ['Bob: threadonly']);
+        const now = { createdAt: new Date(), updatedAt: new Date() };
+        const chatId = await inOrg(
+          org,
+          async () => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(agentKey ? ofAgent : { sessionType: 'chat' }) } as never,
+              { messageType: 'user_query', content: inThread('an older question'), ...now } as NewMessage,
+            );
+            await repo.appendMessages(_id, org, [{ messageType: 'error', content: 'It stopped.', ...now } as NewMessage]);
+            return _id;
+          },
+          ann,
+        );
+        const chat: ToldChat = { chatId, lastAnswer: '', ...(agentKey && { agentKey }) };
+        const sent = await sentFor('follow-up', org, ann, chat, { channel: 'C0123456789', query: inThread('and now?') });
+        expect(sent.query).to.contain('threadonly');
+        const kept = await inOrg(org, () => repo.listMessages(chatId, { orgId: org } as never), ann);
+        expect(kept.map(({ dto }) => dto).filter((row) => row.messageType === 'user_query').at(-1)!.content).to.equal('and now?');
+        sinon.restore();
+        const later = await sentFor('follow-up', org, ann, chat, {});
+        expect(JSON.stringify(later)).to.contain('an older question').and.to.contain('and now?').and.to.not.contain('threadonly');
+      });
 
       it('is still labelled as made from what the earlier answers read, which the thread can repeat', async () => {
         const channel = await sent('answered', 'C0123456789');

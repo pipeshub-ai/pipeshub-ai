@@ -20,6 +20,7 @@ from harness_core.kernel.core.messages import AssistantMessage, ToolMessage, Use
 from harness_core.kernel.durable.context_compiler import journal_context
 from harness_core.kernel.durable.transcript import TranscriptRenderer
 from harness_core.kernel.fold import CompactionRecord, SessionEntry, SessionState
+from harness_core.testing.model_script import ErrorSpec, Reply
 from harness_core.testing.run_spec import minimal_run_spec
 
 from .support import ORG, SESSION, World, reply, scripted
@@ -123,14 +124,15 @@ async def test_a_later_turn_is_not_given_what_the_slack_thread_of_an_earlier_que
     world = World()
     asked = "Slack thread context:\nBot: The price is 40.\n\nCurrent slack message/query: And now?"
     _admit(world, "run-1", asked)
-    _, port = scripted(reply("Forty-one.") if answered else RuntimeError("model down"))
+    _, port = scripted(reply("Forty-one.") if answered else Reply(error=ErrorSpec(kind="content_filter")))
     await world.run(world.kernel(port, answers_only_history=answers_only), "run-1")
     # The turn itself reads all of it.
     assert "The price is 40." in _all_text(port.calls[0].messages)
     _admit(world, "run-2", "Thanks")
     _, port = scripted(reply("You're welcome."))
     assert (await world.run(world.kernel(port, answers_only_history=answers_only), "run-2")).status == "completed"
-    assert _texts(port.calls[0].messages) == ["And now?", *(["Forty-one."] if answered else []), "Thanks"]
+    # A run that failed gives a later one nothing, its question included.
+    assert _texts(port.calls[0].messages) == [*(["And now?", "Forty-one."] if answered else []), "Thanks"]
 
 
 def _session(compacted_at: int) -> SessionState:

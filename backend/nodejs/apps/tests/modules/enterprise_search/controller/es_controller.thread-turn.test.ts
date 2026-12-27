@@ -62,7 +62,9 @@ describe('what a turn of the Slack bot says it was given', () => {
     const rows = () => w.rowsOf(chatId())
     /** Its first question as a version before this one kept it. */
     const keepWhole = (query: string): void => {
-      w.s.store.messages.find((row) => row.messageType === 'user_query')!.set('content', query)
+      const asked = String(rows().find((row) => row.messageType === 'user_query')!._id)
+      w.s.store.messages.find((row) => String(row._id) === asked)!.set('content', query)
+      expect(rows()[0]!.content).to.equal(query)
     }
     const share = (): void => {
       const session = w.s.store.sessions.find((one) => String(one._id) === chatId())!
@@ -171,8 +173,8 @@ describe('what a turn of the Slack bot says it was given', () => {
             const next = await go(at(kind === 'agent' ? 'A2' : 'C3'), { query: 'Thanks', ...webTurn(kind) }, web)
             expect(next.previousConversations[0]).to.deep.include({ role: 'user_query', content: 'And now?' })
             expect(JSON.stringify(next)).to.not.contain('The price is 40.')
-            // The answer it is given repeats them; with none, nothing it is given does.
-            expect(next.sourcesGiven.complete).to.equal(end !== 'answered')
+            // The answer it is given repeats them; one that failed is not given, and is counted as not known too.
+            expect(next.sourcesGiven.complete).to.equal(end === 'never answered')
             if (end === 'answered') expect(next.historyLabel).to.deep.equal(UNKNOWN)
           })
     }

@@ -264,6 +264,17 @@ async def test_xs8_a_conversation_with_history_cannot_vouch_for_what_it_read() -
     assert _refused(await loop.call(FETCH, MADE_UP), LEGACY_ADDRESS_REFUSAL)
 
 
+@pytest.mark.usefixtures("switch_default")
+@pytest.mark.parametrize("earlier", [False, True])
+async def test_xs8_a_page_only_a_slack_thread_names_is_not_the_person_s(earlier: bool) -> None:
+    asked = f"Slack thread context:\nBot: see {MADE_UP['url']}\n\nCurrent slack message/query: Compare {GIVEN_PAGE} with our Q3 plan"
+    context = _context(history=[{"role": "user_query", "content": asked}, *HISTORY] if earlier else HISTORY)
+    context.query = "And now?" if earlier else asked
+    loop = await Loop(context).build()
+    assert (await loop.call(FETCH)).decision == PreDecision.ALLOW
+    assert _refused(await loop.call(FETCH, MADE_UP), LEGACY_ADDRESS_REFUSAL)
+
+
 def test_lf6_the_agent_route_tells_todays_loop_which_agent_runs() -> None:
     from tests.support.agent_routes import InMemoryGraph, as_user, make_client
     from tests.unit.api.routes.test_agent_chat_route import FakeLoop
