@@ -1,6 +1,6 @@
 # pyright: ignore-file
 
-"""S3 connector lifecycle in PipesHub, on real AWS with the suite's read-only key.
+"""S3 connector lifecycle in PipesHub, on real AWS (or the S3 simulator) with the suite's read-only key.
 
 Writes nothing to S3: the connector is pointed at one bucket the key can read.
 

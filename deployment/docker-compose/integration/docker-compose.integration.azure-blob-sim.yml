@@ -1,0 +1,41 @@
+# Azure Blob Storage simulator for the azure_blob suite (integration-tests/connectors/azure_blob). An override, used
+# after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.azure-blob-sim.yml up -d
+#
+# The simulator is pipeshub-ai/connectors-simulator's azureblob source: the Blob service of one storage account,
+# path-style (http://<host>/devstoreaccount1/<container>/<blob>), with Shared Key and SAS signatures checked against
+# Azurite's published development account (devstoreaccount1), whose key is public, so nothing here is a secret.
+# State lives in one process's memory: a restart of azure-blob-sim loses every blob.
+#
+# The connector takes a connection string whose BlobEndpoint can name any host, so it reaches the simulator by its
+# service name (http://azure-blob-sim/devstoreaccount1) with no host aliases or certificates. That name resolves to
+# a private address, which PipesHub accepts for a source an admin configures unless PIPESHUB_BLOCK_PRIVATE_ADDRESSES
+# is on, and the connector already signs its download links for plain http when the endpoint is http. The test
+# process seeds and checks blobs on the published port; both connection strings are in
+# integration-tests/connectors/azure_blob_sim.env.
+services:
+  azure-blob-sim:
+    image: ${AZURE_BLOB_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["azureblob"]
+    environment:
+      CONNSIM_SOURCES: azureblob
+      # Containers and blob bytes live in one process's memory.
+      CONNSIM_WORKERS: "1"
+      # Signatures are recomputed, so a wrong key and an expired SAS are refused as Azure refuses them.
+      CONNSIM_AZUREBLOB_AUTH: strict
+      # The container every test in the suite syncs from (connector_lifecycle.RESOURCE_NAME), there at boot as it is
+      # pre-provisioned on the real account: the suite never creates it.
+      CONNSIM_AZUREBLOB_CONTAINERS: pipeshub-integration-tests
+      # No generated containers: the suite syncs every container it lists.
+      CONNSIM_AZUREBLOB_CONTAINER_COUNT: "0"
+    # 10000 on the host, Azure's emulator blob port: nothing else in the stack publishes it.
+    ports:
+      - "127.0.0.1:10000:80"
+    mem_limit: 512m
+
+  pipeshub-ai:
+    depends_on:
+      azure-blob-sim:
+        condition: service_healthy

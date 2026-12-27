@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 from typing import List
 
+from google.auth.credentials import AnonymousCredentials  # type: ignore[import-not-found]
 from google.cloud import storage as gcs_storage  # type: ignore[import-not-found]
 from google.oauth2 import service_account  # type: ignore[import-not-found]
 
+from connectors.gcs.gcs_sim import PROJECT_ID as SIM_PROJECT_ID
 from helper.run_folder import require_run_folder
 
 
@@ -21,7 +23,18 @@ def _iter_files(root: Path):
 class GCSStorageHelper:
     """Wrapper around google-cloud-storage with a test-friendly API."""
 
-    def __init__(self, service_account_json: str | None) -> None:
+    def __init__(self, service_account_json: str | None = None, *, emulator_url: str | None = None) -> None:
+        if emulator_url:
+            # The Cloud Storage simulator (connectors/gcs/gcs_sim.py) takes an anonymous caller as allUsers, which its
+            # fixture bucket grants objectAdmin. The endpoint goes in
+            # client_options, not STORAGE_EMULATOR_HOST, so no other client in this process is redirected.
+            self._client = gcs_storage.Client(
+                project=SIM_PROJECT_ID,
+                credentials=AnonymousCredentials(),
+                client_options={"api_endpoint": emulator_url},
+            )
+            return
+
         raw_value = (service_account_json or "").strip()
 
         try:
@@ -41,6 +54,13 @@ class GCSStorageHelper:
             raise ValueError(
                 "GCS_SERVICE_ACCOUNT_JSON must be a valid file path or a JSON string."
             ) from e
+
+    def check_bucket(self, bucket: str, prefix: str, timeout: float = 10) -> None:
+        """Raise unless ``bucket`` answers a listing, at once.
+
+        Without retry=None the client retries a refused connection for two minutes before it gives up.
+        """
+        list(self._client.bucket(bucket).list_blobs(prefix=prefix, max_results=1, retry=None, timeout=timeout))
 
     def list_objects(self, bucket: str, prefix: str = "") -> List[str]:
         bkt = self._client.bucket(bucket)
