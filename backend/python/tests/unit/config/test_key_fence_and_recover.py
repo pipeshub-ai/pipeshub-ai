@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.config import recover_main
 from app.config.configuration_service import ConfigurationService
 from app.config.key_fence import (
     FENCE_KEY,
@@ -29,7 +28,6 @@ from app.config.key_fence import (
     parse_fence,
     write_lease,
 )
-from app.config.key_value_store import RawBytes
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.config.recover_main import (
@@ -39,7 +37,6 @@ from app.config.recover_main import (
     run,
     strategy_mismatch,
 )
-from app.config.secret_keys import classify
 from app.utils.encryption.encryption_service import EncryptionService, SecretUnavailable
 from app.utils.encryption.secret_key_ring import (
     deployment_cipher_key,
@@ -249,14 +246,16 @@ async def test_the_lost_key_path_then_restoring_under_the_found_key() -> None:
 
     code, out = await _recover(inner, B, "regenerate", "--yes")
     assert code == EXIT_OK and "every session ends" in out
-    assert await inner.get_raw("/services/secretKeys") is None and await inner.get_raw("/services/arangodb") is None
+    # never a moment without an entry: a start takes a missing one for lost settings
+    assert await _service(inner, B).get_config("/services/secretKeys") == {}
+    assert await inner.get_raw("/services/arangodb") is None
     assert await inner.get_raw("org1/services/smtp") == originals["org1/services/smtp"]  # an admin page's value stays
     quarantined = sorted(k for k in await inner.get_all_keys() if k.startswith("/recovery/quarantine/"))
     assert len(quarantined) == 2 and any(k.startswith("/recovery/audit/") for k in await inner.get_all_keys())
     ts = quarantined[0].split("/")[3]
 
     b = _service(inner, B)
-    assert await b.create_config_if_absent("/services/secretKeys", {"jwtSecret": "new"})  # Node creates it again
+    assert await b.update_config("/services/secretKeys", lambda _c: {"jwtSecret": "new"})  # Node fills it
 
     # The operator finds key A again.
     assert (await _recover(inner, A, "adopt-key", "--replacing", fp_b, "--old-key-lost", "--yes"))[0] == EXIT_OK
@@ -279,7 +278,10 @@ async def test_regenerate_with_a_login_the_store_refuses_to_delete_with_is_refus
     async def refused(key: str, expected_raw: bytes, **_kwargs: object) -> bool:
         return False  # no row deleted, nothing changed
 
-    with patch.object(inner, "compare_and_delete", refused):
+    async def not_written(key: str, *args: object, **kwargs: object) -> bool:
+        return False
+
+    with patch.object(inner, "compare_and_delete", refused), patch.object(inner, "compare_and_set", not_written):
         code, out = await _recover(inner, B, "regenerate", "--yes")
 
     assert code == EXIT_REFUSED and "refused to remove" in out
@@ -393,7 +395,7 @@ async def test_restore_under_a_key_that_cannot_read_the_quarantined_bytes_is_ref
     --over-regenerated, and nothing is written at all (no partial restore, no audit record)."""
     inner = await _install_written_with_a()
     ts = await _quarantined_by_b(inner)
-    assert await _service(inner, B).create_config_if_absent("/services/secretKeys", {"jwtSecret": "new-under-B"})
+    assert await _service(inner, B).update_config("/services/secretKeys", lambda _c: {"jwtSecret": "new-under-B"})
     before = await _snapshot(inner)
 
     for argv in (("restore", ts, "--over-regenerated", "--yes"), ("restore", ts, "--yes")):
@@ -412,6 +414,7 @@ async def test_restore_writes_through_the_fenced_compare_and_set() -> None:
     ts = await _quarantined_by_b(inner)
     fp_b = fingerprint_of_secret(B)[:8]
     assert (await _recover(inner, A, "adopt-key", "--replacing", fp_b, "--old-key-lost", "--yes"))[0] == EXIT_OK
+    left = await inner.get_raw("/services/secretKeys")
     real = InMemoryKeyValueStore.compare_and_set
 
     async def fence_moves_first(self: InMemoryKeyValueStore, key: str, expected: object, value: object, **kw: object) -> bool:
@@ -422,67 +425,14 @@ async def test_restore_writes_through_the_fenced_compare_and_set() -> None:
     with patch.object(InMemoryKeyValueStore, "compare_and_set", fence_moves_first):
         code, out = await _recover(inner, A, "restore", ts, "--yes")
     assert code == EXIT_REFUSED and "fence" in out, out
-    assert await inner.get_raw("/services/secretKeys") is None and await inner.get_raw("/services/arangodb") is None
+    assert await inner.get_raw("/services/secretKeys") == left and await inner.get_raw("/services/arangodb") is None
 
 
-async def test_a_later_regenerate_is_stamped_later_although_its_clock_is_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_regenerate_stopped_at_the_entry_leaves_the_old_value_to_be_done_again(monkeypatch: pytest.MonkeyPatch) -> None:
     inner = await _install_written_with_a()
-    unreadable = await inner.get_raw("/services/secretKeys")
-    first = await _quarantined_by_b(inner)
-    await inner.create_key("/services/secretKeys", RawBytes(unreadable), overwrite=True)
-    monkeypatch.setattr(recover_main, "_now", lambda: "2000-01-01T00-00-00.000000Z")
-
-    assert (await _recover(inner, B, "regenerate", "--yes"))[0] == EXIT_OK
-
-    stamps = {k.split("/")[3] for k in await inner.get_all_keys()
-              if k.startswith("/recovery/quarantine/") and k.endswith("/services/secretKeys")}
-    assert len(stamps) == 2 and max(stamps) != first and min(stamps) == first
-    # the start's note of the records it has used (nodejs empty-redis-guard.ts) must read without SECRET_KEY
-    assert classify("/recovery/usedRegeneration") == "plain"
-
-
-@pytest.mark.parametrize("regenerated", [True, False])
-async def test_restore_notes_the_records_as_used_once_it_has_put_the_entry_back(regenerated: bool) -> None:
-    inner = await _install_written_with_a()
-    ts = await _quarantined_by_b(inner)
-    await _recover(inner, A, "adopt-key", "--replacing", fingerprint_of_secret(B)[:8], "--yes", "--old-key-lost")
-    if regenerated:
-        assert await _service(inner, A).create_config_if_absent("/services/secretKeys", {"jwtSecret": "new"})
-
-    code, out = await _recover(inner, A, "restore", ts, *(["--over-regenerated"] if regenerated else []), "--yes")
-
-    stamps = {k.split("/")[3] for k in await inner.get_all_keys()
-              if k.startswith("/recovery/quarantine/") and k.endswith("/services/secretKeys")}
-    # the bare stamp: what the start reads (nodejs empty-redis-guard.ts)
-    assert await inner.get_raw("/recovery/usedRegeneration") == max(stamps).encode(), (code, out)
-
-
-async def test_a_note_that_cannot_be_written_leaves_the_entry_restored_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    inner = await _install_written_with_a()
-    ts = await _quarantined_by_b(inner)
-    cas = inner.compare_and_set
-
-    async def refuse_the_note(key: str, *args: object, **kwargs: object) -> bool:
-        if key == "/recovery/usedRegeneration":
-            raise ConnectionError("store went away")
-        return await cas(key, *args, **kwargs)
-
-    monkeypatch.setattr(inner, "compare_and_set", refuse_the_note)
-    record = await inner.get_raw(f"/recovery/quarantine/{ts}/services/secretKeys")
-    assert record is not None
-
-    await _recover(inner, A, "adopt-key", "--replacing", fingerprint_of_secret(B)[:8], "--yes", "--old-key-lost")
-    code, out = await _recover(inner, A, "restore", ts, "--yes")
-
-    assert code == EXIT_OK and await inner.get_raw("/services/secretKeys") is not None, out
-    assert "could not be written" in out and f"restore {ts} --over-regenerated" in out
-
-
-async def test_restore_notes_the_records_before_it_puts_the_entry_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A restore that stops between the two must leave a start that asks, never one that makes new secrets unasked."""
-    inner = await _install_written_with_a()
-    ts = await _quarantined_by_b(inner)
-    await _recover(inner, A, "adopt-key", "--replacing", fingerprint_of_secret(B)[:8], "--yes", "--old-key-lost")
+    fp_a = fingerprint_of_secret(A)[:8]
+    assert (await _recover(inner, B, "adopt-key", "--replacing", fp_a, "--old-key-lost", "--yes"))[0] == EXIT_OK
+    before = await inner.get_raw("/services/secretKeys")
     cas = inner.compare_and_set
 
     async def stop_at_the_entry(key: str, *args: object, **kwargs: object) -> bool:
@@ -490,12 +440,26 @@ async def test_restore_notes_the_records_before_it_puts_the_entry_back(monkeypat
             raise ConnectionError("store went away")
         return await cas(key, *args, **kwargs)
 
-    monkeypatch.setattr(inner, "compare_and_set", stop_at_the_entry)
+    with monkeypatch.context() as patched:
+        patched.setattr(inner, "compare_and_set", stop_at_the_entry)
+        with contextlib.suppress(ConnectionError):
+            await _recover(inner, B, "regenerate", "--yes")
+    assert await inner.get_raw("/services/secretKeys") == before
 
-    with contextlib.suppress(ConnectionError):
-        await _recover(inner, A, "restore", ts, "--yes")
+    assert (await _recover(inner, B, "regenerate", "--yes"))[0] == EXIT_OK
+    assert await _service(inner, B).get_config("/services/secretKeys") == {}
 
-    assert await inner.get_raw("/recovery/usedRegeneration") == ts.encode()
+
+async def test_restore_takes_a_still_empty_entry_for_one_not_regenerated() -> None:
+    inner = await _install_written_with_a()
+    original = await inner.get_raw("/services/secretKeys")
+    ts = await _quarantined_by_b(inner)
+    assert (await _recover(inner, A, "adopt-key", "--replacing", fingerprint_of_secret(B)[:8], "--old-key-lost", "--yes"))[0] == EXIT_OK
+
+    code, out = await _recover(inner, A, "restore", ts, "--yes")
+
+    assert code == EXIT_OK, out
+    assert await inner.get_raw("/services/secretKeys") == original
 
 
 def _tamper_planted(record: dict, ts: str) -> tuple[str, dict]:

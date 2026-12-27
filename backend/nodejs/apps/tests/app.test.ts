@@ -2020,19 +2020,10 @@ describe('Application', () => {
         expect(flag.calledOnce).to.be.true;
       });
 
-      it('starts where recover regenerate set the entry aside to be made again', async () => {
+      // `recover regenerate` leaves an empty entry: a record beside a missing one means the settings are gone
+      it('takes a quarantined value for no sign that a missing entry may be made', async () => {
         noEtcd();
         setAside = ['/recovery/quarantine/2026-12-26T10-00-00.000000Z/services/secretKeys'];
-        expect(await refused()).to.equal('');
-        expect(orgs.called).to.be.false;
-      });
-
-      it('takes another quarantined value for no such sign', async () => {
-        noEtcd();
-        setAside = [
-          '/recovery/quarantine/2026-12-26T10-00-00.000000Z/services/smtp',
-          '/recovery/quarantine/2026-12-26T10-00-00.000000Z/org/services/secretKeys',
-        ];
         expect(await refused()).to.contain('has an organisation');
       });
 
@@ -2241,7 +2232,11 @@ describe('Application', () => {
           .resolves({ success: true, migratedKeys: ['/a'], failedKeys: [], skippedKeys: [] });
         etcd(true, false, true);
         await new Application().preInitMigration();
-        expect(check.firstCall.args[1]).to.deep.equal({ markEmpty });
+        // only a recorded move from etcd has a code of its own
+        const { moveCode, ...options } = check.firstCall.args[1] ?? {};
+        expect(options).to.deep.equal({ markEmpty });
+        if (markEmpty) expect(moveCode).to.equal(undefined);
+        else expect(moveCode).to.match(/^move-/);
       });
 
     it('takes no completed flag set before this start as proof, and copies nothing', async () => {

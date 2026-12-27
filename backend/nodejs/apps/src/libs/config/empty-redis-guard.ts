@@ -7,10 +7,9 @@ import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
-import { redisKvNames } from '../keyValueStore/providers/redisKvNames';
+import { redisPrefixOf as prefixOf } from '../keyValueStore/redisPrefix';
 import { configPaths } from '../../modules/configuration_manager/paths/paths';
 import { RECOVER_COMMAND } from '../secrets/bootKeys';
-import { Logger } from '../services/logger.service';
 import { countLiveOrganisations } from './organisations';
 import {
   CHANGES,
@@ -22,69 +21,25 @@ import {
   syncDirectory,
 } from './store-record';
 
-const prefixOf = (env: NodeJS.ProcessEnv): string =>
-  redisKvNames(env.REDIS_KEY_NAMESPACE ?? '', env.REDIS_KV_PREFIX).prefix;
-
-// where `recover regenerate` (backend/python/app/config/recover_main.py) keeps the entry it removes to be made again,
-// under the run's stamp
-const QUARANTINE = '/recovery/quarantine/';
-/**
- * The newest of those stamps there was when the entry was last made or first seen ('0': none). A record up to it has
- * been used: it no longer says that the entry may be missing.
- */
-export const USED_REGENERATION = '/recovery/usedRegeneration';
-const NONE_YET = '0';
 /** How long a start waits for the entry that a start which used the same code is writing. */
 export const OTHER_START_WAIT = { attempts: 20, ms: 500 };
 
 interface Settings {
   get<T>(key: string): Promise<T | null | undefined>;
-  listKeysInDirectory(directory: string): Promise<string[]>;
 }
 
-const held = async (store: Settings, key: string): Promise<string | null> =>
-  (await store.get<string>(key)) ?? null;
-
-const setAsideStamps = async (store: Settings): Promise<string[]> =>
-  (await store.listKeysInDirectory(QUARANTINE)).flatMap((key) => {
-    const end = key.indexOf('/', QUARANTINE.length);
-    return key.startsWith(QUARANTINE) &&
-      key.slice(end) === configPaths.secretKeys
-      ? [key.slice(QUARANTINE.length, end)]
-      : [];
-  });
-
 /**
- * Whether the settings store lacks the entry and no unused record there says that recovery removed it. The entry's
- * value is not looked at: one that cannot be read is another fault.
+ * Whether the settings store lacks the entry. Its value is not looked at: `recover regenerate` leaves an empty one to
+ * be filled, and one that cannot be read is another fault.
  */
 export async function holdsNoSettings(store: Settings): Promise<boolean> {
-  if ((await held(store, configPaths.secretKeys)) !== null) return false;
-  const used = (await held(store, USED_REGENERATION)) ?? NONE_YET;
-  return !(await setAsideStamps(store)).some((stamp) => stamp > used);
+  return ((await store.get<string>(configPaths.secretKeys)) ?? null) === null;
 }
 
-/**
- * Notes as used the records there are, once the entry is there: just made, or first seen by a start. A start that
- * finds the note reads one key and looks no further. A failed write is only logged: a later start writes it.
- */
-export async function noteEntryHeld(
-  store: Settings & { set(key: string, value: string): Promise<void> },
-  justMade = false,
-): Promise<void> {
-  try {
-    if (!justMade) {
-      if ((await held(store, USED_REGENERATION)) !== null) return;
-      if ((await held(store, configPaths.secretKeys)) === null) return;
-    }
-    const newest = (await setAsideStamps(store)).sort().pop() ?? NONE_YET;
-    await store.set(USED_REGENERATION, newest);
-  } catch (error) {
-    Logger.getInstance({ service: 'EmptyRedisGuard' }).warn(
-      `Could not note the recovery records as used (${USED_REGENERATION}): ${(error as Error).message}`,
-    );
-  }
-}
+// The claim file each process has made: it claims before it marks a copy done, and makes the entry later
+const claimedHere: { env: NodeJS.ProcessEnv; file: string }[] = [];
+const claimedByThis = (env: NodeJS.ProcessEnv, file: string): boolean =>
+  claimedHere.some((c) => c.env === env && c.file === file);
 
 // A code is used by making a file named after it, which only one process of those sharing the directory can do
 const claimFile = (env: NodeJS.ProcessEnv, code: string): string =>
@@ -140,17 +95,20 @@ export async function waitForOtherStart(
 
 /**
  * Uses the code that is set, before anything is made under it: a start that stops in between asks for a new one.
- * False where no accepted code is set, or another process used it first. Without a data directory there is nothing to
- * count on, and the code holds while it is set.
+ * False where no accepted code is set, or another process used it first; true again for the process that claimed it.
+ * Without a data directory there is nothing to count on, and the code holds while it is set.
  */
 export function claimEmptyStart(env: NodeJS.ProcessEnv): boolean {
   const code = env[CHANGE_ENV]?.trim();
+  if (code !== undefined && claimedByThis(env, claimFile(env, code)))
+    return true;
   if (code !== emptyStartCode(env)) return false;
   const dir = path.dirname(recordPath(env));
   if (!fs.existsSync(dir)) return true;
   try {
     fs.closeSync(fs.openSync(claimFile(env, code), 'wx'));
     syncDirectory(dir);
+    claimedHere.push({ env, file: claimFile(env, code) });
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
@@ -162,6 +120,12 @@ export function claimEmptyStart(env: NodeJS.ProcessEnv): boolean {
       ].join('\n'),
     );
   }
+}
+
+/** Ends what this process's claim lets it make: the next missing entry is asked about again. */
+export function endEmptyStart(env: NodeJS.ProcessEnv): void {
+  for (let i = claimedHere.length - 1; i >= 0; i--)
+    if (claimedHere[i]?.env === env) claimedHere.splice(i, 1);
 }
 
 /** Whether the document store holds an organisation. Throws the refusal for a store that cannot be asked. */
@@ -218,7 +182,7 @@ export function emptyInstallRefusal(
           ]
         : []),
       "- Redis lost its data, or only the database was restored from a backup: restore Redis's data from the same time.",
-      '- `recover restore` stopped before it was done: run it again with the same run id, which',
+      '- A recovery run set them aside and left none: bring them back with `recover restore` and the run id that',
       `  "${RECOVER_COMMAND}" shows.`,
       '- To start with empty settings on purpose (a seeded test database, a first set-up that was interrupted, or no copy',
       `  of the settings exists): set ${CHANGE_ENV}=${emptyStartCode(env)} where the app runs (Helm: extraEnv),`,
@@ -230,27 +194,16 @@ export function emptyInstallRefusal(
 }
 
 /**
- * Asked before the entry is made where it is missing. Where a record is the leave for that, the note goes first: a start
- * that stops between the entry and the next note then leaves none, and a later one writes it. The record stays newer
- * than no note, so an entry that is then not written may still be made.
+ * Refuses to make the entry from nothing for an existing install, unless a printed code accepts an empty one. False
+ * where the start that used that code has made it meanwhile, so there is nothing to make.
  */
-export async function prepareToMakeSettings(
-  env: NodeJS.ProcessEnv,
-  store: Settings & { delete(key: string): Promise<void> },
-): Promise<void> {
-  if ((await held(store, configPaths.secretKeys)) !== null) return;
-  if (await holdsNoSettings(store)) await assertMayCreateSettings(env, store);
-  else if ((await held(store, USED_REGENERATION)) !== null)
-    await store.delete(USED_REGENERATION);
-}
-
-/** Refuses to make the entry from nothing for an existing install, unless a printed code accepts an empty one. */
 export async function assertMayCreateSettings(
   env: NodeJS.ProcessEnv,
   store: Settings,
-): Promise<void> {
-  if (declinesEtcd(env) || claimEmptyStart(env)) return;
+): Promise<boolean> {
+  if (declinesEtcd(env) || claimEmptyStart(env)) return true;
   await waitForOtherStart(env, store);
-  if (!(await holdsNoSettings(store))) return;
+  if (!(await holdsNoSettings(store))) return false;
   if (await isExistingInstall(env)) throw emptyInstallRefusal(env);
+  return true;
 }

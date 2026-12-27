@@ -559,15 +559,6 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       }
     }
 
-    // what each Redis notes about its own recovery records, not a setting of either store
-    it('neither copies the note of used recovery records nor takes it for a difference', async () => {
-      const note = 'pipeshub:kv:/recovery/usedRegeneration'
-      const data = new Map([[note, 'ours']])
-      const result = await start(data, { '/a': '1', '/recovery/usedRegeneration': 'theirs' }).migrate()
-      expect(result.success).to.equal(true)
-      expect(data.get(note)).to.equal('ours')
-    })
-
     // etcd lists the name of a key it no longer gives: gone, or under a lease, between the listing and the read
     it('copies nothing where the required key is listed and gives no value', async () => {
       const data = new Map<string, string>()
@@ -929,6 +920,12 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.success).to.equal(false)
       expect(result.error).to.contain('was not finished').and.contain(flag)
       expect(data.get(flag)).to.equal('copying')
+    })
+
+    it('names the move code for that mark where the record says etcd, not the flag alone', async () => {
+      const result = await start(new Map([[flag, 'copying']]), {}).migrate({ markEmpty: false, moveCode: 'move-0123456789' })
+      expect(result.error).to.contain('PIPESHUB_STORES_CHANGE=move-0123456789')
+      expect(result.error).not.to.contain('to true')
     })
 
     it('stops reading etcd at its first failure while writing, and names every key left', async () => {

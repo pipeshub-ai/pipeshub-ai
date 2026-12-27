@@ -1170,12 +1170,6 @@ describe('tokens_manager/services/cm.service', () => {
         expect(mockKvStore.compareAndSet.called).to.be.false
       })
 
-      it('makes it again after recover regenerate set it aside', async () => {
-        mockKvStore.listKeysInDirectory.resolves(['/recovery/quarantine/2026-12-26T10-00-00.000000Z/services/secretKeys'])
-        await configService.getJwtSecret()
-        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
-      })
-
       it('makes it for a new install', async () => {
         orgs.resolves(0)
         await configService.getJwtSecret()
@@ -1188,6 +1182,40 @@ describe('tokens_manager/services/cm.service', () => {
         expect(mockKvStore.compareAndSet.calledOnce).to.be.true
       })
 
+      // a key that is there is an entry without fields, whatever it holds: only a key that is not there is missing
+      for (const held of ['', 'encrypted:null'])
+        it(`fills an entry that holds ${JSON.stringify(held)}, asking nobody`, async () => {
+          mockKvStore.get.resolves(held)
+          expect(await configService.getJwtSecret()).to.be.a('string').with.length.greaterThan(0)
+          expect(orgs.called).to.be.false
+          expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+        })
+
+      it('ends the leave a code gave once the three secrets are made', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-ends-'))
+        process.env.PIPESHUB_DATA_DIR = dir
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        let stored: string | null = null
+        mockKvStore.get.callsFake(async (key: string) => (key === '/services/secretKeys' ? stored : null))
+        mockKvStore.compareAndSet.callsFake(async (_key: string, _expected: string | null, next: string) => {
+          stored = next
+          return true
+        })
+        try {
+          await configService.getJwtSecret()
+          await configService.getScopedJwtSecret()
+          await configService.getCookieSecret()
+          stored = null // Redis is emptied while the app runs
+          sinon.stub(OTHER_START_WAIT, 'attempts').value(1)
+          sinon.stub(OTHER_START_WAIT, 'ms').value(1)
+          const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+          expect(error?.message).to.contain('has an organisation')
+          expect(stored).to.equal(null)
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      })
+
       describe('with a code another replica has just used', () => {
         let dir: string
 
@@ -1195,7 +1223,7 @@ describe('tokens_manager/services/cm.service', () => {
           dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-claim-'))
           process.env.PIPESHUB_DATA_DIR = dir
           process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
-          claimEmptyStart(process.env)
+          claimEmptyStart({ ...process.env })
           sinon.stub(OTHER_START_WAIT, 'ms').value(1)
         })
         afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -1216,10 +1244,20 @@ describe('tokens_manager/services/cm.service', () => {
         })
       })
 
-      it('notes the recovery records as used once it has made the entry', async () => {
-        mockKvStore.listKeysInDirectory.resolves(['/recovery/quarantine/2026-12-26T10-00-00.000000Z/services/secretKeys'])
-        await configService.getJwtSecret()
-        expect(mockKvStore.set.calledWith('/recovery/usedRegeneration', '2026-12-26T10-00-00.000000Z')).to.be.true
+      // the guard saw the entry; it is gone by the time of the read that would fill it
+      it('makes nothing where the entry goes away after the guard looked', async () => {
+        let reads = 0
+        mockKvStore.get.callsFake(async () => (++reads === 1 ? 'there' : null))
+        const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('holds none of its settings')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('fills the empty entry that recover regenerate leaves, asking nobody', async () => {
+        mockKvStore.get.resolves('encrypted:{}')
+        expect(await configService.getJwtSecret()).to.be.a('string').with.length.greaterThan(0)
+        expect(orgs.called).to.be.false
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
       })
 
       it('asks the document store nothing where the entry is there, readable or not', async () => {

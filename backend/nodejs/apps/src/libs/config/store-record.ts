@@ -269,13 +269,19 @@ export function declinesEtcd(env: NodeJS.ProcessEnv): boolean {
 
 export class StoreRecordRefused extends Error {}
 
+/** The code that accepts, on this start, the move the record does not show yet. */
+export function pendingMoveCode(env: NodeJS.ProcessEnv): string {
+  const record = readRecord(recordPath(env));
+  return record.state === 'ok'
+    ? moveCode(record.fields, configuredStores(env))
+    : '';
+}
+
 function etcdRefused(
   env: NodeJS.ProcessEnv,
   why: readonly string[],
 ): StoreRecordRefused {
-  const record = readRecord(recordPath(env));
-  const code =
-    record.state === 'ok' ? moveCode(record.fields, configuredStores(env)) : '';
+  const code = pendingMoveCode(env);
   return new StoreRecordRefused(
     [
       ...why,

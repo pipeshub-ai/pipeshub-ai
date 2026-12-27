@@ -20,8 +20,10 @@ import { envFlag } from '../../../libs/utils/env-flags';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 
 import {
-  prepareToMakeSettings,
-  noteEntryHeld,
+  assertMayCreateSettings,
+  emptyInstallRefusal,
+  endEmptyStart,
+  holdsNoSettings,
 } from '../../../libs/config/empty-redis-guard';
 import {
   KeyValueStoreType,
@@ -44,6 +46,11 @@ export interface SmtpConfig {
 export const SIGNING_SECRET_BYTES = 32;
 export const SIGNING_SECRETS_ROTATE_ID_FIELD = 'signingSecretsRotateId';
 const SIGNING_SECRETS_CAS_MAX_RETRIES = 5;
+const SIGNING_SECRET_FIELDS = [
+  'jwtSecret',
+  'scopedJwtSecret',
+  'cookieSecret',
+] as const;
 
 export const randomKeyGenerator = (): string =>
   randomBytes(SIGNING_SECRET_BYTES).toString('hex');
@@ -716,24 +723,30 @@ export class ConfigService {
   }
 
   private async getOrCreateSecret(
-    field: 'jwtSecret' | 'scopedJwtSecret' | 'cookieSecret',
+    field: (typeof SIGNING_SECRET_FIELDS)[number],
     envName: string,
   ): Promise<string> {
     // Making the entry from nothing is guarded here, for every process that loads this configuration
     const { storeType } = this.configManagerConfig as ReturnType<
       typeof loadConfigurationManagerConfig
     >;
-    if (storeType === KeyValueStoreType.toString(StoreType.Redis))
-      await prepareToMakeSettings(process.env, this.keyValueStoreService);
+    // decided before the write: it may make the entry only where this says so
+    let mayMake = storeType !== KeyValueStoreType.toString(StoreType.Redis);
+    if (!mayMake && (await holdsNoSettings(this.keyValueStoreService)))
+      mayMake = await assertMayCreateSettings(
+        process.env,
+        this.keyValueStoreService,
+      );
     let value = '';
-    const entry = { made: false };
+    let complete = false as boolean; // set in the callback, which the narrowing does not see
     try {
       await updateConfig<Record<string, string>>(
         this.keyValueStoreService,
         this.encryptionService,
         configPaths.secretKeys,
-        (current) => {
-          entry.made = !current;
+        (current, present) => {
+          // only a key that is not there is missing, as the guard counts it
+          if (!present && !mayMake) throw emptyInstallRefusal(process.env);
           const parsedKeys: Record<string, string> = { ...(current ?? {}) };
           let dirty = this.applySigningSecretsRotation(parsedKeys);
           if (!parsedKeys[field]) {
@@ -741,6 +754,7 @@ export class ConfigService {
             dirty = true;
           }
           value = parsedKeys[field];
+          complete = SIGNING_SECRET_FIELDS.every((name) => !!parsedKeys[name]);
           return dirty ? parsedKeys : NO_CHANGE;
         },
         { maxAttempts: SIGNING_SECRETS_CAS_MAX_RETRIES },
@@ -755,8 +769,8 @@ export class ConfigService {
       }
       throw error;
     }
-    if (entry.made && storeType === KeyValueStoreType.toString(StoreType.Redis))
-      await noteEntryHeld(this.keyValueStoreService, true);
+    // a code accepts one empty start, not every later loss while this process runs
+    if (complete) endEmptyStart(process.env);
     return value;
   }
 

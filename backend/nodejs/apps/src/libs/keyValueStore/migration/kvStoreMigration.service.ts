@@ -1,6 +1,5 @@
 import { Etcd3 } from 'etcd3';
 import { etcdCredentials, type EtcdTlsFiles } from '../etcd-tls';
-import { USED_REGENERATION } from '../../config/empty-redis-guard';
 import { redisKvNames, type RedisKvNames } from '../providers/redisKvNames';
 import { withCause } from '../../errors/base.error';
 import { Logger } from '../../services/logger.service';
@@ -32,6 +31,7 @@ export interface MigrationConfig {
 export interface MigrateOptions {
   markEmpty?: boolean;
   requires?: string;
+  moveCode?: string;
 }
 
 export interface MigrationResult {
@@ -79,16 +79,10 @@ export const GENERATED_KEYS: readonly string[] = [
   '/services/indexing/spendGuard/hmacKey',
 ];
 
-/** What this Redis records about itself: never copied, and no difference between the two stores. */
-const BOOKKEEPING_KEYS: readonly string[] = [
-  MIGRATION_FLAG_KEY,
-  USED_REGENERATION,
-];
-
 /** The names etcd holds, without their values: every value at once would be held in memory for nothing. */
 async function etcdKeys(etcd: Etcd3): Promise<string[]> {
   const names = await etcd.getAll().keys();
-  return names.filter((name) => !BOOKKEEPING_KEYS.includes(name));
+  return names.filter((name) => name !== MIGRATION_FLAG_KEY);
 }
 
 /**
@@ -166,6 +160,7 @@ export function unfinishedCopyMessage(
   recorded: boolean,
   db?: number,
   emptyCode?: string,
+  moveCode?: string,
 ): string {
   const { prefix, key } = migration.redisNames();
   const flag = key(MIGRATION_FLAG_KEY);
@@ -186,15 +181,21 @@ export function unfinishedCopyMessage(
           'To finish it, have etcd running and reachable at ETCD_URL, and start again (Docker Compose: add kv-etcd to',
           'COMPOSE_PROFILES, or run install.sh; Helm: etcd.enabled=true; an etcd without TLS needs an http:// ETCD_URL).',
         ]),
-    ...(emptyCode
+    // recorded on etcd, only the move code leaves it: a flag set by hand or an empty- code does not
+    ...(moveCode
       ? [
-          `${recorded ? 'To' : 'If etcd is gone for good, to'} run on what Redis holds with new signing secrets (everyone signs in again), set`,
-          `PIPESHUB_STORES_CHANGE=${emptyCode} where the app runs (Helm: extraEnv), and start.`,
+          'If etcd is gone for good, to run on what Redis holds (new signing secrets where it has none, so everyone signs',
+          `in again), set PIPESHUB_STORES_CHANGE=${moveCode} where the app runs (Helm: extraEnv), and start.`,
         ]
-      : [
-          `${recorded ? 'To' : 'If etcd is gone for good, to'} run on what Redis holds, set the Redis key ${flag} to true, and start:`,
-          ...setFlagCommands(flag, db),
-        ]),
+      : emptyCode
+        ? [
+            `${recorded ? 'To' : 'If etcd is gone for good, to'} run on what Redis holds with new signing secrets (everyone signs in again), set`,
+            `PIPESHUB_STORES_CHANGE=${emptyCode} where the app runs (Helm: extraEnv), and start.`,
+          ]
+        : [
+            `${recorded ? 'To' : 'If etcd is gone for good, to'} run on what Redis holds, set the Redis key ${flag} to true, and start:`,
+            ...setFlagCommands(flag, db),
+          ]),
     'What was not copied is then missing and must be entered again.',
   ].join('\n');
 }
@@ -478,7 +479,7 @@ export class KVStoreMigrationService {
       let noTtl = false;
       for await (const key of provider.scanKeys(names.pattern())) {
         const name = key.slice(names.prefix.length);
-        if (BOOKKEEPING_KEYS.includes(name)) continue;
+        if (name === MIGRATION_FLAG_KEY) continue;
         // -1: no expiry. The app needs no TTL right of its own, so a user without it has every key counted, which
         // can only stop or warn more.
         const expiry = await redis.ttl(key).catch((error: unknown) => {
@@ -547,6 +548,7 @@ export class KVStoreMigrationService {
   async migrate({
     markEmpty = true,
     requires,
+    moveCode,
   }: MigrateOptions = {}): Promise<MigrationResult> {
     const result: MigrationResult = {
       success: false,
@@ -731,11 +733,16 @@ export class KVStoreMigrationService {
         missing.length === 0 && result.migratedKeys.length === 0;
       const marked = nothingFound && unfinished(await redis.get(flagKey));
       if (marked) {
-        result.error = [
-          'etcd holds no settings, and a copy from it was not finished. Start again with the etcd that holds them, or set',
-          `the Redis key ${flagKey} to true to run on what Redis holds:`,
-          ...setFlagCommands(flagKey, this.config.redis.db),
-        ].join('\n');
+        const start =
+          'etcd holds no settings, and a copy from it was not finished. Start again with the etcd that holds them, or';
+        // recorded on etcd, the flag set by hand does not leave it: only the move code does
+        result.error = moveCode
+          ? `${start}, to run on what Redis holds, set PIPESHUB_STORES_CHANGE=${moveCode} where the app runs (Helm: extraEnv).`
+          : [
+              `${start} set`,
+              `the Redis key ${flagKey} to true to run on what Redis holds:`,
+              ...setFlagCommands(flagKey, this.config.redis.db),
+            ].join('\n');
         return result;
       }
 

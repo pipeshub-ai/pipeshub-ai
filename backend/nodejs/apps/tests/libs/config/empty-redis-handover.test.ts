@@ -45,6 +45,10 @@ describe('libs/config/empty-redis-guard at the hand-over from etcd', () => {
       storeConfig: { host: 'etcd', port: 2379 },
       redisConfig: { host: 'redis', port: 6379 },
     } as never);
+    sinon.stub(KVStoreMigrationService.prototype, 'redisNames').returns({
+      prefix: 'pipeshub:kv:',
+      key: (name: string) => `pipeshub:kv:${name}`,
+    } as never);
     sinon
       .stub(Application.prototype as never, 'startupRedisProvider' as never)
       .resolves(undefined as never);
@@ -76,7 +80,7 @@ describe('libs/config/empty-redis-guard at the hand-over from etcd', () => {
 
   it('waits for a replica that used the same code, rather than refuse', async () => {
     process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env);
-    claimEmptyStart(process.env);
+    claimEmptyStart({ ...process.env });
     fs.writeFileSync(record(), 'format=1\nkey-value=redis\n');
     sinon.stub(OTHER_START_WAIT, 'ms').value(1);
     let reads = 0;
@@ -86,34 +90,6 @@ describe('libs/config/empty-redis-guard at the hand-over from etcd', () => {
     await new Application().preInitMigration();
   });
 
-  it('notes the recovery records on a start that finds the entry, also after the copy brought it', async () => {
-    let copied = false;
-    const written: string[] = [];
-    settings.get = async (key: string) =>
-      copied && key === '/services/secretKeys' ? 'theirs' : null;
-    Object.assign(settings, {
-      set: async (key: string) => void written.push(key),
-    });
-    (KVStoreMigrationService.prototype.migrate as sinon.SinonStub).callsFake(
-      async () => {
-        copied = true;
-        return {
-          success: true,
-          migratedKeys: ['/services/secretKeys'],
-          failedKeys: [],
-          skippedKeys: [],
-        };
-      },
-    );
-    (
-      KVStoreMigrationService.prototype.isMigrationCompleted as sinon.SinonStub
-    ).resolves(false);
-
-    await new Application().preInitMigration().catch(() => undefined);
-
-    expect(written).to.deep.equal(['/recovery/usedRegeneration']);
-  });
-
   it('waits where the code is used by another replica after it looked', async () => {
     process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env);
     fs.writeFileSync(record(), 'format=1\nkey-value=redis\n');
@@ -121,11 +97,71 @@ describe('libs/config/empty-redis-guard at the hand-over from etcd', () => {
     let reads = 0;
     settings.get = async (key: string) => {
       if (key !== '/services/secretKeys') return null;
-      if (++reads === 1) claimEmptyStart(process.env);
+      if (++reads === 1) claimEmptyStart({ ...process.env });
       return reads > 3 ? 'theirs' : null;
     };
 
     await new Application().preInitMigration();
+  });
+
+  it('leaves the record on etcd while Redis lacks the entry, also with no organisation', async () => {
+    (organisationsModule.countLiveOrganisations as sinon.SinonStub).resolves(0);
+
+    await new Application().preInitMigration();
+
+    expect(fs.readFileSync(record(), 'utf8')).to.equal(
+      'format=1\nkey-value=etcd\n',
+    );
+  });
+
+  // a stop after the flag and before the claim would leave a code that still counts and an etcd never copied
+  it('uses the code before it marks the copy done', async () => {
+    fs.writeFileSync(record(), 'format=1\nkey-value=redis\n');
+    const code = emptyStartCode(process.env);
+    process.env.PIPESHUB_STORES_CHANGE = code;
+    let used = false;
+    sinon
+      .stub(KVStoreMigrationService.prototype, 'markCompleted')
+      .callsFake(async () => {
+        used = emptyStartCode(process.env) !== code;
+      });
+
+    await new Application().preInitMigration();
+
+    expect(used).to.be.true;
+  });
+
+  it('marks nothing where another replica has just used the code', async () => {
+    fs.writeFileSync(record(), 'format=1\nkey-value=redis\n');
+    process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env);
+    const marked = sinon
+      .stub(KVStoreMigrationService.prototype, 'markCompleted')
+      .resolves();
+    let reads = 0;
+    settings.get = async (key: string) => {
+      if (key !== '/services/secretKeys') return null;
+      if (++reads === 1) claimEmptyStart({ ...process.env });
+      return reads > 3 ? 'theirs' : null;
+    };
+    sinon.stub(OTHER_START_WAIT, 'ms').value(1);
+
+    await new Application().preInitMigration();
+
+    expect(marked.called).to.be.false;
+  });
+
+  it('names the move code, not an empty start, for a part copied from a recorded etcd', async () => {
+    (
+      KVStoreMigrationService.prototype.isCopyUnfinished as sinon.SinonStub
+    ).resolves(true);
+
+    const message = await new Application().preInitMigration().then(
+      () => '',
+      (error: Error) => error.message,
+    );
+
+    expect(message).to.match(/PIPESHUB_STORES_CHANGE=move-[0-9a-f]{10}/);
+    expect(message).not.to.contain('empty-');
   });
 
   it('leaves the record on etcd, so that the entry can still be copied once etcd has it', async () => {

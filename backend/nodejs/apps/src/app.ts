@@ -127,6 +127,7 @@ import {
   recordEtcdCopy,
   recordStores,
   declinesEtcd,
+  pendingMoveCode,
   checkStores,
   StoreRecordRefused,
 } from './libs/config/store-record';
@@ -134,7 +135,7 @@ import {
   emptyInstallRefusal,
   emptyStartAccepted,
   emptyStartCode,
-  noteEntryHeld,
+  claimEmptyStart,
   waitForOtherStart,
   holdsNoSettings,
   isExistingInstall,
@@ -1888,25 +1889,23 @@ export class Application {
       emptyStartAccepted(process.env) &&
       etcdCopy(process.env) !== 'required'
     ) {
-      await migration.markCompleted();
-      logger.warn(
-        'Starting with empty settings, as PIPESHUB_STORES_CHANGE accepts: enter connectors, AI models and mail settings again.',
-      );
+      // used before the flag, so that no stop in between leaves a code that counts over a copy that never will
+      if (claimEmptyStart(process.env)) {
+        await migration.markCompleted();
+        logger.warn(
+          'Starting with empty settings, as PIPESHUB_STORES_CHANGE accepts: enter connectors, AI models and mail settings again.',
+        );
+      }
+      // else another replica has just used it, and the entry is made or refused where it is loaded
       return;
     }
-    await this.copyFromEtcd(
-      migration,
-      migrationConfig,
-      lost,
-      async () => lost && (await holdsNoSettings(settings())),
+    await this.copyFromEtcd(migration, migrationConfig, lost, () =>
+      holdsNoSettings(settings()),
     );
 
     // another replica may have used the code since it was looked at above
     if (lost) await waitForOtherStart(process.env, settings());
     const stillLost = lost && (await holdsNoSettings(settings()));
-    // after the copy, which can bring the entry and recovery records with it
-    if (!stillLost && !declinesEtcd(process.env))
-      await noteEntryHeld(settings());
     const recorded = etcdCopy(process.env) === 'never';
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
     if (await migration.isCopyUnfinished())
@@ -1916,6 +1915,9 @@ export class Application {
           recorded,
           migrationConfig.redis.db,
           stillLost ? emptyStartCode(process.env) : undefined,
+          etcdCopy(process.env) === 'required'
+            ? pendingMoveCode(process.env)
+            : undefined,
         ),
       );
     if (stillLost)
@@ -2001,6 +2003,7 @@ export class Application {
       // nor where the install lacks its settings: an empty etcd must not end the chance to copy from the right one
       markEmpty: copy !== 'required' && outside === false && !lost,
       ...(lost && { requires: configPaths.secretKeys }),
+      ...(copy === 'required' && { moveCode: pendingMoveCode(process.env) }),
     });
 
     if (migrationResult !== null) {
