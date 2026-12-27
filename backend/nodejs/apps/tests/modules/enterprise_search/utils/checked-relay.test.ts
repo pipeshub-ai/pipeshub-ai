@@ -14,7 +14,7 @@ import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/u
 import { appConfig, asOwnerRequest, delta, finalAnswer, flows, OWNER, RUN, startStream } from '../controller/streaming-flows'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import type { LiveAnswerSnapshot, TurnStreamExtension } from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-extension'
-import { DEFAULT_RUN_LIMITS } from '../../../../src/modules/enterprise_search/utils/turn-stream'
+import { DEFAULT_RUN_LIMITS, LiveCopies, StreamedTranscript } from '../../../../src/modules/enterprise_search/utils/turn-stream'
 import { settle, type FakeSSEResponse } from '../controller/chat-test-harness'
 
 const cite = (recordId: string, chunkIndex: number) => ({
@@ -454,6 +454,64 @@ describe('the sources a running answer names to its asker', () => {
       expect([sources.isPaused, out.map(({ ids }) => ids)]).to.deep.equal([true, [['r1', 'closed']]])
       await answers(0)
       expect(sources.lost).to.equal(true)
+    })
+
+    describe('and the copies for the other tabs', () => {
+      let told: string[]
+      let copies: LiveCopies
+      /** Runs as a copy is told. */
+      let meanwhile: () => void
+      let content: StreamedTranscript
+      const streams = (text: string, recordIds: string[]) => {
+        content.feed('TEXT_MESSAGE_CONTENT', JSON.stringify({ delta: text }))
+        says(text, recordIds)
+        copies.tell()
+      }
+
+      beforeEach(() => {
+        told = []
+        meanwhile = () => undefined
+        content = new StreamedTranscript()
+        copies = new LiveCopies(
+          { text: ({ answer }) => { told.push(answer); meanwhile() }, done: (status) => told.push(`<${status}>`) },
+          content, relay, 'chat',
+        )
+      })
+
+      it('the run ends while one is queued and a source is lost before it is told: they are emptied, then told the end', async () => {
+        streams('MARK', ['closed'])
+        copies.end('completed')
+        streams('late', ['closed'])
+        expect(told).to.deep.equal([])
+        await answers(0)
+        expect(told.join('')).to.equal('<complete>')
+        expect(told.at(-1)).to.equal('<complete>')
+        expect(told.slice(0, -1).every((answer) => answer === '') && told.length > 1).to.equal(true)
+      })
+
+      it('a word that comes just as one is told waits for its own check, with or without another copy due', async () => {
+        for (const isDue of [false, true]) {
+          told = []
+          streams(`One-${isDue}. `, ['r1', `r-${isDue}`])
+          if (isDue) streams('Two. ', ['r1', `r-${isDue}`])
+          meanwhile = () => {
+            meanwhile = () => undefined
+            streams(`Three-${isDue}. `, ['r1', `r-${isDue}`, `r-late-${isDue}`])
+          }
+          await answers(0)
+          expect(told, 'only what the first check covered').to.have.length(1)
+          expect(told[0]).to.match(new RegExp(`One-${isDue}\\. $`))
+          while (out.length > 0) await answers(0)
+          expect(told.at(-1)).to.match(new RegExp(`Three-${isDue}\\. $`))
+        }
+        meanwhile = () => {
+          meanwhile = () => undefined
+          streams('MARK', ['r1', 'closed'])
+        }
+        streams('Four. ', ['r1', 'r4'])
+        while (out.length > 0) await answers(0)
+        expect([told.join('').includes('Four.'), told.join('').includes('MARK'), told.at(-1)]).to.deep.equal([true, false, ''])
+      })
     })
   })
 })
