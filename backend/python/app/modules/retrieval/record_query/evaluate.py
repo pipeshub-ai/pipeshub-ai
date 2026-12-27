@@ -414,6 +414,8 @@ class Tally:
 
     matched: list[Row] = field(default_factory=list)
     unknown: Counter[str] = field(default_factory=Counter)
+    # How many rows ``unknown`` speaks of: one that two conditions could not judge is in it twice.
+    unjudged: int = 0
     # Rows ruled out only because they hold no value for these fields: misses, counted to be named.
     lacking: Counter[str] = field(default_factory=Counter)
     # Matches counted only because a negated condition met a record with no value for these fields.
@@ -436,6 +438,7 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
             out.lacking.update(verdict.absent)
         elif verdict.value is None:
             out.unknown.update(verdict.unknown_fields)
+            out.unjudged += 1
             if STATE_CATEGORY in verdict.unknown_fields and is_work_item(row):
                 out.no_state_category[raw_status(row)] += 1
             if NOT_CLASSIFIED in verdict.unknown_fields and len(out.not_classified) < keep_not_classified:
@@ -582,7 +585,9 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     if is_attribute_key(name):
         return attr.is_unknown(row, name)
     spec = field_spec(name)
-    if spec.record_types is not None and row.get("recordType") not in spec.record_types:
+    # A record that holds the field's node carries the field, also when its type is not listed for it (a task).
+    if (spec.record_types is not None and row.get("recordType") not in spec.record_types
+            and not any(row.get(n) for n in _TYPE_NODE.get(spec.store, ()))):
         return False
     return field_value(row, name) is None and _not_written(spec, row)
 
@@ -604,13 +609,14 @@ UNASSIGNED_LABELS = {
 
 
 def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
-    """Matched rows a grouping puts in no group, by why, so the groups and
-    these add up. By organisation (classification-derived): those not
+    """Matched rows a grouping puts in no group, by why, so the groups, the
+    other group and these add up. By organisation (classification-derived): those not
     classified yet, those whose classification failed, and those classified
     with no organisation. By state category: each record whose status maps to no
-    state category, under that raw status. By a list field: records that carry none
-    of it, and those stored before the field was (unknown). By another field, a
-    month or people in a role: those that do not carry it."""
+    state category, under that raw status. By state category or a list field: records
+    that carry none, one of a type that never does (a file) included, and those not
+    known to (unknown). By another field, a month or people in a role: those that do
+    not carry it."""
     by = query.group_by
     if by is None:
         return []
@@ -658,18 +664,14 @@ def _without_state_category(query: RecordQuery, rows: list[Row]) -> list[Group]:
             members[raw_status(row)].append(row)
     ranked = sorted(members.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     return [_group(query, f"{NO_STATE_CATEGORY}:{status}", f"no state category: status '{status}'", rows_in)
-            for status, rows_in in ranked]
+            for status, rows_in in ranked] + _without_values(query, STATE_CATEGORY, [r for r in rows if not is_work_item(r)])
 
 
 def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Group]:
     none, unknown = [], []
     for row in rows:
-        if row.get("ticket"):
-            value = field_value(row, name)
-            if value is None:
-                unknown.append(row)
-            elif not value:
-                none.append(row)
+        if not field_value(row, name):
+            (unknown if may_be_in_another_group(query, row) else none).append(row)
     out = [_group(query, "none", f"(no {name})", none)] if none else []
     return out + ([_group(query, "unknown", f"unknown ({name} not stored)", unknown)] if unknown else [])
 
