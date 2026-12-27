@@ -7,6 +7,7 @@ import { SharedCitationService } from '../../../src/modules/agent-harness/applic
 import { pinsHistory } from '../../../src/modules/agent-harness/domain/admission';
 import { PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memory';
 import { waitsAsNextRun } from '../../../src/modules/agent-harness/domain/next-runs';
+import { THREAD_LINES_OPEN } from '../../../src/integrations/slack-bot/src/utils/thread-text';
 import { threadTurn } from '../../../src/modules/enterprise_search/services/conversation/http/thread-turn';
 import { memoryFixture } from './support/memory-store-contract';
 import { type ChatTurnHarness, logged, ORG, startChatTurnHarness, USER } from './support/chat-turn-harness';
@@ -26,6 +27,7 @@ describe('a Slack turn of the agent harness', () => {
       scenario: 'agent_quick_tool_call',
       publicSurface: 'web',
       slackGuard: threadTurn,
+      senderHistory: async () => ({ given: { recordIds: [], complete: true } }),
       memory: (runs) =>
         (memories = new MemoryService({
           store,
@@ -78,6 +80,20 @@ describe('a Slack turn of the agent harness', () => {
       expect(pinsHistory(run)).to.equal(false);
     });
   }
+
+  it('its thread’s words are of sources nobody names', async () => {
+    const { run } = await turn(SLACK, 'service', { ...thread('C0123456789'), query: `${THREAD_LINES_OPEN}\nBot: 25 days.\n\nCurrent slack message/query: And sick leave?` });
+    expect(run.sourcesGiven).to.deep.equal({ recordIds: [], readCut: true, complete: true });
+  });
+
+  for (const [where, extra] of [
+    ['with no words of its thread', thread('C0123456789')],
+    ['in a direct message', { ...thread('D0123456789'), query: `${THREAD_LINES_OPEN}\nBot: 25 days.` }],
+  ] as const)
+    it(`${where}: what it was given is known, as before`, async () => {
+      const { run } = await turn(SLACK, 'service', extra);
+      expect(run.sourcesGiven).to.deep.equal({ recordIds: [], complete: true });
+    });
 
   it('a message the person sends to the chat while such a run works waits for the next run, never joins it', async () => {
     const { run } = await turn(SLACK, 'service', thread('C0123456789'));

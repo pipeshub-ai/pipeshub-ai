@@ -30,6 +30,7 @@ import { slackJwtGenerator } from "../../../libs/utils/createJwt";
 import { markdownToSlackMrkdwn } from "./utils/md_to_mrkdwn";
 import { createSlackAGUIEventHandler, type SlackHandOff } from "./utils/agui-stream";
 import { handOffText } from "./utils/hand-off";
+import { THREAD_LINES_OPEN } from "./utils/thread-text";
 import {
   SlackActivityBuilder,
   slackActivityCallbacks,
@@ -166,7 +167,7 @@ async function buildThreadContextualQuery(
 
   // Alone with the bot, the thread is the user's own words: keep the plain format.
   if (!threadHasOtherParticipants(priorMessages, currentUserId, botUserId)) {
-    return `Slack thread context:\n${contextLines.join("\n")}\n\nCurrent slack message/query: ${query}`;
+    return `${THREAD_LINES_OPEN}\n${contextLines.join("\n")}\n\nCurrent slack message/query: ${query}`;
   }
   return formatUntrustedThreadContextQuery(query, contextLines);
 }

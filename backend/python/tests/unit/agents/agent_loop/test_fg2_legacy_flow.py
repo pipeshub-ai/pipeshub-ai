@@ -343,6 +343,26 @@ async def test_hl2_a_follow_up_after_a_private_or_unvouched_read_is_still_held(l
     assert _refused(await loop.call(FETCH, MADE_UP), LEGACY_ADDRESS_REFUSAL)
 
 
+@pytest.mark.usefixtures("switch_default")
+@pytest.mark.parametrize("label", [PRIVATE_HISTORY, UNKNOWN_HISTORY, {"complete": "yes"}], ids=["private", "unknown", "unreadable"])
+async def test_hl2_a_label_counts_where_no_history_was_sent(label: JsonValue) -> None:
+    context = _context()
+    context.history_label = label
+    loop = await Loop(context).build()
+    assert _refused(await loop.call(OUTSIDE_READ), LEGACY_WEB_REFUSAL)
+    assert _refused(await loop.call(SEND), LEGACY_FLOW_REFUSAL)
+    assert (await loop.call(FETCH)).decision == PreDecision.ALLOW
+    assert _refused(await loop.call(FETCH, MADE_UP), LEGACY_ADDRESS_REFUSAL)
+
+
+@pytest.mark.usefixtures("switch_default")
+@pytest.mark.parametrize("label", [None, PUBLIC_HISTORY], ids=["none", "public"])
+async def test_hl1_a_first_turn_with_no_label_or_a_public_one_goes_through(label: JsonValue) -> None:
+    context = _context()
+    context.history_label = label
+    assert (await (await Loop(context).build()).call(SEND)).decision == PreDecision.ALLOW
+
+
 async def test_hl3_a_rule_from_above_private_holds_unknown_history_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HARNESS_FLOW_GUARD", raising=False)
     monkeypatch.setenv("HARNESS_FLOW_GUARD_ABOVE", "private")

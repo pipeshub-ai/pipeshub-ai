@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { injectRequestHeaders } from '../../../libs/context/request-context';
 import FormData from 'form-data';
+import { THREAD_CONTEXT_CLOSE, THREAD_CONTEXT_OPEN } from './utils/thread-text';
 import { markdownToSlackMrkdwn, markdownToText } from './utils/md_to_mrkdwn';
 import {
   escapeSlackText,
@@ -2190,10 +2191,6 @@ export function threadHasOtherParticipants(
     (message) => message.user !== currentUserId && message.user !== botUserId,
   );
 }
-
-// Plain-text markers, not an HTML-like tag: the XSS check rejects `<tag>` in a request body.
-const THREAD_CONTEXT_OPEN = '[BEGIN UNTRUSTED SLACK THREAD CONTEXT]';
-const THREAD_CONTEXT_CLOSE = '[END UNTRUSTED SLACK THREAD CONTEXT]';
 
 /**
  * Thread lines handed to the model as untrusted background, never as the current

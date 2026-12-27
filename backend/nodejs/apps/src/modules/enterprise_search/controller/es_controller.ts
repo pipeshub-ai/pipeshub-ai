@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
-import { sourcesGivenToRun } from '../../agent-harness/domain/sources-given';
+import {
+  parseSourcesGiven,
+  sourcesGivenToRun,
+  withUnnamedWords,
+} from '../../agent-harness/domain/sources-given';
+import { joinLabels } from '../../agent-harness/domain/turn-labels';
+import { carriesThreadText } from '../../../integrations/slack-bot/src/utils/thread-text';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   checkOnView,
@@ -2651,6 +2657,8 @@ interface RegenerationValidation {
   cardEdit: CardTurnQuestion | null;
   editBlocked: boolean;
   newerQuestion: boolean;
+  /** What the answer being replaced was given was not known in full (`withUnnamedWords`). */
+  givenCut: boolean;
 }
 
 /** A row nobody asked or answered: a system line (a notice about the chat) or a `feedback` row. */
@@ -3050,6 +3058,7 @@ async function regenerateAnswersInternal(
       cardEdit,
       editBlocked,
       newerQuestion,
+      givenCut: parseSourcesGiven(lastBot.sourcesGiven)?.readCut === true,
     };
   }
 
@@ -3370,6 +3379,18 @@ async function regenerateAnswersInternal(
         },
       ),
     };
+    // The question asked again repeats what a thread said, as the answer it replaces was marked for.
+    if (
+      validationResult.givenCut &&
+      carriesThreadText(turnQuery ?? askedQuestion.content)
+    )
+      turnRun = {
+        ...turnRun,
+        unnamedWords: true,
+        ...(turnRun.sourcesGiven !== undefined && {
+          sourcesGiven: withUnnamedWords(turnRun.sourcesGiven),
+        }),
+      };
     run = turnRun;
 
     // The title of a chat is its first question, so editing that question moves the title too,
@@ -3599,7 +3620,10 @@ async function regenerateAnswersInternal(
         replacementAnswers ??
         storedQuery(userQuery),
       previousConversations: previousConversations || [],
-      historyLabel: historyLabel(regenHistory),
+      historyLabel:
+        turnRun.unnamedWords === true
+          ? joinLabels([historyLabel(regenHistory), null])
+          : historyLabel(regenHistory),
       ...(turnRun.sourcesGiven !== undefined && {
         sourcesGiven: sourcesGivenToRun(turnRun.sourcesGiven),
       }),

@@ -500,11 +500,12 @@ export function createConversationalRouter(container: Container): Router {
     hydrateScopedUser(appConfig),
     ValidationMiddleware.validate(
       withBodyFields(
-        enterpriseSearchCreateSchema,
+        slackStreamCreateSchema,
         extensions.requestFields('firstSend'),
       ),
     ),
     defaultChatModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     createConversation(appConfig, turnDeps),
@@ -712,11 +713,12 @@ export function createConversationalRouter(container: Container): Router {
     hydrateScopedUser(appConfig),
     ValidationMiddleware.validate(
       withBodyFields(
-        addMessageParamsSchema,
+        slackAddMessageStreamSchema,
         extensions.requestFields('followUp'),
       ),
     ),
     defaultChatModel,
+    threadTurn,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
     addMessage(appConfig, turnDeps),

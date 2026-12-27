@@ -20,7 +20,12 @@ import {
   StoredId,
 } from '../types/conversation.interfaces';
 import { AppConfig } from '../../tokens_manager/config/config';
-import { isThreadTurn } from '../services/conversation/http/thread-turn';
+import { joinLabels } from '../../agent-harness/domain/turn-labels';
+import { withUnnamedWords } from '../../agent-harness/domain/sources-given';
+import {
+  isThreadTurn,
+  repeatsThread,
+} from '../services/conversation/http/thread-turn';
 import { conversationGrantOf } from '../services/conversation/http/conversation-context';
 import {
   inShortTransaction,
@@ -169,6 +174,7 @@ export async function appendPlainFollowUp(
       ...(input.gate.beside && { beside: true }),
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
+      ...(repeatsThread(req) && { unnamedWords: true as const }),
       ...sentRunId(body),
     },
   };
@@ -241,7 +247,9 @@ export async function plainFollowUpContext(
     ),
   ]);
   // A thread's turn is given none of them, nor their files. What the thread says can still repeat them, so its answer
-  // is labelled as made from them.
+  // is labelled as made from them, and of more than they name.
+  const unnamedWords = repeatsThread(req);
+  if (unnamedWords) label = joinLabels([label ?? null, null]);
   const fromThread = isThreadTurn(req);
   const turns = fromThread ? [] : formatPreviousConversations(history);
   return {
@@ -250,7 +258,7 @@ export async function plainFollowUpContext(
       ? answersOnlyTurns(turns)
       : turns,
     ...(label !== undefined ? { historyLabel: label } : {}),
-    sourcesGiven,
+    sourcesGiven: unnamedWords ? withUnnamedWords(sourcesGiven) : sourcesGiven,
     project,
     ...(fromThread && { aiPayload: { thisRunFilesOnly: true } }),
   };
