@@ -30,6 +30,8 @@ export interface LicenseStatusView {
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
   /** People holding a seat of the key in force; null when nothing caps seats. */
   seatLimit: { used: number } | null;
+  /** What support needs to move a subscription here; null until this install first talked to the billing service. */
+  installId: string | null;
 }
 
 export interface InstallResult {

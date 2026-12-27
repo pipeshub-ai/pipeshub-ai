@@ -164,9 +164,11 @@ ALLOWED: dict[tuple[str, str, str, str, str], tuple[int, str]] = {
         2,
         'a connector asks to be synced again: a request',
     ),
-    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'pendingFullSync', 'apply_licence_gate', 'set', 'blind'): (
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'pendingFullSync', 'owe_full_sync', 'set', 'blind'): (
         1,
-        'a licence change owes a full sync: a request',
+        'a request, only ever set: for a licence change at the start of an incremental run, and for an address that passed to another '
+        'account. Only the start of a full sync clears it, so the second caller asks before its change is saved (a crash in between '
+        'still owes it) and again after (a full sync that started in between may have read the earlier state)',
     ),
     ('connectors/core/base/data_processor/link_catchup.py', 'pendingFullSync', '_close', 'set', 'cas-without-flag'): (
         1,

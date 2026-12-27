@@ -43,6 +43,14 @@ describe('mail/utils/smtp-transport', () => {
       expect(await smtpSettingsProblem(settings(await closedPort(), 'mailer', 'right'))).to.equal('unreachable')
     })
 
+    it('reports a host that may not be reached as unreachable, without connecting to it', async () => {
+      server = await startFakeSmtpServer({ user: 'mailer', pass: 'right' })
+      const refused = { ...settings(server.port, 'mailer', 'right'), connectAddress: null }
+
+      expect(await smtpSettingsProblem(refused)).to.equal('unreachable')
+      expect(server.logins).to.deep.equal([])
+    })
+
     it('reports any other refusal as rejected', async () => {
       server = await startFakeSmtpServer({ user: 'mailer', pass: 'right', greeting: '554 5.7.1 Go away\r\n' })
 

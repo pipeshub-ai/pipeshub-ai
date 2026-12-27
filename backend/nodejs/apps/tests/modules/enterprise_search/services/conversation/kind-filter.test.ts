@@ -8,7 +8,7 @@ import {
   setConversationContext,
 } from '../../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 import { EXCLUDE_AGENT, ONLY_AGENT } from '../../../../../src/modules/enterprise_search/constants/constants'
-import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from '../../controller/chat-test-harness'
+import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle, streamCalled } from '../../controller/chat-test-harness'
 import { withOwnerGrant } from '../../helpers/conversation-grant'
 import { turnDeps } from '../../helpers/turn-deps'
 import { registerUpstreams } from '../../../../../src/libs/http/upstream-call'
@@ -108,7 +108,7 @@ describe('kindFilterOf', () => {
         await call(handler as never, request(w, agentRoute, undefined))
         expect(w.ai.streamCalls, 'the route’s own kind finds nothing to regenerate').to.deep.equal([])
         const guarded = call(handler as never, request(w, agentRoute, other))
-        await settle()
+        await streamCalled(w.ai, 1)
         expect(w.ai.streamCalls).to.have.length(1)
         w.ai.finish()
         await guarded

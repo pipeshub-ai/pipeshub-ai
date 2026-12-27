@@ -9,6 +9,7 @@ import { sourcesForCopier } from '../../../../src/modules/enterprise_search/util
 import { answersShownTo } from '../../../../src/modules/enterprise_search/adapters/shown-answers'
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { conversationForViewer, getMessages } from '../../../../src/modules/enterprise_search/utils/utils'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { asRequestUser } from '../../../helpers/request-org-context'
@@ -45,6 +46,7 @@ describe('a private copy of a chat, read back on its page', () => {
     }))
   })
   afterEach(() => {
+    configureHeldSources(undefined)
     resetVisibility()
     registerUpstreams({})
     sinon.restore()
@@ -114,6 +116,22 @@ describe('a private copy of a chat, read back on its page', () => {
     expect(store.session(copyId), 'no copy is left').to.equal(undefined)
     status = 200
     accessCheckBreakers.reset()
+    await copy()
+    expect(await page()).to.include(FACT)
+  })
+
+  it("while an older answer's run can't be asked nothing is copied; the next try has the answer", async () => {
+    const { store, copyId, copy, page } = world()
+    const chat = store.sessions[0]!
+    // From before its lists said whether a memory reached it.
+    store.addMessage(chat, { messageType: 'user_query', content: 'and before?', authorUserId: bob } as never)
+    store.addMessage(chat, { messageType: 'bot_response', requestedBy: bob, runId: 'run-old', content: 'It was 4M', citations: [], sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], complete: true } } as never)
+    configureHeldSources(undefined, async () => { throw new Error('journal down') })
+    const refused = (await copy().catch((e: unknown) => e)) as Error
+    expect(refused.name).to.equal('HarnessUnavailableError')
+    expect(refused.message).to.equal('This conversation cannot be copied right now. Please try again in a moment.')
+    expect(store.session(copyId), 'no copy is left').to.equal(undefined)
+    configureHeldSources(undefined, async () => false)
     await copy()
     expect(await page()).to.include(FACT)
   })
