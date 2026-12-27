@@ -150,9 +150,10 @@ export function createCitationBackfillTask(
         result.skipped = page.length - result.processed;
         if (page.length < BACKFILL_PAGE) {
           // Epoch ms UTC, as every stored time.
-          // secret-writes: not a configuration key (when an org was finished, plain text by the key registry, never a secret)
-          if (!ctx.task.dryRun)
+          if (!ctx.task.dryRun) {
+            // secret-writes: not a configuration key (when an org was finished, plain text by the key registry, never a secret)
             await kv.set(doneKey(orgId), String(ctx.now.getTime()));
+          }
           return nextOrg();
         }
         return {
