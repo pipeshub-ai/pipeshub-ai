@@ -1999,6 +1999,10 @@ class GraphTransactionStore(TransactionStore):
             collection, field, values, return_fields, transaction=self.txn, raise_on_error=raise_on_error
         )
 
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        """The ``keys`` that exist in ``collection``, as this transaction sees them; raises when the read fails."""
+        return await self.graph_provider.get_existing_keys(collection, keys, transaction=self.txn)
+
     async def remove_nodes_by_field(self, collection: str, field: str, value) -> int:
         """Remove nodes matching field value"""
         return await self.graph_provider.remove_nodes_by_field(

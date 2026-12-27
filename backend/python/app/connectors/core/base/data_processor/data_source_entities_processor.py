@@ -9102,6 +9102,17 @@ class DataSourceEntitiesProcessor:
                 failed_count += 1
                 continue
 
+        # A grant can outlive its node on ArangoDB, which refuses to write one into a node that is gone, and the whole batch with it:
+        # such a grant opens nothing, so it is left out and the others move. The nodes are read in the transaction that writes.
+        targets: dict[str, list[str]] = {}
+        for edge_data in new_permission_edges:
+            targets.setdefault(edge_data["to_collection"], []).append(edge_data["to_id"])
+        there = {collection: await tx_store.get_existing_keys(collection, keys) for collection, keys in targets.items()}
+        new_permission_edges = [e for e in new_permission_edges if e["to_id"] in there[e["to_collection"]]]
+        if gone := migrated_count - len(new_permission_edges):
+            migrated_count -= gone
+            self.logger.info(f"Left out {gone} permission(s) of group {group_id}: what they were for is gone")
+
         # Batch create all new permission edges
         if new_permission_edges:
             await tx_store.batch_create_edges(
