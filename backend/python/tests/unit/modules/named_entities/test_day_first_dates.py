@@ -216,7 +216,7 @@ def test_an_iso_interval_reads_the_same_in_either_order(day_first: bool) -> None
     assert value is not None and value.timex == "2024-01-01/2024-03-31"
 
 
-@pytest.mark.parametrize("run", ["1/1/1", "1/1/1\n", "1/1/1@", "1/1/1<", "1/1/1<@> ", "\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
+@pytest.mark.parametrize("run", ["1/1/1", "1/1/1\n", "1/1/1@", "1/1/1<", "1/1/1<@> ", "1/1/11 1:11<", "\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
 def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     """200,000 of them: well under a second in time that grows with the length, minutes in time that grows with its square."""
     with thread_cpu() as cpu:
@@ -249,6 +249,7 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "প্রেরক: John Smith\nপ্রেরিত: 08/26/2026 10:00",
     "ср, 08/26/2026 в 10:00, John Smith <john@example.com> написал:",
     "ср, 08/26/2026 в 10:00, John Smith\n<john@example.com> написал:",
+    "ср, 08/26/2026 г. в 10:00, John Smith <[john@example.com](mailto:john@example.com)>:",
     "W dniu 08/26/2026 10:00, John Smith napisał(a):",
     "From: John Smith\nTo: Anna Rossi\n  <anna@example.com>\nSent: 08/26/2026 10:00",
     "  From: John Smith\n  Sent: 08/26/2026 10:00",
@@ -286,6 +287,7 @@ def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quote
     # A line that names an address to write to is no line above a quoted mail.
     "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026, scrivere a ordini@example.com:\n\nVa bene.",
     "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026, scrivere a <ordini@example.com>:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026 <ordini@example.com> a oggi:\n\nVa bene.",
     # Nor does a header take a labelled line of the text below it.
     "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nTo: Anna Rossi\n\nConsegna: 08/26/2026",
 ])
