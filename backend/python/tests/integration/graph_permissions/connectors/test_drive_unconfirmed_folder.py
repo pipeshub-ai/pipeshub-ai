@@ -13,6 +13,7 @@ from drive_world import FOLDER
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.sources.google.drive.team import connector as team_connector
 from app.connectors.sources.google.drive.team.connector import PLACES_LISTED
 from app.models.entities import RecordType
 
@@ -442,9 +443,9 @@ async def test_a_folder_a_reader_was_shown_counts_only_while_they_are_shown_it(
     assert readers[:3] == [(ALICE, ["F"]), (BOB, ["F" if mover == BOB else "G"]), (CAROL, [])]
 
 
-def _nobody_answers_for_now(sim: Sim) -> None:
+def _nobody_answers_for_now(sim: Sim, file_id: str = "c") -> None:
     """The members are Alice and Carol. Carol still reads the file itself."""
-    sim.http.fail("GET", "/drive/v3/files/c", 500, "backendError", when=lambda r: r.identity == ALICE or (
+    sim.http.fail("GET", f"/drive/v3/files/{file_id}", 500, "backendError", when=lambda r: r.identity == ALICE or (
         r.identity == CAROL and r.query.get("fields") == "driveId,parents"))
 
 
@@ -525,6 +526,45 @@ async def test_a_file_whose_folder_was_limited_is_closed_before_the_folder_is_re
         await sim.sync()
     assert [w for w in await sim.wrong(["c"]) if w != "LOST carol c"] == []
     assert (await sim.record("c")).parent_external_record_id == "F"
+
+
+@pytest.mark.parametrize("kept_by_id", [1, 500])
+async def test_more_files_than_are_kept_by_id_are_filed_again_by_a_full_listing_of_their_drive(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, kept_by_id: int,
+) -> None:
+    """What changes between the two runs is still read: a file that is deleted, one that moves below a limited folder and
+    one that is not shared with Bob any more."""
+    monkeypatch.setattr(team_connector, "MAX_FAILED_ITEMS", kept_by_id)
+    owed, others = ["c", "d", "e"], ["gone", "moved", "unshared"]
+    await _drive(sim, (ALICE, CAROL), folder_shares=(BOB,))
+    _limit(sim, monkeypatch, "G")
+    for file_id in owed:
+        sim.world.add_item(file_id, f"{file_id}.txt", parent="F", perms=[_person(CAROL)])
+    for file_id in others:
+        sim.world.add_item(file_id, f"{file_id}.txt", parent="H", perms=[_person(BOB)] if file_id == "unshared" else [])
+    await _stored_while_managed(sim, (*owed, *others), admin=None)
+    for file_id in owed:
+        _nobody_answers_for_now(sim, file_id)
+        sim.world.rename(file_id, f"{file_id}2.txt")
+        sim.world.log[-1].affected.intersection_update({CAROL})
+    process = sim.connector._process_drive_item
+
+    async def tells_carol_no_folder(metadata: dict, user_id: str, user_email: str, *args: object, **kwargs: object) -> object:
+        if metadata["id"] in owed and user_email == CAROL:
+            metadata = {k: v for k, v in metadata.items() if k != "parents"}
+        return await process(metadata, user_id, user_email, *args, **kwargs)
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", tells_carol_no_folder)
+    await sim.sync()
+    assert [(await sim.record(f)).parent_external_record_id for f in owed] == [None] * 3
+    sim.http.clear_faults()
+    sim.world.delete("gone")
+    sim.world.move("moved", "G")
+    sim.world.unshare("unshared", BOB)
+    await sim.sync()
+    assert [(await sim.record(f)).parent_external_record_id for f in owed] == ["F"] * 3
+    assert [w for w in await sim.wrong([*owed, "moved", "unshared"]) if not w.startswith("LOST carol")] == []
+    assert not any([await sim.opens(email, "gone") for email in PEOPLE])
 
 
 async def test_a_file_taken_out_of_its_folder_is_filed_again_though_the_run_stopped(

@@ -150,6 +150,7 @@ EMPTY_LIST_RUNS_SYNC_POINT_KEY = "empty_permission_list_runs"
 HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
 # Items filed nowhere until their folder is known again: id -> its drive and who else to read it as (`_owe_place`).
 PLACES_OWED_SYNC_POINT_KEY = "drive_places_owed"
+OWED_PLACES_AT_A_TIME = 4  # as many as one person's reads run at a time
 
 # The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
 _failed_items: ContextVar[set[str] | None] = ContextVar("drive_failed_items", default=None)
@@ -1859,30 +1860,66 @@ class GoogleDriveWorkspacePermissionsMixin:
     async def _owe_place(self, file_id: str, drive_id: str, people: list[str]) -> None:
         """Have an item read again until it is filed: by id as the present reader, as an item whose read failed but
         without holding the feed, and at the end of this run or a later one as somebody of the drive or one of these
-        people (`_place_owed_items`)."""
+        people (`_place_owed_items`). Past MAX_FAILED_ITEMS items the drive is listed again in full instead, as for the
+        other lists of ids: its members' listings file them, and until then they inherit nothing."""
+        from app.connectors.sources.google.drive.team.connector import MAX_FAILED_ITEMS
+
+        async with self._places_owed_lock:
+            owed, whole = await self._owed_places()
+            if drive_id in whole:
+                return
+            if file_id not in owed and len(owed) >= MAX_FAILED_ITEMS:
+                await self._save_owed_places(owed, {*whole, drive_id})
+                return
+            if owed.get(file_id) != [drive_id, *people]:
+                await self._save_owed_places({**owed, file_id: [drive_id, *people]}, whole)
         if (failed := _failed_items.get()) is not None:
             failed.add(file_id)
-        async with self._places_owed_lock:
+
+    async def _owed_places(self) -> tuple[dict[str, list[str]], set[str]]:
+        """The items to file, and the drives to list again in full because there are too many. Read once a run."""
+        if self._places_owed is None:
             stored = await self.drive_delta_sync_point.read_sync_point(PLACES_OWED_SYNC_POINT_KEY) or {}
-            owed = json.loads(stored.get("items") or "{}")
-            owed[file_id] = [drive_id, *people]
-            await self.drive_delta_sync_point.update_sync_point(PLACES_OWED_SYNC_POINT_KEY, {"items": json.dumps(owed, sort_keys=True)})
+            self._places_owed = json.loads(stored.get("items") or "{}"), set(json.loads(stored.get("whole") or "[]"))
+        return self._places_owed
+
+    async def _save_owed_places(self, owed: dict[str, list[str]], whole: set[str]) -> None:
+        await self.drive_delta_sync_point.update_sync_point(
+            PLACES_OWED_SYNC_POINT_KEY,
+            {"items": json.dumps(owed, sort_keys=True), "whole": json.dumps(sorted(whole))},
+        )
+        self._places_owed = owed, whole
 
     async def _place_owed_items(self) -> None:
-        """Read each item `_owe_place` listed as somebody who is shown its folder, and file it there. One that is filed
-        or gone, or that nobody asked is shown, leaves the list."""
-        stored = await self.drive_delta_sync_point.read_sync_point(PLACES_OWED_SYNC_POINT_KEY) or {}
-        owed = json.loads(stored.get("items") or "{}")
-        left = {}
-        for file_id, (drive_id, *people) in sorted(owed.items()):
+        """Read each item `_owe_place` listed as somebody who is shown its folder, and file it there. It leaves the list
+        when it is filed or gone, or when somebody was asked and nobody is shown it. With nobody to ask it stays, also in
+        later runs: what bounds the list is that its drive is listed again in full."""
+        owed, whole = await self._owed_places()
+        listed: set[str] = set()
+        for drive_id in sorted(whole):
             try:
-                if not await self._place_owed_item(file_id, drive_id, await self._active_people(people)):
-                    left[file_id] = owed[file_id]
+                await self._list_drive_once_more(drive_id)
+                listed.add(drive_id)
             except Exception as e:
-                left[file_id] = owed[file_id]
+                self.logger.warning(f"A shared drive could not be set to be listed again ({_failure_summary(e)}); next run")
+        items = [file_id for file_id, (drive_id, *_) in sorted(owed.items()) if drive_id not in whole]
+        done = {file_id for file_id, (drive_id, *_) in owed.items() if drive_id in listed}
+
+        async def place(file_id: str) -> None:
+            drive_id, *people = owed[file_id]
+            try:
+                if await self._place_owed_item(file_id, drive_id, await self._active_people(people)):
+                    done.add(file_id)
+            except Exception as e:
                 self.logger.warning(f"An item could not be filed again ({_failure_summary(e)}); next run")
-        if left != owed:
-            await self.drive_delta_sync_point.update_sync_point(PLACES_OWED_SYNC_POINT_KEY, {"items": json.dumps(left, sort_keys=True)})
+
+        for start in range(0, len(items), OWED_PLACES_AT_A_TIME):
+            await asyncio.gather(*(place(file_id) for file_id in items[start:start + OWED_PLACES_AT_A_TIME]))
+        if done or listed:
+            async with self._places_owed_lock:  # what was listed meanwhile, or listed anew, stays
+                now, whole = await self._owed_places()
+                await self._save_owed_places(
+                    {f: entry for f, entry in now.items() if f not in done or entry != owed[f]}, whole - listed)
 
     async def _place_owed_item(self, file_id: str, drive_id: str, people: list[str]) -> bool:
         """Whether that needs no other try. The drive's own people are asked first and believed, as in any read of theirs.
@@ -1898,19 +1935,25 @@ class GoogleDriveWorkspacePermissionsMixin:
         ):
             return True
         members = await self._who_is_shown_folders(drive_id)
-        failure, settled = None, True
+        failure, asked, waits = None, False, False
+        if not members and drive_id not in self._listed_shared_drive_ids:
+            if await self._admin_sees_drive(drive_id) is False and not await self._foreign_drive_members(drive_id):
+                return True  # the drive is gone, or nobody here is a member of it any more
+            waits = True  # a listing that left the drive out, or members who are not synced now
+        elif not members and drive_id in self._drive_members_unread:
+            waits = True
         for email in dict.fromkeys([*members, *people]):
             shown, failed = await self._ask_or_failure(file_id, drive_id, [email])
             failure = failure or failed
             if isinstance(shown, _NoFolder):
-                settled = settled and shown is not _NoFolder.REFUSED
+                asked, waits = asked or shown is _NoFolder.NOT_SHOWN, waits or shown is _NoFolder.REFUSED
             elif email in members or await self._limited_from(shown[0]) is not None:
                 return await self._place_as_manager(record, drive_id, email, self._manager_sources[email])
             else:
-                settled = False
+                waits = True
         if failure:
             raise failure
-        return settled
+        return asked and not waits
 
     async def _who_is_shown_folders(self, drive_id: str) -> list[str]:
         """The active Workspace users to ask for an item's folder: the drive's Managers and writers, else a few of its

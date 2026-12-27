@@ -606,6 +606,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._empty_list_counted: set[str] = set()
         self._empty_list_lock = asyncio.Lock()
         self._places_owed_lock = asyncio.Lock()
+        # `_owed_places`, once read in this run.
+        self._places_owed: tuple[dict[str, list[str]], set[str]] | None = None
         self._empty_list_readers: dict[str, set[str]] = {}
         # Drives with a member group the directory will not list: who else can open their files is unknown.
         self._drive_members_unread: set[str] = set()
@@ -906,6 +908,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     def _owes_listing(self, sync_point: dict | None) -> bool:
         return self._owes_listings and bool(sync_point) and not sync_point.get(PLACES_LISTED)
 
+    async def _list_drive_once_more(self, drive_id: str) -> None:
+        """Every synced user's next run lists the drive in full, after its change feed (`_owes_listing`). Their page
+        tokens stay, so nothing the feed still has to report is lost. One without a token lists it in full anyway."""
+        for user in self.synced_users:
+            key = generate_record_sync_point_key(RecordType.DRIVE.value, "drives", f"{user.source_user_id}_{drive_id}")
+            if (await self.drive_delta_sync_point.read_sync_point(key) or {}).get("pageToken"):
+                await self.drive_delta_sync_point.update_sync_point(key, {PLACES_LISTED: False})
+
     async def _owe_ancestors(self, user: AppUser) -> None:
         """Before a checkpoint says that its files are listed: this run reads the folders above the selected ones after
         the listings, and the next one does if it stops before that."""
@@ -1031,6 +1041,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._listed_to_end = set()
         self._reads_ancestors = {}
         self._ancestors_read = set()
+        self._places_owed = None
         # Without access to copy, no place is written either; when that changes, a full sync lists everything.
         self._owes_listings = not await self._copies_no_source_access()
         self._asked_files = {}
@@ -7117,7 +7128,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 )
                                 list_again.add(drive_id)
                                 visits.append(drive)
-                            elif current_page_token and current_page_token != page_token:
+                            elif (
+                                current_page_token and current_page_token != page_token
+                                # Its feed was not read to the end: the listing that is owed may still bring back what
+                                # these pages removed, so they are read again before it.
+                                and not self._owes_listing(sync_point)
+                            ):
                                 self.logger.debug(
                                     f"💾 Updating sync point for drive '{drive_name}' "
                                     f"from {page_token[:20]}... to {current_page_token[:20]}..."

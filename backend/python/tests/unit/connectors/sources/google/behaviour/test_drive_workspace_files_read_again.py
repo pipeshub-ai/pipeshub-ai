@@ -316,6 +316,44 @@ async def test_what_the_feed_removed_beside_a_failed_listing_stays_removed_after
     assert gone not in ws.records.records
 
 
+@pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (410, "pageTokenExpired")])
+async def test_a_feed_that_stops_at_a_later_page_keeps_its_start_while_a_listing_is_owed(
+    stored: Workspace, status: int, reason: str,
+) -> None:
+    """The first page has the removal. What the listing brings back after it goes only if that page is read again."""
+    ws, w = stored, stored.world  # noqa: F811
+    before = _checkpoint(ws, BOB, "sd-1")["pageToken"]
+    row = w._for_viewer(w.files["there-gone"], BOB)
+    w.change_page_size = 1
+    w.delete("there-gone")
+    w.rename("there", "Renamed.txt")
+    ws.http.fail("GET", CHANGES, status, reason,
+                 when=lambda r: r.query.get("driveId") == "sd-1" and ":" in r.query["pageToken"])
+    await ws.sync()
+    assert ws.incomplete and "there-gone" not in ws.records.records, "the removal is applied in the run that reads it"
+    assert _checkpoint(ws, BOB, "sd-1")["pageToken"] == before
+
+    ws.http.clear_faults()
+    ws.http.requests.clear()
+    connector, late = await ws.connector_(), [True]
+    process = connector._process_drive_files_batch
+
+    async def with_the_late_row(files: list, user_email: str, **kwargs: object) -> object:
+        listed = any(r.identity == BOB and r.query.get("driveId") == "sd-1" for r in ws.http.calls("GET", FILES))
+        if late and listed and user_email == BOB and any(f["id"] == "there" for f in files):
+            late.clear()
+            files = [*files, row]
+        return await process(files=files, user_email=user_email, **kwargs)
+
+    connector._process_drive_files_batch = with_the_late_row
+    ws.http.fail("GET", "/drive/v3/files/there-gone/permissions", 403, "insufficientFilePermissions")
+    await ws.sync()
+    ws.http.clear_faults()
+    assert not late and "there-gone" in ws.records.records, "the late listing brings it back"
+    await ws.sync()
+    assert "there-gone" not in ws.records.records
+
+
 async def test_what_a_late_listing_brings_back_goes_though_the_listing_failed_in_the_runs_before(stored: Workspace) -> None:
     """Bob is shown the file and not its sharing, so nothing but the feed tells that it is gone."""
     ws, w = stored, stored.world  # noqa: F811
@@ -350,6 +388,23 @@ async def test_what_a_late_listing_brings_back_goes_though_the_listing_failed_in
     assert brought_back and "third-gone" in ws.records.records, "the late listing brings it back"
     await ws.sync()
     assert "third-gone" not in ws.records.records
+
+
+async def test_a_drive_to_be_listed_once_more_keeps_its_position_in_the_feed(stored: Workspace) -> None:
+    """Asked for at the end of a run; what changes before the next one is read from where the feed was."""
+    ws = stored  # noqa: F811
+    await ws.sync()
+    _listed(ws)
+    before = _checkpoint(ws, ALICE, "sd-1")["pageToken"]
+    await (await ws.connector_())._list_drive_once_more("sd-1")
+    ws.world.delete("there-gone")
+    await ws.sync()
+    asked = {r.query["pageToken"] for r in ws.http.calls("GET", CHANGES) if r.identity == ALICE and r.query.get("driveId") == "sd-1"}
+    listed = {drive_id for _, drive_id in _listed(ws)}
+    assert asked == {before} and listed == {"sd-1"}
+    assert "there-gone" not in ws.records.records and "there" in ws.records.records
+    await ws.sync()
+    assert not _listed(ws)
 
 
 async def test_an_undecided_removal_stays_on_its_list(stored: Workspace) -> None:

@@ -36,6 +36,7 @@ from tests.integration.graph_permissions.connectors.test_drive_unconfirmed_folde
     test_a_member_who_answers_settles_an_open_place_though_a_member_group_is_not_listed,
     test_a_new_file_is_open_to_whom_it_is_shared_with_while_a_member_group_is_not_listed,
     test_a_reindex_asks_again_where_a_file_is,
+    test_more_files_than_are_kept_by_id_are_filed_again_by_a_full_listing_of_their_drive,
     test_nothing_is_decided_while_the_members_cannot_be_asked,
     test_one_member_who_cannot_be_asked_does_not_hold_the_file,
     test_the_group_of_a_limited_folder_has_its_file_again_once_one_of_them_reads_it,

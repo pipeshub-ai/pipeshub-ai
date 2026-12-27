@@ -22,6 +22,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import FilterCollection
+from app.connectors.sources.google.drive.team.connector import MAX_FAILED_ITEMS
 from app.connectors.sources.google.drive.team.drive_access import DrivePermissionBatch
 from app.ee.permission_sync.google_drive_workspace import (
     ALL_MEMBERS_GROUP_ID,
@@ -2618,6 +2619,79 @@ class TestForeignSharedDrive:
         assert [c.args[2] for c in connector._place_as_manager.await_args_list] == ([placed] if placed else [])
         owed = json.loads((await connector.drive_delta_sync_point.read_sync_point("drive_places_owed"))["items"])
         assert owed == ({"file-1": ["own-drive", "bob@example.com"]} if left else {})
+
+    async def test_an_owed_item_nobody_can_be_asked_about_waits_until_somebody_can(self, connector) -> None:
+        self._hidden_from_one(connector, {"amy@example.com": ["folder-F"]})
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(external_record_group_id="own-drive"))
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
+        connector._place_as_manager = AsyncMock(return_value=True)
+        connector._who_is_shown_folders = AsyncMock(return_value=[])  # a member group is not listed, and Bob is not synced
+        await connector._owe_place("file-1", "own-drive", ["bob@example.com"])
+        for _ in range(2):
+            await connector._place_owed_items()
+        connector._place_as_manager.assert_not_awaited()
+        connector._who_is_shown_folders = AsyncMock(return_value=["amy@example.com"])
+        await connector._place_owed_items()
+        connector._place_as_manager.assert_awaited_once()
+
+    @pytest.mark.parametrize(("listed", "admin_sees", "members", "stays"), [
+        (True, None, set(), False), (False, None, set(), True), (False, True, set(), True),
+        (False, False, {"eve@example.com"}, True), (False, False, set(), False),
+    ], ids=["none of its people are here", "not known", "left out by the listing", "its members are not synced now", "gone"])
+    async def test_an_owed_item_waits_while_who_is_in_its_drive_is_not_known(
+        self, connector, listed, admin_sees, members, stays,
+    ) -> None:
+        """Bob, of its old folder, is not shown it. That settles it only where nobody else could still be asked."""
+        self._hidden_from_one(connector, {"bob@example.com": []})
+        connector._listed_shared_drive_ids = {"own-drive"} if listed else set()
+        connector._admin_sees_drive = AsyncMock(return_value=admin_sees)
+        connector._foreign_drive_members = AsyncMock(return_value=members)
+        connector._who_is_shown_folders = AsyncMock(return_value=[])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(external_record_group_id="own-drive"))
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
+        assert await connector._place_owed_item("file-1", "own-drive", ["bob@example.com"]) is not stays
+
+    async def test_an_item_listed_while_the_owed_ones_are_read_stays_on_the_list(self, connector) -> None:
+        self._hidden_from_one(connector, {"amy@example.com": ["folder-F"]})
+
+        async def lists_others(file_id: str, *_: object) -> bool:
+            await connector._owe_place("file-2", "own-drive", [])
+            await connector._owe_place("file-1", "own-drive", ["bob@example.com"])  # anew, with somebody else to ask
+            return True
+
+        connector._place_owed_item = AsyncMock(side_effect=lists_others)
+        for file_id in ("file-0", "file-1"):
+            await connector._owe_place(file_id, "own-drive", [])
+        await connector._place_owed_items()
+        owed = json.loads((await connector.drive_delta_sync_point.read_sync_point("drive_places_owed"))["items"])
+        assert owed == {"file-1": ["own-drive", "bob@example.com"], "file-2": ["own-drive"]}
+
+    async def test_past_the_cap_the_drive_of_owed_items_is_listed_again_in_full(self, connector) -> None:
+        """Ten thousand items cost no more than the cap: one small write each up to it, and none after it."""
+        self._hidden_from_one(connector, {"amy@example.com": ["folder-F"], "bob@example.com": ["folder-F"]})
+        connector._place_owed_item = AsyncMock(return_value=True)
+        connector._list_drive_once_more = AsyncMock()
+        points = connector.drive_delta_sync_point
+        written, update, failed = [], points.update_sync_point, connector._track_failed_items()
+
+        async def counted(key: str, data: dict) -> object:
+            if key == "drive_places_owed":
+                written.append(len(json.dumps(data)))
+            return await update(key, data)
+
+        points.update_sync_point = counted
+        await connector._owe_place("of-another", "other-drive", [])
+        for n in range(10_000):
+            await connector._owe_place(f"file-{n}", "own-drive", ["bob@example.com"])
+        assert len(written) == MAX_FAILED_ITEMS + 1 and max(written) < 100 * MAX_FAILED_ITEMS
+        assert len(failed) == MAX_FAILED_ITEMS  # those past the cap do not make the reader's own checkpoint go
+        connector._places_owed = None  # the run ends here; the next one reads the list again
+        await connector._place_owed_items()
+        assert [c.args[0] for c in connector._place_owed_item.await_args_list] == ["of-another"]
+        connector._list_drive_once_more.assert_awaited_once_with("own-drive")
+        assert (await points.read_sync_point("drive_places_owed")) == {"items": "{}", "whole": "[]"}
 
     async def test_a_folder_shown_after_the_others_were_asked_is_asked_for_again_unless_it_is_the_same(self, connector) -> None:
         hidden, reads = self._hidden_from_one(connector, {"amy@example.com": ["folder-F"], "bob@example.com": ["folder-G"]})
