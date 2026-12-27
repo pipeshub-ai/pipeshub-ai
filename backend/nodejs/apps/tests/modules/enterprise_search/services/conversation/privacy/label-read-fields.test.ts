@@ -94,7 +94,7 @@ const answer = (content: string, o: AnswerOptions = {}): Row => {
   const _id = nextId()
   const parts = [
     { type: 'text', content },
-    { type: 'tool_call', toolCallId: `call-${_id}`, toolName: 'jira__search_issues', status: 'completed', resultPreview: 'PROJ-1' },
+    { type: 'tool_call', toolCallId: `call-${_id}`, toolName: 'knowledgegraph__search', status: 'completed', resultPreview: 'PROJ-1' },
   ]
   const row: Row = {
     _id,
@@ -155,6 +155,7 @@ const OLD_VER = nextId()
 ;(regenerated.labelHistory as unknown[]).push({
   ver: OLD_VER,
   runId: 'run-1',
+  steps: [{ type: 'text' }],
   provenance: { ...(regenerated.provenance as Record<string, unknown>), ver: OLD_VER, direct: { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] } },
   retiredAt: T1,
 })

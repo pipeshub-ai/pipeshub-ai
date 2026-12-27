@@ -3,7 +3,8 @@
  * should import from here rather than reaching into subdirectories so internal
  * reorganization stays invisible.
  */
-export { LocalSyncManager } from './manager';
+export { LocalSyncManager, normalizeSyncRootPath } from './manager';
+export { ApprovedRoots } from './persistence/approved-roots';
 export type {
   BootstrapResult,
   ConnectorStatus,

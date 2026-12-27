@@ -38,7 +38,9 @@ from harness_core.security.labels import (
     AskSource,
     DescribesSources,
     LabelsContext,
+    MissesReads,
     ReadsUntrusted,
+    named_records,
 )
 from harness_core.security.token_patterns import redact_tokens
 
@@ -474,6 +476,12 @@ class GrantingLedger:
 
     def source_records(self, run_id: str) -> frozenset[str] | None:
         return self.inner.source_records(run_id)
+
+    def named_records(self, run_id: str) -> frozenset[str] | None:
+        return named_records(self.inner, run_id)
+
+    def unnamed_reads(self, run_id: str) -> bool:
+        return isinstance(self.inner, MissesReads) and self.inner.unnamed_reads(run_id)
 
     def describe_sources(self, run_id: str) -> tuple[AskSource, ...]:
         return self.inner.describe_sources(run_id) if isinstance(self.inner, DescribesSources) else ()

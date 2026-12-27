@@ -35,10 +35,10 @@ class KeyCondition(RootModel[Literal['person', 'container', 'parent']]):
 
 
 class NotOffered(
-    RootModel[Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount']]
+    RootModel[Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state']]
 ):
     root: Annotated[
-        Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount'],
+        Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state'],
         Field(
             description='Conditions and fields the record query has and a definition does not: refused by name.'
         ),

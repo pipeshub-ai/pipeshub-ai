@@ -96,22 +96,22 @@ export async function markAccess(projectId: string): Promise<void> {
 }
 
 /** The most the project gives on its files, as the connectors service names roles. */
-function givenBy(project: ProjectDto): Pick<LimitBody, 'users' | 'teamIds'> {
+function givenBy(project: ProjectDto): Pick<LimitBody, 'users' | 'teams'> {
   const users: LimitBody['users'] = {};
-  const teamIds: string[] = [];
+  const teams: LimitBody['teams'] = {};
   for (const m of project.members) {
-    if (m.principalType === 'team') teamIds.push(m.principalId);
-    else users[m.principalId] = m.role === 'editor' ? 'WRITER' : 'READER';
+    (m.principalType === 'team' ? teams : users)[m.principalId] =
+      m.role === 'editor' ? 'WRITER' : 'READER';
   }
   users[project.userId] = 'OWNER';
-  if (project.visibility === 'org') teamIds.push(`all_${project.orgId}`);
-  return { users, teamIds };
+  if (project.visibility === 'org') teams[`all_${project.orgId}`] = 'READER';
+  return { users, teams };
 }
 
 interface LimitBody {
   collectionId: string;
   users: Record<string, 'OWNER' | 'WRITER' | 'READER'>;
-  teamIds: string[];
+  teams: Record<string, 'WRITER' | 'READER'>;
   /** The owner can't be given the files, as they are gone: no other owner is kept for them. */
   ownerGone?: true;
 }

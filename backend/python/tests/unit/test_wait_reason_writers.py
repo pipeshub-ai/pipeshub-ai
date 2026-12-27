@@ -318,6 +318,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete records'"): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete this record'"): 1,  # the 403 answer of a refused delete, never a record's
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'You do not have access to this record group'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'listing state not stamped yet'"): 1,

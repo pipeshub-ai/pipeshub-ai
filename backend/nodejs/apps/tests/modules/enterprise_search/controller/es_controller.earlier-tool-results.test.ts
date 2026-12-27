@@ -49,7 +49,7 @@ const adaSearched = (base: Flow, reach: Record<string, unknown>, first: Record<s
         {
           type: 'tool_call',
           toolCallId: 'c1',
-          toolName: 'search',
+          toolName: 'knowledgehub__browse',
           status: 'completed',
           resultPreview: `Alpha: ${PRIVATE}. Charlie: three themes.`,
           resultSummary: `2 results: Alpha (${PRIVATE}), Charlie`,
@@ -149,7 +149,7 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
       await answer(run, 'It is 4.2M.', run.done)
       const history = historyOf(run, 0)
       expect(JSON.stringify(history)).to.include(PRIVATE)
-      expect(history[1]?.tool_results?.map((r) => r.tool_name)).to.deep.equal(['search', ASK])
+      expect(history[1]?.tool_results?.map((r) => r.tool_name)).to.deep.equal(['knowledgehub__browse', ASK])
       expect(history[1]?.referenceData).to.deep.equal([{ name: 'Alpha plan', id: 'a1', type: 'record' }])
     })
   }
@@ -213,7 +213,10 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
 
       const bens = await readAs(run, BEN)
       expect(bens[0]?.content).to.equal(PUBLIC_ANSWER)
-      for (const hidden of bens.slice(1)) expect(hidden.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+      const reasons = bens.slice(1).map((m) => (m.answerHidden as { reason?: string } | undefined)?.reason)
+      expect(reasons.slice(0, 3)).to.deep.equal(['sources_not_known', 'sources_not_known', 'sources_not_known'])
+      // The last one names what it was given; it follows answers hidden from him.
+      expect(reasons[3]).to.be.oneOf(['no_access', 'sources_not_known'])
       expect(JSON.stringify(bens)).to.not.include('4.2M')
       // Their asker reads every one.
       expect((await readAs(run, OWNER)).map((m) => m.content)).to.deep.equal([PUBLIC_ANSWER, 'It is 4.2M.', 'and its board? 4.2M.', 'and the date? 4.2M.', 'Nothing new.'])
@@ -237,7 +240,7 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
           expect(run.answer()?.earlierResults).to.equal(true)
           const last = (await readAs(run, BEN)).pop()
           if (shown) expect(last?.content).to.equal('It is 4.2M.')
-          else expect(last?.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+          else expect(last?.answerHidden).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
           expect((await readAs(run, OWNER)).pop()?.content).to.equal('It is 4.2M.')
         })
       }

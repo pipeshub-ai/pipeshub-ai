@@ -769,6 +769,11 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # write_resolved_values: the fixed rv_* properties (attr_rev.RESOLVED_VALUE_PROPERTIES), from rows ResolvedValuesRow checks for names and
     # types, plus the matchLock flag set and removed; the record schema lists every one of them
     'write_resolved_values',
+    # mark_people_merged: sets sourceKey (a namespace key the people merge job builds from stored keys, or a merged key built from ids),
+    # and updatedAtTimestamp of person nodes; no caller document
+    'mark_people_merged',
+    # move_merged_person_relations: copies each moved entity relationship's stored properties onto its replacement; no caller document
+    'move_merged_person_relations',
     # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
     # the connector before the call; no record field
     'set_connector_declaration',
@@ -800,7 +805,7 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'retag_push_record', 'set_directory_link', 'soft_delete_records', 'split_link_edges', 'stage_state_compare_and_set',
     'stage_state_create', 'stage_states_delete_unheld_revisions', 'store_page_token',
     'take_back_kept_record_group', 'transition_unsupported', 'mark_waiting_records', 'update_agent_permission', 'update_drive_sync_state', 'update_edge',
-    'update_kb_permission', 'update_knowledge_base', 'update_node', 'update_node_fields_if',
+    'update_kb_permission', 'set_project_files_team_level', 'update_knowledge_base', 'update_node', 'update_node_fields_if',
     'update_node_fields_if_match', 'update_nodes_if', 'update_node_if_match', 'update_nodes_fields_if_match', 'update_sync_point_if',
     'update_user_sync_state', 'upsert_authenticated_as', 'upsert_person_by_email', 'upsert_person_by_source_key', 'upsert_record_under_parent',
     'upsert_sync_point', 'create_sync_point_if_absent'

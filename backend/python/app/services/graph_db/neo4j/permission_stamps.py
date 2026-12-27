@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.core.org_context import instrument_org_methods
+from app.services.graph_db.common.app_opens import cypher_app_opens
 from app.services.graph_db.neo4j.kh_scope import by_ids
 from app.services.permissions.errors import ViewerScopesUnavailable
 from app.services.permissions.ports import (
@@ -28,9 +29,9 @@ _HIER = "['PARENT_CHILD', 'ATTACHMENT']"
 
 APP = """
 OPTIONAL MATCH (a:App {id: $app}) WHERE a.orgId = $org
-RETURN a IS NOT NULL AND (coalesce(a.permissionModel, '') = 'APP_LEVEL' OR a.type = 'KB') AS opens, coalesce(a.type, '') AS type,
+RETURN a IS NOT NULL AND __APP_OPENS__ AS opens, coalesce(a.type, '') AS type,
        EXISTS { MATCH (g:RecordGroup) WHERE g.connectorId = $app AND g.orgId = $org AND g.permissionModel = 'RECORD_GROUP_LEVEL' } AS groupLevel
-"""
+""".replace("__APP_OPENS__", cypher_app_opens("a"))
 
 _ROW = f"""
 RETURN n.id AS id, CASE WHEN n:Record THEN 'record' WHEN n:RecordGroup THEN 'group' ELSE 'app' END AS kind,
@@ -71,7 +72,7 @@ UNWIND line + chain + above AS n
 WITH DISTINCT n WHERE n.orgId = $org AND (n:Record OR n:RecordGroup OR n:App)
 {_ROW},
        CASE WHEN n:Record AND n.connectorId IS NOT NULL THEN {{
-         opens: EXISTS {{ MATCH (a:App {{id: n.connectorId}}) WHERE a.orgId = $org AND (coalesce(a.permissionModel, '') = 'APP_LEVEL' OR a.type = 'KB') }},
+         opens: EXISTS {{ MATCH (a:App {{id: n.connectorId}}) WHERE a.orgId = $org AND {cypher_app_opens('a')} }},
          type: coalesce(head(COLLECT {{ MATCH (a:App {{id: n.connectorId}}) WHERE a.orgId = $org RETURN a.type }}), ''),
          groupLevel: EXISTS {{ MATCH (g:RecordGroup) WHERE g.connectorId = n.connectorId AND g.orgId = $org AND g.permissionModel = 'RECORD_GROUP_LEVEL' }}
        }} END AS app

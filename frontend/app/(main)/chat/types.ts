@@ -414,7 +414,7 @@ export interface AppliedFilterNode {
    * An empty name without this flag means the check could not answer.
    */
   unavailable?: boolean;
-  /** The source was deleted since the question was asked. */
+  /** The person can't open the source now, whether it is still there or not. */
   deleted?: boolean;
 }
 
@@ -424,7 +424,10 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
-  /** In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. */
+  /**
+   * In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. In any
+   * other chat `true` with no picked source: the chat was limited, to nothing it can name (`lostPicks`).
+   */
   narrowed?: boolean;
   /**
    * The people clauses with the names the asker saw, for replay. The server leaves this out for
@@ -1653,6 +1656,8 @@ export type ToolCallPartStatus = 'running' | 'completed' | 'failed' | 'blocked' 
 export type ApprovalStubStatus = 'approved' | 'not_run' | 'denied' | 'expired';
 
 export interface MessagePart {
+  /** `user_input` of another person's answer: whether someone other than the reader added the message. */
+  askedByOther?: boolean;
   /** `text`: an answer a failed run gave earlier, withheld from its asker as a whole answer is (`answerHidden`). */
   answerHidden?: ConversationMessage['answerHidden'];
   /** `user_input`: a message the user sent while the run worked, where the run took it. */
@@ -1732,7 +1737,7 @@ export interface MessagePart {
   step?: ToolStepFacts;
   /** On an `awaiting_approval` call: what the approval card shows. */
   approval?: ToolApprovalDetails;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';
@@ -2259,9 +2264,9 @@ export interface ChatSlot {
   agentStreamTools: string[] | null;
   /**
    * Project this thread is linked to (`/chat?projectId=…`), or null.
-   * Only used to seed `StreamChatRequest.projectId` on the first message of
-   * a brand-new chat — once `convId` is assigned, the session row is the
-   * source of truth and this field is not sent on follow-ups.
+   * Seeds `StreamChatRequest.projectId` on the first message of a brand-new
+   * chat; once `convId` is assigned the session row is the source of truth and
+   * this field is not sent. It follows the chat when it is moved.
    */
   projectId: string | null;
   /**
@@ -2488,6 +2493,8 @@ export interface ChatSlot {
   queue?: QueuedSend[];
   /** Text to give back to the composer (an edited queued question, a refused send); the composer takes it and clears it. */
   composerRestore?: string | null;
+  /** The texts `composerRestore` was joined from, oldest first, so that each is compared with the box on its own. */
+  composerRestoreTexts?: string[];
   /** The composer holds text: a queued question is edited only into an empty box. */
   composerHasText?: boolean;
 }

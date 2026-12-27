@@ -149,6 +149,16 @@ class TestIndexingConsumers:
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
 
     @BROKERS
+    @pytest.mark.parametrize("error", [None, ConnectionError("down")], ids=["indexed", "retried"])
+    async def test_the_stages_are_announced_before_the_delivery_they_belong_to(self, broker: str, error: Exception | None) -> None:
+        with captured_events("indexing.stage.completed", "message.consumed") as events:
+            await _run(broker, _handler(error), retry_manager=_Tracker() if error else None)
+
+        *stages, last = [name for name, _payload in events]
+        assert last == "message.consumed"
+        assert stages and set(stages) == {"indexing.stage.completed"}
+
+    @BROKERS
     async def test_a_hand_back_without_an_attempt_is_requeued_not_a_retry(self, broker: str) -> None:
         with captured_events("message.consumed") as events:
             await _run(broker, _handler(concurrency.RecordLeaseHeld("busy", delay_s=1.0)))

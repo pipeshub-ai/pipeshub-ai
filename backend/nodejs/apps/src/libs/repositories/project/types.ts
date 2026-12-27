@@ -80,11 +80,14 @@ export interface ProjectRepository {
   /**
    * Writes the patch on the live project; null when there is none. With `expected`, only while each field in it still
    * holds what the caller read, and a ConflictError otherwise: of two saves that read the same lists, one is told.
+   * `bumpAcl` moves the access version (`bumpAclVersion`) in the same write, so neither is stored without the other; a
+   * store that keeps none (`refusesAclVersions`) is not asked for it.
    */
   update(
     id: string,
     patch: ProjectPatch,
     expected?: ProjectPatch,
+    bumpAcl?: boolean,
   ): Promise<ProjectDto | null>;
   /**
    * Pins or unpins the project in one person's own list; atomic, so two people
@@ -150,6 +153,7 @@ export interface ProjectRepository {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]>;
   /**
    * Moves the access version of the projects, which cached access decisions are keyed on. Only an access policy that keeps
@@ -161,7 +165,7 @@ export interface ProjectRepository {
   /**
    * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
    * them in `onlyIds`; returns the ids. No write starts once `signal` has aborted (it rejects with its reason then).
-   * `onMemberDropped` gets each member row of the new owner that the move itself removed.
+   * In `tx` when given. `onMemberDropped` gets each member row of the new owner that the move itself removed.
    */
   transferOwner(
     orgId: string,
@@ -169,6 +173,7 @@ export interface ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    tx?: Tx,
     onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]>;
   /**

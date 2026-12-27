@@ -358,6 +358,16 @@ async def test_extract_entities_without_an_extraction_is_failed() -> None:
 
 
 @pytest.mark.asyncio
+async def test_extract_entities_refused_for_size_says_so() -> None:
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=1)
+    refused = _make_response(413, {"detail": "Request body is too large (limit 1 bytes)."})
+    with patch.object(client, "_post_json", new=AsyncMock(return_value=refused)):
+        result = await client.extract_entities(_bc(), "org-123")
+
+    assert (result.status, result.termination_reason) == ("FAILED", "too_large")
+
+
+@pytest.mark.asyncio
 async def test_a_busy_extraction_service_is_waited_out_without_tripping_the_breaker() -> None:
     replies = [
         httpx.Response(429, headers={"Retry-After": "0"}, json={"success": False, "error": "busy"}),

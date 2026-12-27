@@ -24,7 +24,6 @@ import type {
   AdminLease,
   DirectoryQuery,
   MemberSummaryDto,
-  RestoreServiceAccountInput,
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
@@ -966,7 +965,13 @@ export class MongoUserRepository implements UserRepository {
       heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
     },
+    tx?: Tx,
   ): Promise<UserDto | null> {
+    const session = sessionOf(tx);
+    const options = {
+      returnDocument: 'after' as const,
+      ...(session ? { session } : {}),
+    };
     const $set: Partial<User> = { isDeleted: true };
     if (extra?.signedOut) $set.hasLoggedIn = false;
     const update: UpdateQuery<User> = { $set };
@@ -1000,16 +1005,14 @@ export class MongoUserRepository implements UserRepository {
     const first = await Users.findOneAndUpdate(
       asQueryFilter<User>({ ...filter, isDeleted: { $ne: true } }),
       { ...update, $set: { ...$set, ...stamp } },
-      { returnDocument: 'after' },
+      options,
     ).exec();
     if (first) return dto(first);
     if (extra?.onlyLive) return null;
     const row = await Users.findOneAndUpdate(
       asQueryFilter<User>({ ...filter, isDeleted: true }),
       update,
-      {
-        returnDocument: 'after',
-      },
+      options,
     ).exec();
     return row ? dto(row) : null;
   }
@@ -1051,11 +1054,30 @@ export class MongoUserRepository implements UserRepository {
     id: string,
     restoredAt: number,
     purge: UserPurgeState | null,
+    tx?: Tx,
   ): Promise<void> {
+    const session = sessionOf(tx);
     await Users.updateOne(
       { _id: id, orgId, isDeleted: false, 'purge.restoredAt': restoredAt },
       purge ? { $set: { purge } } : { $unset: { purge: '' } },
+      session ? { session } : {},
     );
+  }
+
+  async holdOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const session = sessionOf(tx);
+    // A write in the transaction: a concurrent removal of the same document conflicts with it.
+    const held = await Users.updateOne(
+      { _id: id, orgId, isDeleted: false, 'purge.restoredAt': restoredAt },
+      { $inc: { approvalDecisionFence: 1 } },
+      { strict: false, ...(session ? { session } : {}) },
+    );
+    return held.matchedCount === 1;
   }
 
   async takeHeirProjectRole(
@@ -1151,10 +1173,10 @@ export class MongoUserRepository implements UserRepository {
   async setPurgeState(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     purge: UserPurgeState | null,
     tx?: Tx,
-    opts?: { whileRequestedAt?: number },
+    opts?: { whileRequestedAt?: number | null },
   ): Promise<boolean> {
     const session = sessionOf(tx);
     const res = await Users.updateOne(
@@ -1162,7 +1184,8 @@ export class MongoUserRepository implements UserRepository {
         _id: id,
         orgId,
         isDeleted: true,
-        deletedAt,
+        deletedAt, // null matches a missing one too
+        // null matches an account without a request.
         ...(opts?.whileRequestedAt === undefined
           ? {}
           : { 'purge.requestedAt': opts.whileRequestedAt }),
@@ -1233,11 +1256,32 @@ export class MongoUserRepository implements UserRepository {
         role: 'admin',
         kind: { $ne: 'service' },
         isDeleted: { $ne: true },
+        isDisabled: { $ne: true },
       },
       { $inc: { approvalDecisionFence: 1 } },
       { session: sessionOf(tx), strict: false },
     ).exec();
     return fenced.matchedCount > 0;
+  }
+
+  async holdRemoved(
+    orgId: string,
+    id: string,
+    deletedAt: Date | null,
+    tx?: Tx,
+  ): Promise<UserPurgeState | null> {
+    // A write in the transaction: a concurrent restore of the same document conflicts with it.
+    const held = await Users.findOneAndUpdate(
+      {
+        _id: id,
+        orgId,
+        isDeleted: true,
+        deletedAt: deletedAt as Date, // null matches a missing one too
+      },
+      { $inc: { approvalDecisionFence: 1 } },
+      { session: sessionOf(tx), strict: false, returnDocument: 'after' },
+    ).lean();
+    return held ? (held.purge ?? {}) : null;
   }
 
   async withAdminLease<T>(
@@ -1367,73 +1411,6 @@ export class MongoUserRepository implements UserRepository {
 
   async correctEmail(id: string, email: string): Promise<void> {
     await Users.updateOne({ _id: id }, { $set: { email } });
-  }
-
-  async restoreServiceAccount(
-    orgId: string,
-    id: string,
-    input: RestoreServiceAccountInput,
-  ): Promise<UserDto | null> {
-    const restored = await Users.findOneAndUpdate(
-      // Narrowed so the update cannot land on another org's row even if the
-      // record changed underneath us.
-      // Never once its erasure has started.
-      {
-        _id: id,
-        orgId,
-        kind: 'service',
-        isDeleted: true,
-        'purge.requestedAt': { $exists: false },
-      },
-      {
-        $set: {
-          fullName: input.fullName,
-          kind: 'service',
-          role: input.role,
-          // Restored disabled, and enabled only once the old tokens are gone.
-          isDisabled: true,
-          isDeleted: false,
-          restoreOpId: input.restoreOpId,
-          // A description the caller did give.
-          ...(input.description === undefined
-            ? {}
-            : { description: input.description }),
-        },
-        $unset: {
-          deletedBy: '',
-          deletedAt: '',
-          purge: '',
-          // One they did not. Setting a field to undefined is a no-op in
-          // Mongoose, so writing `description: undefined` would leave the
-          // deleted account's old text in place.
-          ...(input.description === undefined ? { description: '' } : {}),
-        },
-      },
-      { returnDocument: 'after' },
-    ).exec();
-    return restored ? dto(restored) : null;
-  }
-
-  async abortServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<void> {
-    await Users.updateOne(
-      { _id: id, restoreOpId },
-      { $set: { isDeleted: true }, $unset: { restoreOpId: '' } },
-    ).exec();
-  }
-
-  async finishServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<UserDto | null> {
-    const finished = await Users.findOneAndUpdate(
-      { _id: id, restoreOpId, isDeleted: false },
-      { $set: { isDisabled: false }, $unset: { restoreOpId: '' } },
-      { returnDocument: 'after' },
-    ).exec();
-    return finished ? dto(finished) : null;
   }
 
   async enableServiceAccount(orgId: string, id: string): Promise<boolean> {

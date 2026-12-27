@@ -30,15 +30,10 @@ async function expectRejection(
   ErrorType: new (...args: any[]) => Error,
   messagePattern?: RegExp,
 ): Promise<void> {
-  try {
-    await promise;
-    expect.fail('Expected promise to reject');
-  } catch (error: any) {
-    expect(error).to.be.instanceOf(ErrorType);
-    if (messagePattern) {
-      expect(error.message).to.match(messagePattern);
-    }
-  }
+  // Not `expect.fail` inside a try: its own error would then pass for the rejection.
+  const [error] = await promise.then(() => [], (reason: any) => [reason]);
+  expect(error, 'Expected promise to reject').to.be.instanceOf(ErrorType);
+  if (messagePattern) expect(error.message).to.match(messagePattern);
 }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString();
@@ -76,6 +71,7 @@ function makeProjectDoc(overrides: Record<string, any> = {}): any {
   };
   doc.save = sinon.stub().resolvesThis();
   doc.increment = sinon.stub().returnsThis();
+  doc.$inc = sinon.stub();
   return doc;
 }
 
@@ -636,12 +632,13 @@ describe('ProjectService', () => {
       const project = makeProjectDoc({ aclVersion: 2 });
       sinon.stub(Project, 'findOne').resolves(project);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { visibility: 'private' });
-      expect(bumps.project.called).to.equal(false);
+      expect(project.$inc.called).to.equal(false);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { visibility: 'org' });
-      expect(bumps.project.callCount).to.equal(1);
-      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
+      expect(project.$inc.args).to.deep.equal([['aclVersion']]);
+      expect(project.$inc.firstCall.calledBefore(project.save.secondCall), 'in the same save').to.equal(true);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { name: 'x' });
-      expect(bumps.project.callCount).to.equal(1);
+      expect(project.$inc.callCount).to.equal(1);
+      expect(bumps.project.called, 'no second write').to.equal(false);
     });
 
     it('throws BadRequestError when clearing the name to blank', async () => {
@@ -1562,7 +1559,7 @@ describe('ProjectService', () => {
         stale.save.rejects(new Error('store down'));
         sinon.stub(Project, 'findOne').resolves(stale);
 
-        await expectRejection(remove(), Error);
+        await expectRejection(remove(), Error, /^store down$/);
         expect(stale.save.calledOnce).to.equal(true);
       });
     });

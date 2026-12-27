@@ -202,7 +202,7 @@ export interface ContractHarness {
   setPolicySteps(steps: readonly AdmissionStep<PolicyContext>[]): void;
   /** The configured source of chosen records, for later admissions and claims; undefined: none (this build's default). */
   setChosenRecordIds(source: ChosenRecordIdsSource | undefined): void;
-  /** What later admissions ask of their sender's earlier answers; undefined (the default): nothing. */
+  /** What later admissions, and later claims of a run that goes on, ask of their sender's earlier answers; undefined (the default): nothing. */
   setSenderHistory(check: SenderHistoryCheck | undefined): void;
 }
 
@@ -265,6 +265,8 @@ export function createContractHarness(
     inputs: backend.inputs ?? null,
     capabilities: DURABLE_CAPABILITIES,
     children: backend.childRuns ?? null,
+    clock,
+    senderHistory: () => senderHistory,
   });
   let chosenRecordIds: ChosenRecordIdsSource | undefined;
   const tenant = newTenant();

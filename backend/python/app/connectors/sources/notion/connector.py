@@ -46,6 +46,12 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import (
+    log_sync_finished,
+    note_unread_parts,
+    reset_unread_parts,
+    unread_parts,
+)
 from app.connectors.core.sync_routing import (
     carry_stored_version,
     save_synced_records,
@@ -798,12 +804,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         refreshes on a schedule: a 401 is the only signal that the access token expired.
         A failed sync is reported as a notification and re-raised.
         """
+        unread_before = unread_parts()
         try:
             await self._run_sync_once()
         except Exception as first:
             error = first
             if self._is_unauthorized(first) and await self._refresh_after_unauthorized():
                 self.logger.info("Notion: retrying the sync once with the refreshed access token")
+                reset_unread_parts(unread_before)
                 try:
                     await self._run_sync_once()
                     return
@@ -928,7 +936,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         await self._sync_objects_by_type("page")
 
         await self._finish_sync()
-        self.logger.info("✅ Notion sync completed successfully")
+        log_sync_finished(self.logger, "✅ Notion", items_to_retry=len(self._failed_pages))
 
     async def _finish_sync(self) -> None:
         """The passes after the record walks. Deliberately outside the raising path: a failure
@@ -937,6 +945,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._reconcile_with_source()
         except Exception as e:
             self._sync_incomplete = True
+            note_unread_parts()
             log_skipped_part(self.logger, e, f"Reconciliation with Notion failed: {e}")
 
         try:
@@ -1129,6 +1138,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         for connection, user in connected:
             if connection.method == METHOD_CONNECTOR and not sign_in_verified:
                 complete = False
+                note_unread_parts()
             else:
                 complete = await self._run_user_pass(connection, user)
             if complete:
@@ -1404,9 +1414,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         When Notion refuses the token, a sign-in is refreshed and the pass runs once more; a token
         that cannot be refreshed is revoked. A refresh that could not be tried leaves the pass
         incomplete, and the user keeps access until their listing goes stale."""
-        outer_incomplete = self._sync_incomplete
+        outer_incomplete, outer_unread = self._sync_incomplete, unread_parts()
         for attempt in (1, 2):
             self._sync_incomplete = outer_incomplete  # a refused first attempt says nothing about the second
+            reset_unread_parts(outer_unread)
             complete = await self._run_user_pass_once(connection, user)
             if complete is not None:
                 return complete
@@ -1415,6 +1426,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # The connector's own token is the connector's to fix: never revoked here; access
                 # ends only once the last complete listing goes stale.
                 self._sync_incomplete = True
+                note_unread_parts()
                 return False
             if not refreshed:
                 reason = (
@@ -1422,6 +1434,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if connection.refresh_token else "Notion refused the token; connect again."
                 )
                 await self._revoke_connection(connection, user, reason)
+                note_unread_parts()
                 return False
         return False
 
@@ -1458,6 +1471,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 else:
                     log_skipped_part(self.logger, e, "Notion per-user pass for user %s failed: %s", connection.user_id, e)
                     complete = False
+                    note_unread_parts()
             finally:
                 self._sync_incomplete = outer_incomplete or self._sync_incomplete or not complete
         return complete
@@ -1483,6 +1497,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             listed = await self._list_visible_objects(object_type)
             if listed is None:
                 complete = False
+                note_unread_parts()
                 continue
             live = {i: obj for i, obj in listed.items() if not (obj.get("archived") or obj.get("in_trash"))}
             stored = {
@@ -1548,10 +1563,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 row["id"] for row in await self.data_entities_processor.get_user_granted_records(self.connector_id, user.id)
             )
         for record_type in GRANTED_TYPES:
-            doomed = [
-                r for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
-                if r.id and r.id not in held and not r.is_placeholder
-            ]
+            stored = await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
+            # Every connected user's pass gave and took back their own grants, and nobody else reaches the connector.
+            self.data_entities_processor.note_records_grants_read(self.connector_id, [r.id for r in stored if r.id])
+            doomed = [r for r in stored if r.id and r.id not in held and not r.is_placeholder]
             if doomed:
                 self.logger.debug("Notion per-user sync: deleting %d %s record(s) no connected user can open",
                                  len(doomed), record_type.value)
@@ -1622,6 +1637,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             listed = await self._list_visible_objects(object_type)
             if listed is None:
                 self._sync_incomplete = True
+                note_unread_parts()
                 self.logger.warning("Notion %s listing did not finish; nothing reconciled this run", object_type)
                 continue
             stored = {
@@ -1677,7 +1693,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 else:
                     # "in_scope": readable but not listed yet (search lags), so the walk did not
                     # write it either: keep it, and keep it linked through a full sync.
-                    self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
+                    self._note_kept([record.id])
                     await self._note_stored_files_kept(record.external_record_id)
             if doomed:
                 self.logger.debug(
@@ -2088,7 +2104,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     "Leaving Notion database container %s for the next sync: %s",
                     record.external_record_id, e,
                 )
-                self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
+                self._note_kept([record.id])
         self.logger.info(
             "Leftover database pass: retired %d of %d container(s)",
             retired, len(leftovers),
@@ -3094,6 +3110,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 "then sync again."
             )
         self._bot_ids_complete = all_pages_read
+        if not all_pages_read:
+            note_unread_parts()
         if self.workspace_id and workspace_emails:
             await self._add_users_to_workspace_permissions(workspace_emails)
         if user_details_complete:
@@ -3385,6 +3403,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         if walk_incomplete or oldest_failed_time:
             self._sync_incomplete = True
+        if walk_incomplete:
+            note_unread_parts()
 
         # Commit sync point only after a clean loop exit. Updating per-batch with the
         # newest edit time while search is descending would skip unprocessed pages on a
@@ -3604,7 +3624,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if is_live_record(existing):
                     self.progress.note_unchanged(kept)
                 if self.data_entities_processor.full_sync_running(self.connector_id):
-                    self.data_entities_processor.note_kept_records(self.connector_id, kept)
+                    self._note_kept(kept)
                 return None
         # Only for a page indexing will stream: not one with indexing off, nor a rechecked page
         # whose revision did not change. Full: keep the oldest, which indexing streams first.
@@ -3622,6 +3642,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._prune_removed_files(obj_id, {f.external_record_id for f in files})
         return out
 
+    def _note_kept(self, record_ids: list[str]) -> None:
+        """Note stored records kept: a page through the workspace, a file through its page. The grants a page has in
+        per-user mode are read by each user's own pass (``_delete_records_nobody_sees``)."""
+        self.data_entities_processor.note_kept_records(self.connector_id, record_ids, access_read=True)
+
     async def _note_stored_record_kept(self, external_id: Optional[str]) -> None:
         """During a full sync, note a stored record this run leaves unwritten as kept."""
         if not external_id or not self.data_entities_processor.full_sync_running(self.connector_id):
@@ -3630,7 +3655,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self.connector_id, external_id,
         )
         if stored is not None:
-            self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
+            self._note_kept([stored.id])
 
     async def _note_stored_files_kept(self, page_id: str) -> list[str]:
         """During a full sync, note a page's stored file records as kept: a page whose blocks are
@@ -3640,7 +3665,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return []
         children = await self.data_entities_processor.get_records_by_parent(self.connector_id, page_id)
         kept = [c.id for c in children or [] if c.record_type == RecordType.FILE]
-        self.data_entities_processor.note_kept_records(self.connector_id, kept)
+        self._note_kept(kept)
         return kept
 
     async def _prune_removed_files(self, page_id: str, current_ids: set) -> None:

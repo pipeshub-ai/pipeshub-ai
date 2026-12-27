@@ -156,6 +156,12 @@ export interface AdmitRunCommand {
   /** With `sourcesGiven`: the last message it was made from (`SenderHistory.through`). */
   sourcesGivenThrough?: number;
   /**
+   * The records of those the actor could open as the turn started (`openedByAsker`), also for a `/run`, whose answer
+   * keeps none, and what they bring to an agent with this question (`broughtWithQuestion`): journaled with the run
+   * (`historyEvents`), for the files it makes.
+   */
+  historySources?: string[];
+  /**
    * With `pinnedHistory`: the fields the host stores on the turn's question and answer rows, and what its own answer
    * fields are made from. The question's are written with it; the rest are kept with the run (`HarnessRun.turnRows`).
    */
@@ -392,6 +398,23 @@ export interface RunAdmissionStore {
     sessionId: string,
     actorId: string,
   ): Promise<LabelledTurn[]>;
+  /**
+   * The ids of the runs `labelledTurns` lists, further back: at most `limit`, newest first. Their answers say what the
+   * later ones were made with. A store without it lists none, and every foreign turn stays a stub.
+   */
+  labelledRunIds?(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]>;
+  /**
+   * Whether the chat holds what no run of its own made: a message copied from another chat, one that stands for another
+   * person's turn, or an answer that names no run of this chat (one written before durable runs, or moved here). What
+   * such an answer was made with is not known here, nor what a later one took from it. A store without it says nothing
+   * of that, and every foreign turn stays a stub.
+   */
+  holdsOtherAnswers?(orgId: string, sessionId: string): Promise<boolean>;
   /**
    * WP-64: the root run of the session a turn answers, or null. With `runId` (the inbox names it): that run, if it is a
    * root run of this org's session. Without: the session's newest root run, if it ended asking the person
@@ -665,6 +688,7 @@ export const withoutWithheldHistory = (
   const {
     sourcesGiven: _given,
     sourcesGivenThrough: _through,
+    historySources: _sources,
     ...own
   } = command;
   if (own.historyWithheld !== true) return own;

@@ -20,14 +20,21 @@ import pytest
 
 import app.services.graph_db.postgres.delete as delete_module
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.services import event_service as es_module
 from app.connectors.services.event_service import EventService
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from tests.integration.graph_db.project_files_sharing_support import (
     check_a_limit_only_takes_away,
+    check_a_team_that_may_view_changes_no_file,
     check_an_owner_is_a_user_of_the_organization,
     check_only_the_project_shares_its_files,
+    check_what_a_project_gives_its_teams,
+    check_who_is_not_let_in_reaches_no_file,
 )
 from tests.integration.graph_db.test_kb_delete_real_backends import (
     Deleting,
@@ -35,6 +42,7 @@ from tests.integration.graph_db.test_kb_delete_real_backends import (
     one_after_the_other,
     vector_cleanup,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -52,7 +60,13 @@ async def env(pg_provider, pg_db, org_ctx) -> AsyncIterator[SimpleNamespace]:
         user_id, user_key = f"user-{org}", f"ukey-{org}"
         assert await pg_provider.batch_upsert_nodes(
             [{"_key": user_key, "userId": user_id, "orgId": org, "email": f"{user_id}@example.com", "isActive": True}], "users")
-        kb_service = KnowledgeBaseService(logging.getLogger("kb-delete-pg"), pg_provider, MagicMock())
+        logger = logging.getLogger("kb-delete-pg")
+        # Folders are written through the real processor, so what a refusal would let through is really made.
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, pg_provider), InMemoryConfigService())
+        processor.org_id = org
+        processor.messaging_producer = AsyncMock()
+        processor.messaging_producer.send_messages.side_effect = lambda _topic, messages: [True] * len(messages)
+        kb_service = KnowledgeBaseService(logger, pg_provider, MagicMock(), processor_for_kb=AsyncMock(return_value=processor))
         created = await kb_service.create_knowledge_base(user_id=user_id, org_id=org, name="kb-delete")
         assert created and created.get("success") is not False, created
         kb_id = created["id"]
@@ -182,6 +196,18 @@ async def test_a_delete_that_stopped_part_way_with_the_kb_still_there_is_500(env
 
 async def test_only_the_project_shares_its_files(env: SimpleNamespace) -> None:
     await check_only_the_project_shares_its_files(env.graph, env.kb_service, env.org_id)
+
+
+async def test_a_team_that_may_view_a_project_changes_none_of_its_files(env: SimpleNamespace) -> None:
+    await check_a_team_that_may_view_changes_no_file(env.graph, env.kb_service, env.org_id)
+
+
+async def test_a_project_decides_what_its_teams_may_do_with_its_files(env: SimpleNamespace) -> None:
+    await check_what_a_project_gives_its_teams(env.graph, env.kb_service, env.org_id)
+
+
+async def test_who_a_project_does_not_let_in_reaches_none_of_its_files(env: SimpleNamespace) -> None:
+    await check_who_is_not_let_in_reaches_no_file(env.graph, env.kb_service, env.org_id)
 
 
 async def test_a_limit_only_takes_away(env: SimpleNamespace) -> None:

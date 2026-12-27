@@ -407,6 +407,8 @@ export class MongoExecutionStore
               },
               revision: { $add: ['$revision', 1] },
               updatedAt: this.time.expr(),
+              // A later wait counts by its own `notBefore`, not by what a put-off before this claim left.
+              putOffSince: '$$REMOVE',
               ...(worker !== undefined
                 ? {
                     requires: claimedRequiresExpr(worker),
@@ -806,6 +808,35 @@ export class MongoExecutionStore
     }));
   }
 
+  async putOff(
+    orgId: string,
+    runId: string,
+    revision: number,
+    ms: number,
+  ): Promise<boolean> {
+    const until = { $add: [this.time.expr(), ms] };
+    const before = { $ifNull: ['$notBefore', 0] };
+    const written = await AgentRunModel.updateOne(
+      {
+        orgId: eq(orgId),
+        runId: eq(runId),
+        revision,
+        status: 'queued',
+        $expr: { $lt: [before, until] },
+      },
+      [
+        {
+          $set: {
+            notBefore: until,
+            putOffSince: { $ifNull: ['$putOffSince', before] },
+          },
+        },
+      ],
+      { ...MAJORITY_WRITE, updatePipeline: true },
+    );
+    return written.matchedCount === 1;
+  }
+
   async relaxRequirement(
     orgId: string,
     runId: string,
@@ -1066,7 +1097,12 @@ export class MongoExecutionStore
       waitingForWorker: null,
       $expr: {
         $lte: [
-          { $max: ['$updatedAt', { $ifNull: ['$notBefore', 0] }] },
+          {
+            $max: [
+              '$updatedAt',
+              { $ifNull: ['$putOffSince', '$notBefore', 0] },
+            ],
+          },
           { $subtract: [this.time.expr(), ageMs] },
         ],
       },
@@ -2654,6 +2690,21 @@ export class MongoExecutionStore
   private toRun(document: object): HarnessRun {
     return runFromDocument(document);
   }
+}
+
+/** Whether the org has this run, by the `{orgId, runId}` index: in `tx`, else as committed. */
+export async function runExists(
+  orgId: string,
+  runId: string,
+  tx?: Tx | ClientSession,
+): Promise<boolean> {
+  const session = asMongoSession(tx);
+  const query = AgentRunModel.exists({ orgId: eq(orgId), runId: eq(runId) });
+  return (
+    (await (session
+      ? query.session(session)
+      : query.read('primary').readConcern('majority'))) !== null
+  );
 }
 
 /** The ids of every run of one conversation, by the `{orgId, sessionId}` index. */

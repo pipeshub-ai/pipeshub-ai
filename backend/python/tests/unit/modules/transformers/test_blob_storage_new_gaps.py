@@ -220,7 +220,23 @@ class TestSaveVersionedArtifactToStorage:
             )
 
         # No user-facing storage link: the registry links via the record stream.
-        assert result == {"documentId": "art-doc-1", "fileName": "artifact.html"}
+        # The upload answered without a version history, so no index is reported.
+        assert result == {"documentId": "art-doc-1", "fileName": "artifact.html", "storageVersion": None}
+
+    @pytest.mark.asyncio
+    async def test_local_storage_reports_the_index_the_first_version_is_kept_under(self) -> None:
+        bs = _make_blob_storage()
+        bs._get_auth_and_config = AsyncMock(
+            return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "local")
+        )
+        mock_session = _session(post_resp=_resp(200, {"_id": "art-doc-1", "versionHistory": [{"version": 0}]}))
+
+        with patch(f"{MODULE}.aiohttp.ClientSession", return_value=mock_session):
+            result = await bs.save_versioned_artifact_to_storage(
+                "org-1", "conv-1", "artifact.html", b"<h1>Hello</h1>", "text/html"
+            )
+
+        assert result["storageVersion"] == 0
 
     @pytest.mark.asyncio
     async def test_local_storage_upload_fails(self):

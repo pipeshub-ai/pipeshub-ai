@@ -126,6 +126,7 @@ class LegacyWriter {
           undefined,
           transcript.parts as IMessagePart[] | undefined,
           runFailureFields(run.runId, transcript),
+          { requestedBy: run.actorId } as never,
         );
         return true;
       }
@@ -137,6 +138,7 @@ class LegacyWriter {
             tools: [{ toolName: 'ask_user_question', toolResult: question.toolData }],
             createdAt: new Date(),
             updatedAt: new Date(),
+            ...(run.sessionRole === 'collaborator' ? { senderId: run.actorId } : { requestedBy: run.actorId }),
           }) as unknown as IMessage,
       );
       if (questions.length > 0) await appendMessages(run.sessionId, run.orgId, questions, mongoTx(tx));
@@ -480,9 +482,9 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
       );
       const rows = await rowsOf(sessionId);
       expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
-      for (const row of rows) {
-        expect(row).to.not.have.any.keys('requestedBy', 'inReplyTo');
-      }
+      // The card and the failure say who asked their run, as the harness's own.
+      expect(rows.map((row) => (row['requestedBy'] as mongoose.Types.ObjectId | null | undefined)?.toString() ?? null)).to.deep.equal([OWNER, null, OWNER]);
+      for (const row of rows) expect(row).to.not.have.property('inReplyTo');
       expect(String(rows[1]?.['authorUserId'])).to.equal(answered);
       expect(rows[0]).to.not.have.property('authorUserId');
       expect(rows[2]).to.not.have.property('authorUserId');

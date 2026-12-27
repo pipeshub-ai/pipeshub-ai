@@ -65,8 +65,9 @@ const asStored = (
   access: CardOptionAccess = NO_RECORD_OPTIONS,
 ): HistoryMessage => ({
   seq: message.seq,
+  // As stored (`asStored`); its own saved card is its turn's (the default ask results).
   turns: JSON.parse(
-    JSON.stringify(sealedHistoryTurns(message, access)),
+    JSON.stringify(sealedHistoryTurns(message, access, undefined, true)),
   ) as Array<Record<string, unknown>>,
   provenance: messageProvenance(message),
 });

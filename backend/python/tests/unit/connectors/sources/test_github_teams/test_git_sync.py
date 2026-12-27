@@ -57,7 +57,7 @@ class FakeProcessor:
         self.kept: set[str] = set()
         self.gaps = 0
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         self.kept.update(record_ids)
 
     def note_full_sync_gap(self, connector_id: str) -> None:
