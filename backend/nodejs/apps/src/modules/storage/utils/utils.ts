@@ -775,12 +775,12 @@ export function serveFileFromLocalStorage(
     );
     res.setHeader('Content-Length', String(range.end - range.start + 1));
   }
-  const fileStream = createReadStream(
-    filePath,
-    range ? { fd, start: range.start, end: range.end } : { fd },
-  );
-  // Nothing is read, and the file is not closed, by a stream that is not started.
+  // The stream closes the file it is made for, so there is none where the file is closed here.
   const stream = (): void => {
+    const fileStream = createReadStream(
+      filePath,
+      range ? { fd, start: range.start, end: range.end } : { fd },
+    );
     fileStream.pipe(res);
     releaseOnClientClose(res, fileStream);
     fileStream.on('error', failed);
