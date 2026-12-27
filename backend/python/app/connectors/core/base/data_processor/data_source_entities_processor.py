@@ -624,7 +624,11 @@ class _BatchLookups:
             )
             if isinstance(stored, list):
                 present = {str(d.get("_key")) for d in stored if isinstance(d, dict)}
-                self._missing_keys.update(keys - present)
+                missing = keys - present
+                self._missing_keys.update(missing)
+                if missing:
+                    # First, before anything of the slice is written: what its records get now stays.
+                    await self._store.delete_access_edges_of_missing_records(sorted(missing))
 
     def _stored_now(self, name: str, args: tuple, kwargs: dict) -> None:
         """A write is about to run: forget the misses it may turn into records."""
@@ -3305,6 +3309,10 @@ class DataSourceEntitiesProcessor:
     async def _handle_new_record(self, record: Record, tx_store: TransactionStore) -> None:
         self.logger.debug("Upserting new record: %s", record.record_name)
         prepare_record_links(record, None, reads_links=isinstance(record, _LINK_HOLDER_TYPES))
+        # A record made again under its key starts with the access its source gives it now. A slice's records are done in one
+        # statement when it is read (``_BatchLookups.prefetch_records``).
+        if record._known_new and not isinstance(tx_store, _BatchLookups):
+            await tx_store.delete_access_edges_of_missing_records([record.id])
         await tx_store.batch_upsert_records([record])
 
     async def _handle_updated_record(

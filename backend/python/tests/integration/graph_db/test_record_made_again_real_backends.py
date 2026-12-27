@@ -1,0 +1,72 @@
+"""A record made again under its key starts with the access its source gives it now (``record_made_again_support``): Neo4j, ArangoDB.
+ArangoDB can keep an edge whose record is gone; Neo4j drops it with the record. The PostgreSQL twin is ``postgres/test_record_made_again_pg.py``.
+
+Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from tests.integration.graph_db import record_made_again_support as scenario
+from tests.integration.real_graph import (
+    backend_unavailable,
+    connect_arango,
+    connect_neo4j,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
+
+
+@pytest.fixture
+async def arango() -> AsyncIterator[Any]:
+    try:
+        provider = await connect_arango(scenario.logger, "grant_writers_it")
+    except Exception as exc:
+        backend_unavailable("arango", exc)
+    yield provider
+    await provider.disconnect()
+
+
+@pytest.fixture
+async def neo4j(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    try:
+        provider = await connect_neo4j(scenario.logger, monkeypatch)
+    except Exception as exc:
+        backend_unavailable("neo4j", exc)
+    yield provider
+    await provider.disconnect()
+
+
+@pytest.mark.parametrize("path", scenario.PATHS)
+@pytest.mark.parametrize("source", scenario.SOURCES)
+@pytest.mark.parametrize("kind", scenario.KINDS)
+async def test_only_the_listed_person_opens_it_arango(arango: Any, kind: str, source: str, path: str) -> None:  # noqa: ANN401
+    async def drop(keys: list[str]) -> None:      # the records only: their edges stay behind
+        await arango.http_client.execute_aql("FOR d IN records FILTER d._key IN @keys REMOVE d IN records", {"keys": keys})
+    await scenario.only_the_listed_person_opens_it(arango, drop, kind, source, path)
+
+
+@pytest.mark.parametrize("path", scenario.PATHS)
+@pytest.mark.parametrize("kind", scenario.KINDS)
+async def test_only_the_listed_person_opens_it_neo4j(neo4j: Any, kind: str, path: str) -> None:  # noqa: ANN401
+    async def drop(keys: list[str]) -> None:
+        await neo4j.delete_nodes(keys, scenario.R)
+    await scenario.only_the_listed_person_opens_it(neo4j, drop, kind, "left", path)
+
+
+async def test_rightful_access_stays_arango(arango: Any) -> None:  # noqa: ANN401
+    await scenario.rightful_access_stays(arango)
+
+
+async def test_rightful_access_stays_neo4j(neo4j: Any) -> None:  # noqa: ANN401
+    await scenario.rightful_access_stays(neo4j)
+
+
+@pytest.mark.parametrize("hold", scenario.HOLDS)
+async def test_two_syncs_create_them_at_once_arango(arango: Any, monkeypatch: pytest.MonkeyPatch, hold: str) -> None:  # noqa: ANN401
+    await scenario.two_syncs_create_them_at_once(arango, monkeypatch, hold)

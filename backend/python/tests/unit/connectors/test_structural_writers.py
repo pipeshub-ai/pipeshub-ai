@@ -799,7 +799,7 @@ def test_the_store_and_the_classes_agree() -> None:
     assert (classes.STRUCTURAL | classes.PATCH) & set(_HARMLESS_WRITERS) <= {
         "batch_update_nodes", "batch_upsert_nodes", "batch_upsert_records", "batch_upsert_record_groups", "delete_records_recursive",
         "soft_delete_records", "restore_records", "delete_record_by_external_id", "take_back_kept_record_group",
-        "remove_nodes_by_field",
+        "remove_nodes_by_field", "delete_access_edges_of_missing_records",
     }, "a writer the store calls harmless is structural or a patch in the classes (these have wrappers of their own)"
 
 

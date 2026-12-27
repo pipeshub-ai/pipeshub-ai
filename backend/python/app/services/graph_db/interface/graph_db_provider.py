@@ -3320,6 +3320,19 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str], *, transaction: str | None = None) -> int:
+        """Remove the ``permission``, ``inheritPermissions`` and ``belongsTo`` edges at either end of those of
+        ``record_ids`` that have no record stored; a record that is stored keeps every edge. That is checked in the
+        statement that deletes, so a record another writer has just committed keeps its access. For a record about to be
+        created: an edge left by an earlier record of the same key would open the new one. Returns how many went; a
+        store whose edges cannot outlive their nodes (Neo4j) has none.
+
+        Raises:
+            NotImplementedError: from a provider without it.
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
     async def delete_dangling_edges(
         self,
         *,

@@ -1,0 +1,53 @@
+"""A record made again under its key starts with the access its source gives it now, on PostgreSQL, which can keep an edge whose record is
+gone. The scenario is ``record_made_again_support``; the Neo4j and ArangoDB twin is ``test_record_made_again_real_backends.py``."""
+from __future__ import annotations
+
+import uuid
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.core.org_context import current_org_id, for_org
+from tests.integration.graph_db import record_made_again_support as scenario
+
+if TYPE_CHECKING:
+    from app.core.db import Tx
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.mark.parametrize("path", scenario.PATHS)
+@pytest.mark.parametrize("source", scenario.SOURCES)
+@pytest.mark.parametrize("kind", scenario.KINDS)
+async def test_only_the_listed_person_opens_it(pg_provider: Any, pg_db: Any, kind: str, source: str, path: str) -> None:  # noqa: ANN401
+    async def drop(keys: list[str]) -> None:      # the records only: their edges stay behind
+        async def go(tx: Tx) -> None:
+            await tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])", current_org_id(), keys)
+        await pg_db.run(go, write=True)
+    await scenario.only_the_listed_person_opens_it(pg_provider, drop, kind, source, path)
+
+
+async def test_rightful_access_stays(pg_provider: Any) -> None:  # noqa: ANN401
+    await scenario.rightful_access_stays(pg_provider)
+
+
+@pytest.mark.parametrize("hold", scenario.HOLDS)
+async def test_two_syncs_create_them_at_once(pg_provider: Any, monkeypatch: pytest.MonkeyPatch, hold: str) -> None:  # noqa: ANN401
+    await scenario.two_syncs_create_them_at_once(pg_provider, monkeypatch, hold)
+
+
+async def test_another_orgs_edges_of_the_same_key_stay(pg_provider: Any) -> None:  # noqa: ANN401
+    org, other = uuid.uuid4().hex[:24], uuid.uuid4().hex[:24]
+    grant = {"from_id": "someone", "from_collection": scenario.U, "to_id": "gone", "to_collection": scenario.R, "type": "USER", "role": "READER",
+             "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+    try:
+        for each in (org, other):
+            with for_org(each, job=scenario.JOB):
+                await pg_provider.batch_create_edges([grant], scenario.P)
+        with for_org(org, job=scenario.JOB):
+            assert await pg_provider.delete_access_edges_of_missing_records(["gone"]) == 1
+        with for_org(other, job=scenario.JOB):
+            assert await pg_provider.get_edge("someone", scenario.U, "gone", scenario.R, scenario.P) is not None
+    finally:
+        with for_org(other, job=scenario.JOB):
+            await pg_provider.delete_edges_to("gone", scenario.R, scenario.P)
