@@ -2462,9 +2462,10 @@ class RecordEventHandler(BaseEventService):
         # which after the delete would acknowledge a record whose vectors are
         # already gone and never revisit it.
         try:
-            if record.get("md5Checksum"):
-                # Nothing is hashed here: the stored blocks are of the content the record had when this run read it.
-                note_run_checksum(record_id, record["md5Checksum"])
+            if blob.get("md5_hash"):
+                # Nothing is hashed here. The record may already have the checksum of newer content than the stored blocks,
+                # so the checksum stored with them is the one of what this run indexes.
+                note_run_checksum(record_id, blob["md5_hash"])
             record_obj = convert_record_dict_to_record(record)
             record_obj.virtual_record_id = virtual_record_id
             record_obj.block_containers = BlocksContainer.model_validate(

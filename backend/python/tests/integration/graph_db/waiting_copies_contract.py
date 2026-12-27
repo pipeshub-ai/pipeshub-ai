@@ -6,6 +6,7 @@ indexed again after its caller read it. Run against a real store by the test mod
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import logging
 import uuid
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 RECORDS = CollectionNames.RECORDS.value
 COMPLETED = ProgressStatus.COMPLETED.value
 LOG = logging.getLogger("waiting-copies")
+LOCK_WAIT_S = 1.0  # long enough for the write to reach the copy; it ends sooner where the store does not wait
 
 
 class World:
@@ -87,6 +89,32 @@ async def a_copy_replaced_before_the_write_keeps_waiting(world: World) -> None:
     assert not is_searchable_record(await world.stored(waiting))
 
 
+async def a_copy_being_replaced_while_the_write_waits_for_it_keeps_waiting(world: World) -> None:
+    """The replacement holds the copy, uncommitted, when the write reaches it: the write must judge what it commits."""
+    waiting = await world.record("same", ProgressStatus.QUEUED)
+    finished = await world.record("same", ProgressStatus.COMPLETED, virtualRecordId="v1")
+    promote = world.provider._promote_queued_copies
+    promoting: list[asyncio.Task[int]] = []
+
+    async def meanwhile(*args: object, **kwargs: object) -> int:
+        replacing = await world.provider.begin_transaction(read=[RECORDS], write=[RECORDS], explicit=True)
+        try:
+            assert await world.provider.update_node(waiting, RECORDS, {"md5Checksum": "new"}, transaction=replacing)
+            promoting.append(asyncio.create_task(promote(*args, **kwargs)))
+            await asyncio.wait(promoting, timeout=LOCK_WAIT_S)
+        finally:
+            await world.provider.commit_transaction(replacing)
+        return await promoting[0]
+
+    with patch.object(world.provider, "_promote_queued_copies", meanwhile):
+        # 0, or -1 where the store refuses a write that meets another one instead of letting it wait (ArangoDB)
+        assert await world.finish(finished, "v1") <= 0
+
+    stored = await world.stored(waiting)
+    assert not is_searchable_record(stored)
+    assert stored["md5Checksum"] == "new"
+
+
 async def a_record_indexed_again_hands_over_no_older_result(world: World) -> None:
     """The copy waits for the new content; the caller still holds the virtual record of the old one."""
     waiting = await world.record("new", ProgressStatus.QUEUED)
@@ -126,6 +154,7 @@ async def a_record_replaced_while_it_was_indexed_hands_over_only_the_content_it_
 CASES = (
     a_waiting_copy_takes_the_result,
     a_copy_replaced_before_the_write_keeps_waiting,
+    a_copy_being_replaced_while_the_write_waits_for_it_keeps_waiting,
     a_record_indexed_again_hands_over_no_older_result,
     a_record_replaced_while_it_was_indexed_hands_over_only_the_content_it_indexed,
 )

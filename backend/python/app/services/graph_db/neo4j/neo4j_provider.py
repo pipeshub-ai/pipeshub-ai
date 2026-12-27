@@ -10720,10 +10720,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             self.validator.validate_node_update(collection, node)
         nodes = [self._arango_to_neo4j_node(node, collection) for node in updates]
         label = collection_to_label(collection)
+        # The lock comes first, as in update_node_fields_if_match: the check reads a write that committed while this waited.
         rows = await self.client.execute_query(
             f"""
             UNWIND $nodes AS node_data
             MATCH (n:{label} {{id: node_data.id}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n, node_data
             WHERE n.indexingStatus = 'QUEUED' AND n.refreshIntentId IS NULL AND n.md5Checksum = node_data.md5Checksum
             SET n += node_data
             {_cypher_kh_state_for("n", label, {k for node in nodes for k in node})}
