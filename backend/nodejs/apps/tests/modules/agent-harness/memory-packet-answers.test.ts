@@ -285,12 +285,14 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
   let audience: AudienceDescriptor;
   let marks: unknown[];
   let logger: MockLogger;
+  let admitted: string | undefined;
 
   const marker = (): AnswerMemoryMarker =>
     new AnswerMemoryMarker({
       executions: {
         unnamedReads: async () => unnamed,
         sessionMemoryReached: async () => reached,
+        get: async () => ({ ...run, input: admitted === undefined ? null : { query: admitted } }) as HarnessRun,
       },
       conversations: {
         currentPartVersions: async () => [{
@@ -316,6 +318,15 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
     audience = privateTo(ALICE);
     marks = [];
     logger = createMockLogger();
+    admitted = 'secret question';
+  });
+
+  it('leaves it unmarked when the question was edited before the mark, or the run\'s own question cannot be read', async () => {
+    admitted = 'the question as first asked';
+    expect(await marker().mark(run, NOTHING)).to.equal(false);
+    admitted = undefined;
+    expect(await marker().mark(run, NOTHING)).to.equal(false);
+    expect(marks).to.deep.equal([]);
   });
 
   it('marks the answer with its question\'s revision when its label drew on nothing', async () => {
@@ -358,6 +369,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
           throw new Error('journal down: secret words');
         },
         sessionMemoryReached: async () => false,
+        get: async () => null,
       },
       conversations: { currentPartVersions: async () => [], markAnswerServable: async () => true },
       logger,

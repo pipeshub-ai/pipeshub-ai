@@ -540,3 +540,17 @@ async def test_b2_answers_are_shown_under_the_rule_for_them_and_the_person_s_wor
     plain, _ = _tool(Gate([BUDGET]), Index([BUDGET]))
     words = str((await plain.execute(query="offsite")).data)
     assert words.startswith(PASSAGES_HEADER + "\n") and ANSWER_RULE not in words
+
+
+async def test_b2_when_no_answer_fits_the_rule_s_room_goes_back_to_the_person_s_words() -> None:
+    """Review of #9236: an answer that is ranked but not chosen leaves the header without its rule, and the person's
+    words get the room the rule would have taken, as before answers were served."""
+    words = [_passage(30 + n, "word " * 60 + str(n), day=n) for n in range(5)]
+    answer = Passage(PacketCandidate(f"sha256:{99:064x}", 0, 1600), "answer " * 228, "assistant", T0, "unknown")
+    # Room for the header and all five of the person's passages, not for the answer's rule as well.
+    budget = dense_tokens(PASSAGES_HEADER) + sum(dense_tokens(render_passage(p)) + 1 for p in words) + 2
+    assert budget < dense_tokens(f"{PASSAGES_HEADER} {ANSWER_RULE}") + sum(dense_tokens(render_passage(p)) + 1 for p in words)
+    tool, _ = _tool(Gate([*words, answer]), Index([*words, answer]), budget=budget)
+    text = str((await tool.execute(query="offsite")).data)
+    assert ANSWER_RULE not in text and "answer answer" not in text
+    assert all(f"word {n}" in text for n in range(5)), "all five of the person's passages fit, as before answers"

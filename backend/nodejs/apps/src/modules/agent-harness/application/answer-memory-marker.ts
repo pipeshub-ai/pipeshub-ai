@@ -8,7 +8,8 @@
  * - no memory reached any run of the conversation (an earlier packet note stays in its history);
  * - the conversation is its person's alone, so the answer cannot restate another member's words.
  *
- * The mark pins the answer's content revision and the question's: a rewrite of either withdraws it. Anything that
+ * The mark pins the answer's content revision and the question's, read now and only while the question still holds the
+ * words the run was admitted with: a rewrite of either withdraws it. Anything that
  * cannot be read leaves the answer unmarked, which the gate reads as never servable.
  */
 import type {
@@ -26,7 +27,10 @@ import {
 } from './harness-log';
 
 export interface AnswerMemoryMarkerDeps {
-  executions: Pick<ExecutionService, 'unnamedReads' | 'sessionMemoryReached'>;
+  executions: Pick<
+    ExecutionService,
+    'unnamedReads' | 'sessionMemoryReached' | 'get'
+  >;
   conversations: {
     currentPartVersions: ConversationRepository['currentPartVersions'];
     markAnswerServable(
@@ -77,12 +81,15 @@ export class AnswerMemoryMarker {
       return false;
     if (await this.deps.executions.sessionMemoryReached(orgId, sessionId))
       return false;
-    const [question] = await this.deps.conversations.currentPartVersions(
-      orgId,
-      [run.userMessageKey],
-    );
+    const [asked, [question]] = await Promise.all([
+      this.deps.executions.get(orgId, runId),
+      this.deps.conversations.currentPartVersions(orgId, [run.userMessageKey]),
+    ]);
+    // The question as the run was admitted with it: one edited since keeps no answer it never saw.
     if (
       question === undefined ||
+      typeof asked?.input?.query !== 'string' ||
+      asked.input.query !== question.content ||
       question.removed ||
       question.sessionId !== sessionId ||
       !question.session.live ||

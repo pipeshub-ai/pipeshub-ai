@@ -140,6 +140,10 @@ class PassageRecall:
         allowed = sorted((p for p in served if p.candidate in order), key=lambda p: order[p.candidate])
         ranked = await self._reranked(query, allowed)
         packet = choose(ranked, self._budget, self._zone, header=passages_header(ranked), outside=found.outside)
+        if any(p.speaker != "user" for p in ranked) and all(p.speaker == "user" for p in packet.shown):
+            # No answer made it: the rule's room goes back to the person's words, under the header they are shown with.
+            words = [p for p in ranked if p.speaker == "user"]
+            packet = choose(words, self._budget, self._zone, header=PASSAGES_HEADER, outside=found.outside)
         if packet.shown:
             outcome: RecallOutcome = "results"
         elif allowed or found.outcome == "incomplete" or not found.complete:

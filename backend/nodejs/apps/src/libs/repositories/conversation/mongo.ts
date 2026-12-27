@@ -3676,6 +3676,9 @@ export class MongoConversationRepository implements ConversationRepository {
       orgId,
       {
         _id: row._id,
+        // The same text written again by another run keeps the revision: the run must still be this one.
+        runId,
+        messageType: 'bot_response',
         contentRev: row.contentRev ?? { $in: [null, 0] },
       },
       {
