@@ -32,6 +32,7 @@ from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline import parser_identity
 from app.services.cache.invalidation_hooks import notify_record_vrid_moved
 from app.services.graph_db.common.record_visibility import (
+    HAS_INDEXED_COPY,
     PENDING_VIRTUAL_RECORD_ID,
     is_live_record,
 )
@@ -135,7 +136,11 @@ class SwapCommitter:
         if finished:
             return True
         doc = await graph.get_document(swap.record_id, _RECORDS, raise_on_error=True)
-        return doc is not None and is_live_record(doc)  # another writer finished the record: the copy it names is the one committed
+        if doc is None or not is_live_record(doc):
+            return False
+        if doc.get("virtualRecordId") != swap.new_vrid:
+            raise self._moved_on(doc, swap)
+        return True  # another writer finished the record on this copy, or an attempt that replaces it is running
 
     async def commit_document(self, doc: dict[str, Any], swap: keep_old_copy.SwapRun, fields: dict[str, Any]) -> bool:
         """The commit and what follows it for a run that ends without a parse of its own to hand over (an empty result), from the record's
@@ -209,7 +214,15 @@ class SwapCommitter:
             run_copy.moved(swap.record_id, swap.new_vrid)
             return True
         await self._drop_own_copy(swap, swap.new_vrid, only_if_pending=True)
-        raise SupersededRun(swap.record_id)
+        raise self._moved_on(doc, swap)
+
+    @staticmethod
+    def _moved_on(doc: dict[str, Any], swap: keep_old_copy.SwapRun) -> IndexingError:
+        """Why a live record cannot be finished by this run. One taken off its copy (``drop_indexed_copies``) has nothing indexed and nobody
+        else to index it, so the event is handed back; otherwise a newer attempt has the record."""
+        if doc.get("virtualRecordId") not in (swap.old_vrid, swap.new_vrid) and doc.get(HAS_INDEXED_COPY) is False:
+            return run_copy.RecordLeftCopy(swap.record_id)
+        return SupersededRun(swap.record_id)
 
     async def _drop_own_copy(self, swap: keep_old_copy.SwapRun, vrid: str, *, only_if_pending: bool = False) -> None:
         """Remove this run's pending field (when it is still this run's) and release its copy through the holder-checked paths."""

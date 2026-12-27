@@ -62,7 +62,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies", "batch_update_nodes"): QUEUE,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._mark_queued_after_publish", "compare_and_set_indexing_status"): CAS,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.queue_waiting_records", "compare_and_set_indexing_status"): CAS,
-    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._switch_off_waiting", "batch_update_nodes"): NO_RUN_FIELDS,  # ends the wait with AUTO_INDEX_OFF; the next queue starts a run
+    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._switch_off_waiting", "update_node_fields_if"): NO_RUN_FIELDS,  # ends the wait with AUTO_INDEX_OFF; the next queue starts a run
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.restore_trashed_records", "restore_records"): START,
     ("connectors/core/base/data_processor/storage_cleanup.py", "StorageCleanupHelper.reindex_one_holder", "compare_and_set_indexing_status"): CAS,
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records", "restore_records"): DELEGATE,
@@ -135,7 +135,6 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._process_record_body"): (RETRY, "on_new_records"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._reset_indexing_status_to_queued"): (RUN, "dead: no caller"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies"): (RUN, "the per-user sync: the error fails the run, and the next run enters per-user mode again (its marker moves last)"),
-    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._switch_off_waiting"): (RUN, "queue_waiting_records logs it and leaves the records waiting; the next sync switches them off"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_pushed_record"): (RUN, "the push request: the error propagates to the API caller, which sends it again"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_record_metadata_update"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_moved"): (RETRY, "itself"),

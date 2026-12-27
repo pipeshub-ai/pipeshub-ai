@@ -7,7 +7,7 @@ user's access away; nothing a failed or partial read saw takes anyone else's acc
 
 import asyncio
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -45,7 +45,9 @@ from app.ee.permission_sync.notion_per_user import with_user_grant
 from app.models.entities import Record, RecordGroup, RecordType
 from app.models.permission import EntityType, PermissionType
 from app.services.graph_db.common.typed_record import typed_record
+from app.services.graph_db.conditions import holds
 from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
+from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.support.config_double import bridge_cas
 
 _MOD = "app.connectors.sources.notion.connector"
@@ -724,14 +726,26 @@ class TestWorkspaceGroup:
                                                                            rows[0][0].inherit_permissions))
         dep.stop_inheriting_permissions.side_effect = lambda rid, cid: order.append(("strip", rid))
         dep.drop_indexed_copies.side_effect = lambda records, cid: order.append(("unindex", [r.id for r in records]))
+        connector._load_filters = AsyncMock(side_effect=lambda: order.append(("filters",)))
         await connector._prepare_per_user_workspace()
         # A database's rows and synced-block text indexed for everyone leave search before anyone is granted.
         assert ("unindex", ["r-p1"]) in order
         assert [o for o in order if o[0] != "unindex"] == [
-            ("group", PermissionModel.RECORD_GROUP_LEVEL, False), ("strip", "r-p1"),
+            ("group", PermissionModel.RECORD_GROUP_LEVEL, False), ("strip", "r-p1"), ("filters",),
             ("group", PermissionModel.RECORD_LEVEL, False)]
         assert order.index(("unindex", ["r-p1"])) < len(order) - 1
         dep.queue_waiting_records.assert_not_awaited()  # nobody could read it yet: its first reader queues it
+
+    async def test_filters_that_cannot_be_read_do_not_keep_the_workspace_open(self) -> None:
+        connector, dep = self._connector(self._group(PermissionModel.RECORD_GROUP_LEVEL))
+        connector._load_filters = AsyncMock(side_effect=SecretUnavailable("filters", "wrong key"))
+        with pytest.raises(SecretUnavailable):
+            await connector._prepare_per_user_workspace()
+        dep.stop_inheriting_permissions.assert_awaited_once_with("r-p1", "notion-1")
+        (closed,) = [call.args[0][0][0] for call in dep.on_new_record_groups.await_args_list]
+        assert closed.inherit_permissions is False
+        assert closed.permission_model == PermissionModel.RECORD_GROUP_LEVEL  # unmarked: the next run does the rest
+        dep.drop_indexed_copies.assert_not_awaited()
 
     async def test_a_prepared_workspace_is_not_stripped_again(self) -> None:
         connector, dep = self._connector(self._group(PermissionModel.RECORD_LEVEL))
@@ -1405,21 +1419,27 @@ class TestFirstReader:
         dep.queue_waiting_records.assert_awaited_once_with([lost], "notion-1", indexing_off=True, refusals=ANY)
         dep.drop_indexed_copies.assert_not_awaited()
 
-    @pytest.mark.parametrize(("has_copy", "status", "sent"), [(False, "AUTO_INDEX_OFF", []), (True, "NOT_STARTED", ["a"])])
+    @pytest.mark.parametrize(("has_copy", "indexed_meanwhile", "status", "sent"), [
+        (False, False, "AUTO_INDEX_OFF", []), (True, False, "NOT_STARTED", ["a"]), (False, True, "COMPLETED", [])])
     async def test_only_a_waiting_record_with_no_copy_in_search_is_switched_off(
-        self, has_copy: bool, status: str, sent: list[str],
+        self, has_copy: bool, indexed_meanwhile: bool, status: str, sent: list[str],
     ) -> None:
         docs = {"a": _stored("a", "WEBPAGE", indexingStatus="NOT_STARTED", hasIndexedCopy=has_copy)}
         processor, tx, _ = _dropping_processor(_processor_class(), docs)
+        records, graph = _plain(tx), processor.data_store_provider.graph_provider
 
-        async def write(updates: list[dict], _collection: str) -> None:
-            for update in updates:
-                docs[update["id"]].update(update)
+        async def write_if(key: str, _collection: str, updates: dict, conditions: list, *, unset: Sequence[str] = ()) -> bool:
+            if indexed_meanwhile:  # between the read and this write
+                docs[key] = {**docs[key], "indexingStatus": "COMPLETED", "hasIndexedCopy": True}
+            if not all(holds(cond, docs[key]) for cond in conditions):
+                return False
+            docs[key] = {k: v for k, v in {**docs[key], **updates}.items() if k not in unset}
+            return True
 
-        tx.batch_update_nodes.side_effect = write
-        processor.reindex_existing_records = AsyncMock(side_effect=lambda records: records)
-        await processor.queue_waiting_records(_plain(tx), "c1", indexing_off=True)
-        assert docs["a"]["indexingStatus"] == status
+        graph.update_node_fields_if = AsyncMock(side_effect=write_if)
+        processor.reindex_existing_records = AsyncMock(side_effect=lambda records, **_: records)
+        await processor.queue_waiting_records(records, "c1", indexing_off=True)
+        assert (docs["a"]["indexingStatus"], docs["a"]["hasIndexedCopy"]) == (status, has_copy or indexed_meanwhile)
         assert [r.id for call in processor.reindex_existing_records.await_args_list for r in call.args[0]] == sent
 
     async def test_without_a_licence_nothing_is_dropped(self) -> None:

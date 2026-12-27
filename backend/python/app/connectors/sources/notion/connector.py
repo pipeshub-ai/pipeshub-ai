@@ -1112,11 +1112,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # Close the way in through the workspace first, then the one through each parent.
             record_group.inherit_permissions = False
             await self.data_entities_processor.on_new_record_groups([(record_group, [])])
-            for record_type in GRANTED_TYPES:
-                records = await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
+            stored = [await self.data_entities_processor.get_records_by_record_type(self.connector_id, t) for t in GRANTED_TYPES]
+            for records in stored:
                 for record in records:
                     if record.id:
                         await self.data_entities_processor.stop_inheriting_permissions(record.id, self.connector_id)
+            # Only now: filters that cannot be read must not keep the workspace open.
+            await self._load_filters()
+            for records in stored:
                 # What workspace mode indexed holds content a member may not open: a database's rows, the text
                 # of a synced block. Out of search before anyone is granted the record; its first reader queues it
                 # (_index_again_for_first_reader), since nobody's credential could read it now.
@@ -1124,6 +1127,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         record_group.permission_model = PermissionModel.RECORD_LEVEL
         record_group.inherit_permissions = False
         await self.data_entities_processor.on_new_record_groups([(record_group, [])])
+
+    async def _load_filters(self) -> None:
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "notion", self.connector_id, self.logger
+        )
 
     def _indexing_wanted(self, record_type: RecordType) -> bool:
         """Whether the indexing filters, as this run loaded them, let records of this type be indexed."""
@@ -1178,10 +1186,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._ensure_workspace_from_bot(refresh=True)
             if not self.workspace_id:
                 raise ConnectorInitError("Could not read the Notion workspace of this connector's integration.")
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "notion", self.connector_id, self.logger
-            )
             await self._prepare_per_user_workspace()
+            await self._load_filters()
             await self._load_bot_user_ids()
             await self._save_member_list()
             # Unverified: whom the connector's token acts as is unknown, so no pass reads with it for anyone.

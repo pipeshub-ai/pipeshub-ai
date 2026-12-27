@@ -9523,17 +9523,18 @@ class DataSourceEntitiesProcessor:
 
     async def _switch_off_waiting(self, record_ids: list[str], refusals: Collection[str]) -> set[str]:
         """Switch off those that wait to be queued with no copy in search. One whose old copy is still served is left to be
-        queued: an indexed record is kept current whatever its filter says now (``_saved_indexing``)."""
-        off = []
-        async with self.data_store_provider.transaction() as tx_store:
-            for record_id in record_ids:
-                stored = await tx_store.get_record_by_key(record_id, raise_on_error=True) or {}
-                if self._waits_to_be_queued(stored, refusals) and not stored.get(HAS_INDEXED_COPY):
-                    off.append({"id": record_id, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": None,
-                                PARSE_NOW_STATUS: None})
-            if off:
-                await tx_store.batch_update_nodes(off, CollectionNames.RECORDS.value)
-        return {doc["id"] for doc in off}
+        queued: an indexed record is kept current whatever its filter says now (``_saved_indexing``). Each write checks both
+        again, as a run may finish the record after it was read here."""
+        graph, off = self.data_store_provider.graph_provider, set()
+        for stored in await graph.get_nodes_by_field_in(CollectionNames.RECORDS.value, "_key", record_ids, raise_on_error=True):
+            record_id = stored.get("_key") or stored.get("id")
+            if self._waits_to_be_queued(stored, refusals) and await graph.update_node_fields_if(
+                record_id, CollectionNames.RECORDS.value, {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value},
+                [Cond("indexingStatus", EQ, stored["indexingStatus"]), Cond(HAS_INDEXED_COPY, NOT_TRUE)],
+                unset=["reason", PARSE_NOW_STATUS],
+            ):
+                off.add(record_id)
+        return off
 
     async def queue_waiting_records(
         self, records: list[Record], connector_id: str, *, indexing_off: bool = False, refusals: Collection[str] = (),
