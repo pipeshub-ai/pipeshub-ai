@@ -19,6 +19,7 @@ from harness_core.access.token_count import dense_tokens
 from harness_core.logs import HarnessLog
 from harness_core.memories import InMemoryMemorySource
 from harness_core.memories.packet import (
+    ANSWER_RULE,
     PacketCandidate,
     PacketOff,
     PacketUnavailable,
@@ -525,3 +526,17 @@ async def test_b2_a_search_the_index_could_not_vouch_for_is_never_nothing_new() 
     assert SECRET in str((await tool.execute(query="venue")).data)
     out = await tool.execute(query="the offsite venue")
     assert out.data == {"outcome": "incomplete", "reasons": ["check_unavailable"], "items": [], "note": CHECK_UNAVAILABLE_NOTE}
+
+
+async def test_b2_answers_are_shown_under_the_rule_for_them_and_the_person_s_words_alone_read_as_before() -> None:
+    """Memory v2, answer passages: a passage of the assistant's answer comes with the rule that it is not the person's
+    claim; a result of the person's words alone carries the header unchanged, byte for byte."""
+    answer = Passage(PacketCandidate(f"sha256:{9:064x}", 0, 30), "I suggested the lakeside venue", "assistant", T0, "unknown")
+    tool, _ = _tool(Gate([answer, BUDGET]), Index([answer, BUDGET]))
+    out = await tool.execute(query="offsite")
+    text = str(out.data)
+    assert out.success and text.startswith(f"{PASSAGES_HEADER} {ANSWER_RULE}")
+    assert 'speaker="assistant" origin="answer"' in text
+    plain, _ = _tool(Gate([BUDGET]), Index([BUDGET]))
+    words = str((await plain.execute(query="offsite")).data)
+    assert words.startswith(PASSAGES_HEADER + "\n") and ANSWER_RULE not in words
