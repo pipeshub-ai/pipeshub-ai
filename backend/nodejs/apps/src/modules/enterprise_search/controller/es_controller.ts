@@ -3739,8 +3739,20 @@ async function regenerateAnswersInternal(
         viewerOf(userId, orgId, connectionLimitOf(req.user)),
         String(liveConversationId),
       ),
+      () => {
+        if (!finished) tellLive();
+      },
     );
+    const tellLive = (): void => {
+      if (liveAnswer === undefined) return;
+      checked.after(() => {
+        tellLiveAnswer(() => {
+          liveAnswer.text(checked.shown(contentAccumulator.getLiveAnswer()));
+        }, liveConversationId);
+      });
+    };
     relayed = checked;
+    checked.given(turnRun.sourcesGiven);
     if (liveAnswer)
       gate = gateTellingLive(
         gate,
@@ -3770,7 +3782,10 @@ async function regenerateAnswersInternal(
       }
       return finalizeRun();
     }, gate.lease?.runId);
-    live.stopWatching = () => watchdog.stop();
+    live.stopWatching = () => {
+      watchdog.stop();
+      checked.close();
+    };
     live.ended = untrack;
 
     // Process SSE events, capture complete event, and forward non-complete events
@@ -3804,13 +3819,7 @@ async function regenerateAnswersInternal(
         streamExtension.answer,
         checked,
       );
-      if (liveAnswer) {
-        checked.after(() => {
-          tellLiveAnswer(() => {
-            liveAnswer.text(checked.shown(contentAccumulator.getLiveAnswer()));
-          }, liveConversationId);
-        });
-      }
+      tellLive();
     });
 
     const writeAnswered = async (): Promise<void> => {

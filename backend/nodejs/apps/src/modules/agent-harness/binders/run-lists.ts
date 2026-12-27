@@ -50,7 +50,7 @@ export const bindRunLists: HarnessBinder = ({
             seen: dependencies.seenMarks ?? conversationSeenMarks(),
             access: sessionRuns(),
             inputs: journal.runInput,
-            ownRuns: ownRunViewsOf(context.container),
+            ownRuns: ownRunViewsOf(context.container, journal),
             mayWatch: maySharedWatch,
             ...(names !== undefined
               ? { names: { chats: names.chats, agents: names.agents ?? null } }
@@ -83,7 +83,7 @@ export const bindRunLists: HarnessBinder = ({
               AGENT_HARNESS_EXECUTION_STORE,
             ),
             inputs: journal.runInput,
-            ownRuns: ownRunViewsOf(context.container),
+            ownRuns: ownRunViewsOf(context.container, journal),
             ...(context.container.isBound(AGENT_HARNESS_RUN_TIMELINES)
               ? {
                   timelines: context.container.get<RunTimelineService>(

@@ -90,6 +90,8 @@ export interface AGUIHandlerCheckpoint {
   childCards?: SSEApprovalRequestedEvent[];
   /** The root run's latest plan (UXR-B1): a resume after its frame is not told it again. */
   plan?: SSEPlanEvent | null;
+  /** The run's file cards by id, for `takesBack`; a resume is not told them again. */
+  artifacts?: SSEArtifactEvent[];
 }
 
 export interface AGUIHandlerOptions {
@@ -274,6 +276,20 @@ class LivePartsBuilder {
       rootRunId: this.rootRunId,
       rootTextMessages,
     };
+  }
+
+  /** Drops every part of the run: what it rests on is no longer open to the person who asked. */
+  takeBack(): void {
+    this.parts.length = 0;
+    // A sub-agent stays known, or its late frame would count as the run's own.
+    for (const runId of this.containers.keys()) {
+      if (runId !== this.rootRunId) this.containers.set(runId, []);
+    }
+    this.openTurnParts.clear();
+    this.openToolCalls.clear();
+    this.subAgentParts.clear();
+    this.textPartsById.clear();
+    this.modelCallStarts.clear();
   }
 
   /** Drops a root text message the server restarted under a new id. */
@@ -696,6 +712,12 @@ function applyStatePatch(state: AGUIStreamState, ops: AGUIJsonPatchOp[]): AGUISt
   return next;
 }
 
+/** An answer that only can't be checked yet (`access_check_unavailable`) stays: its frames go on from where they were. */
+const takesBack = (op: AGUIJsonPatchOp): boolean =>
+  op.path === '/answerHidden' &&
+  op.op === 'add' &&
+  (op.value as { reason?: unknown } | null | undefined)?.reason === 'no_longer_accessible';
+
 const PLAN_STATUSES: ReadonlySet<string> = new Set(['pending', 'in_progress', 'completed', 'cancelled']);
 
 /** A `plan` frame's value, or null when it is not one (a newer server's shape is never guessed at). */
@@ -768,6 +790,11 @@ export function createAGUIEventHandler(
   const resolved = (decision: SSEApprovalResolvedEvent) => {
     if (decision.childRunId) childCards.delete(childCardKey(decision));
     callbacks.onApprovalResolved?.(decision);
+  };
+  const artifacts = new Map((resume?.artifacts ?? []).map((card) => [card.artifactId, card]));
+  const presented = (card: SSEArtifactEvent) => {
+    artifacts.set(card.artifactId, card);
+    callbacks.onArtifact?.(card);
   };
   /**
    * The answer as it can be shown without a later frame changing it (`settledAnswerText`): its words as they arrive,
@@ -980,12 +1007,30 @@ export function createAGUIEventHandler(
         const textOps: AGUIJsonPatchOp[] = [];
         for (const op of ops) {
           if (op.op === 'add' && op.path === '/artifacts/-') {
-            if (op.value) callbacks.onArtifact?.(op.value as SSEArtifactEvent);
+            if (op.value) presented(op.value as SSEArtifactEvent);
           } else {
             textOps.push(op);
           }
         }
         if (textOps.length === 0) break;
+        // A source of the running answer was closed: all shown of it goes, its steps, plan and file cards too. The saved answer says why.
+        if (textOps.some(takesBack)) {
+          partsBuilder.takeBack();
+          if (plan) {
+            plan = { ...plan, steps: [], currentTaskId: null };
+            callbacks.onPlan?.(plan);
+          }
+          for (const card of artifacts.values()) callbacks.onArtifact?.({ ...card, lifecycle: 'discarded' });
+          artifacts.clear();
+          // A tool's own progress line may quote what it read.
+          callbacks.onStatus?.({ status: 'calling_llm', message: thinking() });
+          resetText();
+          rawTextReceived = 0;
+          state = { ...applyStatePatch(state, textOps), normalizedAnswer: '', rawLength: 0 };
+          callbacks.onChunk?.({ chunk: '', accumulated: '', citations: state.citations });
+          emitParts();
+          break;
+        }
         // The answer streamer runs behind these frames, so snapshots of the
         // discarded attempt can follow `message_discarded`; the one marked
         // `/discarded` is the first written after it.
@@ -1057,7 +1102,7 @@ export function createAGUIEventHandler(
           const decision = connectResolved(value);
           if (decision) resolved(decision);
         } else if (name === 'artifact') {
-          if (value) callbacks.onArtifact?.(value as SSEArtifactEvent);
+          if (value) presented(value as SSEArtifactEvent);
         } else if (name === 'turn_started') {
           callbacks.onTurnStarted?.((value ?? {}) as { conversationId?: string; userMessageId?: string });
         } else if (name === 'engine_progress') {
@@ -1254,6 +1299,7 @@ export function createAGUIEventHandler(
       ...partsBuilder.exportState(),
       childCards: [...childCards.values()],
       plan,
+      artifacts: [...artifacts.values()],
     }),
     publishView: () => {
       emitParts();

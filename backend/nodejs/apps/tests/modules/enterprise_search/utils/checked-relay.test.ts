@@ -6,13 +6,14 @@ import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/con
 import { resetActiveRunsForTests } from '../../../../src/modules/enterprise_search/utils/active-runs'
 import { CheckedRelay } from '../../../../src/modules/enterprise_search/utils/checked-relay'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
-import { LiveSources } from '../../../../src/modules/agent-harness/projection/live-sources'
+import { LiveSources, TAKE_BACK, type OwnSources } from '../../../../src/modules/agent-harness/projection/live-sources'
+import { RELAYED_EVENT_FIELDS, type StreamRelay } from '../../../../src/modules/enterprise_search/utils/relay-events'
 import { OwnerRecords } from '../../../../src/modules/agent-harness/projection/owner-records'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
-import { appConfig, delta, finalAnswer, flows, RUN, startStream } from '../controller/streaming-flows'
+import { appConfig, asOwnerRequest, delta, finalAnswer, flows, OWNER, RUN, startStream } from '../controller/streaming-flows'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
-import type { TurnStreamExtension } from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-extension'
+import type { LiveAnswerSnapshot, TurnStreamExtension } from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-extension'
 import { DEFAULT_RUN_LIMITS } from '../../../../src/modules/enterprise_search/utils/turn-stream'
 import { settle, type FakeSSEResponse } from '../controller/chat-test-harness'
 
@@ -84,7 +85,7 @@ describe('the sources a running answer names to its asker', () => {
   }
 
   for (const flow of flows) {
-    it(`${flow.name}: a source closed to them before the answer cites it is in no frame, the closing state included; the other one is`, async () => {
+    it(`${flow.name}: a source closed to them before the answer cites it: neither it nor a word after it is in a frame, the closing state included`, async () => {
       open = ['kept']
       const run = await start(flow)
       run.ai.send('TEXT_MESSAGE_CONTENT', delta('Both.'))
@@ -94,12 +95,13 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
       run.ai.finish()
       await run.res.ended
-      expect(citationsOf(run.res)).to.deep.equal([[KEPT, placeOf(2)]])
-      expect(closingState(run.res)).to.deep.equal({ final: true, answer: 'Both.', citations: [KEPT, placeOf(2)] })
+      expect(run.res.eventsOf('STATE_DELTA').map((e) => e.data.delta)).to.deep.equal([[TAKE_BACK]])
+      expect(run.res.eventsOf('STATE_SNAPSHOT')).to.deep.equal([])
+      expect(run.res.eventsOf('RUN_FINISHED')).to.have.length(1)
       expect(run.res.body).to.not.match(/TEXT-lost|NAME-lost|TEXT-step|sourcesRead/)
     })
 
-    it(`${flow.name}: the closing state asks again: what was open as the answer was written may not be any more`, async () => {
+    it(`${flow.name}: the closing state asks again: one lost by then leaves its place empty, and the state is not sent`, async () => {
       const run = await start(flow)
       run.ai.send('STATE_DELTA', numbered('Both.', [KEPT, LOST]))
       await settle(20)
@@ -108,8 +110,8 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
       run.ai.finish()
       await run.res.ended
-      expect(citationsOf(run.res)).to.deep.equal([[KEPT, LOST]])
-      expect(closingState(run.res).citations).to.deep.equal([KEPT, placeOf(2)])
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT, LOST], [KEPT, placeOf(2)]])
+      expect(run.res.eventsOf('STATE_SNAPSHOT')).to.deep.equal([])
     })
 
     it(`${flow.name}: with every source open the frames go on as they came, in order, with one check for a list that repeats`, async () => {
@@ -191,7 +193,8 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.send('STATE_DELTA', numbered('Both.', [KEPT, LOST], { asAgent: true }))
       await settle(20)
       expect(asked).to.deep.equal([['lost']])
-      expect(citationsOf(run.res)).to.deep.equal([[KEPT, placeOf(2)]])
+      // Theirs, and closed to them: the answer ends here.
+      expect(run.res.eventsOf('STATE_DELTA').map((e) => e.data.delta)).to.deep.equal([[TAKE_BACK]])
       run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
       run.ai.finish()
       await run.res.ended
@@ -210,14 +213,14 @@ describe('the sources a running answer names to its asker', () => {
       await run.res.ended
     })
 
-    it(`${flow.name}: the asker's other tabs are told the same sources: one closed as the answer is written is taken back at the end`, async () => {
-      const told: string[][] = []
-      let atEnd: string[] | undefined
+    it(`${flow.name}: the asker's other tabs are told the same: once a source is closed as the answer is written, they have nothing of it at the end`, async () => {
+      const told: LiveAnswerSnapshot[] = []
+      let atEnd: LiveAnswerSnapshot | undefined
       const extension: TurnStreamExtension = {
         respondingAgentView: () => Promise.resolve(undefined),
         runLimits: () => DEFAULT_RUN_LIMITS,
         liveAnswer: () => ({
-          text: ({ citations }) => told.push((citations?.items ?? []).map((c) => c.metadata.recordId)),
+          text: (copy) => told.push(copy),
           done: () => {
             atEnd ??= told.at(-1)
           },
@@ -230,13 +233,13 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.send('TEXT_MESSAGE_CONTENT', delta('Both.'))
       run.ai.send('STATE_DELTA', copy)
       await settle(20)
-      expect(told.at(-1)).to.deep.equal(['kept', 'lost'])
+      expect(told.at(-1)?.citations?.items.map((c) => c.metadata.recordId)).to.deep.equal(['kept', 'lost'])
       open = ['kept']
       run.ai.send('STATE_SNAPSHOT', closing([KEPT, LOST]))
       run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
       run.ai.finish()
       await run.res.ended
-      expect(atEnd).to.deep.equal(['kept'])
+      expect(atEnd).to.deep.include({ answer: '', steps: [], citations: { settledLength: 0, items: [] } })
     })
 
     it(`${flow.name}: a frame in the middle that can't be made is left out, and those after it go`, async () => {
@@ -287,8 +290,8 @@ describe('the sources a running answer names to its asker', () => {
       const warned = sinon.stub(Logger.prototype, 'warn')
       const word = (text: string) => `event: TEXT_MESSAGE_CONTENT\ndata: {"delta":"${text}"}\n\n`
       const written: string[] = []
-      const relay = new CheckedRelay((text) => written.push(text), new LiveSources((ids) => Promise.resolve(new Set(ids)), () => Promise.resolve(new Set())))
-      relay.send(word('Bo') + frame + word('th.'), { read: undefined, asAgent: false })
+      const relay = new CheckedRelay((text) => written.push(text), new LiveSources((ids) => Promise.resolve({ open: new Set(ids), denied: new Set(), deleted: new Set() }), () => Promise.resolve(new Set())))
+      relay.send(word('Bo') + frame + word('th.'), { read: undefined, readSoFar: undefined, asAgent: false })
       const ended = sinon.spy()
       relay.after(ended)
       await relay.written()
@@ -298,4 +301,350 @@ describe('the sources a running answer names to its asker', () => {
       expect(JSON.stringify(warned.args)).to.match(/SyntaxError|TypeError/).and.not.include('TEXT-lost')
     })
   }
+})
+
+describe('a source of a running answer its asker can no longer open', () => {
+  let clock: sinon.SinonFakeTimers
+  /** What the check says: the ids that are closed, that it fails, or nothing at all. */
+  let closed: string[]
+  let answers: 'yes' | 'fails' | 'never'
+  /** Whom `closed` is closed to. */
+  let closedTo: string
+  let asked: string[][]
+  /** Who the check was made for. */
+  let askers: Set<string>
+
+  beforeEach(() => {
+    registerAppUpstreams(appConfig)
+    resetActiveRunsForTests()
+    accessCheckBreakers.reset()
+    closed = []
+    closedTo = String(OWNER)
+    answers = 'yes'
+    asked = []
+    askers = new Set()
+  })
+  afterEach(() => {
+    clock.restore()
+    registerUpstreams({})
+    resetActiveRunsForTests()
+    accessCheckBreakers.reset()
+    sinon.restore()
+  })
+  const fakeClock = () => {
+    clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  }
+
+  const WORDS = ['TEXT_MESSAGE_CONTENT', 'REASONING_MESSAGE_CONTENT', 'TOOL_CALL_START', 'TOOL_CALL_ARGS', 'STATE_DELTA', 'STATE_SNAPSHOT']
+
+  describe('on the turn\'s own stream', () => {
+    const start = async (flow: (typeof flows)[number]) => {
+      const run = await startStream(flow, undefined, (ai) => {
+        ai.replyWith(/\/chat\/records\/access/, ({ body, headers }) => {
+          const ids = (body.recordIds as string[] | undefined) ?? []
+          asked.push(ids)
+          const claims = JSON.parse(Buffer.from((headers.authorization ?? '').split('.')[1] ?? '', 'base64url').toString()) as { userId: string }
+          askers.add(claims.userId)
+          if (answers === 'fails') return { status: 503, body: {} }
+          if (answers === 'never') return { status: 200, body: {}, delayMs: Number.POSITIVE_INFINITY }
+          return { status: 200, body: { accessible: ids.filter((id) => claims.userId !== closedTo || !closed.includes(id)), accessibleUrls: [], unmatchedUrls: [] } }
+        })
+      })
+      asked = []
+      askers.clear()
+      fakeClock()
+      return run
+    }
+    type Run = Awaited<ReturnType<typeof start>>
+    const later = async (ms: number) => {
+      await asOwnerRequest(() => clock.tickAsync(ms))
+      await settle(20)
+    }
+    const reads = async (run: Run, extra: Record<string, unknown> = {}) => {
+      run.ai.send('TOOL_CALL_START', { runId: RUN, toolCallId: 'c1', toolCallName: 'search' })
+      run.ai.send('TOOL_CALL_RESULT', { runId: RUN, toolCallId: 'c1', content: 'Two found', role: 'tool', sourcesRead: { recordIds: ['kept', 'lost'], complete: true, ...extra } })
+      await settle(20)
+    }
+    const speaks = async (run: Run) => {
+      run.ai.send('REASONING_MESSAGE_CONTENT', { runId: RUN, messageId: 'r1', delta: 'MARK-thought' })
+      run.ai.send('TOOL_CALL_START', { runId: RUN, toolCallId: 'c2', toolCallName: 'search', displayName: 'MARK-name' })
+      run.ai.send('TOOL_CALL_ARGS', { runId: RUN, toolCallId: 'c2', delta: '{"q":"MARK-input"}' })
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('MARK-word'))
+      run.ai.send('STATE_DELTA', { runId: RUN, delta: [{ op: 'replace', path: '/normalizedAnswer', value: 'MARK-state (lost)' }] })
+      run.ai.send('STATE_SNAPSHOT', { runId: RUN, snapshot: { final: true, answer: 'MARK-snapshot (lost)', citations: [] } })
+      await settle(20)
+    }
+    const marks = (run: Run) => [...new Set(run.res.body.match(/MARK-\w+/g) ?? [])]
+    const saidAll = (run: Run) => {
+      expect(marks(run)).to.include.members(['MARK-thought', 'MARK-name', 'MARK-input', 'MARK-word', 'MARK-state'])
+      expect(run.res.eventsOf('STATE_SNAPSHOT')).to.have.length(1)
+    }
+    const ends = async (run: Run) => {
+      run.ai.send('RUN_FINISHED', finalAnswer('Saved.'))
+      run.ai.finish()
+      await later(6000)
+      await run.res.ended
+    }
+
+    for (const flow of flows) {
+      for (const [wait, when] of [[2400, '3 s'], [59_400, 'a minute']] as const) {
+        it(`${flow.name}: read and never cited, lost 0.6 s after a check passed: not one word goes out ${when} after the result`, async () => {
+          const run = await start(flow)
+          await reads(run)
+          await later(600)
+          const atResult = [...asked]
+          closed = ['lost']
+          await later(wait)
+          await speaks(run)
+          await later(5000)
+          expect(marks(run)).to.deep.equal([])
+          // By itself, for the two states of the answer that repeat all of it.
+          expect(run.res.eventsOf('STATE_DELTA').map((e) => e.data.delta)).to.deep.equal([[TAKE_BACK]])
+          expect(run.res.eventsOf('STATE_SNAPSHOT')).to.deep.equal([])
+          await ends(run)
+          expect(atResult, 'one check of all of them, at the result').to.deep.equal([['kept', 'lost']])
+          // The end is the saved answer, as the chat judges it.
+          expect(run.res.eventsOf('RUN_FINISHED')).to.have.length(1)
+          expect(run.res.body).to.include('Saved.').and.not.include('MARK-')
+        })
+      }
+
+      it(`${flow.name}: nothing lost: the same words in the same order, however long the first one takes, with one more check for it`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        await later(3000)
+        await speaks(run)
+        expect(asked).to.have.length(3)
+        expect(run.res.events().map((e) => e.event).filter((type) => WORDS.includes(type))).to.deep.equal([
+          'TOOL_CALL_START', 'REASONING_MESSAGE_CONTENT', 'TOOL_CALL_START', 'TOOL_CALL_ARGS', 'TEXT_MESSAGE_CONTENT', 'STATE_DELTA', 'STATE_SNAPSHOT',
+        ])
+        expect(run.res.body).to.not.include('sourcesRead')
+        await ends(run)
+        const ids = asked.length
+        await later(60_000)
+        expect(asked.length, 'nothing is asked once the stream has ended').to.equal(ids)
+      })
+
+      for (const [how, what] of [['fails', 'fails'], ['never', 'hangs holds the words for its limit, and']] as const) {
+        it(`${flow.name}: a check that ${what} silences nothing`, async () => {
+          const run = await start(flow)
+          await reads(run)
+          await later(3000)
+          answers = how
+          await speaks(run)
+          if (how === 'never') expect(marks(run)).to.deep.equal([])
+          await later(5000)
+          saidAll(run)
+          answers = 'yes'
+          await ends(run)
+        })
+      }
+
+      it(`${flow.name}: cited, then 30 s without a frame: its place is empty within one interval, and no word follows`, async () => {
+        const run = await start(flow)
+        run.ai.send('STATE_DELTA', numbered('Both.', [KEPT, LOST]))
+        await settle(20)
+        closed = ['lost']
+        await later(5000)
+        expect(citationsOf(run.res)).to.deep.equal([[KEPT, LOST], [KEPT, placeOf(2)]])
+        const asks = asked.length
+        await later(25_000)
+        expect(asked.length, 'a lost answer is not asked about').to.equal(asks)
+        await speaks(run)
+        expect(marks(run)).to.deep.equal([])
+        await ends(run)
+      })
+
+      it(`${flow.name}: every kind of frame after the loss: the page is told to take back what it shows, then come the stream's life and the saved end alone`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        await later(1000)
+        await speaks(run)
+        saidAll(run)
+        const from = run.res.events().length
+        closed = ['lost']
+        await later(5000)
+        const all: Array<[string, Record<string, unknown>]> = [
+          ['STEP_STARTED', { stepName: 'sub_agent:MARK-role' }],
+          ['RUN_STARTED', { runId: 'child', parentRunId: RUN, threadId: 'MARK-thread' }],
+          ['RUN_FINISHED', { runId: 'child', parentRunId: RUN, result: { answer: 'MARK-child' } }],
+          ['RUN_ERROR', { runId: 'child', parentRunId: RUN, message: 'MARK-child' }],
+          ['STEP_FINISHED', { stepName: 'sub_agent:MARK-role' }],
+          ['TEXT_MESSAGE_START', { runId: RUN, messageId: 'MARK-m', role: 'assistant' }],
+          ['TEXT_MESSAGE_CONTENT', delta('MARK-word')],
+          ['TEXT_MESSAGE_END', { runId: RUN, messageId: 'MARK-m' }],
+          ['REASONING_START', { runId: RUN, messageId: 'MARK-r' }],
+          ['REASONING_MESSAGE_START', { runId: RUN, messageId: 'MARK-r', role: 'reasoning' }],
+          ['REASONING_MESSAGE_CONTENT', { runId: RUN, messageId: 'MARK-r', delta: 'MARK-thought' }],
+          ['REASONING_MESSAGE_END', { runId: RUN, messageId: 'MARK-r' }],
+          ['REASONING_END', { runId: RUN, messageId: 'MARK-r' }],
+          ['TOOL_CALL_START', { runId: RUN, toolCallId: 'c3', toolCallName: 'search', displayName: 'MARK-name' }],
+          ['TOOL_CALL_ARGS', { runId: RUN, toolCallId: 'c3', delta: '{"file":"MARK-file.txt"}', argsSummary: 'MARK-input', argsPreview: 'MARK-input' }],
+          ['TOOL_CALL_END', { runId: RUN, toolCallId: 'c3' }],
+          ['TOOL_CALL_RESULT', { runId: RUN, toolCallId: 'c3', role: 'tool', content: 'MARK-result', resultSummary: 'MARK-result' }],
+          ['STATE_SNAPSHOT', { runId: RUN, snapshot: { status: 'running', current_tool: 'MARK-tool', goal_description: 'MARK-goal' } }],
+          ['STATE_DELTA', { runId: RUN, delta: [{ op: 'replace', path: '/normalizedAnswer', value: 'MARK-state' }, { op: 'replace', path: '/rawLength', value: 10 }, { op: 'replace', path: '/confidence', value: 'MARK-high' }] }],
+          ['STATE_DELTA', { runId: RUN, delta: [{ op: 'replace', path: '/citations', value: [cite('MARK-kept', 1)] }] }],
+          ['STATE_DELTA', { runId: RUN, delta: [{ op: 'add', path: '/artifacts/-', value: { fileName: 'MARK-file' } }] }],
+          ...['ask_user_question', 'message_discarded', 'tool_unavailable', 'tools_unavailable', 'artifact', 'retrieval_context', 'run_usage', 'conversation_title', 'follow_up_questions'].map(
+            (name): [string, Record<string, unknown>] => ['CUSTOM', { runId: RUN, name, value: { messageId: 'MARK-m', text: 'MARK-custom' } }],
+          ).filter(([, data]) => data.name !== 'ask_user_question'),
+          // Its card is saved with the answer, which the chat judges.
+          ['CUSTOM', { runId: RUN, name: 'ask_user_question', value: { questions: [] } }],
+          ['status', { status: 'retrying', message: 'MARK-status' }],
+          ['HEARTBEAT', {}],
+          ['STATE_SNAPSHOT', { runId: RUN, snapshot: { final: true, answer: 'MARK-snapshot', citations: [cite('MARK-kept', 1)], parts: [{ type: 'text', content: 'MARK-part' }] } }],
+        ]
+        const kinds = new Set(all.map(([type]) => type))
+        expect([...RELAYED_EVENT_FIELDS.keys()].filter((type) => !kinds.has(type)), 'every kind the relay knows is here').to.deep.equal([])
+        for (const [type, data] of all) run.ai.send(type, data)
+        await settle(20)
+        await ends(run)
+        const after = run.res.events().slice(from).filter((e) => e.event !== 'HEARTBEAT')
+        expect(after.map((e) => e.event)).to.deep.equal(['STATE_DELTA', 'RUN_FINISHED'])
+        expect((after[0]!.data.delta as unknown[]).at(-1)).to.deep.equal(TAKE_BACK)
+        expect(run.res.events().slice(from).some((e) => e.event === 'HEARTBEAT')).to.equal(true)
+        expect(JSON.stringify(after)).to.not.include('MARK-')
+        expect(JSON.stringify(after)).to.include('Saved.')
+      })
+
+      for (const isCited of [true, false]) {
+        it(`${flow.name}: ${isCited ? 'cited' : 'read and never cited'}, then no frame: the asker's other tabs have nothing of it within one interval`, async () => {
+          const told: LiveAnswerSnapshot[] = []
+          sinon.stub(conversationExtensions().turns, 'streamFor').returns({
+            respondingAgentView: () => Promise.resolve(undefined),
+            runLimits: () => DEFAULT_RUN_LIMITS,
+            liveAnswer: () => ({ text: (copy) => told.push(copy), done: () => undefined }),
+          })
+          const run = await start(flow)
+          await reads(run)
+          if (isCited) run.ai.send('STATE_DELTA', numbered('MARK-state', [KEPT, LOST]))
+          run.ai.send('TEXT_MESSAGE_CONTENT', delta('MARK-word'))
+          await settle(20)
+          expect(JSON.stringify(told.at(-1))).to.include('MARK-word')
+          const before = told.length
+          closed = ['lost']
+          await later(5000)
+          expect(told.length, 'told once').to.equal(before + 1)
+          expect(told.at(-1)).to.deep.include({ answer: '', steps: [] })
+          expect(told.at(-1)!.citations?.items ?? []).to.deep.equal([])
+          await ends(run)
+          expect(JSON.stringify(told.slice(before))).to.not.include('MARK')
+        })
+      }
+
+      it(`${flow.name}: what a service agent read stops nothing, and nothing is asked`, async () => {
+        closed = ['kept', 'lost']
+        const run = await start(flow)
+        await reads(run, { asAgent: true })
+        await later(20_000)
+        await speaks(run)
+        expect(asked.flat()).to.deep.equal([])
+        saidAll(run)
+        await ends(run)
+      })
+
+      it(`${flow.name}: a source closed to someone else stops nothing: it is asked for the asker alone`, async () => {
+        closedTo = 'someone else'
+        closed = ['kept', 'lost']
+        const run = await start(flow)
+        await reads(run)
+        await later(20_000)
+        await speaks(run)
+        expect([...askers]).to.deep.equal([String(OWNER)])
+        saidAll(run)
+        await ends(run)
+      })
+
+      it(`${flow.name}: its stream is told what the run was given, and stops asking when it ends`, async () => {
+        const given = sinon.spy(CheckedRelay.prototype, 'given')
+        const close = sinon.spy(CheckedRelay.prototype, 'close')
+        const run = await start(flow)
+        expect(given.callCount).to.equal(1)
+        expect(close.callCount).to.equal(0)
+        await ends(run)
+        expect(close.called).to.equal(true)
+      })
+    }
+  })
+
+  describe('one relay by itself', () => {
+    const none = { read: undefined, readSoFar: undefined, asAgent: false }
+    const frame = (type: string, body: Record<string, unknown>) => `event: ${type}\ndata: ${JSON.stringify({ type, ...body })}\n\n`
+    const word = (text: string) => frame('TEXT_MESSAGE_CONTENT', { delta: text })
+    const relayOf = () => {
+      fakeClock()
+      const written: string[] = []
+      const deleted: string[] = []
+      const check = (ids: readonly string[]): Promise<OwnSources> => {
+        asked.push([...ids])
+        const denied = ids.filter((id) => closed.includes(id))
+        return Promise.resolve({ open: new Set(ids.filter((id) => !denied.includes(id))), denied: new Set(denied), deleted: new Set(denied.filter((id) => deleted.includes(id))) })
+      }
+      const relay = new CheckedRelay((text) => written.push(text), new LiveSources(check))
+      return { relay, written, deleted, send: (text: string, said: Partial<Pick<StreamRelay, 'readSoFar'>> = {}) => relay.send(text, { ...none, ...said }) }
+    }
+
+    it('what the run was given as history counts, before its first word', async () => {
+      closed = ['old']
+      const { relay, written, send } = relayOf()
+      relay.given({ recordIds: ['old'], complete: true })
+      send(word('So'))
+      await clock.tickAsync(60_000)
+      expect(written).to.deep.equal([frame('STATE_DELTA', { delta: [TAKE_BACK] })])
+      relay.close()
+    })
+
+    it('a source picked as a filter counts once it is closed, not once it is deleted', async () => {
+      for (const isDeleted of [true, false]) {
+        closed = ['app']
+        const { relay, written, deleted, send } = relayOf()
+        if (isDeleted) deleted.push('app')
+        relay.given({ recordIds: [], picked: ['app'], unopened: ['never'], read: ['seen'], mayLack: ['seen'], complete: true })
+        send(word('So'))
+        await clock.tickAsync(6000)
+        expect(asked.at(-1)).to.deep.equal(['app'])
+        expect(written).to.deep.equal(isDeleted ? [word('So')] : [frame('STATE_DELTA', { delta: [TAKE_BACK] })])
+        relay.close()
+        clock.restore()
+      }
+    })
+
+    it('once lost, the stream still says that it lives and that its run failed, without the failure\'s own words', async () => {
+      const { relay, written, send } = relayOf()
+      closed = ['a']
+      send('', { readSoFar: { recordIds: ['a'], complete: true } })
+      send(frame('TOOL_CALL_RESULT', { content: 'Seen before' }), { readSoFar: { recordIds: ['a'], complete: true } })
+      await clock.tickAsync(1)
+      written.length = 0
+      send(frame('HEARTBEAT', {}) + frame('RUN_ERROR', { runId: 'child', parentRunId: 'root', message: 'MARK' }) + word('MARK'))
+      send(frame('RUN_ERROR', { runId: 'root', code: 'provider_error', message: 'MARK', details: { a: 'MARK' } }))
+      await relay.written()
+      const out = written.join('')
+      expect(out).to.not.include('MARK').and.not.include('child')
+      expect(out.match(/^event: \w+/gm)).to.deep.equal(['event: HEARTBEAT', 'event: RUN_ERROR'])
+      expect(out).to.include('"code":"provider_error"')
+      relay.close()
+    })
+
+    it('an answer that rests on nothing asks nothing and sets no timer; its end leaves none behind; another answer of the chat goes on', async () => {
+      const { relay, written, send } = relayOf()
+      send(word('So'))
+      relay.given(undefined)
+      await clock.tickAsync(60_000)
+      expect([asked.length, clock.countTimers()]).to.deep.equal([0, 0])
+      closed = ['a']
+      const other = new CheckedRelay(() => undefined, new LiveSources((ids) => Promise.resolve({ open: new Set(), denied: new Set(ids), deleted: new Set() })))
+      other.given({ recordIds: ['a'], complete: true })
+      await clock.tickAsync(1)
+      send(word(' on'))
+      expect(written).to.deep.equal([word('So'), word(' on')])
+      send('', none)
+      relay.given({ recordIds: ['b'], complete: true })
+      await clock.tickAsync(1)
+      expect(clock.countTimers()).to.equal(1)
+      relay.close()
+      expect(clock.countTimers()).to.equal(0)
+    })
+  })
 })

@@ -504,6 +504,9 @@ const askAccess = async (
  *
  * With `placeholders`, a placeholder folder the viewer may browse counts as readable (what a
  * source picker offers); `known` must then not be shared with a check made without it.
+ *
+ * With `display` alone the answers are verdicts, but the breaker is treated the same way: for a check repeated on a
+ * timer, whose failures must not hide what others read.
  */
 export const readableRecordIds = async (
   appConfig: AppConfig,
@@ -512,7 +515,7 @@ export const readableRecordIds = async (
   webUrls: string[] = [],
   known: Readable = newReadable(),
   timeoutMs = 15000,
-  opts: { provenance?: boolean } = {},
+  opts: { provenance?: boolean; display?: boolean } = {},
   placeholders = false,
 ): Promise<Readable> => {
   // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
@@ -592,7 +595,7 @@ const askReadable = async (
   webUrls: string[],
   known: Readable,
   timeoutMs: number,
-  opts: { provenance?: boolean },
+  opts: { provenance?: boolean; display?: boolean },
   placeholders: boolean,
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
@@ -628,7 +631,7 @@ const askReadable = async (
     known.deadline ?? Number.POSITIVE_INFINITY,
   );
   if (known.askNoOne === true || deadline <= Date.now()) return giveUp();
-  const display = opts.provenance === true;
+  const display = opts.provenance === true || opts.display === true;
   const breaker = accessCheckBreakers.for(viewer.orgId);
   if (display && !breaker.isClosed()) return giveUp();
   const ticket = display ? undefined : breaker.allow();
@@ -763,7 +766,7 @@ const askReadable = async (
           ? 'refused'
           : 'failed';
     if (display) {
-      logger.info('Viewer provenance read skipped', { outcome });
+      logger.info('Viewer display read skipped', { outcome });
       return giveUp();
     }
     logger.error('Viewer access check failed; redacting every source', {

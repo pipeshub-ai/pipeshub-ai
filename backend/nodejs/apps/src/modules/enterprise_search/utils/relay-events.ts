@@ -183,6 +183,8 @@ export class StreamRelay {
   private readonly deltas = new Map<string, AnswerDeltaState>();
   /** What the last closing state said its run read (`sourcesRead`), which no frame carries on. */
   read: unknown;
+  /** What a frame before it said the run read so far (`sourcesRead` beside its fields), which none carries on either. */
+  readSoFar: unknown;
   /** The run reads as a service agent, which its answer's frames say and none carries on. */
   asAgent = false;
 
@@ -202,6 +204,8 @@ export class StreamRelay {
       return '';
     }
     if (!isPlain(parsed)) return '';
+    if (eventType !== 'STATE_SNAPSHOT' && parsed.sourcesRead !== undefined)
+      this.readSoFar = parsed.sourcesRead;
     const frame: Frame = { type: eventType };
     for (const [key, value] of Object.entries(parsed)) {
       if (key !== 'type' && fields.has(key)) frame[key] = value;

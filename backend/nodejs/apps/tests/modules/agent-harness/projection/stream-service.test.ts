@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { InMemoryJournalTail } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-tail';
@@ -10,7 +11,10 @@ import { HarnessRun } from '../../../../src/modules/agent-harness/domain/executi
 import { JournalEvent } from '../../../../src/modules/agent-harness/domain/journal';
 import { SessionErasedError } from '../../../../src/modules/agent-harness/domain/errors';
 import { AguiFrame } from '../../../../src/modules/agent-harness/projection/frames';
-import { FrameSink, RunStreamService } from '../../../../src/modules/agent-harness/projection/stream-service';
+import { FrameSink, RunStreamService, StreamHandle } from '../../../../src/modules/agent-harness/projection/stream-service';
+import { TAKE_BACK, type OwnSources } from '../../../../src/modules/agent-harness/projection/live-sources';
+import { sourcesGivenBy, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { OwnRunViews } from '../../../../src/modules/agent-harness/application/own-answers';
 import { parseStreamId } from '../../../../src/modules/agent-harness/projection/stream-id';
 import {
   GoldenJournal,
@@ -74,9 +78,17 @@ class Sink implements FrameSink {
     return this.writes >= this.congestAfter ? this.unsent : 0;
   }
   frames(): AguiFrame[] {
-    return parseSse(this.body).map((f) => f.frame);
+    // Without the comments that keep the connection open.
+    return parseSse(this.body.replace(/^:.*\n\n/gm, '')).map((f) => f.frame);
   }
 }
+
+/** What a check says of `asked` when `can` are the ones that can be opened. */
+const saidOf = (asked: readonly string[], can: readonly string[]): OwnSources => ({
+  open: new Set(asked.filter((id) => can.includes(id))),
+  denied: new Set(asked.filter((id) => !can.includes(id))),
+  deleted: new Set(),
+});
 
 /** A run whose journal grows as the test commits, with a LiveBus the "worker" publishes to. */
 class World {
@@ -103,8 +115,12 @@ class World {
   readonly hidden = sinon.stub().resolves(false);
   /** Which sources of a running answer its actor can open now: all of them, unless a test says otherwise. */
   readonly openNow = sinon
-    .stub<[{ orgId: string; userId: string; recordIds: readonly string[] }], Promise<ReadonlySet<string>>>()
-    .callsFake(({ recordIds }) => Promise.resolve(new Set(recordIds)));
+    .stub<[{ orgId: string; userId: string; recordIds: readonly string[] }], Promise<OwnSources>>()
+    .callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds)));
+  /** Runs whose journal can't be read now. */
+  readonly unreadable = new Set<string>();
+  /** The rule itself in place of `hidden`, where a test has the request a job belongs to. */
+  ownRuns: OwnRunViews | undefined;
   /** The session was erased: every event of the run is a tombstone. */
   erased = false;
   /** A stream service over the same journal, tail and bus that has read nothing yet: another Node. */
@@ -132,6 +148,7 @@ class World {
       readRun: (_org: string, runId: string, after: number, limit: number) => {
         const page = this.visible.filter((e) => e.runId === runId && e.seq > after).slice(0, limit);
         this.storeReads += 1;
+        if (this.unreadable.has(runId)) return Promise.reject(new Error('down'));
         // As the sealed journal answers a tombstone (E7).
         if (this.erased && page.length > 0) return Promise.reject(new SessionErasedError());
         for (const event of page) {
@@ -170,7 +187,7 @@ class World {
         logger: this.log.logger,
         sharedCitations: new SharedCitationService(this.records, this.log.logger),
         sharedArtifacts: new SharedArtifactService(this.artifacts, this.log.logger),
-        ownRuns: { hidden: this.hidden },
+        ownRuns: this.ownRuns ?? { hidden: this.hidden },
         ownSources: (asked) => this.openNow(asked),
         ownBrought: () => Promise.resolve(new Set()),
       });
@@ -838,7 +855,7 @@ describe('agent-harness projection: RunStreamService', () => {
   describe('what the asker of a running answer can open of its sources, asked before a frame names them', () => {
     const cited = [recordCitation('rec-open', 1), recordCitation('rec-lost', 2), webCitation(3)];
     const only = (...ids: string[]) => ({ recordIds }: { recordIds: readonly string[] }) =>
-      Promise.resolve(new Set(recordIds.filter((id) => ids.includes(id))));
+      Promise.resolve(saidOf(recordIds, ids));
     const open = (world: World, sink: Sink) => world.service.open({ run: world.run, audience: 'owner', title: world.journal.query }, sink);
     /** The worker's run with `cited` on the first delta of its answer. */
     const runCiting = async (world: World, before?: () => void): Promise<void> => {
@@ -864,29 +881,32 @@ describe('agent-harness projection: RunStreamService', () => {
         .filter((f) => f.type === 'STATE_DELTA')
         .flatMap((f) => (f['delta'] as Array<Record<string, unknown>>).filter((op) => op['path'] === '/citations').map((op) => op['value']));
 
-    it('one lost before it is cited is in no frame; the others, and the words, are', async () => {
+    it('one lost before it is cited: neither it nor a word of the answer is in a frame', async () => {
       const world = new World('agent_quick_tool_call', 3, true, cited, []);
       world.openNow.callsFake(only('rec-open'));
       const sink = new Sink();
       const handle = open(world, sink);
       await runCiting(world);
       await handle.done;
-      expect(named(sink)[0]).to.deep.equal([cited[0], { chunkIndex: 2, unavailable: true }, cited[2]]);
+      // The end empties the client's copy, as for any answer the chat hides; the saved one follows it.
+      expect(named(sink)).to.deep.equal([[]]);
       for (const leak of leaksOf('rec-lost')) expect(sink.body).to.not.include(leak);
-      expect(sink.body).to.include('NAME-rec-open');
-      expect(text(sink.frames())).to.include('25 days');
+      expect(text(sink.frames())).to.not.include('25 days');
+      expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
       expect(world.openNow.firstCall.args[0]).to.deep.equal({ orgId: 'org-1', userId: 'user-1', recordIds: ['rec-open', 'rec-lost'] });
     });
 
-    it('one lost after it was cited is not in the closing state, which asks again', async () => {
+    it('one lost after it was cited is not in the closing state, which asks again and repeats no word', async () => {
       const world = new World('agent_quick_tool_call', 3, true, cited, []);
       const sink = new Sink();
       const handle = open(world, sink);
       await runCiting(world, () => world.openNow.callsFake(only('rec-open')));
       await handle.done;
       expect(named(sink)[0]).to.deep.equal(cited);
+      expect(named(sink).slice(-2)).to.deep.equal([cited, []]);
       const last = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT').at(-1)!['snapshot'] as Record<string, unknown>;
-      expect(last['citations']).to.deep.equal([cited[0], { chunkIndex: 2, unavailable: true }, cited[2]]);
+      expect(last['answer']).to.equal('');
+      expect(JSON.stringify(last)).to.not.include('25 days');
     });
 
     it('a file or a record the asker sends while a service agent answers is asked about for them', async () => {
@@ -912,7 +932,7 @@ describe('agent-harness projection: RunStreamService', () => {
         world.commit(Number.MAX_SAFE_INTEGER);
         await handle.done;
         const last = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT').at(-1)!['snapshot'] as Record<string, unknown>;
-        expect(last['citations'], JSON.stringify(sent)).to.deep.equal([cited[0], isShown ? cited[1] : { chunkIndex: 2, unavailable: true }, cited[2]]);
+        expect(last['citations'], JSON.stringify(sent)).to.deep.equal(isShown ? cited : []);
       }
     });
 
@@ -932,7 +952,7 @@ describe('agent-harness projection: RunStreamService', () => {
       let slow = false;
       world.openNow.callsFake(async ({ recordIds }) => {
         if (slow) await new Promise((resolve) => setTimeout(resolve, 800));
-        return new Set(recordIds);
+        return saidOf(recordIds, recordIds);
       });
       const sink = new Sink();
       const handle = open(world, sink);
@@ -966,6 +986,785 @@ describe('agent-harness projection: RunStreamService', () => {
       const sink = new Sink();
       await open(world, sink).done;
       for (const leak of leaksOf('rec-lost')) expect(sink.body).to.not.include(leak);
+    });
+  });
+
+  describe('a source a running answer rests on that its asker can no longer open', () => {
+    const CITATIONS = 'x.pipeshub.citations.recorded';
+    const READ = 18;
+    const ANSWERED = 22;
+    let clock: sinon.SinonFakeTimers;
+    let closed: string[];
+    let sinks: StreamHandle[];
+    beforeEach(() => {
+      closed = [];
+      sinks = [];
+      clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    });
+    afterEach(() => {
+      for (const handle of sinks) handle.close();
+      clock.restore();
+    });
+    const later = async (ms: number) => {
+      await clock.tickAsync(ms);
+      await settle();
+    };
+    /** The run's search records what it read in the event after its result. */
+    const reading = (data: Record<string, unknown> = {}) => {
+      const world = new World('agent_quick_tool_call');
+      const at = world.journal.events.findIndex((e) => e.seq === READ);
+      world.journal.events[at] = { ...world.journal.events[at]!, type: CITATIONS, data: { callId: 'call-search', knownRecordIds: ['rec-read'], ...data } };
+      world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds.filter((id) => !closed.includes(id)))));
+      return world;
+    };
+    const open = (world: World, over: Partial<Parameters<RunStreamService['open']>[0]> = {}) => {
+      const sink = new Sink();
+      const handle = world.service.open({ run: world.run, audience: 'owner', title: world.journal.query, ...over }, sink);
+      sinks.push(handle);
+      return { sink, handle };
+    };
+    const speaks = async (world: World) => {
+      for (const { frame } of world.journal.live.filter((d) => d.frame.kind === 'text_delta')) world.bus.publish(frame);
+      await settle();
+    };
+    const WORDS = /You get 25|paid leave a year/;
+
+    for (const [wait, when] of [[2400, '3 s'], [59_400, 'a minute']] as const) {
+      it(`read and never cited, lost 0.6 s after a check passed: no word goes out ${when} after the result, nor in the closing state`, async () => {
+        const world = reading();
+        const { sink, handle } = open(world);
+        world.commit(READ);
+        await later(600);
+        expect(world.openNow.lastCall.args[0].recordIds).to.deep.equal(['rec-read']);
+        closed = ['rec-read'];
+        await later(wait);
+        await speaks(world);
+        world.commit(26);
+        await later(6000);
+        expect(sink.body).to.not.match(WORDS);
+        expect(sink.body).to.not.include('/normalizedAnswer');
+        world.commit(Number.MAX_SAFE_INTEGER);
+        await later(6000);
+        await handle.done;
+        const frames = sink.frames();
+        for (const { snapshot } of frames.filter((f) => f.type === 'STATE_SNAPSHOT') as unknown as Array<{ snapshot: unknown }>)
+          expect(JSON.stringify(snapshot)).to.not.match(WORDS);
+        // The end is the saved answer, as the chat judges it.
+        expect(frames.at(-1)!.type).to.equal('RUN_FINISHED');
+        expect(JSON.stringify(frames.at(-1)!['result'])).to.include('The answer [1] [2].');
+      });
+    }
+
+    it('cited, then 30 s without a frame: its place is empty within one interval, and no word follows', async () => {
+      const world = new World('agent_quick_tool_call');
+      world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds.filter((id) => !closed.includes(id)))));
+      const { sink } = open(world);
+      world.commit(READ);
+      const [first, second] = world.journal.live.filter((d) => d.frame.kind === 'text_delta');
+      const cited = [recordCitation('rec-open', 1), recordCitation('rec-lost', 2)];
+      world.bus.publish({ ...first!.frame, data: { ...first!.frame.data, answer: 'So far [1]', citations: cited } });
+      await settle();
+      expect(sink.body).to.include('NAME-rec-lost');
+      closed = ['rec-lost'];
+      const from = sink.body.length;
+      await later(5000);
+      const asked = world.openNow.callCount;
+      const frames = parseSse(sink.body.slice(from)).map((f) => f.frame);
+      expect(frames.map((f) => f['delta'])).to.deep.equal([[{ op: 'replace', path: '/citations', value: [cited[0], { chunkIndex: 2, unavailable: true }] }, TAKE_BACK]]);
+      const said = sink.body.length;
+      await later(25_000);
+      world.bus.publish(second!.frame);
+      await later(1000);
+      expect(sink.body.slice(said)).to.not.match(/event: (?!HEARTBEAT)/);
+      expect(world.openNow.callCount, 'a lost answer is not asked about').to.equal(asked);
+    });
+
+    it('what the model asks of a tool goes out while nothing is lost, and no more after the loss', async () => {
+      for (const lost of [false, true]) {
+        closed = [];
+        const world = reading();
+        // Its second reply asks a tool again: the events of its first one, up to the call's start, with another input.
+        const message = JSON.stringify({ text: '', toolCalls: [{ id: 'call-2', name: 'goldendocs__search_docs', args: { query: 'MARK-input' } }] });
+        const messageRef = {
+          ref: `inline:${Buffer.from(message).toString('base64')}`,
+          hash: `sha256:${createHash('sha256').update(message).digest('hex')}`,
+          size: Buffer.byteLength(message),
+        };
+        const again = world.journal.events
+          .filter((e) => e.seq >= 12 && e.seq <= 15)
+          .map((e) => ({
+            ...e,
+            seq: e.seq + 10,
+            data: {
+              ...(JSON.parse(JSON.stringify(e.data).replaceAll('call-search', 'call-2').replaceAll('paid leave', 'MARK-input').replaceAll('t1.0', 't2.0')) as Record<string, unknown>),
+              ...(e.type === 'model.response' && { messageRef }),
+            },
+          }));
+        world.journal.events.splice(world.journal.events.findIndex((e) => e.seq === ANSWERED), world.journal.events.length, ...again);
+        const { sink } = open(world);
+        world.commit(READ);
+        if (lost) closed = ['rec-read'];
+        await later(5000);
+        world.commit(25);
+        await later(1000);
+        expect(sink.body.includes('MARK-input'), `lost: ${String(lost)}`).to.equal(!lost);
+      }
+    });
+
+    it('nothing lost: every word once and in order, whenever the first one comes', async () => {
+      const world = reading();
+      const { sink, handle } = open(world);
+      world.commit(READ);
+      await later(60_000);
+      await speaks(world);
+      world.commit(Number.MAX_SAFE_INTEGER);
+      await handle.done;
+      expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
+      const asked = world.openNow.callCount;
+      await later(60_000);
+      expect(world.openNow.callCount, 'nothing is asked once the stream has ended').to.equal(asked);
+    });
+
+    for (const how of ['fails', 'hangs'] as const) {
+      it(`a check that ${how} silences nothing`, async () => {
+        const world = reading();
+        const { sink } = open(world);
+        world.commit(READ);
+        await later(3000);
+        if (how === 'fails') world.openNow.rejects(new Error('down'));
+        else world.openNow.returns(new Promise(() => undefined));
+        await speaks(world);
+        if (how === 'hangs') expect(sink.body).to.not.match(WORDS);
+        await later(5000);
+        expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
+      });
+    }
+
+    it('what the run was given as history counts from its start', async () => {
+      const world = new World('agent_quick_final_answer');
+      world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, [])));
+      const { sink, handle } = open(world, { run: { ...world.run, sourcesGiven: { recordIds: ['rec-old'], complete: true } } as HarnessRun });
+      await world.runWorker();
+      await later(6000);
+      await handle.done;
+      expect(text(sink.frames())).to.equal('');
+      expect(world.openNow.firstCall.args[0].recordIds).to.deep.equal(['rec-old']);
+    });
+
+    it('what a service agent read stops nothing, and nothing is asked', async () => {
+      closed = ['rec-read'];
+      const world = reading({ asAgent: true });
+      const { sink } = open(world);
+      world.commit(READ);
+      await later(20_000);
+      await speaks(world);
+      expect(world.openNow.callCount).to.equal(0);
+      expect(sink.body).to.match(WORDS);
+    });
+
+    it('a source closed to someone else stops nothing: it is asked for the asker alone', async () => {
+      const world = reading();
+      world.openNow.callsFake(({ userId, recordIds }) => Promise.resolve(saidOf(recordIds, userId === 'user-1' ? recordIds : [])));
+      const { sink } = open(world);
+      world.commit(READ);
+      await later(20_000);
+      await speaks(world);
+      expect(new Set(world.openNow.args.map(([asked]) => asked.userId))).to.deep.equal(new Set(['user-1']));
+      expect(sink.body).to.match(WORDS);
+    });
+
+    it('a reload and a second tab during the silence show nothing written since, nor before', async () => {
+      const world = reading();
+      const first = open(world);
+      world.commit(READ);
+      await later(100);
+      await speaks(world);
+      expect(first.sink.body).to.match(WORDS);
+      const cut = parseSse(first.sink.body).at(-1)!.id!;
+      closed = ['rec-read'];
+      world.commit(ANSWERED + 1);
+      await later(5000);
+      const again = [open(world), open(world, { lastEventId: cut })];
+      await later(6000);
+      for (const { sink } of again) expect(sink.body).to.not.match(WORDS);
+      await speaks(world);
+      for (const { sink } of again) expect(sink.body).to.not.match(WORDS);
+    });
+
+    describe('opened again while the check of its sources can not be made', () => {
+      const all = ({ recordIds }: { recordIds: readonly string[] }) => Promise.resolve(saidOf(recordIds, recordIds));
+      const marks = (sink: Sink) =>
+        sink
+          .frames()
+          .flatMap((f) => (f.type === 'STATE_DELTA' ? (f['delta'] as Array<Record<string, unknown>>) : []))
+          .filter((op) => op['path'] === '/answerHidden');
+      const SAID = { op: 'add', path: '/answerHidden', value: { redacted: true, reason: 'access_check_unavailable' } };
+      const breaks = {
+        fails: (world: World) => world.openNow.rejects(new Error('down')),
+        hangs: (world: World) => world.openNow.returns(new Promise(() => undefined)),
+        'gives no answer': (world: World) => world.openNow.resolves({ open: new Set(), denied: new Set() }),
+      };
+      /** A first tab that shows words, and what the check does from then on. */
+      const spoken = async (how: keyof typeof breaks) => {
+        const world = reading();
+        const first = open(world);
+        world.commit(READ);
+        await later(100);
+        await speaks(world);
+        expect(first.sink.body).to.match(WORDS);
+        breaks[how](world);
+        return { world, first };
+      };
+
+      for (const how of ['fails', 'hangs', 'gives no answer'] as const) {
+        it(`${how}: a reload and a second tab say so and show nothing, then all of it once the check answers`, async () => {
+          const { world, first } = await spoken(how);
+          const cut = parseSse(first.sink.body).find((f) => f.frame.type === 'TEXT_MESSAGE_CONTENT')!.id!;
+          const reload = open(world);
+          const resumed = open(world, { lastEventId: cut });
+          await later(20_000);
+          for (const { sink } of [reload, resumed]) {
+            expect(sink.body).to.not.match(WORDS).and.to.not.include('TOOL_CALL');
+            expect(marks(sink)).to.deep.equal([SAID]);
+          }
+          world.openNow.callsFake(all);
+          await later(5000);
+          for (const { sink } of [reload, resumed]) expect(marks(sink)).to.deep.equal([SAID, { op: 'remove', path: '/answerHidden' }]);
+          expect(text(reload.sink.frames())).to.equal('You get 25 days of paid leave a year.');
+          const before = parseSse(first.sink.body.replace(/^:.*\n\n/gm, ''));
+          const had = text(before.slice(0, before.findIndex((f) => f.id === cut) + 1).map((f) => f.frame));
+          expect(had + text(resumed.sink.frames())).to.equal('You get 25 days of paid leave a year.');
+          world.commit(Number.MAX_SAFE_INTEGER);
+          await later(100);
+          await reload.handle.done;
+          expect(reload.sink.frames().filter((f) => f.type === 'RUN_STARTED')).to.have.length(1);
+          expect(reload.sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+        });
+      }
+
+      it('a stream already open goes on meanwhile, and one opened again from where it stood is told why once more', async () => {
+        const { world, first } = await spoken('fails');
+        const held = open(world);
+        await later(100);
+        const again = open(world, { lastEventId: parseSse(held.sink.body).at(-1)!.id! });
+        world.commit(ANSWERED + 1);
+        await later(6000);
+        expect(first.sink.body).to.not.include('/answerHidden');
+        expect(first.sink.frames().filter((f) => f.type === 'TEXT_MESSAGE_END')).to.not.have.length(0);
+        world.openNow.callsFake(all);
+        await later(5000);
+        expect(marks(again.sink)[0]).to.deep.equal(SAID);
+        expect(text(again.sink.frames())).to.equal('You get 25 days of paid leave a year.');
+      });
+
+      it('shown after all and hidden at its end, its closing state repeats no word', async () => {
+        const { world } = await spoken('fails');
+        const { sink, handle } = open(world);
+        await later(100);
+        world.openNow.callsFake(all);
+        await later(5000);
+        world.commit(26);
+        await later(100);
+        expect(sink.body).to.match(WORDS);
+        const from = sink.body.length;
+        world.hidden.resolves(true);
+        world.commit(Number.MAX_SAFE_INTEGER);
+        await later(100);
+        await handle.done;
+        expect(sink.body.slice(from)).to.include('event: STATE_SNAPSHOT').and.to.not.match(WORDS);
+      });
+
+      it('a check that then says a source is closed shows nothing of it', async () => {
+        const { world } = await spoken('fails');
+        const { sink } = open(world);
+        await later(100);
+        closed = ['rec-read'];
+        world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, [])));
+        await later(10_000);
+        await speaks(world);
+        expect(sink.body).to.not.match(WORDS).and.to.not.include('TOOL_CALL');
+        // What a page that came back still shows of it goes too.
+        expect(marks(sink)).to.deep.equal([SAID, { op: 'remove', path: '/answerHidden' }, TAKE_BACK]);
+      });
+
+      for (const hidden of [false, true]) {
+        it(`its run ends before a check answers: the chat's judgement of the answer decides (hidden: ${String(hidden)})`, async () => {
+          const { world } = await spoken('fails');
+          const { sink, handle } = open(world);
+          await later(100);
+          world.hidden.resolves(hidden);
+          world.commit(Number.MAX_SAFE_INTEGER);
+          await later(6000);
+          await handle.done;
+          expect(WORDS.test(sink.body)).to.equal(!hidden);
+          expect(marks(sink)).to.have.length(2);
+          expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+        });
+      }
+
+      it('a source only its live words cite is checked too before they show', async () => {
+        const world = new World('agent_quick_tool_call');
+        world.commit(READ);
+        const [delta] = world.journal.live.filter((d) => d.frame.kind === 'text_delta');
+        world.bus.publish({ ...delta!.frame, data: { ...delta!.frame.data, answer: 'So far [1]', citations: [recordCitation('rec-new', 1)] } });
+        breaks.fails(world);
+        const { sink, handle } = open(world);
+        await later(6000);
+        expect(sink.body).to.not.match(WORDS).and.to.not.include('So far');
+        expect(marks(sink)).to.deep.equal([SAID]);
+        world.openNow.callsFake(all);
+        await later(5000);
+        expect(sink.body).to.include('NAME-rec-new');
+        handle.close();
+      });
+    });
+
+    describe('the run waits on a card, is suspended, and goes on in a new attempt', () => {
+      const ASKED = 19;
+      const SUSPENDED = 20;
+      const RESUMED = 23;
+      const IX = 'ix.approve.t1.0';
+      /** The run read two files; the card opens, the run is suspended, answered, and claimed again to write its answer. */
+      const parked = () => {
+        const world = reading({ knownRecordIds: ['rec-read', 'rec-open'] });
+        const { events } = world.journal;
+        const at = events.findIndex((e) => e.seq === ASKED);
+        const base = events[at]!;
+        const node = (seq: number, type: string, data: Record<string, unknown>, fence = 1) => ({ ...base, seq, type, writer: 'node' as const, fence, data });
+        const rest = events.slice(at).map((e) => ({ ...e, seq: e.seq + RESUMED - ASKED + 1, fence: 2 }));
+        events.splice(
+          at,
+          events.length,
+          { ...base, type: 'interaction.requested', data: { interactionId: IX, kind: 'approval' } },
+          node(SUSPENDED, 'run.suspended', { reason: 'approval', interactionId: IX }),
+          node(21, 'interaction.resolved', { interactionId: IX, decision: 'approved', by: 'p_user', channel: 'web' }),
+          node(22, 'run.resumed', { cause: 'resolved' }),
+          node(RESUMED, 'run.claimed', { attempt: 2, fence: 2, leaseMs: 30_000 }, 2),
+          ...rest,
+        );
+        return world;
+      };
+      const NEW = /You get 25|paid leave a year|So far|NAME-rec-/;
+      /** The new attempt's words, citing both files, as they stream and as they are journalled, up to the run's end. */
+      const goesOn = async (world: World) => {
+        world.commit(RESUMED);
+        await later(100);
+        for (const { frame } of world.journal.live.filter((d) => d.frame.kind === 'text_delta'))
+          world.bus.publish({ ...frame, fence: 2, data: { ...frame.data, answer: 'So far [1]', citations: [recordCitation('rec-read', 1), recordCitation('rec-open', 2)] } });
+        await later(6000);
+        world.commit(31);
+        await later(6000);
+      };
+      const paused = (world: World) => ({ run: { ...world.run, status: 'paused', suspendedFor: 'approval' } as HarnessRun });
+
+      it('nothing lost: the new attempt is written out, and its sources are asked about while the run is suspended', async () => {
+        const world = parked();
+        const { sink } = open(world);
+        world.commit(SUSPENDED);
+        await later(100);
+        const asked = world.openNow.callCount;
+        await later(60_000);
+        expect(world.openNow.callCount - asked).to.equal(12);
+        await goesOn(world);
+        expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
+        expect(sink.body).to.include('NAME-rec-read');
+      });
+
+      it('lost while it is suspended: a page open from the start, one opened beside the card and one opened after say nothing new', async () => {
+        const world = parked();
+        const start = open(world);
+        world.commit(ASKED);
+        await later(1000);
+        expect(start.sink.body).to.include('TOOL_CALL_RESULT');
+        closed = ['rec-read'];
+        world.commit(SUSPENDED);
+        await later(5000);
+        const from = start.sink.body.length;
+        const beside = open(world, paused(world));
+        await later(300_000);
+        await goesOn(world);
+        const after = [open(world), open(world, { lastEventId: parseSse(start.sink.body.replace(/^:.*\n\n/gm, '')).at(-1)!.id! })];
+        await later(6000);
+        expect(start.sink.body.slice(from)).to.not.match(NEW).and.to.not.include('/citations').and.to.not.include('/normalizedAnswer');
+        for (const { sink } of [beside, ...after]) expect(sink.body).to.not.match(NEW).and.to.not.include('TOOL_CALL').and.to.not.include('/citations');
+        world.commit(Number.MAX_SAFE_INTEGER);
+        await later(6000);
+        for (const { sink } of [start, beside, ...after]) {
+          const states = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT');
+          expect(JSON.stringify(states)).to.not.match(NEW);
+          expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+        }
+      });
+
+      it('lost while it is suspended and nobody watches: a page opened then, or once it goes on, says nothing', async () => {
+        for (const when of ['suspended', 'claimed again'] as const) {
+          const world = parked();
+          const before = open(world);
+          world.commit(SUSPENDED);
+          await later(1000);
+          before.handle.close();
+          closed = ['rec-read'];
+          const asked = world.openNow.callCount;
+          await later(300_000);
+          expect(world.openNow.callCount, 'no stream, no check').to.equal(asked);
+          const opened = when === 'suspended' ? open(world, paused(world)) : undefined;
+          await later(100);
+          await goesOn(world);
+          const { sink } = opened ?? open(world);
+          await later(6000);
+          expect(sink.body, when).to.not.match(NEW).and.to.not.include('TOOL_CALL').and.to.not.include('/citations');
+          closed = [];
+        }
+      });
+
+      it('a question card that is answered in a new run: what the run before it read is given to that one and counts', async () => {
+        const row = (_id: string, over: Record<string, unknown>) => ({ _id, senderId: undefined, ...over });
+        // The card's row cites nothing: it is judged by what its run read.
+        const rows = [
+          row('q', { messageType: 'user_query', content: 'q' }),
+          row('card', { messageType: 'bot_response', content: '', citations: [], sourcesRead: { recordIds: ['rec-read'], complete: true } }),
+        ];
+        const sourcesGiven = await sourcesGivenBy(viewerOf('user-1', 'org-1'), rows, rows, { ownerId: 'user-1' });
+        expect(sourcesGiven.recordIds).to.deep.equal(['rec-read']);
+        const world = new World('agent_quick_final_answer');
+        world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds.filter((id) => !closed.includes(id)))));
+        const run = { ...world.run, sourcesGiven } as HarnessRun;
+        const start = open(world, { run });
+        await later(100);
+        closed = ['rec-read'];
+        await later(5000);
+        await world.runWorker();
+        await later(6000);
+        await start.handle.done;
+        expect(text(start.sink.frames())).to.equal('');
+        expect(start.sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+      });
+    });
+
+    it('what a child run read counts for the answer it goes into', async () => {
+      const world = reading({ knownRecordIds: ['rec-own'] });
+      const spawned = world.journal.events.findIndex((e) => e.seq === 10);
+      const base = world.journal.events[spawned]!;
+      world.journal.events[spawned] = { ...base, type: 'child.spawned', writer: 'node', data: { childRunId: 'run-child', invocationId: 't1.0', taskId: 'research', grantDigest: `sha256:${'a'.repeat(64)}` } };
+      world.visible.push({ ...base, streamId: 'run-child', runId: 'run-child', seq: 1, type: CITATIONS, data: { callId: 'c', knownRecordIds: ['rec-child'] } });
+      const { sink } = open(world);
+      world.commit(READ);
+      await later(100);
+      expect(new Set(world.openNow.lastCall.args[0].recordIds)).to.deep.equal(new Set(['rec-own', 'rec-child']));
+      closed = ['rec-child'];
+      await later(5000);
+      await speaks(world);
+      expect(sink.body).to.not.match(WORDS);
+    });
+
+    describe("a job's own stream follows the request it belongs to", () => {
+      const REQUEST = 'run-request';
+      let request: HarnessRun | null;
+      let isDown: boolean;
+      /** Counts down with each read of the request; the one that brings it to 0 fails. */
+      let failsIn: number;
+      let answerShown: boolean;
+      /** The run is a job of a request that read `rec-request` and was given `rec-given`. */
+      const jobOf = (status: HarnessRun['status'] = 'running') => {
+        const world = reading();
+        const base = world.journal.events[0]!;
+        const read = (seq: number, recordId: string) => {
+          world.visible.push({ ...base, streamId: REQUEST, runId: REQUEST, seq, type: CITATIONS, data: { callId: 'c', knownRecordIds: [recordId] } });
+        };
+        read(1, 'rec-request');
+        answerShown = true;
+        isDown = false;
+        failsIn = 0;
+        request = { ...world.run, runId: REQUEST, status, sourcesGiven: { recordIds: ['rec-given'], complete: true } } as HarnessRun;
+        world.ownRuns = new OwnRunViews(
+          {
+            get: async (_org, runId) => {
+              failsIn -= 1;
+              if (isDown || failsIn === 0) throw new Error('down');
+              return runId === REQUEST ? request : null;
+            },
+          },
+          () => async ({ answers }) => ({ shown: new Set(answerShown ? answers.map((a) => a.runId) : []), absent: new Set() }),
+          {
+            readJournal: async ({ runId }, after) => world.visible.filter((e) => e.runId === runId && e.seq > after),
+            check: () => (asked) => world.openNow(asked),
+          },
+        );
+        const run = { ...world.run, status: 'running', parent: { runId: REQUEST, invocationId: 't1.0', depth: 1 } } as HarnessRun;
+        // The service took its reader as it was made.
+        const service = world.anotherNode();
+        const watch = (over: Partial<HarnessRun> = {}) => {
+          const sink = new Sink();
+          const handle = service.open({ run: { ...run, ...over }, audience: 'owner', title: 'job' }, sink);
+          sinks.push(handle);
+          return { sink, handle };
+        };
+        return { world, watch, read };
+      };
+
+      for (const id of ['rec-request', 'rec-given']) {
+        it(`the job goes on and only ${id} of its request is closed: no word, no goal, then and afterwards`, async () => {
+          const { world, watch } = jobOf();
+          const query = String(world.run.input?.query);
+          expect(query).to.not.equal('');
+          const before = watch();
+          world.commit(READ);
+          await later(100);
+          expect(before.sink.body).to.include(JSON.stringify(query));
+          closed = [id];
+          await later(5000);
+          const after = watch();
+          await later(100);
+          const from = before.sink.body.length;
+          await speaks(world);
+          world.commit(ANSWERED);
+          await later(6000);
+          expect(before.sink.body.slice(from)).to.not.match(WORDS);
+          expect(after.sink.body).to.not.match(WORDS).and.to.not.include(JSON.stringify(query)).and.to.not.include('TOOL_CALL');
+        });
+      }
+
+      for (const [status, isShown] of [['running', true], ['running', false], ['completed', true], ['completed', false]] as const) {
+        it(`the job has ended, its request is ${status}: ${isShown ? 'all of it' : 'no word'} when ${status === 'running' ? 'its sources are' : 'its answer is'} ${isShown ? 'open' : 'not'}`, async () => {
+          const { world, watch } = jobOf(status);
+          answerShown = isShown;
+          if (status === 'running' && !isShown) closed = ['rec-request'];
+          world.commit(Number.MAX_SAFE_INTEGER);
+          const { sink, handle } = watch({ status: 'completed' });
+          await later(6000);
+          await handle.done;
+          expect(WORDS.test(sink.body)).to.equal(isShown);
+        });
+      }
+
+      it('the job ends while its request goes on: its last state is judged by what the request rests on', async () => {
+        const { world, watch, read } = jobOf();
+        const { sink, handle } = watch();
+        world.commit(READ);
+        await later(100);
+        closed = ['rec-later'];
+        read(2, 'rec-later');
+        const from = sink.body.length;
+        world.commit(Number.MAX_SAFE_INTEGER);
+        await later(6000);
+        await handle.done;
+        expect(sink.body.slice(from)).to.not.match(WORDS);
+      });
+
+      it('the job goes on after its request ended: the answer of the request decides', async () => {
+        for (const isShown of [true, false]) {
+          const { world, watch } = jobOf('completed');
+          answerShown = isShown;
+          const { sink } = watch();
+          world.commit(READ);
+          await later(100);
+          await speaks(world);
+          expect(WORDS.test(sink.body)).to.equal(isShown);
+        }
+      });
+
+      it("the request's journal can't be read as the job's page is opened: nothing until it is", async () => {
+        const { world, watch } = jobOf();
+        world.unreadable.add(REQUEST);
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        await speaks(world);
+        expect(sink.body).to.include('access_check_unavailable').and.to.not.match(WORDS);
+        world.unreadable.clear();
+        await later(5000);
+        expect(sink.body).to.match(WORDS);
+      });
+
+      it('a source its request reads while a reply is being written, closed: no word after one interval', async () => {
+        const { world, watch, read } = jobOf();
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        const [first, ...rest] = world.journal.live.filter((d) => d.frame.kind === 'text_delta');
+        world.bus.publish(first!.frame);
+        await settle();
+        expect(text(sink.frames())).to.not.equal('');
+        closed = ['rec-later'];
+        read(2, 'rec-later');
+        await later(5100);
+        const said = text(sink.frames());
+        for (const { frame } of rest) world.bus.publish(frame);
+        await settle();
+        expect(rest).to.not.deep.equal([]);
+        expect(text(sink.frames())).to.equal(said);
+      });
+
+      for (const isShown of [true, false]) {
+        it(`its request ends while the job is open, its answer ${isShown ? 'shown' : 'hidden'}: the words ${isShown ? 'go on' : 'stop'} within one interval`, async () => {
+          const { world, watch } = jobOf();
+          const { sink, handle } = watch();
+          world.commit(READ);
+          await later(100);
+          answerShown = isShown;
+          request = { ...request!, status: 'completed' };
+          await later(5100);
+          const from = sink.body.length;
+          await speaks(world);
+          expect(WORDS.test(sink.body.slice(from))).to.equal(isShown);
+          world.commit(ANSWERED);
+          await later(100);
+          expect(WORDS.test(sink.body.slice(from))).to.equal(isShown);
+          handle.close();
+          expect(clock.countTimers(), 'the sweeper of the bus alone').to.equal(1);
+        });
+      }
+
+      it('its request is gone: nothing of the job, whether that was so when it was opened or came later', async () => {
+        const { world, watch } = jobOf();
+        const before = watch();
+        world.commit(READ);
+        await later(100);
+        request = null;
+        const after = watch();
+        await later(5100);
+        const from = before.sink.body.length;
+        await speaks(world);
+        expect(before.sink.body.slice(from)).to.not.match(WORDS);
+        expect(after.sink.body).to.not.match(WORDS).and.to.not.include('TOOL_CALL').and.to.not.include(JSON.stringify(String(world.run.input?.query)));
+      });
+
+      it('its request has ended hidden and the read for that verdict fails once: asked again at the next look', async () => {
+        const { world, watch } = jobOf();
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        answerShown = false;
+        request = { ...request!, status: 'completed' };
+        // The look finds that it ended, and the verdict's own read fails.
+        failsIn = 2;
+        await later(5100);
+        expect(failsIn).to.equal(0);
+        const from = sink.body.length;
+        await later(5100);
+        await speaks(world);
+        expect(sink.body.slice(from)).to.not.match(WORDS);
+      });
+
+      it('its request can not be read for a while: the open job goes on, and follows it once it can', async () => {
+        const { world, watch } = jobOf();
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        const kept = request;
+        isDown = true;
+        await later(10_100);
+        await speaks(world);
+        expect(sink.body).to.match(WORDS);
+        isDown = false;
+        request = { ...kept!, status: 'completed' };
+        answerShown = false;
+        const from = sink.body.length;
+        await later(5100);
+        await speaks(world);
+        expect(sink.body.slice(from)).to.not.match(WORDS);
+      });
+
+      it('nothing closed: the job is written out', async () => {
+        const { world, watch } = jobOf();
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        await speaks(world);
+        expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
+      });
+    });
+
+    for (const own of [['rec-own'], []]) {
+      it(`a child's journal can't be read (${own.length === 0 ? 'nothing else is known' : 'the rest is open'}): a page opened then shows nothing until it is, one already open goes on`, async () => {
+        const world = reading({ knownRecordIds: own });
+        const at = world.journal.events.findIndex((e) => e.seq === 10);
+        const base = world.journal.events[at]!;
+        world.journal.events[at] = { ...base, type: 'child.spawned', writer: 'node', data: { childRunId: 'run-child', invocationId: 't1.0', taskId: 'research', grantDigest: `sha256:${'a'.repeat(64)}` } };
+        const first = open(world);
+        world.commit(READ);
+        await later(100);
+        const child = { ...base, streamId: 'run-child', runId: 'run-child', seq: 1, type: CITATIONS, data: { callId: 'c', knownRecordIds: ['rec-child'] } };
+        world.unreadable.add('run-child');
+        const { sink } = open(world);
+        await later(100);
+        const reads = world.storeReads;
+        await later(20_000);
+        expect(world.storeReads - reads, 'read again by the clock alone').to.be.lessThan(12);
+        await speaks(world);
+        expect(first.sink.body).to.match(WORDS);
+        expect(sink.body).to.include('access_check_unavailable').and.to.not.match(WORDS).and.to.not.include('TOOL_CALL');
+        world.unreadable.clear();
+        world.visible.push(child);
+        await later(5000);
+        expect(sink.body).to.match(WORDS);
+        closed = ['rec-child'];
+        const { sink: last } = open(world);
+        await later(100);
+        expect(last.body).to.not.match(WORDS);
+      });
+    }
+
+    for (const recordIds of [['rec-old'], []]) {
+      it(`the list it was given is incomplete (${recordIds.length} named): a page opened on it shows no word, however long`, async () => {
+        const world = reading();
+        const run = { ...world.run, sourcesGiven: { recordIds, complete: false } } as HarnessRun;
+        const { sink } = open(world, { run });
+        world.commit(READ);
+        await later(60_000);
+        await speaks(world);
+        expect(sink.body).to.include('access_check_unavailable').and.to.not.match(WORDS).and.to.not.include('TOOL_CALL');
+      });
+    }
+
+    it('a run that rests on nothing asks nothing, and another run of the chat goes on', async () => {
+      const lost = reading();
+      const other = new World('agent_quick_tool_call');
+      closed = ['rec-read'];
+      open(lost);
+      const { sink } = open(other);
+      lost.commit(READ);
+      other.commit(READ);
+      await later(20_000);
+      await speaks(other);
+      expect(other.openNow.callCount).to.equal(0);
+      expect(sink.body).to.match(WORDS);
+    });
+
+    it('no approval card comes from a silenced run; when its wait is over, the stream ends with it', async () => {
+      const world = reading();
+      const { sink, handle } = open(world);
+      world.commit(READ);
+      closed = ['rec-read'];
+      await later(5000);
+      const at = world.journal.events.findIndex((e) => e.seq === 19);
+      const base = world.journal.events[at]!;
+      const ask = { ...base, type: 'interaction.requested', data: { interactionId: 'ix.approve.t1.0', kind: 'approval' } };
+      const stopped = { ...base, seq: 20, type: 'run.cancelled', writer: 'node' as const, data: { reason: 'user' } };
+      world.journal.events.splice(at, world.journal.events.length, ask, stopped);
+      world.commit(19);
+      await later(60_000);
+      expect(sink.body).to.not.include('approval_requested');
+      expect(sink.ended).to.equal(false);
+      world.commit(20);
+      await later(6000);
+      await handle.done;
+      expect(sink.ended).to.equal(true);
+    });
+
+    it('the streams of a chat bot and an API client are not asked for, and wait for nothing', async () => {
+      closed = ['rec-read'];
+      for (const audience of ['slack', 'external'] as const) {
+        const world = reading();
+        const { sink, handle } = open(world, { audience });
+        world.commit(READ);
+        await later(5000);
+        await speaks(world);
+        world.commit(Number.MAX_SAFE_INTEGER);
+        await handle.done;
+        expect(world.openNow.callCount).to.equal(0);
+        expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+      }
     });
   });
 

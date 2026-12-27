@@ -14,6 +14,7 @@ import {
 import {
   HarnessRun,
   RunStatus,
+  childOf,
   TERMINAL_RUN_STATUSES,
 } from '../domain/execution';
 import { Followup } from '../domain/followups';
@@ -35,6 +36,7 @@ import {
   stepDetail,
 } from '../projection/activity';
 import { SSE_HEARTBEAT } from '../projection/frames';
+import { watchRequestAgain } from '../projection/live-sources';
 import type { FrameSink } from '../projection/stream-service';
 import { foldTimeline, inlineContent } from '../projection/timeline';
 import { RunReader } from './harness-authority';
@@ -48,7 +50,11 @@ import { JournalService } from './journal-service';
 import { RunContentService } from './run-content-service';
 import { readRunEvents } from './run-timeline-service';
 import { SessionRunService } from './session-run-service';
-import { hiddenRunEvents, OwnRunViews } from './own-answers';
+import {
+  hiddenRunEvents,
+  OwnRunViews,
+  type RunningSources,
+} from './own-answers';
 import { detachedInterval } from '../../../libs/context/orgContext';
 
 const HEARTBEAT_MS = 15_000;
@@ -72,8 +78,9 @@ export interface RunActivityDependencies {
   content: Pick<RunContentService, 'read'>;
   /** Decides the owner's access to what an opened step's call read; absent: every record is hidden. */
   citations?: Pick<SharedCitationService, 'decide'>;
-  /** Whether a finished run still shows its actor its answer; absent: always. */
-  ownRuns?: Pick<OwnRunViews, 'hidden'>;
+  /** Whether a run still shows its actor what it did, and what one still going rests on; absent: always. */
+  ownRuns?: Pick<OwnRunViews, 'hidden'> &
+    Partial<Pick<OwnRunViews, 'runningSources' | 'requestOf'>>;
   logger?: HarnessLogger;
   heartbeatMs?: number;
 }
@@ -250,14 +257,18 @@ class ActivityStream implements ActivityStreamHandle {
   private tailSub: JournalTailSubscription | null = null;
   private busSub: LiveBusSubscription | null = null;
   private heartbeat: NodeJS.Timeout | null = null;
+  /** A job's: its request is looked at again by it, until the chat's verdict on that holds here. */
+  private requestClock: NodeJS.Timeout | null = null;
   private closed = false;
   /** The client is behind: deltas wait, and one snapshot catches it up on drain. */
   private congested = false;
   private behind = false;
   /** What each call read, and the owner's access to it: a step whose call read what they cannot read has no outcome. */
-  private readonly reads = new RunReads();
-  private readonly read: unknown[] = [];
+  private reads = new RunReads();
+  private read: unknown[] = [];
   private owner: OwnerRecords | null = null;
+  /** What the run rests on while it is going, asked about by the clock. */
+  private sources: RunningSources | null = null;
   /** The run has ended and the chat hides its answer: only its ending is sent. */
   private hidden = false;
   /** The answer was judged after the run ended, which is the last time. */
@@ -315,9 +326,11 @@ class ActivityStream implements ActivityStreamHandle {
   close(reason = 'client_closed'): void {
     if (this.closed) return;
     this.closed = true;
+    this.sources?.live.close();
     this.tailSub?.close();
     this.busSub?.close();
     if (this.heartbeat !== null) clearInterval(this.heartbeat);
+    if (this.requestClock !== null) clearInterval(this.requestClock);
     this.logger.info(
       'activity.unsubscribe',
       harnessLogMeta('activity.unsubscribe', {
@@ -351,6 +364,7 @@ class ActivityStream implements ActivityStreamHandle {
   private async catchUp(): Promise<void> {
     const run = this.run;
     await this.judgeEnd(run);
+    if (!this.endJudged) await this.watchSources(run);
     let cursor = '';
     let bus: 'redis' | 'none' | 'unavailable' =
       this.deps.bus === null ? 'none' : 'redis';
@@ -395,10 +409,107 @@ class ActivityStream implements ActivityStreamHandle {
     await this.pull();
   }
 
-  /** A run still going hides nothing; once it has ended the chat's verdict on its answer holds here too. */
+  /**
+   * A run still going shows nothing from when a source it rests on is lost, as if its answer were hidden, nor before a
+   * check has said once that all of them are open.
+   */
+  private async watchSources(run: HarnessRun): Promise<void> {
+    const sources = (await this.deps.ownRuns?.runningSources?.(run)) ?? null;
+    if (sources === null) {
+      // A job that goes on after its request ended, or is gone: the chat's verdict on that answer holds for it already.
+      this.hidden =
+        childOf(run) !== null &&
+        (await this.deps.ownRuns?.hidden(run)) === true;
+      return;
+    }
+    this.sources = sources;
+    sources.live.onOpen(() => {
+      this.enqueue(async () => {
+        if (!this.hidden || this.endJudged || this.sources !== sources) return;
+        await sources.read();
+        if (await sources.hidden()) return;
+        await this.turn(false);
+      });
+    });
+    await sources.read();
+    this.hidden = await sources.hidden();
+    if (this.closed) sources.live.close();
+    sources.live.onLost(() => {
+      this.enqueue(async () => {
+        if (this.hidden || this.endJudged || this.sources !== sources) return;
+        await this.turn(true);
+      });
+    });
+    if (childOf(run) !== null && this.deps.ownRuns?.requestOf && !this.closed)
+      this.requestClock = watchRequestAgain(
+        (step) => {
+          this.enqueue(step);
+        },
+        () => this.lookAtRequest(run, sources),
+      );
+  }
+
+  /** Shows the panel from its journal again, `hidden` or not. */
+  private async turn(hidden: boolean): Promise<void> {
+    this.hidden = hidden;
+    const { live } = this;
+    this.forget();
+    if (!hidden) this.live = live;
+    await this.readJournal();
+    this.snapshot();
+  }
+
+  /**
+   * The clock's look at a job's request: what that read since counts here, and once it has ended, or is gone, the
+   * chat's verdict on its answer does. Whether nothing more is to look at; a look that fails is made again.
+   */
+  private async lookAtRequest(
+    run: HarnessRun,
+    sources: RunningSources,
+  ): Promise<boolean> {
+    if (this.endJudged) return true;
+    let hidden: boolean;
+    try {
+      const request = (await this.deps.ownRuns?.requestOf?.(run)) ?? null;
+      if (request !== null && !TERMINAL_RUN_STATUSES.has(request.status)) {
+        if (await sources.read()) sources.live.brought();
+        return false;
+      }
+      hidden = (await this.deps.ownRuns?.hidden(run)) === true;
+    } catch (error) {
+      this.logger.warn(
+        'activity.request_unread',
+        harnessLogMeta('activity.request_unread', {
+          ...this.fields(),
+          errorType: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+      return false;
+    }
+    sources.live.close();
+    this.sources = null;
+    if (hidden !== this.hidden) await this.turn(hidden);
+    return true;
+  }
+
+  /** What the panel holds of the run goes: the next snapshot is made from its journal again. */
+  private forget(): void {
+    this.fold = this.newFold();
+    this.live = emptyActivity(this.run.runId);
+    this.owner = null;
+    this.reads = new RunReads();
+    this.read = [];
+    this.journalSeq = 0;
+  }
+
+  /**
+   * Once the run has ended the chat's verdict on its answer holds here too, whatever was lost, or is open again, since
+   * it was going.
+   */
   private async judgeEnd(run: HarnessRun): Promise<void> {
     if (this.endJudged || !TERMINAL_RUN_STATUSES.has(run.status)) return;
     this.endJudged = true;
+    this.sources?.live.close();
     this.hidden = (await this.deps.ownRuns?.hidden(run)) === true;
     if (this.hidden) this.followups = [];
   }
@@ -411,6 +522,13 @@ class ActivityStream implements ActivityStreamHandle {
       this.journalSeq,
     );
     if (read.length === 0) return false;
+    // The panel does not wait for this: a loss takes what it shows back.
+    if (
+      !this.hidden &&
+      !this.endJudged &&
+      (await this.sources?.read()) === true
+    )
+      this.sources?.live.brought();
     const events = this.hidden ? hiddenRunEvents(read) : read;
     for (const event of events) this.fold.apply(event);
     const added = this.reads.add(events, this.run.runId);
@@ -436,12 +554,8 @@ class ActivityStream implements ActivityStreamHandle {
     if (now !== null) {
       const wasHidden = this.hidden;
       await this.judgeEnd(now);
-      if (this.hidden && !wasHidden) {
-        // What the panel already holds of the run goes: the next snapshot is made from its ending alone.
-        this.fold = this.newFold();
-        this.live = emptyActivity(this.run.runId);
-        this.owner = null;
-        this.journalSeq = 0;
+      if (this.hidden !== wasHidden) {
+        this.forget();
         return this.readJournal();
       }
       this.runStatus = now.status;
@@ -457,7 +571,10 @@ class ActivityStream implements ActivityStreamHandle {
   /** True when the snapshot has the run's end: `end` follows, and the stream closes. */
   private snapshot(): boolean {
     const view = withoutHiddenOutput(
-      mergeLive(this.fold.view(this.runStatus, this.followups), this.live),
+      mergeLive(
+        this.fold.view(this.runStatus, this.followups),
+        this.hidden ? emptyActivity(this.run.runId) : this.live,
+      ),
     );
     const owner = this.owner;
     this.current =
@@ -480,12 +597,13 @@ class ActivityStream implements ActivityStreamHandle {
       frames.some((frame) => frame.kind === 'command_output')
     ) {
       await this.readJournal();
-      if (this.hidden) {
-        this.snapshot();
-        return;
-      }
+      if (this.hidden) this.snapshot();
     }
-    if (this.hidden) return;
+    if (this.hidden) {
+      // Kept for when a check opens the run; no snapshot has it before.
+      this.live = frames.reduce(applyLive, this.live);
+      return;
+    }
     for (const frame of frames) {
       this.live = applyLive(this.live, frame);
       const before = this.current;

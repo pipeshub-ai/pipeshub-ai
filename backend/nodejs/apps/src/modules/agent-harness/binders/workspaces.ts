@@ -160,7 +160,7 @@ export const bindSessionWorkspaces: HarnessBinder = (binding) => {
           files !== undefined
             ? (orgId, sessionId) => files.writer(orgId, sessionId)
             : undefined,
-          ownRunViewsOf(context.container),
+          ownRunViewsOf(context.container, journal),
         ),
     )
     .inSingletonScope();

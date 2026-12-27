@@ -1,16 +1,47 @@
 import type { CitationDecision, HiddenReason } from './citation-access';
 import { citationSource } from './citation-source';
+import { LIVE_RECORD_ID_PREFIX } from './citation-source';
 import { ownerSources, type SourceAccess } from './owner-records';
+import type { SourcesGiven } from '../domain/sources-given';
+import {
+  bindOrgContext,
+  detachedInterval,
+} from '../../../libs/context/orgContext';
+import { bindKnowledgeLimit } from '../../../libs/context/request-context';
+
+const ADDRESS = 'address:';
+
+/** The page at `url`, which names no record, as one of the `recordIds` a check is asked about. */
+export const addressSource = (url: string): string => `${ADDRESS}${url}`;
+
+/** The address `source` stands for; undefined for a record id. */
+export const addressOf = (source: string): string | undefined =>
+  source.startsWith(ADDRESS) ? source.slice(ADDRESS.length) : undefined;
+
+/** What a check said of the records it was asked about. One it could not say is in none of the sets. */
+export interface OwnSources {
+  open: ReadonlySet<string>;
+  /** Said not to be open, those that no longer exist among them. */
+  denied: ReadonlySet<string>;
+  /** Those of `denied` that no longer exist. */
+  deleted: ReadonlySet<string>;
+}
 
 /**
  * Which of these records count as open to a person now for an answer of their own, as their chat judges it (the
- * conversation module's check). A record it can't say is left out.
+ * conversation module's check).
  */
 export type OwnSourceCheck = (asked: {
   orgId: string;
   userId: string;
+  /** Record ids, and pages by their address (`addressSource`). */
   recordIds: readonly string[];
-}) => Promise<ReadonlySet<string>>;
+  /**
+   * The clock's own checks, and those after one that failed: whether they fail is not held against the organization's other reads, and while its checks
+   * keep failing no more than one record is asked about.
+   */
+  again?: true;
+}) => Promise<OwnSources>;
 
 /**
  * What a person brought to a chat themselves, with @ or as a file (the conversation module's reading of it). It is
@@ -29,20 +60,69 @@ const LIVE_WAIT_MS = 500;
  * waits for its last one: no word comes after it.
  */
 export const LAST_WAIT_MS = 5000;
-/** Frames repeat the sources of an answer, so while it is written they are asked about again this often. */
-const ASK_AGAIN_MS = 5000;
+/**
+ * While an answer is written, all it is known to rest on is asked about again this often, whether it says anything or
+ * not. That is 12 checks a minute for each open stream or panel of it, each one call for all its sources; what is new to
+ * the answer, the first words after it, the end of a reply and each read from the start ask beside that.
+ */
+export const ASK_AGAIN_MS = 5000;
+/** Tells the page to take back all it shows of a running answer, its steps included: a source of it was lost. */
+export const TAKE_BACK = {
+  op: 'add',
+  path: '/answerHidden',
+  value: { redacted: true, reason: 'no_longer_accessible' },
+} as const;
+/**
+ * Looks at the request a job belongs to again and again, whatever the job does meanwhile, one look at a time, until
+ * `look` says that nothing more is to come of it.
+ */
+export const watchRequestAgain = (
+  enqueue: (step: () => Promise<void>) => void,
+  look: () => Promise<boolean>,
+): NodeJS.Timeout => {
+  let looking = false;
+  const timer = detachedInterval(
+    () => {
+      if (looking) return;
+      looking = true;
+      enqueue(async () => {
+        if (await look()) clearInterval(timer);
+        looking = false;
+      });
+    },
+    ASK_AGAIN_MS,
+    { name: 'job-request' },
+  );
+  return timer;
+};
+/** The first words after a tool's result go out on a check that started at most this long ago. */
+const FIRST_WORDS_MS = 1000;
+
+/** Settles with `work`, or after `ms` when that takes longer. */
+const within = (work: Promise<unknown>, ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    void work.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 
 /**
  * What the asker of an answer being written can open of its sources: a source is in a frame only once the check has
  * said it is open. Until then, and when nothing can say it, its place is empty; the saved answer fills it in. One
  * already shown stays while it is asked about again, until that is answered or took too long.
+ *
+ * What the run read or was given counts as well, cited or not (`watch`): once a check says that any source of the
+ * answer is not open to the asker, the answer is `lost` and its stream says nothing more of it. A check that fails says
+ * nothing of the kind. A read from the answer's start (`confirm`) is `held` until a check has said that all of it is open.
  */
 export class LiveSources implements SourceAccess {
   /** By record id: an answer cites a record under more than one source key. */
   private readonly decisions = new Map<string, CitationDecision>();
   private readonly asAgent = new Set<string>();
   /** What the asker brought themselves, once a service agent's reads have to be told from it. */
-  private brought: Promise<ReadonlySet<string>> | undefined;
+  private askersOwn: Promise<ReadonlySet<string>> | undefined;
   private readonly broughtNow = new Set<string>();
   /** Whose read a source already asked about was is said anew: it is asked about at once. */
   private again = false;
@@ -50,24 +130,67 @@ export class LiveSources implements SourceAccess {
   /** The check last heard of: the answer to one from before it says nothing any more. */
   private heard = 0;
   private askedAt = 0;
+  /** What the run read as its asker or was given, and whether one that no longer exists counts as lost. */
+  private readonly watched = new Map<string, boolean>();
+  /** What the run read as a service agent, cited or not. */
+  private readonly agentRead = new Set<string>();
+  private isLost = false;
+  private timer: NodeJS.Timeout | null = null;
+  /** The clock's last check is still out. */
+  private asking = false;
+  private closed = false;
+  private told: () => void = () => undefined;
+  /** A read from the start waits for a check that says all of it is open. */
+  private isHeld = false;
+  /** It rests on something no check can decide: a check of the rest never says that all of it is open. */
+  private isUnnamed = false;
+  private toldOpen: () => void = () => undefined;
+  /** Something new reached the model, and no word came after it yet. */
+  private opens = false;
+  /**
+   * The last check did not say of every source whether it is open. Until one does, none counts for the organization's
+   * breaker: one slow answer is one failure, however often it asks.
+   */
+  private unanswered = false;
+  /** The newest check of everything since then. */
+  private newest?: { at: number; failed: boolean; answered: Promise<void> };
 
+  private readonly check: (
+    recordIds: readonly string[],
+    again?: true,
+  ) => Promise<OwnSources>;
+
+  /** Made in the asker's request: every check, the clock's too, is held to the sources that request's token may reach. */
   constructor(
-    private readonly check: (
-      recordIds: readonly string[],
-    ) => Promise<ReadonlySet<string>>,
-    private readonly broughtByAsker: () => Promise<ReadonlySet<string>>,
-    private readonly now: () => number = Date.now,
-  ) {}
+    check: (recordIds: readonly string[], again?: true) => Promise<OwnSources>,
+    private readonly broughtByAsker: () => Promise<ReadonlySet<string>> = () =>
+      Promise.reject(new Error('Nothing can say what the asker brought')),
+    private readonly now: () => number = () => Date.now(),
+  ) {
+    this.check = bindKnowledgeLimit(check);
+  }
 
   /**
    * `items` were read as a service agent: its users read what it found, so they are not the asker's to have lost, but
-   * for what the asker brought.
+   * for what the asker brought and for what the answer rests on as the asker's own besides (`watch`).
    */
   readAsAgent(items: readonly unknown[]): void {
     for (const id of recordsOf(items)) {
       if (this.decisions.has(id) && !this.asAgent.has(id)) this.again = true;
       this.asAgent.add(id);
     }
+  }
+
+  /** Records the run read as a service agent, cited or not. Whether one of them is new. */
+  watchAsAgent(recordIds: readonly string[]): boolean {
+    let isNew = false;
+    for (const id of recordIds) {
+      if (id === '' || id.startsWith(LIVE_RECORD_ID_PREFIX)) continue;
+      isNew ||= !this.agentRead.has(id);
+      this.agentRead.add(id);
+      this.asAgent.add(id);
+    }
+    return isNew;
   }
 
   /** The asker brought these files or records while the answer was written. */
@@ -80,23 +203,210 @@ export class LiveSources implements SourceAccess {
     }
   }
 
-  /** Those of `ids` that count as open now: the check's, and what a service agent read that the asker did not bring. */
-  private async openOf(ids: readonly string[]): Promise<ReadonlySet<string>> {
-    const agents = ids.filter((id) => this.asAgent.has(id));
-    if (agents.length === 0) return this.check(ids);
-    this.brought ??= this.broughtByAsker().catch((error: unknown) => {
+  /** What the check says of `ids`; what a service agent read that is not the asker's in any way counts as open. */
+  private async sayOf(
+    ids: readonly string[],
+    repeated?: true,
+  ): Promise<OwnSources> {
+    const agents = ids.filter(
+      (id) => this.asAgent.has(id) && !this.watched.has(id),
+    );
+    if (agents.length === 0) return this.askCheck(ids, repeated);
+    this.askersOwn ??= this.broughtByAsker().catch((error: unknown) => {
       // Asked again with the next check.
-      this.brought = undefined;
+      this.askersOwn = undefined;
       throw error;
     });
-    const brought = await this.brought;
+    const brought = await this.askersOwn;
     const theirs = new Set(
       agents.filter((id) => !brought.has(id) && !this.broughtNow.has(id)),
     );
     const asked = ids.filter((id) => !theirs.has(id));
-    return asked.length === 0
-      ? theirs
-      : new Set([...theirs, ...(await this.check(asked))]);
+    if (asked.length === 0)
+      return { open: theirs, denied: new Set(), deleted: new Set() };
+    const said = await this.askCheck(asked, repeated);
+    return { ...said, open: new Set([...theirs, ...said.open]) };
+  }
+
+  private askCheck(
+    ids: readonly string[],
+    repeated?: true,
+  ): Promise<OwnSources> {
+    return repeated === true ? this.check(ids, true) : this.check(ids);
+  }
+
+  /** A check said that a source of the answer is not open to its asker: true from then on. */
+  get lost(): boolean {
+    return this.isLost;
+  }
+
+  /** `told` runs once, when the answer is lost while its stream is open, as the request that asked to be told. */
+  onLost(told: () => void): void {
+    this.told = bindOrgContext(bindKnowledgeLimit(told));
+  }
+
+  /** Nothing of the answer may be shown yet: no check has said since `confirm` that all it rests on is open. */
+  get held(): boolean {
+    return this.isHeld && !this.isLost;
+  }
+
+  /** `told` runs when a check ends what `held` a read, as the request that asked to be told. */
+  onOpen(told: () => void): void {
+    this.toldOpen = bindOrgContext(bindKnowledgeLimit(told));
+  }
+
+  /**
+   * The check a read from the start makes before it repeats what was said so far. Like a finished answer's, one that
+   * fails or takes longer than `waitMs` shows nothing: the read is `held`, and the clock goes on asking.
+   */
+  async confirm(
+    citations: readonly unknown[] = [],
+    waitMs = LAST_WAIT_MS,
+  ): Promise<void> {
+    this.isHeld = true;
+    const asked = this.refresh(citations, { afresh: true, waitMs });
+    if (asked === undefined) this.isHeld = this.isUnnamed;
+    await asked;
+  }
+
+  /**
+   * What the answer rests on is not all known: a read from the start is `held`, and told to read again (`onOpen`) by
+   * the clock, once nothing that is known stands in its way.
+   */
+  doubt(): void {
+    this.isHeld = true;
+    this.start();
+  }
+
+  private open(): void {
+    this.isHeld = false;
+    if (!this.closed) this.toldOpen();
+  }
+
+  /** What it rests on is not all named, and never will be: a read from the start stays `held`. */
+  leaveUnnamed(): void {
+    this.isUnnamed = true;
+  }
+
+  get unnamed(): boolean {
+    return this.isUnnamed;
+  }
+
+  /** The stream has ended: nothing is asked by the clock any more. */
+  close(): void {
+    this.closed = true;
+    this.stop();
+  }
+
+  /**
+   * Records the run read, or was given (`picked`: as a filter, where one deleted since is no access lost). Whether one
+   * of them is new.
+   */
+  watch(recordIds: readonly string[], picked: readonly string[] = []): boolean {
+    let isNew = false;
+    const add = (id: string, evenDeleted: boolean): void => {
+      if (id === '' || id.startsWith(LIVE_RECORD_ID_PREFIX)) return;
+      const known = this.watched.get(id);
+      isNew ||= known === undefined;
+      this.watched.set(id, evenDeleted || known === true);
+    };
+    for (const id of recordIds) add(id, true);
+    for (const id of picked) add(id, false);
+    return isNew;
+  }
+
+  /**
+   * What the run was given as the chat's history; not what its asker may never have been able to open. A list that is
+   * incomplete for another reason than its length leaves the answer unconfirmed for its asker too.
+   */
+  watchGiven(given: SourcesGiven | undefined): boolean {
+    if (given?.complete === false && given.tooMany !== true)
+      this.leaveUnnamed();
+    return this.watch(
+      [...(given?.recordIds ?? []), ...(given?.urls ?? []).map(addressSource)],
+      given?.picked,
+    );
+  }
+
+  /**
+   * Something new reached the model: a tool's result, or what the run was given. The next words can hold it, so they
+   * wait for a check from after it (`ready`). It starts now, beside the model's thinking, unless the caller makes one.
+   */
+  brought(asks = true): void {
+    this.opens = true;
+    this.newest = undefined;
+    if (asks) void this.checkAll();
+  }
+
+  /**
+   * What the next words wait for: the first ones after `brought`, once, for a check that started no longer than
+   * `FIRST_WORDS_MS` ago. One that fails or takes too long lets them go. Undefined when there is nothing to wait for.
+   */
+  ready(): Promise<void> | undefined {
+    if (!this.opens) return undefined;
+    this.opens = false;
+    const { newest } = this;
+    return newest !== undefined &&
+      !newest.failed &&
+      this.now() - newest.at <= FIRST_WORDS_MS
+      ? within(newest.answered, LAST_WAIT_MS)
+      : this.checkAll();
+  }
+
+  /** One check of everything the answer is known to rest on, started now. Undefined when there is nothing to ask. */
+  private checkAll(again?: true): Promise<void> | undefined {
+    const all = this.all();
+    if (all.length === 0 || this.isLost) return undefined;
+    this.start();
+    return within(this.ask(all, { again }), LAST_WAIT_MS);
+  }
+
+  private start(): void {
+    if (this.timer !== null || this.closed || this.isLost) return;
+    this.timer = detachedInterval(
+      () => {
+        if (this.asking) return;
+        this.asking = true;
+        const asked = this.checkAll(true);
+        if (asked === undefined && this.held && !this.isUnnamed) this.open();
+        void (asked ?? Promise.resolve()).then(() => {
+          this.asking = false;
+        });
+      },
+      ASK_AGAIN_MS,
+      { name: 'live-sources' },
+    );
+  }
+
+  private stop(): void {
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  private judge({ denied, deleted }: OwnSources): void {
+    if (this.isLost) return;
+    this.isLost = [...denied].some(
+      (id) =>
+        this.decisions.has(id) ||
+        this.agentRead.has(id) ||
+        this.watched.get(id) === true ||
+        (this.watched.has(id) && !deleted.has(id)),
+    );
+    if (!this.isLost) return;
+    this.stop();
+    if (!this.closed) this.told();
+  }
+
+  /** What the answer named. */
+  private named(): string[] {
+    return [...this.decisions.keys()];
+  }
+
+  /** Everything the answer is known to rest on, for one check. */
+  all(): string[] {
+    return [
+      ...new Set([...this.named(), ...this.watched.keys(), ...this.agentRead]),
+    ];
   }
 
   /**
@@ -116,44 +426,86 @@ export class LiveSources implements SourceAccess {
       this.decisions.set(id, 'unverifiable');
       isNew = true;
     }
-    const asking = [...this.decisions.keys()];
-    if (asking.length === 0) return undefined;
     const waits = afresh || isNew;
+    // A new source is waited for on the words' way out: its check asks for no more than the answer names.
+    const whole = afresh || !isNew;
+    const asking = whole ? this.all() : this.named();
+    if (asking.length === 0 || this.isLost) return undefined;
+    this.start();
     if (!waits && !due && this.now() - this.askedAt < ASK_AGAIN_MS)
       return undefined;
+    const answered = this.ask(asking, { afresh, whole });
+    return waits ? within(answered, waitMs) : undefined;
+  }
+
+  /** One check of `asking` (`whole`: of everything); settles when it is answered, or can't be. */
+  private ask(
+    asking: readonly string[],
+    {
+      afresh = false,
+      whole = true,
+      again,
+    }: { afresh?: boolean; whole?: boolean; again?: true } = {},
+  ): Promise<void> {
     this.askedAt = this.now();
     this.asked += 1;
     const turn = this.asked;
-    const settle = (open: ReadonlySet<string> | null): void => {
+    const settle = (found: OwnSources | null): void => {
+      // Late for what is shown, not for a source lost: a newer check may not have asked about that one.
+      if (found !== null && turn < this.heard) this.judge(found);
       if (turn < this.heard) return;
       this.heard = turn;
       for (const id of asking) {
+        if (!this.decisions.has(id)) continue;
         this.decisions.set(
           id,
-          open === null ? 'unverifiable' : open.has(id) ? 'shown' : 'denied',
+          found?.open.has(id) === true
+            ? 'shown'
+            : found?.denied.has(id) === true
+              ? 'denied'
+              : 'unverifiable',
         );
       }
+      if (found === null) return;
+      this.judge(found);
+      if (!this.held || this.isUnnamed || !whole) return;
+      if (!asking.every((id) => found.open.has(id))) return;
+      this.open();
     };
     if (afresh) settle(null);
     const limit = setTimeout(() => {
+      this.unanswered = true;
       settle(null);
     }, LAST_WAIT_MS);
     limit.unref();
-    const answered = this.openOf(asking)
-      .then(settle, () => {
-        settle(null);
-      })
+    const check = {
+      at: this.now(),
+      failed: false,
+      answered: Promise.resolve(),
+    };
+    const answer = this.sayOf(
+      asking,
+      again === true || this.unanswered ? true : undefined,
+    );
+    check.answered = answer
+      .then(
+        (found) => {
+          this.unanswered = asking.some(
+            (id) => !found.open.has(id) && !found.denied.has(id),
+          );
+          settle(found);
+        },
+        () => {
+          this.unanswered = true;
+          check.failed = true;
+          settle(null);
+        },
+      )
       .finally(() => {
         clearTimeout(limit);
       });
-    if (!waits) return undefined;
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, waitMs);
-      void answered.then(() => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
+    if (whole) this.newest = check;
+    return check.answered;
   }
 
   /** Why `citation` is hidden now, or undefined when it is shown. */

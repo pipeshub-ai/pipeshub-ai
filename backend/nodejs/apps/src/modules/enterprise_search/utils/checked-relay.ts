@@ -2,6 +2,7 @@ import { Logger } from '../../../libs/services/logger.service';
 import {
   LAST_WAIT_MS,
   type LiveSources,
+  TAKE_BACK,
 } from '../../agent-harness/projection/live-sources';
 import { CitationAccess } from '../../agent-harness/projection/citation-access';
 import {
@@ -9,7 +10,9 @@ import {
   RunReads,
 } from '../../agent-harness/projection/owner-records';
 import type { LiveAnswerSnapshot } from '../services/conversation/turn/turn-extension';
+import { CHAT_ERROR_MESSAGES } from './chat-error-messages';
 import type { StreamRelay } from './relay-events';
+import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
 import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
 
 const logger = Logger.getInstance({ service: 'Checked relay' });
@@ -21,6 +24,7 @@ const isPlain = (value: unknown): value is Json =>
 
 /** One relayed frame that names an answer's sources. */
 interface CitingFrame {
+  runId: unknown;
   citations: unknown[];
   /** The closing state of an answer: no word of it comes after. */
   last: boolean;
@@ -58,6 +62,7 @@ function citing(frame: string): CitingFrame | undefined {
       op.path === '/citations' ? listOf(op.value) : [],
     );
     return {
+      runId: body.runId,
       citations: lists,
       last: false,
       text: (records) =>
@@ -74,6 +79,7 @@ function citing(frame: string): CitingFrame | undefined {
   const { snapshot } = body;
   if (!isPlain(snapshot) || snapshot.final !== true) return undefined;
   return {
+    runId: body.runId,
     citations: listOf(snapshot.citations),
     last: true,
     text: (records, confirmed) => {
@@ -92,29 +98,120 @@ function citing(frame: string): CitingFrame | undefined {
   };
 }
 
+/** The frames a model's words come in: its text and reasoning, what it asks of a tool, and the state of its answer. */
+const SAYS =
+  /^event: (TEXT_MESSAGE_CONTENT|REASONING_MESSAGE_CONTENT|TOOL_CALL_START|TOOL_CALL_ARGS|STATE_DELTA|CUSTOM)\n/;
+
+/** What is left of `frames` once a source of the answer was lost: that the stream lives, and that its run failed. */
+function withoutWords(frames: string): string {
+  return frames
+    .split(/(?<=\n\n)/)
+    .map((frame) => {
+      if (frame.startsWith('event: HEARTBEAT\n')) return frame;
+      if (!frame.startsWith('event: RUN_ERROR\n')) return '';
+      const [head = '', ...rest] = frame.split('\ndata: ');
+      const { type, runId, parentRunId, code } = JSON.parse(
+        rest.join('\ndata: '),
+      ) as Json;
+      if (parentRunId !== undefined) return '';
+      // The failure's own words may quote what the run read.
+      const error = { type, runId, code, message: CHAT_ERROR_MESSAGES.failed };
+      return `${head}\ndata: ${JSON.stringify(error)}\n\n`;
+    })
+    .join('');
+}
+
 /**
  * Writes a turn's relayed frames to its asker, in order, with no source in them their chat would not count as open to
  * them now (`LiveSources`). A frame that has to wait for the check holds back those after it, never for long; one that
  * can't be made is left out, and those after it still go.
+ *
+ * Once a source the run read, cited or was given is lost to them (`LiveSources.lost`), no word of the answer goes out any
+ * more: the turn's own last frame brings the saved answer as the chat shows it.
  */
 export class CheckedRelay {
   private waiting = 0;
   private tail: Promise<void> = Promise.resolve();
   private readonly records: OwnerRecords;
+  /** What the run last said its tools read so far. */
+  private heard: unknown;
+  /** What the next frame waits for beside its own check. */
+  private hold: Promise<void> | undefined;
+  /** The last frame's sources the browser has, as they came. */
+  private cited?: { runId: unknown; citations: unknown[] };
 
   constructor(
     private readonly write: (text: string) => void,
     /** None: every frame goes out as it came. */
     private readonly sources?: LiveSources,
+    /** Called once a source is lost: what others were told of the answer goes now, not with the next frame. */
+    private readonly onLost: () => void = () => undefined,
   ) {
     this.records = new OwnerRecords(
       sources ?? CitationAccess.denyRecords(),
       new RunReads(),
     );
+    sources?.onLost(() => {
+      this.sayLost();
+      this.onLost();
+    });
+  }
+
+  /** What the run was given as the chat's history, before its first frame. */
+  given(sourcesGiven: SourcesGiven | undefined): void {
+    if (this.sources?.watchGiven(sourcesGiven) === true) this.sources.brought();
+  }
+
+  /** The turn has ended: nothing is asked about it any more. */
+  close(): void {
+    this.sources?.close();
+  }
+
+  /** The last thing said of a lost answer: the places of the sources it named, those lost empty, and that it goes. */
+  private sayLost(): void {
+    this.put(() => {
+      const { cited } = this;
+      const frame = {
+        type: 'STATE_DELTA',
+        runId: cited?.runId,
+        delta: [
+          ...(cited === undefined
+            ? []
+            : [
+                {
+                  op: 'replace',
+                  path: '/citations',
+                  value: this.records.citations(cited.citations),
+                },
+              ]),
+          TAKE_BACK,
+        ],
+      };
+      this.write(`event: STATE_DELTA\ndata: ${JSON.stringify(frame)}\n\n`);
+      return '';
+    });
+  }
+
+  /** Whether the run said that its tools read something new. */
+  private readsMore(
+    sources: LiveSources,
+    said: Pick<StreamRelay, 'readSoFar'>,
+  ): boolean {
+    if (said.readSoFar === undefined || said.readSoFar === this.heard)
+      return false;
+    this.heard = said.readSoFar;
+    const read = parseSourcesRead(said.readSoFar);
+    if (read === undefined) return false;
+    return read.asAgent === true
+      ? sources.watchAsAgent(read.recordIds)
+      : sources.watch(read.recordIds);
   }
 
   /** `said`: what the run told the server alone of what it read, as `frames` were relayed. */
-  send(frames: string, said: Pick<StreamRelay, 'read' | 'asAgent'>): void {
+  send(
+    frames: string,
+    said: Pick<StreamRelay, 'read' | 'readSoFar' | 'asAgent'>,
+  ): void {
     const { sources } = this;
     if (frames === '') return;
     if (sources === undefined) {
@@ -122,11 +219,28 @@ export class CheckedRelay {
       return;
     }
     let plain = '';
+    // One check for all a chunk brought, until a word of it comes between.
+    let brought = this.readsMore(sources, said);
+    if (brought) sources.brought();
     for (const frame of frames.split(/(?<=\n\n)/)) {
       try {
+        if (SAYS.test(frame)) {
+          brought = false;
+          const wait = sources.ready();
+          if (wait !== undefined) {
+            this.pass(plain);
+            plain = '';
+            this.hold = wait;
+          }
+        }
         const cited = citing(frame);
         if (cited === undefined) {
           plain += frame;
+          // What a tool found reached the model: the words after it wait for a check from after it.
+          if (!brought && frame.startsWith('event: TOOL_CALL_RESULT\n')) {
+            brought = true;
+            sources.brought();
+          }
           continue;
         }
         this.pass(plain);
@@ -143,14 +257,14 @@ export class CheckedRelay {
           named,
           cited.last ? { afresh: true, waitMs: LAST_WAIT_MS } : {},
         );
-        this.put(
-          () =>
-            cited.text(
-              this.records,
-              read?.complete === true && sources.confirmed(),
-            ),
-          check,
-        );
+        this.put(() => {
+          const text = cited.text(
+            this.records,
+            read?.complete === true && sources.confirmed(),
+          );
+          if (!sources.lost) this.cited = cited;
+          return text;
+        }, check);
       } catch (error: unknown) {
         logLeftOut(error);
       }
@@ -161,6 +275,15 @@ export class CheckedRelay {
   /** `copy` with the sources the frames name now: the same rule for the asker's other tabs. */
   shown<T extends LiveAnswerSnapshot>(copy: T): T {
     const { citations } = copy;
+    if (this.sources?.lost === true)
+      return {
+        ...copy,
+        answer: '',
+        ...(copy.steps !== undefined && { steps: [] }),
+        ...(citations !== undefined && {
+          citations: { settledLength: 0, items: [] },
+        }),
+      };
     if (this.sources === undefined || citations === undefined) return copy;
     const items = citations.items.filter(
       (item) => (this.records.citations([item]) as unknown[])[0] === item,
@@ -185,7 +308,10 @@ export class CheckedRelay {
     if (text !== '') this.put(() => text);
   }
 
-  private put(text: () => string, check?: Promise<void>): void {
+  private put(text: () => string, asked?: Promise<void>): void {
+    const { hold } = this;
+    this.hold = undefined;
+    const check = hold === undefined ? asked : hold.then(() => asked);
     if (this.waiting === 0 && check === undefined) {
       this.out(text);
       return;
@@ -208,7 +334,9 @@ export class CheckedRelay {
 
   private out(text: () => string): void {
     try {
-      this.write(text());
+      const made = text();
+      const frames = this.sources?.lost === true ? withoutWords(made) : made;
+      if (frames !== '') this.write(frames);
     } catch (error: unknown) {
       logLeftOut(error);
     }

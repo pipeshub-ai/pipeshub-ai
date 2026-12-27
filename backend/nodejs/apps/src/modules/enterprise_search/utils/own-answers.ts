@@ -3,9 +3,11 @@ import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type { OwnAnswerCheck } from '../../agent-harness/application/own-answers';
 import {
+  addressOf,
   LiveSources,
   type OwnBroughtCheck,
   type OwnSourceCheck,
+  type OwnSources,
 } from '../../agent-harness/projection/live-sources';
 import type { SenderHistoryCheck } from '../../agent-harness/application/sender-history';
 import { historySender } from '../../agent-harness/domain/session-audience';
@@ -15,6 +17,7 @@ import {
 } from '../../agent-harness/domain/sources-given';
 import { rowAuthorOf } from '../services/conversation/privacy/visibility';
 import type { IMessage } from '../types/conversation.interfaces';
+import { accessCheckBreakers } from './access-check-breaker';
 import { answersOnlyTurns } from './earlier-turns';
 import { searchedScopeOf } from './ai-chat-payload';
 import { storedScopeOf } from './stored-scope';
@@ -349,30 +352,65 @@ export const ownAnswerCheck =
 /** One check of what a running answer cites gives up after this. */
 const LIVE_CHECK_MS = 5000;
 
-/** Those of `recordIds` a read of the chat would count as open to `viewer`: theirs to open, or published to them. */
+/**
+ * What a read of the chat would say of `sources` for `viewer`: open when theirs to open, or published to them; a page
+ * also when no record is stored at its address. One the
+ * check gave no answer for is said to be neither open nor denied. Asked `again`, it neither waits on the organization's
+ * breaker nor counts for it.
+ */
 const openTo = async (
   appConfig: AppConfig,
   viewer: Viewer,
-  recordIds: readonly string[],
-): Promise<ReadonlySet<string>> => {
-  const { ids, published } = await readableRecordIds(
-    appConfig,
-    viewer,
-    [...recordIds],
-    [],
-    newReadable(),
-    LIVE_CHECK_MS,
+  sources: readonly string[],
+  again?: true,
+): Promise<OwnSources> => {
+  const ask = (
+    asked: readonly string[],
+    display: boolean,
+  ): ReturnType<typeof readableRecordIds> =>
+    readableRecordIds(
+      appConfig,
+      viewer,
+      asked.filter((source) => addressOf(source) === undefined),
+      asked.flatMap((source) => addressOf(source) ?? []),
+      newReadable(),
+      LIVE_CHECK_MS,
+      { display },
+    );
+  // Only a read that counts closes an open breaker, and a running answer may be the one thing the organization reads:
+  // it asks about one record that way, so that a long list is not what keeps the breaker open.
+  if (again && !accessCheckBreakers.for(viewer.orgId).isClosed())
+    await ask(sources.slice(0, 1), false);
+  const { ids, urls, unmatched, published, asked, deleted, publishedUnread } =
+    await ask(sources, again === true);
+  const isOpen = (source: string): boolean => {
+    const url = addressOf(source);
+    return url === undefined
+      ? ids.has(source) || published?.has(source) === true
+      : urls.has(url) || unmatched.has(url);
+  };
+  const isAnswered = (source: string): boolean => {
+    const url = addressOf(source);
+    return url === undefined
+      ? asked.has(`i:${source}`) && publishedUnread?.has(source) !== true
+      : asked.has(`u:${url}`);
+  };
+  const open = new Set(sources.filter(isOpen));
+  const denied = new Set(
+    sources.filter((source) => isAnswered(source) && !open.has(source)),
   );
-  return new Set(
-    recordIds.filter((id) => ids.has(id) || published?.has(id) === true),
-  );
+  return {
+    open,
+    denied,
+    deleted: new Set([...denied].filter((id) => deleted?.has(id) === true)),
+  };
 };
 
-/** `OwnSourceCheck` as a read of the chat answers it. What could not be checked is left out. */
+/** `OwnSourceCheck` as a read of the chat answers it. */
 export const ownSourceCheck =
   (appConfig: () => AppConfig): OwnSourceCheck =>
-  ({ orgId, userId, recordIds }) =>
-    openTo(appConfig(), viewerOf(userId, orgId), recordIds);
+  ({ orgId, userId, recordIds, again }) =>
+    openTo(appConfig(), viewerOf(userId, orgId), recordIds, again);
 
 /** `OwnBroughtCheck` as a read of the chat answers it. */
 export const ownBroughtCheck: OwnBroughtCheck = ({
@@ -388,6 +426,6 @@ export const liveSourcesFor = (
   sessionId: string,
 ): LiveSources =>
   new LiveSources(
-    (recordIds) => openTo(appConfig, viewer, recordIds),
+    (recordIds, again) => openTo(appConfig, viewer, recordIds, again),
     () => broughtBy(viewer, sessionId, LIVE_CHECK_MS),
   );

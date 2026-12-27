@@ -1,7 +1,11 @@
 import { FrameVersion, servesOutcomeFrames } from './frame-version';
 import { CostPush } from './cost-push';
 import type { RunSpendReader } from '../application/run-spend';
-import { HarnessRun, TERMINAL_RUN_STATUSES } from '../domain/execution';
+import {
+  childOf,
+  HarnessRun,
+  TERMINAL_RUN_STATUSES,
+} from '../domain/execution';
 import { dependencyHealth } from '../ops/dependency-health';
 import { JournalEvent } from '../domain/journal';
 import { JournalService } from '../application/journal-service';
@@ -25,6 +29,7 @@ import { JournalStore } from '../ports/journal-store';
 import { JournalTail, JournalTailSubscription } from '../ports/journal-tail';
 import { LiveBus, LiveBusSubscription } from '../ports/live-bus';
 import {
+  AGUI,
   Audience,
   formatSseFrame,
   LiveDelta,
@@ -54,10 +59,18 @@ import {
   LiveSources,
   type OwnBroughtCheck,
   type OwnSourceCheck,
+  TAKE_BACK,
+  watchRequestAgain,
 } from './live-sources';
 import { OwnerRecords, ownerSources, RunReads } from './owner-records';
 import { planReplay, ReplayOptions } from './replay';
 import { RunProjector, TELEMETRY_RECORDED } from './run-projector';
+import {
+  broughtInRun,
+  readAsAgentBy,
+  readByActor,
+  RunJournals,
+} from './run-sources';
 import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
@@ -152,8 +165,11 @@ export interface RunStreamServiceOptions {
   spend?: RunSpendReader;
   /** The least time between two pushed spend reads (`COST_PUSH_MIN_MS`). */
   costPushMs?: number;
-  /** Whether a finished run still shows its actor its answer; absent: a replay shows it whatever the chat hides. */
-  ownRuns?: Pick<OwnRunViews, 'hidden'>;
+  /**
+   * Whether a finished run still shows its actor its answer, and the request a job belongs to; absent: a replay shows
+   * it whatever the chat hides.
+   */
+  ownRuns?: OwnRuns;
   /** What the actor of a run still going can open of its sources now; absent: its frames name them unchecked. */
   ownSources?: OwnSourceCheck;
   /** What the actor brought to the chat themselves; absent: nothing a service agent read is confirmed. */
@@ -174,7 +190,7 @@ export class RunStreamService {
   private readonly runJournal: RunJournalReader;
   private readonly spend: RunSpendReader | null;
   private readonly costPushMs: number | undefined;
-  private readonly ownRuns: Pick<OwnRunViews, 'hidden'> | null;
+  private readonly ownRuns: OwnRuns | null;
   private readonly ownSources: OwnSourceCheck | null;
   private readonly ownBrought: OwnBroughtCheck;
 
@@ -227,7 +243,7 @@ export class RunStreamService {
     runJournal: RunJournalReader;
     spend: RunSpendReader | null;
     costPushMs: number | undefined;
-    ownRuns: Pick<OwnRunViews, 'hidden'> | null;
+    ownRuns: OwnRuns | null;
     ownSources: OwnSourceCheck | null;
     ownBrought: OwnBroughtCheck;
   } {
@@ -257,6 +273,39 @@ const citedIn = (deltas: readonly LiveDelta[]): unknown[] =>
   deltas.flatMap(({ data }) =>
     Array.isArray(data['citations']) ? data['citations'] : [],
   );
+
+/** The events a model's words come in; what it asks of a tool comes with its response. */
+const SAYS: ReadonlySet<string> = new Set([
+  'model.response',
+  'x.pipeshub.engine.progress',
+  'x.pipeshub.answer.finalized',
+]);
+
+/** Where words stand in one read of the journal beside what reached the model: those after it can hold it. */
+class Batch {
+  saysBefore = false;
+  brings = false;
+  saysAfter = false;
+
+  brought(): void {
+    this.brings = true;
+    this.saysAfter = false;
+  }
+
+  /** `isNew`: the event names something the run had not read yet. */
+  add(event: JournalEvent, isNew: boolean): void {
+    if (isNew || event.type === 'tool.outcome') this.brought();
+    else if (!SAYS.has(event.type)) return;
+    else if (this.brings) this.saysAfter = true;
+    else this.saysBefore = true;
+  }
+}
+
+type OwnRuns = Pick<OwnRunViews, 'hidden'> &
+  Partial<Pick<OwnRunViews, 'requestOf'>>;
+
+/** Why nothing of the answer shows while a check of its sources can't be made: the mark a saved answer has then. */
+const UNCONFIRMED = { redacted: true, reason: 'access_check_unavailable' };
 
 class RunStream implements StreamHandle {
   private readonly deps: ReturnType<RunStreamService['deps']>;
@@ -301,11 +350,38 @@ class RunStream implements StreamHandle {
   private readonly live: LiveSources | null;
   /** Whether this stream's reader may see the run's measurement frames; null until a journal read carries one. */
   private measurementFrames: boolean | null = null;
+  /** The first read waits for a check that says its sources are open; until then only the reason is sent. */
+  private held = false;
+  /** The first read is out: from then on a check that can't be made holds nothing back. */
+  private opened = false;
+  /** The journals of the run's children, and theirs, for what they read. */
+  private readonly childJournals = new RunJournals(
+    (childRunId, after) => this.readRunJournal(childRunId, after),
+    (error) => {
+      this.journalUnread(error);
+    },
+  );
+  /** A job's: the journals of the request it belongs to and of all its runs, while that goes on. */
+  private readonly requestJournals = new RunJournals(
+    (runId, after) => this.readRunJournal(runId, after),
+    (error) => {
+      this.journalUnread(error);
+    },
+  );
+  /** A job's request has ended: the chat's verdict on its answer holds for the job already. */
+  private requestOver = false;
+  private requestJudged = false;
+  /** A job's: its request is looked at again this often, whatever the job does meanwhile. */
+  private requestClock: NodeJS.Timeout | null = null;
+  /** The sources the client's copy of the answer names. */
+  private lastCited: unknown[] = [];
   /** What the run's calls read, and the sources the owner's access was decided on. */
   private readonly ownerReads = new RunReads();
   private readonly ownerSources = new Map<string, CheckedSource>();
   /** The run has ended and its actor's chat hides its answer: only its ending is sent. */
   private answerHidden: boolean | null = null;
+  /** The projector's own account of the run was made again without what is hidden. */
+  private foldedHidden = false;
   /** The answer was judged after the run ended, which is the last time. */
   private endJudged = false;
   /** A shared view's access to the answer, decided with the finished conversation. */
@@ -327,7 +403,8 @@ class RunStream implements StreamHandle {
     this.live =
       check !== null && request.audience === 'owner' && !this.ownerChecked()
         ? new LiveSources(
-            (recordIds) => check({ orgId, userId, recordIds }),
+            (recordIds, again) =>
+              check({ orgId, userId, recordIds, ...(again && { again }) }),
             () => ownBrought({ orgId, userId, sessionId }),
           )
         : null;
@@ -336,9 +413,29 @@ class RunStream implements StreamHandle {
       this.owner = new OwnerRecords(live, this.ownerReads, (item) =>
         live.hides(item),
       );
+    live?.onLost(() => {
+      this.enqueue(async () => {
+        // A client that came back while it was held still shows what it had.
+        await this.release();
+        if (!this.held) this.sayLost();
+      });
+    });
+    live?.onOpen(() => {
+      this.enqueue(() => this.release());
+    });
     this.done = new Promise((resolve) => {
       this.resolveDone = resolve;
     });
+  }
+
+  private journalUnread(error: unknown): void {
+    this.deps.logger.warn(
+      'projection.child_unread',
+      harnessLogMeta('projection.child_unread', {
+        ...this.fields(),
+        errorType: error instanceof Error ? error.name : typeof error,
+      }),
+    );
   }
 
   private fields(): Record<string, string | number | null> {
@@ -354,6 +451,14 @@ class RunStream implements StreamHandle {
     this.heartbeat = detachedInterval(() => {
       if (!this.closed) this.sink.write(SSE_HEARTBEAT);
     }, this.deps.heartbeatMs);
+    const { live } = this;
+    if (live !== null && childOf(this.request.run) !== null)
+      this.requestClock = watchRequestAgain(
+        (step) => {
+          this.enqueue(step);
+        },
+        () => this.lookAtRequest(live),
+      );
     this.sink.onDrain(() => {
       this.congested = false;
     });
@@ -363,6 +468,7 @@ class RunStream implements StreamHandle {
   close(reason = 'client_closed'): void {
     if (this.closed) return;
     this.closed = true;
+    this.live?.close();
     this.tailSub?.close();
     this.journalSub?.close();
     this.busSub?.close();
@@ -370,6 +476,7 @@ class RunStream implements StreamHandle {
     for (const sub of this.childSubs.values()) sub.close();
     this.childSubs.clear();
     if (this.heartbeat !== null) clearInterval(this.heartbeat);
+    if (this.requestClock !== null) clearInterval(this.requestClock);
     if (this.heldTimer !== null) clearTimeout(this.heldTimer);
     this.deps.logger.info(
       'projection.unsubscribe',
@@ -435,22 +542,63 @@ class RunStream implements StreamHandle {
     );
   }
 
+  /**
+   * Nothing of the answer is sent: its actor's chat hides it, or it is still written and a source of it was lost, or
+   * can't be checked yet.
+   */
+  private get silent(): boolean {
+    return this.held || this.answerHidden === true || this.live?.lost === true;
+  }
+
+  /**
+   * The last thing said of an answer whose source was lost: the places of those sources, empty, and that all shown of it
+   * goes. Its text stops there, and the run's end brings the saved answer as the chat shows it.
+   */
+  private sayLost(): void {
+    if (this.owner === null) return;
+    this.sendState([
+      {
+        frame: {
+          type: AGUI.STATE_DELTA,
+          runId: this.request.run.runId,
+          delta: [
+            ...(this.lastCited.length > 0
+              ? [
+                  {
+                    op: 'replace',
+                    path: '/citations',
+                    value: this.owner.citations(this.lastCited),
+                  },
+                ]
+              : []),
+            TAKE_BACK,
+          ],
+        },
+        held: this.children?.held() ?? [],
+      },
+    ]);
+  }
+
   /** A shared view's access to what `events` cite and present is decided before any of them is projected. */
   private async decided(
     read: JournalEvent[],
     reread: boolean,
   ): Promise<JournalEvent[]> {
-    const wasHidden = this.answerHidden === true;
-    const isHidden = await this.ownAnswerHidden(
+    // What a running answer rests on is asked about first: a read that repeats its journal shows nothing of a lost one.
+    if (this.live !== null) await this.decideLive(read, this.live, reread);
+    await this.ownAnswerHidden(
       read.some(
         (event) =>
           event.runId === this.request.run.runId &&
           TERMINAL_EVENTS.has(event.type),
       ),
     );
-    if (isHidden && !wasHidden) await this.refoldHidden();
-    const events = isHidden ? hiddenRunEvents(read) : read;
-    await this.decideOwnerRecords(events, reread);
+    if (this.silent && !this.held && !this.foldedHidden) {
+      this.foldedHidden = true;
+      await this.refoldHidden();
+    }
+    const events = this.silent ? hiddenRunEvents(read) : read;
+    await this.decideOwnerRecords(events);
     await this.decideCitations(events);
     await this.decideArtifacts(events);
     await this.decideMeasurementFrames(events);
@@ -469,22 +617,30 @@ class RunStream implements StreamHandle {
   }
 
   /**
-   * Decided before anything of the run is projected. A run still going hides nothing, so a stream opened on one
-   * decides again when a read brings the run's end (`ended`), before anything of that read is sent.
+   * Decided before anything of the run is projected. A run still going hides nothing by this, unless it is a job whose
+   * request has ended, so a stream opened on one decides again when a read brings the run's end (`ended`), before
+   * anything of that read is sent. A job that ended while its request goes on is judged by what the request rests on.
    */
   private async ownAnswerHidden(ended = false): Promise<boolean> {
     const { run, audience } = this.request;
     const over = ended || TERMINAL_RUN_STATUSES.has(run.status);
-    if (this.answerHidden === null || (over && !this.endJudged)) {
+    if (
+      this.answerHidden === null ||
+      (over && !this.endJudged) ||
+      (this.requestOver && !this.requestJudged)
+    ) {
+      const { requestOver } = this;
       this.answerHidden =
         audience !== 'shared' &&
         this.deps.ownRuns !== null &&
-        over &&
+        (over || requestOver) &&
         (await this.deps.ownRuns.hidden(
           TERMINAL_RUN_STATUSES.has(run.status)
             ? run
             : { ...run, status: 'completed' },
         ));
+      // Only an answer settles it: a read that failed is made again.
+      this.requestJudged = requestOver;
       this.endJudged = over;
     }
     return this.answerHidden;
@@ -519,10 +675,8 @@ class RunStream implements StreamHandle {
    */
   private async decideOwnerRecords(
     events: readonly JournalEvent[],
-    reread: boolean,
   ): Promise<void> {
     const run = this.request.run;
-    if (this.live !== null) return this.decideLive(events, this.live, reread);
     if (!this.ownerChecked()) return;
     const read = this.ownerReads.add(events, run.runId);
     for (const event of events) {
@@ -547,37 +701,120 @@ class RunStream implements StreamHandle {
   /**
    * The owner of a run still going: what its answer names is asked about before a frame names it, again when a reply
    * ends, and afresh before the frames that end the run. A journal read from its start (`reread`) repeats what the tools read, so
-   * that counts too.
+   * that counts too. All it read or was given is watched beside that, cited or not, and the first words after a result
+   * wait for a check from after it. The stream's first read is `held` until all journals are read and a check says all of it is open. A job's
+   * rests on all that its request does.
    */
   private async decideLive(
     events: readonly JournalEvent[],
     live: LiveSources,
     reread: boolean,
   ): Promise<void> {
-    const { runId } = this.request.run;
+    const { runId, sourcesGiven } = this.request.run;
     const named: unknown[] = [];
+    const batch = new Batch();
+    if (reread && live.watchGiven(sourcesGiven)) batch.brought();
+    if (await this.watchRequest(live, reread)) batch.brought();
+    let citing: unknown[] | undefined;
     let ended = false;
     let replied = false;
     for (const event of events) {
       if (event.runId !== runId) continue;
       const read = this.ownerReads.add([event], runId);
-      if (event.type === 'input.queued') {
-        const { attachments, recordIds } = event.data ?? {};
-        if (Array.isArray(attachments)) live.bringsNow(attachments);
-        if (Array.isArray(recordIds))
-          live.bringsNow(recordIds.map((recordId: unknown) => ({ recordId })));
-      }
+      live.bringsNow(broughtInRun(event));
+      batch.add(event, this.watchReads(live, event, runId));
       if (event.data?.['asAgent'] === true) live.readAsAgent(read);
       if (reread) named.push(...read);
       const cited = event.data?.['citations'];
-      if (Array.isArray(cited)) named.push(...(cited as unknown[]));
+      if (Array.isArray(cited)) {
+        named.push(...(cited as unknown[]));
+        citing = cited as unknown[];
+      }
       if (Array.isArray(cited) || TERMINAL_EVENTS.has(event.type)) ended = true;
       if (event.type === 'model.response') replied = true;
     }
-    await live.refresh(named, {
-      afresh: reread || ended,
-      due: replied,
-      ...((reread || ended) && { waitMs: LAST_WAIT_MS }),
+    this.childJournals.spawnedBy(events, runId);
+    if (batch.brings || reread) await this.watchChildren(live, batch);
+    // The check of a read from the start, and the one of the end, are of everything already.
+    const asks = !reread && !ended;
+    if (batch.saysBefore && asks) await live.ready();
+    if (batch.brings) live.brought(asks);
+    if (reread) this.held = false;
+    if (reread && !ended && !this.opened) {
+      if (this.childJournals.isUnread || this.requestJournals.isUnread)
+        live.doubt();
+      else await live.confirm(named);
+      this.held = live.held;
+      if (this.held) return;
+    } else {
+      const checked = live.refresh(named, {
+        afresh: reread || ended,
+        due: replied,
+        ...((reread || ended) && { waitMs: LAST_WAIT_MS }),
+      });
+      await checked;
+    }
+    if (batch.saysAfter) await live.ready();
+    if (citing !== undefined && !live.lost) this.lastCited = citing;
+  }
+
+  /**
+   * What a job's request and its other runs read or were given: the job is shown no longer than their answer is.
+   * `looks`: the request itself is read too. Whether something of it is new.
+   */
+  private async watchRequest(
+    live: LiveSources,
+    looks: boolean,
+  ): Promise<boolean> {
+    const { run } = this.request;
+    const { ownRuns } = this.deps;
+    if (childOf(run) === null || ownRuns?.requestOf === undefined) return false;
+    let isNew = false;
+    if (looks) {
+      const request = await ownRuns.requestOf(run);
+      this.requestOver =
+        request === null || TERMINAL_RUN_STATUSES.has(request.status);
+      if (request !== null && !this.requestOver) {
+        if (live.watchGiven(request.sourcesGiven)) isNew = true;
+        this.requestJournals.follow(request.runId);
+      }
+    }
+    await this.requestJournals.next((event, runId) => {
+      if (this.watchReads(live, event, runId)) isNew = true;
+    });
+    return isNew;
+  }
+
+  /**
+   * The clock's look at a job's request while the job says nothing new itself: what it read since is asked about, and
+   * once it has ended the chat's verdict on its answer holds for the job. One that fails is made again. Whether that
+   * verdict is known, so that nothing more is to look at.
+   */
+  private async lookAtRequest(live: LiveSources): Promise<boolean> {
+    try {
+      const was = this.silent;
+      if (await this.watchRequest(live, true)) live.brought();
+      if ((await this.ownAnswerHidden()) && !was) this.sayLost();
+    } catch (error) {
+      this.journalUnread(error);
+    }
+    return this.requestJudged;
+  }
+
+  /** What an event says `runId` read, as its actor or as a service agent. Whether something of it is new. */
+  private watchReads(
+    live: LiveSources,
+    event: JournalEvent,
+    runId: string,
+  ): boolean {
+    const isNew = live.watch(readByActor(event, runId));
+    return live.watchAsAgent(readAsAgentBy(event, runId)) || isNew;
+  }
+
+  /** What the run's children read reaches its answer too: theirs is added to `batch`. */
+  private watchChildren(live: LiveSources, batch: Batch): Promise<void> {
+    return this.childJournals.next((event, child) => {
+      batch.add(event, this.watchReads(live, event, child));
     });
   }
 
@@ -818,23 +1055,50 @@ class RunStream implements StreamHandle {
   }> {
     const run = this.request.run;
     const cursor = parseStreamId(cursorId ?? undefined);
-    const events = await this.readJournal(0);
+    let events = await this.readJournal(0);
     let retained: LiveDelta[] = [];
     let busCursor = '';
     let livebus: 'redis' | 'none' | 'unavailable' =
       this.deps.liveBus === null ? 'none' : 'redis';
     // The retained deltas are the answer's text: none when the chat hides it.
-    if (this.deps.liveBus !== null && !(await this.ownAnswerHidden())) {
+    if (this.deps.liveBus !== null && !this.silent) {
       try {
         const read = await this.deps.liveBus.read(run.runId);
         retained = read.deltas;
         busCursor = read.cursor;
-        await this.live?.refresh(citedIn(retained));
+        await this.refreshCited(retained);
+        const unseen = citedIn(retained).filter(
+          (citation) => this.live?.reason(citation) !== undefined,
+        );
+        if (!this.opened && this.live !== null && unseen.length > 0) {
+          await this.live.confirm(unseen);
+          this.held = this.live.held;
+        }
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a check awaited above can change it
+        if (this.silent) {
+          // Lost on what the bus kept: nothing read before that is shown either.
+          events = hiddenRunEvents(events);
+          retained = [];
+          this.lastCited = [];
+        }
       } catch (error) {
         livebus = 'unavailable';
         this.liveBusDown(error);
       }
     }
+    if (this.held) {
+      // The client stays where it is: what comes after it is sent once a check answers.
+      this.projector = this.newProjector(cursor?.position ?? null);
+      return {
+        frames: this.projector.begin(),
+        cursor,
+        journalEvents: events.length,
+        retainedDeltas: 0,
+        busCursor,
+        livebus,
+      };
+    }
+    this.opened = true;
     const plan = planReplay(run.runId, events, retained, cursor, options);
     this.projector = this.newProjector(plan.resumeAfter);
     this.projector.restoreLost(plan.lostMessages);
@@ -892,7 +1156,7 @@ class RunStream implements StreamHandle {
           : {}),
         // A child's goal was written by the run that asked it, from what that one read: hidden with its answer.
         goal:
-          this.answerHidden === true && run.parent !== undefined
+          this.silent && run.parent !== undefined
             ? ''
             : (run.input?.query ?? ''),
         audience: this.request.audience,
@@ -968,6 +1232,67 @@ class RunStream implements StreamHandle {
       }),
     );
     this.send(frames);
+    if (this.held) this.hold();
+    else await this.follow(busCursor, livebus);
+  }
+
+  /** Says why nothing of the answer shows, and waits: for a check that answers (`onOpen`, `onLost`), or the run's end. */
+  private hold(): void {
+    this.sayUnconfirmed(true);
+    const { orgId, runId } = this.request.run;
+    const look = (committed?: number): void => {
+      this.enqueue(async () => {
+        if (!this.held) return;
+        const events = await this.readRunJournal(runId, 0, committed);
+        const ended = events.some(
+          (event) => event.runId === runId && TERMINAL_EVENTS.has(event.type),
+        );
+        if (ended) await this.release();
+      });
+    };
+    this.tailSub = this.deps.tail.watch(orgId, runId, look);
+    look();
+  }
+
+  /** Reads the run from its start again, and goes on from where the client is unless that read is held too. */
+  private async release(): Promise<void> {
+    if (!this.held) return;
+    const { frames, busCursor, livebus } = await this.rebuild(
+      this.lastSentId,
+      {},
+    );
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a check awaited above can change it
+    if (this.held) return;
+    this.tailSub?.close();
+    this.sayUnconfirmed(false);
+    this.send(frames);
+    await this.follow(busCursor, livebus);
+  }
+
+  private sayUnconfirmed(is: boolean): void {
+    const path = '/answerHidden';
+    this.sendState([
+      {
+        frame: {
+          type: AGUI.STATE_DELTA,
+          runId: this.request.run.runId,
+          delta: [
+            is
+              ? { op: 'add', path, value: UNCONFIRMED }
+              : { op: 'remove', path },
+          ],
+        },
+        held: this.children?.held() ?? [],
+      },
+    ]);
+  }
+
+  /** Follows the run on from the first read. */
+  private async follow(
+    busCursor: string,
+    livebus: 'redis' | 'none' | 'unavailable',
+  ): Promise<void> {
+    const run = this.request.run;
     if (await this.finishIfTerminal()) return;
     this.pushCost();
     this.followChildren();
@@ -991,7 +1316,7 @@ class RunStream implements StreamHandle {
             if (deltas.some((delta) => this.projector.startsMessage(delta))) {
               await this.pull();
             }
-            await this.live?.refresh(citedIn(deltas));
+            await this.refreshCited(deltas);
             this.onDeltas(deltas);
           });
         },
@@ -1002,6 +1327,14 @@ class RunStream implements StreamHandle {
     }
     // Anything committed between the first read and the watch.
     await this.pull();
+  }
+
+  /** Asks about the sources `deltas` name, where that is due. */
+  private async refreshCited(deltas: readonly LiveDelta[]): Promise<void> {
+    const cited = citedIn(deltas);
+    if (deltas.length > 0) await this.live?.ready();
+    await this.live?.refresh(cited);
+    if (cited.length > 0 && !this.silent) this.lastCited = cited;
   }
 
   /** `committed`: the seq a tail signal named; one this stream has projected needs no read. */
@@ -1068,7 +1401,7 @@ class RunStream implements StreamHandle {
   /** Starts and stops following the children the run has live now (UX3). */
   private followChildren(): void {
     const children = this.children;
-    if (children === null) return;
+    if (children === null || this.silent) return;
     const run = this.request.run;
     const { added, removed, settle, frames } = children.track(
       this.projector.children(),
@@ -1078,10 +1411,19 @@ class RunStream implements StreamHandle {
       this.childSubs.delete(childRunId);
     }
     this.sendState(frames);
-    const pullChild = (childRunId: string) => (): Promise<void> =>
-      children.pull(childRunId).then((found) => {
-        this.sendState(found);
-      });
+    const pullChild = (childRunId: string) => async (): Promise<void> => {
+      if (this.live !== null) {
+        const batch = new Batch();
+        await this.watchChildren(this.live, batch);
+        if (batch.saysBefore) await this.live.ready();
+        if (batch.brings) this.live.brought();
+        if (batch.saysAfter) await this.live.ready();
+      }
+      if (this.silent) return;
+      const found = await children.pull(childRunId);
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a check awaited above can change it
+      if (!this.silent) this.sendState(found);
+    };
     for (const childRunId of added) {
       this.childSubs.set(
         childRunId,
@@ -1129,6 +1471,7 @@ class RunStream implements StreamHandle {
         () => {
           this.heldTimer = null;
           this.enqueue(() => {
+            if (this.silent) return Promise.resolve();
             const now = Date.now();
             this.send(this.projector.releaseHeld(now));
             if (this.children !== null) {
@@ -1147,7 +1490,7 @@ class RunStream implements StreamHandle {
 
   private onDeltas(deltas: LiveDelta[]): void {
     // A queued rebuild re-reads everything retained, these included. A hidden answer's words are never sent.
-    if (this.resyncing || this.answerHidden === true) return;
+    if (this.resyncing || this.silent) return;
     for (const delta of deltas) {
       if (this.congested) {
         this.resync();

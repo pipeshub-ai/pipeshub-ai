@@ -865,15 +865,22 @@ export class TurnStreamPump {
   private liveChanged = false;
 
   constructor(private readonly o: TurnStreamOptions) {
-    this.checked = new CheckedRelay((text) => {
-      o.res.write(text);
-      flushResponse(o.res);
-    }, o.liveSources);
+    this.checked = new CheckedRelay(
+      (text) => {
+        o.res.write(text);
+        flushResponse(o.res);
+      },
+      o.liveSources,
+      () => {
+        if (!this.finished) this.tellLive();
+      },
+    );
     this.live = o.extension?.liveAnswer?.(o.run, o.conversation);
     if (this.live) this.content.followNumberedCopies();
   }
 
   attach(stream: Readable): void {
+    this.checked.given(this.o.run.sourcesGiven);
     this.untrack = trackRun(
       (reason) =>
         reason === 'stop'
@@ -1010,6 +1017,7 @@ export class TurnStreamPump {
   private stopWatching(): void {
     this.untrack?.();
     this.watchdog?.stop();
+    this.checked.close();
   }
 
   /** The turn's single exit: whoever watched the answer is told how it ended, then the lease goes. */
@@ -1095,9 +1103,15 @@ export class TurnStreamPump {
       if (event.trim() !== '') forward += this.handleEvent(event);
     }
     this.checked.send(forward, this.relay);
-    const { live } = this;
-    if (live === undefined || !this.liveChanged) return;
+    if (!this.liveChanged) return;
     this.liveChanged = false;
+    this.tellLive();
+  }
+
+  /** The answer so far, for the asker's other tabs and whoever else follows it. */
+  private tellLive(): void {
+    const { live } = this;
+    if (live === undefined) return;
     this.checked.after(() => {
       tellLiveAnswer(() => {
         live.text(this.checked.shown(this.content.getLiveAnswer()));

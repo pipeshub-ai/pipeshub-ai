@@ -669,6 +669,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -3693,6 +3699,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -3826,6 +3838,7 @@
      "ownRuns": {
       "class": "OwnRunViews",
       "check": "function",
+      "running": "Object",
       "runs": "Object"
      },
      "runs": {
@@ -4352,6 +4365,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -5725,6 +5744,7 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": "undefined",
      "runs": {
       "class": "Object",
       "get": "function"
@@ -5931,6 +5951,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -6059,6 +6085,12 @@
    "ownRuns": {
     "class": "OwnRunViews",
     "check": "function",
+    "running": {
+     "class": "Object",
+     "brought": "function",
+     "check": "function",
+     "readJournal": "function"
+    },
     "runs": {
      "class": "Object",
      "get": "function"
@@ -8040,6 +8072,12 @@
    "ownRuns": {
     "class": "OwnRunViews",
     "check": "function",
+    "running": {
+     "class": "Object",
+     "brought": "function",
+     "check": "function",
+     "readJournal": "function"
+    },
     "runs": {
      "class": "Object",
      "get": "function"
@@ -9419,6 +9457,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -13892,6 +13936,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -14032,6 +14082,7 @@
      "ownRuns": {
       "class": "OwnRunViews",
       "check": "function",
+      "running": "Object",
       "runs": "Object"
      },
      "runs": {
@@ -14912,6 +14963,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -15600,6 +15657,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -17357,6 +17420,7 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": "undefined",
      "runs": {
       "class": "Object",
       "get": "function"
@@ -17576,6 +17640,12 @@
     "ownRuns": {
      "class": "OwnRunViews",
      "check": "function",
+     "running": {
+      "class": "Object",
+      "brought": "function",
+      "check": "function",
+      "readJournal": "function"
+     },
      "runs": {
       "class": "Object",
       "get": "function"
@@ -17675,6 +17745,12 @@
    "ownRuns": {
     "class": "OwnRunViews",
     "check": "function",
+    "running": {
+     "class": "Object",
+     "brought": "function",
+     "check": "function",
+     "readJournal": "function"
+    },
     "runs": {
      "class": "Object",
      "get": "function"
@@ -17857,6 +17933,12 @@
    "ownRuns": {
     "class": "OwnRunViews",
     "check": "function",
+    "running": {
+     "class": "Object",
+     "brought": "function",
+     "check": "function",
+     "readJournal": "function"
+    },
     "runs": {
      "class": "Object",
      "get": "function"
@@ -20500,6 +20582,12 @@
    "ownRuns": {
     "class": "OwnRunViews",
     "check": "function",
+    "running": {
+     "class": "Object",
+     "brought": "function",
+     "check": "function",
+     "readJournal": "function"
+    },
     "runs": {
      "class": "Object",
      "get": "function"

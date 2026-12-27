@@ -1,6 +1,8 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { LiveSources } from '../../../../src/modules/agent-harness/projection/live-sources';
+import { LiveSources, type OwnSources } from '../../../../src/modules/agent-harness/projection/live-sources';
+import { orgContextStorage, asAccount, getCurrentOrgId } from '../../../../src/libs/context/orgContext';
+import { knowledgeLimitOf, runWithRequestContext } from '../../../../src/libs/context/request-context';
 import { liveCitation, recordCitation, webCitation } from '../support/citations';
 
 const REC_1 = recordCitation('rec-1', 1);
@@ -9,18 +11,25 @@ const REC_2 = recordCitation('rec-2', 2);
 describe('agent-harness projection: what the asker of a running answer can open of its sources', () => {
   let clock: sinon.SinonFakeTimers;
   let open: string[];
-  let check: sinon.SinonStub<[readonly string[]], Promise<ReadonlySet<string>>>;
   let brought: sinon.SinonStub<[], Promise<ReadonlySet<string>>>;
+  let check: sinon.SinonStub<[readonly string[]], Promise<OwnSources>>;
+  /** What a check says of `asked` when `can` are the ones that can be opened. */
+  const said = (asked: readonly string[], can: readonly string[] = open): OwnSources => ({
+    open: new Set(asked.filter((id) => can.includes(id))),
+    denied: new Set(asked.filter((id) => !can.includes(id))),
+    deleted: new Set(),
+  });
   let sources: LiveSources;
 
   beforeEach(() => {
     clock = sinon.useFakeTimers();
     open = ['rec-1', 'rec-2'];
-    check = sinon.stub<[readonly string[]], Promise<ReadonlySet<string>>>().callsFake(() => Promise.resolve(new Set(open)));
+    check = sinon.stub<[readonly string[]], Promise<OwnSources>>().callsFake((asked) => Promise.resolve(said(asked)));
     brought = sinon.stub<[], Promise<ReadonlySet<string>>>().resolves(new Set());
     sources = new LiveSources(check, brought);
   });
   afterEach(() => {
+    sources.close();
     clock.restore();
   });
 
@@ -40,8 +49,8 @@ describe('agent-harness projection: what the asker of a running answer can open 
     expect(sources.refresh([])).to.equal(undefined);
     await sources.refresh([REC_1, REC_2]);
     expect(check.args.map(([ids]) => ids)).to.deep.equal([['rec-1'], ['rec-1', 'rec-2']]);
-    clock.tick(5000);
     open = [];
+    clock.tick(5000);
     expect(sources.refresh([])).to.equal(undefined);
     await clock.tickAsync(0);
     expect(check.callCount).to.equal(3);
@@ -69,16 +78,44 @@ describe('agent-harness projection: what the asker of a running answer can open 
     expect(sources.reason(REC_1)).to.equal(undefined);
   });
 
-  it('a file they send while the answer is written is asked about, and a source later read as an agent is asked again', async () => {
+  it('a file they send while the answer is written is asked about', async () => {
     open = [];
-    await sources.refresh([REC_1]);
-    expect(sources.reason(REC_1)).to.equal('denied');
     sources.readAsAgent([REC_1]);
-    await sources.refresh([]);
+    await sources.refresh([REC_1]);
     expect(sources.reason(REC_1)).to.equal(undefined);
     sources.bringsNow([{ recordId: 'rec-1' }, null, {}]);
     await sources.refresh([]);
-    expect(sources.reason(REC_1)).to.equal('denied');
+    expect([sources.reason(REC_1), sources.lost]).to.deep.equal(['denied', true]);
+  });
+
+  it('a source later read as an agent is asked about again at once', async () => {
+    check.onFirstCall().resolves({ open: new Set(), denied: new Set(), deleted: new Set() });
+    await sources.refresh([REC_1]);
+    expect(sources.reason(REC_1)).to.equal('unverifiable');
+    open = [];
+    sources.readAsAgent([REC_1]);
+    await sources.refresh([]);
+    expect([sources.reason(REC_1), sources.lost, check.callCount]).to.deep.equal([undefined, false, 1]);
+  });
+
+  it('uncited, what a service agent read is lost only where the asker brought it, or read or was given it as well', async () => {
+    open = [];
+    const cases: Array<[() => void, boolean]> = [
+      [() => undefined, false],
+      [() => brought.resolves(new Set(['rec-1'])), true],
+      [() => sources.bringsNow([{ recordId: 'rec-1' }]), true],
+      [() => sources.watchGiven({ recordIds: ['rec-1'], complete: true }), true],
+    ];
+    for (const [asWell, isLost] of cases) {
+      brought.resolves(new Set());
+      sources = new LiveSources(check, brought);
+      expect(sources.watchAsAgent(['rec-1'])).to.equal(true);
+      expect(sources.watchAsAgent(['rec-1'])).to.equal(false);
+      asWell();
+      await sources.refresh([], { afresh: true });
+      expect(sources.lost, asWell.toString()).to.equal(isLost);
+      sources.close();
+    }
   });
 
   it('asked afresh, nothing said before counts: a check that fails leaves every source hidden', async () => {
@@ -90,19 +127,19 @@ describe('agent-harness projection: what the asker of a running answer can open 
   });
 
   it('a slow check is waited for no longer than its limit; its answer counts when it comes', async () => {
-    let answer: (ids: ReadonlySet<string>) => void = () => undefined;
+    let answer: (found: OwnSources) => void = () => undefined;
     check.returns(new Promise((resolve) => (answer = resolve)));
     const waited = sources.refresh([REC_1], { waitMs: 500 });
     clock.tick(500);
     await waited;
     expect(sources.reason(REC_1)).to.equal('unverifiable');
-    answer(new Set(['rec-1']));
+    answer(said(['rec-1']));
     await clock.tickAsync(0);
     expect(sources.reason(REC_1)).to.equal(undefined);
   });
 
   const answersAfter = (ms: number) =>
-    check.callsFake(() => new Promise((resolve) => setTimeout(() => resolve(new Set(open)), ms)));
+    check.callsFake((asked) => new Promise((resolve) => setTimeout(() => resolve(said(asked)), ms)));
 
   for (const again of ['after a while', 'when a reply ends'] as const) {
     it(`asked about again ${again}, a slow check holds nothing back and changes nothing until it answers`, async () => {
@@ -140,12 +177,12 @@ describe('agent-harness projection: what the asker of a running answer can open 
   });
 
   it('an answer that comes after a newer check was heard says nothing', async () => {
-    let late: (ids: ReadonlySet<string>) => void = () => undefined;
+    let late: (found: OwnSources) => void = () => undefined;
     check.onFirstCall().returns(new Promise((resolve) => (late = resolve)));
     const first = sources.refresh([REC_1]);
     open = [];
     await sources.refresh([REC_1], { afresh: true });
-    late(new Set(['rec-1']));
+    late(said(['rec-1'], ['rec-1']));
     await first;
     expect(sources.reason(REC_1)).to.equal('denied');
   });
@@ -165,5 +202,192 @@ describe('agent-harness projection: what the asker of a running answer can open 
     await sources.refresh([REC_1, REC_2]);
     const read = (recordId: string) => ({ metadata: { recordId } });
     expect(['rec-1', 'rec-2', 'rec-3'].map((id) => sources.hides(read(id)))).to.deep.equal([false, true, false]);
+  });
+
+  describe('a source of the answer that is not open to its asker any more', () => {
+    let told: number;
+    beforeEach(() => {
+      told = 0;
+      sources.onLost(() => (told += 1));
+    });
+
+    it('cited, read or given: a check that says so loses the answer, once and for good', async () => {
+      const learnt: Array<(live: LiveSources) => void> = [
+        (live) => void live.refresh([REC_1]),
+        (live) => live.watch(['rec-1']),
+        (live) => live.watchGiven({ recordIds: ['rec-1'], complete: true }),
+        (live) => live.watchGiven({ recordIds: [], picked: ['rec-1'], complete: true }),
+      ];
+      for (const learn of learnt) {
+        open = ['rec-1'];
+        let lost = 0;
+        const live = new LiveSources(check);
+        live.onLost(() => (lost += 1));
+        learn(live);
+        await live.refresh([], { afresh: true });
+        expect(live.lost).to.equal(false);
+        open = [];
+        await live.refresh([], { afresh: true });
+        expect([live.lost, lost]).to.deep.equal([true, 1]);
+        open = ['rec-1'];
+        const asked = check.callCount;
+        expect(live.refresh([REC_1], { afresh: true })).to.equal(undefined);
+        await clock.tickAsync(20_000);
+        expect([live.lost, lost, check.callCount]).to.deep.equal([true, 1, asked]);
+        live.close();
+      }
+    });
+
+    it('a check that fails, hangs or leaves a source out loses nothing', async () => {
+      sources.watch(['rec-1']);
+      check.rejects(new Error('down'));
+      await sources.refresh([REC_2], { afresh: true });
+      check.resolves({ open: new Set(), denied: new Set(), deleted: new Set() });
+      await sources.refresh([], { afresh: true });
+      check.returns(new Promise(() => undefined));
+      void sources.refresh([], { afresh: true });
+      await clock.tickAsync(20_000);
+      expect([sources.lost, told]).to.deep.equal([false, 0]);
+    });
+
+    it('a picked filter that was deleted is no access lost; a record that was deleted is', async () => {
+      check.callsFake((asked) => Promise.resolve({ ...said(asked, []), deleted: new Set(asked) }));
+      sources.watchGiven({ recordIds: [], picked: ['app'], complete: true });
+      await sources.refresh([], { afresh: true });
+      expect(sources.lost).to.equal(false);
+      sources.watch(['rec-1']);
+      await sources.refresh([], { afresh: true });
+      expect(sources.lost).to.equal(true);
+    });
+
+    it('the clock asks about everything in one call, whatever is said meanwhile, and stops with the stream', async () => {
+      sources.watch(['rec-2']);
+      await sources.refresh([REC_1]);
+      check.resetHistory();
+      await clock.tickAsync(30_000);
+      expect(check.args.map(([ids]) => ids)).to.deep.equal(Array(6).fill(['rec-1', 'rec-2']));
+      open = ['rec-1'];
+      await clock.tickAsync(5000);
+      expect([sources.lost, told]).to.deep.equal([true, 1]);
+      expect(clock.countTimers()).to.equal(0);
+
+      const other = new LiveSources(check);
+      other.watch(['rec-1']);
+      await other.refresh([], { afresh: true });
+      other.close();
+      check.resetHistory();
+      await clock.tickAsync(30_000);
+      expect([check.callCount, clock.countTimers()]).to.deep.equal([0, 0]);
+    });
+
+    for (const knowledgeLimit of [{ apps: ['app-1'], recordGroups: [], records: [] }, undefined]) {
+      it(`every check is held to ${knowledgeLimit === undefined ? 'no limit when the token has none' : "the token's limit"}, whoever's turn it runs in, and a loss is told in the asker's organization`, async () => {
+        const limits: unknown[] = [];
+        const orgs: unknown[] = [];
+        check.callsFake((asked) => {
+          limits.push(knowledgeLimitOf('user-1'));
+          return Promise.resolve(said(asked));
+        });
+        const live = await asAccount('org-1', 'user-1', 'test', () =>
+          runWithRequestContext({ rootId: 'web-1', userId: 'user-1', knowledgeLimit }, async () => {
+            const made = new LiveSources(check);
+            made.onLost(() => orgs.push(getCurrentOrgId(), knowledgeLimitOf('user-1')));
+            await made.refresh([REC_1], { afresh: true });
+            return made;
+          }),
+        );
+        await clock.tickAsync(5000);
+        // A frame brought by a reader that another request of theirs started.
+        const others = { apps: ['app-2'], recordGroups: [], records: [] };
+        await runWithRequestContext({ rootId: 'web-2', userId: 'user-1', knowledgeLimit: others }, () => live.refresh([REC_1], { afresh: true }));
+        expect(limits).to.deep.equal([knowledgeLimit, knowledgeLimit, knowledgeLimit]);
+        open = [];
+        await clock.tickAsync(5000);
+        expect(live.lost).to.equal(true);
+        expect(orgs).to.deep.equal(['org-1', knowledgeLimit]);
+        expect(orgContextStorage.getStore()).to.equal(undefined);
+      });
+    }
+
+    it('only the clock says that it asks again', async () => {
+      sources.watch(['rec-1']);
+      check.rejects(new Error('down'));
+      const held = sources.confirm();
+      await clock.tickAsync(5000);
+      await held;
+      check.callsFake((asked) => Promise.resolve(said(asked)));
+      await clock.tickAsync(10_000);
+      await sources.refresh([REC_1], { afresh: true });
+      expect((check.args as unknown[][]).map(([, again]) => again)).to.deep.equal([undefined, true, true, true, undefined]);
+    });
+
+    it('the clock asks nothing beside a check of its own that is still out', async () => {
+      sources.watch(['rec-1']);
+      await sources.refresh([], { afresh: true });
+      check.resetHistory();
+      answersAfter(4000);
+      await clock.tickAsync(5000);
+      expect(check.callCount).to.equal(1);
+      await clock.tickAsync(4999);
+      expect(check.callCount).to.equal(1);
+    });
+
+    it('a denial counts though a newer check of fewer sources was heard first', async () => {
+      sources.watch(['rec-2']);
+      let late: (found: OwnSources) => void = () => undefined;
+      check.onFirstCall().returns(new Promise((resolve) => (late = resolve)));
+      sources.brought();
+      await sources.refresh([REC_1]);
+      expect(check.args.map(([ids]) => ids)).to.deep.equal([['rec-2'], ['rec-1']]);
+      late(said(['rec-2'], []));
+      await clock.tickAsync(0);
+      expect(sources.lost).to.equal(true);
+    });
+
+    describe('the first words after something new', () => {
+      beforeEach(() => {
+        sources.watch(['rec-1']);
+        sources.brought();
+      });
+
+      it('go out on the check that started with it when that is no older than a second, and wait once', async () => {
+        await clock.tickAsync(1000);
+        await sources.ready();
+        expect(check.callCount).to.equal(1);
+        expect(sources.ready()).to.equal(undefined);
+      });
+
+      it('wait for another one when it is older: passed at 0.1 s, lost at 0.6 s, first word at 3 s', async () => {
+        await clock.tickAsync(600);
+        open = [];
+        await clock.tickAsync(2400);
+        expect(sources.lost).to.equal(false);
+        await sources.ready();
+        expect([check.callCount, sources.lost]).to.deep.equal([2, true]);
+      });
+
+      it('wait for a check that hangs no longer than its limit, and for one that failed another is made', async () => {
+        for (const breaks of [() => check.returns(new Promise(() => undefined)), () => check.onCall(check.callCount).rejects(new Error('down'))]) {
+          breaks();
+          sources.brought();
+          await clock.tickAsync(100);
+          let ready = false;
+          void sources.ready()?.then(() => (ready = true));
+          await clock.tickAsync(4999);
+          const waited = ready;
+          await clock.tickAsync(1);
+          expect([ready, sources.lost]).to.deep.equal([true, false]);
+          check.resetBehavior();
+          check.callsFake((asked) => Promise.resolve(said(asked)));
+          if (breaks.toString().includes('undefined')) expect(waited).to.equal(false);
+        }
+      });
+    });
+
+    it('nothing known: nothing is asked, nobody waits, no timer runs', () => {
+      sources.brought();
+      expect(sources.ready()).to.equal(undefined);
+      expect([check.callCount, clock.countTimers()]).to.deep.equal([0, 0]);
+    });
   });
 });
