@@ -381,8 +381,10 @@ const openTo = async (
   // it asks about one record that way, so that a long list is not what keeps the breaker open.
   if (again && !accessCheckBreakers.for(viewer.orgId).isClosed())
     await ask(sources.slice(0, 1), false);
-  const { ids, urls, unmatched, published, asked, deleted, publishedUnread } =
-    await ask(sources, again === true);
+  const { ids, urls, unmatched, published, asked, publishedUnread } = await ask(
+    sources,
+    again === true,
+  );
   const isOpen = (source: string): boolean => {
     const url = addressOf(source);
     return url === undefined
@@ -402,7 +404,6 @@ const openTo = async (
   return {
     open,
     denied,
-    deleted: new Set([...denied].filter((id) => deleted?.has(id) === true)),
   };
 };
 

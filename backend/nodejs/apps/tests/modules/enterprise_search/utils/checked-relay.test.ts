@@ -328,7 +328,7 @@ describe('the sources a running answer names to its asker', () => {
       const warned = sinon.stub(Logger.prototype, 'warn')
       const word = (text: string) => `event: TEXT_MESSAGE_CONTENT\ndata: {"delta":"${text}"}\n\n`
       const written: string[] = []
-      const relay = new CheckedRelay((text) => written.push(text), new LiveSources((ids) => Promise.resolve({ open: new Set(ids), denied: new Set(), deleted: new Set() }), () => Promise.resolve(new Set())))
+      const relay = new CheckedRelay((text) => written.push(text), new LiveSources((ids) => Promise.resolve({ open: new Set(ids), denied: new Set() })))
       relay.send(word('Bo') + frame + word('th.'), { read: undefined, readSoFar: undefined, asAgent: false })
       const ended = sinon.spy()
       relay.after(ended)
@@ -344,7 +344,7 @@ describe('the sources a running answer names to its asker', () => {
     const clock = sinon.useFakeTimers()
     const answers: Array<(open: boolean) => void> = []
     const sources = new LiveSources(
-      (ids) => new Promise((resolve, reject) => answers.push((isUp) => { isUp ? resolve({ open: new Set(ids), denied: new Set(), deleted: new Set() }) : reject(new Error('down')) })),
+      (ids) => new Promise((resolve, reject) => answers.push((isUp) => { isUp ? resolve({ open: new Set(ids), denied: new Set() }) : reject(new Error('down')) })),
       () => Promise.resolve(new Set()),
     )
     const written: string[] = []
@@ -399,7 +399,7 @@ describe('the sources a running answer names to its asker', () => {
       written = []
       sources = new LiveSources(
         (ids) => new Promise((resolve, reject) => out.push({ ids, answer: (isUp) => {
-          if (isUp) resolve({ open: new Set(ids.filter((id) => id !== 'closed')), denied: new Set(ids.filter((id) => id === 'closed')), deleted: new Set() })
+          if (isUp) resolve({ open: new Set(ids.filter((id) => id !== 'closed')), denied: new Set(ids.filter((id) => id === 'closed')) })
           else reject(new Error('down'))
         } })),
         () => Promise.resolve(new Set()),
@@ -900,14 +900,13 @@ describe('a source of a running answer its asker can no longer open', () => {
     const relayOf = () => {
       fakeClock()
       const written: string[] = []
-      const deleted: string[] = []
       const check = (ids: readonly string[]): Promise<OwnSources> => {
         asked.push([...ids])
         const denied = ids.filter((id) => closed.includes(id))
-        return Promise.resolve({ open: new Set(ids.filter((id) => !denied.includes(id))), denied: new Set(denied), deleted: new Set(denied.filter((id) => deleted.includes(id))) })
+        return Promise.resolve({ open: new Set(ids.filter((id) => !denied.includes(id))), denied: new Set(denied) })
       }
       const relay = new CheckedRelay((text) => written.push(text), new LiveSources(check))
-      return { relay, written, deleted, send: (text: string, said: Partial<Pick<StreamRelay, 'readSoFar'>> = {}) => relay.send(text, { ...none, ...said }) }
+      return { relay, written, send: (text: string, said: Partial<Pick<StreamRelay, 'readSoFar'>> = {}) => relay.send(text, { ...none, ...said }) }
     }
 
     it('what the run was given as history counts, before its first word', async () => {
@@ -920,16 +919,15 @@ describe('a source of a running answer its asker can no longer open', () => {
       relay.close()
     })
 
-    it('a source picked as a filter counts once it is closed, not once it is deleted', async () => {
-      for (const isDeleted of [true, false]) {
-        closed = ['app']
-        const { relay, written, deleted, send } = relayOf()
-        if (isDeleted) deleted.push('app')
+    it('a source picked as a filter counts once it is closed', async () => {
+      for (const isClosed of [true, false]) {
+        closed = isClosed ? ['app'] : []
+        const { relay, written, send } = relayOf()
         relay.given({ recordIds: [], picked: ['app'], unopened: ['never'], read: ['seen'], mayLack: ['seen'], complete: true })
         send(word('So'))
         await clock.tickAsync(6000)
         expect(asked.at(-1)).to.deep.equal(['app'])
-        expect(written).to.deep.equal(isDeleted ? [word('So')] : [frame('STATE_DELTA', { delta: [TAKE_BACK] })])
+        expect(written).to.deep.equal(isClosed ? [frame('STATE_DELTA', { delta: [TAKE_BACK] })] : [word('So')])
         relay.close()
         clock.restore()
       }
@@ -959,7 +957,7 @@ describe('a source of a running answer its asker can no longer open', () => {
       await clock.tickAsync(60_000)
       expect([asked.length, clock.countTimers()]).to.deep.equal([0, 0])
       closed = ['a']
-      const other = new CheckedRelay(() => undefined, new LiveSources((ids) => Promise.resolve({ open: new Set(), denied: new Set(ids), deleted: new Set() })))
+      const other = new CheckedRelay(() => undefined, new LiveSources((ids) => Promise.resolve({ open: new Set(), denied: new Set(ids) })))
       other.given({ recordIds: ['a'], complete: true })
       await clock.tickAsync(1)
       send(word(' on'))

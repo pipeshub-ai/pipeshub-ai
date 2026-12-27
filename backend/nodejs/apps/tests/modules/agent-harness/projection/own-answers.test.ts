@@ -363,7 +363,7 @@ describe("a run still going, in its asker's views, once a source it rests on is 
     if (hangs) await new Promise(() => undefined);
     if (takes > 0) await new Promise((resolve) => setTimeout(resolve, takes));
     const denied = new Set(of.recordIds.filter((id) => closed.includes(id)));
-    return { open: new Set(of.recordIds.filter((id) => !denied.has(id))), denied, deleted: new Set() };
+    return { open: new Set(of.recordIds.filter((id) => !denied.has(id))), denied };
   };
   const readRun = async (_org: string, runId: string, after: number, limit: number) =>
     events.filter((e) => e.runId === runId && e.seq > after).slice(0, limit);

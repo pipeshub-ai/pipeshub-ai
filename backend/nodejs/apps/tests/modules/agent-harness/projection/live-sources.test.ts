@@ -17,7 +17,6 @@ describe('agent-harness projection: what the asker of a running answer can open 
   const said = (asked: readonly string[], can: readonly string[] = open): OwnSources => ({
     open: new Set(asked.filter((id) => can.includes(id))),
     denied: new Set(asked.filter((id) => !can.includes(id))),
-    deleted: new Set(),
   });
   let sources: LiveSources;
 
@@ -89,7 +88,7 @@ describe('agent-harness projection: what the asker of a running answer can open 
   });
 
   it('a source no check could tell, later read as an agent, shows with the next check', async () => {
-    check.onFirstCall().resolves({ open: new Set(), denied: new Set(), deleted: new Set() });
+    check.onFirstCall().resolves({ open: new Set(), denied: new Set() });
     await sources.refresh([REC_1]);
     expect(sources.reason(REC_1)).to.equal('unverifiable');
     open = [];
@@ -243,7 +242,7 @@ describe('agent-harness projection: what the asker of a running answer can open 
       sources.watch(['rec-1']);
       check.rejects(new Error('down'));
       await sources.refresh([REC_2], { afresh: true });
-      check.resolves({ open: new Set(), denied: new Set(), deleted: new Set() });
+      check.resolves({ open: new Set(), denied: new Set() });
       await sources.refresh([], { afresh: true });
       check.returns(new Promise(() => undefined));
       void sources.refresh([], { afresh: true });
@@ -251,12 +250,9 @@ describe('agent-harness projection: what the asker of a running answer can open 
       expect([sources.lost, told]).to.deep.equal([false, 0]);
     });
 
-    it('a picked filter that was deleted is no access lost; a record that was deleted is', async () => {
-      check.callsFake((asked) => Promise.resolve({ ...said(asked, []), deleted: new Set(asked) }));
+    it('a picked filter counts like a record: the check does not say whether it is missing or not accessible', async () => {
+      open = [];
       sources.watchGiven({ recordIds: [], picked: ['app'], complete: true });
-      await sources.refresh([], { afresh: true });
-      expect(sources.lost).to.equal(false);
-      sources.watch(['rec-1']);
       await sources.refresh([], { afresh: true });
       expect(sources.lost).to.equal(true);
     });
@@ -377,7 +373,7 @@ describe('agent-harness projection: what the asker of a running answer can open 
         for (const breaks of [
           () => check.rejects(new Error('down')),
           () => check.returns(new Promise(() => undefined)),
-          () => check.resolves({ open: new Set(), denied: new Set(), deleted: new Set() }),
+          () => check.resolves({ open: new Set(), denied: new Set() }),
         ]) {
           expect(await goes()).to.equal(true);
           breaks();

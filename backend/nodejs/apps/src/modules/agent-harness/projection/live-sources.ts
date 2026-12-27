@@ -21,10 +21,8 @@ export const addressOf = (source: string): string | undefined =>
 /** What a check said of the records it was asked about. One it could not say is in none of the sets. */
 export interface OwnSources {
   open: ReadonlySet<string>;
-  /** Said not to be open, those that no longer exist among them. */
+  /** Said not to be open: not accessible or no longer there, never which of the two. */
   denied: ReadonlySet<string>;
-  /** Those of `denied` that no longer exist. */
-  deleted: ReadonlySet<string>;
 }
 
 /**
@@ -139,8 +137,8 @@ export class LiveSources implements SourceAccess {
   /** The check last heard of: the answer to one from before it says nothing any more. */
   private heard = 0;
   private askedAt = 0;
-  /** What the run read as its asker or was given, and whether one that no longer exists counts as lost. */
-  private readonly watched = new Map<string, boolean>();
+  /** What the run read as its asker or was given. */
+  private readonly watched = new Set<string>();
   /** What the run read as a service agent, cited or not. */
   private readonly agentRead = new Set<string>();
   private isLost = false;
@@ -257,8 +255,7 @@ export class LiveSources implements SourceAccess {
       agents.filter((id) => !brought.has(id) && !this.broughtNow.has(id)),
     );
     const asked = ids.filter((id) => !theirs.has(id));
-    if (asked.length === 0)
-      return { open: theirs, denied: new Set(), deleted: new Set() };
+    if (asked.length === 0) return { open: theirs, denied: new Set() };
     const said = await this.askCheck(asked, repeated);
     return { ...said, open: new Set([...theirs, ...said.open]) };
   }
@@ -397,18 +394,12 @@ export class LiveSources implements SourceAccess {
     this.end();
   }
 
-  /**
-   * Records the run read, or was given (`picked`: as a filter, where one deleted since is no access lost). Whether one
-   * of them is new.
-   */
-  watch(recordIds: readonly string[], picked: readonly string[] = []): boolean {
+  /** Records the run read, or was given. Whether one of them is new. */
+  watch(recordIds: readonly string[]): boolean {
     const before = this.watched.size;
-    const add = (id: string, evenDeleted: boolean): void => {
-      if (id === '' || id.startsWith(LIVE_RECORD_ID_PREFIX)) return;
-      this.watched.set(id, evenDeleted || this.watched.get(id) === true);
-    };
-    for (const id of recordIds) add(id, true);
-    for (const id of picked) add(id, false);
+    for (const id of recordIds)
+      if (id !== '' && !id.startsWith(LIVE_RECORD_ID_PREFIX))
+        this.watched.add(id);
     const isNew = this.watched.size > before;
     if (isNew) this.came += 1;
     return isNew;
@@ -421,10 +412,11 @@ export class LiveSources implements SourceAccess {
   watchGiven(given: SourcesGiven | undefined): boolean {
     if (given?.complete === false && given.tooMany !== true)
       this.leaveUnnamed();
-    return this.watch(
-      [...(given?.recordIds ?? []), ...(given?.urls ?? []).map(addressSource)],
-      given?.picked,
-    );
+    return this.watch([
+      ...(given?.recordIds ?? []),
+      ...(given?.picked ?? []),
+      ...(given?.urls ?? []).map(addressSource),
+    ]);
   }
 
   /**
@@ -508,14 +500,13 @@ export class LiveSources implements SourceAccess {
     this.timer = null;
   }
 
-  private judge({ denied, deleted }: OwnSources): void {
+  private judge({ denied }: OwnSources): void {
     if (this.isLost) return;
     this.isLost = [...denied].some(
       (id) =>
         this.decisions.has(id) ||
         this.agentRead.has(id) ||
-        this.watched.get(id) === true ||
-        (this.watched.has(id) && !deleted.has(id)),
+        this.watched.has(id),
     );
     if (!this.isLost) return;
     this.stop();
@@ -530,9 +521,7 @@ export class LiveSources implements SourceAccess {
 
   /** Everything the answer is known to rest on, for one check. */
   all(): string[] {
-    return [
-      ...new Set([...this.named(), ...this.watched.keys(), ...this.agentRead]),
-    ];
+    return [...new Set([...this.named(), ...this.watched, ...this.agentRead])];
   }
 
   /**

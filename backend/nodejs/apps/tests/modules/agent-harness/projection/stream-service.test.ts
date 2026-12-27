@@ -87,7 +87,6 @@ class Sink implements FrameSink {
 const saidOf = (asked: readonly string[], can: readonly string[]): OwnSources => ({
   open: new Set(asked.filter((id) => can.includes(id))),
   denied: new Set(asked.filter((id) => !can.includes(id))),
-  deleted: new Set(),
 });
 
 /** A run whose journal grows as the test commits, with a LiveBus the "worker" publishes to. */

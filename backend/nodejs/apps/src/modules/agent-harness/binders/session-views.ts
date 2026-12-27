@@ -444,7 +444,6 @@ export const bindRunViews: HarnessBinder = ({
         Promise.resolve({
           open: new Set(),
           denied: new Set(),
-          deleted: new Set(),
         }),
       ownBrought: (asked) =>
         boundOrNull<OwnBroughtCheck>(
