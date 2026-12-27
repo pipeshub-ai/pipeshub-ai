@@ -276,6 +276,77 @@ async def test_a_file_whose_name_cannot_be_looked_up_is_told_as_not_saved(
     assert (saved.artifact_id, saved.version) == (first.artifact_id, 2)
 
 
+async def test_a_draft_that_cannot_be_read_is_refused_and_the_others_are_discarded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = served(registry_world(), monkeypatch)
+    objects = InMemoryBinaryObjectStore()
+    publisher = WorkspaceArtifactPublisher(
+        world.store, InMemoryPublicationLog(), objects, object_scope=lambda b: ObjectScope(b.tenant, b.scope),
+    )
+    outputs = [
+        OutputFile(name, await objects.put(ObjectScope(TENANT, SCOPE), name.encode()), "text/markdown", None)
+        for name in ("a.md", "b.md", "c.md")
+    ]
+    made = (await publisher.publish_changes(
+        binding(), manifest(), outputs, draft=True, derivation=DERIVATION,
+    )).published
+    unread = made[0].artifact_id
+    read = world.graph.get_document
+
+    async def away(key: str, collection: str, **kwargs: object) -> dict | None:
+        if key == unread:
+            raise ConnectionError("graph down")
+        return await read(key, collection, **kwargs)
+
+    with monkeypatch.context() as down:
+        down.setattr(world.graph, "get_document", away)
+        report = await publisher.discard_drafts(binding())
+    assert [(r.artifact_id, r.reason_code) for r in report.refused] == [(unread, "artifact_not_storable")]
+    assert len(report.settled) == 2
+
+
+@pytest.mark.parametrize("call", ["add_version", "set_lifecycle", "discard", "content"])
+async def test_a_read_that_fails_after_the_file_was_checked_refuses_that_file(
+    monkeypatch: pytest.MonkeyPatch, call: str,
+) -> None:
+    """Checked as theirs to write to, then its record cannot be read: a refusal of this file, as in the check."""
+    from harness_core.artifacts.errors import ArtifactNotStorable
+
+    world = served(registry_world(), monkeypatch)
+    stored, _ = await world.store.register_output(
+        binding(), artifact_id=artifact_id_for("pi_x"), name="a.md", mime_type="text/markdown", content=b"v1",
+        lifecycle="draft",
+    )
+    checked, read = world.store._writable, world.graph.get_document
+    down = False
+
+    async def then_away(*args: object) -> object:
+        nonlocal down
+        found = await checked(*args)
+        down = True
+        return found
+
+    async def maybe(*args: object, **kwargs: object) -> dict | None:
+        if down:
+            raise ConnectionError("graph down")
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(world.store, "_writable", then_away)
+    monkeypatch.setattr(world.graph, "get_document", maybe)
+    calls = {
+        "add_version": lambda: world.store.add_version(
+            binding(), stored.artifact_id, content=b"v2", mime_type="text/markdown", expected_version=1, lifecycle="draft",
+        ),
+        "set_lifecycle": lambda: world.store.set_lifecycle(binding(), stored.artifact_id, "final"),
+        "discard": lambda: world.store.discard(binding(), stored.artifact_id),
+        "content": lambda: world.store.content(binding(), stored.artifact_id, 1),
+    }
+    with pytest.raises(ArtifactNotStorable):
+        await calls[call]()
+    assert down
+
+
 async def test_a_version_whose_storage_document_is_gone_is_refused_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
     """The record is live but its storage document is gone (404): that file is refused, so the run's other outputs
     still publish; a 5xx stays an outage."""

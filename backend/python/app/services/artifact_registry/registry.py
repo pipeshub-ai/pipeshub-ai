@@ -45,7 +45,7 @@ from .access import (
     AccessPolicy,
     ArtifactLookupError,
     ArtifactNotFoundError,
-    looked_up,
+    looking_up,
     of_actors_org,
 )
 from .limits import input_max_bytes
@@ -408,10 +408,11 @@ class ArtifactRegistryService:
         """Whether the new artifact's id is that of a file already there, which is never written over. What an earlier
         try of the same save left, whole or cut short, is that save's own: a retry finishes it, unless it was deleted
         since."""
-        record, artifact_doc = await asyncio.gather(*(
-            looked_up(self._graph_provider.get_document(artifact_id, collection, raise_on_error=True))
-            for collection in (CollectionNames.RECORDS.value, CollectionNames.ARTIFACTS.value)
-        ))
+        with looking_up():
+            record, artifact_doc = await asyncio.gather(*(
+                self._graph_provider.get_document(artifact_id, collection, raise_on_error=True)
+                for collection in (CollectionNames.RECORDS.value, CollectionNames.ARTIFACTS.value)
+            ))
         if not record and not artifact_doc:
             return False
         if (
@@ -806,9 +807,10 @@ class ArtifactRegistryService:
                 from .access import ArtifactNotFoundError
                 raise ArtifactNotFoundError(f"No artifact named {ref!r} in this conversation") from None
             return found
-        artifact_doc = await looked_up(
-            self._graph_provider.get_document(ref, CollectionNames.ARTIFACTS.value, raise_on_error=True),
-        )
+        with looking_up():
+            artifact_doc = await self._graph_provider.get_document(
+                ref, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+            )
         if not artifact_doc:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {ref}")
@@ -865,11 +867,12 @@ class ArtifactRegistryService:
         docs: list[dict] = []
         after: str | None = None
         while True:
-            page = await looked_up(self._graph_provider.get_documents_paginated(
-                CollectionNames.ARTIFACTS.value, limit=_NAME_PAGE, sort_field="_key", after_key=after,
-                filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
-                raise_on_error=True,
-            ))
+            with looking_up():
+                page = await self._graph_provider.get_documents_paginated(
+                    CollectionNames.ARTIFACTS.value, limit=_NAME_PAGE, sort_field="_key", after_key=after,
+                    filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
+                    raise_on_error=True,
+                )
             docs += page
             if len(page) < _NAME_PAGE:
                 break
@@ -880,12 +883,13 @@ class ArtifactRegistryService:
             return docs
         ids = [doc.get("_key") or doc.get("id") for doc in docs]
         # The files themselves keep no time of their first version where storage gave it no index; their records do.
-        records = {
-            record.get("_key") or record.get("id"): record
-            for record in await looked_up(self._graph_provider.get_nodes_by_field_in(
-                CollectionNames.RECORDS.value, "_key", ids, raise_on_error=True,
-            ))
-        }
+        with looking_up():
+            records = {
+                record.get("_key") or record.get("id"): record
+                for record in await self._graph_provider.get_nodes_by_field_in(
+                    CollectionNames.RECORDS.value, "_key", ids, raise_on_error=True,
+                )
+            }
 
         def order(doc: dict) -> tuple[bool, int, str]:
             key = doc.get("_key") or doc.get("id")
@@ -995,17 +999,20 @@ class ArtifactRegistryService:
         page at a time. A read that fails raises `ArtifactLookupError`, as in `_files_named`."""
         filters: dict[str, Any] = {"orgId": actor.org_id, "conversationId": conversation_id}
         if told is None or not told.this_run_only:
-            yield await looked_up(self._graph_provider.get_documents_paginated(
-                CollectionNames.ARTIFACTS.value, skip=0, limit=limit, filters=filters, raise_on_error=True,
-            ))
+            with looking_up():
+                page = await self._graph_provider.get_documents_paginated(
+                    CollectionNames.ARTIFACTS.value, skip=0, limit=limit, filters=filters, raise_on_error=True,
+                )
+            yield page
             return
         size = max(limit, _NAME_PAGE)
         after: str | None = None
         for _ in range(_LIST_PAGES):
-            page = await looked_up(self._graph_provider.get_documents_paginated(
-                CollectionNames.ARTIFACTS.value, limit=size, sort_field="_key", after_key=after, filters=filters,
-                raise_on_error=True,
-            ))
+            with looking_up():
+                page = await self._graph_provider.get_documents_paginated(
+                    CollectionNames.ARTIFACTS.value, limit=size, sort_field="_key", after_key=after, filters=filters,
+                    raise_on_error=True,
+                )
             yield [doc for doc in page if _may_be_own(told, doc)]
             if len(page) < size:
                 return

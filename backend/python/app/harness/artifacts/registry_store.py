@@ -9,6 +9,7 @@ cards and downloads as every other producer's.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 
 from app.config.constants.arangodb import Connectors
@@ -33,7 +34,7 @@ from harness_core.artifacts.errors import (
 from harness_core.artifacts.types import StoredArtifact
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from app.modules.agents.context.told_files import ToldFiles
     from app.services.artifact_registry.models import (
@@ -89,6 +90,15 @@ def _refused(exc: Exception, message: str) -> ArtifactNotStorable | ArtifactTooL
     if isinstance(exc, StorageRequestRejectedError) and exc.too_large:
         return ArtifactTooLarge(f"{message}: too large for the blob store")
     return ArtifactNotStorable(f"{message} ({type(exc).__name__})")
+
+
+@contextmanager
+def _read_or_refused(artifact_id: str) -> Iterator[None]:
+    """A read that fails refuses this one artifact: the publisher goes on with the others."""
+    try:
+        yield
+    except ArtifactLookupError as exc:
+        raise ArtifactNotStorable(f"artifact {artifact_id} could not be read") from exc
 
 
 class RegistryArtifactStore:
@@ -166,10 +176,11 @@ class RegistryArtifactStore:
         await self._writable(binding, artifact_id)
         self._check_size(content)
         try:
-            version, metadata = await self._registry.add_version(
-                actor=self._actor, artifact_id=artifact_id, content=content, mime_type=mime_type,
-                expected_version=expected_version,
-            )
+            with _read_or_refused(artifact_id):
+                version, metadata = await self._registry.add_version(
+                    actor=self._actor, artifact_id=artifact_id, content=content, mime_type=mime_type,
+                    expected_version=expected_version,
+                )
         except VersionConflictError as exc:
             current = await self._writable(binding, artifact_id)
             raise ArtifactVersionConflict(artifact_id, expected=expected_version, current=current.version) from exc
@@ -177,28 +188,32 @@ class RegistryArtifactStore:
             raise _refused(exc, f"the blob store refused a version of {artifact_id}") from exc
         outcome = _outcome(version)
         if outcome == "versioned":
-            metadata = await self._registry.set_lifecycle(
-                actor=self._actor, artifact_id=artifact_id, lifecycle_status=_TO_STATUS[lifecycle],
-            )
+            with _read_or_refused(artifact_id):
+                metadata = await self._registry.set_lifecycle(
+                    actor=self._actor, artifact_id=artifact_id, lifecycle_status=_TO_STATUS[lifecycle],
+                )
         return _stored(metadata), outcome
 
     async def content(self, binding: RunBinding, artifact_id: str, version: int) -> bytes:
         await self._writable(binding, artifact_id)
         try:
-            return await self._registry.get_content(actor=self._actor, artifact_id=artifact_id, version=version)
+            with _read_or_refused(artifact_id):
+                return await self._registry.get_content(actor=self._actor, artifact_id=artifact_id, version=version)
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             # Theirs to write to, but this version was made from a record they can't open now.
             raise ArtifactNotWritable(f"artifact {artifact_id} version {version} is not readable") from exc
 
     async def set_lifecycle(self, binding: RunBinding, artifact_id: str, lifecycle: ArtifactLifecycle) -> None:
         await self._writable(binding, artifact_id)
-        _ = await self._registry.set_lifecycle(
-            actor=self._actor, artifact_id=artifact_id, lifecycle_status=_TO_STATUS[lifecycle],
-        )
+        with _read_or_refused(artifact_id):
+            _ = await self._registry.set_lifecycle(
+                actor=self._actor, artifact_id=artifact_id, lifecycle_status=_TO_STATUS[lifecycle],
+            )
 
     async def discard(self, binding: RunBinding, artifact_id: str) -> None:
         await self._writable(binding, artifact_id)
-        await self._registry.discard(actor=self._actor, artifact_id=artifact_id)
+        with _read_or_refused(artifact_id):
+            await self._registry.discard(actor=self._actor, artifact_id=artifact_id)
 
     async def record_provenance(
         self, binding: RunBinding, artifact_id: str, version: int, provenance: Provenance
@@ -239,15 +254,14 @@ class RegistryArtifactStore:
         """Owned by the actor, live, and of this conversation: an engine never edits another's artifact."""
         self._check(binding)
         try:
-            record = cast(
-                "dict[str, object]",
-                await self._registry.access.authorize_write(self._actor, artifact_id),  # pyright: ignore[reportUnknownMemberType]
-            )
-            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, writing=True)
+            with _read_or_refused(artifact_id):
+                record = cast(
+                    "dict[str, object]",
+                    await self._registry.access.authorize_write(self._actor, artifact_id),  # pyright: ignore[reportUnknownMemberType]
+                )
+                metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, writing=True)
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact {artifact_id} is not writable") from exc
-        except ArtifactLookupError as exc:
-            raise ArtifactNotStorable(f"artifact {artifact_id} could not be read") from exc
         if (
             record.get("isDeleted")
             or metadata.conversation_id != binding.scope

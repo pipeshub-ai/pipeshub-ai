@@ -2436,7 +2436,7 @@ async def test_a_save_whose_name_look_up_fails_changes_no_file(world: World, own
     there, _ = await _save(world, saver, b"one", told)
     assert await _save(world, saver, b"there", told) == (there, 2)
     before, contents = _files(world), _contents(world)
-    with _reads_fail(world, "get_documents_paginated", lambda *_, **__: True), pytest.raises(RuntimeError):
+    with _reads_fail(world, "get_documents_paginated", lambda *_, **__: True), pytest.raises(ArtifactLookupError):
         await _named_for(world, saver, there, b"next", told)
     assert _files(world) == before and _contents(world) == contents
     saved, _ = await _named_for(world, saver, there, b"next", told)
@@ -2463,7 +2463,7 @@ async def test_a_save_that_cannot_look_up_the_file_it_is_named_for_changes_no_fi
         return True
 
     with patch.object(world.registry, "resolve_by_logical_name", then), _reads_fail(world, "get_document", once):
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ArtifactLookupError):
             await _named_for(world, THIS_RUN, theirs, b"thread", _own_only())
         assert asked and _files(world) == before and _contents(world) == contents
         made, _ = await _named_for(world, THIS_RUN, theirs, b"thread", _own_only())
@@ -2506,7 +2506,7 @@ async def test_a_save_that_cannot_read_every_file_of_its_name_changes_no_file(
     before = _files(world)
     with (
         _reads_fail(world, "get_documents_paginated", lambda *_, after_key=None, **__: after_key is not None),
-        pytest.raises(RuntimeError),
+        pytest.raises(ArtifactLookupError),
     ):
         await _save(world, THIS_RUN, b"next", _own_only() if own_only else None)
     assert _files(world) == before
@@ -2517,7 +2517,7 @@ async def test_a_save_that_cannot_order_the_files_of_its_name_changes_no_file(wo
     for number in range(2):
         _ = await _made(world, THIS_RUN, b"%d" % number, 1000 + number)
     before = _files(world)
-    with _reads_fail(world, "get_nodes_by_field_in", lambda *_, **__: True), pytest.raises(RuntimeError):
+    with _reads_fail(world, "get_nodes_by_field_in", lambda *_, **__: True), pytest.raises(ArtifactLookupError):
         await _save(world, THIS_RUN, b"next", _own_only() if own_only else None)
     assert _files(world) == before
 
