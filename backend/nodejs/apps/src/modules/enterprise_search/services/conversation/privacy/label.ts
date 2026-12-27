@@ -431,11 +431,9 @@ export function withoutLabelFields<T>(row: T): T {
   if (row === null || typeof row !== 'object') return row;
   const fields = row as Plain;
   if (!LABEL_ROW_FIELDS.some((field) => field in fields)) return row;
-  const out: Plain = Object.fromEntries(
-    Object.entries(fields).filter(
-      ([key]) => !(LABEL_ROW_FIELDS as readonly string[]).includes(key),
-    ),
-  );
+  // Copied whole first: a field under a symbol (`PART_AUTHOR`) is kept.
+  const out: Plain = { ...fields };
+  for (const field of LABEL_ROW_FIELDS) delete out[field];
   return out as T;
 }
 

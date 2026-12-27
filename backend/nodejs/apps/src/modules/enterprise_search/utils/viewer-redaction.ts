@@ -2286,6 +2286,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // is still theirs.
   const readWhole = (m: M): boolean =>
     judgedWhole(m) || (opts.agentReadsCount === true && ofAnother(m));
+  // A copy shown to its reader that lists what its run read, but not what it was given, goes by that list, as the answer it
+  // was made from does, and only while each answer before it is shown (`repeatsOlder`). Not in a model's history (`askedBy`).
+  const goesByRead = (m: M): boolean =>
+    opts.askedBy === undefined &&
+    isListedCopyOfAnothers(m, viewer.userId) &&
+    ((m as { sourcesGiven?: unknown }).sourcesGiven ?? null) === null &&
+    !(m.messageType === 'error' && (m.parts ?? []).length === 0);
   // What a row's run read, cited or not: its text may state any of it (`SourcesRead`).
   const readBy = (m: M): { ids: string[]; unknown: boolean } => {
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
@@ -2297,17 +2304,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       opts.known?.heldAgainstSteps?.has(idOfValue(m._id) ?? '') === true;
     const unnamed = whole && !asked && usedUnnamed(m);
     const copied = (m as { copied?: unknown }).copied === true;
-    // A copy made before copies kept what its run read and was given can't say either. One shown to its reader that lists
-    // what it read goes by that list, as the answer it was made from does; a model's history (`askedBy`) stays with this.
-    const goesByRead =
-      opts.askedBy === undefined &&
-      isListedCopyOfAnothers(m, viewer.userId) &&
-      ((m as { sourcesGiven?: unknown }).sourcesGiven ?? null) === null;
+    // A copy made before copies kept what its run read and was given can't say either, unless it goes by what it read.
     if (
       copied &&
       m.messageType === 'bot_response' &&
       givenOf(m) === undefined &&
-      !goesByRead
+      !goesByRead(m)
     )
       return { ids: [], unknown: true };
     // None is "not known". A run that read nothing says so with an empty list, since `sourcesGiven` is kept too; an
@@ -2346,9 +2348,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // Not by `askedBy`: that judges a row itself, this also says whose hidden answer a later one may repeat, and there a
   // row that is nobody's counts as the viewer's.
   const ofAnother = (m: M): boolean => isAnothers(m, viewer.userId, ownerOf(m));
-  /** Whether a later answer of the viewer's from before `sourcesGiven` may repeat it: one of theirs. */
-  const isTheirs = (m: M): boolean =>
-    !ofAnother(m) && !isListedCopyOfAnothers(m, viewer.userId);
   // What earlier answers its run was given used: it may repeat any of it, whoever asked.
   const givenOf = (m: M): SourcesGiven | undefined =>
     isAnswer(m)
@@ -2858,23 +2857,26 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ((m.content ?? '') !== '' || (m.parts ?? []).length > 0) &&
     // A bare error is the product's own words.
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
-  // Another person's answer that was given the text of older ones: it is shown while each answer before it is.
+  // Another person's answer that was given the text of older ones, or doesn't say what it was given: it is shown while
+  // each answer before it is.
   const repeatsOlder = (m: M): boolean =>
-    (ofAnother(m) || judgedWhole(m)) &&
     fresh?.(m) !== true &&
-    givenOf(m)?.olderText === true;
+    (goesByRead(m) ||
+      ((ofAnother(m) || judgedWhole(m)) && givenOf(m)?.olderText === true));
   let ownHidden = false;
   let anyHidden = false;
   const unread: number[] = [];
   messages.forEach((m, i) => {
     const older = repeatsOlder(m);
-    if (answerVerdict[i] === null && (older || mayRepeat(m))) {
-      if (older ? anyHidden : ownHidden) answerVerdict[i] = ANSWER_UNCONFIRMED;
+    const own = mayRepeat(m);
+    if (answerVerdict[i] === null && (older || own)) {
+      if ((older && anyHidden) || (own && ownHidden))
+        answerVerdict[i] = ANSWER_UNCONFIRMED;
       else unread.push(i);
     }
     if (answerVerdict[i] !== null) {
       anyHidden ||= !gaveNothing(m);
-      if (isTheirs(m)) ownHidden = true;
+      if (!ofAnother(m)) ownHidden = true;
     }
   });
   // A list that holds every row before the answer settles it; the rest are read from the store.
@@ -2901,9 +2903,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (before === undefined) return true;
       isBuilt ||=
         answerVerdict[before] !== null &&
-        (repeatsOlder(m)
-          ? !gaveNothing(messages[before] as M)
-          : isTheirs(messages[before] as M));
+        ((repeatsOlder(m) && !gaveNothing(messages[before] as M)) ||
+          (mayRepeat(m) && !ofAnother(messages[before] as M)));
     }
     if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
     return false;
@@ -2916,6 +2917,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ownerOf as (message: ViewerMessage) => string | undefined,
       opts as RedactOptions<ViewerMessage>,
       new Set(toRead.map((i) => messages[i] as M).filter(repeatsOlder)),
+      new Set(toRead.map((i) => messages[i] as M).filter(mayRepeat)),
     );
     toRead.forEach((i) => {
       if (built.has(messages[i] as M)) answerVerdict[i] = ANSWER_UNCONFIRMED;
@@ -3105,8 +3107,8 @@ const CHAT_READ_ROWS = 500;
 const CHAT_READ_STEPS = 10;
 
 /**
- * Of `answers`, the viewer's own from before `sourcesGiven` was stored that name no source, those that came after an
- * answer of theirs their chat now hides from them; and those of `byAny` that came after any answer it hides from them.
+ * Of `answers`, those of `byOwn`, the viewer's own from before `sourcesGiven` was stored that name no source, that came
+ * after an answer of theirs their chat now hides from them; and those of `byAny` that came after any answer it hides.
  * The rows before each are read from the store: a page or a frame holds only some of them. One whose chat can't be read
  * back to its start is among them; one the store has no place for stands as its list shows it, one of `byAny` does not.
  */
@@ -3117,6 +3119,7 @@ async function builtOnHidden(
   ownerOf: (message: ViewerMessage) => string | undefined,
   opts: RedactOptions<ViewerMessage>,
   byAny: ReadonlySet<ViewerMessage>,
+  byOwn: ReadonlySet<ViewerMessage>,
 ): Promise<ReadonlySet<ViewerMessage>> {
   const deadline =
     opts.known?.deadline ??
@@ -3163,7 +3166,8 @@ async function builtOnHidden(
         m: ViewerMessage;
         seq: number;
       }): boolean =>
-        (byAny.has(m) ? hiddenAt : ownHiddenAt).some((at) => at < seq);
+        (byAny.has(m) && hiddenAt.some((at) => at < seq)) ||
+        (byOwn.has(m) && ownHiddenAt.some((at) => at < seq));
       let before = Math.max(...list.map(({ seq }) => seq));
       let carried: ViewerMessage[] = [];
       let whole = false;
@@ -3207,10 +3211,7 @@ async function builtOnHidden(
             (seen[i] as { answerHidden?: unknown }).answerHidden !== undefined
           ) {
             if (!gaveNothing(row)) hiddenAt.push(seqOf(row) ?? 0);
-            if (
-              ownerOf(row) === viewer.userId &&
-              !isListedCopyOfAnothers(row, viewer.userId)
-            )
+            if (ownerOf(row) === viewer.userId)
               ownHiddenAt.push(seqOf(row) ?? 0);
           }
         });

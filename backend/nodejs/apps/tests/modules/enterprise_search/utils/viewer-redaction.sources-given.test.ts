@@ -107,9 +107,33 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, { sourcesGiven: undefined }))).to.deep.equal(LOST)
   })
 
-  it("her own older answer after a hidden copy of another person's stays, as in the chat it came from", async () => {
-    const seen = await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [ask(1), answer(2, inCopy(CAROL)), ask(3), answer(4, { requestedBy: undefined, copied: true, metadata: { partAuthorId: DANA } })], () => DANA, { known: settled('rec-1'), whole: true })
-    expect(seen.map((m) => (m as { answerHidden?: unknown }).answerHidden)).to.deep.equal([undefined, LOST, undefined, undefined])
+  describe('an answer after a copied one that is not shown', () => {
+    const shownBy = async (known: Readable, rows: Row[], opts: object = { whole: true }) =>
+      (await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known, ...opts })).map((m) => (m as { answerHidden?: unknown }).answerHidden)
+    const hers = { requestedBy: undefined, copied: true, metadata: { partAuthorId: DANA }, citations: [cite('rec-1')], sourcesRead: { ...FROM_1, memories: false } }
+    const AFTER: Record<string, Record<string, unknown>> = {
+      'her own, given more than could be kept': { ...hers, sourcesGiven: { recordIds: [], readCut: true, tooMany: true, complete: false } },
+      'her own, which keeps no list of what it was given and names no source': { ...hers, citations: [], sourcesRead: undefined },
+      "another person's, which keeps no list of what it was given": inCopy(CAROL, { sourcesRead: { ...FROM_1, memories: false }, sourcesGiven: undefined }),
+      "another person's, which names no source either": inCopy(CAROL, { citations: [], sourcesRead: { ...NONE, memories: false }, sourcesGiven: undefined }),
+    }
+    for (const [what, over] of Object.entries(AFTER)) {
+      const rows = () => [ask(1), answer(2, inCopy(CAROL)), ask(3), answer(4, over)]
+      it(`${what}: is not shown either`, async () => {
+        expect(await shownBy(settled('rec-1'), rows())).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
+        expect(await shownBy(settled('rec-1', 'rec-2'), rows())).to.deep.equal([undefined, undefined, undefined, undefined])
+      })
+      it(`${what}: nor on a page that begins after the copied one`, async () => {
+        const rowsBefore = async (_chat: string, before: number) => rows().filter((m) => (m.seq as number) < before).reverse()
+        const page = (known: Readable) => shownBy(known, rows().slice(2), { rowsBefore })
+        expect(await page(settled('rec-1'))).to.deep.equal([undefined, UNCONFIRMED])
+        expect(await page(settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined])
+      })
+    }
+    it('one that lists what it was given goes by its lists', async () => {
+      const over = { ...hers, sourcesGiven: { ...NONE, memories: false } }
+      expect(await shownBy(settled('rec-1'), [ask(1), answer(2, inCopy(CAROL)), ask(3), answer(4, over)])).to.deep.equal([undefined, LOST, undefined, undefined])
+    })
   })
 
   it("a copy of the reader's own answer, and one whose author is not known, are judged by what they cite", async () => {
