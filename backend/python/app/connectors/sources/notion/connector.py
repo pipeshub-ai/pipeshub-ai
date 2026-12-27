@@ -133,6 +133,8 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import Permission
+from app.modules.attributes import keys as attribute_keys
+from app.modules.attributes.catalog_store import CatalogRolledBack, GenerationalCatalogStore
 from app.modules.attributes.values_pass import ChunkRead
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.sources.client.notion.notion import (
@@ -634,7 +636,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # This run's data source properties as catalog attributes (`_load_property_definitions`); none until read.
         self._property_defs = DefinitionsPass(())
         self._property_defs_read = False
-        self._row_values_unwritten = False
         # Data sources whose rows changed (their table record is re-indexed after the walks), and
         # the ones the data source walk saved anew this sync, which need no second save.
         self._touched_data_sources: set[str] = set()
@@ -1947,13 +1948,47 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             cursor = next_cursor
         return [ds for ds in read_definitions(out) if ds.get("object") == "data_source"]
 
+    async def _confirm_missing_data_sources(self, walked: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        """``walked`` with every data source the stored catalog holds but the walk did not return, read by id. Search
+        "can't provide a complete inventory", lags behind newly shared content and "can change as you paginate"
+        (https://developers.notion.com/reference/search-optimizations-and-limitations), so a data source missing from
+        one walk is dropped only on the documented sign that it is gone: Retrieve a data source "returns a 404 HTTP
+        response if the data source doesn't exist or if the connection doesn't have access to it"
+        (https://developers.notion.com/reference/retrieve-a-data-source). None when one could not be confirmed either
+        way: the catalog then stays as stored."""
+        try:
+            stored = await GenerationalCatalogStore(self.config_service).load_scope(
+                self.data_entities_processor.org_id, self.connector_id)
+        except CatalogRolledBack:
+            # An older build rewrote the scope: what it holds is not this adapter's, and this save heals it.
+            stored = ()
+        seen = {str(ds.get("id")) for ds in walked}
+        missing = sorted({attribute_keys.parse_key(d.key).parts[0] for d in stored} - seen)
+        out = list(walked)
+        for ds_id in missing:
+            datasource = await self._get_fresh_datasource()
+            response = await datasource.retrieve_data_source_by_id(ds_id)
+            obj = response.data.json() if response and response.success and response.data else None
+            if isinstance(obj, dict) and isinstance(obj.get("properties"), dict):
+                out.append(obj)
+            elif not self._is_definitive_not_found(response):
+                if response is not None and getattr(response.data, "status", None) == _UNAUTHORIZED_STATUS:
+                    raise ApiCallError(f"HTTP {_UNAUTHORIZED_STATUS}", _UNAUTHORIZED_STATUS)
+                log_event(self.logger, "notion.properties.unconfirmed", level=logging.WARNING,
+                          connector_id=self.connector_id, missing=len(missing))
+                return None
+        if missing:
+            log_event(self.logger, "notion.properties.confirmed", connector_id=self.connector_id,
+                      missing=len(missing), kept=len(out) - len(walked))
+        return out
+
     async def _load_property_definitions(self) -> None:
-        """Register every data source's properties in the attribute catalog: one complete paged walk per run. A walk
-        that stops short, a malformed answer or a failed save leaves the catalog as stored and the run without values,
-        never failed."""
+        """Register every data source's properties in the attribute catalog: one complete paged walk per run, and a
+        read by id of each stored data source the walk missed (``_confirm_missing_data_sources``). A walk that stops
+        short, a data source that could not be confirmed, a malformed answer or a failed save leaves the catalog as
+        stored and the run without values, never failed."""
         self._property_defs = DefinitionsPass(())
         self._property_defs_read = False
-        self._row_values_unwritten = False
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             return
         try:
@@ -1961,6 +1996,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if data_sources is None:
                 log_event(self.logger, "notion.properties.incomplete", level=logging.WARNING,
                           connector_id=self.connector_id)
+                return
+            data_sources = await self._confirm_missing_data_sources(data_sources)
+            if data_sources is None:
                 return
             found = await self._property_kit().register(
                 self.config_service, self.data_entities_processor.org_id,
@@ -1994,8 +2032,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             record.source_attributes = {}
 
     async def _write_row_values(self, records: list[Record]) -> None:
-        """Values chunk 1 of rows just saved, as claims. A failed write keeps every key this run read out of
-        ``indexed``; the rows' values stay unknown until a later read writes them."""
+        """Values chunk 1 of rows just saved, as claims. A failed write is logged by the kit; the rows' values stay
+        unknown until a later read writes them."""
         if not (entities.writes_claims(self.connector_name) and self._property_defs_read):
             return
         rows = [r for r in records if r.record_type == RecordType.WEBPAGE and r.source_attributes is not None]
@@ -2003,20 +2041,21 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return
         reads = [ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0))
                  for r in rows]
-        if not await self._property_kit().write_first_chunk(
+        await self._property_kit().write_first_chunk(
             self.data_entities_processor.data_store_provider, self._property_defs.fetched.values(), reads, self.logger,
-        ):
-            self._row_values_unwritten = True
+        )
 
     async def _record_property_coverage(self) -> None:
-        """Chunk 1's keys are indexed once a run walked every page from the start with the properties in hand and
-        wrote every claim; an incremental walk reads only what changed, so it keeps what is indexed and adds nothing."""
+        """Every key is recorded, and stays ``building``: rows are read by the search walk of pages, and Notion says
+        search "can't provide a complete inventory" and directs "To find rows in a specific data source, use Query a
+        data source with the data source ID" (https://developers.notion.com/reference/search-optimizations-and-limitations).
+        A walk that ended cleanly may still have missed rows, so it never proves a key's values complete. ``indexed``
+        waits for a pass that reads each data source's rows through Query a data source."""
         if not (entities.writes_claims(self.connector_name) and self._property_defs_read):
             return
-        complete = not self._sync_incomplete and not self._row_values_unwritten
         await self._property_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id, self._property_defs.definitions,
-            self._property_defs.fetched.values(), complete=complete, log=self.logger,
+            self._property_defs.fetched.values(), complete=False, log=self.logger,
         )
 
     def _forget_last_run(self) -> None:

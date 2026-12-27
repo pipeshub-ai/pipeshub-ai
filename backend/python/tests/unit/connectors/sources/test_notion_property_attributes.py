@@ -5,6 +5,8 @@ names no Notion."""
 from __future__ import annotations
 
 import ast
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -236,7 +238,9 @@ async def test_rows_get_values_claims_and_coverage(writing: None) -> None:
     assert [r.record_id for r in reads] == [r.id for r in records[:4]]
     await connector._record_property_coverage()
     coverage = await CoverageStore(config).load_stored("org-1", CONNECTOR_ID)
-    assert set(coverage.values()) == {"indexed"}
+    # Rows come from the search walk, which Notion says is no inventory: a clean walk never proves values complete.
+    assert set(coverage) == {d.key for d in connector._property_defs.definitions}
+    assert set(coverage.values()) == {"building"}
 
 
 async def test_a_failed_claim_write_keeps_coverage_out_of_indexed(writing: None) -> None:
@@ -260,6 +264,61 @@ async def test_an_incremental_walk_adds_no_indexed_key(writing: None) -> None:
     assert "indexed" not in coverage.values()
 
 
+def _retrieved(status: int, body: dict[str, Any] | None = None) -> SimpleNamespace:
+    return SimpleNamespace(success=status == 200, error=None if status == 200 else "x",
+                           data=SimpleNamespace(status=status, json=lambda: body or {}))
+
+
+async def _walk_missing_deals(answer: Any) -> tuple[NotionConnector, InMemoryConfigService]:  # noqa: ANN401
+    """The stored catalog holds both data sources; this walk returns only Tasks; Deals is read by id and answers
+    ``answer``."""
+    connector, config = _connector([_search_answer(world.DATA_SOURCES[:1])])
+    await GenerationalCatalogStore(config).save_scope(
+        "org-1", CONNECTOR_ID, _kit().definitions(world.DEFINITIONS).definitions)
+    retrieve = AsyncMock(side_effect=answer if isinstance(answer, Exception) else [answer])
+    connector._get_fresh_datasource.return_value.retrieve_data_source_by_id = retrieve
+    await connector._load_property_definitions()
+    return connector, config
+
+
+def _deals_keys(stored: Any) -> set[str]:  # noqa: ANN401
+    return {d.key for d in stored if world.DS_DEALS in d.key}
+
+
+async def test_a_data_source_a_walk_missed_keeps_its_properties_while_notion_still_serves_it(writing: None) -> None:
+    connector, config = await _walk_missing_deals(_retrieved(200, world.DATA_SOURCES[1]))
+    connector._get_fresh_datasource.return_value.retrieve_data_source_by_id.assert_awaited_once_with(world.DS_DEALS)
+    assert connector._property_defs_read
+    stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
+    assert {d.key for d in stored} == {d.key for d in _kit().definitions(world.DEFINITIONS).definitions}
+    assert _deals_keys(stored)
+
+
+async def test_a_data_source_notion_answers_404_for_is_dropped(writing: None) -> None:
+    connector, config = await _walk_missing_deals(_retrieved(404, {"object": "error", "code": "object_not_found"}))
+    assert connector._property_defs_read
+    stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
+    assert not _deals_keys(stored)
+    assert any(world.DS_TASKS in d.key for d in stored)
+
+
+@pytest.mark.parametrize("answer", [
+    _retrieved(500), _retrieved(429), SimpleNamespace(success=False, error="timeout", data=None),
+    _retrieved(200, {"object": "data_source", "id": world.DS_DEALS}),
+], ids=["server_error", "rate_limited", "transport", "no_schema"])
+async def test_a_data_source_that_cannot_be_confirmed_leaves_the_catalog_as_stored(
+        writing: None, answer: Any) -> None:  # noqa: ANN401
+    connector, config = await _walk_missing_deals(answer)
+    assert not connector._property_defs_read
+    stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
+    assert len(stored) == len(world.ATTRIBUTE_IDS) and _deals_keys(stored)
+
+
+async def test_an_unauthorized_confirmation_raises_for_the_token_refresh(writing: None) -> None:
+    with pytest.raises(Exception, match="401"):
+        await _walk_missing_deals(_retrieved(401))
+
+
 async def test_a_run_without_properties_stores_only_the_version_read(writing: None) -> None:
     connector, _ = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
     await connector._load_property_definitions()
@@ -269,6 +328,26 @@ async def test_a_run_without_properties_stores_only_the_version_read(writing: No
 
 
 # ---------------------------------------------------------------- declaration and guards
+
+#: The last Notion-Version whose search and data source query answers hold every page property. From 2026-12-01 they
+#: hold "only the title in each page's properties unless you pass filter_properties"
+#: (https://developers.notion.com/guides/get-started/upgrade-guide-2026-12-01).
+_LAST_FULL_PROPERTY_VERSION = "2026-03-11"
+
+
+def test_a_notion_version_bump_past_full_page_properties_needs_filter_properties() -> None:
+    """Row values come from the page objects of the walk. On a version that returns only the title there, every row
+    would be written with an empty value set, read as cleared, unless the walk passes ``filter_properties``."""
+    root = Path(__file__).resolve().parents[4]
+    pinned = {path: set(re.findall(pattern, (root / path).read_text())) for path, pattern in (
+        ("app/sources/client/notion/notion.py", r'"(\d{4}-\d\d-\d\d)"'),
+        ("app/utils/oauth_config.py", r'"notion_version"\] = "(\d{4}-\d\d-\d\d)"'))}
+    assert all(pinned.values()), "a pinned Notion-Version moved: update this guard to read it"
+    newer = {v for versions in pinned.values() for v in versions if v > _LAST_FULL_PROPERTY_VERSION}
+    walk = (root / "app/connectors/sources/notion/connector.py").read_text()
+    assert not newer or '"filter_properties"' in walk, (
+        f"Notion-Version {sorted(newer)} returns only the title in search and query page results: pass "
+        "filter_properties (raw property ids, title included) in the page walk before bumping it")
 
 def test_the_declaration_validates_and_names_no_property() -> None:
     text = NOTION_DECLARATION.validate()
