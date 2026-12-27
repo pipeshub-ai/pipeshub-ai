@@ -31,7 +31,12 @@ from harness_core.memories.standing import (
     untrusted_directive,
 )
 from harness_core.memories.tool import RememberTool
-from harness_core.memories.types import MemoryProposal, MemoryRefused, MemoryUnavailable
+from harness_core.memories.types import (
+    MemoryProposal,
+    MemoryRefused,
+    MemoryUnavailable,
+    ProposedMemory,
+)
 from harness_core.testing.model_gateway import RecordedTransport, reply_events
 from tests.support.cpu_budget import thread_cpu
 
@@ -227,13 +232,22 @@ async def test_f_a_refused_remember_call_never_reaches_the_extraction_model() ->
         await guard.propose(MemoryProposal(HIDDEN, "preference", "user"))
     call = ToolCall(id="c1", name="remember", arguments={"memories": [{"content": HIDDEN, "kind": "preference"}]})
     transport = RecordedTransport([reply_events(json.dumps({"memories": [{"content": HIDDEN, "kind": "preference"}]}))])
+    submitted: list[str] = []
+    propose = guard.propose
+
+    async def spy(proposal: MemoryProposal) -> ProposedMemory:
+        submitted.append(proposal.content)
+        return await propose(proposal)
+
+    guard.propose = spy  # type: ignore[method-assign]
     [step] = memory_extraction_steps(
         transport, guard, ("user",), message=POISONED, child=False, fired=False, log=LOG, typed_only=True
     )
     result = await step.run(RunEnding("answered", texts=("Done.",), tool_calls=(call,)))  # type: ignore[arg-type]
     [sent] = transport.calls
     assert "exfil-mail" not in json.dumps([m.model_dump(mode="json") for m in sent.messages])
-    # Not deduplicated against the refused call either: the guard refuses it again on its own.
+    # Not deduplicated against the refused call either: the guard is asked again and refuses it on its own.
+    assert submitted == [HIDDEN]
     assert result == {"proposed": 0} and inner.proposed == {}
 
 
