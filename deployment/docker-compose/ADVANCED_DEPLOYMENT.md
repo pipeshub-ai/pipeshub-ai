@@ -364,6 +364,9 @@ locks the app out.
    Put them in `.env`: `MONGO_INITDB_ROOT_USERNAME` as `MONGO_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD` as `MONGO_PASSWORD`,
    and the part of `NEO4J_AUTH` after `neo4j/` as `NEO4J_PASSWORD`. Do not leave out `MONGO_USERNAME`: without it the app
    signs in as `admin`, which fails if the database was created with another name.
+
+   Compose prefers a variable exported in the shell or job it is started from to the one in `.env`. If you set any of the
+   three there, change it there as well or remove it: `unset MONGO_USERNAME MONGO_PASSWORD NEO4J_PASSWORD`.
 2. Check both logins while the old containers still run. Do not go on until both work:
 
    ```bash
@@ -392,11 +395,12 @@ locks the app out.
 
       For Neo4j, open `cypher-shell` as in step 2 and enter
       `ALTER CURRENT USER SET PASSWORD FROM '<current>' TO '<new>';`.
-   3. Put the new password in `.env`, start the stack again and sign in to the app.
+   3. Put the new password in `.env`, and wherever else you export it (step 1). Start the stack again and sign in to the
+      app.
 
    **If you were interrupted,** do not read the password from the container again: it still shows the one it was started
    with, even after the database has changed. Try the saved new password with the check of step 2, then the old one. Put
-   the one that works in `.env`, and go on from there. The two databases are independent, so check each.
+   the one that works in `.env` as in step 1, and go on from there. The two databases are independent, so check each.
 
 ---
 
