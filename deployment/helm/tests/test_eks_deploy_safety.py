@@ -326,6 +326,8 @@ def helm():
         finish("\n".join(["NAME\tNAMESPACE\tREVISION\tUPDATED\tSTATUS\tCHART\tAPP VERSION"] + [
             "%s\t%s\t1\t2026-01-01 00:00:00 +0000 UTC\tdeployed\tpipeshub-ai-0.2.1\t1.0.0" % (n, ns)
             for n, ns in releases]))
+    if args[0] == "status" and state.get("status_error"):
+        finish(code=1, err="Error: Kubernetes cluster unreachable: connection refused")
     if args[0] == "status":
         finish() if state["release"] else finish(code=1, err="Error: release: not found")
     if args[0] == "upgrade":
@@ -1266,11 +1268,15 @@ class InboundRanges(EksCase):
         key = "    alb.ingress.kubernetes.io/"
         self.assert_refused(self.install(extra="    # " + key.strip() + "inbound-cidrs: 203.0.113.0/24\n"))
         self.assert_refused(self.install(extra=key + 'inbound-cidrs: "0.0.0.0/0"\n'))
-        for line in ('inbound-cidrs: "203.0.113.0/24"  # office\n', "security-groups: sg-1\n", "scheme: internal\n"):
+        for line, name, value in (('inbound-cidrs: "203.0.113.0/24"  # office\n', "inbound-cidrs", "203.0.113.0/24"),
+                                  ("security-groups: sg-1\n", "security-groups", "sg-1"),
+                                  ("scheme: internal\n", "scheme", "internal")):
             with self.subTest(line):
                 self.state.update(release=False, k8s=None)
                 self.assert_ok(self.install(extra=key + line))
-                self.assertIsNone(self.passed(), "the file already sets it")
+                # The checked value is passed too, so the file cannot change it before Helm reads it again.
+                self.assertEqual({n: self.passed(n) for n in ("inbound-cidrs", "security-groups", "scheme")
+                                  if self.passed(n)}, {name: value})
 
     KEY = "    alb.ingress.kubernetes.io/"
 
@@ -1307,8 +1313,8 @@ class InboundRanges(EksCase):
         self.installed(KEY_A)
         self.state.update(live_groups="sg-1", live_scheme="internal")
         self.assert_ok(self.install(extra=self.KEY + "security-groups: sg-2\n" + self.KEY + "scheme: internet-facing\n"))
-        self.assertIsNone(self.passed("security-groups"))
-        self.assertIsNone(self.passed("scheme"))
+        self.assertEqual(self.passed("security-groups"), "sg-2")
+        self.assertEqual(self.passed("scheme"), "internet-facing")
 
     def test_an_internal_load_balancer_does_not_become_public_unasked(self):
         self.installed(KEY_A)
@@ -1339,10 +1345,17 @@ class InboundRanges(EksCase):
         self.assertFalse(self.upgraded())
         self.assertIn("was changed while this script ran", self.output)
 
+    def test_a_release_that_cannot_be_read_is_not_taken_for_a_new_one(self):
+        self.installed(KEY_A)
+        self.state.update(live_scheme="internal", inbound_cidrs="10.0.0.0/8", status_error=True)
+        self.assertNotEqual(self.install(PIPESHUB_INBOUND_CIDRS="203.0.113.0/24").returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+        self.assertIn("cluster unreachable", self.output)
+
     def test_a_json_values_file_is_read(self):
         values = {"ingress": {"annotations": {"alb.ingress.kubernetes.io/inbound-cidrs": "203.0.113.0/24"}}}
         self.assert_ok(self.install(extra=json.dumps(values)))
-        self.assertIsNone(self.passed(), "the file already sets it")
+        self.assertEqual(self.passed(), "203.0.113.0/24")
 
     def test_a_missing_values_file_stops_before_anything_is_created(self):
         self.assert_refused(self.install(PIPESHUB_EXTRA_VALUES=str(self.tmp / "absent.yaml")))

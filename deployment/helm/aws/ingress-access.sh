@@ -55,9 +55,14 @@ EOF
 }
 
 # The Ingress of the running release as name|scheme|inbound-cidrs|security-groups, or nothing. One read, so that the
-# parts belong together.
+# parts belong together. Only "not found" means there is no release: a failed read must not pass for a new install.
 read_live_access() {
-  helm status "$RELEASE" --namespace "$NAMESPACE" >/dev/null 2>&1 || return 0
+  local err
+  if ! err="$(helm status "$RELEASE" --namespace "$NAMESPACE" 2>&1 >/dev/null)"; then
+    [[ "$err" != *"release: not found"* ]] || return 0
+    printf '%s\n' "$err" >&2
+    return 1
+  fi
   kubectl get ingress -n "$NAMESPACE" -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/managed-by=Helm" \
     -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{.metadata.annotations.alb\.ingress\.kubernetes\.io/scheme}{"|"}{.metadata.annotations.alb\.ingress\.kubernetes\.io/inbound-cidrs}{"|"}{.metadata.annotations.alb\.ingress\.kubernetes\.io/security-groups}{"\n"}{end}'
 }
@@ -110,8 +115,9 @@ check_inbound_cidrs() { # comma-separated ranges, load balancer scheme
   fi
 }
 
-# Sets what to pass to Helm (empty: pass nothing): INBOUND_CIDRS, and INGRESS_SCHEME and SECURITY_GROUPS when the running
-# release has them and no values file does, because the upgrade would drop them. INGRESS_ACCESS is one line that says who
+# Sets what to pass to Helm (empty: pass nothing): INBOUND_CIDRS, INGRESS_SCHEME and SECURITY_GROUPS. What the running
+# release has and no values file sets is passed because the upgrade would drop it. What a values file sets is passed so
+# that the checked value is used even if the file changes before Helm reads it. INGRESS_ACCESS is one line that says who
 # can connect, LIVE_ACCESS what the running release had. Stops when a load balancer would become open to the internet and
 # nobody accepted that.
 INBOUND_CIDRS="" INGRESS_SCHEME="" SECURITY_GROUPS="" INGRESS_ACCESS="" LIVE_ACCESS=""
@@ -130,7 +136,7 @@ resolve_inbound_cidrs() { # topology (dedicated or single-az), cluster state (li
 
   # values-eks-single-az.yaml makes the load balancer internal; values-eks.yaml alone, internet-facing.
   if [[ "$1" == single-az ]]; then preset=internal; else preset=internet-facing; fi
-  scheme="$FILE_SCHEME"
+  scheme="$FILE_SCHEME" INGRESS_SCHEME="$FILE_SCHEME"
   if [[ -z "$scheme" && -n "$name" ]]; then
     scheme="${live_scheme:-internal}" # the controller's default
     [[ "$scheme" == "$preset" ]] || INGRESS_SCHEME="$scheme"
@@ -155,14 +161,15 @@ resolve_inbound_cidrs() { # topology (dedicated or single-az), cluster state (li
     if [[ -n "$given" || "$ranges" != "$live_cidrs" ]] || [[ "$scheme" != internal && "$public_before" == false ]]; then
       check_inbound_cidrs "$ranges" "$scheme"
     fi
-    INBOUND_CIDRS="$given"
+    INBOUND_CIDRS="$ranges"
     INGRESS_ACCESS="${scheme} load balancer, open to ${ranges}"
     [[ -n "$given" ]] || INGRESS_ACCESS+=" (PIPESHUB_EXTRA_VALUES)"
   elif [[ -n "$FILE_GROUPS" ]]; then
+    SECURITY_GROUPS="$FILE_GROUPS"
     INGRESS_ACCESS="${scheme} load balancer, behind your own security groups (PIPESHUB_EXTRA_VALUES)"
   elif [[ -n "$live_groups" ]]; then
     SECURITY_GROUPS="$live_groups"
-    [[ -n "$FILE_CIDRS" ]] || INBOUND_CIDRS="$live_cidrs"
+    INBOUND_CIDRS="$live_cidrs"
     INGRESS_ACCESS="${scheme} load balancer, behind the security groups ${live_groups} (kept from the running release)"
   elif [[ -n "$live_cidrs" ]]; then
     [[ "$scheme" == internal || "$public_before" == true ]] || check_inbound_cidrs "$live_cidrs" "$scheme"
