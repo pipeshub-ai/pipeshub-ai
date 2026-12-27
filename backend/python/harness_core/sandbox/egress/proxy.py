@@ -303,7 +303,9 @@ class EgressProxy:
             # Its rules (read only, paths, the hold after a private read) are asked inside the TLS connection only.
             raise EgressRefused(R.SCHEME_NOT_ALLOWED, "an allowed website is reached over https only", host=target.host)
         # A repository or registry configured as https: a plain request to its port would carry the credential unsealed.
-        in_clear = not secure and target.port == HTTPS_PORT and destination.upstream is None
+        in_clear = (
+            not secure and destination.upstream is None and (destination.https or target.port == HTTPS_PORT)
+        )
         granted = self.push_grants.admit(inspected, target, binding, git, in_clear=in_clear) if git is not None else None
         if git is not None:
             check_git_request(inspected, target.path, granted[0] if granted is not None else git)

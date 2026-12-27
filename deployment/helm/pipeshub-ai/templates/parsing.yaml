@@ -149,10 +149,28 @@ spec:
       serviceAccountName: {{ include "pipeshub-ai.serviceAccountName" . }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- /* readOnlyRootFilesystem follows `hardened` while unset, as on the app pods. What the pod writes then needs volumes:
+      /tmp and a copy of the image's model caches. With a writable root none is added, so a pod starts without the copy. */}}
+      {{- $readOnlyRoot := eq (toString (include "pipeshub-ai.appSecurityContext" . | fromYaml).readOnlyRootFilesystem) "true" }}
+      {{- if $readOnlyRoot }}
+      initContainers:
+        # A writable copy of the model caches, seeded from the image (see the app Deployment's model-cache).
+        - name: model-cache
+          image: {{ include "pipeshub-ai.appImage" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | default .Values.global.imagePullPolicy }}
+          securityContext:
+            {{- include "pipeshub-ai.appSecurityContext" . | nindent 12 }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - for d in huggingface fastembed; do if [ -d "/root/.cache/$d" ]; then cp -a "/root/.cache/$d" /seed/; else mkdir -p "/seed/$d"; fi; done
+          volumeMounts:
+            - name: cache
+              mountPath: /seed
+      {{- end }}
       containers:
         - name: parsing
           securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- include "pipeshub-ai.appSecurityContext" . | nindent 12 }}
           image: {{ include "pipeshub-ai.appImage" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy | default .Values.global.imagePullPolicy }}
           ports:
@@ -220,6 +238,16 @@ spec:
               mountPath: /home/user
             - name: app-rootlocal
               mountPath: /root/.local
+            {{- if $readOnlyRoot }}
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /root/.cache/huggingface
+              subPath: huggingface
+            - name: cache
+              mountPath: /root/.cache/fastembed
+              subPath: fastembed
+            {{- end }}
             {{- /* appEnv names the etcd client certificate and the root-key file; both live here as on the app pods. */}}
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
@@ -288,7 +316,7 @@ spec:
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
         {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
-        {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
+        {{- include "pipeshub-ai.paidCallsTlsVolume" (dict "root" . "role" "client") | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.outboundCaVolume" . | nindent 8 }}
         - name: app-logs
@@ -297,6 +325,12 @@ spec:
           emptyDir: {}
         - name: app-rootlocal
           emptyDir: {}
+        {{- if $readOnlyRoot }}
+        - name: cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        {{- end }}
         {{- with .Values.volumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

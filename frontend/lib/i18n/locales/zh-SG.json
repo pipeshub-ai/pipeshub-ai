@@ -648,6 +648,7 @@
     "required": "此字段为必填项",
     "invalidEmail": "无效的电子邮件地址",
     "invalidUrl": "无效的 URL",
+    "invalidSignInAddress": "登录地址不是有效的网址，因此未打开。",
     "name": "名称",
     "optional": "（可选）"
   },
@@ -954,6 +955,7 @@
       "notStarted": "未开始",
       "queued": "已排队",
       "waitingForParsingCapacity": "正在等待解析容量。索引会自动继续。",
+      "stoppedByAdmin": "管理员已停止此文件的索引。重新索引即可再次开始；代码仓库中的文件需要重新索引整个仓库。",
       "manualIndexing": "手动索引",
       "empty": "空",
       "paused": "已暂停",
@@ -4092,6 +4094,8 @@
       "dataCollection": "数据收集设置",
       "enableDataCollection": "启用",
       "dataCollectionDescription": "PipesHub 出于多种业务目的收集和处理个人信息。",
+      "dataCollectionActive": "正在收集使用数据并发送到已配置的指标服务器。关闭此项即可停止。",
+      "dataCollectionUnknown": "无法确定已保存的设置，因此可能正在收集使用数据。关闭此项并保存即可停止。",
       "dataCollectionReason1": "为我们的产品提供客户服务和支持",
       "dataCollectionReason2": "发送营销信息",
       "dataCollectionReason3": "管理您对电子报或其他更新的订阅",
@@ -5545,6 +5549,7 @@
             "not_found": "已不是成员。",
             "opted_out": "不希望收到提醒。",
             "recently_sent": "过去一天内已发送过。",
+            "outside_limit": "连接器的访问限制不包括此人。",
             "not_sent": "无法发送。请稍后重试。"
           },
           "inviteWho": "邀请 {{name}}",
@@ -8672,6 +8677,7 @@
     "serverErrorDescription": "服务器未能完成此操作。请稍后重试。如果问题持续出现，请联系你的工作区管理员。",
     "timedOutDescription": "服务器响应时间过长。请重试。",
     "somethingWentWrongDescription": "操作未成功。请重试。如果问题持续出现，请联系你的工作区管理员。",
+    "somethingWentWrongAdminDescription": "操作未成功。请重试。如果问题持续出现，请查看服务器日志。",
     "serverBusyDescription": "请稍等片刻，然后重试。",
     "withReference": "{{message}} 参考编号：{{requestId}}"
   },

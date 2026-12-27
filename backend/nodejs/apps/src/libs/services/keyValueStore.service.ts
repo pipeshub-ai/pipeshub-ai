@@ -245,9 +245,10 @@ export class KeyValueStoreService implements IKVStoreConnection {
    * updateConfig (libs/secrets), which checks the stored bytes first. CONFIG_STRICT_SECRET_WRITES=false turns the
    * refusal into an ERROR log; it exists only to roll back.
    * @param key - The key to set
-   * @param value - The value to store
+   * @param value - The value to store. Text only: the stores keep bytes and `get` gives back text, so a number or an object
+   *   is the caller's to write and read as text.
    */
-  async set<T>(key: string, given: T): Promise<void> {
+  async set<T extends string>(key: string, given: T): Promise<void> {
     checkKeyName(key);
     await this.ensureConnection();
     const value = this.encode(key, given);

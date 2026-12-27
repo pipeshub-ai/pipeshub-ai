@@ -17700,9 +17700,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "success": False,
                     "code": 400,
                     "reason": (
-                        "Records from GitHub and GitLab cannot be reindexed individually "
-                        "because they belong to a repository-wide code graph. "
-                        "Run a connector sync instead."
+                        "A file of a code repository cannot be reindexed on its own, because the repository's files "
+                        "form one code graph. Reindex the whole repository instead: a connector sync only "
+                        "picks up files that changed."
                     ),
                 }
 
