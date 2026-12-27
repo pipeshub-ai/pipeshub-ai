@@ -216,7 +216,7 @@ def test_an_iso_interval_reads_the_same_in_either_order(day_first: bool) -> None
     assert value is not None and value.timex == "2024-01-01/2024-03-31"
 
 
-@pytest.mark.parametrize("run", ["\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
+@pytest.mark.parametrize("run", ["1/1/1", "1/1/1\n", "1/1/1@", "\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
 def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     """200,000 of them: well under a second in time that grows with the length, minutes in time that grows with its square."""
     with thread_cpu() as cpu:
@@ -241,6 +241,13 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "Op 08/26/2026 10:00, John Smith schreef:",
     "Op 08/26/2026 om 10:00 schreef John Smith <john@example.com>:",
     "Op 08/26/2026 om 10:00 heeft John Smith het volgende geschreven:",
+    "От: John Smith\nОтправлено: 08/26/2026 10:00\nКому: Anna Rossi\nТема: Meeting",
+    "**От:**\n\nJohn Smith\n\n**Отправлено:**\n\n08/26/2026 10:00",
+    "من: John Smith\nتم الإرسال: 08/26/2026 10:00\nإلى: Anna Rossi",
+    "منجانب: John Smith\nبھیجا گیا: 08/26/2026 10:00",
+    "प्रेषक: John Smith\nभेजा गया: 08/26/2026 10:00",
+    "প্রেরক: John Smith\nপ্রেরিত: 08/26/2026 10:00",
+    "ср, 08/26/2026 в 10:00, John Smith <john@example.com> написал:",
     "W dniu 08/26/2026 10:00, John Smith napisał(a):",
     "From: John Smith\nTo: Anna Rossi\n  <anna@example.com>\nSent: 08/26/2026 10:00",
     "  From: John Smith\n  Sent: 08/26/2026 10:00",
@@ -280,6 +287,13 @@ def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quote
 ])
 def test_a_date_outside_a_quoted_header_still_settles_the_order(text: str) -> None:
     assert not writes_day_first([text])
+
+
+def test_a_quoted_header_tells_the_order_of_an_english_reply_whose_language_does_not() -> None:
+    reply = "Hi Anna, the meeting is on 07/03/2026."
+    assert not writes_day_first([reply])
+    assert writes_day_first([f"{reply}\n\nFrom: John Smith\nSent: 26/08/2026 10:00\nTo: Marco Rossi"])
+    assert not writes_day_first([f"{reply}\n\nFrom: John Smith\nSent: 08/26/2026 10:00\nTo: Marco Rossi"])
 
 
 def test_a_header_below_the_line_that_names_the_quoted_author_is_a_quoted_one() -> None:

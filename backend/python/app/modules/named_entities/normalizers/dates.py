@@ -146,18 +146,20 @@ _BEFORE_DATE = re.compile(
 _MAIL_HEADER = re.compile(
     r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
 )
-# A mail program writes the header in its own language and the date in that language's order, so a month-first date stands below
-# labels in English, or in a language whose users often keep the English date setting.
+# In English and in each language read as day first here.
 _HEADER_LABEL = re.compile(
-    r"[^\w\n]{0,9}(?:(subject|oggetto|betreff|objet|asunto|assunto|onderwerp|temat)|from|sent|to|cc|bcc|date|da|inviato|data|a|von|gesendet"
-    r"|datum|an|de|envoyé|à|enviado(?: el)?|enviada em|fecha|para|van|verzonden|aan|od|wysłano|do)\s*:(.*)", re.IGNORECASE | re.DOTALL,
+    r"[^\w\n]{0,9}(?:(subject|oggetto|betreff|objet|asunto|assunto|onderwerp|temat|тема|الموضوع|موضوع|विषय|বিষয়)|from|sent|to|cc|bcc|date|da|inviato|data|a|von|gesendet"
+    r"|datum|an|de|envoyé|à|enviado(?: el)?|enviada em|fecha|para|van|verzonden|aan|od|wysłano|do|от|отправлено|дата|кому|копия"
+    r"|من|تم الإرسال|تاريخ الإرسال|التاريخ|إلى|منجانب|بھیجا گیا|بنام|प्रेषक|भेजा गया|दिनांक|प्रति|প্রেরক|প্রেরিত|তারিখ|প্রাপক)\s*:(.*)", re.IGNORECASE | re.DOTALL,
 )
 # Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
 _OTHER_LABEL = re.compile(r"[^\w\n]{0,9}()[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(.*)", re.DOTALL)
-# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:".
+# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". In any
+# language it is a line with a date and an address that ends with a colon.
 _QUOTED_BY = re.compile(
     r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze)\b"
-    r"[^\n]{0,100}:[ \t]*$",
+    r"[^\n]{0,100}:[ \t]*$"
+    r"|^[^\n@]{0,200}\d[/.-]\d{1,2}[/.-]\d[^\n@]{0,200}@[^\n]{0,300}:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
