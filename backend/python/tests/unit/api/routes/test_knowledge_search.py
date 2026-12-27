@@ -28,6 +28,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityRecordPage,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
+from tests.support.cursor_config import cursor_config
 from tests.support.openapi_spec import openapi_spec
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
@@ -304,7 +305,7 @@ def _context() -> EntityAccessContext:
 
 def _patch_entity_state() -> object:
     return patch.object(ks, "_entity_state", AsyncMock(return_value={
-        "org_id": ORG, "user_id": USER, "config_service": MagicMock(), "filters": {},
+        "org_id": ORG, "user_id": USER, "config_service": cursor_config(), "filters": {},
     }))
 
 
@@ -314,7 +315,7 @@ async def test_neighbors_lists_only_accessible_records_and_their_shared_entities
         {"recordId": RID, "collection": "topics", "entityId": "t1", "name": "Orders"},
         {"recordId": RID, "collection": "topics", "entityId": "self", "name": "Self"},
     ])
-    page = EntityRecordPage(records=[{"_key": RID, "recordName": "Doc", "recordType": "FILE", "connectorId": "c1"}], next_cursor=None)
+    page = EntityRecordPage(records=[{"_key": RID, "recordName": "Doc", "recordType": "FILE", "connectorId": "c1"}], next_offset=None)
     with _patch_entity_state(), patch.object(ks, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False)), \
          patch.object(ks, "load_entity_access_context", AsyncMock(return_value=_context())), \
          patch.object(ks, "list_accessible_entity_records", AsyncMock(return_value=page)), \
@@ -468,7 +469,7 @@ def _neighbors_graph(record: dict, **overrides) -> tuple[MagicMock, EntityRecord
     graph.get_named_entities_for_record = AsyncMock(return_value=[])
     for name, value in overrides.items():
         setattr(graph, name, value)
-    return graph, EntityRecordPage(records=[record], next_cursor="c1")
+    return graph, EntityRecordPage(records=[record], next_offset=1)
 
 
 async def _neighbors(graph: MagicMock, page: EntityRecordPage, *, named: bool = False) -> JSONResponse:

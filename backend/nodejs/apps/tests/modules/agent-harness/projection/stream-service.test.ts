@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { InMemoryJournalTail } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-tail';
@@ -14,8 +16,11 @@ import { FrameSink, RunStreamService } from '../../../../src/modules/agent-harne
 import { parseStreamId } from '../../../../src/modules/agent-harness/projection/stream-id';
 import {
   GoldenJournal,
+  JOURNALS_DIR,
   liveSteps,
   normalizeFrames,
+  withoutActionMarks,
+  withoutPartsLeftOut,
   parseSse,
   project,
   readJournal,
@@ -25,6 +30,7 @@ import { testCipher } from '../support/data-protection';
 import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { RunConversationView } from '../../../../src/modules/agent-harness/ports/conversation-reader';
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { FAILED_FOR_OTHERS } from '../../../../src/modules/agent-harness/projection/audiences';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
@@ -100,6 +106,10 @@ class World {
   storeReads = 0;
   /** Whether the chat hides the run's answer from its actor now; asked once per stream of an ended run. */
   readonly hidden = sinon.stub().resolves(false);
+  /** Which sources of a running answer its actor can open now: all of them, unless a test says otherwise. */
+  readonly openNow = sinon
+    .stub<[{ orgId: string; userId: string; recordIds: readonly string[] }], Promise<ReadonlySet<string>>>()
+    .callsFake(({ recordIds }) => Promise.resolve(new Set(recordIds)));
   /** The session was erased: every event of the run is a tombstone. */
   erased = false;
   /** A stream service over the same journal, tail and bus that has read nothing yet: another Node. */
@@ -166,6 +176,8 @@ class World {
         sharedCitations: new SharedCitationService(this.records, this.log.logger),
         sharedArtifacts: new SharedArtifactService(this.artifacts, this.log.logger),
         ownRuns: { hidden: this.hidden },
+        ownSources: (asked) => this.openNow(asked),
+        ownBrought: () => Promise.resolve(new Set()),
       });
     };
     this.service = this.anotherNode();
@@ -208,9 +220,23 @@ const settle = async (): Promise<void> => {
 
 /** The legacy golden's frames; a durable stream is held to them with its snapshots as the legacy relay sends them. */
 const legacyFrames = (scenario: string): AguiFrame[] => {
-  const fs = require('fs') as typeof import('fs');
-  const path = require('path') as typeof import('path');
   return parseSse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'contracts', 'golden', `${scenario}.sse`), 'utf8')).map((f) => f.frame);
+};
+
+/** The parts the scenario's run stored (`durable-frames.test.ts` and the Python fold are held to the same file). */
+const storedParts = (scenario: string): unknown[] => {
+  const file = path.join(JOURNALS_DIR, `${scenario}.parts.json`);
+  return (JSON.parse(fs.readFileSync(file, 'utf8')) as { parts: unknown[] }).parts;
+};
+
+/**
+ * A durable stream's frames as the legacy relay sends them: it may leave the steps out of the closing state
+ * (`checked-relay.ts`), so the durable one's are checked here, before they are taken off.
+ */
+const asLegacySends = (frames: AguiFrame[], scenario: string): AguiFrame[] => {
+  const closing = frames.find((f) => (f['snapshot'] as { final?: boolean } | undefined)?.final === true);
+  expect((closing?.['snapshot'] as { parts?: unknown[] } | undefined)?.parts, 'the closing state has the steps the run stored').to.deep.equal(storedParts(scenario));
+  return normalizeFrames(withoutPartsLeftOut(withoutActionMarks(frames), legacyFrames(scenario)));
 };
 
 const text = (frames: AguiFrame[], type = 'TEXT_MESSAGE_CONTENT'): string =>
@@ -224,7 +250,7 @@ describe('agent-harness projection: RunStreamService', () => {
     await world.runWorker();
     await handle.done;
     expect(sink.ended).to.equal(true);
-    expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+    expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
     expect(parseSse(sink.body).filter((f) => f.id?.startsWith('d:')).length, 'tokens streamed live').to.be.greaterThan(1);
     expect(world.logged('projection.subscribe')[0]?.[2]).to.include({ runId: world.run.runId, resume: 'fresh', livebus: 'redis' });
     expect(world.logged('projection.unsubscribe')[0]?.[2]).to.include({ reason: 'terminal' });
@@ -333,7 +359,7 @@ describe('agent-harness projection: RunStreamService', () => {
     await resumed.done;
     const all = [...received.map((f) => f.frame), ...second.frames()];
     expect(text(all)).to.equal('You get 25 days of paid leave a year.');
-    expect(normalizeFrames(all)).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+    expect(asLegacySends(all, 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
     expect(world.logged('projection.subscribe')[1]?.[2]).to.include({ resume: 'delta' });
   });
 
@@ -384,7 +410,7 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(world.eventsRead, 'every event read once').to.equal(runEvents - readBefore);
       expect(world.eventsReread, 'and the last one held again, a read').to.be.at.most(world.storeReads);
       const all = [...received.map((f) => f.frame), ...second.frames()];
-      expect(normalizeFrames(all)).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+      expect(asLegacySends(all, 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
 
       world.eventsRead = 0;
       const again = new Sink();
@@ -444,7 +470,7 @@ describe('agent-harness projection: RunStreamService', () => {
 
       expect(world.eventsRead).to.equal(world.journal.events.filter((e) => e.runId === world.run.runId).length);
       for (const sink of sinks) {
-        expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+        expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
       }
     });
   });
@@ -483,7 +509,7 @@ describe('agent-harness projection: RunStreamService', () => {
       const end = world.store(Number.MAX_SAFE_INTEGER);
       await reader.read('org-1', world.run.runId, 0, end);
       await handle.done;
-      expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+      expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
       expect(world.eventsRead, 'each event handed to the Node once').to.equal(
         world.journal.events.filter((e) => e.runId === world.run.runId).length,
       );
@@ -508,7 +534,7 @@ describe('agent-harness projection: RunStreamService', () => {
 
       world.commit(Number.MAX_SAFE_INTEGER);
       await handle.done;
-      expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+      expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
     });
 
     it('PERFD-12: a closed stream is handed nothing more and leaves no follower behind', async () => {
@@ -656,7 +682,7 @@ describe('agent-harness projection: RunStreamService', () => {
     await world.runWorker();
     await handle.done;
     expect(parseSse(sink.body).every((f) => !f.id?.startsWith('d:'))).to.equal(true);
-    expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+    expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
     const [level, , meta] = world.logged('projection.livebus_unavailable')[0]!;
     expect(level).to.equal('warn');
     expect(meta).to.include({ runId: world.run.runId, choice: 'journal_only' });
@@ -685,7 +711,7 @@ describe('agent-harness projection: RunStreamService', () => {
     const sink = new Sink();
     const handle = world.service.open({ run: world.run, audience: 'owner', title: world.journal.query }, sink);
     await handle.done;
-    expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_cancel_mid_stream')));
+    expect(asLegacySends(sink.frames(), 'agent_cancel_mid_stream')).to.deep.equal(normalizeFrames(legacyFrames('agent_cancel_mid_stream')));
   });
 
   it('SF-7: a surface that disconnects mid-run stops nothing; its reconnect from the last id gets exactly the rest', async () => {
@@ -828,6 +854,140 @@ describe('agent-harness projection: RunStreamService', () => {
     });
   });
 
+  describe('what the asker of a running answer can open of its sources, asked before a frame names them', () => {
+    const cited = [recordCitation('rec-open', 1), recordCitation('rec-lost', 2), webCitation(3)];
+    const only = (...ids: string[]) => ({ recordIds }: { recordIds: readonly string[] }) =>
+      Promise.resolve(new Set(recordIds.filter((id) => ids.includes(id))));
+    const open = (world: World, sink: Sink) => world.service.open({ run: world.run, audience: 'owner', title: world.journal.query }, sink);
+    /** The worker's run with `cited` on the first delta of its answer. */
+    const runCiting = async (world: World, before?: () => void): Promise<void> => {
+      const at = world.journal.live.map((d) => d.frame.kind).lastIndexOf('text_delta');
+      const attempt = world.journal.live[at]!.frame;
+      const first = world.journal.live.findIndex(
+        ({ frame }) => frame.kind === 'text_delta' && frame.fence === attempt.fence && frame.modelAttempt === attempt.modelAttempt,
+      );
+      for (const [i, recorded] of world.journal.live.entries()) {
+        world.commit(recorded.afterSeq);
+        await settle();
+        const { frame } = recorded;
+        world.bus.publish(i === first ? { ...frame, data: { ...frame.data, answer: 'So far [1]', citations: cited } } : frame);
+        await settle();
+      }
+      before?.();
+      world.commit(Number.MAX_SAFE_INTEGER);
+      await settle();
+    };
+    const named = (sink: Sink): unknown[] =>
+      sink
+        .frames()
+        .filter((f) => f.type === 'STATE_DELTA')
+        .flatMap((f) => (f['delta'] as Array<Record<string, unknown>>).filter((op) => op['path'] === '/citations').map((op) => op['value']));
+
+    it('one lost before it is cited is in no frame; the others, and the words, are', async () => {
+      const world = new World('agent_quick_tool_call', 3, true, cited, []);
+      world.openNow.callsFake(only('rec-open'));
+      const sink = new Sink();
+      const handle = open(world, sink);
+      await runCiting(world);
+      await handle.done;
+      expect(named(sink)[0]).to.deep.equal([cited[0], { chunkIndex: 2, unavailable: true }, cited[2]]);
+      for (const leak of leaksOf('rec-lost')) expect(sink.body).to.not.include(leak);
+      expect(sink.body).to.include('NAME-rec-open');
+      expect(text(sink.frames())).to.include('25 days');
+      expect(world.openNow.firstCall.args[0]).to.deep.equal({ orgId: 'org-1', userId: 'user-1', recordIds: ['rec-open', 'rec-lost'] });
+    });
+
+    it('one lost after it was cited is not in the closing state, which asks again', async () => {
+      const world = new World('agent_quick_tool_call', 3, true, cited, []);
+      const sink = new Sink();
+      const handle = open(world, sink);
+      await runCiting(world, () => world.openNow.callsFake(only('rec-open')));
+      await handle.done;
+      expect(named(sink)[0]).to.deep.equal(cited);
+      const last = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT').at(-1)!['snapshot'] as Record<string, unknown>;
+      expect(last['citations']).to.deep.equal([cited[0], { chunkIndex: 2, unavailable: true }, cited[2]]);
+    });
+
+    it('a file or a record the asker sends while a service agent answers is asked about for them', async () => {
+      for (const [sent, isShown] of [
+        [{}, true],
+        [{ attachments: [{ recordId: 'rec-lost' }] }, false],
+        [{ recordIds: ['rec-lost'] }, false],
+      ] as const) {
+        const world = new World('agent_quick_tool_call', 3, true, cited, []);
+        world.openNow.callsFake(only('rec-open'));
+        const { events } = world.journal;
+        const at = events.findIndex((e) => e.type === 'x.pipeshub.answer.finalized');
+        const after = events.splice(at);
+        const { seq } = after[0]!;
+        const read = [{ recordId: 'rec-open' }, { recordId: 'rec-lost' }];
+        events.push(
+          { ...after[0]!, type: 'x.pipeshub.citations.recorded', data: { asAgent: true, finalResults: read } } as JournalEvent,
+          { ...after[0]!, seq: seq + 1, type: 'input.queued', data: { messageSeq: 3, ...sent } } as JournalEvent,
+          ...after.map((e) => ({ ...e, seq: e.seq + 2 })),
+        );
+        const sink = new Sink();
+        const handle = open(world, sink);
+        world.commit(Number.MAX_SAFE_INTEGER);
+        await handle.done;
+        const last = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT').at(-1)!['snapshot'] as Record<string, unknown>;
+        expect(last['citations'], JSON.stringify(sent)).to.deep.equal([cited[0], isShown ? cited[1] : { chunkIndex: 2, unavailable: true }, cited[2]]);
+      }
+    });
+
+    it('a check that fails leaves the places empty, and the words go on', async () => {
+      const world = new World('agent_quick_tool_call', 3, true, cited, []);
+      world.openNow.rejects(new Error('down'));
+      const sink = new Sink();
+      const handle = open(world, sink);
+      await runCiting(world);
+      await handle.done;
+      expect(named(sink)[0]).to.deep.equal([{ chunkIndex: 1, unavailable: true }, { chunkIndex: 2, unavailable: true }, cited[2]]);
+      expect(text(sink.frames())).to.include('25 days');
+    });
+
+    it('with a check of 800 ms no source goes away once it was named', async () => {
+      const world = new World('agent_quick_tool_call', 3, true, cited, []);
+      let slow = false;
+      world.openNow.callsFake(async ({ recordIds }) => {
+        if (slow) await new Promise((resolve) => setTimeout(resolve, 800));
+        return new Set(recordIds);
+      });
+      const sink = new Sink();
+      const handle = open(world, sink);
+      await runCiting(world, () => (slow = true));
+      await handle.done;
+      for (const list of named(sink)) expect(list).to.deep.equal(cited);
+      expect(text(sink.frames())).to.include('25 days');
+    }).timeout(10000);
+
+    it('with a check that never answers the stream ends, each word in it once', async () => {
+      const whole = new World('agent_quick_tool_call', 3, true, cited, []);
+      const wholeSink = new Sink();
+      const wholeHandle = open(whole, wholeSink);
+      await runCiting(whole);
+      await wholeHandle.done;
+
+      const world = new World('agent_quick_tool_call', 3, true, cited, []);
+      const sink = new Sink();
+      const handle = open(world, sink);
+      await runCiting(world, () => world.openNow.returns(new Promise(() => undefined)));
+      await handle.done;
+      expect(text(sink.frames())).to.equal(text(wholeSink.frames()));
+      const last = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT').at(-1)!['snapshot'] as Record<string, unknown>;
+      expect(last['citations']).to.deep.equal([{ chunkIndex: 1, unavailable: true }, { chunkIndex: 2, unavailable: true }, cited[2]]);
+    }).timeout(30000);
+
+    it('a stream opened again after the loss repeats nothing of it from what the bus kept', async () => {
+      const world = new World('agent_quick_tool_call', 3, true, cited, []);
+      await runCiting(world, () => undefined);
+      world.openNow.callsFake(only('rec-open'));
+      const sink = new Sink();
+      await open(world, sink).done;
+      for (const leak of leaksOf('rec-lost')) expect(sink.body).to.not.include(leak);
+    });
+  });
+
   describe('C-6: one citation check per shared subscription, with the viewer\'s credential', () => {
     const cited = [recordCitation('rec-open', 1), recordCitation('rec-closed', 2), webCitation(3)];
     const shared = (world: World, extra: Record<string, unknown> = {}) => ({
@@ -967,13 +1127,22 @@ describe('agent-harness projection: RunStreamService', () => {
           runId: world.run.runId,
           content: 'STORED answer',
           reasoning: [{ content: TOOL }],
-          tools: [{ toolName: 'read', toolResult: TOOL }],
+          tools: [{ toolName: 'knowledgegraph__search', toolResult: TOOL }],
           parts: [
             { type: 'text', content: `narration ${TOOL}` },
-            { type: 'tool_call', resultPreview: TOOL },
+            {
+              type: 'tool_call',
+              toolCallId: 'call-search',
+              toolName: 'knowledgegraph__search',
+              args: '{"query":"paid leave"}',
+              status: 'completed',
+              resultPreview: TOOL,
+            },
             { type: 'text', content: 'STORED answer', isFinal: true },
           ],
           notFound: { subject: 's', hits: 0, line: 'l', near: [TOOL] },
+          sourcesRead: { recordIds: [], complete: true, callsCounted: true },
+          sourcesGiven: { recordIds: [], complete: true },
           ...over.answer,
         },
       ],
@@ -1008,10 +1177,22 @@ describe('agent-harness projection: RunStreamService', () => {
       return String(snapshot.find((s) => s['final'] === true)!['answer']);
     };
     // These rows are the whole chat: its store holds nothing before them.
-    beforeEach(() => configureVisibility({ rowsUpTo: async () => [] }));
+    beforeEach(() => {
+      configureVisibility({ rowsUpTo: async () => [] });
+      configureHeldSources(undefined, async () => false);
+    });
     afterEach(() => {
       sinon.restore();
+      configureHeldSources(undefined);
       resetVisibility();
+    });
+
+    it('an answer whose run a memory reached is not sent to the viewer, though every source is theirs to read', async () => {
+      const world = new World('agent_quick_tool_call');
+      readable([FILE]);
+      configureHeldSources(undefined, async () => true);
+      const sink = await watch(world, conversation(world, { answer: { sourcesGiven: undefined } }));
+      expect(sink.body).to.include(NOTICE).and.not.include('You get 25 days of paid leave a year.');
     });
 
     it('withheld: no answer text, citation, step or earlier answer reaches the viewer', async () => {
@@ -1095,6 +1276,18 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(sink.body).to.include('STORED answer');
       expect(sink.body).to.not.include(NOTICE);
       expect(sink.body).to.not.include(TOOL);
+    });
+
+    // The same row with a step that doesn't say which tool it was: nothing tells what it read, so it stays with its asker.
+    it('a step that names no tool keeps the answer from other readers, during the run and after', async () => {
+      const world = new World('agent_quick_tool_call');
+      readable([FILE]);
+      const sink = await watch(world, conversation(world, {
+        question: { attachments: [{ recordId: FILE }] },
+        answer: { parts: [{ type: 'tool_call', resultPreview: TOOL }, { type: 'text', content: 'STORED answer', isFinal: true }] },
+      }));
+      expect(sink.body).to.include(NOTICE);
+      for (const leaked of [JSON.stringify(await answerOf(world)).slice(1, -1), 'STORED answer', TOOL]) expect(sink.body, leaked).to.not.include(leaked);
     });
 
     it('what a reader gets of a durable answer they may see: its final text, never a step, and that steps were left out', async () => {
@@ -1290,6 +1483,24 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(sink.body).to.include('::artifact[q3-revenue.csv](record:art-q3)');
       expect(sink.body).to.not.include('::artifact_unavailable');
     });
+
+    for (const [name, open, card, marker] of [
+      ['a version closed to the viewer is hidden while an earlier one is open', [1], { unavailable: true }, '::artifact_unavailable'],
+      ['an open version is shown without the name its closed first one was given', [2], { version: 2, fileName: 'Untitled file' }, '::artifact[Untitled file](record:art-q3)'],
+    ] as const) {
+      it(name, async () => {
+        const world = new World('agent_artifact_marker_answer');
+        world.artifacts.grantVersions('Bearer viewer', 'art-q3', open);
+        const sink = new Sink();
+        const handle = world.service.open(shared(world), sink);
+        await world.runWorker();
+        await handle.done;
+        expect(cards(sink)).to.have.length(1);
+        expect(cards(sink)[0]).to.include(card);
+        expect(sink.body).to.include(marker);
+        expect(sink.body).to.not.include('q3-revenue.csv');
+      });
+    }
 
     it('fails closed: a failed check hides the artifact and is logged', async () => {
       const world = new World('agent_artifact_marker_answer');

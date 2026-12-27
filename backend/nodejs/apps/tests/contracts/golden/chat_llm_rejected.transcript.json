@@ -90,7 +90,9 @@
         "recordIds": [
           "rec-refund"
         ],
-        "complete": true
+        "complete": true,
+        "callsCounted": true,
+        "memories": false
       },
       "sourcesGiven": {
         "recordIds": [],

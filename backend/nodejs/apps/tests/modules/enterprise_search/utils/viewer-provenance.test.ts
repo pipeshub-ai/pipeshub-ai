@@ -169,7 +169,7 @@ describe('chat citations: provenance per viewer at read time', () => {
 
   it('the history sent to the model never asks for provenance', async () => {
     const calls = stubAccess(['rec-ok', 'rec-two', 'rec-three'])
-    const history: any[] = await historyForModel(appConfig, viewerOf(OWNER, ORG, null), [ownAnswer()] as any[])
+    const history: any[] = await historyForModel(appConfig, viewerOf(OWNER, ORG, null), [ownAnswer()] as any[], undefined, { agentKey: undefined, ownerId: OWNER })
     expect(calls[0]!.body.include).to.equal(undefined)
     expect(meta(history[0].citations[0]).author).to.equal(undefined)
   })
@@ -302,6 +302,36 @@ describe('chat citations: a slow provenance read never costs a verdict', () => {
     // The provenance ask names when to answer by: inside what is left of the read, less the margin.
     for (const c of calls.filter((x) => x.body.include !== undefined))
       expect(c.body.answerWithinMs).to.be.within(0, 300 - 250)
+  })
+
+  it('a provenance call that never answers holds the rows 1.5 s at most, however much of the read is left', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const calls: any[] = []
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+        calls.push(JSON.parse(this.body))
+        return new Promise<never>(() => undefined)
+      })
+      const known = newReadable()
+      known.asked.add('i:rec-ok')
+      known.ids.add('rec-ok')
+      known.deadline = Date.now() + 5500
+      let settled = false
+      const pass: Promise<any[]> = withShownProvenance(appConfig, viewerOf(VIEWER, ORG, null), conversation().messages as any[], known)
+        .finally(() => { settled = true })
+      await clock.tickAsync(1500)
+      expect(settled, 'the pass ended').to.equal(true)
+      const shown = await pass
+      expect(calls).to.have.length(1)
+      expect(calls[0].include).to.deep.equal(['provenance'])
+      // The query service is told to answer inside the pass's own limit, less the margin.
+      expect(calls[0].answerWithinMs).to.be.within(1, 1500 - 250)
+      expect(shown[1].answerHidden).to.equal(undefined)
+      expect(shown[1].content).to.equal('a [1]')
+      expect(meta(shown[1].citations[0]).author).to.equal(undefined)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('slow provenance reads never open the breaker: the next read still asks and confirms', async () => {

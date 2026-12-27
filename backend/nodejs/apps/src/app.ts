@@ -118,7 +118,10 @@ import { KeyValueStoreService } from './libs/services/keyValueStore.service';
 import { getOrgRepository } from './libs/repositories/org';
 import type { SetupTokenService } from './modules/user_management/services/setup-token.service';
 import { withDeadline } from './modules/storage/utils/call-deadline';
-import { enforceDataEdition } from './libs/config/data-edition';
+import {
+  assertOpensDataEdition,
+  enforceDataEdition,
+} from './libs/config/data-edition';
 import {
   etcdCopiedEarlier,
   etcdNotCompared,
@@ -127,13 +130,17 @@ import {
   recordEtcdCopy,
   recordStores,
   declinesEtcd,
+  pendingMoveCode,
   checkStores,
   StoreRecordRefused,
 } from './libs/config/store-record';
 import {
+  appStart,
   emptyInstallRefusal,
   emptyStartAccepted,
-  emptyStartCode,
+  printedCode,
+  acceptAtStart,
+  waitForOtherStart,
   holdsNoSettings,
   isExistingInstall,
 } from './libs/config/empty-redis-guard';
@@ -223,6 +230,7 @@ import { hardenedProfile } from './libs/utils/security-profile';
 import { createCspReportRouter } from './libs/middlewares/csp-report';
 import { ApiDocsContainer } from './modules/api-docs/docs.container';
 import { createApiDocsRouter } from './modules/api-docs/docs.routes';
+import { sourceFontsFallback } from './modules/api-docs/source-fonts';
 import { CrawlingManagerContainer } from './modules/crawling_manager/container/cm_container';
 import createCrawlingManagerRouter from './modules/crawling_manager/routes/cm_routes';
 import { CrawlingSchedulerService } from './modules/crawling_manager/services/crawling_service';
@@ -282,6 +290,11 @@ import { createArtifactsRouter } from './modules/artifacts/routes/artifacts.rout
 import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
+import {
+  MAX_SLACK_EVENT_BODY_BYTES,
+  declaresOversizedSlackEvent,
+  refuseOversizedSlackEvent,
+} from './integrations/slack-bot/src/utils/event-body';
 // Side-effect import: registers edition-specific Redis providers for this process.
 import './redisProviders';
 import { EncryptionService } from './libs/encryptor/encryptor';
@@ -776,6 +789,8 @@ export class Application {
           },
         }),
       );
+      const sourceFonts = sourceFontsFallback();
+      if (sourceFonts) this.app.use('/fonts', sourceFonts);
 
       // The SPA shell is HTML; serving it for a build asset that express.static
       // did not find breaks the page instead of failing the one request. Browsers
@@ -1828,6 +1843,7 @@ export class Application {
    * Must be called before initialize().
    */
   async preInitMigration(): Promise<void> {
+    Object.assign(appStart, { env: process.env, mayMake: false });
     const logger = Logger.getInstance(loggerConfig);
     await loadPlugins();
     // The process monitor makes this check before it starts any service; a direct start of the API has only this one.
@@ -1866,11 +1882,17 @@ export class Application {
       },
     };
     const migration = new KVStoreMigrationService(migrationConfig);
+    // nothing is written, claimed or marked on a Redis whose stamp this build refuses
+    await assertOpensDataEdition(
+      KeyValueStoreService.getInstance(configurationManagerConfig),
+    );
 
     // An existing install whose Redis lacks its settings (libs/config/empty-redis-guard.ts) starts only after the copy
     // below has brought them, or on a printed code. The move code already accepts Redis as it is.
     const settings = (): KeyValueStoreService =>
       KeyValueStoreService.getInstance(configurationManagerConfig);
+    if (!declinesEtcd(process.env))
+      await waitForOtherStart(process.env, settings());
     const lost =
       !declinesEtcd(process.env) &&
       (await holdsNoSettings(settings())) &&
@@ -1878,20 +1900,29 @@ export class Application {
         (await isExistingInstall(process.env)));
 
     // The code asks for empty settings: nothing is copied, and no later start copies an etcd that comes back over what
-    // is saved from now on. Where the record says the settings are in etcd, its own code decides.
-    if (
-      lost &&
-      emptyStartAccepted(process.env) &&
-      etcdCopy(process.env) !== 'required'
-    ) {
-      await migration.markCompleted();
-      logger.warn(
-        'Starting with empty settings, as PIPESHUB_STORES_CHANGE accepts: enter connectors, AI models and mail settings again.',
-      );
+    // is saved from now on.
+    if (lost && emptyStartAccepted(process.env)) {
+      // used before the flag, so that no stop in between leaves a code that counts over a copy that never will
+      if (
+        await acceptAtStart(
+          process.env,
+          () => holdsNoSettings(settings()),
+          () => migration.markCompleted(),
+        )
+      ) {
+        logger.warn(
+          'Starting with empty settings, as PIPESHUB_STORES_CHANGE accepts: enter connectors, AI models and mail settings again.',
+        );
+      }
+      // else another replica has just used it, and the entry is made or refused where it is loaded
       return;
     }
-    await this.copyFromEtcd(migration, migrationConfig, lost);
+    await this.copyFromEtcd(migration, migrationConfig, lost, () =>
+      holdsNoSettings(settings()),
+    );
 
+    // another replica may have used the code since it was looked at above
+    if (lost) await waitForOtherStart(process.env, settings());
     const stillLost = lost && (await holdsNoSettings(settings()));
     const recorded = etcdCopy(process.env) === 'never';
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
@@ -1901,7 +1932,10 @@ export class Application {
           migration,
           recorded,
           migrationConfig.redis.db,
-          stillLost ? emptyStartCode(process.env) : undefined,
+          stillLost ? printedCode(process.env) : undefined,
+          etcdCopy(process.env) === 'required'
+            ? pendingMoveCode(process.env)
+            : undefined,
         ),
       );
     if (stillLost)
@@ -1917,6 +1951,7 @@ export class Application {
     migration: KVStoreMigrationService,
     migrationConfig: MigrationConfig,
     lost: boolean,
+    stillLost: () => Promise<boolean>,
   ): Promise<void> {
     const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
@@ -1931,8 +1966,10 @@ export class Application {
     // copy made without the namespace, must not lead a later start to copy etcd after all.
     if (declinesEtcd(process.env)) {
       try {
-        await this.startupRedisProvider();
-        await migration.markCompleted();
+        await acceptAtStart(process.env, stillLost, async () => {
+          await this.startupRedisProvider();
+          await migration.markCompleted();
+        });
       } catch (error) {
         throw new StoreRecordRefused(
           [
@@ -1986,6 +2023,7 @@ export class Application {
       // nor where the install lacks its settings: an empty etcd must not end the chance to copy from the right one
       markEmpty: copy !== 'required' && outside === false && !lost,
       ...(lost && { requires: configPaths.secretKeys }),
+      ...(copy === 'required' && { moveCode: pendingMoveCode(process.env) }),
     });
 
     if (migrationResult !== null) {
@@ -2024,6 +2062,8 @@ export class Application {
           ? etcdNotCompared(process.env, prefix)
           : etcdCopiedEarlier(process.env, prefix, differences);
       }
+      // the record leaves etcd only once Redis has the entry: it can still be copied from there until then
+      if (await stillLost()) return;
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);
     }
@@ -2051,9 +2091,24 @@ export class Application {
         slackEventsRateLimitPerMinute(),
       ),
       (req, res) => {
+        let refused = false;
+        const refuse = (): void => {
+          refused = true;
+          this.logger.warn('Slack event refused: body too large', {
+            max_body_bytes: MAX_SLACK_EVENT_BODY_BYTES,
+          });
+          // The bot may have answered before the whole body arrived: then only the connection is left to close.
+          if (res.headersSent) req.destroy();
+          else refuseOversizedSlackEvent(req, res);
+        };
+        if (declaresOversizedSlackEvent(req)) {
+          refuse();
+          return;
+        }
         // A reset errors both proxyReq and proxyRes: log and close once.
         const fail = (err: Error): void => {
-          if (res.destroyed) return;
+          // Refusing a body destroys proxyReq, which reports that as an error.
+          if (refused || res.destroyed) return;
           this.logger.error('Slack events proxy error', { error: err.message });
           if (res.headersSent) res.destroy();
           else res.status(502).json({ error: 'Slack bot service unavailable' });
@@ -2082,6 +2137,15 @@ export class Application {
           if (!res.writableFinished && !proxyReq.destroyed) proxyReq.destroy();
         });
 
+        // A chunked body declares no length. Counted ahead of the pipe, so the bot never gets more than the limit.
+        let received = 0;
+        req.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+          if (refused || received <= MAX_SLACK_EVENT_BODY_BYTES) return;
+          req.unpipe(proxyReq);
+          proxyReq.destroy();
+          refuse();
+        });
         req.pipe(proxyReq);
       },
     );

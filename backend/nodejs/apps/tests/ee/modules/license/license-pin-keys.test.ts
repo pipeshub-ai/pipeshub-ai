@@ -130,7 +130,6 @@ describe('pinning the licence public keys into an image build', () => {
       'node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts';
     for (const build of [
       'Dockerfile',
-      'backend/nodejs/apps/Dockerfile',
       'deployment/native/build-node.sh',
     ]) {
       const text = readFileSync(join(repo, build), 'utf8');

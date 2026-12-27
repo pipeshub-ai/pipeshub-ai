@@ -142,7 +142,12 @@ or one connector.
 matches when any stored value is wanted, case-insensitively; a ticket
 carrying none is a miss, one stored before the property existed is unknown.
 `group_by` counts a record under each of its values (the result says so)
-and lists `(no <field>)` and `unknown (<field> not stored)` apart.
+and lists `(no <field>)` and `unknown (<field> not stored)` apart. These
+fields are read from tickets only, so a match that is no ticket (a file, a
+page) is in `(no <field>)`; a ticket, or a Salesforce task, whose own fields
+are not written yet is unknown. One limit: the labels of pull requests and
+mails are stored but not read, so these are listed under `(no labels)`
+whatever labels they have.
 
 **State categories.** A ticket stored before state categories were has no
 `stateCategory`; the evaluator reads it from the stored status with the
@@ -151,10 +156,14 @@ project's status names no state category. A record whose status maps to no
 state category is never guessed into one: a `state_category` filter counts
 it unknown and the result names it by raw status ("No state category: 7
 records with status 'Ready for triage'"), a grouping by `state_category`
-lists it as `no state category: status '...'`, and `describe` does both. A
-row shows `state_category`, with the source's status when it says something
-else ("done (Jira: Won't do)", the app named as in the user's apps, else its
-connector).
+lists it as `no state category: status '...'`, and `describe` does both. The
+grouping lists a match of a type the query reads no state category from (a
+file) under `(no state_category)`, and one whose type node is not written yet
+under `unknown (state_category not stored)`. One limit: a deal's closed and won
+flags and a comment's resolution are stored but not read, so these are listed
+under `(no state_category)` too, whatever they hold. A row shows `state_category`, with the
+source's status when it says something else ("done (Jira: Won't do)", the app
+named as in the user's apps, else its connector).
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
@@ -199,7 +208,15 @@ node per account and, for someone outside the org, a `person` node that
 `record_people` writes. Nodes sharing an email (case-insensitive) are one
 person; a node without one is a person on its own
 (`app/modules/retrieval/person_identity.py`, provider
-`get_person_nodes`). The engine expands every person condition's ids to all
+`get_person_nodes`). A node without an email is keyed by its source's user
+id, per connector, except where the source's ids are global across its
+products (an identity namespace, `connectors/core/interfaces/connector/identity.py`;
+only Atlassian Cloud today): there Jira and Confluence key an account alike,
+so it is one node, and the people merge job (`people_merge_job.py`, after
+every sync of such a connector) folds the nodes written under the older
+per-connector keys into it: it takes a folded node off its key, moves its
+edges in bounded batches, and deletes it only after a grace period, once it
+has no edge left. A node with an email is never folded. Never by name. The engine expands every person condition's ids to all
 nodes of those people before pushdown, inside the user's org only (an id of
 another org stays as given and matches nothing); the id `me` is the user
 asking. `group_by` person groups by person, keyed by one of their ids and
@@ -333,6 +350,33 @@ record the mention did not find is unknown for it, not a miss
 (`unknown["mentions"]`), which only the recall check ever meets. Mentions
 need named entities on (`KnowledgeGraphPolicy.named_entities`).
 
+**The latest months.** A grouping keeps its `top` groups by count, so a line
+over the last twelve months with `top: 6` would show the six busiest, not the
+last six. Code that calls the engine can ask for the latest months instead:
+`RecordQuery.keep_latest_months()`, for a grouping by month only (any other
+raises `ValueError`, and the option is off while the grouping is not by month).
+The groups are then the `top` latest months that hold a match (20 at most),
+oldest first; a month without one is not listed. `other` holds the matches of
+the older months, with their aggregate, and `other_groups` how many such months
+there are.
+
+- When the count stopped (`approximate`), the months are the latest of the
+  records counted, not the latest there are: the scan reads records in the
+  query's own order, not by the grouped date. Later months may then be missing
+  from `groups` and from `other`, so do not read the last month shown as the
+  last there is. A result with groups that is not `approximate` counted every
+  record.
+- Past `MAX_GROUP_KEYS` months (`groups_capped`) `other` can hold later months
+  too.
+- One date far ahead (a due date in 2099) is a month like any other and takes a
+  place: bound the date in `where` for a line that ends today.
+- Months are UTC months, as in every grouping. A match without the date, or with
+  one no calendar shows, is in `unassigned`.
+- The option is a private attribute, so a query that names it is refused and no
+  tool schema shows it: `find_records` ranks months by count, as it does every
+  grouping. It is not in the query's JSON either: set it again after reading a
+  stored query, and put it in any key made from the JSON.
+
 ## Result
 
 - `total`: exact count of admitted records matching, or a lower bound with
@@ -382,11 +426,33 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 - `value`: the aggregate, over admitted rows only.
 - `groups`: `[{key, label, count, value}]`, top N by count; `groups_capped`
   when more distinct keys than `MAX_GROUP_KEYS` were met, and, for a grouping
-  by parent, `other`: the matched records in no group shown, so groups,
-  unassigned and other add up to the total.
-- `unassigned`: for `group_by` organization (the one grouping classification
-  feeds), the matched records in no organisation group, never merged into
-  one: `unknown (not classified yet)`, `unknown (classification failed)` and
+  by parent and for the latest months (above), `other`: the matched records in
+  no group shown, so groups, unassigned and other add up to the total.
+- `other_groups`: how many groups hold a match and are not in `groups`, for
+  every grouping, over admitted records only. It counts groups; `other.count`
+  counts records. It is a lower bound, and `other_groups_at_least` says so, when
+  `groups_capped`, `approximate`, `stopped_before_any` or `not_exact` is set, when the conditions could
+  not judge a record (`unknown`), and when a match could be in a group that is not
+  known: by organisation, a record whose classification has not succeeded; by
+  person, a record with nobody in the role, unless its connector is known to
+  write the role; by either, every match when the request may not see people and
+  companies; by a field or a month, a record whose value is not known (stored
+  before the field was, no stored content state, its type's node not written
+  yet, a status that maps to
+  no state category, a source's field not read yet). A record known to carry no
+  value does not make it one, nor does a parent the asker cannot open. A count
+  that stopped before it admitted any record (`stopped_before_any`) has no
+  groups, and its 0 says nothing. It is for code that calls the engine: the
+  tool's answer never states it.
+- `unassigned`: the matched records in no group, by reason, for every
+  grouping. For a field where a record has at most one value, and for a month,
+  the groups shown, the matches in groups not shown and these add up to the
+  total. For a list field, people or organisations, the records in at least
+  one group and these do. `other` holds the matches in groups not shown only
+  for the groupings named above; for another single-valued one they are the
+  total less the groups and `unassigned`. For `group_by` organization (the one
+  grouping classification feeds) the reasons are never merged into one:
+  `unknown (not classified yet)`, `unknown (classification failed)` and
   `(no organization)` for classified records naming none. With at most one
   organisation a record, groups plus these add up to the total; a record
   naming two organisations counts in both groups.
@@ -399,7 +465,11 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   admitted only because they hold no value for the field.
 - `unknown`: `{field: count}` of admitted candidates a condition could not judge;
   `classification` counts records not classified yet, `classification_failed`
-  those whose classification failed.
+  those whose classification failed. One record two conditions could not judge
+  is counted under both.
+- `unjudged`: how many records those are in all, each counted once, admitted
+  records only; like every count, a lower bound when `approximate`. It is for
+  code that calls the engine: the tool's answer never states it.
 - `rows`: a page, readable names first (title, type, source, status, people
   by role, dates, amount), with record ids for fetch. Where the request's
   policy has no people and companies (`KnowledgeGraphPolicy.people_and_companies`)
@@ -473,7 +543,8 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
   counts. Search keeps its own searchable gate.
 - Every pushed-down condition is evaluated inside the query.
 - One query per call, run once per record query: at most `scan_cap` rows
-  are read (`capped` says the cap was hit) and returned as keys only,
+  are kept (the query reads one more, so `capped` says candidates were left
+  past the cap, never only that the scope fills it) and returned as keys only,
   `CandidateKey(id, sort_ts)`, in the entity candidate order (newest first by
   `sort_ts`, then id). The scan is never re-run per window, so its cost is
   linear in the cap. The engine reads a capped scan again, with the cap
@@ -515,7 +586,17 @@ bound as a query parameter) into `record_types`, one level past `depth`, at most
 `scan_cap` records. The walk itself comes back as `RecordCandidates.walk`,
 `WalkEdge(id, parent_id, connector_id)` for every (record, parent) pair
 between walked records, one for a pair joined by both relations, with
-`walk_capped` when the cap stopped it. Neo4j walks level by
+`walk_capped` when the cap stopped it. With several roots, the
+edges to a root that another may reach are among them; roots do not count
+against the cap. With several roots or links, what the walk reads is bounded
+too, at `WALK_EDGES_PER_NODE` for each record of the cap: Neo4j counts edges
+(from one root as well), ArangoDB each start's visit to a record, with the
+roots added to the cap. A walk that met this bound is called capped though
+every record may be there. The walk of `parent` over a tree that fits the cap
+does not meet it on ArangoDB, nor on Neo4j while no more parents are named
+than the cap allows records. ArangoDB reads at most `WALK_PARENTS_PER_RECORD`
+parents of each walked record, and a walk with a record that has more is
+called capped too. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
@@ -724,7 +805,9 @@ one declared twice, fails at load.
 - An added condition is written `{"<name>": value}` in the top-level
   `where` list, at most once, and parsed by the extension's model. Before
   the scan the engine asks the extension to resolve it, handing it a reader
-  that returns rows only of records the user can open. It resolves to the
+  that returns rows only of records the user can open, in the apps the
+  request reads. The engine reads each root of the walk that the
+  extension did not read, and drops the roots with no row. It resolves to the
   record query's own conditions (pushed down and evaluated as if written)
   and/or a `Walk(root_ids, record_types, depth, link_relations,
   link_direction, root_children, max_nodes)`, or to nothing, which reads
@@ -735,8 +818,13 @@ one declared twice, fails at load.
 - A walk is decided strictly: every walked record goes through the access
   check, and `prune_walk` keeps only records reached from a root through
   records the user can open, within the depth. A record reached only below
-  one the user cannot open never counts, and nothing about it is said. One
-  walking condition per query.
+  one the user cannot open never counts, and nothing about it is said. The
+  answer for several roots is the union of the answers for each root alone:
+  a root below another root counts, and a root reached only from itself, by
+  a cycle, does not. (With `root_children` off this holds one level down:
+  deeper, the walk does not enter the PARENT_CHILD children of a root that
+  another root reached.) When records form a cycle, the remark that more lies
+  deeper can be missing; the count is right. One walking condition per query.
 - The extension's `summary` line (what it counted, whether the depth or the
   cap stopped it) is rendered after the conditions; none for a condition
   that resolved to nothing.
@@ -775,12 +863,16 @@ work record (an epic, a project, a sprint) see Hierarchy below.
   A comment, message, ticket, pull request or any other record below a page
   is not inside it, and the walk does not pass through one.
 - **Permissions.** The root is read through the access check: one the user
-  cannot open reads as an id that names nothing, and no walk starts. The
+  cannot open reads as an id that names nothing, and no walk starts. So does
+  one of an app the request leaves out (out of the asker's reach, or filtered
+  out); a debug line, `record_query.record_app_not_read`, names it. The
   engine prunes the walk at every record the user cannot open, so a
   sub-folder they cannot open hides everything within it, even files they
   could open on their own; such a file still answers any query that does not
-  ask for `inside`. The condition only narrows a query: it never widens what
-  a user sees.
+  ask for `inside`. The filter by app decides which records count, not which
+  ones the way passes through: a record of a left-out app on the way is
+  neither counted nor named, and what lies below it still counts. The
+  condition only narrows a query: it never widens what a user sees.
 - **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
   with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
   in windows. A capped or timed-out walk says it is approximate.
@@ -839,7 +931,8 @@ the record index never stores the field: one index document serves every
 asker.
 
 - `{"field": "parent", "in": [ids]}` runs as `inside` at depth 1 over those
-  ids: one walk, so the two always answer the same. It goes in the top-level
+  ids: one walk, so the two always answer the same. Naming a story beside its
+  epic counts the story too, as the epic's child. It goes in the top-level
   `where` list, and only one condition per query walks the hierarchy.
 - `{"field": "parent", "missing": true}` is records with no parent the asker
   can open.
@@ -853,9 +946,11 @@ asker.
 **Zero guards.** `linked_to` a record with no links the asker can open but
 with sub-items adds "it has N sub-items you can open: use inside"; `inside`
 a record with no sub-items but with links adds the reverse pointer. N counts
-admitted records only (from the depth-1 walk, under its cap, else "at
-least N"), and no line is said when it is 0, so a hidden record never
-changes the answer.
+only admitted records of the apps the request reads (from the depth-1 walk,
+under its cap, else "at least N"), and no line is said when it is 0, so a
+hidden record never changes the answer. A read that fails for a pointer costs
+the pointer, never the finished answer (`record_query.pointer_not_read` in the
+log); a read that fails before the count is finished fails the query.
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not
@@ -1191,7 +1286,9 @@ loader registers it with `ToolRegistry.register_hidden_tool` (callable by
 exact name, in no schema list, toolset or search), and an agent saved with
 one picked gets `find_records` too. Each routes to the equivalent query
 (`ops/merged_listings.py`) and says the tool was merged and what to call
-instead; an old integer cursor cannot continue there and says so. A
+instead. A cursor that an old listing itself printed, with record query off, cannot
+continue there and says so; one in the answer of the equivalent query is
+`find_records`' own and continues in `find_records`. A
 `find_records_by_value` call with `entity_ids` has no equivalent query (a
 mentions condition takes no entity ids), so the old tool answers it. A
 harness run keeps them the same way: the toolset source adopts the hidden

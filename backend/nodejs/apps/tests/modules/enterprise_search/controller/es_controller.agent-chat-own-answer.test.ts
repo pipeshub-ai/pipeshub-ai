@@ -7,6 +7,7 @@ import { behindGuard, guardedProject, realGuards } from '../helpers/guarded-chat
 import { recordCitation } from '../../agent-harness/support/citations'
 import { inRequestOrg } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -28,6 +29,7 @@ const appConfig = {
 const ORG = oid()
 const ASKER = oid()
 const AGENT_KEY = 'shared-agent'
+const UNCONFIRMED = { redacted: true, reason: 'access_check_unavailable' }
 const LOST = { redacted: true, reason: 'no_longer_accessible' }
 
 const AGENT_KNOWLEDGE = {
@@ -59,6 +61,9 @@ type JsonHandler = (req: never, res: never, next: never) => Promise<unknown>
 
 describe("an agent's chat: its asker's own answers are not hidden for the agent's knowledge", () => {
   let store: InMemoryChatStore
+  /** What the agent itself can open, and whether the access check can answer for it. */
+  let agentOpens: string[]
+  let agentStatus: number
 
   beforeEach(() => {
     registerAppUpstreams(appConfig)
@@ -67,10 +72,22 @@ describe("an agent's chat: its asker's own answers are not hidden for the agent'
     const ai = new FakeAIBackend()
     ai.install()
     // The asker opens nothing the agent knows, nor any record named below.
-    ai.replyWith(/\/api\/v1\/chat\/records\/access$/, () => ({
-      status: 200,
-      body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] },
-    }))
+    agentOpens = ['rec-cited']
+    agentStatus = 200
+    accessCheckBreakers.reset()
+    ai.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) =>
+      body.agentKey === undefined
+        ? { status: 200, body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] } }
+        : {
+            status: agentStatus,
+            body: {
+              agentKey: body.agentKey,
+              accessible: body.agentKey === AGENT_KEY ? (body.recordIds as string[]).filter((id) => agentOpens.includes(id)) : [],
+              accessibleUrls: [],
+              unmatchedUrls: [],
+            },
+          },
+    )
   })
   afterEach(() => {
     sinon.restore()
@@ -213,6 +230,15 @@ describe("an agent's chat: its asker's own answers are not hidden for the agent'
         it('shows the asker the answer, and hides one their own run read', async () => {
           expect(await read({ agent: true, answer: readBy(true) })).to.not.have.property('answerHidden')
           expect((await read({ agent: true, answer: readBy(false) }))?.answerHidden).to.deep.equal(LOST)
+        })
+
+        it('hides it once the agent can no longer open the record, and only then; a check that cannot answer says try again', async () => {
+          agentOpens = []
+          expect((await read({ agent: true, answer: readBy(true) }))?.answerHidden).to.deep.equal(LOST)
+          agentOpens = ['rec-cited']
+          expect(await read({ agent: true, answer: readBy(true) })).to.not.have.property('answerHidden')
+          agentStatus = 503
+          expect((await read({ agent: true, answer: readBy(true) }))?.answerHidden).to.deep.equal(UNCONFIRMED)
         })
 
         it('still hides it when the asker named that record with @', async () => {

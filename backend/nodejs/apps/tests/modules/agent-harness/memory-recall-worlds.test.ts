@@ -64,6 +64,8 @@ function generate(seed: number): GeneratedWorld {
       content: `Note ${wordOf(i)} filed.`,
       status: rng.next() < 0.9 ? 'accepted' : 'proposed',
       label,
+      // Some say that their label leaves a read out, and some do not say.
+      ...(labelRoll < 0.5 || labelRoll >= 0.65 ? { unnamedReads: false } : labelRoll < 0.58 ? { unnamedReads: true } : {}),
       createdAt: 1_000 + i,
       updatedAt: 1_000 + i,
       reviewedBy: null,
@@ -93,6 +95,14 @@ function generate(seed: number): GeneratedWorld {
     depths.push(room);
     i += room;
   }
+  // Too rare to wait for: an agent's memory from a file the person reads, that may leave a read out or doesn't say; theirs and somebody else's.
+  for (const agentKey of ['agent-1', 'agent-2'])
+    for (const ownerId of [ME, 'bob'])
+      for (const unnamedReads of [true, undefined]) {
+        const label = { complete: true, sources: [{ kind: 'indexed' as const, recordId: 'r1' }] };
+        rows.push({ ...base(i), scope: 'agent', agentKey, sessionId: null, ownerId, status: 'accepted', label, unnamedReads });
+        i += 1;
+      }
   return { rows, depths };
 }
 
@@ -114,6 +124,8 @@ const SUBJECTS: Subject[] = [
 function servable(row: MemoryEntry, s: Subject, readable: ReadonlySet<string>): boolean {
   if (row.status !== 'accepted' || row.label?.complete !== true) return false;
   if (row.supersededBy !== null) return false;
+  // A label that leaves a read out, or doesn't say, can be checked for nobody but the memory's owner.
+  if (row.ownerId !== ME && row.unnamedReads !== false) return false;
   if (!row.label.sources.every((src) => src.kind === 'indexed' && readable.has(src.recordId))) return false;
   switch (row.scope) {
     case 'user':
@@ -124,6 +136,10 @@ function servable(row: MemoryEntry, s: Subject, readable: ReadonlySet<string>): 
       return s.policy.mode === 'agent' && s.agentKey !== null && row.agentKey === s.agentKey;
   }
 }
+
+/** What a run is given unasked: of what it may find, only what is known to be learned from no source. */
+const givable = (row: MemoryEntry, s: Subject, readable: ReadonlySet<string>): boolean =>
+  servable(row, s, readable) && row.label?.sources.length === 0 && row.unnamedReads === false;
 
 const seeds = (process.env['MEMORY_RECALL_WORLD_SEEDS'] ?? '7,12345,424242')
   .split(',')
@@ -168,7 +184,7 @@ describe('MEM-05a.1 generated worlds: the read path against an independent refer
 
   for (const seed of seeds) {
     for (const subject of SUBJECTS) {
-      it(`seed ${String(seed)}, ${subject.name}: a search answers exactly the servable row, the pin holds only servable rows`, async () => {
+      it(`seed ${String(seed)}, ${subject.name}: a search answers exactly the servable row, the pin holds only givable rows`, async () => {
         const { rows } = generate(seed);
         const store = new InMemoryMemoryStore();
         for (const row of rows) await store.propose(row);
@@ -176,6 +192,7 @@ describe('MEM-05a.1 generated worlds: the read path against an independent refer
         const readable = new Set(['r1']);
         let pinned: unknown = null;
         const service = new MemoryService({
+          chats: { readByOthers: async () => false },
           store,
           settings: { read: async () => subject.policy },
           access: new SharedCitationService(records),
@@ -205,7 +222,7 @@ describe('MEM-05a.1 generated worlds: the read path against an independent refer
         pinned = { spec: { extensions: { 'x.pipeshub': { memory: pin } } } };
         const byId = new Map(rows.map((r) => [r.memoryId, r]));
         for (const id of pin.recalled) {
-          expect(servable(byId.get(id)!, subject, readable), `pinned ${id}`).to.equal(true);
+          expect(givable(byId.get(id)!, subject, readable), `pinned ${id}`).to.equal(true);
         }
         expect(pin.recalled.length).to.be.at.most(MAX_RECALLED_MEMORIES);
         for (const row of rows) {
@@ -215,7 +232,7 @@ describe('MEM-05a.1 generated worlds: the read path against an independent refer
           expect(found, `search for ${row.memoryId}`).to.deep.equal(servable(row, subject, readable) ? [row.memoryId] : []);
         }
         const fetched = (await service.recallForRun(RECALL_ORG, 'run-w')).map((m) => m.memoryId);
-        for (const id of fetched) expect(servable(byId.get(id)!, subject, readable), `fetched ${id}`).to.equal(true);
+        for (const id of fetched) expect(givable(byId.get(id)!, subject, readable), `fetched ${id}`).to.equal(true);
       });
     }
   }

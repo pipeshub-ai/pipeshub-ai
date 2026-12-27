@@ -32,6 +32,9 @@ describe('MongoDocumentRepository against a real MongoDB', function () {
   before(async () => {
     mongo = new MongoService({ uri, db: dbName });
     await mongo.initialize();
+    // Connecting starts building the indexes in the background. syncIndexes() takes an index that is still being built for a
+    // finished one, so that build has to end before a test drops an index and builds it again.
+    await DocumentModel.init();
     await DocumentModel.createCollection();
     await DocumentModel.syncIndexes();
   });

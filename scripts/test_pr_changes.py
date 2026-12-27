@@ -143,6 +143,13 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn("matrix_graph", runs(f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"))
 
+    def test_a_test_stack_whose_ports_are_checked_runs_the_unit_tests(self) -> None:
+        stacks = [f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"
+                  for name in ("arango", "neo4j", "graph-db", "kv", "messaging", "redis-cluster", "vector-db")]
+        for path in (*stacks, "integration-tests/harness/fault/docker-compose.yml"):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
+
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})
 
@@ -437,6 +444,11 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-6", "core", "demo"})
         self.assertEqual(shards("backend/python/app/sources/client/s3/s3.py"), {"connectors-1", "connectors-5", "core"})
         self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-5", "core"})
+        # Their live suites run on dispatch only, so a change must run the simulator suite. connectors-4 is gitlab_sim:
+        # GitLab's code sync is built on GitHub's.
+        for name in ("github", "github_teams"):
+            self.assertEqual(shards(f"backend/python/app/connectors/sources/{name}/connector.py"), {"connectors-4", "connectors-5", "core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/linear/connector.py"), {"connectors-6", "core", "demo"})
 
     def test_a_connector_with_no_suite_runs_core(self) -> None:
         self.assertEqual(shards("backend/python/app/connectors/sources/asana/connector.py"), {"core"})
@@ -527,11 +539,14 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_a_connectors_tests_run_its_shard(self) -> None:
         self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-6", "core"})
-        self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})
+        self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-3", "core"})
+        self.assertEqual(shards("integration-tests/connectors/github_teams/test_x.py"), {"connectors-5", "core"})
+        self.assertEqual(shards("integration-tests/connectors/linear/test_x.py"), {"connectors-6", "core"})
         self.assertEqual(shards("integration-tests/connectors/demo/test_demo.py"), {"demo"})
         self.assertEqual(shards("integration-tests/connectors/cifs/test_x.py"), {"core"})
-        # Its live suite runs on dispatch only.
+        # Their live suites run on dispatch only.
         self.assertEqual(shards("integration-tests/connectors/google_drive_individual/test_x.py"), {"core"})
+        self.assertEqual(shards("integration-tests/connectors/github_personal/test_x.py"), {"core"})
         self.assertEqual(shards("integration-tests/connectors/local_fs/local_fs_sim_world.py"), {"connectors-1"})
 
     def test_the_desktop_local_fs_code_runs_the_local_fs_sim_shard(self) -> None:
@@ -549,10 +564,8 @@ class TestIntegrationShards(unittest.TestCase):
     def test_a_connector_test_helper_other_suites_import_runs_their_shards_too(self) -> None:
         # MinIO subclasses S3's storage helper, and the cleanup tests on core use MinIO's.
         self.assertEqual(shards("integration-tests/connectors/s3/s3_storage_helper.py"), {"connectors-1", "connectors-5", "core"})
-        # core: jira_sim runs on dispatch only, which the rules count as core.
-        self.assertEqual(
-            shards("integration-tests/connectors/jira/jira_block_utils.py"), {"connectors-1", "connectors-2", "connectors-4", "core"}
-        )
+        # core: jira_sim and the live GitHub and GitLab suites run on dispatch only, which the rules count as core.
+        self.assertEqual(shards("integration-tests/connectors/jira/jira_block_utils.py"), {"connectors-2", "core"})
 
     def test_markdown_the_code_or_tests_read_is_not_docs(self) -> None:
         self.assertEqual(shards("integration-tests/parsers/fixtures/research.md"), {"core"})

@@ -103,10 +103,8 @@ import {
   wantsCookieDelivery,
 } from '../session-cookie';
 import { SessionReuseDetected, SessionRotation } from '../session-rotation';
-import {
-  ensureSessionClock,
-  sessionNow,
-} from '../../../libs/utils/session-clock';
+import { signInStart } from '../../../libs/utils/session-clock';
+import { SESSION_EXPIRED_MESSAGE } from '../../../libs/utils/user-session.utils';
 import {
   chainSessionReplayAudit,
   type SessionReplayAudit,
@@ -550,7 +548,7 @@ export class UserAccountController {
     }
     // After the claim, and separate from it: tying the claim to the counter
     // would let another request's reservation stop a correct code being used.
-    await this.releaseCredentialAttempt(
+    await this.giveBackCredentialAttempt(
       userId,
       orgId,
       attempt.wrongCredentialCount,
@@ -586,6 +584,24 @@ export class UserAccountController {
       userId,
       orgId,
       reservedCount,
+    );
+  }
+
+  /**
+   * After a correct credential: its own attempt is given back and the ones before it stay counted until the sign-in is
+   * finished. Otherwise whoever holds the password could guess the emailed code without end, signing in with the
+   * password in between.
+   */
+  private async giveBackCredentialAttempt(
+    userId: string,
+    orgId: string,
+    reservedCount: number,
+  ): Promise<void> {
+    await getCredentialRepository().releaseAttempt(
+      userId,
+      orgId,
+      reservedCount,
+      reservedCount - 1,
     );
   }
 
@@ -860,6 +876,8 @@ export class UserAccountController {
     ipAddress: string,
     onPasswordSaved?: (saved: { hadPassword: boolean }) => void,
     beforeSave?: () => Promise<void>,
+    // The single-use link proves the inbox, which wrong guesses by a stranger do not: it ends a lock.
+    provenByMail = false,
   ) {
     try {
       const isPasswordValid = passwordValidator(newPassword);
@@ -874,6 +892,7 @@ export class UserAccountController {
       );
 
       if (
+        !provenByMail &&
         userCredentialData &&
         (await this.ensureBlockStatus(userCredentialData))
       ) {
@@ -909,6 +928,9 @@ export class UserAccountController {
         activityType: PASSWORD_CHANGED,
         ipAddress: ipAddress,
       });
+      // Last: the record above ends the earlier sessions, and the link is spent, so a failure here must not skip it.
+      if (provenByMail)
+        await getCredentialRepository().clearBlock(userId, orgId);
 
       return { statusCode: 200, data: 'password updated' };
     } catch (error) {
@@ -1247,7 +1269,7 @@ export class UserAccountController {
             'unknown_user',
           );
         }
-        await this.updatePassword(userId, orgId, password, req.ip!, (saved) => {
+        const onSaved = (saved: { hadPassword: boolean }): void => {
           passwordSaved = true;
           // Once saved, the reset happened, even if recording it fails next.
           emitPlatformEvent('user.password_reset.completed', {
@@ -1260,7 +1282,16 @@ export class UserAccountController {
             saved.hadPassword ? AUTH_PASSWORD_RESET : AUTH_PASSWORD_SET,
             { orgId: orgId as string, userId: userId as string },
           );
-        });
+        };
+        await this.updatePassword(
+          userId,
+          orgId,
+          password,
+          req.ip!,
+          onSaved,
+          undefined,
+          true,
+        );
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
         // Until the new password is saved nothing has changed, so the link is
@@ -2102,7 +2133,7 @@ export class UserAccountController {
         'bad_password',
       );
     }
-    await this.releaseCredentialAttempt(
+    await this.giveBackCredentialAttempt(
       userId,
       orgId,
       attempt.wrongCredentialCount,
@@ -2316,7 +2347,10 @@ export class UserAccountController {
       });
     } else {
       // 5. FINAL SUCCESS
-      await this.sessionService.completeAuthentication(sessionInfo);
+      await this.sessionService.completeAuthentication(sessionInfo, {
+        userId: String(user._id),
+        orgId: String(user.orgId),
+      });
       // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
       const refusal =
         (await orgLifecycle().orgLifecycleHook?.signInRefusal(
@@ -2330,9 +2364,8 @@ export class UserAccountController {
         res.status(refusal.status).json(refusal.body);
         return;
       }
-      // One session start for both credentials of this sign-in: a session ending between the two ends both.
-      await ensureSessionClock();
-      const sessionStart = sessionNow();
+      // One start for both tokens.
+      const sessionStart = sessionInfo.sst as number;
       const accessToken = await generateAuthToken(
         user,
         this.config.jwtSecret,
@@ -2437,6 +2470,19 @@ export class UserAccountController {
         throw error instanceof Error
           ? authRefusal(error, 'method_not_allowed')
           : error;
+      }
+
+      // The session begins before the first credential is checked and before the account is read, and the later steps carry
+      // that start: a sign-in that a role change, password change or sign-out overtakes is asked to start again.
+      if (!hasSessionStart(sessionInfo.sst)) {
+        // Its first step was before the upgrade that added the start, so nothing says when that was.
+        if (Number(sessionInfo.currentStep) > 0) {
+          throw authRefusal(
+            new UnauthorizedError(SESSION_EXPIRED_MESSAGE),
+            'session_ended',
+          );
+        }
+        sessionInfo.sst = await signInStart();
       }
 
       // 1. Password Guard (Turnstile)

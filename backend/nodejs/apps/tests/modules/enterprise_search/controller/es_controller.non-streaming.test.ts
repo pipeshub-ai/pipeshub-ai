@@ -208,7 +208,7 @@ describe('es_controller non-streaming chat routes', () => {
         const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Read but not cited.', { sourcesRead: read })))
 
         expect(r.next.called, String(r.error()?.message)).to.be.false
-        expect(r.messages().at(-1)?.sourcesRead).to.deep.equal(read)
+        expect(r.messages().at(-1)?.sourcesRead).to.deep.equal({ ...read, memories: false })
         expect(JSON.stringify(r.res.jsonBody)).to.not.include('sourcesRead')
       })
 

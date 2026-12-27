@@ -6916,6 +6916,7 @@
     "<anonymous>",
     "requireSamlAvailable",
     "initialize",
+    "<anonymous>",
     "<anonymous>"
    ]
   },
@@ -8168,7 +8169,7 @@
     "requireScopes",
     "validateRequest",
     "userAdminCheck",
-    "userExists"
+    "userExistsOrRemoved"
    ]
   },
   {
@@ -8301,7 +8302,8 @@
     "requireScopes",
     "validateRequest",
     "<anonymous>",
-    "accountTypeCheck"
+    "accountTypeCheck",
+    "<anonymous>"
    ]
   },
   {
@@ -8324,7 +8326,8 @@
     "requireScopes",
     "<anonymous>",
     "accountTypeCheck",
-    "validateRequest"
+    "validateRequest",
+    "<anonymous>"
    ]
   },
   {
@@ -8346,7 +8349,8 @@
     "<anonymous>",
     "accountTypeCheck",
     "<anonymous>",
-    "guard"
+    "guard",
+    "<anonymous>"
    ]
   },
   {

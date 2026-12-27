@@ -1,3 +1,4 @@
+import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
 import { idOperator } from '../../id-filter-guard/mongo';
 import { mongoTx } from '../durable-transaction/mongo';
 import { asMongoSession } from '../durable-transaction/mongo';
@@ -44,7 +45,10 @@ import {
 } from '../../../../modules/agent-harness/domain/admission';
 import { MongoHeadRevisions } from '../../../../modules/control-plane';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { turnAskedAgain } from '../../../../modules/agent-harness/domain/asked-again';
+import {
+  turnAskedAgain,
+  withAskedAgainSources,
+} from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -59,10 +63,12 @@ import {
   assertReferencesChecked,
   inputQueuedEvent,
   noRunToSteer,
+  queuedAgain,
   steeringConflict,
   steeringFeatures,
   assertSteeredByActor,
   steeringRefusal,
+  type AddedMessage,
 } from '../../../../modules/agent-harness/domain/steering';
 import {
   JournalPreparer,
@@ -110,16 +116,18 @@ import {
   ConversationWriter,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { assertMayAskAgain } from '../../../../modules/agent-harness/application/ask-again';
+import { refuseRepeatedAction } from '../../../../modules/agent-harness/application/started-actions';
+import { runExists } from '../execution/mongo';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
-import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
   AccountedConversation,
   EMPTY_LEDGER,
   ImportPlan,
   planSessionImport,
   SessionImportSummary,
-  sessionImportedEvent,
-  historyLabelledEvent,
+  historyEvents,
 } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionImportContent } from '../../../../modules/agent-harness/application/session-import-content';
 import { RunHistoryContent } from '../../../../modules/agent-harness/application/run-history-content';
@@ -159,7 +167,10 @@ import {
 import { envFlag } from '../../../utils/env-flags';
 import { RunKeyDigest } from '../../../../modules/agent-harness/domain/run-key-digest';
 import { platformRunKeyDigest } from '../../../../modules/agent-harness/adapters/crypto/platform-run-key-digest';
-import { appliedScopeOf } from '../../../../modules/enterprise_search/utils/stored-scope';
+import {
+  appliedScopeOf,
+  broughtWithQuestion,
+} from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const activeSessionKey = (orgId: string, sessionId: string): string =>
   JSON.stringify([orgId, sessionId]);
@@ -195,6 +206,8 @@ export interface MongoRunAdmissionStoreOptions {
 
 /** The head rows an admission holds its pin to: stateless point reads. */
 const HEADS = new MongoHeadRevisions();
+/** How long the server looks for an answer the chat's own runs did not make; unanswered, no turn of others is given. */
+const OTHER_ANSWERS_READ_MS = 5_000;
 
 /**
  * Mongo-specific unit of work for the complete public admission boundary.
@@ -320,6 +333,7 @@ export class MongoRunAdmissionStore
         let sourcesGiven = command.sourcesGiven;
         let imported: ImportPlan | null = null;
         let binding: SessionBinding | null = null;
+        let replaced: StoredAnswer | null = null;
         // The session's counters and ledger as this transaction leaves them: the turn's write needs no read of it.
         let accounted: AccountedConversation = {
           lastSeq: 0,
@@ -357,15 +371,19 @@ export class MongoRunAdmissionStore
           );
           if (binding === null) throw new HarnessNotFoundError();
           accounted = binding.accounted;
-          if (
-            command.regenerate !== undefined &&
-            !(await this.conversations.hasAnswer(
+          if (command.regenerate !== undefined) {
+            replaced = await this.conversations.findAnswer(
               { orgId: command.orgId, sessionId },
               command.regenerate.messageId,
               mongoTx(mongoSession),
-            ))
-          ) {
-            throw new HarnessNotFoundError();
+            );
+            if (replaced === null) throw new HarnessNotFoundError();
+            assertMayAskAgain(replaced, {
+              actorId: command.actorId,
+              harnessMajor: command.harnessMajor,
+              ownerId: binding.ownerId,
+              role,
+            });
           }
           const active = await AgentRunModel.findOne({
             activeSessionKey: activeSessionKey(command.orgId, sessionId),
@@ -436,27 +454,46 @@ export class MongoRunAdmissionStore
                 .session(mongoSession)
                 .lean();
         let input = command.input;
+        let named: Pick<AdmitRunCommand, 'historySources'> = command;
         let turn: UserTurn = {
           query: command.input.query,
           ...appliedScopeOf(command.input),
           chatMode: command.input.model.chatMode,
           attachments: command.input.attachments,
+          // Said on the question itself: a chat can change hands, and its rows then do not say whose they were.
+          filesPutBy: command.input.attachments.map(({ recordId }) => ({
+            recordId: String(recordId),
+            userId: command.actorId,
+          })),
           ...(command.input.command !== undefined
             ? { command: command.input.command }
             : {}),
         };
-        if (command.regenerate !== undefined) {
-          const asked = await this.conversations.retractLastAnswer(
+        let added: AddedMessage[] = [];
+        if (command.regenerate !== undefined && replaced !== null) {
+          await refuseRepeatedAction<Tx>(
+            {
+              hasRun: runExists,
+              readRun: (...read) => this.journal.readRun(...read),
+            },
+            command.orgId,
+            replaced,
+            mongoTx(mongoSession),
+          );
+          const retracted = await this.conversations.retractLastAnswer(
             { orgId: command.orgId, sessionId },
             command.regenerate.messageId,
             mongoTx(mongoSession),
           );
-          if (asked === null) throw notLastAnswer();
+          if (retracted === null) throw notLastAnswer();
+          const { added: messages, ...asked } = retracted;
+          added = messages;
           ({ turn, input } = turnAskedAgain(
             command,
             asked,
             (binding as SessionBinding).ownerId,
           ));
+          named = withAskedAgainSources(command, broughtWithQuestion(turn));
         }
         if (command.sessionId !== null) {
           // Capture history inside the admission transaction, before the new
@@ -628,6 +665,9 @@ export class MongoRunAdmissionStore
           command.pinnedHistory !== undefined,
         );
         if (requires !== undefined) run.requires = requires;
+        // The messages added to the replaced answer wait on this run, in the unit that removed them.
+        const again = queuedAgain(run, added);
+        Object.assign(run, again.fields);
         if (command.resolved !== undefined) {
           // The linearisation point (02-lld §6.3): a control-plane write committed after the pin was read refuses it.
           assertPinCurrent(
@@ -671,17 +711,17 @@ export class MongoRunAdmissionStore
         ]);
         let importSummary: SessionImportSummary | undefined;
         if (run.harnessMajor === 2) {
-          let importEvent: JournalEventInput[] | undefined;
+          let importEvent = historyEvents(named);
           if (imported !== null) {
             const stored = await this.importContent.store(
               run,
               imported,
               mongoSession,
             );
-            importEvent = [
-              sessionImportedEvent(imported, stored.ref),
-              historyLabelledEvent(stored.ref, imported.label),
-            ];
+            importEvent = historyEvents(named, {
+              plan: imported,
+              ref: stored.ref,
+            });
             importSummary = {
               upToMessageSeq: imported.upToMessageSeq,
               messages: imported.turns.length,
@@ -703,8 +743,21 @@ export class MongoRunAdmissionStore
             ),
             mongoTx(mongoSession),
           );
+          if (again.events.length > 0) {
+            await this.journal.append(
+              await this.journals.prepare(
+                nodeAppend(run, again.events),
+                mongoSession,
+              ),
+              mongoTx(mongoSession),
+            );
+          }
         }
 
+        const journalled = [
+          ...sessionJournalFeatures(run, command),
+          ...again.features,
+        ];
         const counter = await AgentEventCounterModel.findOneAndUpdate(
           { orgId: command.orgId, sessionId },
           {
@@ -712,10 +765,10 @@ export class MongoRunAdmissionStore
             $addToSet: {
               actors: command.actorId,
               // Every later run of the session folds this run's sessionRole (SS1 rule), and what its gates journal.
-              ...(sessionJournalFeatures(run, command).length > 0
+              ...(journalled.length > 0
                 ? {
                     journalFeatures: {
-                      $each: sessionJournalFeatures(run, command),
+                      $each: journalled,
                     },
                   }
                 : {}),
@@ -1227,16 +1280,7 @@ export class MongoRunAdmissionStore
     sessionId: string,
     actorId: string,
   ): Promise<LabelledTurn[]> {
-    const runs = await AgentRunModel.find({
-      orgId,
-      sessionId,
-      parent: null,
-      actorId: idOperator({ $ne: actorId }),
-      'label.complete': true,
-      // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
-      'requires.features': { $ne: PINNED_HISTORY_FEATURE },
-    })
-      .sort({ createdAt: -1, _id: -1 })
+    const runs = await this.othersLabelled(orgId, sessionId, actorId)
       .limit(MAX_VISIBLE_RUNS)
       .select('runId label')
       .lean();
@@ -1244,6 +1288,78 @@ export class MongoRunAdmissionStore
       id: run.runId,
       label: parseTurnLabel((run as { label?: unknown }).label),
     }));
+  }
+
+  async labelledRunIds(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]> {
+    const runs = await this.othersLabelled(orgId, sessionId, actorId)
+      .limit(limit)
+      .select('runId')
+      .lean();
+    return runs.map((run) => run.runId);
+  }
+
+  async holdsOtherAnswers(orgId: string, sessionId: string): Promise<boolean> {
+    // The ids of a chat's rows; one that is neither is no chat's.
+    if (!Types.ObjectId.isValid(orgId) || !Types.ObjectId.isValid(sessionId))
+      return false;
+    const found = await ChatSessionMessage.aggregate<{ _id: unknown }>([
+      {
+        $match: {
+          orgId: new Types.ObjectId(orgId),
+          sessionId: new Types.ObjectId(sessionId),
+          $or: [
+            { copied: true },
+            { foreignTurn: true },
+            { messageType: 'bot_response' },
+          ],
+        },
+      },
+      { $project: { runId: 1, copied: 1, foreignTurn: 1 } },
+      {
+        $lookup: {
+          from: AgentRunModel.collection.name,
+          let: { runId: { $ifNull: ['$runId', ''] } },
+          pipeline: [
+            {
+              $match: {
+                orgId,
+                sessionId,
+                $expr: { $eq: ['$runId', '$$runId'] },
+              },
+            },
+            { $limit: 1 },
+            { $project: { _id: 1 } },
+          ],
+          as: 'own',
+        },
+      },
+      {
+        $match: {
+          $or: [{ copied: true }, { foreignTurn: true }, { own: { $size: 0 } }],
+        },
+      },
+      { $limit: 1 },
+      { $project: { _id: 1 } },
+    ]).option({ maxTimeMS: OTHER_ANSWERS_READ_MS });
+    return found.length > 0;
+  }
+
+  /** What `labelledTurns` lists, newest first. */
+  private othersLabelled(orgId: string, sessionId: string, actorId: string) {
+    return AgentRunModel.find({
+      orgId,
+      sessionId,
+      parent: null,
+      actorId: idOperator({ $ne: actorId }),
+      'label.complete': true,
+      // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
+      'requires.features': { $ne: PINNED_HISTORY_FEATURE },
+    }).sort({ createdAt: -1, _id: -1 });
   }
 
   async findAdmission(

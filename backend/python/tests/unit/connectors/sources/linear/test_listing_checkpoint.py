@@ -16,7 +16,7 @@ EMPTY = {"last_sync_time": 0, "resume_cursor": "", "resume_since": 0, "resume_st
 
 
 class FakeSyncPoint:
-    """The two SyncPoint methods the checkpoint uses, over a dict."""
+    """The SyncPoint methods the checkpoint uses, over a dict."""
 
     def __init__(self, initial=None) -> None:
         self.store = dict(initial or {})
@@ -29,6 +29,18 @@ class FakeSyncPoint:
     async def update_sync_point(self, key, data) -> None:
         self.writes.append((key, dict(data)))
         self.store[key] = dict(data)
+
+    async def update_sync_point_if(self, key, expected, data) -> bool:
+        if key not in self.store or any(self.store[key].get(f) != v for f, v in expected.items()):
+            return False
+        self.store[key] = {**self.store[key], **data}
+        return True
+
+    async def create_sync_point_if_absent(self, key, data) -> bool:
+        if key in self.store:
+            return False
+        self.store[key] = dict(data)
+        return True
 
 
 class Clock:

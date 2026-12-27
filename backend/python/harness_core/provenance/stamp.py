@@ -20,8 +20,20 @@ from typing import TYPE_CHECKING, Final
 
 from harness_core.journal.types import NewEvent
 from harness_core.logs import HarnessLog
-from harness_core.provenance.rules import ProvenanceRule, ResultFacts, require_rules
+from harness_core.provenance.rules import (
+    CONNECTOR_FAILED,
+    CONNECTOR_REFUSED,
+    CONNECTOR_RULE,
+    NO_CONTENT_RULE,
+    OPAQUE_FAILED,
+    OPAQUE_REFUSED,
+    OPAQUE_RULE,
+    ProvenanceRule,
+    ResultFacts,
+    require_rules,
+)
 from harness_core.provenance.types import (
+    NO_CONTENT,
     ResultProvenance,
     WebPage,
     encodable,
@@ -153,11 +165,18 @@ class ProvenanceStamp:
         would fail the whole commit."""
         rule = self._rule(name)
         decided = provenance if provenance is not None else self.provenance(name, execution)
+        named = rule.name if rule is not None else "undeclared"
+        if rule is CONNECTOR_RULE and execution.status != "ok":
+            # A call a hook refused never went out. One that does not say so may have, whatever else it lacks.
+            named = CONNECTOR_REFUSED if execution.refused else CONNECTOR_FAILED
+        elif rule is OPAQUE_RULE and execution.status != "ok":
+            # Nor did one run that it does not take: the platform answered it.
+            named = OPAQUE_REFUSED if execution.refused or execution.error_code == "invalid_call" else OPAQUE_FAILED
         data: dict[str, JsonValue] = {
             "invocationId": invocation_id,
             # An id the event cannot hold is left empty, as for a call the catalog could not describe.
             "toolId": tool_id if len(tool_id) <= _MAX_TOOL_ID and encodable(tool_id) else "",
-            "rule": rule.name if rule is not None else "undeclared",
+            "rule": named,
             "provenance": recordable(decided).to_wire(),
         }
         return NewEvent(PROVENANCE_EVENT, data, critical=False)
@@ -175,6 +194,15 @@ class ProvenanceStamp:
             return execution
         event = self.record(name, tool_id, invocation_id, execution, provenance)
         return dataclasses.replace(execution, events=(*execution.events, event))
+
+    def stamp_refused(self, invocation_id: str, execution: ToolExecution) -> ToolExecution:
+        """``stamp`` for a call of a tool the run does not have: nothing ran, the answer is the platform's own."""
+        if not self._journal:
+            return execution
+        data: dict[str, JsonValue] = {
+            "invocationId": invocation_id, "toolId": "", "rule": NO_CONTENT_RULE.name, "provenance": NO_CONTENT.to_wire(),
+        }
+        return dataclasses.replace(execution, events=(*execution.events, NewEvent(PROVENANCE_EVENT, data, critical=False)))
 
 
 __all__ = ["PROVENANCE_EVENT", "UNDECLARED", "EventSources", "ProvenanceStamp", "ResultReview"]

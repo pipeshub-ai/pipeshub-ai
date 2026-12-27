@@ -54,6 +54,7 @@ class Harness:
         graph.get_document = AsyncMock(side_effect=self._get)
         graph.update_node = AsyncMock(return_value=True)
         graph.update_node_fields_if = conditional_write_via(graph)
+        graph.update_node_fields_if_match = conditional_write_via(graph)
         graph.check_record_access_with_details = AsyncMock(return_value={"record": {}} if access else None)
         event_processor.graph_provider = graph
         event_processor.stage_ingress = None

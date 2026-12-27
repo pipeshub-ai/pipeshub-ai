@@ -1066,6 +1066,41 @@ E12's search tool for the person's earlier words, as `recall_memories` (memory v
 - **Not built:** an agentic loop or a second pass (slice E); a budget relative to the window (a fixed 2,000 tokens);
   the count of calls across a retried attempt.
 
+E6's rule that untrusted text never writes standing memory, and E5's that pasted ranges never become claims about
+the person, for kept memories (memory v2 F; `harness_core/memories/standing.py`), off by default:
+
+- **One switch.** `HARNESS_MEMORY_STANDING` on Node holds settlement (`MemoryService` `holdForPerson`) and names
+  `memory_standing` on its claims; a worker applies its half only under a claim naming it, so Node's half works with
+  any worker during a rolling upgrade.
+- **Shown first.** Nothing a run proposes, of either kind, settles `accepted` on its own: recall pushes a person's
+  memories unmatched (the newest 8 preferences always, the rest while they hold few, since ADR-MEM-05 D9 is not built
+  for kept memories) and the model picks the kind. Each waits for its person; the answer already says "waiting for
+  your review". A held memory is never given. A memory whose correction from its owner waits is withdrawn from
+  admission and search until the person decides: withdrawing is the safe direction. Session scope is held too; the
+  conversation's own history still carries what was said.
+- **Found and left out by code.** `quoted_ranges` finds fenced blocks, `>` lines, forwarded or replied mail (to the
+  end of the message) and quoted spans of four or more words. `StandingGuard`, at the run's one memory source
+  (`run_memory`), refuses a memory with a word found only in those ranges, a directive with fewer than half its words
+  typed, and any directive from a child run or a fired run (`MEMORY_UNTRUSTED_SOURCE`, fixed text, never the quoted
+  words). Words are Node's `memoryTerms` tokens; a run of a script written without spaces counts by character pairs.
+  The after-turn pass is shown only the typed text, each quoted range a fixed marker.
+- **Where withdrawal stops** (PR #9153 review). Withdrawal follows the reviewer: an agent-scoped correction, which no
+  OSS route reviews, withdraws nothing, or any run of the agent could hide shared memory from everyone for good; it
+  ships with an agent-scope review route. The after-turn pass's `known` read keeps withdrawn memories in: a worker
+  mode on the attempt's worker-only route, not an authority boundary, and only `MemoryExtractionStep` makes it (a
+  test pins it). Nor does that pass take a call's raw `remember` items as known: Node's list of what the turn
+  proposed holds only what passed the guard. The switch is read per Node process, so it must be the same on every
+  replica; a replica with it off, or a rollback, serves an original while its correction waits, as main does, and
+  the correction stays reviewable. When the switch is retired the scan runs on the persisted state alone.
+- **Derived data (enterprise E2, E5).** A held or accepted memory keeps the proposing turn's label and is re-checked
+  at every recall; `eraseSession` removes every memory derived from the conversation whatever its status, and review
+  never detaches it.
+- **Not built:** paste marks from the composer (E17; an unmarked paste with no structure reads as typed, and the
+  review covers it); the earlier turns' quoted text (the guard reads this turn's message; the typed-share rule and the
+  review cover them); ADR-MEM-05 D5's `profile` kind and its 12-entry, 1,500-character bound (8 preferences of 500
+  characters can reach 4,000 today); re-review of preferences accepted before the switch. The switch defaults on once
+  the typed-share rule's false refusals on ordinary preferences and the review load are measured against D1's lines.
+
 ## Deviations
 
 - **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result

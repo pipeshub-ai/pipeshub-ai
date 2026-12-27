@@ -540,8 +540,10 @@ class _Parts:
 
     def _people(self, value: Raw, path: str) -> list[str]:
         people = self._keys(value, path)
-        if "me" in people:
-            raise _refuse("misplaced", f"{path}[{people.index('me')}]", "is")
+        for i, key in enumerate(people):
+            # The record query reads "me" in any capitals as whoever asks: under ``ids`` it would be somebody else for each reader.
+            if key.casefold() == "me":
+                raise _refuse("misplaced", f"{path}[{i}]", "is")
         return people
 
     def _field_condition(self, value: Json, path: str) -> Json:
