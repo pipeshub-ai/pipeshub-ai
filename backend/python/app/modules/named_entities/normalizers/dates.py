@@ -155,11 +155,11 @@ _HEADER_LABEL = re.compile(
 # Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
 _OTHER_LABEL = re.compile(r"[^\w\n]{0,9}()[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(.*)", re.DOTALL)
 # The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". In any
-# language it is a line with a date and an address that ends with a colon.
+# language it holds a date, an address in angle brackets, a word or two and a colon.
 _QUOTED_BY = re.compile(
     r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze)\b"
     r"[^\n]{0,100}:[ \t]*$"
-    r"|^[^\n@]{0,200}\d[/.-]\d{1,2}[/.-]\d[^\n@]{0,200}@[^\n]{0,300}:[ \t]*$",
+    r"|^[^\n@]{0,200}\d[/.-]\d{1,2}[/.-]\d[^\n@]{0,200}(?:\n[^\n@]{0,100})?<[^\n@]{0,100}@[^\n>]{0,200}>[^\w\n]{1,5}[^\n.!?,;:]{1,40}:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
@@ -207,8 +207,8 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     below = _MAIL_HEADER.sub("\n", _TITLE.sub("", own))
     if _YEAR_LAST.search(below) and _lead_over_english(_WORD.findall(below.casefold())) < 0:
         whole = below
-    # Below a cover note in English, the text around the dates still tells. The day a quoted mail was sent tells last: the
-    # sender's mail program wrote it, not the author of the text above.
+    # Below a cover note in English, the text around the dates still tells. The day a quoted mail was sent tells last: a
+    # mail program wrote it, not the author of the text above. It is what is left to go by in English, which has no one order.
     return (
         _in_a_day_first_language(whole)
         or any(_in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE)
