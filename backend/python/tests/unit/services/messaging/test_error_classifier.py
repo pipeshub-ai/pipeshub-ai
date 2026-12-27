@@ -871,6 +871,26 @@ class TestBoto3Errors:
                 == MessageErrorType.TRANSIENT
             )
 
+    @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
+    def test_boto_client_error_outage_statuses_under_processor_catch_all(self, status: int) -> None:
+        """AWS ClientError with 408/429/500/502/503/504 stays transient both bare and under Processor catch-all."""
+        from botocore.exceptions import ClientError
+
+        exc = ClientError(
+            error_response={
+                "Error": {"Code": "InternalServerException", "Message": "AWS service error"},
+                "ResponseMetadata": {"HTTPStatusCode": status},
+            },
+            operation_name="InvokeModel",
+        )
+        assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TRANSIENT
+        assert (
+            MessageErrorClassifier.classify_by_exception(
+                raised_from(DocumentProcessingError("Failed to process document"), exc)
+            )
+            == MessageErrorType.TRANSIENT
+        )
+
 
 class TestRootCauseExtraction:
     """Test the _get_root_cause helper function."""

@@ -106,7 +106,7 @@ _AWS_RETRYABLE_ERROR_CODES = frozenset({
     "TooManyRequestsException",
     "TransactionInProgressException",
 })
-_AWS_OUTAGE_HTTP_STATUSES = frozenset({408, 429, 502, 503, 504})
+_AWS_OUTAGE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def extract_status_code(exc: Exception) -> Optional[int]:
