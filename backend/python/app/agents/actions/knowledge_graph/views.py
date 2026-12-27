@@ -149,10 +149,12 @@ def _read_hint(
     return f"knowledgegraph__fetch_record(record_ids=[{ids}]) to read {what}"
 
 
-def _thread_hint(view: NavigationView, shortener: "RecordIdShortener | None") -> str | None:
-    """The call that reads an opened mail with the mails around it, oldest first; None without any."""
+def _thread_hint(
+    view: NavigationView, related: list[NodeRow], shortener: "RecordIdShortener | None",
+) -> str | None:
+    """The call that reads an opened mail with those of the mails around it that are shown, oldest first; None without any."""
     earlier, later = (
-        [row.id for row in view.related if (row.detail or "").startswith(side)]
+        [row.id for row in related if (row.detail or "").startswith(side)]
         for side in (EARLIER_IN_THREAD, LATER_IN_THREAD)
     )
     if view.current is None or not (earlier or later):
@@ -544,7 +546,7 @@ def _render_navigation(
             readable.append(row.id)
     if readable:
         hints.append(_read_hint(readable[:_MAX_READ_HINT_IDS], shortener))
-    if page == 1 and (thread_hint := _thread_hint(view, shortener)):
+    if page == 1 and (thread_hint := _thread_hint(view, related, shortener)):
         hints.append(thread_hint)
     if view.rows:
         first_row = view.rows[0]
