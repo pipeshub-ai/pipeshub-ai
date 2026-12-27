@@ -1,4 +1,4 @@
-import { ensureSessionClock } from '../../../libs/utils/session-clock';
+import { newSessionStart } from '../../../libs/utils/user-session.utils';
 import {
   ForbiddenError,
   NotFoundError,
@@ -43,8 +43,6 @@ export async function generateAuthToken(
   jwtSecret: string,
   sessionStart?: number,
 ) {
-  // The start of a new session is stamped from the shared session clock, read afresh if it is stale.
-  await ensureSessionClock();
   // Same normalisation the org lookup does, and for the same reason: a
   // freshly provisioned user is a Mongoose document, so its _id is an
   // ObjectId rather than a string. Anything that is not a real id falls
@@ -94,7 +92,8 @@ export async function generateAuthToken(
     accountType,
     role,
     undefined,
-    sessionStart,
+    // A new session starts now, on the shared session clock; a refresh carries the start of its own.
+    sessionStart ?? (await newSessionStart(orgId, userId)),
   );
 }
 

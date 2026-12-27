@@ -201,10 +201,11 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
         ? (jwt.verify(issued.accessToken, JWT_SECRET) as {
             orgId: string;
             userId: string;
+            sst: number;
           })
         : null,
       refresh: issued
-        ? (jwt.decode(issued.refreshToken) as { userId: string; sid?: string })
+        ? (jwt.decode(issued.refreshToken) as { userId: string; sid?: string; sst: number })
         : null,
     };
   }
@@ -237,6 +238,22 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
     expect(token?.userId).to.equal('64c0000000000000000000a1');
     expect(refresh?.userId).to.equal('64c0000000000000000000a1');
     expect(refresh?.sid).to.be.a('string');
+  });
+
+  it('gives both tokens of one sign-in the same session start, however long the steps between them take', async () => {
+    users.push({
+      ...victimInOrgB,
+      _id: '64c0000000000000000000a1',
+      orgId: ORG_A,
+      role: 'member',
+      hasLoggedIn: false,
+    });
+    container.rebind<any>('IamService').toConstantValue({
+      updateUser: () => new Promise((resolve) => setTimeout(resolve, 30)),
+    });
+    const { token, refresh } = await callback('victim@orgb.com');
+    expect(token?.sst).to.be.a('number');
+    expect(refresh?.sst).to.equal(token?.sst);
   });
 
   it('matches the member regardless of the email case the IdP sends', async () => {

@@ -103,10 +103,7 @@ import {
   wantsCookieDelivery,
 } from '../session-cookie';
 import { SessionReuseDetected, SessionRotation } from '../session-rotation';
-import {
-  ensureSessionClock,
-  sessionNow,
-} from '../../../libs/utils/session-clock';
+import { newSessionStart } from '../../../libs/utils/user-session.utils';
 import {
   chainSessionReplayAudit,
   type SessionReplayAudit,
@@ -2367,8 +2364,10 @@ export class UserAccountController {
         return;
       }
       // One session start for both credentials of this sign-in: a session ending between the two ends both.
-      await ensureSessionClock();
-      const sessionStart = sessionNow();
+      const sessionStart = await newSessionStart(
+        String(user.orgId),
+        String(user._id),
+      );
       const accessToken = await generateAuthToken(
         user,
         this.config.jwtSecret,

@@ -23,6 +23,7 @@ import {
   NotFoundError,
 } from '../../../../libs/errors/http.errors';
 import { SessionService } from '../../../../modules/auth/services/session.service';
+import { newSessionStart } from '../../../../libs/utils/user-session.utils';
 import { SessionRotation } from '../../../../modules/auth/session-rotation';
 import {
   SamlDesktopHandoffService,
@@ -544,9 +545,12 @@ export function createSamlRouter(container: Container): Router {
         if (lifecycleRefusal !== null) {
           return redirectSamlError(req, res, 'unknown');
         }
+        // One session start for both credentials of this sign-in: a session ending between the two ends both.
+        const sessionStart = await newSessionStart(orgId, user._id);
         const accessToken = await generateAuthToken(
           user,
           appConfig().jwtSecret,
+          sessionStart,
         ).catch((error: unknown) => {
           if (error instanceof Error) {
             if (error.message === SERVICE_ACCOUNT_SIGN_IN_MESSAGE) {
@@ -575,7 +579,11 @@ export function createSamlRouter(container: Container): Router {
               accessToken,
             );
         }
-        const { refreshToken } = await sessions.start(user._id, orgId);
+        const { refreshToken } = await sessions.start(
+          user._id,
+          orgId,
+          sessionStart,
+        );
 
         const code = await samlDesktopHandoffService.issue(
           { accessToken, refreshToken },

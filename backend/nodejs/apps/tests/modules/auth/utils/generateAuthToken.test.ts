@@ -17,6 +17,7 @@ import {
   makeOrgContext,
   runWithOrgContext,
 } from '../../../../src/libs/context/orgContext';
+import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
 import { setOrgRepository } from '../../../../src/libs/repositories/org';
 
 /**
@@ -85,6 +86,24 @@ describe('generateAuthToken', () => {
       );
       expect(token.split('.')).to.have.lengthOf(3);
       expect(readAs).to.deep.equal([validOrgId]);
+    } finally {
+      setOrgRepository();
+    }
+  });
+
+  it('starts a new session after whatever last ended the account\'s sessions, and leaves the start of a refreshed one alone', async () => {
+    stubAccount({ kind: 'human', isDisabled: false });
+    setOrgRepository({
+      getLive: async (id: string) => ({ _id: id, accountType: 'business' }),
+    } as never);
+    const ended = Date.now() + 60; // the last ending of the account
+    sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves({ activityType: 'ROLE CHANGED', createdAt: new Date(ended) } as never);
+    const user = { orgId: validOrgId, _id: validUserId, email: 'test@example.com' };
+    try {
+      const fresh = jwt.verify(await generateAuthToken(user, jwtSecret), jwtSecret) as { sst: number };
+      expect(fresh.sst).to.be.greaterThan(ended);
+      const refreshed = jwt.verify(await generateAuthToken(user, jwtSecret, 1_700_000_000_000), jwtSecret) as { sst: number };
+      expect(refreshed.sst).to.equal(1_700_000_000_000);
     } finally {
       setOrgRepository();
     }
