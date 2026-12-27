@@ -13,7 +13,6 @@ the query as a part of it.
 """
 from __future__ import annotations
 
-import re
 import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -130,8 +129,15 @@ def is_named(name: object, mime_type: object, query: str) -> bool:
 
 
 def _words(text: str) -> str:
-    """The words of ``text``, each between spaces; a number with a point, as in "v1.2", is one word."""
-    return f" {' '.join(re.findall(r'[^\W_]+(?:(?<=\d)\.(?=\d)[^\W_]+)*', _plain_name(text)))} "
+    """The words of ``text``, each between spaces; a number with a point, as in "v1.2", is one word. A combining mark, such as
+    a Hindi vowel sign, belongs to its word, though ``\\w`` leaves it out."""
+    plain = _plain_name(text)
+    kept = (
+        c if c.isalnum() or unicodedata.category(c).startswith("M")
+        or (c == "." and plain[i - 1:i].isdigit() and plain[i + 1:i + 2].isdigit()) else " "
+        for i, c in enumerate(plain)
+    )
+    return f" {' '.join(''.join(kept).split())} "
 
 
 def is_in_name(name: object, mime_type: object, query: str) -> bool:

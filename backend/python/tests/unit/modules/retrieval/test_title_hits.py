@@ -428,7 +428,7 @@ class TestARecordNamedExactlyAsTheQuery:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("query", "stored"), [
-        ("Ferry timetable for May", "Ferry timetable"), ("ferr", "Ferry timetable"), ("timetable ferry", "Ferry timetable"),
+        ("Ferry timetable for May", "Ferry timetable"), ("ferr", "Ferry timetable"), ("क", "किताब 2027"), ("timetable ferry", "Ferry timetable"),
         ("report.pdf", "report.docx"), ("release 1.2", "release 1"), ("", ""),
         ("report v1.2b", "report v1"), ("report v1", "report v1.2b"), ("node", "node.js"),
         (".pdf", ""), ("", ".pdf"), (".pdf", ".docx"),
@@ -459,6 +459,11 @@ class TestARecordNamedExactlyAsTheQuery:
     async def test_a_source_file_is_not_found_by_a_part_of_its_name(self, stored: str, mime: str) -> None:
         assert await self._exact("script", mime, r1=stored) == ()
         assert await self._exact("script", r1="my_script") == ("v-r1",)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("query", "stored"), [("किताब", "किताब_2027.pdf"), ("perché", "Perche\u0301_no"), ("1.2", "report_1.2_final")])
+    async def test_accents_vowel_signs_and_decimal_points_belong_to_their_word(self, query: str, stored: str) -> None:
+        assert await self._exact(query, r1=stored) == ("v-r1",)
 
     @pytest.mark.asyncio
     async def test_a_part_that_many_names_have_is_left_to_the_ranking_and_a_whole_name_goes_before_a_part(self) -> None:
