@@ -129,9 +129,10 @@ _DAY_FIRST_WORDS = frozenset("""
     dagen bestelling groet groeten vriendelijke afspraak
     oraz jest że dnia przez nie się dla przy która który proszę umowa umowy faktura kwota miesięcy dni zamówienie dzień dobry cześć pozdrawiam poważaniem prosimy spotkanie
 """.split())
+# Not "office": "Rinnovo Microsoft Office" is Italian.
 _ENGLISH_WORDS = frozenset(
     "the and of for to are were been by with from this that these it not have you your our they their if can shall any please"
-    " after before until today tomorrow yesterday office visit here there about which would could should".split()
+    " after before until today tomorrow yesterday visit here there about which would could should".split()
 )
 # A small word right before a date counts as one of these words too: there it is no part of a name. Not "9 am 07/03/2026", and
 # not "al" (Mobile, AL).
