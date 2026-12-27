@@ -346,6 +346,7 @@ const toolsOf = (parts: unknown): object[] =>
         type: part.type,
         ...(part.toolName !== undefined && { toolName: part.toolName }),
         ...(part.status !== undefined && { status: part.status }),
+        ...(part.errorCode != null && { errorCode: part.errorCode }),
         ...(part.dryRun != null && { dryRun: true }),
         ...(Array.isArray(part.parts) && { parts: toolsOf(part.parts) }),
       },

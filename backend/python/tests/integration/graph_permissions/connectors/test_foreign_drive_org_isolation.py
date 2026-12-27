@@ -84,7 +84,7 @@ async def test_a_foreign_drive_and_its_people_stay_in_the_org_that_reaches_it(ba
         connector_a = SimpleNamespace(
             data_entities_processor=proc_a, connector_name=Connectors.GOOGLE_DRIVE_WORKSPACE, connector_id=conn_a,
             # The leaver is no longer synced, so nobody is asked whether they open a file: their grants go.
-            synced_users=[],
+            synced_users=[], _listed_id=lambda _email: None,
         )
         connector_a._drop_leaver_grant = MethodType(GoogleDriveTeamConnector._drop_leaver_grant, connector_a)
         await GoogleDriveTeamConnector._write_foreign_drive(connector_a, drive_id, {"name": "Partner drive", "members": [shared]})

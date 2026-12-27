@@ -207,6 +207,10 @@ describe('a labelled answer made from a published record', () => {
       const uses = { ...open, agents: true }
       expect(await seenBy(OTHER, uses, made(calls, SHORT, { ...agent, tagset: 3 }))).to.equal('shown')
       expect(await seenBy(OTHER, { ...open, agents: false }, made(calls, SHORT, { ...agent, tagset: 3 }))).to.equal('agent')
+      // A call that failed is on no list, and no label speaks for it.
+      const failed = made([live('jira__search_issues', 'failed')], SHORT, { ...agent, tagset: 3 })
+      expect(await seenBy(OTHER, uses, failed)).to.equal('personal')
+      expect(await seenBy(ASKER, uses, failed)).to.equal('shown')
       // An older label, or one of no service agent, does not say for certain.
       expect(await seenBy(OTHER, uses, made(calls, SHORT, { ...agent, tagset: 2 }))).to.equal('personal')
       expect(await seenBy(OTHER, uses, made(calls, SHORT, { tagset: 3 }))).to.equal('personal')

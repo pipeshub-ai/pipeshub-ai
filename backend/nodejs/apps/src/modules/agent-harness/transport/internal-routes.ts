@@ -1,5 +1,6 @@
 import { harnessEditionOf, mountEditionRoutes } from '../edition';
 import { Router } from 'express';
+import { envFlag } from '../../../libs/utils/env-flags';
 import { createKeyedRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
 import { Logger } from '../../../libs/services/logger.service';
 import { Container } from 'inversify';
@@ -77,6 +78,7 @@ import {
   advertisedNodeCapabilities,
   LIVE_FRAMES_FEATURE,
   MEMORY_PACKET_FEATURE,
+  MEMORY_STANDING_FEATURE,
 } from '../domain/node-capabilities';
 import { recordedRunFeatures } from '../domain/recorded-run-fields';
 import type { NodeCapabilities } from '../contracts/generated/core/node-capabilities';
@@ -137,6 +139,7 @@ export function nodeCapabilitiesOf(
       ...(container.isBound(AGENT_HARNESS_MEMORY_PACKET)
         ? [MEMORY_PACKET_FEATURE]
         : []),
+      ...(envFlag('HARNESS_MEMORY_STANDING') ? [MEMORY_STANDING_FEATURE] : []),
     ],
   });
 }
