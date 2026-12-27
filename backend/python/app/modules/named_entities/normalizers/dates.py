@@ -146,6 +146,18 @@ _BEFORE_DATE = re.compile(
 _MAIL_HEADER = re.compile(
     r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
 )
+# The header of a quoted mail: two such lines or more. One alone may be the document's own ("Date: 08/26/2026").
+_QUOTED_HEADER = re.compile(
+    r"(?:^[^\w\n]{0,9}(?:from|sent|to|cc|bcc|date|subject|da|inviato|data|a|oggetto|von|gesendet|datum|an|betreff|de|envoyé|à|objet"
+    r"|enviado|fecha|para|asunto|assunto)[ \t]*:.*(?:\n\s*|\Z)){2,}",
+    re.IGNORECASE | re.MULTILINE,
+)
+# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:".
+_QUOTED_BY = re.compile(
+    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em)\b[^\n]{0,300}(?:\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu)\b"
+    r"[^\n]{0,100}:[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
 _TITLE = re.compile(r"^(.{1,300})\n\n(?=# \1$)|^#{1,6} .*$|^[^\w\n]{0,9}subject[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 # The line a date is in, and its whole sentence: a PDF may break the line right before the date.
@@ -179,12 +191,13 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     text = "\n\n".join(texts).replace("\\n", "\n")
     if not _YEAR_LAST.search(text):
         return False
-    whole = _MAIL_HEADER.sub("\n", text)
-    settled = _settled(whole)
+    own = _QUOTED_BY.sub("\n", text)
+    settled = _settled(_QUOTED_HEADER.sub("\n", own))
     if settled is not None:
         return settled
+    whole = _MAIL_HEADER.sub("\n", own)
     # A short mail may tell its language by the subject alone. English text with a date of its own needs no title.
-    below = _MAIL_HEADER.sub("\n", _TITLE.sub("", text))
+    below = _MAIL_HEADER.sub("\n", _TITLE.sub("", own))
     if _YEAR_LAST.search(below) and _lead_over_english(_WORD.findall(below.casefold())) < 0:
         whole = below
     # Below a cover note in English, the text around the dates still tells. The day a quoted mail was sent tells last: the

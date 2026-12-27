@@ -193,6 +193,8 @@ async def test_extraction_reads_the_documents_order(text: str, day: str) -> None
     ("Ciao Anna, confermo la riunione del 07/03/2026.\n\nFrom: John Smith\nSent: 08/26/2026 10:00\nTo: Marco Rossi\nSubject: Meeting\n\nPlease confirm.", "2026-03-07"),
     ("Hi Anna, the meeting is on 07/03/2026.\n\nFrom: John Smith\nSent: 08/26/2026 10:00\nTo: Marco Rossi\nSubject: Meeting\n\nPlease confirm.", "2026-07-03"),
     ("The supply agreement starts on 07/03/2026.\nDate: 26/08/2026", "2026-03-07"),
+    # One such line alone is the document's own, so it settles the order as any other date does.
+    ("Il contratto di fornitura decorre dal 07/03/2026 e prosegue fino alla scadenza.\nDate: 08/26/2026", "2026-07-03"),
 ])
 async def test_a_quoted_mails_header_tells_the_order_last(text: str, day: str) -> None:
     block = Block(id="b0", index=0, type=BlockType.TEXT, format=DataFormat.TXT, data=text)
@@ -220,3 +222,16 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     with thread_cpu() as cpu:
         writes_day_first([run * 200_000 + " il 07/03/2026"])
     assert cpu.seconds < 10
+
+
+@pytest.mark.parametrize("quoted", [
+    "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:",
+    "> On 8/26/2026, John Smith wrote:",
+    "On 08/26/2026 10:00 AM, John Smith\n<john@example.com> wrote:",
+    "From: John Smith\nSubject: Meeting 08/26/2026",
+    "Da: John Smith\nInviato: 08/26/2026 10:00",
+    "Von: John Smith\nGesendet: 08/26/2026 10:00",
+    "De : John Smith\nEnvoyé : 08/26/2026 10:00",
+])
+def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quoted: str) -> None:
+    assert writes_day_first([f"Ciao Anna, confermo la riunione del 07/03/2026.\n\n{quoted}\n\nCan we meet?"])
