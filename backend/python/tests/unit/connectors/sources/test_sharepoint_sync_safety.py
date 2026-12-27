@@ -763,6 +763,19 @@ class TestOneDriveSitesNeverJoin:
             assert connector.data_entities_processor.on_record_group_deleted.await_count == 2
             assert await tracker.known() == set()
 
+    async def test_nothing_is_deleted_when_its_delta_tokens_cannot_be_cleared(self) -> None:
+        connector = self._connector([])
+        connector._graph_probe = AsyncMock(return_value=(False, _site(ONEDRIVE_ID)))
+        connector._forget_site = AsyncMock(side_effect=RuntimeError("store unavailable"))
+        tracker = ContainerTracker(connector.drive_delta_sync_point, "sharepoint-known-sites")
+        await tracker.remember({ONEDRIVE_ID})
+
+        with pytest.raises(RuntimeError):
+            await connector._remove_deleted_sites()
+
+        connector.data_entities_processor.on_record_group_deleted.assert_not_awaited()
+        assert await tracker.known() == {ONEDRIVE_ID}  # the next run removes it
+
     @pytest.mark.parametrize(("known", "answer", "synced"), [
         (SHARED_ID, None, False), ("opaque-site-id", _site("opaque-site-id"), False), (SHARED_ID, _site(SHARED_ID), True),
     ], ids=["not read", "kind unknown", "shared, no address"])

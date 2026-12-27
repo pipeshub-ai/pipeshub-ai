@@ -1441,10 +1441,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             personal = read and self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site)
             if gone or personal:
                 self.logger.debug(f"🗑️ Site {site_id} is {'gone at the source' if gone else 'a OneDrive site'}; removing it")
+                if personal:
+                    # Before the delete: a run that stops in between leaves no token behind for the records it removed.
+                    await self._forget_site(site_id)
                 if not await self._delete_stored_group(site_id):
                     keep.add(site_id)  # remembered, so the next run asks Graph and deletes again
-                if personal:
-                    await self._forget_site(site_id)
                 continue
             keep.add(site_id)
             if read and self._site_host(site):

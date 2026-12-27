@@ -74016,7 +74016,8 @@ paths:
         email (best effort). `all` reaches every person on the roster with a PipesHub account who
         is not connected, has not opted out and was not sent anything in the last day; listed
         `userIds` also reach people who opted out. Neither reaches a person whom the connector's
-        access limit keeps out of it: they are skipped with the reason `outside_limit`.
+        access limit keeps out of it: they are skipped with the reason `outside_limit`, unless another
+        reason, such as `connected`, applies first.
       operationId: inviteConnectorUsers
       security:
         - bearerAuth: []
