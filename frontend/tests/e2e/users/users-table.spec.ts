@@ -96,11 +96,10 @@ test.describe('Users Table', () => {
     const searchInput = page.locator('input[placeholder*="Search"]');
     await expect(searchInput).toBeVisible({ timeout: 10_000 });
     await searchInput.fill('zzz-nonexistent-user-zzz');
-    await page.waitForTimeout(1_000);
 
-    const rows = getRows(page);
-    const count = await rows.count();
-    expect(count).toBe(0);
+    // The table has no rows while it loads either: the empty state says that the search came back with nothing.
+    await expect(page.getByText('No users match the applied filters')).toBeVisible({ timeout: 10_000 });
+    await expect(getRows(page)).toHaveCount(0);
   });
 
   test('clear search shows all users again', async ({ page }) => {
