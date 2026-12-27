@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from app.models.blocks import Block, BlockType, DataFormat
@@ -17,6 +15,7 @@ from app.modules.named_entities.normalizers.dates import (
     normalize_temporal,
     writes_day_first,
 )
+from tests.support.cpu_budget import thread_cpu
 
 pytest.importorskip("dateparser")
 
@@ -200,6 +199,6 @@ def test_an_iso_interval_reads_the_same_in_either_order(day_first: bool) -> None
 @pytest.mark.parametrize("run", ["\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
 def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     """200,000 of them: well under a second in time that grows with the length, minutes in time that grows with its square."""
-    started = time.process_time()
-    writes_day_first([run * 200_000 + " il 07/03/2026"])
-    assert time.process_time() - started < 10
+    with thread_cpu() as cpu:
+        writes_day_first([run * 200_000 + " il 07/03/2026"])
+    assert cpu.seconds < 10
