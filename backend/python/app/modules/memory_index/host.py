@@ -139,6 +139,11 @@ class MemoryIndexHost:
         """The wake-up handler's projector: an org without the harness is acknowledged and left alone."""
         if not await self._on(org_id):
             return PassResult(complete=True)
+        # A wake-up is a hint (unsigned while ENVELOPE_SIGN is off): a partition Node never marked costs this one read, and
+        # no call scope, embedder, dimension probe or state.
+        feed = await self._authority.changes_since(org_id, partition, 0)
+        if feed is not None and feed.seq == 0:
+            return PassResult(complete=True)
         async with self._as_indexing(org_id):
             return await (await self._projector()).catch_up(org_id, partition)
 
