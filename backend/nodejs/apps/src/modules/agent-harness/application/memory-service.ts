@@ -58,6 +58,7 @@ import type { ChatSessionRepository } from '../ports/chat-session-repository';
 import { ExecutionStore } from '../ports/execution-store';
 import {
   MemoryChange,
+  MemoryFilter,
   MemorySettings,
   MemoryStore,
   PendingRun,
@@ -401,18 +402,25 @@ export class MemoryService {
     subject: RecallSubject,
     entries: MemoryEntry[],
   ): Promise<MemoryEntry[]> {
-    if (!this.holdForPerson) return entries;
-    const waiting = await this.store.list(orgId, {
-      ownerId: subject.actorId,
-      scopes: OWN_SCOPES,
-      statuses: ['proposed'],
-      limit: MAX_MEMORY_LIST,
-    });
-    const withdrawn = new Set(
-      waiting.flatMap((entry) =>
-        typeof entry.replaces === 'string' ? [entry.replaces] : [],
-      ),
-    );
+    if (!this.holdForPerson || entries.length === 0) return entries;
+    // Every page: a correction still waits however many newer proposals came after it.
+    const withdrawn = new Set<string>();
+    let after: MemoryFilter['after'];
+    for (;;) {
+      const waiting = await this.store.list(orgId, {
+        ownerId: subject.actorId,
+        scopes: OWN_SCOPES,
+        statuses: ['proposed'],
+        ...(after && { after }),
+        limit: MAX_MEMORY_LIST,
+      });
+      for (const entry of waiting) {
+        if (typeof entry.replaces === 'string') withdrawn.add(entry.replaces);
+      }
+      const last = waiting[waiting.length - 1];
+      if (waiting.length < MAX_MEMORY_LIST || last === undefined) break;
+      after = { createdAt: last.createdAt, memoryId: last.memoryId };
+    }
     return entries.filter((entry) => !withdrawn.has(entry.memoryId));
   }
 
@@ -704,7 +712,11 @@ export class MemoryService {
       candidates.push(entry);
     }
     // A run in a shared conversation is never served personal memory, whatever its pin names.
-    const givable = await this.withoutPersonalWhereShared(run, candidates);
+    const givable = await this.withoutPersonalWhereShared(
+      run,
+      // A pin taken before its owner's correction was proposed does not keep serving it (memory v2 F).
+      await this.withoutWithdrawn(orgId, owner, candidates),
+    );
     const { passed, check } = await this.passingNow(orgId, run, givable);
     const served: RecalledMemory[] = [];
     for (const entry of givable) {

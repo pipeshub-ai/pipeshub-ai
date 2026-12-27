@@ -12,10 +12,12 @@ import {
 } from '../../../src/modules/agent-harness/application/memory-service';
 import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
-import type {
-  MemoryEntry,
-  MemoryPolicy,
+import {
+  MAX_MEMORY_LIST,
+  type MemoryEntry,
+  type MemoryPolicy,
 } from '../../../src/modules/agent-harness/domain/memory';
+import type { ExecutionStore } from '../../../src/modules/agent-harness/ports/execution-store';
 import type { TurnLabel } from '../../../src/modules/agent-harness/domain/turn-labels';
 import { memoryFixture } from './support/memory-store-contract';
 
@@ -156,6 +158,61 @@ describe('memory v2 F: the standing layer is shown to its person first', () => {
       'rejected',
     );
     expect(await given(service)).to.deep.equal([old.memoryId]);
+  });
+
+  it('a run that pinned a memory before its correction was proposed is no longer served it', async () => {
+    const old = await seed({ content: 'Always answer in French.' });
+    const subject = {
+      run: RUN,
+      agentDefinition: null,
+      via: 'session',
+      pinned: {
+        spec: {
+          extensions: {
+            'x.pipeshub': {
+              memory: { recalled: [old.memoryId], writeScopes: ['user'] },
+            },
+          },
+        },
+      },
+    } as unknown as Awaited<ReturnType<ExecutionStore['readClaimSubject']>>;
+    const runs = {
+      readClaimSubject: async () => subject,
+      readEnding: async () => null,
+    };
+    const service = serviceWith(true, { runs });
+    const served = async (s: MemoryService) =>
+      (await s.recallForRun(ORG, RUN.runId)).map((m) => m.memoryId);
+    expect(await served(service)).to.deep.equal([old.memoryId]);
+    await seed({
+      runId: 'run-other',
+      status: 'proposed',
+      content: 'Answer in English.',
+      replaces: old.memoryId,
+    });
+    expect(await served(service)).to.deep.equal([]);
+    expect(await served(serviceWith(false, { runs }))).to.deep.equal([
+      old.memoryId,
+    ]);
+  });
+
+  it('a waiting correction still withdraws its memory under more than a page of newer proposals', async () => {
+    const service = serviceWith(true);
+    const old = await seed({ content: 'Always answer in French.', createdAt: 1 });
+    await seed({
+      status: 'proposed',
+      content: 'Answer in English.',
+      replaces: old.memoryId,
+      createdAt: 2,
+    });
+    for (let i = 0; i < MAX_MEMORY_LIST; i += 1) {
+      await seed({
+        status: 'proposed',
+        content: `Unrelated ${i}.`,
+        createdAt: 10 + i,
+      });
+    }
+    expect(await given(service)).to.deep.equal([]);
   });
 
   it("another person's waiting correction withdraws nothing of alice's", async () => {

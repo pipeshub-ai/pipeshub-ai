@@ -40,7 +40,9 @@ MIN_QUOTED_WORDS: Final = 4
 # The share of a directive's words the person must have typed.
 MIN_TYPED_SHARE: Final = 0.5
 
-_FENCE = re.compile(r"^[ \t]*(```|~~~)")
+_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+# A fence closes only on a line of the same character, at least as long, and nothing after it.
+_CLOSING_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
 _BLOCKQUOTE = re.compile(r"^[ \t]*>")
 # A forwarded or replied mail: everything from its marker on is the mail.
 _MAIL_MARKER = re.compile(
@@ -48,7 +50,8 @@ _MAIL_MARKER = re.compile(
     re.IGNORECASE,
 )
 _HEADER = re.compile(r"^[ \t]*(?:from|to|cc|bcc|subject|date|sent|reply-to):[ \t]*\S", re.IGNORECASE)
-_QUOTED = re.compile(r"\"[^\"\n]+\"|“[^”\n]+”|«[^»\n]+»|„[^“”\n]+[“”]")
+# Each opening quote and the marks that close it.
+_CLOSERS: Final = {'"': '"', "“": "”", "«": "»", "„": "“”"}
 # A name's symbols are part of it (C++, C#, Node.js, evil.com); sentence punctuation is not.
 _TOKEN = re.compile(r"[^\W_]+(?:[+#]+|(?:[.'’@][^\W_]+)+)*")
 # Scripts written without spaces between words: Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar.
@@ -85,15 +88,17 @@ def quoted_ranges(text: str) -> list[tuple[int, int]]:
     found: list[tuple[int, int]] = []
     lines = _lines(text)
     fence: int | None = None
+    fence_mark = ""
     index = 0
     while index < len(lines):
         start, end, line = lines[index]
         if fence is not None:
-            if _FENCE.match(line):
+            closing = _CLOSING_FENCE.match(line)
+            if closing and closing.group(1)[0] == fence_mark[0] and len(closing.group(1)) >= len(fence_mark):
                 found.append((fence, end))
                 fence = None
-        elif _FENCE.match(line):
-            fence = start
+        elif opening := _FENCE.match(line):
+            fence, fence_mark = start, opening.group(1)
         elif _MAIL_MARKER.match(line) or (
             _HEADER.match(line) and index + 1 < len(lines) and _HEADER.match(lines[index + 1][2])
         ):
@@ -104,8 +109,35 @@ def quoted_ranges(text: str) -> list[tuple[int, int]]:
         index += 1
     if fence is not None:
         found.append((fence, len(text)))
-    found.extend(m.span() for m in _QUOTED.finditer(text) if len(m.group(0).split()) >= MIN_QUOTED_WORDS)
+    found.extend((s, e) for s, e in _quoted_spans(text) if len(_words(text[s:e])) >= MIN_QUOTED_WORDS)
     return _merged(found)
+
+
+def _quoted_spans(text: str) -> list[tuple[int, int]]:
+    """Each quote that opens and closes on one line, leftmost first, in one pass: an opening quote with no close
+    remembers where its line ends, so many unclosed ones never rescan the line."""
+    spans: list[tuple[int, int]] = []
+    next_close: dict[str, int] = {}  # opening quote -> its next closing mark, or the line's end when none
+    line_end = -1
+    at = 0
+    while at < len(text):
+        if at > line_end:
+            line_end = text.find("\n", at)
+            line_end = len(text) if line_end < 0 else line_end
+        closers = _CLOSERS.get(text[at])
+        if closers is not None:
+            close = next_close.get(text[at], -1)
+            if close <= at:
+                close = min(
+                    (found for mark in closers if (found := text.find(mark, at + 1, line_end)) >= 0), default=line_end
+                )
+                next_close[text[at]] = close
+            if at + 1 < close < line_end:
+                spans.append((at, close + 1))
+                at = close + 1
+                continue
+        at += 1
+    return spans
 
 
 def _merged(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
