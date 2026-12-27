@@ -411,8 +411,13 @@ _ENGINE = ("connectors/core/attributes", "modules/attributes", "modules/record_i
 
 
 def _salesforce_mentions(text: str) -> set[str]:
+    tree = ast.parse(text)
+    # A docstring may name Salesforce as an example; only code can branch on it.
+    docstrings = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
     out = set()
-    for node in ast.walk(ast.parse(text)):
+    for node in ast.walk(tree):
+        if id(node) in docstrings:
+            continue
         if isinstance(node, ast.Attribute) and node.attr == "SALESFORCE":
             out.add("SALESFORCE")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "salesforce" in node.value.lower():
@@ -430,7 +435,8 @@ def test_the_engine_gained_no_salesforce_branch() -> None:
 
 
 def test_the_salesforce_guard_catches_a_planted_branch() -> None:
-    planted = "import app.connectors.sources.salesforce\nif c == Connectors.SALESFORCE or c == 'salesforce':\n    pass\n"
+    planted = ('"""Salesforce is only an example here."""\nimport app.connectors.sources.salesforce\n'
+               "if c == Connectors.SALESFORCE or c == 'salesforce':\n    pass\n")
     assert _salesforce_mentions(planted) == {"SALESFORCE", "salesforce", "app.connectors.sources.salesforce"}
 
 
