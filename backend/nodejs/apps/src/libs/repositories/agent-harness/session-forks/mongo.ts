@@ -221,16 +221,14 @@ export const sourceMessages = async (
   rows: readonly object[],
   failures: ChatSessionDto['conversationErrors'],
 ): Promise<Pick<ForkSource, 'messages' | 'unchecked'>> => {
-  let unchecked = false;
-  const told = await withMemoryWord(orgId, rows).catch((error: unknown) => {
+  const messagesOf = (told: readonly object[]): ForkSourceMessage[] =>
+    told.map((row) => sourceMessage(row as Json, failures));
+  try {
+    return { messages: messagesOf(await withMemoryWord(orgId, rows)) };
+  } catch (error) {
     if (!(error instanceof CopyUncheckedError)) throw error;
-    unchecked = true;
-    return rows;
-  });
-  return {
-    messages: told.map((row) => sourceMessage(row as Json, failures)),
-    ...(unchecked && { unchecked: true as const }),
-  };
+    return { messages: messagesOf(rows), unchecked: true };
+  }
 };
 
 const citationIdAt = (

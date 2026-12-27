@@ -293,7 +293,7 @@ describe("another person's answer whose label names memories", () => {
         expect(await last()).to.equal('access_check_unavailable');
       });
 
-    it("a run whose journal can't be read leaves its answer unconfirmed, and what was given its text; no other of the chat", async () => {
+    it("a run whose journal can't be read leaves its answer unconfirmed, and what was given its text; none before it", async () => {
       old(naming());
       old(naming());
       const down = String(rows.at(-1)?.runId);
@@ -311,7 +311,11 @@ describe("another person's answer whose label names memories", () => {
           return false;
         },
       );
-      expect(reasons(await read(CAROL))).to.deep.equal(['open', 'access_check_unavailable', 'access_check_unavailable', 'open', 'no_access', 'no_access']);
+      const byRows = (await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never[], () => DANA, { sessionId: CHAT })) as unknown as Fields[];
+      const verdicts = reasons(byRows.filter((r) => r.messageType === 'bot_response'));
+      expect(verdicts).to.deep.equal(['open', 'access_check_unavailable', 'access_check_unavailable', 'open', 'no_longer_accessible', 'no_longer_accessible']);
+      // The page also holds back an answer that comes after one it can't confirm.
+      expect(reasons(await read(CAROL))).to.deep.equal(['open', 'access_check_unavailable', 'access_check_unavailable', 'access_check_unavailable', 'no_access', 'no_access']);
     });
 
     for (const [what, label] of [['not whole', { complete: false, sources: [] }], ['not to be read', { sources: 'x' }], ['whole', naming()]] as const)
