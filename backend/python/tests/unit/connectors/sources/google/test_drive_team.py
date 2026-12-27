@@ -2168,11 +2168,13 @@ class TestForeignSharedDrive:
 
     @pytest.mark.parametrize(("answers", "kept"), [
         ({"a": 403, "b": 403}, None), ({"a": 403, "b": 404}, False), ({"a": 404, "b": 404}, False), ({"a": 403, "b": 200}, True),
+        # "other" is no member of the drive: while there is somebody like that, only they answer for the audience.
+        ({"a": 404, "b": 404, "other": 403}, None), ({"a": 403, "b": 403, "other": 404}, False),
     ])
     async def test_a_foreign_drives_member_who_is_refused_does_not_speak_for_an_audience(
         self, connector, answers: dict, kept: bool | None,
     ) -> None:
-        """Everybody known of the audience is a stored member of the drive, and no grant names them."""
+        """"a" and "b" are stored members of the drive, and no grant names them."""
         from googleapiclient.errors import HttpError
 
         state = self._store(connector)
