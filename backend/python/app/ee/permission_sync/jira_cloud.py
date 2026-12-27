@@ -538,12 +538,14 @@ class JiraCloudPermissionsMixin:
                 if self._app_roles_forbidden and jira_email and f"user:{jira_email.lower()}" not in seen_holders:
                     # For a project with nothing stored: only the connected Jira account, never ORG.
                     seen_holders.add(f"user:{jira_email.lower()}")
-                    grant_permissions.append(Permission(
+                    fallback = Permission(
                         entity_type=EntityType.USER,
                         email=jira_email,
                         external_id=self._authenticated_jira_account_id,
                         type=PermissionType.READ,
-                    ))
+                    )
+                    self._refused_role_grants[project_key] = fallback
+                    grant_permissions.append(fallback)
             else:
                 self.logger.warning(
                     "Cannot resolve applicationRole '%s' for project %s — skipping",

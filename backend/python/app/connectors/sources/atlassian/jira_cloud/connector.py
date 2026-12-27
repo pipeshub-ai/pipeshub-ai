@@ -615,6 +615,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Keys of the projects whose scheme grants an application role the unread role list
         # could not map: their access list may be partial this sync.
         self._projects_naming_unread_roles: set[str] = set()
+        # Per project, the connected account's grant that stands in for a refused role list.
+        self._refused_role_grants: dict[str, Permission] = {}
         # The role list security levels apply: the one read this sync, or the last one kept (``roles_for_levels``).
         self._level_roles: dict[str, list[dict[str, Any]]] = {}
         # Members of each group (by id and name) and role (``<key>_<role id>``, ``<key>_projectLead``) read in full by the
@@ -1879,13 +1881,20 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             users = await processor.get_users_with_permission_to_node(stored.id, collection, raise_on_error=True)
         except Exception as e:
             raise StoredAccessReadError(f"Could not read the stored access of project {external_id}: {e}") from e
-        # The connected account is added for a project with nothing stored; elsewhere it only keeps what it had.
-        own_email = (self._authenticated_jira_email or "").lower()
-        if own_email and own_email not in {(u.email or "").lower() for u in users}:
-            permissions = [
-                p for p in permissions
-                if p.entity_type != EntityType.USER or (p.email or "").lower() != own_email
-            ]
+        # The connected account's fallback grant is for a project with nothing stored. Here it keeps the grant it had,
+        # also when Jira now hides its email: its stored link still holds the address.
+        fallback = self._refused_role_grants.get(group.short_name)
+        permissions = [p for p in permissions if p is not fallback]
+        own_id = self._authenticated_jira_account_id
+        own_emails = {(u.email or "").lower() for u in self._stored_app_users if own_id and u.source_user_id == own_id}
+        own_emails = (own_emails | {(self._authenticated_jira_email or "").lower()}) - {""}
+        own_stored = next((u.email for u in users if (u.email or "").lower() in own_emails), None)
+        if own_stored and not any(
+            p.entity_type == EntityType.USER and (p.email or "").lower() in own_emails for p in permissions
+        ):
+            permissions.append(Permission(
+                entity_type=EntityType.USER, email=own_stored, external_id=own_id, type=PermissionType.READ,
+            ))
         read = {p.external_id for p in permissions if p.entity_type == EntityType.GROUP}
         unread = [g.source_user_group_id for g in groups if g.source_user_group_id not in read]
         if unread:
@@ -2569,14 +2578,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     # Bookkeeping a full sync reads at its end; a link pass must leave it as it found it.
     _SYNC_STATE = (
         "_kept_unread_access", "kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
-        "_group_bulk_forbidden", "_app_roles_unread", "_projects_naming_unread_roles", "_app_roles_mapping",
+        "_group_bulk_forbidden", "_app_roles_unread", "_projects_naming_unread_roles", "_refused_role_grants",
+        "_app_roles_mapping",
         "_licensed_account_ids", "_app_roles_read",
     )
     user_link_steps = ("_link_users_groups_and_roles",)
     # What a read of the application roles sets: a confirming read is adopted only when it agrees.
     _ROLE_READ_STATE = (
         "_app_roles_mapping", "_app_roles_forbidden", "_app_roles_unread", "_app_roles_read",
-        "_projects_naming_unread_roles",
+        "_projects_naming_unread_roles", "_refused_role_grants",
     )
 
 
@@ -3049,6 +3059,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._app_roles_unread = False
         self._app_roles_read = False
         self._projects_naming_unread_roles = set()
+        self._refused_role_grants = {}
 
         try:
             response = await self._call_with_retry(

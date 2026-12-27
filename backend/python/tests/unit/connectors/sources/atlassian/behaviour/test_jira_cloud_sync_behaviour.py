@@ -55,6 +55,7 @@ from app.connectors.sources.atlassian.jira_cloud.connector import (
 )
 from app.connectors.utils.record_ids import new_record_id
 from app.models.entities import (
+    AppUser,
     FileRecord,
     Record,
     RecordGroup,
@@ -65,6 +66,7 @@ from app.models.entities import (
 from app.models.permission import EntityType
 from app.sources.client.jira.jira import JiraRESTClientViaToken
 from app.sources.external.jira.jira import JiraDataSource
+from tests.support.log_capture import assert_not_logged, logged_line
 
 CONNECTOR_ID = "jira-cloud-1"
 JIRA = f"/ex/jira/{CLOUD_ID}/rest/api/3"
@@ -2183,6 +2185,45 @@ class TestUnreadApplicationRoles:
 
         assert acl(site_db) == cut_down
 
+    async def test_the_jira_accounts_only_grant_stays_when_its_email_becomes_hidden_while_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(
+            {"type": "applicationRole", "parameter": "jira-software"}))
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        only = [("EntityType.USER", "me", "sync@acme.com")]
+        assert acl(site_db) == only
+
+        me = {"accountId": "me", "accountType": "atlassian", "active": True, "displayName": "Sync"}
+        api.on("GET", f"{JIRA}/users/search", lambda r: json_response([me] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        connector._authenticated_jira_email = None
+        site_db.get_all_app_users = AsyncMock(return_value=[AppUser(
+            app_name=Connectors.JIRA, connector_id=CONNECTOR_ID, source_user_id="me", email="sync@acme.com", full_name="Sync")])
+        await connector.run_sync()
+
+        assert acl(site_db) == only
+
+    async def test_a_grant_jira_names_for_the_jira_account_is_added_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        role = {"type": "applicationRole", "parameter": "jira-software"}
+        me = {"accountId": "me", "accountType": "atlassian", "active": True, "emailAddress": "sync@acme.com", "displayName": "Sync"}
+        api.on("GET", f"{JIRA}/users/search", lambda r: json_response([me] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(role))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert acl(site_db) == [("EntityType.GROUP", "grp-sw", None)]
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(role, {"type": "user", "parameter": "me"}))
+        await connector.run_sync()
+
+        assert acl(site_db) == [("EntityType.GROUP", "grp-sw", None), ("EntityType.USER", "me", "sync@acme.com")]
+
     @pytest.mark.parametrize("unread", ["user list", "stored groups"])
     async def test_a_forbidden_application_role_list_with_something_else_unread_changes_no_grant(
         self, api, site_db, checkpoints, search, monkeypatch, unread
@@ -2229,7 +2270,8 @@ class TestUnreadApplicationRoles:
                     and ("role" in (m := r.getMessage()) or "stored access" in m)]
         assert len(warnings) == 1, warnings
         assert "Administer Jira" in warnings[0]
-        assert "@" not in warnings[0], "no personal data"
+        line = logged_line(caplog.records, logging.WARNING, "Administer Jira")
+        assert_not_logged([line], "sync@acme.com", "ana@acme.com", "Ana")
         assert "Jira sync finished in part" in caplog.text
         await drain_notifications(connector)
         [notice] = [n for n in connector._notification_service.sent if "application roles" in n["title"]]
