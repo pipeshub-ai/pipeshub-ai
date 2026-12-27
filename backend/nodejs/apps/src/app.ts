@@ -118,7 +118,10 @@ import { KeyValueStoreService } from './libs/services/keyValueStore.service';
 import { getOrgRepository } from './libs/repositories/org';
 import type { SetupTokenService } from './modules/user_management/services/setup-token.service';
 import { withDeadline } from './modules/storage/utils/call-deadline';
-import { enforceDataEdition } from './libs/config/data-edition';
+import {
+  assertOpensDataEdition,
+  enforceDataEdition,
+} from './libs/config/data-edition';
 import {
   etcdCopiedEarlier,
   etcdNotCompared,
@@ -136,7 +139,7 @@ import {
   emptyInstallRefusal,
   emptyStartAccepted,
   printedCode,
-  claimEmptyStart,
+  acceptAtStart,
   waitForOtherStart,
   holdsNoSettings,
   isExistingInstall,
@@ -1832,7 +1835,7 @@ export class Application {
    * Must be called before initialize().
    */
   async preInitMigration(): Promise<void> {
-    appStart.env = process.env;
+    Object.assign(appStart, { env: process.env, mayMake: false });
     const logger = Logger.getInstance(loggerConfig);
     await loadPlugins();
     // The process monitor makes this check before it starts any service; a direct start of the API has only this one.
@@ -1871,6 +1874,10 @@ export class Application {
       },
     };
     const migration = new KVStoreMigrationService(migrationConfig);
+    // nothing is written, claimed or marked on a Redis whose stamp this build refuses
+    await assertOpensDataEdition(
+      KeyValueStoreService.getInstance(configurationManagerConfig),
+    );
 
     // An existing install whose Redis lacks its settings (libs/config/empty-redis-guard.ts) starts only after the copy
     // below has brought them, or on a printed code. The move code already accepts Redis as it is.
@@ -1888,8 +1895,13 @@ export class Application {
     // is saved from now on.
     if (lost && emptyStartAccepted(process.env)) {
       // used before the flag, so that no stop in between leaves a code that counts over a copy that never will
-      if (claimEmptyStart(process.env)) {
-        await migration.markCompleted();
+      if (
+        await acceptAtStart(
+          process.env,
+          () => holdsNoSettings(settings()),
+          () => migration.markCompleted(),
+        )
+      ) {
         logger.warn(
           'Starting with empty settings, as PIPESHUB_STORES_CHANGE accepts: enter connectors, AI models and mail settings again.',
         );
@@ -1946,8 +1958,10 @@ export class Application {
     // copy made without the namespace, must not lead a later start to copy etcd after all.
     if (declinesEtcd(process.env)) {
       try {
-        await this.startupRedisProvider();
-        await migration.markCompleted();
+        await acceptAtStart(process.env, stillLost, async () => {
+          await this.startupRedisProvider();
+          await migration.markCompleted();
+        });
       } catch (error) {
         throw new StoreRecordRefused(
           [

@@ -8,10 +8,13 @@ import path from 'path';
 import { Application } from '../../../src/app';
 import {
   appStart,
+  claimEmptyStart,
   emptyStartCode,
   OTHER_START_WAIT,
 } from '../../../src/libs/config/empty-redis-guard';
 import * as organisationsModule from '../../../src/libs/config/organisations';
+import { pendingMoveCode } from '../../../src/libs/config/store-record';
+import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
 import { KVStoreMigrationService } from '../../../src/libs/keyValueStore/migration/kvStoreMigration.service';
 import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import { MongoService } from '../../../src/libs/services/mongo.service';
@@ -66,9 +69,12 @@ describe('libs/config/empty-redis-guard: the printed code, by record, code set a
     sinon
       .stub(MongoService.prototype, 'initialize')
       .rejects(new Error('past the settings'));
-    sinon
-      .stub(Application.prototype as never, 'startupRedisProvider' as never)
-      .resolves(undefined as never);
+    (
+      sinon.stub(
+        Application.prototype as never,
+        'startupRedisProvider' as never,
+      ) as sinon.SinonStub
+    ).resolves();
     const migration = KVStoreMigrationService.prototype;
     sinon.stub(migration, 'redisNames').returns({
       prefix: 'pipeshub:kv:',
@@ -115,6 +121,86 @@ describe('libs/config/empty-redis-guard: the printed code, by record, code set a
     );
   };
 
+  // only the app's start takes a code, so that no other process leaves a code used and the copy flag unset
+  for (const [where, subdir] of [
+    ['a data directory', '.'],
+    ['no data directory', 'absent'],
+  ] as const)
+    it(`takes no code while loading, the entry gone since the start looked, with ${where}`, async () => {
+      process.env.PIPESHUB_DATA_DIR = path.join(dir, subdir);
+      const code = emptyStartCode(process.env);
+      process.env.PIPESHUB_STORES_CHANGE = code;
+      entry = 'there';
+      await new Application().preInitMigration();
+      entry = null;
+
+      const message = await said(ConfigService.getInstance().getJwtSecret());
+
+      expect(message).to.contain(`PIPESHUB_STORES_CHANGE=${code}`);
+      expect(entry).to.equal(null);
+      expect(emptyStartCode(process.env)).to.equal(code);
+      expect(await start()).to.equal('');
+      expect(entry).to.be.a('string');
+    });
+
+  it('asks again where the entry goes after a start that accepted the move', async () => {
+    fs.writeFileSync(
+      path.join(dir, 'stores.record'),
+      'format=1\nkey-value=etcd\n',
+    );
+    const code = pendingMoveCode(process.env);
+    process.env.PIPESHUB_STORES_CHANGE = code;
+    entry = 'there';
+    await new Application().preInitMigration();
+    entry = null;
+
+    const message = await said(ConfigService.getInstance().getJwtSecret());
+
+    expect(message).to.contain(`PIPESHUB_STORES_CHANGE=${code}`);
+    expect(entry).to.equal(null);
+    expect(await start()).to.equal('');
+    expect(entry).to.be.a('string');
+  });
+
+  it('gives a start nothing where another one uses the code first', async () => {
+    const code = emptyStartCode(process.env);
+    process.env.PIPESHUB_STORES_CHANGE = code;
+    const flag = KVStoreMigrationService.prototype
+      .markCompleted as unknown as sinon.SinonStub;
+    // the other start uses the code after this one has looked at it
+    (organisationsModule.countLiveOrganisations as sinon.SinonStub).resolves(1);
+    let reads = 0;
+    const store = KeyValueStoreService.getInstance({} as never);
+    const get = store.get.bind(store);
+    sinon.stub(store, 'get').callsFake(async (key: string) => {
+      if (key === '/services/secretKeys' && ++reads === 2)
+        claimEmptyStart({ ...process.env });
+      return get(key) as never;
+    });
+
+    const message = await start();
+
+    expect(reads).to.be.greaterThan(1);
+    expect(flag.called).to.equal(false);
+    expect(entry).to.equal(null);
+    expect(message).to.contain('was already used by a start');
+  });
+
+  it('has a tool wait for the start that has just used the code', async () => {
+    process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env);
+    claimEmptyStart({ ...process.env });
+    const theirs = EncryptionService.getInstance(
+      'aes-256-gcm',
+      'ab'.repeat(32),
+    ).encrypt(JSON.stringify({ jwtSecret: 'theirs' }));
+    let reads = 0;
+    (KeyValueStoreService.getInstance as sinon.SinonStub).returns({
+      get: async () => (++reads > 3 ? theirs : null),
+    });
+
+    expect(await ConfigService.getInstance().getJwtSecret()).to.equal('theirs');
+  });
+
   const records = { none: null, redis: 'redis', etcd: 'etcd' };
   const codes = {
     'no code': () => undefined,
@@ -134,6 +220,11 @@ describe('libs/config/empty-redis-guard: the printed code, by record, code set a
           if (value) process.env.PIPESHUB_STORES_CHANGE = value;
 
           let message = await caller();
+          // the record says etcd: an empty- code must not get round the move
+          if (keyValue === 'etcd' && set === 'the empty- code') {
+            expect(message).not.to.equal('');
+            expect(entry).to.equal(null);
+          }
           if (who === 'script') {
             expect(message).to.contain('Start the app first');
             expect(entry).to.equal(null);

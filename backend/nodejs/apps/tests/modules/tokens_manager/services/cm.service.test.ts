@@ -25,7 +25,7 @@ import {
 import { envGuard } from '../../../helpers/env-guard'
 import * as organisationsModule from '../../../../src/libs/config/organisations'
 import {
-  appStart, claimEmptyStart,
+  acceptAtStart, appStart, claimEmptyStart,
   emptyStartCode,
   OTHER_START_WAIT,
 } from '../../../../src/libs/config/empty-redis-guard'
@@ -1162,6 +1162,7 @@ describe('tokens_manager/services/cm.service', () => {
         delete process.env.PIPESHUB_STORES_CHANGE
         orgs = sinon.stub(organisationsModule, 'countLiveOrganisations').resolves(1)
         sinon.stub(appStart, 'env').value(process.env)
+        sinon.stub(appStart, 'mayMake').value(false)
         mockKvStore.get.resolves(null)
       })
 
@@ -1177,8 +1178,9 @@ describe('tokens_manager/services/cm.service', () => {
         expect(mockKvStore.compareAndSet.calledOnce).to.be.true
       })
 
-      it('makes it on the printed code', async () => {
+      it('makes it where the app’s start took the printed code', async () => {
         process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        await acceptAtStart(process.env, async () => true, async () => {})
         await configService.getJwtSecret()
         expect(mockKvStore.compareAndSet.calledOnce).to.be.true
       })
@@ -1203,6 +1205,7 @@ describe('tokens_manager/services/cm.service', () => {
           return true
         })
         try {
+          await acceptAtStart(process.env, async () => true, async () => {})
           await configService.getJwtSecret()
           await configService.getScopedJwtSecret()
           await configService.getCookieSecret()

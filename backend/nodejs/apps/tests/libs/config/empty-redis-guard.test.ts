@@ -58,13 +58,6 @@ describe('libs/config/empty-redis-guard', () => {
     }
   });
 
-  // the API's start claims it, and the entry is made later in the same process
-  it('lets the process that claimed the code go on using it', () => {
-    const first = accepting();
-    expect(claimEmptyStart(first)).to.be.true;
-    expect(claimEmptyStart(first)).to.be.true;
-  });
-
   it('gives the next code after that one is used too', () => {
     const codes = new Set<string>();
     for (let i = 0; i < 3; i++) {

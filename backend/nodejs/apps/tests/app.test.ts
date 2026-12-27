@@ -1882,7 +1882,8 @@ describe('Application', () => {
       orgs = sandbox.stub(organisationsModule, 'countLiveOrganisations').resolves(1);
       setAside = [];
       settings = {
-        get: async () => entry,
+        // no edition stamp; `entry` stands for every other key
+        get: async (key: string) => (key === '/system/dataEdition' ? null : entry),
         listKeysInDirectory: async () => setAside,
         connect: async () => {},
       };
@@ -2462,7 +2463,7 @@ describe('Application', () => {
           sandbox.stub(KeyValueStoreService.prototype as any, 'sleep').resolves();
           sandbox.stub(KeyValueStoreFactory, 'createStore').returns({
             healthCheck: async () => refusals-- <= 0,
-            getKey: async () => 'stored',
+            getKey: async (key: string) => (key === '/system/dataEdition' ? null : 'stored'),
           } as any);
           const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
           proto.redisProvider.callsFake(() => ({
@@ -3026,7 +3027,7 @@ describe('Application', () => {
       sandbox.stub(proto, 'isMigrationCompleted').resolves(false);
       sandbox.stub(proto, 'isCopyUnfinished').resolves(false);
       sandbox.stub(KeyValueStoreService, 'getInstance').returns({
-        get: async () => 'stored',
+        get: async (key: string) => (key === '/system/dataEdition' ? null : 'stored'),
         connect: async () => {},
       } as any);
     });

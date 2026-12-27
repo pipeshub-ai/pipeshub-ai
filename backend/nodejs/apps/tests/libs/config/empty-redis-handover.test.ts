@@ -49,9 +49,12 @@ describe('libs/config/empty-redis-guard at the hand-over from etcd', () => {
       prefix: 'pipeshub:kv:',
       key: (name: string) => `pipeshub:kv:${name}`,
     } as never);
-    sinon
-      .stub(Application.prototype as never, 'startupRedisProvider' as never)
-      .resolves(undefined as never);
+    (
+      sinon.stub(
+        Application.prototype as never,
+        'startupRedisProvider' as never,
+      ) as sinon.SinonStub
+    ).resolves();
     settings = {
       connect: async () => {},
       get: async () => null as string | null,
@@ -112,6 +115,26 @@ describe('libs/config/empty-redis-guard at the hand-over from etcd', () => {
     expect(fs.readFileSync(record(), 'utf8')).to.equal(
       'format=1\nkey-value=etcd\n',
     );
+  });
+
+  it('writes, claims and marks nothing where the edition stamp refuses this build', async () => {
+    fs.writeFileSync(record(), 'format=1\nkey-value=redis\n');
+    const code = emptyStartCode(process.env);
+    process.env.PIPESHUB_STORES_CHANGE = code;
+    const marked = sinon
+      .stub(KVStoreMigrationService.prototype, 'markCompleted')
+      .resolves();
+    settings.get = async (key: string) =>
+      key === '/system/dataEdition' ? 'another' : null;
+
+    const message = await new Application().preInitMigration().then(
+      () => '',
+      (error: Error) => error.message,
+    );
+
+    expect(message).to.contain('this build is the');
+    expect(marked.called).to.be.false;
+    expect(emptyStartCode(process.env)).to.equal(code);
   });
 
   // a stop after the flag and before the claim would leave a code that still counts and an etcd never copied

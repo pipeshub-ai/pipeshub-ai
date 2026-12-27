@@ -31,10 +31,13 @@ interface Settings {
 }
 
 /**
- * The environment of the app's own start (preInitMigration), the only caller that may make the entry of an existing
- * install: it alone can go on to copy etcd or record the move a code accepts.
+ * What this process's own start settled. Only the app's start (preInitMigration) sets it: it alone can copy etcd and
+ * mark the copy done, so no other caller takes a code or makes the entry of an existing install.
  */
-export const appStart: { env?: NodeJS.ProcessEnv } = {};
+export const appStart = {
+  env: undefined as NodeJS.ProcessEnv | undefined,
+  mayMake: false,
+};
 
 /**
  * Whether the settings store lacks the entry. Its value is not looked at: `recover regenerate` leaves an empty one to
@@ -43,11 +46,6 @@ export const appStart: { env?: NodeJS.ProcessEnv } = {};
 export async function holdsNoSettings(store: Settings): Promise<boolean> {
   return ((await store.get<string>(configPaths.secretKeys)) ?? null) === null;
 }
-
-// The claim file each process has made: it claims before it marks a copy done, and makes the entry later
-const claimedHere: { env: NodeJS.ProcessEnv; file: string }[] = [];
-const claimedByThis = (env: NodeJS.ProcessEnv, file: string): boolean =>
-  claimedHere.some((c) => c.env === env && c.file === file);
 
 // A code is used by making a file named after it, which only one process of those sharing the directory can do
 const claimFile = (env: NodeJS.ProcessEnv, code: string): string =>
@@ -88,7 +86,7 @@ export const emptyStartCode = (env: NodeJS.ProcessEnv): string =>
  * move to Redis (declinesEtcd), else an empty- code.
  */
 const moveDecides = (env: NodeJS.ProcessEnv): boolean =>
-  etcdCopy(env) === 'required';
+  etcdCopy(env) === 'required' || declinesEtcd(env);
 
 /** The code a refusal prints for the next start to accept. */
 export const printedCode = (env: NodeJS.ProcessEnv): string =>
@@ -114,20 +112,17 @@ export async function waitForOtherStart(
 
 /**
  * Uses the code that is set, before anything is made under it: a start that stops in between asks for a new one.
- * False where no accepted code is set, or another process used it first; true again for the process that claimed it.
- * Without a data directory there is nothing to count on, and the code holds while it is set.
+ * False where no accepted code is set, or another process used it first. Without a data directory there is nothing to
+ * count on, and the code holds while it is set.
  */
 export function claimEmptyStart(env: NodeJS.ProcessEnv): boolean {
   const code = env[CHANGE_ENV]?.trim();
-  if (code !== undefined && claimedByThis(env, claimFile(env, code)))
-    return true;
   if (code === undefined || !emptyStartAccepted(env)) return false;
   const dir = path.dirname(recordPath(env));
   if (!fs.existsSync(dir)) return true;
   try {
     fs.closeSync(fs.openSync(claimFile(env, code), 'wx'));
     syncDirectory(dir);
-    claimedHere.push({ env, file: claimFile(env, code) });
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
@@ -141,10 +136,27 @@ export function claimEmptyStart(env: NodeJS.ProcessEnv): boolean {
   }
 }
 
-/** Ends what this process's claim lets it make: the next missing entry is asked about again. */
+/**
+ * For the app's start: takes what the code set accepts, marking the copy from etcd as done in the same act, and lets
+ * this process make the entry if it is missing now: one that goes away later is asked about. False where no accepted
+ * code is set, or another process used it first.
+ */
+export async function acceptAtStart(
+  env: NodeJS.ProcessEnv,
+  lacksEntry: () => Promise<boolean>,
+  markDone: () => Promise<void>,
+): Promise<boolean> {
+  const missing = await lacksEntry();
+  if (!declinesEtcd(env) && !claimEmptyStart(env)) return false;
+  await markDone();
+  appStart.env = env;
+  appStart.mayMake = missing;
+  return true;
+}
+
+/** Ends what the start was given: the next missing entry is asked about again. */
 export function endEmptyStart(env: NodeJS.ProcessEnv): void {
-  for (let i = claimedHere.length - 1; i >= 0; i--)
-    if (claimedHere[i]?.env === env) claimedHere.splice(i, 1);
+  if (appStart.env === env) appStart.mayMake = false;
 }
 
 /** Whether the document store holds an organisation. Throws the refusal for a store that cannot be asked. */
@@ -229,18 +241,21 @@ const startTheAppFirst = (env: NodeJS.ProcessEnv): StoreRecordRefused =>
     ].join('\n'),
   );
 
+/** Why a missing entry is not made here. */
+export const settingsRefusal = (env: NodeJS.ProcessEnv): StoreRecordRefused =>
+  appStart.env === env ? emptyInstallRefusal(env) : startTheAppFirst(env);
+
 /**
- * Refuses to make the entry from nothing for an existing install, unless this is the app's start and a printed code
- * accepts an empty one. False where the start that used that code has made it meanwhile, so there is nothing to make.
+ * Refuses to make the entry from nothing for an existing install, unless the app's start took a code for it. A code set
+ * now is not taken here: the next start takes it. False where the start that used a code has made the entry meanwhile.
  */
 export async function assertMayCreateSettings(
   env: NodeJS.ProcessEnv,
   store: Settings,
 ): Promise<boolean> {
-  const starting = appStart.env === env;
-  if (starting && (declinesEtcd(env) || claimEmptyStart(env))) return true;
+  if (appStart.env === env && appStart.mayMake) return true;
   await waitForOtherStart(env, store);
   if (!(await holdsNoSettings(store))) return false;
   if (!(await isExistingInstall(env))) return true;
-  throw starting ? emptyInstallRefusal(env) : startTheAppFirst(env);
+  throw settingsRefusal(env);
 }

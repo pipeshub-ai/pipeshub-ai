@@ -21,7 +21,7 @@ import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 
 import {
   assertMayCreateSettings,
-  emptyInstallRefusal,
+  settingsRefusal,
   endEmptyStart,
   holdsNoSettings,
 } from '../../../libs/config/empty-redis-guard';
@@ -746,7 +746,7 @@ export class ConfigService {
         configPaths.secretKeys,
         (current, present) => {
           // only a key that is not there is missing, as the guard counts it
-          if (!present && !mayMake) throw emptyInstallRefusal(process.env);
+          if (!present && !mayMake) throw settingsRefusal(process.env);
           const parsedKeys: Record<string, string> = { ...(current ?? {}) };
           let dirty = this.applySigningSecretsRotation(parsedKeys);
           if (!parsedKeys[field]) {

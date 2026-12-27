@@ -928,6 +928,14 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.error).not.to.contain('to true')
     })
 
+    it('names no kind of code where keeping Redis would leave it without the signing secrets', async () => {
+      const result = await start(new Map([[a, 'other']]), { '/a': '1', '/services/secretKeys': 's' }).migrate({
+        requires: '/services/secretKeys',
+      })
+      expect(result.error).to.contain('Redis has no /services/secretKeys').and.contain('PIPESHUB_STORES_CHANGE code')
+      expect(result.error).not.to.contain('empty-')
+    })
+
     it('stops reading etcd at its first failure while writing, and names every key left', async () => {
       let reads = 0
       const result = await start(new Map(), { '/a': '1', '/b': '2', '/c': '3' }, {

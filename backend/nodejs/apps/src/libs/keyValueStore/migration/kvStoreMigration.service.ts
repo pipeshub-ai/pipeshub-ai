@@ -167,7 +167,7 @@ export function unfinishedCopyMessage(
   return [
     `PipesHub will not start: a copy of the settings from etcd to Redis was started and not finished, so Redis (${prefix})`,
     'may hold only a part of them.',
-    // one way on: without /services/secretKeys the flag alone would not start the app, the empty-store code does both
+    // one way on: without /services/secretKeys the flag alone would not start the app, the printed code does both
     ...(emptyCode
       ? [
           'It also has no /services/secretKeys, so what it holds cannot be run on as it is.',
@@ -708,7 +708,7 @@ export class KVStoreMigrationService {
             // `requires` is set where the install has no settings yet: keeping Redis as it is would not start it
             ...(requires !== undefined && missing.includes(requires)
               ? [
-                  `Redis has no ${requires}: keeping Redis, the app then asks for a PIPESHUB_STORES_CHANGE=empty- code.`,
+                  `Redis has no ${requires}: keeping Redis, the app then stops and prints the PIPESHUB_STORES_CHANGE code to set.`,
                 ]
               : []),
           ],
