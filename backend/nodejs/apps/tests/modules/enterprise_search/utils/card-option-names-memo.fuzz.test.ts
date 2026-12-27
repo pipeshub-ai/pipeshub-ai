@@ -164,6 +164,7 @@ describe(`named end-of-turn render after model history, same memo (seed ${SEED},
         { userId: USER, orgId: ORG },
         messages,
         memo,
+        { agentKey: undefined, ownerId: USER },
       );
       const ctx = () => `seed ${SEED} turn ${t}`;
       expect(

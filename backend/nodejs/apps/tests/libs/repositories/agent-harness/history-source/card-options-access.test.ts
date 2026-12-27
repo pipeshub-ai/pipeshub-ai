@@ -77,7 +77,7 @@ const stubAccess = (readable: string[] | 'down') =>
   })
 const kernelHistory = async (messages: any[]) => {
   const memo = newReadable()
-  const kept = await historyForModel(appConfig, { userId: OWNER, orgId: ORG }, messages, memo)
+  const kept = await historyForModel(appConfig, { userId: OWNER, orgId: ORG }, messages, memo, { agentKey: undefined, ownerId: OWNER })
   return formatPreviousConversations(kept as any, historyCardAccess(memo))
 }
 const durableHistory = (messages: any[]) => messages.map((m) => asHistory(m))

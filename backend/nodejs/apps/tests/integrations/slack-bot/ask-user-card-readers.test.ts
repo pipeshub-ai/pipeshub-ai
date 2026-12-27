@@ -191,6 +191,7 @@ describe('Slack card of records, per reader, from the end-of-turn conversation',
       { userId: ALICE, orgId: ORG },
       earlier as any,
       known,
+      { agentKey: undefined, ownerId: ALICE },
     );
     const live = coerceAskUserQuestionEvent({
       status: 'success',

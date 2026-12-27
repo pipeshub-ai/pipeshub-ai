@@ -114,7 +114,7 @@ describe('names of the records a card offers, rendered per reader', () => {
 
   it('model history is never given names: one access call, and it shows none', async () => {
     const check = stubCheck({ accessible: ['rec-a', 'rec-b'], names: { 'rec-a': NAME_A, 'rec-b': NAME_B } })
-    const kept = await historyForModel(appConfig, { userId: OWNER, orgId: ORG }, conversation(), newReadable())
+    const kept = await historyForModel(appConfig, { userId: OWNER, orgId: ORG }, conversation(), newReadable(), { agentKey: undefined, ownerId: OWNER })
     expect(JSON.stringify(kept)).to.not.match(/Plan for the/)
     expect(check.callCount).to.equal(1)
   })

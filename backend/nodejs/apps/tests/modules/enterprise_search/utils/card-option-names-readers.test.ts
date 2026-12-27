@@ -235,6 +235,7 @@ describe('card option names: each reader, each render', () => {
       { userId: ALICE, orgId: ORG },
       conv,
       memo,
+      { agentKey: undefined, ownerId: ALICE },
     );
     expect(calls).to.have.length(1);
     noName(hist);
@@ -249,6 +250,7 @@ describe('card option names: each reader, each render', () => {
       { userId: ALICE, orgId: ORG },
       convo(),
       known,
+      { agentKey: undefined, ownerId: ALICE },
     );
     const end = await redactConversationFor(
       appConfig,
@@ -396,6 +398,7 @@ describe('card option names: each reader, each render', () => {
       { userId: ALICE, orgId: ORG },
       withReply,
       newReadable(),
+      { agentKey: undefined, ownerId: ALICE },
     );
     noName(hist);
   });
@@ -446,6 +449,7 @@ describe('card option names: each reader, each render', () => {
         { userId: ALICE, orgId: ORG },
         msgs,
         newReadable(),
+        { agentKey: undefined, ownerId: ALICE },
       ),
     );
   });

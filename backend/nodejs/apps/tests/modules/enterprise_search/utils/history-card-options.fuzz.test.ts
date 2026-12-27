@@ -185,7 +185,7 @@ describe('card options that name records never reach a model or a view as a titl
       const unreadable = world.down ? world.recordIds : world.lostIds
       for (const [name, rows] of [['stored', world.stored], ['as an old client wrote them', world.raw]] as const) {
         const memo = newReadable()
-        const kept = await historyForModel(appConfig, { userId: OWNER, orgId: ORG }, rows, memo)
+        const kept = await historyForModel(appConfig, { userId: OWNER, orgId: ORG }, rows, memo, { agentKey: undefined, ownerId: OWNER })
         const live = JSON.stringify(formatPreviousConversations(kept as any, historyCardAccess(memo)))
         expect(leaked(live, world.recordTitles), `live route model history (${name})`).to.deep.equal([])
         expect(leaked(live, unreadable), `live route model history, unreadable records (${name})`).to.deep.equal([])

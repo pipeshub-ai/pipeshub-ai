@@ -82,7 +82,7 @@ const stubAccessBy = (byUser: Record<string, string[] | 'down'>, delayMs: Record
 }
 const kernel = async (messages: any[], userId = OWNER, orgId = ORG) => {
   const memo = newReadable()
-  const kept = await historyForModel(appConfig, { userId, orgId }, messages, memo)
+  const kept = await historyForModel(appConfig, { userId, orgId }, messages, memo, { agentKey: undefined, ownerId: userId })
   return formatPreviousConversations(kept as any, historyCardAccess(memo))
 }
 const durable = (messages: any[]) => messages.map((m) => asHistory(m))
@@ -169,7 +169,7 @@ describe('card options that name a record, in model history and the reader view,
     it('a memo handed to another history is still only the set its own check filled', async () => {
       stubAccessBy({ [OTHER]: [LOST, 'rec-ok'] })
       const memo = newReadable()
-      await historyForModel(appConfig, { userId: OTHER, orgId: ORG }, turn(stamped(card)), memo)
+      await historyForModel(appConfig, { userId: OTHER, orgId: ORG }, turn(stamped(card)), memo, { agentKey: undefined, ownerId: OTHER })
       // A memo is a plain object: only the call sites keep memos apart (`history-paths.guard.test.ts`).
       const reused = wire(formatPreviousConversations(turn(stamped(card)) as any, historyCardAccess(memo)))
       expect(reused).to.contain(LOST)

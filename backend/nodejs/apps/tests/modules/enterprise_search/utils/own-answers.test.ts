@@ -1,4 +1,5 @@
 import 'reflect-metadata'
+import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
@@ -565,10 +566,10 @@ describe("the harness's checks of a person's own answers", () => {
 
               const page = await redactMessagesFor(appConfig, viewer, stored(false), (m) => rowAuthorOf(m as never, messageActor(m as never, DANA)), { whole: true })
               const shown = answersIn(page.filter((m) => (m as { answerHidden?: unknown }).answerHidden === undefined))
-              const off = answersIn(formatPreviousConversations((await historyForModel(appConfig, viewer, stored(true), undefined, { agentKey: undefined, ownerId: DANA })) as never) as never)
+              const off = answersIn(formatPreviousConversations((await historyForModel(appConfig, viewer, stored(true), undefined, { agentKey: undefined, ownerId: DANA })) as never, NO_RECORD_OPTIONS) as never)
               const checked = await check()
               // An ordinary turn is given the chat as it is, another sender's turns as stubs.
-              const on = answersIn((checked?.withheld?.turns ?? formatPreviousConversations(stored(true))) as never)
+              const on = answersIn((checked?.withheld?.turns ?? formatPreviousConversations(stored(true), NO_RECORD_OPTIONS)) as never)
 
               // An answer from before one said what its run read is judged by what it cites, for every reader: the page
               // shows this one. To the model it is another person's turn, with the harness on and off.

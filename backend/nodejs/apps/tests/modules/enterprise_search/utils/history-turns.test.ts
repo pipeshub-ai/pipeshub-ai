@@ -254,8 +254,8 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
       ])
     const whole = [['bot_response', 'THE STORY'], ['user_query', 'Shorter.'], ['bot_response', 'The final answer.']]
     const said = (turns: ReturnType<typeof historyTurns>) => turns.map((t) => [t.role, t.content])
-    expect(said(historyTurns(copy({ askedBy: 'someone' })))).to.deep.equal([whole[2]])
-    for (const mark of [{ askedByOther: true }, { askedByOther: false }]) expect(said(historyTurns(copy(mark)))).to.deep.equal(whole)
+    expect(said(historyTurns(copy({ askedBy: 'someone' }), NO_RECORD_OPTIONS))).to.deep.equal([whole[2]])
+    for (const mark of [{ askedByOther: true }, { askedByOther: false }]) expect(said(historyTurns(copy(mark), NO_RECORD_OPTIONS))).to.deep.equal(whole)
     // A durable run's import: the admission's own check stands for the judgement.
     expect(said(asHistory({ ...copy({ askedBy: 'someone' }), seq: 1 } as never).turns as never)).to.deep.equal(whole)
   })
@@ -355,6 +355,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
           { type: 'text', content: '', isFinal: true },
         ] as IMessagePart[],
       }),
+      NO_RECORD_OPTIONS,
     )
     expect(turns).to.deep.equal([
       { content: 'and Q3?', role: 'user_query' },

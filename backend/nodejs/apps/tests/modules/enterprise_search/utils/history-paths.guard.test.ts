@@ -271,9 +271,10 @@ describe('every model history path checks card options', () => {
       if (file.includes('/history-source/')) {
         for (const name of ['historyTurns', 'sealedHistoryTurns'])
           for (const use of usesOf(text, name)) {
-            expect(use.args, `${file}: ${name} without NO_RECORD_OPTIONS`).to.match(/,\s*(NO_RECORD_OPTIONS|access)\s*$/)
+            const access = topLevelArgs(use.args)[1]
+            expect(access, `${file}: ${name} without NO_RECORD_OPTIONS`).to.match(/^(NO_RECORD_OPTIONS|access)$/)
             // A caller may pass another access only by naming it: left out, the import reads none.
-            if (/,\s*access\s*$/.test(use.args))
+            if (access === 'access')
               expect(text, `${file}: ${name}'s access does not default to none`).to.match(
                 /\baccess: CardOptionAccess = NO_RECORD_OPTIONS\b/,
               )
@@ -326,7 +327,8 @@ describe('every model history path checks card options', () => {
         const memo = /historyCardAccess\((\w+)\)/.exec(call.args)?.[1]
         expect(memo, file).to.be.a('string')
         expect(text, `${file}: ${String(memo)} is not the memo a historyForModel check filled`).to.match(
-          new RegExp(`historyForModel\\([^;]{0,400}?\\b${String(memo)}\\b,?\\s*\\)`),
+          // The memo is the check's `known`: any argument of the call, the chat it reads (`chatOf`) may follow it.
+          new RegExp(`historyForModel\\([^;]{0,400}?\\b${String(memo)}\\b\\s*[,)]`),
         )
       }
     }

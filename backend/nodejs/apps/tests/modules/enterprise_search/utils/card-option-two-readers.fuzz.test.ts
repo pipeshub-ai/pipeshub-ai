@@ -223,7 +223,7 @@ describe(`card options, two readers, generated chats (FUZZ_SEED=${SEED}, FUZZ_N=
         else if (aliceText.includes(rec) && !readableFor(ALICE, rec)) failures.push(`${tag} Alice's model history offers ${rec}`);
         else if (aliceText.includes(rec)) aliceModelOptions += 1;
       }
-      const history = await historyForModel(appConfig, alice, rows, newReadable());
+      const history = await historyForModel(appConfig, alice, rows, newReadable(), { agentKey: undefined, ownerId: alice.userId });
       if (RECS.some((x) => JSON.stringify(history).includes(TITLE(x)) && !rows.some((m) => m.content.includes(TITLE(x)))))
         failures.push(`${tag} Alice's stored history names a card option`);
     }

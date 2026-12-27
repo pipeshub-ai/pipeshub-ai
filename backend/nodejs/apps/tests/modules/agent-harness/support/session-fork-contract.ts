@@ -7,6 +7,7 @@
  * PostgreSQL (`session-forks.pg.itest.ts`).
  */
 import { expect } from 'chai';
+import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 import { Types } from 'mongoose';
 import { HarnessConflictError, HarnessNotFoundError, HarnessUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution';
@@ -1066,7 +1067,7 @@ export function describeSessionForkContract<Tx>(
           const copyOf = async (who: string) => {
             const messages = await world.backend.messages((await forkAs(world, s, who)).sessionId);
             // What the copy's next run is given of it.
-            const history = ownerHistoryTurns(messages.flatMap((m) => sealedHistoryTurns(m as never)));
+            const history = ownerHistoryTurns(messages.flatMap((m) => sealedHistoryTurns(m as never, NO_RECORD_OPTIONS)));
             return { contents: messages.map((m) => (m.foreignTurn ? 'stub' : m.content)), all: JSON.stringify([messages, history]), history: JSON.stringify(history) };
           };
           const bobs = await copyOf(bob);
