@@ -150,6 +150,12 @@ def test_values_come_from_the_issue_listing_payload() -> None:
 # ---------------------------------------------------------------- the paged definitions pass
 
 
+def _page(items: list[Any], *, more: bool) -> MagicMock:
+    res = ok_response(items)
+    res.has_next_page = more
+    return res
+
+
 async def test_every_page_of_labels_is_read_with_no_cap() -> None:
     pages = {1: [_label(i, f"l{i}") for i in range(LABELS_PAGE_SIZE)],
              2: [_label(1000 + i, f"m{i}") for i in range(LABELS_PAGE_SIZE)],
@@ -158,23 +164,31 @@ async def test_every_page_of_labels_is_read_with_no_cap() -> None:
 
     async def page(n: int) -> MagicMock:
         asked.append(n)
-        return ok_response([SimpleNamespace(_rawData=x) for x in pages[n]])
+        return _page([SimpleNamespace(_rawData=x) for x in pages[n]], more=n < 3)
 
     labels = await read_repository_labels(page)
     assert asked == [1, 2, 3]
     assert len(labels) == 2 * LABELS_PAGE_SIZE + 1 and labels[-1]["name"] == "last"
 
 
-async def test_a_full_last_page_is_followed_by_one_empty_page() -> None:
-    async def page(n: int) -> MagicMock:
-        return ok_response([_label(i, f"l{i}") for i in range(LABELS_PAGE_SIZE)] if n == 1 else [])
+async def test_the_next_link_not_the_page_size_decides_whether_to_read_on() -> None:
+    """GitHub documents ``Link: rel="next"`` as the sign of a further page, so a short page that links one is read on
+    and a full page that links none is the last."""
+    asked: list[int] = []
 
-    assert len(await read_repository_labels(page)) == LABELS_PAGE_SIZE
+    async def page(n: int) -> MagicMock:
+        asked.append(n)
+        if n == 1:
+            return _page([_label(1, "a")], more=True)
+        return _page([_label(i, f"l{i}") for i in range(10, 10 + LABELS_PAGE_SIZE)], more=False)
+
+    assert len(await read_repository_labels(page)) == 1 + LABELS_PAGE_SIZE
+    assert asked == [1, 2]
 
 
 async def test_a_page_that_failed_refuses_the_whole_list() -> None:
     async def page(n: int) -> MagicMock:
-        return ok_response([_label(i, "x") for i in range(LABELS_PAGE_SIZE)]) if n == 1 else failed_response("boom", 502)
+        return _page([_label(i, "x") for i in range(LABELS_PAGE_SIZE)], more=True) if n == 1 else failed_response("boom", 502)
 
     with pytest.raises(LabelsUnread):
         await read_repository_labels(page)
@@ -268,6 +282,9 @@ async def test_values_wait_for_the_record_schema_switch(monkeypatch: pytest.Monk
     assert labels.values(repo, payload) == {f"{CONNECTOR}/{KIND}:901": ["11"]}
     # A repository whose labels were not read this run leaves what its issues hold.
     assert labels.values(make_repo(repo_id=999, name="other"), payload) is None
+    # A label given only by name (the issue schema allows a string) leaves what the issue holds.
+    assert labels.values(repo, {"labels": [_label(11, "bug"), "bug"]}) is None
+    assert SOURCE.plain_value("bug") is None
     labels.reset()
     assert labels.values(repo, payload) is None
 

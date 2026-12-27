@@ -1064,6 +1064,7 @@ class GitHubAsyncDataSource:
             return GitHubResponse(
                 success=True, data=_wrap(batch if isinstance(batch, list) else []),
                 next_cursor=_next_cursor(response.headers.get("link", "")),
+                has_next_page=bool(_LINK_NEXT_RE.search(response.headers.get("link", "") or "")),
             )
         except Exception as e:
             return self._err(e)

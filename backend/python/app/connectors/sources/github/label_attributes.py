@@ -93,6 +93,6 @@ class LabelAttributes:
         if not entities.SOURCE_ATTRIBUTES_WRITE or self.found is None:
             return None
         definition = self.found.fetched.get(str(repo.id))
-        if definition is None:
+        if definition is None or not issue_labels.labels_readable(issue_payload):
             return None
         return self.kit().values(issue_labels.issue_record(repo.id, issue_payload), {str(repo.id): definition})

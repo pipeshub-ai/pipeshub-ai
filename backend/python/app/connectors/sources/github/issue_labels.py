@@ -63,10 +63,9 @@ class GitHubLabelsSource(AttributeSource):
         )
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
-        if isinstance(raw, dict):
-            option = _option(raw)
-            return option[0] if option else None
-        return None if raw in (None, "") else str(raw)
+        # The issue schema allows a label as a bare name string; a name is not the id the options are keyed by.
+        option = _option(raw)
+        return option[0] if option else None
 
     def field_order(self, field_id: str) -> tuple[Any, ...]:
         # By repository id, so a repository added later never pushes out of the fetched window one already kept.
@@ -99,13 +98,21 @@ def issue_record(repo_id: object, issue_payload: Mapping[str, Any]) -> dict[str,
     return {"repository_id": str(repo_id), "labels": labels if isinstance(labels, list) else []}
 
 
+def labels_readable(issue_payload: Mapping[str, Any]) -> bool:
+    """Whether every label on the issue carries its id. A label given only as a name cannot be stored, and storing
+    the rest would read as the issue not holding it."""
+    labels = issue_payload.get("labels")
+    return labels is None or (isinstance(labels, list) and all(_option(x) is not None for x in labels))
+
+
 class LabelsUnread(Exception):
     """A page of a repository's labels could not be read: its attribute would be saved short."""
 
 
 async def read_repository_labels(list_page: Callable[[int], Awaitable[Any]]) -> list[Mapping[str, Any]]:
-    """Every label of one repository, page by page with no cap. ``list_page(page)`` answers a ``GitHubResponse``.
-    A page that failed or is not a list of objects raises, since a short list would drop labels the repository has."""
+    """Every label of one repository, page by page with no cap, for as long as GitHub links a next page.
+    ``list_page(page)`` answers a ``GitHubResponse``. A page that failed or is not a list of objects raises, since a
+    short list would drop labels the repository has."""
     pages: list[object] = []
     page = 1
     while True:
@@ -114,7 +121,7 @@ async def read_repository_labels(list_page: Callable[[int], Awaitable[Any]]) -> 
             raise LabelsUnread(res.status_code)
         batch = [getattr(x, "_rawData", x) for x in res.data] if isinstance(res.data, list) else res.data
         pages.append(batch)
-        if not isinstance(batch, list) or len(batch) < LABELS_PAGE_SIZE:
+        if not isinstance(batch, list) or not batch or res.has_next_page is not True:
             break
         page += 1
     return read_definitions(pages)
