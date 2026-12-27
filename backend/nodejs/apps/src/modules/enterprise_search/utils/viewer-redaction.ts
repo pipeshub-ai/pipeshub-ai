@@ -334,8 +334,11 @@ export interface Readable {
   asAgents?: Map<string, Readable>;
   /** What the check of its label (`labelVerdicts`) said of an answer already asked about in this read, by its id. */
   byLabel?: Map<string, HiddenMarker | null>;
-  /** A run's journal, or the chats an answer's memories were learned in, gave no answer in this read (`labelVerdicts`). */
-  memoriesUnread?: true;
+  /**
+   * The store gave no answer to something this read asked: a run's journal, the chats an answer's memories were learned
+   * in, or the rows before those read. What that left hidden may be shown later.
+   */
+  storeUnread?: true;
   /** The answers of others that may rest on a memory nothing names (`MemoryDoubt`), by id; '' for one asked and in no doubt. */
   memoryDoubts?: Map<string, MemoryDoubt | ''>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
@@ -1478,7 +1481,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
   }
   for (const [sessionId, answers] of chats) {
     const noteFailed = (error: unknown): void => {
-      if (known) known.memoriesUnread = true;
+      if (known) known.storeUnread = true;
       logger.warn('conversation.answer_label_check_failed', {
         org_id: viewer.orgId,
         session_id: sessionId,

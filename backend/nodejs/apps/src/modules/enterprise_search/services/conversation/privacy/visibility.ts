@@ -7827,6 +7827,10 @@ async function hiddenBefore(
   },
 ): Promise<HiddenEarlier | undefined> {
   const unknown: HiddenEarlier = { verdict: 'unchecked', bySource: false };
+  const unread = (): HiddenEarlier => {
+    ctx.known.storeUnread = true;
+    return unknown;
+  };
   const deadline =
     ctx.known.deadline ??
     Date.now() + (ctx.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS);
@@ -7851,7 +7855,7 @@ async function hiddenBefore(
         ].filter((row) => placeOf(row) !== undefined),
       ];
     } catch {
-      return unknown;
+      return unread();
     }
   }
   const upTo =
@@ -7872,7 +7876,7 @@ async function hiddenBefore(
       ctx.deps.rowsUpTo(viewer.orgId, sessionId, upTo, EARLIER_ROWS_MAX + 1),
     );
   } catch {
-    return unknown;
+    return unread();
   }
   const earlier = read
     .filter(
@@ -7896,7 +7900,7 @@ async function hiddenBefore(
       ...(ctx.appConfig !== undefined && { appConfig: ctx.appConfig }),
     });
   } catch {
-    return unknown;
+    return unread();
   }
   const failed = checkFailedIn(ctx.known);
   let out = cut ? unknown : undefined;
