@@ -75,6 +75,39 @@ async def test_a_record_that_leaves_the_filter_during_the_walk_does_not_make_it_
     assert seen == queued
 
 
+@pytest.mark.parametrize("group", [None, "g1"], ids=["connector", "group"])
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["own-unit", "callers-transaction"])
+async def test_a_record_saved_while_it_is_listed_is_listed_as_saved(pg_db, monkeypatch: pytest.MonkeyPatch, in_transaction: bool, group: str | None) -> None:
+    """The listing reads the page's ids first, then the records. A save that commits in between changes a record and its type together, so the record
+    is listed with both of the save's halves; one that the save took out of the filter is not listed."""
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+
+    async def save(version: str, status_of_b: str) -> None:
+        for key, status in (("a", "QUEUED"), ("b", status_of_b), ("c", "QUEUED")):
+            await p.batch_upsert_nodes([raw(p.org, key, recordGroupId="g1", indexingStatus=status, externalRevisionId=f"rev-{version}")], "records")
+            await p.batch_upsert_nodes([{"_key": key, "isFile": True, "extension": "txt", "mimeType": "text/plain", "etag": f"etag-{version}"}], "files")
+    await save("1", "QUEUED")
+    await p.batch_create_edges([{"from_id": k, "from_collection": "records", "to_id": k, "to_collection": "files"} for k in "abc"], "isOfType")
+    inner, saved = p._p, []
+    original = inner._lrows
+
+    async def save_after_the_first_read(sql: str, *args: object, **kw: object) -> list:
+        rows = await original(sql, *args, **kw)
+        if not saved:
+            saved.append(sql)
+            await save("2", "COMPLETED")
+        return rows
+    tid = await p.begin_transaction([], []) if in_transaction else None
+    try:
+        monkeypatch.setattr(inner, "_lrows", save_after_the_first_read)
+        page = await p.get_records_by_status(p.org, "c1", ["QUEUED"], limit=PAGE, record_group_id=group, transaction=tid)
+    finally:
+        if tid:
+            await p.rollback_transaction(tid)
+    assert saved
+    assert [(r.id, r.external_revision_id, r.etag) for r in page] == [("a", "rev-2", "etag-2"), ("c", "rev-2", "etag-2")]
+
+
 async def test_a_type_edge_whose_target_is_gone_takes_no_slot_of_a_page(world) -> None:
     """A record whose isOfType edge points at a node that no longer exists is not a typed record. It must not count toward the page's limit: a
     page that comes back short makes the walkers that stop on a short page end early."""
@@ -158,7 +191,7 @@ async def test_a_deep_page_reads_the_types_of_its_own_records_only(pg_db, monkey
         plans: list[object] = []
 
         async def spy(sql: str, *args: object, **kw: object) -> list:
-            if "graph.get_records_by_status" in sql or "graph.record_types" in sql:      # each statement as the listing sends it: its settings, its arguments
+            if "graph.get_records_by_status" in sql or "graph.listed_records" in sql:      # each statement as the listing sends it: its settings, its arguments
                 (row,) = await original("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args, **kw)
                 plans.append(plan_gate.root(row[0]))
             return await original(sql, *args, **kw)
@@ -172,7 +205,7 @@ async def test_a_deep_page_reads_the_types_of_its_own_records_only(pg_db, monkey
             plans.clear()
             page = await p.get_records_by_status(p.org, "c1", None, limit=PAGE, after_key=sorted(mine)[MINE // 2], record_group_id=group)
             assert [r.id for r in page] == sorted(mine)[MINE // 2 + 1:MINE // 2 + 1 + PAGE]
-            assert len(plans) == 2      # the page, then its types
+            assert len(plans) == 2      # the page's ids, then its records with their types
             # the type read stops at the first edge of a record: a few rows per record read (at least 100, whatever the page asked for), and not the
             # org's type edges for each record (920,000 for the same page when the index by target answered)
             edges = sum(examined(plan, "edges") for plan in plans)
