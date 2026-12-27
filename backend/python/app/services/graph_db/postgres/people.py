@@ -75,6 +75,10 @@ def _relation_ends(e: dict) -> tuple[str, str, str, str] | None:
 
 
 
+# A key longer than the vetted read of graph_0006 takes.
+_PERSON_ID_BY_LONG_KEY = "/* pipeshub:graph.upsert_person_source_find */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND doc->>'sourceKey' = $2 ORDER BY id LIMIT 1"
+
+
 class PeopleMixin(IdentityMixin):
     # ---- persons a source names by its own user id --------------------------------------------------------------------------------
     @_soft(None, flag=True)
@@ -106,8 +110,7 @@ class PeopleMixin(IdentityMixin):
             if len(person.source_key) <= 400:      # the vetted read of graph_0006
                 rows = await self._id_rows("/* pipeshub:graph.person_by_source_key */ SELECT node_id AS id FROM graph.person_by_source_key($1)", [person.source_key], tid)
             else:
-                rows = await self._id_rows("/* pipeshub:graph.upsert_person_source_find */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND doc->>'sourceKey' = $2 ORDER BY id LIMIT 1",
-                                           [org, person.source_key], tid)
+                rows = await self._id_rows(_PERSON_ID_BY_LONG_KEY, [org, person.source_key], tid)
             if rows:
                 return rows[0]["id"]
             return node["_key"] if await self.create_node_if_absent(node["_key"], "person", node, tid) else None
@@ -132,15 +135,21 @@ class PeopleMixin(IdentityMixin):
         return [self._person_row(r) for r in rows]
 
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
-        """See ``IGraphDBProvider.get_people_by_source_keys``: seeks on ``nodes_person_source_key``."""
+        """See ``IGraphDBProvider.get_people_by_source_keys``: each key through the vetted read of graph_0006, which seeks
+        ``nodes_person_source_key``; a condition on the key in a statement of its own reads every person of the org under row security. A key names
+        one person (``upsert_person_by_source_key`` creates under the key's lock)."""
         self._require_org(org_id)
         keys = sorted({k for k in source_keys if k})
         if not keys:
             return []
-        rows = await self._id_rows("""/* pipeshub:graph.people_by_source_keys */ SELECT n.id, n.doc->>'sourceKey' AS "sourceKey", n.doc->>'email' AS email,
+        found = await self._id_rows("/* pipeshub:graph.people_by_source_keys */ SELECT p.node_id AS id FROM unnest($1::text[]) k CROSS JOIN LATERAL graph.person_by_source_key(k) p",
+                                    [[k for k in keys if len(k) <= 400]], None)
+        for key in (k for k in keys if len(k) > 400):
+            found += await self._id_rows(_PERSON_ID_BY_LONG_KEY, [current_org_id(), key], None)
+        rows = await self._id_rows("""/* pipeshub:graph.people_by_ids */ SELECT n.id, n.doc->>'sourceKey' AS "sourceKey", n.doc->>'email' AS email,
                 n.doc->'createdAtTimestamp' AS "createdAtTimestamp", n.doc->'updatedAtTimestamp' AS "updatedAtTimestamp"
-            FROM graph.nodes n
-            WHERE n.org_id = $1 AND n.coll = 'person' AND n.doc->>'sourceKey' = ANY($2::text[]) ORDER BY n.id COLLATE "C" """, [current_org_id(), keys], None)
+            FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'person' AND n.id = ANY($2::text[]) ORDER BY n.id COLLATE "C" """,
+                                   [current_org_id(), [r["id"] for r in found]], None)
         return [self._person_row(r) for r in rows]
 
     async def mark_people_merged(self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None) -> dict[str, Any] | None:
