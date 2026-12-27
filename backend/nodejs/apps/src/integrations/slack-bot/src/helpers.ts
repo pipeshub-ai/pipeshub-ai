@@ -228,7 +228,7 @@ export const SLACK_BACKEND_TROUBLE_MESSAGE =
   "PipesHub is having trouble right now. Try again in a minute.";
 /** The web app's words for the same refusal (`chatStream.admission.runActive`). */
 export const RUN_ACTIVE_MESSAGE =
-  "The agent is still working on this conversation. Wait for it to finish, or stop it, then try again.";
+  'The agent is still working on this conversation. Wait for it to finish, or stop it, then try again.';
 export const STREAM_FAILURE_MESSAGE =
   "I ran into an issue while streaming the response. Please try again.";
 export const BACKEND_STREAM_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -648,7 +648,7 @@ export function readMessageFromObject(value: unknown): string | null {
   }
 
   const record = value as Record<string, unknown>;
-  if (record.code === "RUN_ACTIVE") return RUN_ACTIVE_MESSAGE;
+  if (record.code === 'RUN_ACTIVE') return RUN_ACTIVE_MESSAGE;
   const directKeys = ["message", "error", "detail", "reason", "msg"] as const;
 
   for (const key of directKeys) {
@@ -2052,11 +2052,13 @@ const blockText = (part: unknown): string => {
 export const threadMessageText = (
   message: SlackMessagePayload,
   botUserId: string | undefined,
-): string =>
-  message.text ||
-  (isSet(botUserId) && message.user === botUserId
+): string => {
+  const said = message.text ?? '';
+  if (said !== '') return said;
+  return isSet(botUserId) && message.user === botUserId
     ? (message.blocks ?? []).map(blockText).filter(Boolean).join('\n')
-    : '');
+    : '';
+};
 
 export async function resolveThreadUserLabels(
   typedClient: TypedSlackClient,

@@ -162,7 +162,7 @@ async function buildThreadContextualQuery(
       );
       return `${speaker}: ${normalizedText}`;
     })
-  ).then(lines => lines.filter((line): line is string => Boolean(line)));
+  ).then((lines) => lines.filter((line): line is string => Boolean(line)));
 
   if (contextLines.length === 0) {
     return query;

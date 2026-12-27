@@ -94,6 +94,10 @@ import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
 import { listsAllGiven } from '../../../../agent-harness/domain/sources-given';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
 import {
+  THREAD_CONTEXT_OPEN,
+  THREAD_LINES_OPEN,
+} from '../../../../../libs/utils/thread-text';
+import {
   allItRead,
   filesBehindEarlier,
 } from '../../../../agent-harness/domain/sources-read';
@@ -8432,10 +8436,7 @@ const withCheckedReply = <M>(
     isPlain(reply) &&
     !QUOTES_AN_ANSWER.has(String(reply.kind)) &&
     typeof reply.excerpt === 'string' &&
-    reply.excerpt
-      .replace(/\s+/gu, ' ')
-      .trimStart()
-      .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
+    opensWithOthersWords(reply.excerpt)
   )
     return withheld();
   // A row that is not the reader's at all: none of its words, nor the agent behind it, nor its id or author, which
@@ -8489,6 +8490,16 @@ const withCheckedReply = <M>(
 // ---- quotes ----------------------------------------------------------------------------------------------
 
 const QUOTE_HEADER = 'Quoted excerpt:\n"""\n';
+
+/** Whether a line cut from a question still opens with an excerpt it quotes, or with what its Slack thread says. */
+const opensWithOthersWords = (line: string): boolean => {
+  const words = line.replace(/\s+/gu, ' ').trimStart();
+  return [
+    QUOTE_HEADER.replace(/\s+/gu, ' ').trim(),
+    THREAD_LINES_OPEN,
+    `The block between ${THREAD_CONTEXT_OPEN}`,
+  ].some((opening) => words.startsWith(opening));
+};
 
 /**
  * A question that opens with a quoted excerpt of an answer names no answer, so no reader check can say who may

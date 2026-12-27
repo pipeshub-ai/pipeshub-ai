@@ -66,6 +66,12 @@ describe('what a turn of the Slack bot says it was given', () => {
       w.s.store.messages.find((row) => String(row._id) === asked)!.set('content', query)
       expect(rows()[0]!.content).to.equal(query)
     }
+    /** Its answer as a version before this one stored it, which did not say what it was given. */
+    const unmark = (): void => {
+      const answer = String(answers()[0]!._id)
+      w.s.store.messages.find((row) => String(row._id) === answer)!.set('sourcesGiven', undefined)
+      expect(answers()[0]!.sourcesGiven).to.equal(undefined)
+    }
     const share = (): void => {
       const session = w.s.store.sessions.find((one) => String(one._id) === chatId())!
       session.set('isShared', true)
@@ -81,7 +87,7 @@ describe('what a turn of the Slack bot says it was given', () => {
     const loseAnswers = (): void => {
       w.s.store.messages.splice(0, w.s.store.messages.length, ...w.s.store.messages.filter((m) => m.messageType === 'user_query'))
     }
-    return { sent, answers, labels, go, at, rows, keepWhole, share, read, loseAnswers }
+    return { sent, answers, labels, go, at, rows, keepWhole, unmark, share, read, loseAnswers }
   }
 
   for (const kind of ['chat', 'agent'] as const) {
@@ -128,15 +134,17 @@ describe('what a turn of the Slack bot says it was given', () => {
       expect(answers()).to.have.length(1)
     })
 
-    it(`${kind}: a question kept with its thread's words, asked again: their sources are not known`, async () => {
-      const { answers, labels, go, at, keepWhole } = await chatOf(kind, [{ query: ALONE, ...IN_CHANNEL }])
-      keepWhole(ALONE)
-      const again = await go(at(kind === 'agent' ? 'A4' : 'C11', { messageId: String(answers()[0]!._id) }), webTurn(kind), web)
-      expect(again.historyLabel).to.deep.equal(UNKNOWN)
-      expect(again.sourcesGiven.complete).to.equal(false)
-      expect(answers()[0]!.sourcesGiven).to.deep.include({ readCut: true, complete: true })
-      expect(labels()).to.deep.equal([UNKNOWN])
-    })
+    for (const marked of [true, false])
+      it(`${kind}: a question kept with its thread's words, asked again: their sources are not known, ${marked ? 'as' : 'also where'} the answer ${marked ? 'says' : 'before did not say'}`, async () => {
+        const { answers, labels, go, at, keepWhole, unmark } = await chatOf(kind, [{ query: ALONE, ...IN_CHANNEL }])
+        keepWhole(ALONE)
+        if (!marked) unmark()
+        const again = await go(at(kind === 'agent' ? 'A4' : 'C11', { messageId: String(answers()[0]!._id) }), webTurn(kind), web)
+        expect(again.historyLabel).to.deep.equal(UNKNOWN)
+        expect(again.sourcesGiven.complete).to.equal(false)
+        expect(answers()[0]!.sourcesGiven).to.deep.include({ readCut: true, complete: true })
+        expect(labels()).to.deep.equal([UNKNOWN])
+      })
 
     for (const [how, query] of [
       ['its person is alone in', ALONE],
