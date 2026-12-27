@@ -87,7 +87,10 @@ import { isValidId } from '../../../libs/repositories/ids';
 import { isTakenInput } from './finished-replies';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
-import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
+import {
+  notedAuthorOf,
+  PART_AUTHOR_FIELD,
+} from '../../agent-harness/domain/memory-parts';
 import { withoutRemovedNotes } from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
@@ -2129,6 +2132,16 @@ export const agentReadsCheck = async (
 };
 
 /**
+ * A copy of an answer the note says someone other than `userId` asked for, which lists what its run read: judged by all of
+ * the list, as in the chat it was copied from.
+ */
+const isListedCopyOfAnothers = (m: ViewerMessage, userId: string): boolean =>
+  (m as { copied?: unknown }).copied === true &&
+  isAnswer(m) &&
+  ((m as { sourcesRead?: unknown }).sourcesRead ?? null) !== null &&
+  (notedAuthorOf(m) ?? userId) !== userId;
+
+/**
  * Hides, for `viewer`, every answer that used a record they cannot read, and
  * redacts what they cannot read in the messages of conversations they do not
  * own. `ownerOf` gives a message's conversation owner. One batched access check
@@ -2186,6 +2199,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // Judged by all its run read, cited or not.
   const judgedWhole = (m: M): boolean =>
     isOthers(m) ||
+    isListedCopyOfAnothers(m, viewer.userId) ||
     (opts.askedBy?.(m) ?? viewer.userId) !== viewer.userId ||
     beyondLimit(m);
   // The harness decided this message's citations for this viewer: the ones it showed are readable.
@@ -2283,8 +2297,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       opts.known?.heldAgainstSteps?.has(idOfValue(m._id) ?? '') === true;
     const unnamed = whole && !asked && usedUnnamed(m);
     const copied = (m as { copied?: unknown }).copied === true;
-    // A copy made before copies kept what its run read and was given can't say either.
-    if (copied && m.messageType === 'bot_response' && givenOf(m) === undefined)
+    // A copy made before copies kept what its run read and was given can't say either. One shown to its reader that lists
+    // what it read goes by that list, as the answer it was made from does; a model's history (`askedBy`) stays with this.
+    const goesByRead =
+      opts.askedBy === undefined &&
+      isListedCopyOfAnothers(m, viewer.userId) &&
+      ((m as { sourcesGiven?: unknown }).sourcesGiven ?? null) === null;
+    if (
+      copied &&
+      m.messageType === 'bot_response' &&
+      givenOf(m) === undefined &&
+      !goesByRead
+    )
       return { ids: [], unknown: true };
     // None is "not known". A run that read nothing says so with an empty list, since `sourcesGiven` is kept too; an
     // older answer could not, and is judged by what it cites.
@@ -2322,6 +2346,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // Not by `askedBy`: that judges a row itself, this also says whose hidden answer a later one may repeat, and there a
   // row that is nobody's counts as the viewer's.
   const ofAnother = (m: M): boolean => isAnothers(m, viewer.userId, ownerOf(m));
+  /** Whether a later answer of the viewer's from before `sourcesGiven` may repeat it: one of theirs. */
+  const isTheirs = (m: M): boolean =>
+    !ofAnother(m) && !isListedCopyOfAnothers(m, viewer.userId);
   // What earlier answers its run was given used: it may repeat any of it, whoever asked.
   const givenOf = (m: M): SourcesGiven | undefined =>
     isAnswer(m)
@@ -2847,7 +2874,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     if (answerVerdict[i] !== null) {
       anyHidden ||= !gaveNothing(m);
-      if (!ofAnother(m)) ownHidden = true;
+      if (isTheirs(m)) ownHidden = true;
     }
   });
   // A list that holds every row before the answer settles it; the rest are read from the store.
@@ -2876,7 +2903,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         answerVerdict[before] !== null &&
         (repeatsOlder(m)
           ? !gaveNothing(messages[before] as M)
-          : !ofAnother(messages[before] as M));
+          : isTheirs(messages[before] as M));
     }
     if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
     return false;
@@ -3180,7 +3207,10 @@ async function builtOnHidden(
             (seen[i] as { answerHidden?: unknown }).answerHidden !== undefined
           ) {
             if (!gaveNothing(row)) hiddenAt.push(seqOf(row) ?? 0);
-            if (ownerOf(row) === viewer.userId)
+            if (
+              ownerOf(row) === viewer.userId &&
+              !isListedCopyOfAnothers(row, viewer.userId)
+            )
               ownHiddenAt.push(seqOf(row) ?? 0);
           }
         });

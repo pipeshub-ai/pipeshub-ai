@@ -84,6 +84,41 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
   })
 
+  // In a private chat of Dana's, copied from one she shared with Carol: the rows name nobody but by their note.
+  const inCopy = (partAuthorId: unknown, over: Record<string, unknown> = {}) => ({
+    copied: true, requestedBy: undefined, metadata: { partAuthorId }, citations: [cite('rec-1')],
+    sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true, memories: false }, sourcesGiven: { ...NONE, memories: false }, ...over,
+  })
+  const inHerCopy = async (known: Readable, over: Record<string, unknown>) =>
+    ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [ask(1), answer(2, over)], () => DANA, { known, whole: true }))[1] as { answerHidden?: unknown }).answerHidden
+
+  it("a copy of another person's answer is judged by all its list names, as in the chat it came from", async () => {
+    expect(await inHerCopy(settled('rec-1'), inCopy(CAROL))).to.deep.equal(LOST)
+    expect(await inHerCopy(settled('rec-2'), inCopy(CAROL))).to.deep.equal(LOST)
+    expect(await inHerCopy(settled('rec-1', 'rec-2'), inCopy(CAROL))).to.equal(undefined)
+    // What it was given counts the same way.
+    const given = { sourcesRead: { ...FROM_1, memories: false }, sourcesGiven: { ...NONE, read: ['rec-2'], memories: false } }
+    expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, given))).to.deep.equal(LOST)
+    expect(await inHerCopy(settled('rec-1', 'rec-2'), inCopy(CAROL, given))).to.equal(undefined)
+  })
+
+  it("a copy that keeps no list of what its run was given goes by what it read, as the answer it was made from does", async () => {
+    expect(await inHerCopy(settled('rec-1', 'rec-2'), inCopy(CAROL, { sourcesGiven: undefined }))).to.equal(undefined)
+    expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, { sourcesGiven: undefined }))).to.deep.equal(LOST)
+  })
+
+  it("her own older answer after a hidden copy of another person's stays, as in the chat it came from", async () => {
+    const seen = await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [ask(1), answer(2, inCopy(CAROL)), ask(3), answer(4, { requestedBy: undefined, copied: true, metadata: { partAuthorId: DANA } })], () => DANA, { known: settled('rec-1'), whole: true })
+    expect(seen.map((m) => (m as { answerHidden?: unknown }).answerHidden)).to.deep.equal([undefined, LOST, undefined, undefined])
+  })
+
+  it("a copy of the reader's own answer, and one whose author is not known, are judged by what they cite", async () => {
+    for (const over of [inCopy(DANA), inCopy(null)]) {
+      expect(await inHerCopy(settled('rec-1'), over)).to.equal(undefined)
+      expect(await inHerCopy(settled('rec-2'), over)).to.deep.equal(LOST)
+    }
+  })
+
   it('a record named beside the one it cites counts too: shown only while both can be opened', async () => {
     const over = { citations: [cite('rec-1')], sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true }, sourcesGiven: NONE }
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(LOST)
