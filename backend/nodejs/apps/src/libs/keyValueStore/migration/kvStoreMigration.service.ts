@@ -179,7 +179,7 @@ export function unfinishedCopyMessage(
         ]
       : [
           'To finish it, have etcd running and reachable at ETCD_URL, and start again (Docker Compose: add kv-etcd to',
-          'COMPOSE_PROFILES, or run install.sh; Helm: etcd.enabled=true; an etcd without TLS needs an http:// ETCD_URL).',
+          'COMPOSE_PROFILES; Helm: etcd.enabled=true; an etcd without TLS needs an http:// ETCD_URL).',
         ]),
     // recorded on etcd, only the move code leaves it: a flag set by hand or an empty- code does not
     ...(moveCode

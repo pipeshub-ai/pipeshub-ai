@@ -191,7 +191,7 @@ const toCopyFromEtcd = ({ recorded, doneFlag }: CopyState): string[] => {
   return [
     `  To copy them to Redis instead,${doneFlag ? ` delete the Redis key ${doneFlag}, which says it was done, then` : ''} keep`,
     '  KV_STORE_TYPE=redis, have etcd running and reachable at ETCD_URL, and start again (Docker Compose: add kv-etcd to',
-    '  COMPOSE_PROFILES, or run install.sh; an etcd without TLS needs an http:// ETCD_URL. Helm: config.kvStoreType',
+    '  COMPOSE_PROFILES; an etcd without TLS needs an http:// ETCD_URL. Helm: config.kvStoreType',
     '  and etcd.enabled=true).',
   ];
 };
