@@ -12233,7 +12233,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         f"FOR m IN @moves INSERT m INTO {relations}", bind_vars={"moves": fresh}, txn_id=txn,
                     )
             await self.http_client.execute_aql(
-                f"FOR k IN @keys REMOVE k IN {relations}", bind_vars={"keys": [e["_key"] for e in batch]}, txn_id=txn,
+                f"FOR k IN @keys REMOVE k IN {CollectionNames.ENTITY_RELATIONS.value}",
+                bind_vars={"keys": [e["_key"] for e in batch]}, txn_id=txn,
             )
             await self.commit_transaction(txn)
             return len(batch)
@@ -12244,13 +12245,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
 
     async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
         """See :meth:`IGraphDBProvider.delete_merged_person`. One statement, so one transaction."""
-        people = CollectionNames.PEOPLE.value
         rows = await self.http_client.execute_aql(
             f"""
-            FOR p IN {people}
+            FOR p IN {CollectionNames.PEOPLE.value}
                 FILTER p._key == @id AND p.orgId == @org_id AND STARTS_WITH(p.sourceKey, @merged)
                 FILTER NOT {self._has_edges("p._id", (*PERSON_NON_RELATION_EDGES, CollectionNames.ENTITY_RELATIONS.value))}
-                REMOVE p IN {people}
+                REMOVE p IN {CollectionNames.PEOPLE.value}
                 RETURN 1
             """,
             bind_vars={"id": person_id, "org_id": org_id, "merged": MERGED_KEY_PREFIX},

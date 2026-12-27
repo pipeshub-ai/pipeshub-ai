@@ -12,6 +12,7 @@ import contextlib
 import copy
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -23029,19 +23030,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def get_people_by_source_key_range(
         self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`: a prefix seek on the (orgId, sourceKey) index."""
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`. With ``STARTS WITH`` in the statement the planner seeks
+        the prefix and filters by ``after_key`` afterwards, so a page deep in a long range reads the range from its start;
+        with ``ORDER BY`` the key alone it reads all the later keys and sorts them.
+        So the statement takes the next ``limit`` keys in the (orgId, sourceKey) index's order, and the page ends at the
+        first one without the prefix."""
         if not prefix:
             raise ValueError("a source key range needs a prefix")
         label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
             f"""
-            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $prefix AND p.sourceKey > $after
+            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey > $after
             RETURN {self._PERSON_ROW}
-            ORDER BY p.sourceKey LIMIT $limit
+            ORDER BY p.orgId, p.sourceKey LIMIT $limit
             """,
-            parameters={"org_id": org_id, "prefix": prefix, "after": max(after_key or "", prefix), "limit": max(1, limit)},
+            parameters={"org_id": org_id, "after": max(after_key or "", prefix), "limit": max(1, limit)},
         )
-        return [dict(r) for r in rows or []]
+        return [dict(r) for r in itertools.takewhile(lambda r: str(r["sourceKey"]).startswith(prefix), rows or [])]
 
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
@@ -23121,19 +23126,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             raise
 
     async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
-        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction."""
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction. A delete waits
+        for its relationship only in the commit, so two writers could both work from an edge one of them removes. The records
+        named, which every writer of a record's links locks, and then both persons are write-locked first, each in id order;
+        only edges read after that are moved. A record first named meanwhile is left to the next batch."""
         label = collection_to_label(CollectionNames.PEOPLE.value)
         entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
             f"""
+            OPTIONAL MATCH (:{label} {{id: $from_id, orgId: $org_id}})-[:{entity_rel}]-(o)
+            // The limit comes before the order, or each batch would read every neighbour that is left.
+            WITH DISTINCT o LIMIT $limit
+            WITH o ORDER BY o.id
+            SET o.orgId = o.orgId
+            WITH collect(o) AS others
+            MATCH (x:{label}) WHERE x.id IN [$from_id, $into_id] AND x.orgId = $org_id
+            WITH others, x ORDER BY x.id
+            SET x.orgId = x.orgId
+            WITH others, count(x) AS locked
             OPTIONAL MATCH (p:{label} {{id: $from_id}}) WHERE p.orgId = $org_id AND p.sourceKey = $marked
             OPTIONAL MATCH (into:{label} {{id: $into_id}})
                 WHERE into.orgId = $org_id AND NOT coalesce(into.sourceKey, '') STARTS WITH $merged
-            WITH p, into, p IS NOT NULL AND into IS NOT NULL AS ok
+            WITH others, p, into, p IS NOT NULL AND into IS NOT NULL AS ok
             CALL {{
-                WITH p, into, ok
-                WITH p, into WHERE ok
-                MATCH (p)-[r:{entity_rel}]-()
+                WITH others, p, into, ok
+                WITH others, p, into WHERE ok
+                UNWIND others AS o
+                MATCH (p)-[r:{entity_rel}]-(o)
                 WITH DISTINCT p, into, r LIMIT $limit
                 WITH r, CASE WHEN startNode(r) = p THEN into ELSE startNode(r) END AS a,
                         CASE WHEN endNode(r) = p THEN into ELSE endNode(r) END AS b
@@ -23161,11 +23180,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
     async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
         """See :meth:`IGraphDBProvider.delete_merged_person`."""
-        label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
-            f"""
-            MATCH (p:{label} {{id: $id}})
-            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS {{ (p)--() }}
+            """
+            MATCH (p:Person {id: $id})
+            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS { (p)--() }
             DELETE p
             RETURN count(*) AS deleted
             """,
@@ -31860,7 +31878,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         to_label = collection_to_label(to_collection)
         rows = await self.client.execute_query(
             f"""
-            MATCH (:Record {{id: $record_id}})-[e:{rel}]->(:{to_label})
+            MATCH (rec:Record {{id: $record_id}})
+            SET rec.orgId = rec.orgId
+            WITH rec, count(*) AS locked
+            MATCH (rec)-[e:{rel}]->(:{to_label})
             WHERE coalesce(e.origin, $inferred) = $origin
             DELETE e
             RETURN count(e) AS deleted
@@ -31911,7 +31932,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # One statement: a failure in the creates rolls the delete back, whatever NEO4J_EXPLICIT_TRANSACTIONS says.
         await self.client.execute_query(
             f"""
-            OPTIONAL MATCH (:Record {{id: $record_id}})-[old:{rel}]->(target)
+            // Locked before its links are read, so nobody copies one that goes here (move_merged_person_relations).
+            OPTIONAL MATCH (rec:Record {{id: $record_id}})
+            SET rec.orgId = rec.orgId
+            WITH rec, count(*) AS locked
+            OPTIONAL MATCH (rec)-[old:{rel}]->(target)
             WHERE any(l IN labels(target) WHERE l IN $labels) AND coalesce(old.origin, $inferred) = $origin
               AND NOT coalesce(old.edgeType, '') IN $keep
             DELETE old
