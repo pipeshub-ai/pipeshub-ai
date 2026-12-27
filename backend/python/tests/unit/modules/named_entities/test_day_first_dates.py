@@ -232,6 +232,18 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "Da: John Smith\nInviato: 08/26/2026 10:00",
     "Von: John Smith\nGesendet: 08/26/2026 10:00",
     "De : John Smith\nEnvoyé : 08/26/2026 10:00",
+    "From: John Smith\nTo: Anna Rossi\n  <anna@example.com>\nSent: 08/26/2026 10:00",
+    # What the HTML parser makes of a header whose lines stand loose in the body.
+    "**From:**\n\nJohn Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM\n\n**To:**\n\nAnna Rossi",
 ])
 def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quoted: str) -> None:
     assert writes_day_first([f"Ciao Anna, confermo la riunione del 07/03/2026.\n\n{quoted}\n\nCan we meet?"])
+
+
+@pytest.mark.parametrize("text", [
+    # A whole sentence above the line that names the quoted author, and a document that opens with its own header.
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 abbiamo firmato il contratto.\nMarco ha scritto:\n\nVa bene.",
+    "From: Marco Rossi\nDate: 08/26/2026\nSubject: Contratto\n\nIl contratto decorre dal 07/03/2026.",
+])
+def test_the_authors_own_date_still_settles_the_order(text: str) -> None:
+    assert not writes_day_first([text])
