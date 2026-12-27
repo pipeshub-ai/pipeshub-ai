@@ -332,7 +332,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         const out: string[] = [];
         for (const name of NAMES) {
           const { dto } = rows.find((row) => row.dto.content === `${name} answered`)!;
-          const at = { _id: String(dto._id), sessionId: chat.chatId, seq: dto.seq as number };
+          const at = { _id: dto._id, sessionId: chat.chatId, seq: dto.seq as number };
           if ((await reading(open, () => chatsShowingWords({ orgId: org, userId: ann }, `${name} answered`, [at]))).length > 0) out.push(name);
         }
         return out;
