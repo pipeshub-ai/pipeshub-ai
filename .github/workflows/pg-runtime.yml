@@ -200,6 +200,9 @@ on:
       - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
       - 'backend/python/app/modules/attributes/**'
+      # postgres/test_drive_simulated_sync_pg.py runs cases of this file against the simulated Google Drive.
+      - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
+      - 'backend/python/tests/unit/connectors/sources/google/behaviour/**'
       # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
       - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
       - 'backend/python/app/connectors/sources/drupal_wiki/**'
@@ -454,7 +457,7 @@ jobs:
 
       # The PostgreSQL suites that write through the processor again, with every connector keeping its accounts as SourceAccount nodes
       # (PERM_SOURCE_ACCOUNTS=1, tests/support/in_memory_config.py): what anyone reads must not change. Its skips are designed (the address
-      # registry's immediate hand-over, the case of the setting off). Under a minute, in shard 4.
+      # registry's immediate hand-over, the case of the setting off). About three minutes, in shard 4.
       - name: PostgreSQL processor suites with the source-account writers on
         if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
         working-directory: backend/python
@@ -463,7 +466,8 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_accounts)"
-          sel=(tests/integration/graph_db/postgres/test_identity.py tests/integration/graph_db/postgres/test_source_account_writers.py -m integration -p no:cacheprovider)
+          sel=(tests/integration/graph_db/postgres/test_identity.py tests/integration/graph_db/postgres/test_source_account_writers.py
+               tests/integration/graph_db/postgres/test_drive_simulated_sync_pg.py -m integration -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/accounts.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/accounts-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/accounts-junit.xml" --collected "$RUNNER_TEMP/accounts.collected" \

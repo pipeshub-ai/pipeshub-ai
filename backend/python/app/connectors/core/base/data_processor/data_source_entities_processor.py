@@ -7969,8 +7969,10 @@ class DataSourceEntitiesProcessor:
             )
 
     async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
-        """The role of each permission edge into a record from a person (by lowercased email: a user, or a Person an
-        external collaborator is stored as; the higher role when both) and from a group (by its id at the source).
+        """The role of each permission edge into a record from a person (by lowercased email: a user, the source account
+        a grant is written on where the connector keeps its accounts in the graph, or a Person an external collaborator is
+        stored as; the highest role when several) and from a group (by its id at the source). A withdrawn account holds
+        nothing.
         Read with the user, group, node and edge lookups every store has; a failed read raises."""
         async with self.data_store_provider.transaction() as tx_store:
             users = await tx_store.get_users_with_permission_to_node(
@@ -7993,8 +7995,11 @@ class DataSourceEntitiesProcessor:
             people = await tx_store.get_nodes_by_field_in(
                 CollectionNames.PEOPLE.value, "_key", person_keys, ["_key", "email"], raise_on_error=True
             ) if person_keys else []
+        # The store's lookup answers users and live source accounts alike.
+        members = {u.id: u.email.lower() for u in users if u.email}
         names = {
-            CollectionNames.USERS.value: {u.id: u.email.lower() for u in users if u.email},
+            CollectionNames.USERS.value: members,
+            ACCOUNTS: members,
             CollectionNames.PEOPLE.value: {p["_key"]: p["email"].lower() for p in people if p.get("_key") and p.get("email")},
             CollectionNames.GROUPS.value: {g.id: g.source_user_group_id for g in groups if g.source_user_group_id},
         }
@@ -8011,22 +8016,46 @@ class DataSourceEntitiesProcessor:
         return persons, group_roles
 
     async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
-        """Delete the permission edges into a record of the user and of the Person (an external collaborator) with an
-        email. A failed read raises, so nothing is left unremoved."""
+        """Delete the permission edges into a record of the user, of the connector's source accounts and of the Person (an
+        external collaborator) with an email. A failed read raises, so nothing is left unremoved."""
         if await self.skips_permission_writes(connector_id):
             return
         async with self.data_store_provider.transaction() as tx_store:
             user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
             person = await tx_store.get_person_by_email(email, self.org_id, raise_on_error=True)
-            edges = [
-                {"from_id": principal.id, "from_collection": collection, "to_id": record_id,
-                 "to_collection": CollectionNames.RECORDS.value}
+            graph = await self._account_graph(connector_id)
+            holders = [
+                (principal.id, collection)
                 for principal, collection in ((user, CollectionNames.USERS.value), (person, CollectionNames.PEOPLE.value))
                 if principal is not None
+            ] + [(key, ACCOUNTS) for key in (await graph.holding(tx_store, email) if graph else [])]
+            edges = [
+                {"from_id": key, "from_collection": collection, "to_id": record_id,
+                 "to_collection": CollectionNames.RECORDS.value}
+                for key, collection in holders
             ]
             deleted = await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) if edges else 0
         if deleted:
             await self._access_changed([connector_id])
+
+    @retry_on_deadlock()
+    async def drop_withdrawn_grants(self, record_id: str, connector_id: str, drops: Callable[[str], bool]) -> None:
+        """Delete the grants on a record held by the connector's withdrawn source accounts whose lowercased address
+        ``drops`` names. They open nothing, so ``get_roles_on_record`` leaves them out, but they would again once the
+        account is listed. A live account with the same address keeps its own. Nothing to do where the connector keeps no
+        accounts in the graph. A failed read raises."""
+        graph = await self._account_graph(connector_id)
+        if graph is None or await self.skips_permission_writes(connector_id):
+            return
+        async with self.data_store_provider.transaction() as tx_store:
+            held = [key for collection, key in await self._grant_holders(tx_store, record_id) if collection == ACCOUNTS]
+            edges = [
+                _grant_edge(ACCOUNTS, account.get("_key") or account.get("id"), record_id)
+                for account in (await graph.stored(tx_store, held) if held else [])
+                if account.get("state") == "withdrawn" and drops((account.get("email") or "").lower())
+            ]
+            if edges:
+                await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value)
 
     # Same reach as the user lookups (get_users_with_permission_to_node walks 8 inherit hops).
     GROUP_ACCESS_MAX_HOPS = 8
@@ -9624,17 +9653,20 @@ class DataSourceEntitiesProcessor:
             return 0
         if not record_ids or not user_emails:
             return 0
-        users = CollectionNames.USERS.value
         removed = 0
         # Dropped even when a later batch raises: on Neo4j without explicit transactions an earlier batch's deletes
         # have already committed, and a retry finds nothing left to report.
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
-            user_ids: set[str] = set()
+            # With the connector's accounts in the graph, a grant may sit on the account that holds the address.
+            graph = await self._account_graph(connector_id)
+            holders: set[tuple[str, str]] = set()
             for email in sorted(user_emails):
                 user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
                 if user is not None and user.id:
-                    user_ids.add(user.id)
-            if not user_ids:
+                    holders.add((CollectionNames.USERS.value, user.id))
+                if graph:
+                    holders.update((ACCOUNTS, key) for key in await graph.holding(tx_store, email))
+            if not holders:
                 return 0
             for start in range(0, len(record_ids), batch):
                 edges: list[dict] = []
@@ -9642,7 +9674,7 @@ class DataSourceEntitiesProcessor:
                     edges.extend(
                         _grant_edge(collection, key, record_id)
                         for collection, key in await self._grant_holders(tx_store, record_id)
-                        if collection == users and key in user_ids
+                        if (collection, key) in holders
                     )
                 if edges:
                     removed += await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0

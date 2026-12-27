@@ -1148,6 +1148,9 @@ class GoogleDriveWorkspacePermissionsMixin:
         if not any((await self._drive_restrictions_of(drive_id)).values()):
             return
         restrict, may_stay = await self._restriction_filter(drive_id, is_drive=False)
+        await self.data_entities_processor.drop_withdrawn_grants(
+            record.id, self.connector_id, lambda email: not may_stay(email)
+        )
         user_roles, group_roles = await self.data_entities_processor.get_roles_on_record(record.id)
         for email in list(user_roles):
             if not may_stay(email):

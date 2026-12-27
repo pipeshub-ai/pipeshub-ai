@@ -5623,6 +5623,7 @@ class TestReindexExternalMembership:
         dep = conn.data_entities_processor
         dep.get_roles_on_record = AsyncMock(return_value=({}, {"team@x.com": "READER"}))
         dep.delete_group_permission_from_record = AsyncMock()
+        dep.drop_withdrawn_grants = AsyncMock()
         dep.add_permission_to_record = self._saving(members)
 
         async def restrict(_held) -> list[Permission]:
