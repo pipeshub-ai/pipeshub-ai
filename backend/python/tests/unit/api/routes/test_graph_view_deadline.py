@@ -12,7 +12,9 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request, Response
 
+from app.api import connection_limit
 from app.api.routes import graph_view as gv_routes
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.featureflag.config.config import CONFIG
 from app.utils.store_deadline import store_timeout
 from tests.support.config_service import FakeConfigurationService
@@ -63,12 +65,27 @@ def _app(graph: World) -> FastAPI:
     return app
 
 
-def _is_the_deadline_503(res: httpx.Response, took: float, hang: Hang, caplog: pytest.LogCaptureFixture) -> None:
+def _is_the_deadline_503(res: httpx.Response, took: float, hang: Hang, caplog: pytest.LogCaptureFixture, path: str) -> None:
     assert (res.status_code, res.headers.get("Retry-After"), res.json()) == (503, "5", {"detail": gv_routes.UNAVAILABLE})
     assert res.headers["cache-control"] == "private, no-store"
     assert DEADLINE_S <= took < DEADLINE_S + LATE_S, took
     assert hang.cancelled == 1  # not left running against the store
-    failure_line(caplog.records, "graph_view.deadline_exceeded", "timeout", logging.WARNING)
+    fields = failure_line(caplog.records, "graph_view.deadline_exceeded", "timeout", logging.WARNING)
+    assert (fields.get("operation"), fields.get("deadline_s")) == (path.replace("-", "_"), DEADLINE_S), fields
+
+
+@pytest.fixture
+def outcomes(monkeypatch) -> list[str]:
+    """The ``graph_view.request.completed`` outcomes the requests emitted."""
+    seen: list[str] = []
+    emit = gv_routes.platform_events.emit
+
+    def record(name: str, **fields: object) -> None:
+        if name == "graph_view.request.completed":
+            seen.append(str(fields["outcome"]))
+        emit(name, **fields)
+    monkeypatch.setattr(gv_routes.platform_events, "emit", record)
+    return seen
 
 
 def test_every_graph_route_has_a_deadline_case() -> None:
@@ -77,7 +94,7 @@ def test_every_graph_route_has_a_deadline_case() -> None:
 
 
 @pytest.mark.parametrize("path", CODE_BODIES)
-async def test_a_hang_before_the_read_itself_answers_503_at_the_deadline(monkeypatch, caplog, path: str) -> None:
+async def test_a_hang_before_the_read_itself_answers_503_at_the_deadline(monkeypatch, caplog, outcomes, path: str) -> None:
     """The setup reads (the Labs switch, the entity store) are inside the deadline too."""
     caplog.set_level(logging.WARNING)
     monkeypatch.setenv("GRAPH_VIEW_DEADLINE_SECONDS", str(DEADLINE_S))
@@ -85,7 +102,8 @@ async def test_a_hang_before_the_read_itself_answers_503_at_the_deadline(monkeyp
     monkeypatch.setattr(gv_routes, "is_knowledge_graph_view_enabled", hang)
     monkeypatch.setattr(gv_routes, "load_entity_vector_store", AsyncMock(return_value=None))
     res, took = await send(_app(World(personas())), "POST", f"/api/v1/graph/{path}", json=CODE_BODIES[path])
-    _is_the_deadline_503(res, took, hang, caplog)
+    _is_the_deadline_503(res, took, hang, caplog, path)
+    assert outcomes == ["unavailable"]  # the deadline is an outage, no label of its own
 
 
 @pytest.mark.parametrize("path", ["expand", "revalidate", "path"])
@@ -95,7 +113,7 @@ async def test_a_hung_store_read_answers_503_with_retry_after_at_the_deadline(mo
     graph, hang = World(personas()), Hang()
     graph.filter_accessible_record_ids = hang  # the permission read every code read makes first
     res, took = await send(_app(graph), "POST", f"/api/v1/graph/{path}", json=CODE_BODIES[path])
-    _is_the_deadline_503(res, took, hang, caplog)
+    _is_the_deadline_503(res, took, hang, caplog, path)
 
 
 async def test_a_steps_own_timeout_is_not_the_deadline(monkeypatch, caplog) -> None:
@@ -115,6 +133,23 @@ async def test_every_other_503_of_the_router_carries_retry_after_too(caplog) -> 
     graph.fail_access = ConnectionError("store down")
     res, _ = await send(_app(graph), "POST", "/api/v1/graph/expand", json=CODE_BODIES["expand"])
     assert (res.status_code, res.headers.get("Retry-After"), res.json()) == (503, "5", {"detail": gv_routes.UNAVAILABLE})
+
+
+async def test_the_connection_limit_checks_503_carries_retry_after_and_counts_as_unavailable(monkeypatch, outcomes) -> None:
+    """The limit check raises its own HTTPException 503 when it cannot answer; it is retried like any other outage."""
+    async def down(*a: object, **k: object) -> object:
+        raise PermissionVerificationUnavailableError()
+    monkeypatch.setattr(connection_limit, "outside_connection", down)
+    res, _ = await send(_app(World(personas())), "POST", "/api/v1/graph/expand", json=CODE_BODIES["expand"])
+    assert (res.status_code, res.headers.get("Retry-After")) == (503, "5"), res.text
+    assert outcomes == ["unavailable"]
+
+
+async def test_a_refusal_is_still_counted_as_refused(monkeypatch, outcomes) -> None:
+    monkeypatch.setattr(gv_routes, "is_knowledge_graph_view_enabled", AsyncMock(return_value=False))
+    res, _ = await send(_app(World(personas())), "POST", "/api/v1/graph/expand", json=CODE_BODIES["expand"])
+    assert res.status_code // 100 == 4 and "Retry-After" not in res.headers, res.text
+    assert outcomes == ["refused"]
 
 
 async def test_the_store_limit_sits_a_grace_after_the_deadline(monkeypatch) -> None:

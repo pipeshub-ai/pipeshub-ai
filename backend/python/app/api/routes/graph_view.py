@@ -139,8 +139,12 @@ async def _run(
     except GraphViewError as exc:
         outcome = "not_found" if exc.status == 404 else "bad_request"
         raise HTTPException(exc.status, exc.detail) from None
-    except HTTPException:
-        outcome = "refused"
+    except HTTPException as exc:
+        if exc.status_code == 503:  # the connection-limit check could not answer: unavailable, not refused, and retried
+            outcome = "unavailable"
+            exc.headers = {**(exc.headers or {}), "Retry-After": str(RETRY_AFTER_S)}
+        else:
+            outcome = "refused"
         raise
     except Exception as exc:  # EntityAccessError, PermissionVerificationUnavailableError, a store error
         # Never an empty graph: "could not check" and "nothing there" need opposite handling.

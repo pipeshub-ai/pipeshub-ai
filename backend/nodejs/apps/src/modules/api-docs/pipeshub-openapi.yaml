@@ -90010,7 +90010,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`); nothing was changed. Or the graph could not answer just now (`graph_unavailable`), before the registration or while reading the status it answers with; the registration may then have taken effect. `PUT` is idempotent, so retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -90377,7 +90377,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          description: Another request is changing this repository (`repository_busy`), or the graph could not answer just now (`graph_unavailable`), before the commit or while reading the status it answers with; the commit may then have been queued, and the status shows whether it was. Retry after `Retry-After`.
           headers:
             Retry-After:
               schema:

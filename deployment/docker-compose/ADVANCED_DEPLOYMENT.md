@@ -1420,6 +1420,8 @@ explorer relay before it stops waiting at 30 s. The local-repos reads
 connectors service) use `CODE_GRAPH_DEADLINE_SECONDS` and answer their
 `graph_unavailable` 503; their writes are never cut. As above, Compose passes
 neither on: set them in the query and connectors services' `environment:`.
+A value above 300 is read as 300 (logged once): larger store-side limits
+overflow the PostgreSQL and Neo4j drivers and every read would fail.
 
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's

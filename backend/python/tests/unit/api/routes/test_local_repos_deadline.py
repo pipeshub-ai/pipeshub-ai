@@ -72,6 +72,34 @@ async def test_a_write_is_never_cut_by_the_read_deadline(world, monkeypatch) -> 
     assert res.status_code == 200 and took > DEADLINE_S, (res.status_code, res.text)
 
 
+def _slow_instance_reads(world, monkeypatch) -> None:  # noqa: F811
+    """Every connector read (``_instance``, the registry) takes longer than the read deadline."""
+    get = world.registry.get_connector_instance
+
+    async def slow(**k: object) -> object:
+        await asyncio.sleep(DEADLINE_S + 0.3)
+        return await get(**k)
+    monkeypatch.setattr(world.registry, "get_connector_instance", slow)
+
+
+async def test_a_commit_is_never_cut_by_the_read_deadline(world, monkeypatch) -> None:  # noqa: F811
+    """Its trailing status read waits on the graph too; the commit was queued, so it still answers 202."""
+    _synced(world)
+    monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", str(DEADLINE_S))
+    _slow_instance_reads(world, monkeypatch)
+    res, took = await send(world.app, "POST", f"/api/v1/local-repos/{KEY}/commit")
+    assert res.status_code == 202 and took > DEADLINE_S, (res.status_code, res.text)
+
+
+async def test_a_delete_is_never_cut_by_the_read_deadline(world, monkeypatch) -> None:  # noqa: F811
+    _synced(world)
+    monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", str(DEADLINE_S))
+    _slow_instance_reads(world, monkeypatch)
+    res, took = await send(world.app, "DELETE", f"/api/v1/local-repos/{KEY}")
+    assert res.status_code == 202 and took > DEADLINE_S, (res.status_code, res.text)
+    assert res.json()["state"] == "deleting"
+
+
 def test_a_failed_stats_read_is_the_graph_503_never_ready_with_no_records(world) -> None:  # noqa: F811
     """The providers answer a failed stats read with ``success: False``; that is an outage, not an empty repository."""
     _synced(world)

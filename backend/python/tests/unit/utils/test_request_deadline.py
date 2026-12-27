@@ -1,13 +1,16 @@
 """A request's deadline, set by a route and read by the steps under it."""
 
 import asyncio
+import logging
 import re
 from pathlib import Path
 
 import pytest
 
 from app.core.db.uow import ABORT_TIMEOUT_S
+from app.utils import request_deadline as rd
 from app.utils.request_deadline import (
+    MAX_DEADLINE_SECONDS,
     code_graph_deadline_seconds,
     deadline_after,
     graph_view_deadline_seconds,
@@ -97,7 +100,8 @@ def test_the_default_knowledge_hub_deadline_ends_before_the_gateway_stops_waitin
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [(None, 45.0), ("", 45.0), ("12.5", 12.5), ("0", None), ("-1", None), ("abc", 45.0), ("nan", 45.0)],
+    [(None, 45.0), ("", 45.0), ("12.5", 12.5), ("0", None), ("-1", None), ("abc", 45.0), ("nan", 45.0),
+     ("300", 300.0), ("3e6", MAX_DEADLINE_SECONDS), ("1e308", MAX_DEADLINE_SECONDS)],
 )
 def test_the_code_graph_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float | None) -> None:
     if raw is None:
@@ -124,7 +128,8 @@ def test_the_default_code_graph_deadline_ends_before_node_stops_waiting(monkeypa
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [(None, 20.0), ("", 20.0), ("7.5", 7.5), ("0", None), ("-1", None), ("abc", 20.0), ("nan", 20.0)],
+    [(None, 20.0), ("", 20.0), ("7.5", 7.5), ("0", None), ("-1", None), ("abc", 20.0), ("nan", 20.0),
+     ("3e6", MAX_DEADLINE_SECONDS), ("1e308", MAX_DEADLINE_SECONDS)],
 )
 def test_the_graph_view_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float | None) -> None:
     if raw is None:
@@ -143,3 +148,15 @@ def test_the_default_graph_view_deadline_answers_before_the_gateway_relay_stops_
     monkeypatch.delenv("GRAPH_VIEW_DEADLINE_SECONDS", raising=False)
     default = graph_view_deadline_seconds()
     assert default is not None and default + ABORT_TIMEOUT_S < int(declared.group(1)) / 1000, default
+
+
+def test_a_huge_deadline_is_clamped_below_the_stores_limits_and_logged_once(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """PostgreSQL's statement_timeout (int ms) overflows past ~2.1e6 s and the Neo4j driver on 1e308: unclamped, every
+    read would fail. The cap is above every caller's wait (at most the local-repos proxy's 120 s)."""
+    assert 120 < MAX_DEADLINE_SECONDS < 2**31 / 1000
+    monkeypatch.setattr(rd, "_CLAMPED", set())
+    monkeypatch.setenv("GRAPH_VIEW_DEADLINE_SECONDS", "1e7")
+    caplog.set_level(logging.WARNING, logger=rd.__name__)
+    assert [graph_view_deadline_seconds() for _ in range(3)] == [MAX_DEADLINE_SECONDS] * 3
+    lines = [r for r in caplog.records if r.getMessage() == "request_deadline.clamped"]
+    assert [(r.setting, r.max_seconds) for r in lines] == [("GRAPH_VIEW_DEADLINE_SECONDS", MAX_DEADLINE_SECONDS)]
