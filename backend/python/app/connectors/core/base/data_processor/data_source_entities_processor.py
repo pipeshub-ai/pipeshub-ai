@@ -7476,7 +7476,8 @@ class DataSourceEntitiesProcessor:
             # already there is left alone, so its sync state is not reset.
             await tx_store.batch_upsert_app_users([account], self.org_id)
         if source_user is None:
-            raise RuntimeError(f"Could not create source user {email} for connector {connector_id}")
+            # The caller logs this text, so it names no address.
+            raise RuntimeError(f"Could not create the source user for connector {connector_id}")
 
         already = any(
             link.get("connectorId") == connector_id and link.get("_to") == f"users/{source_user.id}"
