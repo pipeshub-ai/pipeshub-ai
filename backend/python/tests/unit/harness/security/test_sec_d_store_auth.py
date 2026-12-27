@@ -132,6 +132,18 @@ def test_a_beta_preset_requires_its_database_passwords_in_the_store_and_the_app(
     assert app["NEO4J_PASSWORD"].startswith("${NEO4J_PASSWORD:?")
 
 
+@pytest.mark.parametrize("path", BETA_FILES, ids=lambda p: p.name)
+def test_the_beta_guide_carries_over_the_whole_mongodb_login_of_a_preset(path: Path) -> None:
+    guide = (COMPOSE_DIR / "ADVANCED_DEPLOYMENT.md").read_text(encoding="utf-8")
+    section = guide.split("### Beta compose files: database passwords are required\n", 1)[1].split("\n---\n", 1)[0]
+    login = _env(_services(path)["pipeshub-ai"])["MONGO_URI"].split("@mongodb", 1)[0]
+    variables = re.findall(r"\$\{([A-Z_]+)", login)
+    assert variables == ["MONGO_USERNAME", "MONGO_PASSWORD"]
+    for name in variables:
+        assert f"`MONGO_INITDB_ROOT_{name.removeprefix('MONGO_')}` as `{name}`" in section
+    assert section.index(".auth(process.env.MONGO_USER,") < section.index("Start the stack and sign in")
+
+
 @pytest.mark.parametrize("path", (*PRODUCT_FILES, *BETA_FILES), ids=lambda p: p.name)
 def test_no_product_file_ships_a_published_placeholder_credential(path: Path) -> None:
     placeholders = re.findall(r"\$\{[A-Z0-9_]*(?:PASSWORD|API_KEY|SECRET)[A-Z0-9_]*:-(?:password|your_[a-z_]*|changeme|secret|admin)\}", path.read_text(encoding="utf-8"))
