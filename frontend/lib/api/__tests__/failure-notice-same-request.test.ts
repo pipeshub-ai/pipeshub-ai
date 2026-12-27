@@ -128,6 +128,16 @@ describe('a success of another request', () => {
     expect(notices()).toEqual([]);
   });
 
+  it('leaves the notice of a download when a kept copy is said to be still good (304)', async () => {
+    const file = { url: '/record/r1', params: { textLayer: 'true' } };
+    await (await send(file))(500, 'Download failed');
+    const recheck = { ...file, headers: { 'If-None-Match': '"v1"' }, validateStatus: (s: number) => s === 200 || s === 304 };
+    await (await send(recheck))(304);
+    expect(notices()).toEqual(['Download failed.']);
+    await (await send(recheck))(200);
+    expect(notices()).toEqual([]);
+  });
+
   it('leaves the notice for an answer the caller accepts that is not a success', async () => {
     await (await send({ url: '/jobs' }))(500, 'Queue full');
     await (await send({ url: '/jobs', validateStatus: () => true }))(503);

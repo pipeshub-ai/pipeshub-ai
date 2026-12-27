@@ -242,6 +242,38 @@ describe('notices with a button and no clock', () => {
     expect(up()).toEqual(['Edited again']);
   });
 
+  it('one that loses its button gives its place to the next', () => {
+    const first = toast.warning('Edited elsewhere', reload);
+    toast.warning('Edited again', reload);
+    toast.update(first, { action: undefined });
+    expect(up()).toContain('Edited again');
+  });
+
+  it('one that is given a button and no clock while another shows waits', () => {
+    toast.warning('Edited elsewhere', reload);
+    const plain = toast.info('Saving');
+    toast.update(plain, reload);
+    expect(up()).toEqual(['Edited elsewhere']);
+  });
+
+  it('one that turns into an error with no place left gives up its own to the next', () => {
+    const first = toast.warning('Edited elsewhere', reload);
+    toast.warning('Edited again', reload);
+    toast.error('Outage one', reload);
+    toast.error('Outage two', reload);
+    toast.update(first, { variant: 'error', title: 'Outage three', ...reload });
+    expect(up().sort()).toEqual(['Edited again', 'Outage one', 'Outage two']);
+  });
+
+  it('an error that turns into one gives its place to the next error', () => {
+    toast.warning('Edited elsewhere', reload);
+    const first = toast.error('Outage one', reload);
+    toast.error('Outage two', reload);
+    toast.error('Outage three', reload);
+    toast.update(first, { variant: 'warning', title: 'Edited again', ...reload });
+    expect(up().sort()).toEqual(['Edited elsewhere', 'Outage three', 'Outage two']);
+  });
+
   it('what waited behind an Undo comes up beside it', () => {
     toast.success('Archived', { action: { label: 'Undo', onClick: () => {} } });
     toast.warning('Edited elsewhere', reload);

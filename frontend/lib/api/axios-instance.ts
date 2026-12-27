@@ -221,9 +221,10 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => {
     if (sessionEnded(response.config)) return dropped();
-    // A caller may accept an error status as an answer; that is not the request succeeding.
+    // A caller may accept another status as an answer, which is not the request succeeding: an error, or a 304, which
+    // says that a kept copy is still good and downloads nothing.
     const { sentAt } = response.config;
-    if (response.status < 400 && sentAt !== undefined) endFailureNotices(keyOf(response.config), sentAt);
+    if (response.status < 300 && sentAt !== undefined) endFailureNotices(keyOf(response.config), sentAt);
     return response;
   },
   async (error: AxiosError) => {

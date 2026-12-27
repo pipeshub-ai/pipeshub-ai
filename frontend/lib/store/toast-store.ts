@@ -598,9 +598,8 @@ export const useToastStore = create<ToastStore>()(
           }
         });
 
-        if (!toastUpdates.variant) return;
         const changed = get().toasts.find((t) => t.id === id && !t.isExiting);
-        const same = changed && sameFailure(changed, get().toasts);
+        const same = changed && toastUpdates.variant ? sameFailure(changed, get().toasts) : undefined;
         if (changed && same) {
           get().removeToast(id, 'replaced');
           forwardedIds.set(id, same.id);
@@ -616,9 +615,8 @@ export const useToastStore = create<ToastStore>()(
             const toast = state.toasts.find((t) => t.id === id);
             if (toast) toast.isWaiting = true;
           });
-          return;
         }
-        // What was waiting and has turned into a failure waits no longer; a place an error gave up is taken.
+        // What was waiting and has turned into a failure waits no longer; a place this one gave up is taken.
         promote();
       },
 
