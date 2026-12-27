@@ -1,5 +1,5 @@
 {
- "_source": "pg-runtime runs 51746092844, 51709464041, 51709927105; cases they did not name: the values of the file before; plus, for the cases of the resume licence fence and the catch-up consumer, three times the seconds measured on PostgreSQL 17 and 18 locally, until the next refresh; plus the 36 cases of test_person_any_order_plan.py: the median of three attempts of pg-runtime run 49026063398 (its PostgreSQL 18 legs), until the next refresh",
+ "_source": "pg-runtime runs 51746092844, 51709464041, 51709927105; cases they did not name: the values of the file before; plus, for the cases of the resume licence fence and the catch-up consumer, three times the seconds measured on PostgreSQL 17 and 18 locally, until the next refresh; plus the 36 cases of test_person_any_order_plan.py: the median of three attempts of pg-runtime run 49026063398 (its PostgreSQL 18 legs), until the next refresh; plus the 6 cases of test_access_limit_nobody_gains_pg.py: pg-runtime run 52023641944 (its PostgreSQL 18 legs, job 160867536484), until the next refresh",
  "_units": "Seconds of pytest time (set-up, call and tear-down) per node id, relative to backend/python.",
  "tests": {
   "tests/integration/graph_db/postgres/test_access.py::test_a_call_without_an_org_fails_instead_of_denying": 0.02,
@@ -55,6 +55,12 @@
   "tests/integration/graph_db/postgres/test_access_gate_one.py::test_the_one_statement_reads_the_gate_the_separate_reads_read[u]": 0.46,
   "tests/integration/graph_db/postgres/test_access_limit_flip_pg.py::test_flipping_the_limit_is_seen_at_once_when_kg_serves_the_connector[projection-drained]": 9.31,
   "tests/integration/graph_db/postgres/test_access_limit_flip_pg.py::test_flipping_the_limit_is_seen_at_once_when_kg_serves_the_connector[projection-stale]": 9.35,
+  "tests/integration/graph_db/postgres/test_access_limit_nobody_gains_pg.py::test_the_limit_gives_nobody_anything[adversarial-all_grants]": 31.61,
+  "tests/integration/graph_db/postgres/test_access_limit_nobody_gains_pg.py::test_the_limit_gives_nobody_anything[adversarial-per_node]": 46.75,
+  "tests/integration/graph_db/postgres/test_access_limit_nobody_gains_pg.py::test_the_limit_gives_nobody_anything[proptest-all_grants]": 7.23,
+  "tests/integration/graph_db/postgres/test_access_limit_nobody_gains_pg.py::test_the_limit_gives_nobody_anything[proptest-per_node]": 11.8,
+  "tests/integration/graph_db/postgres/test_access_limit_nobody_gains_pg.py::test_the_limit_gives_nobody_anything[scenarios-all_grants]": 14.12,
+  "tests/integration/graph_db/postgres/test_access_limit_nobody_gains_pg.py::test_the_limit_gives_nobody_anything[scenarios-per_node]": 12.78,
   "tests/integration/graph_db/postgres/test_access_limit_reach_pg.py::test_entity_search_reaches_a_limited_connector_exactly_as_its_limit_says[adversarial]": 42.82,
   "tests/integration/graph_db/postgres/test_access_limit_reach_pg.py::test_entity_search_reaches_a_limited_connector_exactly_as_its_limit_says[proptest]": 8.81,
   "tests/integration/graph_db/postgres/test_access_limit_reach_pg.py::test_entity_search_reaches_a_limited_connector_exactly_as_its_limit_says[scenarios]": 8.21,
