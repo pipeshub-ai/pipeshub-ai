@@ -196,6 +196,93 @@ describe('memory v2 F: the standing layer is shown to its person first', () => {
     ]);
   });
 
+  it('a waiting correction withdraws the successor once another correction of the same version is accepted, its card refreshed or not', async () => {
+    const service = serviceWith(true);
+    const alice = {
+      orgId: ORG,
+      userId: 'alice',
+      authorization: 'Bearer alice',
+    };
+    const old = await seed({ content: 'Always answer in French.' });
+    const first = await pending({
+      content: 'Answer in English.',
+      replaces: old.memoryId,
+    });
+    const second = await pending({
+      content: 'Answer in German.',
+      replaces: old.memoryId,
+    });
+    await service.settleRun(RUN, CLEAN);
+    await service.reviewOwn(alice, first.memoryId, 'accepted');
+    expect(await statusOf(first.memoryId)).to.equal('accepted');
+    // The second still waits and now corrects the first: that one is not pushed meanwhile.
+    expect(await given(service)).to.deep.equal([]);
+    let changed = false;
+    try {
+      await service.reviewOwn(alice, second.memoryId, 'accepted');
+    } catch {
+      changed = true;
+    }
+    expect(changed).to.equal(true);
+    expect((await store.get(ORG, second.memoryId))?.currentHead).to.equal(
+      first.memoryId,
+    );
+    expect(await given(service)).to.deep.equal([]);
+    await service.reviewOwn(alice, second.memoryId, 'rejected');
+    expect(await given(service)).to.deep.equal([first.memoryId]);
+  });
+
+  it("the after-turn pass's read keeps a withdrawn memory and never needs the withdrawal scan; the serving read fails on it", async () => {
+    const old = await seed({ content: 'Always answer in French.' });
+    await seed({
+      runId: 'run-other',
+      status: 'proposed',
+      content: 'Answer in English.',
+      replaces: old.memoryId,
+    });
+    const subject = {
+      run: RUN,
+      agentDefinition: null,
+      via: 'session',
+      pinned: {
+        spec: {
+          extensions: {
+            'x.pipeshub': {
+              memory: { recalled: [old.memoryId], writeScopes: ['user'] },
+            },
+          },
+        },
+      },
+    } as unknown as Awaited<ReturnType<ExecutionStore['readClaimSubject']>>;
+    const scanDown = Object.assign(Object.create(store) as InMemoryMemoryStore, {
+      list: async (
+        orgId: string,
+        filter: Parameters<InMemoryMemoryStore['list']>[1],
+      ) => {
+        if (filter.statuses?.includes('proposed') === true) {
+          throw new Error('store down');
+        }
+        return store.list(orgId, filter);
+      },
+    });
+    const service = serviceWith(true, {
+      store: scanDown,
+      runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+    });
+    expect(
+      (await service.recallForRun(ORG, RUN.runId, { known: true })).map(
+        (m) => m.memoryId,
+      ),
+    ).to.deep.equal([old.memoryId]);
+    let failed = false;
+    try {
+      await service.recallForRun(ORG, RUN.runId);
+    } catch {
+      failed = true;
+    }
+    expect(failed).to.equal(true);
+  });
+
   it('a waiting correction still withdraws its memory under more than a page of newer proposals', async () => {
     const service = serviceWith(true);
     const old = await seed({ content: 'Always answer in French.', createdAt: 1 });

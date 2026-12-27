@@ -242,6 +242,9 @@ class StandingGuard:
     async def recall(self) -> Sequence[RecalledMemory]:
         return await self._source.recall()
 
+    async def known(self) -> Sequence[RecalledMemory]:
+        return await self._source.known()
+
     async def search(self, query: str) -> Sequence[RecalledMemory]:
         return await self._source.search(query)
 

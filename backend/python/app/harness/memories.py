@@ -50,6 +50,9 @@ MEMORY_PACKET = "memory_packet"
 # quoted text, no directive the person did not type, and shows the after-turn pass only the typed text.
 MEMORY_STANDING = "memory_standing"
 _PATH = "/memories"
+# Memory v2 F: the read an after-turn pass makes; Node leaves out no memory a waiting correction withdraws and so never
+# fails it on that scan. Never served to a model.
+_KNOWN: dict[str, str | int] = {"known": "true"}
 
 
 def _segment(memory_id: str) -> str:
@@ -96,14 +99,20 @@ class NodeMemorySource:
         self._log = route.log(LOGGER)
 
     async def recall(self) -> Sequence[RecalledMemory]:
-        response = await self._call(lambda: self._route.get(_PATH, operation="memory.recall"))
+        return await self._memories("memory.recall")
+
+    async def known(self) -> Sequence[RecalledMemory]:
+        return await self._memories("memory.known", params=_KNOWN)
+
+    async def _memories(self, operation: str, params: dict[str, str | int] | None = None) -> Sequence[RecalledMemory]:
+        response = await self._call(lambda: self._route.get(_PATH, params=params, operation=operation))
         if response.status_code != 200:
-            raise self._refusal(response, "memory.recall")
+            raise self._refusal(response, operation)
         try:
             items = cast("list[dict[str, JsonValue]]", response.json()["memories"])
             return [_recalled(item, unnamed_reads=self._unnamed_reads) for item in items]
         except (KeyError, TypeError, ValueError) as exc:
-            self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.recall")
+            self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation=operation)
             raise MemoryUnavailable("invalid recall answer from Node") from exc
 
     async def search(self, query: str) -> Sequence[RecalledMemory]:
@@ -122,7 +131,7 @@ class NodeMemorySource:
             raise MemoryUnavailable("invalid search answer from Node") from exc
 
     async def turn_proposals(self) -> Sequence[RecalledMemory]:
-        response = await self._call(lambda: self._route.get(_PATH, operation="memory.turn_proposals"))
+        response = await self._call(lambda: self._route.get(_PATH, params=_KNOWN, operation="memory.turn_proposals"))
         if response.status_code != 200:
             raise self._refusal(response, "memory.turn_proposals")
         try:

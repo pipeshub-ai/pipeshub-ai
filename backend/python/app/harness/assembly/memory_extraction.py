@@ -191,7 +191,7 @@ class MemoryExtractionStep:
 
     async def _extract(self, ending: RunEnding, proposed: list[int]) -> JsonValue:
         try:
-            recalled = await self._source.recall()
+            recalled = await self._source.known()
             turn = await self._source.turn_proposals()
         except MemoryUnavailable:
             # Not knowing what the person already has is not "nothing known": the pass could propose it again.

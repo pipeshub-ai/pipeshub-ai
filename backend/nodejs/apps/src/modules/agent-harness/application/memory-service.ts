@@ -400,6 +400,7 @@ export class MemoryService {
     entries: MemoryEntry[],
   ): Promise<MemoryEntry[]> {
     if (!this.holdForPerson || entries.length === 0) return entries;
+    const given = new Set(entries.map((entry) => entry.memoryId));
     // Every page: a correction still waits however many newer proposals came after it.
     const withdrawn = new Set<string>();
     let after: MemoryFilter['after'];
@@ -412,7 +413,15 @@ export class MemoryService {
         limit: MAX_MEMORY_LIST,
       });
       for (const entry of waiting) {
-        if (typeof entry.replaces === 'string') withdrawn.add(entry.replaces);
+        const named = entry.currentHead ?? entry.replaces;
+        if (typeof named !== 'string') continue;
+        if (given.has(named)) {
+          withdrawn.add(named);
+          continue;
+        }
+        // The version its card names was replaced since (another correction accepted): it now corrects the successor.
+        const target = await this.versionReplacedBy(entry);
+        if (target !== null) withdrawn.add(target.memoryId);
       }
       const last = waiting[waiting.length - 1];
       if (waiting.length < MAX_MEMORY_LIST || last === undefined) break;
@@ -668,9 +677,14 @@ export class MemoryService {
    * deleted or narrowed since admission is not served; the policy turned off
    * since serves none. Each label is checked again for the run's person as
    * they are now (`passingNow`), so a source lost since admission is not
-   * served; a check that cannot run throws `HarnessUnavailableError`.
+   * served; a check that cannot run throws `HarnessUnavailableError`. `known`: what an after-turn pass must not propose
+   * again, never served, so a memory its owner's waiting correction withdraws stays in and that scan is not read.
    */
-  async recallForRun(orgId: string, runId: string): Promise<RecalledMemory[]> {
+  async recallForRun(
+    orgId: string,
+    runId: string,
+    { known = false }: { known?: boolean } = {},
+  ): Promise<RecalledMemory[]> {
     const subject = await this.runs.readClaimSubject(orgId, runId);
     if (subject === null) throw new HarnessNotFoundError();
     const pin = pinnedMemory(subject.pinned);
@@ -712,7 +726,9 @@ export class MemoryService {
     const givable = await this.withoutPersonalWhereShared(
       run,
       // A pin taken before its owner's correction was proposed does not keep serving it (memory v2 F).
-      await this.withoutWithdrawn(orgId, owner, candidates),
+      known
+        ? candidates
+        : await this.withoutWithdrawn(orgId, owner, candidates),
     );
     const { passed, check } = await this.passingNow(orgId, run, givable);
     const served: RecalledMemory[] = [];
