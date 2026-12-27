@@ -1562,11 +1562,13 @@ export interface ConversationRepository {
   ): Promise<ChatSessionDto | null>;
 
   // ---- run lease (never inside a turn transaction)
+  /** `lookup`: the condition the chat was read with, applied in place of the kind as there. Only the owner's chat still. */
   reserveRun(
     scope: SessionScope,
     id: string,
     actor: SessionActor,
     settleMs?: number,
+    lookup?: Pick<SessionLookup, 'editionFilter'>,
   ): Promise<RunReservation | null>;
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;

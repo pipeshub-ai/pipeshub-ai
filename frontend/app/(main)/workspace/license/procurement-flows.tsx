@@ -505,6 +505,9 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
   );
 }
 
+/** A seat change the billing service refused because the count paid for had changed: what was asked, and the words shown. */
+export type RefusedSeats = { seats: string; error: string };
+
 /**
  * The purchased subscription: when it renews or ends, seat changes and the billing portal. Reading it also installs
  * a newer key the billing service has (a renewal), and `onKeyUpdated` then reloads the licence shown.
@@ -512,13 +515,16 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
 export function SubscriptionPanel({
   seatsUsed,
   onInstalled,
+  refused,
   onKeyUpdated,
   onEnded,
 }: {
   /** People holding a seat now, when seats are capped. */
   seatsUsed?: number;
   onInstalled: Installed;
-  onKeyUpdated: () => void;
+  /** What `onKeyUpdated` was given: the newer key opens this panel anew, and the admin still sees what was refused. */
+  refused?: RefusedSeats;
+  onKeyUpdated: (refused?: RefusedSeats) => void;
   /** Called once the subscription is read: true when it has ended (cancelled, revoked) or there is none, so buying is the way on. */
   onEnded?: (ended: boolean) => void;
 }) {
@@ -526,29 +532,33 @@ export function SubscriptionPanel({
   const errorText = useErrorText();
   const [answer, setAnswer] = useState<SubscriptionAnswer | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [seats, setSeats] = useState('');
+  const [seats, setSeats] = useState(refused?.seats ?? '');
   const [busy, setBusy] = useState<'seats' | 'portal' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(refused?.error ?? null);
   const [confirming, setConfirming] = useState(false);
+
+  const show = (read: SubscriptionAnswer, refusal?: RefusedSeats) => {
+    setAnswer(read);
+    setLoadFailed(false);
+    onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
+    if (read.keyUpdated) onKeyUpdated(refusal);
+  };
+  const readFailed = (failure: unknown) => {
+    if (procurementReason(failure) === 'license_not_found')
+      show({ subscription: null, revoked: false, keyUpdated: false });
+    else setLoadFailed(true);
+  };
 
   useEffect(() => {
     let live = true;
     LicenseApi.subscription()
       .then((read) => {
         if (!live) return;
-        setAnswer(read);
-        onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
-        if (read.subscription) setSeats(String(seatsComing(read.subscription)));
-        if (read.keyUpdated) onKeyUpdated();
+        show(read, refused);
+        if (read.subscription && !refused) setSeats(String(seatsComing(read.subscription)));
       })
       .catch((failure) => {
-        if (!live) return;
-        if (procurementReason(failure) === 'license_not_found') {
-          setAnswer({ subscription: null, revoked: false, keyUpdated: false });
-          onEnded?.(true);
-        } else {
-          setLoadFailed(true);
-        }
+        if (live) readFailed(failure);
       });
     return () => {
       live = false;
@@ -573,15 +583,19 @@ export function SubscriptionPanel({
         })
       : null;
 
-  const changeSeats = async () => {
+  const changeSeats = async (paidSeats: number) => {
     setError(null);
     setBusy('seats');
     try {
-      const result = await LicenseApi.changeSeats(count);
-      setAnswer({ subscription: result.subscription, revoked: false, keyUpdated: false });
+      const result = await LicenseApi.changeSeats(count, paidSeats);
+      show({ subscription: result.subscription, revoked: false, keyUpdated: false });
       onInstalled(result, seatsGoDown(result.subscription) ?? t('workspace.license.procurement.seatsChanged'));
     } catch (failure) {
-      setError(errorText(failure));
+      const refusal = { seats: String(count), error: errorText(failure) };
+      setError(refusal.error);
+      // The count shown is out of date, so the admin would confirm against the wrong one again.
+      if (procurementReason(failure) === 'paid_seats_changed')
+        await LicenseApi.subscription().then((read) => show(read, refusal), readFailed);
     }
     setBusy(null);
     setConfirming(false);
@@ -684,7 +698,7 @@ export function SubscriptionPanel({
               />
               {/* More seats are charged at once, so they are confirmed; fewer cost nothing and can be set back. */}
               <Button
-                onClick={() => (count > subscription.seats ? setConfirming(true) : void changeSeats())}
+                onClick={() => (count > subscription.seats ? setConfirming(true) : void changeSeats(subscription.seats))}
                 disabled={!seatsChanged || busy !== null}
                 loading={busy === 'seats'}
               >
@@ -700,7 +714,7 @@ export function SubscriptionPanel({
               confirmLoadingLabel={t('workspace.license.procurement.confirmSeatsBusy')}
               confirmVariant="primary"
               isLoading={busy === 'seats'}
-              onConfirm={() => void changeSeats()}
+              onConfirm={() => void changeSeats(subscription.seats)}
               returnFocus
             />
             <Text id="license-seats-hint" size="1" style={{ color: 'var(--slate-11)' }}>
