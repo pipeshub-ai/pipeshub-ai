@@ -58,7 +58,7 @@ from tests.permissions.kh_worlds import (
 )
 from tests.permissions.scenario import load_all
 
-from .pg_support import copy_kg_of_org, statements, window_classes
+from .pg_support import copy_kg_of_org, exact_totals, statements, window_classes
 from .test_conformance import PgLayer
 from .test_kg_read import KgLayer, _admin, _hex, flip
 
@@ -249,6 +249,7 @@ async def test_golden_and_adversarial_worlds_count_from_the_counters_what_the_vi
     """With the counters read (PG_KG_COUNTERS=1) an unfiltered total of a connector kg serves comes from kg.counts, and in pages too short to meet every row a filtered one from a count of all its rows:
     every total, count and facet is still the oracle's."""
     monkeypatch.setenv("PG_KG_COUNTERS", "1")
+    exact_totals(monkeypatch)
     monkeypatch.setattr("tests.permissions.kh_layer.PAGE", 2)
     for name, value in COUNTED.items():
         monkeypatch.setattr(kh_listing, name, value)
