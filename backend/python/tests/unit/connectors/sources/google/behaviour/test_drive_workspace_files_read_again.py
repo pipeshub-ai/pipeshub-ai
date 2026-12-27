@@ -1,6 +1,10 @@
 """A Drive Workspace connector that synced with an earlier version lists every file once more, beside its change feeds."""
 
+import asyncio
+import contextlib
+
 import pytest
+from drive_world import FOLDER, FileState
 from google_behaviour_fakes import ApiRequest
 from test_drive_workspace_sync_behaviour import (  # noqa: F401
     ALICE,
@@ -16,6 +20,7 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
 from app.connectors.sources.google.drive.team.connector import (
     ANCESTORS_UNREAD,
     PLACES_LISTED,
+    GoogleDriveTeamConnector,
 )
 
 FILES, CHANGES = "/drive/v3/files", "/drive/v3/changes"
@@ -50,6 +55,21 @@ def _listed(ws: Workspace) -> list[tuple[str, str]]:  # noqa: F811
 
 def _unread(ws: Workspace, drive_id: str) -> None:  # noqa: F811
     ws.http.fail("GET", FILES, 500, "backendError", when=lambda r: r.query.get("driveId") == drive_id)
+
+
+async def _page(ws: Workspace, drive_id: str) -> list[dict]:  # noqa: F811
+    """The drive's files as its listing hands them to the connector."""
+    pages, process = [], (await ws.connector_())._process_drive_files_batch
+
+    async def keeps(files: list, **kwargs: object) -> object:
+        pages.extend(f for f in files if f.get("driveId") == drive_id)
+        return await process(files=files, **kwargs)
+
+    (await ws.connector_())._process_drive_files_batch = keeps
+    await ws.sync()
+    (await ws.connector_())._process_drive_files_batch = process
+    _of_an_earlier_version(ws)
+    return [dict(f) for f in pages]
 
 
 def _checkpoint(ws: Workspace, email: str, drive_id: str) -> dict:  # noqa: F811
@@ -144,26 +164,65 @@ async def test_a_person_whose_own_listing_fails_still_reads_their_shared_drives(
     assert stored.incomplete and "new" in stored.records.records
 
 
-async def test_a_listing_that_fails_in_every_run_holds_no_change_and_reads_none_for_ever(stored: Workspace) -> None:
+@pytest.mark.parametrize("feed", ["a shared drive's", "a person's own"])
+async def test_while_a_listing_fails_changes_are_applied_and_read_again_from_where_the_first_of_those_runs_began(
+    stored: Workspace, feed: str,
+) -> None:
     ws = stored  # noqa: F811
-    _unread(ws, "sd-2")
-    tokens = []
-    for run in range(6):
-        ws.world.add_item(f"new-{run}", f"new-{run}.txt", parent="sd-2", drive_id="sd-2")
-        if run:
-            ws.world.delete(f"new-{run - 1}")
+    own = feed == "a person's own"
+    person, drive_id, parent = (BOB, "", "root-bob") if own else (ALICE, "sd-2", "sd-2")
+    if own:
+        ws.http.fail("GET", FILES, 500, "backendError", when=lambda r: r.identity == BOB and not r.query.get("driveId"))
+    else:
+        _unread(ws, drive_id)
+
+    def add(name: str) -> None:
+        ws.world.add_item(name, f"{name}.txt", parent=parent, **({"owner": BOB} if own else {"drive_id": drive_id}))
+
+    def token() -> str:
+        return ws.user_checkpoint(BOB) if own else _checkpoint(ws, ALICE, drive_id)["pageToken"]
+
+    start, read_from = token(), []
+
+    async def syncs() -> None:
         ws.http.requests.clear()
         await ws.sync()
+        read_from.append(next(
+            r for r in ws.http.calls("GET", CHANGES) if r.identity == person and (r.query.get("driveId") or "") == drive_id
+        ).query["pageToken"])
+
+    for run in range(4):
+        add(f"new-{run}")
+        if run:
+            ws.world.delete(f"new-{run - 1}")
+        await syncs()
         assert f"new-{run}" in ws.records.records and f"new-{run - 1}" not in ws.records.records
-        first = next(r for r in ws.http.calls("GET", CHANGES) if r.query.get("driveId") == "sd-2")
-        tokens.append((first.query["pageToken"], _checkpoint(ws, ALICE, "sd-2")["feed_read_to"]))
-    read_from, read_to = zip(*tokens, strict=True)
-    assert read_from[2:] == read_to[:-2], "each run reads again what the one before it read, and no more"
+    ws.http.clear_faults()
+    await syncs()  # its listing ends
+    assert token() == start
+    await syncs()  # and what it may have brought back goes
+    assert set(read_from) == {start} and token() != start
+    moved = token()
+    await syncs()
+    assert read_from[-1] == moved
+
+
+@pytest.mark.parametrize("owes", [True, False], ids=["a listing is owed", "none is"])
+async def test_a_position_google_does_not_accept_any_more_is_kept_and_reported(stored: Workspace, owes: bool) -> None:
+    """The same while the start is kept for a listing as for any other position."""
+    ws = stored  # noqa: F811
+    if not owes:
+        await ws.sync()
+        await ws.sync()
+    before = _checkpoint(ws, ALICE, "sd-2")
+    ws.http.fail("GET", CHANGES, 410, "gone", when=lambda r: r.query.get("driveId") == "sd-2")
+    ws.world.add_item("late", "late.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    assert ws.incomplete and _checkpoint(ws, ALICE, "sd-2") == before
+    assert {"other", "late"} <= set(ws.records.records)
     ws.http.clear_faults()
     await ws.sync()
-    await ws.sync()
-    point = _checkpoint(ws, ALICE, "sd-2")
-    assert point[PLACES_LISTED] and point["pageToken"] == read_to[-1] and not point["feed_read_to"]
+    assert not ws.incomplete
 
 
 async def test_a_removal_that_stays_refused_uses_its_five_runs_though_the_listing_fails(stored: Workspace) -> None:
@@ -180,7 +239,7 @@ async def test_a_removal_that_stays_refused_uses_its_five_runs_though_the_listin
         failed.append(ws.sync_points.value(alice)["heldRemovedChanges"])
         moved.append(ws.user_checkpoint(ALICE) != start)
     assert failed[:5] == [[f"bobs-unshared:{run}"] for run in range(1, 6)]
-    assert moved == [False] * 5 + [True] * 3, "given up in the fifth run, read once more in the sixth"
+    assert moved == [False] * 8, "it is read once more after the listing"
     ws.http.clear_faults()
     await ws.sync()
     ws.world.rename("bobs", "new.txt")
@@ -207,6 +266,90 @@ async def test_what_a_late_listing_brings_back_goes_in_the_next_run(stored: Work
     assert not late
     await ws.sync()
     assert "bobs-gone" not in ws.records.records
+
+
+@pytest.mark.parametrize(("place", "gone", "beside", "drive_id", "lister"), [
+    ("a shared drive", "there-gone", "there", "sd-1", BOB),
+    ("a drive nobody manages", "read-gone", "read", "sd-3", BOB),
+    ("an outsider's file", "theirs", "bobs", None, ALICE),
+])
+async def test_what_the_feed_removed_beside_a_failed_listing_stays_removed_after_a_late_one(
+    stored: Workspace, place: str, gone: str, beside: str, drive_id: str | None, lister: str,
+) -> None:
+    """The removal is read in the run whose listing fails. What the next run is told of the file is from before it: its row,
+    and that a reader may not see its sharing."""
+    ws, w = stored, stored.world  # noqa: F811
+    w.files["ext-root"] = FileState(
+        {"id": "ext-root", "name": "My Drive", "mimeType": FOLDER, "owners": [{"emailAddress": "x@partner.org"}], "parents": []}
+    )
+    w.add_item("theirs", "theirs.txt", parent="ext-root", owner="x@partner.org", perms=[reader(ALICE)])
+    w.add_drive("sd-3", "Read", {ALICE: "reader", BOB: "reader"})
+    for name in ("read", "read-gone"):
+        w.add_item(name, f"{name}.txt", parent="sd-3", drive_id="sd-3")
+    await ws.sync()
+    await ws.sync()
+    assert gone in ws.records.records
+    _of_an_earlier_version(ws)
+    row = w._for_viewer(w.files[gone], lister)
+    ws.http.fail("GET", FILES, 500, "backendError", when=lambda r: r.query.get("driveId") == drive_id)
+    w.delete(gone)
+    await ws.sync()
+    assert ws.incomplete and gone not in ws.records.records
+
+    ws.http.clear_faults()
+    late = [True]
+    connector = await ws.connector_()
+    process = connector._process_drive_files_batch
+
+    async def with_the_late_row(files: list, user_email: str, **kwargs: object) -> object:
+        if late and user_email == lister and any(f["id"] == beside for f in files):
+            late.clear()
+            files = [*files, row]
+        return await process(files=files, user_email=user_email, **kwargs)
+
+    connector._process_drive_files_batch = with_the_late_row
+    ws.http.fail("GET", f"/drive/v3/files/{gone}/permissions", 403, "insufficientFilePermissions")
+    await ws.sync()
+    ws.http.clear_faults()
+    assert not late and not ws.incomplete
+    await ws.sync()
+    assert gone not in ws.records.records
+
+
+async def test_what_a_late_listing_brings_back_goes_though_the_listing_failed_in_the_runs_before(stored: Workspace) -> None:
+    """Bob is shown the file and not its sharing, so nothing but the feed tells that it is gone."""
+    ws, w = stored, stored.world  # noqa: F811
+    w.add_drive("sd-3", "Third", {"boss@partner.org": "organizer", BOB: "reader"})
+    for name in ("third", "third-gone"):
+        w.add_item(name, f"{name}.txt", parent="sd-3", drive_id="sd-3")
+    await ws.sync()
+    assert "third-gone" in ws.records.records
+    _of_an_earlier_version(ws)
+    page = next(f for f in (await _page(ws, "sd-3")) if f["id"] == "third-gone")
+    w.delete("third-gone")
+    _unread(ws, "sd-3")
+    for _ in range(3):
+        await ws.sync()
+        assert "third-gone" not in ws.records.records
+    ws.http.clear_faults()
+    connector, late = await ws.connector_(), [True]
+    process, brought_back = connector._process_drive_files_batch, []
+
+    async def with_the_deleted_one(files: list, **kwargs: object) -> object:
+        if late and any(f["id"] == "third" for f in files):
+            late.clear()
+            files = [*files, page]
+            result = await process(files=files, **kwargs)
+            brought_back.append(True)
+            return result
+        return await process(files=files, **kwargs)
+
+    connector._process_drive_files_batch = with_the_deleted_one
+    ws.http.fail("GET", "/drive/v3/files/third-gone/permissions", 403, "insufficientFilePermissions")
+    await ws.sync()
+    assert brought_back and "third-gone" in ws.records.records, "the late listing brings it back"
+    await ws.sync()
+    assert "third-gone" not in ws.records.records
 
 
 async def test_an_undecided_removal_stays_on_its_list(stored: Workspace) -> None:
@@ -241,9 +384,13 @@ async def test_a_file_that_fails_is_read_again_by_id_not_by_another_listing(stor
     assert not stored.incomplete and not _listed(stored)
 
 
-async def _with_a_folder_above_a_selected_one(ws: Workspace) -> None:  # noqa: F811
-    ws.world.folder("parent", "Projects", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
-    ws.world.folder("pick", "Picked", parent="parent", owner=BOB)
+async def _with_a_folder_above_a_selected_one(ws: Workspace, *, drive: str | None = None) -> None:  # noqa: F811
+    if drive:
+        ws.world.add_drive(drive, "Team", {ALICE: "organizer"})
+        ws.world.folder("parent", "Projects", parent=drive)
+    else:
+        ws.world.folder("parent", "Projects", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    ws.world.folder("pick", "Picked", parent="parent", **({} if drive else {"owner": BOB}))
     ws.filters(folder_ids={"operator": "in", "type": "list", "value": ["pick"]})
     await ws.sync()
     _of_an_earlier_version(ws)
@@ -270,6 +417,54 @@ async def test_a_folder_above_a_selected_one_is_read_again_without_another_listi
     assert (ws.records.records["parent"].record_name == "Renamed") is again, "one that is gone, or was read, is an answer"
     if fails != "its sharing":  # a failed item holds the listing it fell into
         assert not _listed(ws)
+    await ws.sync()
+    assert not any(point.get(ANCESTORS_UNREAD) for point in ws.sync_points.sync_points.values())
+
+
+async def test_a_folder_above_a_selected_one_is_read_by_the_next_run_when_the_syncs_that_listed_failed_before_it(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    await _with_a_folder_above_a_selected_one(ws)
+    sweep, stopped = GoogleDriveTeamConnector._sweep_placeholder_records, []
+
+    async def stops(self: GoogleDriveTeamConnector, **kwargs: object) -> None:
+        if len(stopped) < 2:  # both people's
+            stopped.append(kwargs["user_email"])
+            raise RuntimeError("the store does not answer")
+        await sweep(self, **kwargs)
+
+    monkeypatch.setattr(GoogleDriveTeamConnector, "_sweep_placeholder_records", stops)
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert len(stopped) == 2 and _listed(ws)
+    ws.world.files["parent"].meta["name"] = "Renamed"  # no feed reports it
+    await ws.sync()
+    assert ws.records.records["parent"].record_name == "Renamed" and not _listed(ws)
+    assert not any(point.get(ANCESTORS_UNREAD) for point in ws.sync_points.sync_points.values())
+
+
+@pytest.mark.parametrize("listed", ["their own files", "a shared drive"])
+async def test_a_run_that_stops_after_a_listing_leaves_the_folders_above_a_selected_one_to_the_next(
+    ws: Workspace, listed: str,  # noqa: F811
+) -> None:
+    await _with_a_folder_above_a_selected_one(ws, drive="sd-1" if listed == "a shared drive" else None)
+    connector = await ws.connector_()
+    if listed == "a shared drive":  # what else they have was listed before
+        for email in ws.world.users:
+            (ws.sync_points.value(f"/users/{ws.world.users[email].user_id}") or {})[PLACES_LISTED] = True
+    sweep = connector._sweep_placeholder_records
+
+    async def stopped(**_: object) -> None:
+        raise asyncio.CancelledError
+
+    connector._sweep_placeholder_records = stopped
+    with contextlib.suppress(asyncio.CancelledError):
+        await ws.sync()
+    assert _listed(ws)
+    connector._sweep_placeholder_records = sweep
+    ws.world.files["parent"].meta["name"] = "Renamed"  # no feed reports it
+    await ws.sync()
+    assert ws.records.records["parent"].record_name == "Renamed"
     await ws.sync()
     assert not any(point.get(ANCESTORS_UNREAD) for point in ws.sync_points.sync_points.values())
 
