@@ -7502,7 +7502,7 @@
           "install_licensed": "Esta instalación ya tiene una clave de licencia, así que no puede iniciar una prueba.",
           "wrong_code": "Ese código no es correcto. Revisa el correo e inténtalo de nuevo.",
           "too_many_tries": "Demasiados códigos incorrectos. Envía uno nuevo.",
-          "unreachable": "No se pudo contactar con el servicio de facturación de PipesHub desde este servidor. Obtén una clave de PipesHub y pégala abajo.",
+          "unreachable": "No se pudo contactar con el servicio de facturación de PipesHub. Vuelve a intentarlo en unos minutos. Si este servidor no tiene acceso a internet, obtén una clave de PipesHub y pégala abajo.",
           "no_address": "Define FRONTEND_PUBLIC_URL con la dirección web que abren tus usuarios y reinicia antes de comprar.",
           "no_checkout": "No se ha iniciado ninguna compra desde esta instalación. Si has pagado, la clave llegará por correo; pégala abajo.",
           "disposable_email": "Las claves no se envían a direcciones de correo desechables. Usa tu correo del trabajo.",

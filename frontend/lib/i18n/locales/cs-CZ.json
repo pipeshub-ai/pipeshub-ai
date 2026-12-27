@@ -7614,7 +7614,7 @@
           "install_licensed": "Tato instalace už má licenční klíč, takže nemůže spustit zkušební verzi.",
           "wrong_code": "Tento kód není správný. Zkontrolujte e-mail a zkuste to znovu.",
           "too_many_tries": "Příliš mnoho chybných kódů. Pošlete si nový.",
-          "unreachable": "Fakturační služba PipesHub není z tohoto serveru dostupná. Získejte klíč přímo od PipesHub a vložte ho níže.",
+          "unreachable": "Fakturační služba PipesHub není dostupná. Zkuste to znovu za několik minut. Pokud tento server nemá přístup k internetu, získejte klíč od PipesHub a vložte ho níže.",
           "no_address": "Před nákupem nastavte FRONTEND_PUBLIC_URL na webovou adresu, kterou otevírají vaši uživatelé, a restartujte.",
           "no_checkout": "Z této instalace nebyl zahájen žádný nákup. Pokud jste zaplatili, klíč přijde e-mailem; vložte ho níže.",
           "disposable_email": "Klíče se neposílají na jednorázové e-mailové adresy. Použijte pracovní e-mail.",

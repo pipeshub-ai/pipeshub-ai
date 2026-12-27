@@ -165,7 +165,7 @@ describe('License page: the 14-day trial', () => {
     ['email_used', /This email address has already had a trial/],
     ['install_used', /This installation has already had a trial/],
     ['install_licensed', /already has a license key/],
-    ['unreachable', /couldn't be reached from this server/],
+    ['unreachable', /couldn't be reached\. Try again in a few minutes/],
     ['no_address', /Set FRONTEND_PUBLIC_URL/],
   ])('words a %s refusal of the email plainly', async (reason, words) => {
     api.startTrial.mockRejectedValue(refusal(reason));
@@ -568,6 +568,8 @@ describe('License page: buying', () => {
     api.getStatus.mockResolvedValue(view({ people: 10 }));
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    // The form starts at that number, with its price.
+    expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
     type('Email for the receipt and the key', 'ada@example.com');
     type('Number of users', '9');
     expect(screen.getByText(/At least 10 users: that many people already hold a seat/)).toBeTruthy();
@@ -580,6 +582,7 @@ describe('License page: buying', () => {
     api.startEmailCheck.mockResolvedValue({ requestId: 'r1', expiresAt: iso(0.01) });
     fireEvent.submit(send.closest('form') as HTMLFormElement);
     expect(await screen.findByText(/6-digit code to ada@example\.com/)).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('000000'));
   });
 
   it('words a refused purchase plainly', async () => {

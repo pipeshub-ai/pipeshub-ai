@@ -7412,7 +7412,7 @@
           "install_licensed": "Diese Installation hat bereits einen Lizenzschlüssel und kann daher keine Testversion starten.",
           "wrong_code": "Dieser Code ist falsch. Prüfen Sie die E-Mail und versuchen Sie es erneut.",
           "too_many_tries": "Zu viele falsche Codes. Fordern Sie einen neuen an.",
-          "unreachable": "Der Abrechnungsdienst von PipesHub ist von diesem Server aus nicht erreichbar. Holen Sie sich stattdessen einen Schlüssel von PipesHub und fügen Sie ihn unten ein.",
+          "unreachable": "Der Abrechnungsdienst von PipesHub ist nicht erreichbar. Versuchen Sie es in ein paar Minuten erneut. Wenn dieser Server keinen Internetzugang hat, holen Sie sich einen Schlüssel von PipesHub und fügen Sie ihn unten ein.",
           "no_address": "Setzen Sie FRONTEND_PUBLIC_URL auf die Webadresse, die Ihre Benutzer öffnen, und starten Sie neu, bevor Sie kaufen.",
           "no_checkout": "Von dieser Installation wurde kein Kauf gestartet. Wenn Sie bezahlt haben, kommt der Schlüssel per E-Mail; fügen Sie ihn unten ein.",
           "disposable_email": "Schlüssel werden nicht an Wegwerf-E-Mail-Adressen gesendet. Verwenden Sie Ihre geschäftliche E-Mail-Adresse.",

@@ -7382,7 +7382,7 @@
           "install_licensed": "此安装已有许可证密钥，因此无法开始试用。",
           "wrong_code": "验证码不正确。请检查邮件后重试。",
           "too_many_tries": "错误次数过多。请重新发送验证码。",
-          "unreachable": "无法从此服务器连接 PipesHub 计费服务。请改为从 PipesHub 获取密钥并粘贴到下方。",
+          "unreachable": "无法连接 PipesHub 计费服务。请过几分钟再试。如果此服务器无法访问互联网，请从 PipesHub 获取密钥并粘贴到下方。",
           "no_address": "购买前，请将 FRONTEND_PUBLIC_URL 设置为用户访问的网址，然后重启。",
           "no_checkout": "此安装未发起任何购买。如已付款，密钥会通过电子邮件发送；请将其粘贴到下方。",
           "disposable_email": "不会向临时邮箱发送密钥。请使用工作邮箱。",

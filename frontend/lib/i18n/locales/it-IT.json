@@ -7527,7 +7527,7 @@
           "install_licensed": "Questa installazione ha già una chiave di licenza, quindi non può avviare una prova.",
           "wrong_code": "Il codice non è corretto. Controlla l'email e riprova.",
           "too_many_tries": "Troppi codici errati. Inviane uno nuovo.",
-          "unreachable": "Il servizio di fatturazione di PipesHub non è raggiungibile da questo server. Ottieni invece una chiave da PipesHub e incollala qui sotto.",
+          "unreachable": "Il servizio di fatturazione di PipesHub non è raggiungibile. Riprova tra qualche minuto. Se questo server non ha accesso a Internet, ottieni una chiave da PipesHub e incollala qui sotto.",
           "no_address": "Prima di acquistare, imposta FRONTEND_PUBLIC_URL sull'indirizzo web aperto dai tuoi utenti, quindi riavvia.",
           "no_checkout": "Nessun acquisto è stato avviato da questa installazione. Se hai pagato, la chiave arriverà via email; incollala qui sotto.",
           "disposable_email": "Le chiavi non vengono inviate a indirizzi email temporanei. Usa la tua email di lavoro.",

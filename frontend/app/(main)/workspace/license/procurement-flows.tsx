@@ -172,6 +172,7 @@ function EmailCode({
           <>
             <Text size="2">{t('workspace.license.procurement.codeSent', { email: email.trim() })}</Text>
             <TextField.Root
+              autoFocus
               inputMode="numeric"
               autoComplete="one-time-code"
               maxLength={6}
@@ -266,7 +267,6 @@ export function DevelopmentFlow({ onInstalled }: { onInstalled: Installed }) {
   );
 }
 
-/** Plan and users, then the buyer's email and its code, then the browser goes to the payment page. */
 /** The prices, with an offer whose end has already passed dropped (this browser's clock may be ahead of billing's). */
 async function fetchPlans(): Promise<PlansView> {
   const answer = await LicenseApi.plans();
@@ -300,11 +300,13 @@ function TooFewSeats({ count, people }: { count: number; people: number }) {
   ) : null;
 }
 
+/** Plan and users, then the buyer's email and its code, then the browser goes to the payment page. */
 export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; people: number }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<Plan>('business_annual');
-  const [seats, setSeats] = useState('');
+  // Starts at the fewest it can be, so the total shows at once.
+  const [seats, setSeats] = useState(people ? String(people) : '');
   // While the address is checked and the checkout opens: the order sent is the one on screen.
   const [submitting, setSubmitting] = useState(false);
   usePageRestored(() => setSubmitting(false));

@@ -7412,7 +7412,7 @@
           "install_licensed": "This installation already has a license key, so it can't start a trial.",
           "wrong_code": "That code isn't right. Check the email and try again.",
           "too_many_tries": "Too many wrong codes. Send a new one.",
-          "unreachable": "PipesHub's billing service couldn't be reached from this server. Get a key from PipesHub instead and paste it below.",
+          "unreachable": "PipesHub's billing service couldn't be reached. Try again in a few minutes. If this server has no internet access, get a key from PipesHub and paste it below.",
           "no_address": "Set FRONTEND_PUBLIC_URL to the web address your users open, then restart, before buying.",
           "no_checkout": "No purchase was started from this installation. If you paid, the key will arrive by email; paste it below.",
           "disposable_email": "Keys aren't sent to throwaway email addresses. Use your work email.",
