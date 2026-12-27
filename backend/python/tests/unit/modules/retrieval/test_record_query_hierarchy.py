@@ -771,6 +771,30 @@ async def test_pointers_stop_at_the_deadline_and_the_answer_stands(caplog: pytes
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
+async def test_no_pointer_is_read_once_the_time_is_used_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last read of the count itself ends past the deadline: neither pointer starts, and the answer stands."""
+    g, now = WorkGraph(), [0.0]
+    for name in ("leaf", "other", "page"):
+        g.add(Node(name, name, record_type="CONFLUENCE_PAGE"))
+    g.add(Node("sub", "sub", record_type="CONFLUENCE_PAGE"), "page")
+    g.links.append(("leaf", "other", "LINKED_TO"))
+    reads, finished = _each_read_counted(g, monkeypatch)
+    guards = engine._zero_guards
+
+    async def late(*args: Any, **kw: Any) -> list[str]:  # noqa: ANN401
+        now[0] += 1_000
+        return await guards(*args, **kw)
+
+    monkeypatch.setattr(engine, "_zero_guards", late)
+    query = RecordQuery.model_validate(
+        {"where": [{"inside": {"id": "leaf"}}, {"linked_to": {"ids": ["page"]}}], "limit": 50})
+    with clock.use_monotonic(lambda: now[0]):
+        result = await run_record_query(g, context("tracker"), query)
+
+    assert (result.total, len(reads)) == (0, finished[0])
+    assert not [note for note in result.notes if "you can open: use" in note]
+
+
 async def test_a_pointer_over_more_sub_items_than_it_reads_says_at_least() -> None:
     g = WorkGraph()
     g.add(Node("page", "page", record_type="CONFLUENCE_PAGE"))

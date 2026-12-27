@@ -815,7 +815,7 @@ async def _zero_guards(
     walking = _walking(query)
     note = walking.resolution.note if walking is not None else None
     link_ids = getattr(note, "link_ids", ())
-    if walk is not None and not walk.levels and link_ids:
+    if walk is not None and not walk.levels and link_ids and clock.monotonic() < deadline:
         with _costs_only_its_pointer():
             links_read = counted(await ctx.read_rows(list(link_ids)))
             if links_read:
