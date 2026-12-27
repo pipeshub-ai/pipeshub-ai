@@ -1668,6 +1668,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
 
             self.logger.info(f"Syncing record groups (INBOX and SENT) for {len(users)} users...")
             total_record_groups_processed = 0
+            await self._remember_mailboxes_ahead(users)
 
             for user in users:
                 try:
@@ -1743,38 +1744,72 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         current = {user.email.lower(): user.source_user_id or "" for user in users if user.email}
         if not current and not self._listing_may_leave_people_out():
             return
-        stored = await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}
-        account_of = {email: account for account, _, email in (a.partition(" ") for a in stored.get("accounts") or [])}
-        known = {email: account_of.get(email, "") for email in stored.get("emails") or []}
-        looked_up_to = stored.get("lookedUpTo") or ""
-        if not known and self._listing_may_leave_people_out():
-            # State not saved yet, or lost: whoever has a mailbox stored may be left out, in this run and the next ones.
-            try:
-                known = dict.fromkeys((await self._stored_mailbox_groups()).values(), "")
-            except Exception as e:
-                log_skipped_part(self.logger, e, f"Could not read whose mailboxes are stored: {e}")
-                self._sync_health.record("", e, "mailbox left out of the listing")
-                return
+        if (remembered := await self._remembered_mailboxes()) is None:
+            return
+        known, looked_up_to, whole = remembered
         gone = known.keys() - current.keys()
         if self._listing_may_leave_people_out():
             gone, looked_up_to = await self._accounts_google_does_not_find({e: known[e] for e in gone if known[e]}, looked_up_to)
         kept = known.keys() - current.keys() - gone
+        stored: dict[str, str] | None = None
+        if gone:
+            try:        # by lower case: a group is stored under the address as Google wrote it
+                stored = {group_id.lower(): group_id for group_id in await self._stored_mailbox_groups()}
+            except Exception as e:      # the grants are taken off by the address alone, and again next run
+                kept |= gone
+                log_skipped_part(self.logger, e, f"Could not read which mailboxes are stored: {e}")
+                self._sync_health.record("", e, "departed mailbox")
         for email in sorted(gone):
             self.logger.debug(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
             try:
-                await self._grant_mailbox_to_nobody(email, await self._mailbox_record_group_id(email))
+                group_id = await self._mailbox_record_group_id(email)
+                if stored is not None:
+                    # Remembered before it is written, so a mailbox whose write failed is not stored: none is made here.
+                    group_id = stored.get(group_id.lower())
+                if group_id:
+                    await self._grant_mailbox_to_nobody(email, group_id)
             except Exception as e:
                 kept.add(email)         # still known, so the next run tries it again
                 log_skipped_part(self.logger, e, f"Could not take the grant off the mailbox of a departed user: {e}")
                 self._sync_health.record(email, e, "departed mailbox")
-        # Kept by a full sync's preparation, or a grant that could not be taken off would be forgotten there.
-        remembered = {**{email: known[email] for email in kept}, **current}
-        await self.user_sync_point.update_sync_point(_MAILBOXES_SYNC_POINT_KEY, {
-            "keepOnFullSync": True, "emails": sorted(remembered), "lookedUpTo": looked_up_to,
-            "accounts": [f"{account} {email}" for email, account in sorted(remembered.items()) if account],
-        })
+        await self._save_remembered_mailboxes({**{email: known[email] for email in kept}, **current}, looked_up_to, whole=whole)
         await self._keep_mailboxes_left_out(kept)
         await self._remove_earlier_mailboxes(users)
+
+    async def _remember_mailboxes_ahead(self, users: list[AppUser]) -> None:
+        """Saved before the mailbox groups are written: a run that ends in between leaves no mailbox stored whose owner
+        is not remembered. A failed write raises, before any group is written."""
+        current = {user.email.lower(): user.source_user_id or "" for user in users if user.email}
+        if (remembered := await self._remembered_mailboxes()) is None:
+            return
+        known, looked_up_to, whole = remembered
+        await self._save_remembered_mailboxes({**known, **current}, looked_up_to, whole=whole)
+
+    async def _remembered_mailboxes(self) -> tuple[dict[str, str], str, bool] | None:
+        """Whose mailboxes were listed (address -> account id, "" when not known), up to which address the last look-up
+        went, and whether nobody with a stored mailbox can be missing. None when somebody can and the listing may leave
+        people out too: then nothing is saved."""
+        stored = await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}
+        account_of = {email: account for account, _, email in (a.partition(" ") for a in stored.get("accounts") or [])}
+        known = {email: account_of.get(email, "") for email in stored.get("emails") or []}
+        if not (known and stored.get("keepOnFullSync")):
+            # Not saved yet, lost, or saved by an earlier version, which may lack somebody: whoever has a mailbox stored
+            # is looked for once, since what this run saves is taken for complete by the next ones.
+            try:
+                known = {**dict.fromkeys((await self._stored_mailbox_groups()).values(), ""), **known}
+            except Exception as e:
+                log_skipped_part(self.logger, e, f"Could not read whose mailboxes are stored: {e}")
+                self._sync_health.record("", e, "mailbox left out of the listing")
+                return None if self._listing_may_leave_people_out() else (known, stored.get("lookedUpTo") or "", False)
+        return known, stored.get("lookedUpTo") or "", True
+
+    async def _save_remembered_mailboxes(self, account_of: dict[str, str], looked_up_to: str, *, whole: bool) -> None:
+        # Kept by a full sync's preparation, or a grant that could not be taken off would be forgotten there. Not marked
+        # while somebody may be missing (``whole``): the next run then reads the stored mailboxes again.
+        await self.user_sync_point.update_sync_point(_MAILBOXES_SYNC_POINT_KEY, {
+            "keepOnFullSync": whole, "emails": sorted(account_of), "lookedUpTo": looked_up_to,
+            "accounts": [f"{account} {email}" for email, account in sorted(account_of.items()) if account],
+        })
 
     def _listing_may_leave_people_out(self) -> bool:
         listing = self._user_listing

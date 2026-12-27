@@ -8,7 +8,7 @@ Our databases are in-memory.
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -570,13 +570,13 @@ def _linked(ws: Harness, *mails: str) -> set[str]:
     return {m for m in mails if ws.records.permissions.get(m)}
 
 
-@pytest.mark.parametrize("remembered", [True, False])
+@pytest.mark.parametrize("remembered", ["yes", "nobody", "others_by_an_earlier_version"])
 @pytest.mark.parametrize("listing", ["stops_early", "delegated_admin", "row_without_address", "nobody_listed"])
 async def test_a_full_sync_keeps_the_mailbox_of_who_its_listing_may_have_left_out(
-    ws: Harness, listing: str, monkeypatch: pytest.MonkeyPatch, *, remembered: bool,
+    ws: Harness, listing: str, monkeypatch: pytest.MonkeyPatch, remembered: str,
 ) -> None:
-    """Nobody but the listing leaves Bob out: Google still has the account. Also when the state an earlier version saved
-    names nobody."""
+    """Nobody but the listing leaves Bob out: Google still has the account. Also when the saved state names nobody, or
+    is an earlier version's and lacks him."""
     monkeypatch.setattr("app.connectors.sources.google.gmail.team.connector._KEPT_RECORDS_PAGE", 2, raising=False)
     mails = [f"bobs-{n}" for n in range(5)]
     for mail in mails:
@@ -584,8 +584,10 @@ async def test_a_full_sync_keeps_the_mailbox_of_who_its_listing_may_have_left_ou
     await ws.sync()
     for mail in mails:
         ws.records.permissions[mail] = [SimpleNamespace(email=BOB)]
-    if not remembered:
+    if remembered == "nobody":
         ws.sync_points.value("mailboxes")["emails"] = []
+    elif remembered == "others_by_an_earlier_version":
+        _saved_by_an_earlier_version(ws, ADMIN, ALICE)
     if listing == "stops_early":
         _leave_out(ws, BOB)
     elif listing == "row_without_address":
@@ -594,12 +596,260 @@ async def test_a_full_sync_keeps_the_mailbox_of_who_its_listing_may_have_left_ou
         ws.directory.delegated_admin = True
         ws.directory.outside_admin_units = {BOB} if listing == "delegated_admin" else {ADMIN, ALICE, BOB}
 
+    if remembered == "others_by_an_earlier_version":
+        await ws.sync()             # a full sync coming first would drop that state, and with it what it lacks
     for _ in range(2):
         await _run_full_sync(ws)
 
     assert _mailbox_readers(ws, BOB) == [BOB]
     assert _linked(ws, *mails) == set(mails)
     assert {f"{BOB}:INBOX", f"{BOB}:SENT", f"{BOB}:OTHERS"} <= set(ws.records.kept_record_groups)
+
+
+def _failing_mailbox_state(ws: Harness, monkeypatch: pytest.MonkeyPatch, when: Callable[[], bool]) -> None:
+    save = ws.sync_points.update_sync_point
+
+    async def update(key: str, data: dict[str, Any]) -> None:
+        if key.endswith("mailboxes") and when():
+            raise RuntimeError("store down")
+        await save(key, data)
+    monkeypatch.setattr(ws.sync_points, "update_sync_point", update)
+
+
+async def _restart(ws: Harness) -> None:
+    await ws.connector.cleanup()
+    ws.connector = None
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_a_full_sync_keeps_a_mailbox_whose_run_could_not_save_whom_it_listed(
+    ws: Harness, monkeypatch: pytest.MonkeyPatch, *, restarted: bool,
+) -> None:
+    """Bob comes back to the Workspace, his earlier mail still stored. The run that writes his mailbox again fails to
+    save whom it listed, and the next listing leaves him out."""
+    for person, mail in ((ALICE, "alices"), (BOB, "bobs")):
+        ws.gmail.deliver(person, mail, sender=OUTSIDER)
+    await ws.sync()
+    bob = ws.directory.users.pop(BOB)
+    await ws.sync()
+    assert (_mailbox_readers(ws, BOB), BOB in ws.sync_points.value("mailboxes")["emails"]) == ([], False)
+    ws.directory.users[BOB] = bob
+    with monkeypatch.context() as failing:
+        _failing_mailbox_state(ws, failing, lambda: bool(_mailbox_readers(ws, BOB)))
+        with pytest.raises(RuntimeError, match="store down"):
+            await ws.sync()
+    ws.records.permissions.update({"alices": [SimpleNamespace(email=ALICE)], "bobs": [SimpleNamespace(email=BOB)]})
+    _leave_out(ws, ALICE, BOB)
+    if restarted:
+        await _restart(ws)
+
+    await _run_full_sync(ws)
+
+    assert (_mailbox_readers(ws, ALICE), _mailbox_readers(ws, BOB)) == ([ALICE], [BOB])
+    assert _linked(ws, "alices", "bobs") == {"alices", "bobs"}
+
+
+async def test_no_mailbox_is_written_before_its_owner_is_remembered(ws: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    bob = ws.directory.users.pop(BOB)
+    await ws.sync()
+    ws.directory.users[BOB] = bob
+    with monkeypatch.context() as failing:
+        _failing_mailbox_state(ws, failing, lambda: True)
+        with pytest.raises(RuntimeError, match="store down"):
+            await ws.sync()
+    assert not [g for g in ws.records.record_groups if BOB in g]
+
+
+async def test_remembering_a_new_mailbox_ahead_keeps_what_was_saved(ws: Harness) -> None:
+    """Bob is left out while Carol is new: the first write of the run still names him, with his account, and where the
+    look-ups go on."""
+    carol = "carol@example.com"
+    await ws.sync()
+    state = ws.sync_points.value("mailboxes")
+    state["lookedUpTo"] = ALICE
+    accounts = set(state["accounts"])
+    ws.directory.add_user(carol)
+    ws.gmail.add_mailbox(carol)
+    _leave_out(ws, BOB)
+    ws.sync_points.writes.clear()
+
+    await ws.sync()
+
+    ahead = next(data for key, data in ws.sync_points.writes if key.endswith("mailboxes"))
+    assert ahead["emails"] == sorted([ADMIN, ALICE, BOB, carol])
+    assert set(ahead["accounts"]) == accounts | {f"{ws.directory.users[carol].user_id} {carol}"}
+    assert (ahead["keepOnFullSync"], ahead["lookedUpTo"]) == (True, ALICE)
+
+
+@pytest.mark.parametrize("listing", ["complete", "cut"])
+async def test_somebody_remembered_whose_mailbox_was_never_written_gets_none_when_they_leave(ws: Harness, listing: str) -> None:
+    write = ws.records.on_new_record_groups
+
+    async def fails_for_bob(groups: list[Any], **kw: object) -> None:
+        if any(BOB in group.external_group_id for group, _ in groups):
+            raise RuntimeError("store down")
+        await write(groups, **kw)
+    ws.records.on_new_record_groups = fails_for_bob
+    with pytest.raises(GmailSyncIncomplete):
+        await ws.sync()
+    ws.records.on_new_record_groups = write
+    assert BOB in ws.sync_points.value("mailboxes")["emails"]
+    if listing == "cut":
+        _leave_out(ws, BOB)
+        await _run_full_sync(ws)            # still there: remembered, with nothing stored to keep
+        assert not [g for g in {*ws.records.record_groups, *ws.records.kept_record_groups} if BOB in g]
+    del ws.directory.users[BOB]
+
+    await ws.sync()
+
+    assert not [g for g in ws.records.record_groups if BOB in g]
+    assert BOB not in ws.sync_points.value("mailboxes")["emails"]
+
+
+def _saved_by_an_earlier_version(ws: Harness, *emails: str) -> dict[str, Any]:
+    """The whole state as v1.3.0 writes it: the addresses, without accounts or the mark that a full sync keeps it."""
+    state = ws.sync_points.value("mailboxes")
+    state.clear()
+    state["emails"] = sorted(emails)
+    return state
+
+
+@pytest.mark.parametrize("address", ["bobs", "passed_to_another_account"])
+async def test_who_left_before_an_earlier_version_saved_its_state_gets_no_grant_back(ws: Harness, address: str) -> None:
+    """Their mail stays stored until a complete listing, and stays unreadable."""
+    ws.gmail.deliver(BOB, "bobs", sender=OUTSIDER)
+    await ws.sync()
+    bob = ws.directory.users.pop(BOB)
+    await ws.sync()
+    assert _mailbox_readers(ws, BOB) == []
+    holder = f"{BOB}#{bob.user_id}"
+    if address == "passed_to_another_account":
+        ws.directory.users[BOB] = bob
+        ws.records.reuse_address(CONNECTOR_ID, BOB, bob.user_id)
+        ws.gmail.add_mailbox(BOB)
+        await ws.sync()
+        assert (_mailbox_readers(ws, BOB), _mailbox_readers(ws, holder)) == ([], [BOB])
+    _saved_by_an_earlier_version(ws, ADMIN, ALICE)
+    _leave_out(ws, BOB)
+
+    await ws.sync()
+    for _ in range(2):
+        await _run_full_sync(ws)
+
+    assert BOB in ws.sync_points.value("mailboxes")["emails"]
+    assert _mailbox_readers(ws, BOB) == []
+    if address == "passed_to_another_account":
+        assert [(p.email, p.external_id) for p in ws.records.record_group_permissions[f"mailbox:{holder}"]] == [(BOB, bob.user_id)]
+
+
+async def test_who_left_unnoticed_by_an_earlier_version_loses_the_grant_on_a_complete_listing(ws: Harness) -> None:
+    """Its state lacks Bob, whose mailbox still has his grant, and Alice, whose address now belongs to another account."""
+    await ws.sync()
+    alice = ws.directory.users[ALICE].user_id
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice)
+    await ws.sync()
+    _saved_by_an_earlier_version(ws, ADMIN)
+    bob = ws.directory.users.pop(BOB)
+
+    await ws.sync()
+
+    assert _mailbox_readers(ws, BOB) == []
+    assert _mailbox_readers(ws, ADMIN) == [ADMIN]
+    assert [(p.email, p.external_id) for p in ws.records.record_group_permissions[f"mailbox:{ALICE}#{alice}"]] == [(ALICE, alice)]
+    assert ws.sync_points.value("mailboxes")["emails"] == sorted([ADMIN, ALICE])
+    ws.directory.users[BOB] = bob
+    await ws.sync()
+    assert _mailbox_readers(ws, BOB) == [BOB]
+
+
+@pytest.mark.parametrize("remembered", [True, False])
+@pytest.mark.parametrize("change", ["suspended", "another_primary_address"])
+async def test_who_changed_is_treated_alike_whether_an_earlier_version_remembered_them(
+    ws: Harness, change: str, *, remembered: bool,
+) -> None:
+    await ws.sync()
+    _saved_by_an_earlier_version(ws, ADMIN, ALICE, *([BOB] if remembered else []))
+    renamed = "robert@example.com"
+    if change == "suspended":
+        ws.directory.users[BOB].suspended = True
+    else:
+        account = ws.directory.users.pop(BOB)
+        account.email = renamed
+        ws.directory.users[renamed] = account
+        ws.gmail.add_mailbox(renamed)
+
+    await ws.sync()
+
+    assert _mailbox_readers(ws, BOB) == []
+    listed = BOB if change == "suspended" else renamed
+    assert ws.sync_points.value("mailboxes")["emails"] == sorted([ADMIN, ALICE, listed])
+    if change == "suspended":
+        ws.directory.users[BOB].suspended = False
+        await ws.sync()
+    assert _mailbox_readers(ws, listed) == [listed]
+
+
+async def test_a_complete_listing_ends_remembered_grants_though_the_stored_mailboxes_cannot_be_read(
+    ws: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alice is remembered and Bob is not. Both leave: Alice loses her grant at once, Bob on the run that can read."""
+    await ws.sync()
+    _saved_by_an_earlier_version(ws, ADMIN, ALICE)
+    del ws.directory.users[ALICE], ws.directory.users[BOB]
+
+    async def fails(*_args: object, **_kwargs: object) -> list[Any]:
+        raise RuntimeError("store down")
+    with monkeypatch.context() as failing:
+        failing.setattr(ws.records, "get_nodes_by_filters", fails)
+        with pytest.raises(GmailSyncIncomplete):
+            await ws.sync()
+    assert (_mailbox_readers(ws, ALICE), _mailbox_readers(ws, BOB)) == ([], [BOB])
+    assert not ws.sync_points.value("mailboxes")["keepOnFullSync"]
+
+    await ws.sync()
+
+    assert (_mailbox_readers(ws, ALICE), _mailbox_readers(ws, BOB)) == ([], [])
+    state = ws.sync_points.value("mailboxes")
+    assert (state["emails"], state["keepOnFullSync"]) == ([ADMIN], True)
+
+
+async def test_a_remembered_address_with_capitals_loses_its_grant_on_leaving(ws: Harness) -> None:
+    dana = "Dana.D@Example.com"
+    ws.directory.add_user(dana)
+    ws.gmail.add_mailbox(dana)
+    await ws.sync()
+    assert _mailbox_readers(ws, dana) == [dana]
+    del ws.directory.users[dana]
+
+    await ws.sync()
+
+    assert _mailbox_readers(ws, dana) == []
+    assert f"mailbox:{dana.lower()}" not in ws.records.record_groups
+
+
+async def test_an_earlier_versions_state_stays_as_it_is_until_the_stored_mailboxes_are_read(
+    ws: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await ws.sync()
+    _saved_by_an_earlier_version(ws, ADMIN, ALICE)
+    _leave_out(ws, BOB)
+
+    async def fails(*_args: object, **_kwargs: object) -> list[Any]:
+        raise RuntimeError("store down")
+    with monkeypatch.context() as failing:
+        failing.setattr(ws.records, "get_nodes_by_filters", fails)
+        with pytest.raises(GmailSyncIncomplete):
+            await ws.sync()
+        assert ws.sync_points.value("mailboxes") == {"emails": sorted([ADMIN, ALICE])}
+        with pytest.raises(GmailSyncIncomplete):
+            await _run_full_sync(ws)
+        assert not ws.sync_points.value("mailboxes")
+        assert _mailbox_readers(ws, BOB) == [BOB]
+
+    await _run_full_sync(ws)
+
+    assert BOB in ws.sync_points.value("mailboxes")["emails"]
+    assert _mailbox_readers(ws, BOB) == [BOB]
 
 
 async def test_a_full_sync_on_a_cut_listing_still_ends_the_access_google_confirms_as_gone(ws: Harness) -> None:
