@@ -1037,6 +1037,8 @@ const redactPageForViewer = async <M extends object>(
   checkFailed = false,
   // The edition's row filter the page was read with: the rows around the page are read with it too.
   filter?: EditionRowFilter,
+  // The page's rows as stored, where `messages` were shaped for the viewer: what a run used is read off their steps.
+  stored: readonly object[] = [],
 ): Promise<M[]> => {
   // The reader check sees the page's first and last turns whole, as it sees a whole chat: a card goes with its
   // turn's answer, and an answer with its turn's question, wherever the page's edge falls.
@@ -1052,6 +1054,12 @@ const redactPageForViewer = async <M extends object>(
   const page = new Set<object>(messages);
   // One settled read for the check and the provenance pass after it.
   const settled = newReadable();
+  settled.storedSteps = new Map(
+    (stored as readonly ViewerMessage[]).map((m) => [
+      idOfValue(m._id) ?? '',
+      m.parts,
+    ]),
+  );
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),
@@ -1909,6 +1917,7 @@ export const getConversationById =
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
         rowFilter,
+        messages,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
@@ -7631,6 +7640,7 @@ export const getAgentConversationById =
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
         rowFilter,
+        messages,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
