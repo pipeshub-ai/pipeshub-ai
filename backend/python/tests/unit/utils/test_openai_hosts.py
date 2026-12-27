@@ -1,5 +1,3 @@
-import time
-
 import httpx
 import openai
 import pytest
@@ -11,6 +9,7 @@ from app.utils.openai_hosts import (
     openai_wrong_host,
     openai_wrong_host_message,
 )
+from tests.support.cpu_budget import thread_cpu
 
 _WRONG_HOST = {
     "message": "Attempted to access resource with incorrect regional hostname. "
@@ -128,10 +127,10 @@ def test_v1_is_added_only_to_a_base_url_with_no_api_version(endpoint: object, ex
 
 
 def test_a_long_run_of_digits_in_the_endpoint_is_read_in_linear_time() -> None:
-    endpoint = "https://llm.example.com/v" + "0" * 50_000 + "-"  # minutes when the pattern backtracks over the digits
-    started = time.perf_counter()
-    assert endpoint_with_v1("openAICompatible", endpoint) == endpoint + "/v1"
-    assert time.perf_counter() - started < 2
+    endpoint = "https://llm.example.com/v" + "0" * 50_000 + "-"  # over 10 s when the pattern backtracks over the digits
+    with thread_cpu() as cpu:
+        assert endpoint_with_v1("openAICompatible", endpoint) == endpoint + "/v1"
+    assert cpu.seconds < 2
 
 
 @pytest.mark.parametrize("provider", ["openAI", "litellmProxy", "azureOpenAI", None])
