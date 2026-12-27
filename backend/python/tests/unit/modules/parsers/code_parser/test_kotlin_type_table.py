@@ -44,9 +44,12 @@ def test_each_binding_form_is_typed_by_its_written_type() -> None:
 
 
 def test_a_package_qualified_type_is_not_typed_by_its_bare_name() -> None:
-    """`com.acme.other.Box` is no same-package `Box` (the table holds bare names); `Outer.Inner` keeps its last name."""
+    """`com.acme.other.Box` is no same-package `Box` (the table holds bare names); `Outer.Inner` keeps its last name,
+    and its qualifier under QUALIFIED (QA I1); a name written several ways keeps "" there."""
     source = b"fun f(a: com.acme.other.Box, b: Outer.Inner, c: com.acme.other.Box?) {}\n"
-    assert _table(source) == {"b": "Inner"}
+    assert _table(source) == {"b": "Inner", f"{kotlin.QUALIFIED}Inner": "Outer"}
+    assert _table(b"fun f(a: A.Inner, b: B.Inner, c: Box) {}\n") == {
+        "a": "Inner", "b": "Inner", "c": "Box", f"{kotlin.QUALIFIED}Inner": ""}
 
 
 def test_a_name_bound_to_two_types_or_once_untyped_is_dropped() -> None:

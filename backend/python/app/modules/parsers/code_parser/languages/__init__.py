@@ -27,7 +27,7 @@ TYPE_TABLE_HANDLERS: dict[str, Callable] = {"csharp": csharp.type_table, "php": 
                                             "rust": rust.type_table, "cpp": c_family.type_table,
                                             "kotlin": kotlin.type_table, "ruby": ruby.type_table}
 # Keyed by type-table handler name: the node types whose own type table types a receiver before the file's.
-FUNCTION_SCOPES: dict[str, tuple[str, ...]] = {"kotlin": ("function_declaration",),
+FUNCTION_SCOPES: dict[str, tuple[str, ...]] = {"kotlin": ("function_declaration", "catch_block"),
                                                "ruby": ("method", "singleton_method")}
 # Keyed by language name: (definition node) -> its body where the grammar gives it no body node.
 BODY_HANDLERS: dict[str, Callable] = {"kotlin": kotlin.body}

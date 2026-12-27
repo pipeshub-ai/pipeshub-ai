@@ -34,16 +34,42 @@ def _module_root(path: str) -> str:
     return head if sep else path.rpartition("/")[0]
 
 
-def package_types(index: SymbolIndex, file_path: str, name: str, _qualifier: str | None = None) -> list[str]:
-    """The types named *name* in *file_path*'s package (one to act on; several are left to the caller)."""
+def package_types(index: SymbolIndex, file_path: str, name: str, qualifier: str | None = None) -> list[str]:
+    """The types named *name* in *file_path*'s package (one to act on; several are left to the caller).
+
+    Written as `Outer.Name` (the call's *qualifier*, else how the file's table says it writes the type): only a
+    `Name` nested in an `Outer`; written bare: only a top-level one (another class's nested `Name` needs its
+    outer name or an import). A package-qualified `com.acme.Name` must name this package. Two matches in different
+    modules: the caller's own module's."""
     if not file_path.endswith(_JVM):
         return []
     key = _package_key(file_path)
-    imported = (index.type_table_by_record[index.record_by_file[file_path] or ""] or {}).get(f"{kotlin.IMPORTED}{name}")
+    table = index.type_table_by_record[index.record_by_file[file_path] or ""] or {}
+    imported = table.get(f"{kotlin.IMPORTED}{name}")
     if imported is not None and f"{imported.replace('.', '/')}/" != key:
         return []   # Kotlin: an explicit import of another package's type beats the package
-    return [cid for cid in index.type_candidates(name)
-            if (row := index.rows[cid]) is not None and row.file_path.endswith(_JVM) and _package_key(row.file_path) == key]
+    if qualifier is not None:
+        outer = qualifier[:-len(name) - 1] if qualifier.endswith(f".{name}") else ""
+    else:
+        outer = table.get(f"{kotlin.QUALIFIED}{name}")
+        if outer == "":
+            return []   # written several ways in the file
+    enclosing = outer.rpartition(".")[2] if outer else None
+    if enclosing and enclosing[:1].islower():
+        if f"{outer.replace('.', '/')}/" != key:
+            return []
+        enclosing = None
+    found = [cid for cid in index.type_candidates(name)
+             if (row := index.rows[cid]) is not None and row.file_path.endswith(_JVM) and _package_key(row.file_path) == key
+             and _enclosing_name(index, row.parent_block_id) == enclosing]
+    own = [cid for cid in found if not in_other_module(file_path, index.rows[cid].file_path)]
+    return own if len(found) > 1 and own else found
+
+
+def _enclosing_name(index: SymbolIndex, parent: str | None) -> str | None:
+    """The name of the type a type is nested in, None for a top-level one."""
+    row = index.rows[parent] if parent and parent in index.type_blocks else None
+    return row.name if row is not None else None
 
 
 def in_other_module(file_path: str, other: str) -> bool:

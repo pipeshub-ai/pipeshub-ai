@@ -72,6 +72,9 @@ def heritage(node: Node, src: bytes, out: list[PendingEdgeFact], idx: int) -> No
 # Type-table key prefix of an explicitly imported name; its value is the package imported from. The space keeps it
 # apart from every variable name.
 IMPORTED = "import "
+# Type-table key prefix of a type name written qualified (`AlertDialog.Builder`), Java's table too; its value is the
+# qualifier, or "" when the file writes the name several ways (jvm.package_types).
+QUALIFIED = "qualified "
 # `!ok()`, `-count(x)`, `+x()`: a prefix operator the grammar keeps inside the callee.
 _PREFIX_OPERATORS = re.compile(r"^[!+\-]+\s*")
 # `n?.parse()`, `b!!.ok()`: the safe-call and not-null marks are no part of the receiver's name.
@@ -111,15 +114,17 @@ def body(node: Node) -> Node | None:
 
 
 def _declared_type(node: Node | None, src: bytes) -> str | None:
-    """`Box`, `Box?`, `Outer.Inner<T>` -> the last name (type arguments dropped); None for any other type, and for a
-    package-qualified `com.acme.other.Box`: the table holds bare names, which the package scope would read as the
-    caller's own package's `Box`."""
+    """`Box`, `Box?` -> `Box`, `Outer.Inner<T>` -> `Outer.Inner` (type arguments dropped); None for any other type,
+    and for a package-qualified `com.acme.other.Box`: the table holds bare names, which the package scope would read
+    as the caller's own package's `Box`."""
     if node is not None and node.type == "nullable_type":
         node = next((c for c in node.named_children if c.type == "user_type"), None)
     if node is None or node.type != "user_type":
         return None
     name, qualifier = _type_name(node, src)
-    return name if name[:1].isupper() and not (qualifier and qualifier[:1].islower()) else None
+    if not name[:1].isupper() or (qualifier and qualifier[:1].islower()):
+        return None
+    return f"{qualifier}.{name}" if qualifier else name
 
 
 def _walk(node: Node) -> Iterator[Node]:
@@ -161,7 +166,18 @@ def _binding(node: Node, src: bytes) -> tuple[Node | None, str | None]:
 def type_table(root: Node, src: bytes, table: dict[str, str], _cfg: LanguageConfig) -> None:
     """Names typed in *root* (the file, or one function: the engine reads a function's own table first). A name bound
     twice to different types, or once untyped, is dropped (Go's rule): a lambda parameter `b` never takes a
-    property `b`'s type."""
+    property `b`'s type. A `catch` block is a scope of its own (FUNCTION_SCOPES): its caught name hides a typed
+    one there only ("" types nothing), and its function's other names keep their types in it."""
+    if root.type == "catch_block":
+        function = root.parent
+        while function is not None and function.type != "function_declaration":
+            function = function.parent
+        if function is not None:
+            type_table(function, src, table, _cfg)
+        caught = _child(root, "identifier")
+        if caught is not None:
+            table[src[caught.start_byte:caught.end_byte].decode("utf-8", "replace")] = ""
+        return
     seen: dict[str, set[str | None]] = {}
     for node in root.named_children if root.type == "source_file" else ():
         path = _child(node, "qualified_identifier") if node.type == "import" else None
@@ -172,9 +188,17 @@ def type_table(root: Node, src: bytes, table: dict[str, str], _cfg: LanguageConf
             name = src[alias.start_byte:alias.end_byte].decode("utf-8", "replace") if alias is not None else parts[-1]
             table[f"{IMPORTED}{name}"] = ".".join(parts[:-1])
     for node in _walk(root):
+        if node.type == "catch_block" and root.type != "source_file":
+            continue   # its own scope (above); the file's table still drops the name
         name, typ = _binding(node, src)
         if name is not None:
             seen.setdefault(src[name.start_byte:name.end_byte].decode("utf-8", "replace"), set()).add(typ)
+    written: dict[str, set[str]] = {}
     for key, types in seen.items():
         if len(types) == 1 and None not in types:
-            table.setdefault(key, next(iter(types)))
+            qualifier, _, name = next(iter(types)).rpartition(".")
+            table.setdefault(key, name)
+            written.setdefault(name, set()).add(qualifier)
+    for name, qualifiers in written.items():
+        if qualifiers != {""}:   # one qualifier, else "" (written several ways): the package scope gives up
+            table[f"{QUALIFIED}{name}"] = qualifiers.pop() if len(qualifiers) == 1 else ""

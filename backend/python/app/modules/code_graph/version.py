@@ -68,8 +68,10 @@ PARSER_VERSION = "2026.12.13"
 # kotlin 2026.12.24: delegation specifiers are heritage facts (`: Base()` INHERITS, `: Iface` and `Iface by x`
 # IMPLEMENTS, an interface's supertypes INHERITS). A type table (written types, `val b = Box()`, explicit imports;
 # shadowing names drop a type), function scopes, `!f()` / `n?.f()` callees, and the body of a delegating
-# `class` / `object` the grammar reads as a trailing lambda.
-LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"kotlin": "2026.12.24", "ruby": "2026.12.24"}
+# `class` / `object` the grammar reads as a trailing lambda; a written type's outer qualifier (`AlertDialog.Builder`),
+# and a `catch` block's own scope.
+# java 2026.12.24: the type table keeps a written type's qualifier (`ImmutableSet.Builder`, `com.acme.Box`).
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.24", "ruby": "2026.12.24"}
 
 
 def parse_version(value: str) -> tuple[int, int, int]:
@@ -109,7 +111,8 @@ def parser_version_for(language: str | None) -> str:
 # A Ruby call on a constant reaches the class-level methods of what Ruby's constant lookup names (enclosing
 # namespaces outward, then the top level; a reopened class whole); `X.new` and locals typed by it use that lookup,
 # a typed local only instance methods. JVM (Java, Kotlin) files see their package's types (package from the path;
-# another module's same package INFERRED).
+# another module's same package INFERRED, the caller's own module first; `Outer.Name` only a `Name` nested in
+# `Outer`, a bare name only a top-level type).
 # 2026.12.24 (shared with the tsconfig paths change): a repository connector's tsconfig/jsconfig is read from
 # its stored lines (its `paths` and `baseUrl` apply).
 EDGE_RULES_VERSION = "2026.12.24"

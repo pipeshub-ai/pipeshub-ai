@@ -5,6 +5,9 @@ package's type beats the package."""
 import pytest
 
 from app.config.constants.arangodb import RecordRelations
+from app.modules.parsers.code_parser.engine import _collect_type_table_java, _get_parser
+from app.modules.parsers.code_parser.lang_config import config_for_language
+from app.modules.parsers.code_parser.languages import kotlin
 
 from .test_import_binding import _build, _targets
 from .test_ruby_calls import _confidence
@@ -196,3 +199,128 @@ async def test_modules_under_a_parent_src_folder_are_told_apart_by_the_last_src(
     await _build(graph)
     assert _confidence(graph, "src/svc-b/src/main/kotlin/com/acme/App.kt") == {
         "src/svc-a/src/main/kotlin/com/acme/Config.kt::method:Config.load": "INFERRED"}
+
+
+NESTED_JAVA = {
+    "src/com/x/Holder.java": (b"package com.x;\npublic class Holder {\n  public static final class Builder {\n"
+                              b"    public Holder build() { return new Holder(); }\n  }\n}\n"),
+    "src/com/y/Other.java": (b"package com.y;\npublic class Other {\n  public static class Builder {\n"
+                             b"    public Other build() { return new Other(); }\n  }\n}\n"),
+}
+NESTED_KT = {
+    f"{KT}/Dialogs.kt": b"package com.acme\n\nclass Prefs {\n    class Builder {\n        fun build(): Prefs = Prefs()\n    }\n}\n",
+    f"{KT}/other/Cfg.kt": b"package com.acme.other\n\nclass Cfg {\n    class Builder {\n        fun build(): Cfg = Cfg()\n    }\n}\n",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("files", "use", "src", "linked"), [
+    (NESTED_JAVA, "src/com/x/Use.java", b"package com.x;\nimport com.google.common.collect.ImmutableSet;\n"
+     b"public class Use {\n  Object f() {\n    ImmutableSet.Builder<String> b = ImmutableSet.builder();\n"
+     b"    return b.build();\n  }\n}\n", None),
+    (NESTED_JAVA, "src/com/x/Use.java", b"package com.x;\npublic class Use {\n"
+     b"  Object f(Holder.Builder b) { return b.build(); }\n}\n", "src/com/x/Holder.java::method:Holder.Builder.build"),
+    (NESTED_JAVA, "src/com/x/Use.java", b"package com.x;\npublic class Use {\n"
+     b"  Object f(Builder b) { return b.build(); }\n}\n", None),
+    (NESTED_KT, f"{KT}/Screen.kt", b"package com.acme\n\nimport android.app.AlertDialog\n\nclass Screen {\n"
+     b"    fun show(b: AlertDialog.Builder) {\n        b.build()\n    }\n}\n", None),
+    (NESTED_KT, f"{KT}/Screen.kt", b"package com.acme\n\nclass Screen {\n"
+     b"    fun show(b: Prefs.Builder?) {\n        b?.build()\n    }\n}\n", f"{KT}/Dialogs.kt::method:Prefs.Builder.build"),
+], ids=["java-library-outer", "java-own-outer", "java-bare", "kotlin-library-outer", "kotlin-own-outer"])
+async def test_a_nested_type_is_matched_with_its_outer_type(graph, index_file, files, use, src, linked) -> None:
+    """`ImmutableSet.Builder` / `AlertDialog.Builder` never reach a same-package class's own nested `Builder`
+    (QA I1); the app's own `Prefs.Builder` does, and a bare `Builder` means no other class's nested one."""
+    await _repo(index_file, {**files, use: src})
+    await _build(graph)
+    assert _targets(graph, CALLS, use) == ({linked} if linked else set())
+
+
+@pytest.mark.asyncio
+async def test_a_nested_static_call_is_matched_with_its_outer_type(graph, index_file) -> None:
+    nested = b"  public static class Builder {\n    public static void make() {}\n  }\n}\n"
+    await _repo(index_file, {
+        "src/com/x/Holder.java": b"package com.x;\npublic class Holder {\n" + nested,
+        "src/com/x/Spare.java": b"package com.x;\npublic class Spare {\n" + nested,
+        "src/com/x/Use.java": (b"package com.x;\npublic class Use {\n"
+                               b"  void f() { Holder.Builder.make(); Lib.Builder.make(); }\n}\n"),
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, "src/com/x/Use.java") == {"src/com/x/Holder.java::method:Holder.Builder.make"}
+
+
+@pytest.mark.asyncio
+async def test_a_java_package_qualified_type_names_its_package(graph, index_file) -> None:
+    box = b"public class Box {\n  public boolean ok() { return true; }\n}\n"
+    await _repo(index_file, {
+        "src/com/acme/Box.java": b"package com.acme;\n" + box,
+        "src/com/other/Box.java": b"package com.other;\n" + box,
+        "src/com/acme/Use.java": (b"package com.acme;\npublic class Use {\n"
+                                  b"  boolean f(com.other.Box b) { return b.ok(); }\n}\n"),
+    })
+    await _build(graph)
+    assert "src/com/acme/Box.java::method:Box.ok" not in _targets(graph, CALLS, "src/com/acme/Use.java")
+
+
+@pytest.mark.asyncio
+async def test_a_caught_name_hides_a_typed_parameter_only_in_its_catch_block(graph, index_file) -> None:
+    """`e.ok()` in the `try` is the parameter's; in `catch (e)` it is the exception's (QA minor miss)."""
+    await _repo(index_file, {
+        f"{KT}/Box.kt": BOX,
+        f"{KT}/Use.kt": (b"package com.acme\n\nclass U {\n    fun f(e: Box) {\n        try {\n            e.ok()\n"
+                         b"        } catch (e: Exception) {\n            e.parseM(\"x\")\n        }\n    }\n}\n"),
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, f"{KT}/Use.kt") == {f"{KT}/Box.kt::method:Box.ok"}
+
+
+@pytest.mark.asyncio
+async def test_a_function_s_names_keep_their_types_in_its_catch_block(graph, index_file) -> None:
+    await _repo(index_file, {
+        f"{KT}/Box.kt": BOX,
+        f"{KT}/Other.kt": b"package com.acme\n\nclass Other {\n    fun ok(): Boolean = false\n}\n",
+        f"{KT}/Use.kt": (b"package com.acme\n\nclass U {\n    fun f(b: Box) {\n        try { } catch (e: Exception) {\n"
+                         b"            b.ok()\n        }\n    }\n    fun g(b: Other) = b.ok()\n}\n"),
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, f"{KT}/Use.kt") == {f"{KT}/Box.kt::method:Box.ok", f"{KT}/Other.kt::method:Other.ok"}
+
+
+@pytest.mark.asyncio
+async def test_two_modules_defining_the_package_s_type_prefer_the_caller_s_own(graph, index_file) -> None:
+    timer = b"package com.acme\n\nclass Timer {\n    fun start() {}\n}\n"
+    await _repo(index_file, {
+        "app/src/main/kotlin/com/acme/Timer.kt": timer,
+        "lib/src/main/kotlin/com/acme/Timer.kt": timer,
+        "app/src/main/kotlin/com/acme/Ticker.kt": (b"package com.acme\n\nclass Ticker(val t: Timer) {\n"
+                                                   b"    fun tick() = t.start()\n}\n"),
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, "app/src/main/kotlin/com/acme/Ticker.kt") == {
+        "app/src/main/kotlin/com/acme/Timer.kt::method:Timer.start"}
+
+
+@pytest.mark.asyncio
+async def test_a_nested_name_written_with_two_outer_types_gives_no_edge(graph, index_file) -> None:
+    """`Holder.Builder a` and `Lib.Builder b` in one file: the table holds one bare `Builder`, so neither the
+    package's top-level `Builder` nor `Holder.Builder` is taken for `b`."""
+    await _repo(index_file, {
+        **NESTED_JAVA,
+        "src/com/x/Builder.java": b"package com.x;\npublic class Builder {\n  public Object build() { return null; }\n}\n",
+        "src/com/x/Use.java": (b"package com.x;\npublic class Use {\n"
+                               b"  Object f(Holder.Builder a, Lib.Builder b) { return b.build(); }\n}\n"),
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, "src/com/x/Use.java") == set()
+
+
+@pytest.mark.parametrize(("params", "qualifier"), [
+    (b"Holder.Builder a, Holder.Builder b", "Holder"), (b"Holder.Builder a, Lib.Builder b", ""),
+    (b"Holder.Builder a, Builder b", ""), (b"com.acme.Builder a", "com.acme"), (b"Builder a", None),
+], ids=["one-outer", "two-outers", "outer-and-bare", "package", "bare"])
+def test_the_java_table_keeps_how_a_type_is_written(params, qualifier) -> None:
+    src = b"class U { void f(" + params + b") {} }\n"
+    cfg = config_for_language("java")
+    table: dict[str, str] = {}
+    _collect_type_table_java(_get_parser(cfg).parse(src).root_node, src, table, cfg)
+    assert table.get("a") == "Builder"
+    assert table.get(f"{kotlin.QUALIFIED}Builder") == qualifier

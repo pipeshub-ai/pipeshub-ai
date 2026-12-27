@@ -628,8 +628,8 @@ def _heritage_ts(node: Node, src: bytes, out: list[PendingEdgeFact], idx: int) -
 
 
 def _java_type_name(node: Node, src: bytes) -> str:
-    """`List<Owner>` -> `List`, `a.b.Base` -> `Base`, `Owner[]` -> `Owner`."""
-    return _text(node, src).split("<")[0].split("[")[0].strip().rsplit(".", 1)[-1]
+    """`List<Owner>` -> `List`, `a.b.Base` -> `a.b.Base`, `Owner[]` -> `Owner`: the qualifier is kept."""
+    return _text(node, src).split("<")[0].split("[")[0].strip()
 
 
 def _heritage_go(node: Node, src: bytes, out: list[PendingEdgeFact], idx: int) -> None:
@@ -1804,13 +1804,15 @@ def _class_bindings(cls: Node, src: bytes) -> dict[str, int]:
 
 
 def _collect_type_table_java(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfig) -> None:
-    """`Owner owner`, as a field, a parameter or a local: calls on `owner` are on Owner."""
+    """`Owner owner`, as a field, a parameter or a local: calls on `owner` are on Owner. A type written qualified
+    (`ImmutableSet.Builder b`) keeps its qualifier under `kotlin.QUALIFIED` + the name (jvm.package_types)."""
+    written: dict[str, set[str]] = {}
     for node in _nodes_of_types(root, cfg, ("field_declaration", "local_variable_declaration", "formal_parameter", "spread_parameter")):
         if node.type in ("field_declaration", "local_variable_declaration", "formal_parameter",
                          "spread_parameter"):
             type_node = _field(node, "type")
             if type_node is not None:
-                type_name = _java_type_name(type_node, src)
+                qualifier, _, type_name = _java_type_name(type_node, src).rpartition(".")
                 names = ([_field(node, "name")] if node.type != "field_declaration"
                          and node.type != "local_variable_declaration"
                          else [_field(d, "name") for d in node.named_children
@@ -1818,6 +1820,10 @@ def _collect_type_table_java(root: Node, src: bytes, table: dict[str, str], cfg:
                 for name in names:
                     if name is not None and type_name[:1].isupper():
                         table.setdefault(_text(name, src), type_name)
+                        written.setdefault(type_name, set()).add(qualifier)
+    for type_name, qualifiers in written.items():
+        if qualifiers != {""}:   # one qualifier, else "" (written several ways): the package scope gives up
+            table[f"{languages.kotlin.QUALIFIED}{type_name}"] = qualifiers.pop() if len(qualifiers) == 1 else ""
 
 
 _GO_BUILTIN_TYPES = frozenset({
