@@ -20,6 +20,7 @@ from tests.integration.graph_permissions.connectors.test_drive_returned_files im
     test_a_file_a_person_deleted_here_stays_away,
     test_a_file_an_earlier_version_left_away_is_back_after_a_full_sync,
     test_a_file_returns_with_its_folder_when_drive_reports_it_else_with_the_next_full_sync,
+    test_a_file_that_leaves_a_shared_drive_for_a_personal_one_leaves_the_access_of_its_old_folder,
     test_a_file_that_returns_below_a_folder_that_cannot_be_read_yet_opens_to_nobody_more,
     test_a_file_that_returns_below_a_limited_folder_is_open_to_no_plain_member,
     test_a_file_that_returns_elsewhere_leaves_the_access_of_its_old_folder,

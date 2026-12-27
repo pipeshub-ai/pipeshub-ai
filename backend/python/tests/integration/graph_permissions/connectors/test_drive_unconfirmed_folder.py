@@ -3,6 +3,10 @@
 suspended. A person who holds a share of the file but is no member of the drive is not told its folder.
 On Neo4j and ArangoDB here, on PostgreSQL in ``graph_db/postgres/test_drive_unconfirmed_folder_pg.py``."""
 
+import uuid
+from collections.abc import Callable
+
+import google_behaviour_fakes as fakes
 import pytest
 from drive_world import FOLDER
 
@@ -17,6 +21,7 @@ from .test_drive_returned_files import (  # noqa: F401
     PEOPLE,
     Sim,
     _back,
+    _org,
     _person,
     _right_from_the_first_run,
     graph,
@@ -303,12 +308,75 @@ async def test_a_file_that_moves_to_another_drive_during_a_sync_does_not_take_it
     assert await sim.connector._parents_as_drive_manager({"id": "c", "driveId": "0AOTHER"}) is None
 
 
+@THEN
+async def test_a_file_that_moves_below_a_limited_folder_during_a_sync_stays_there_for_later_readers(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, then: str,
+) -> None:
+    """Alice is shown it in F, then Bob, who has G, in G. Carol, read last, is told no folder."""
+    await _drive(sim, (ALICE,))
+    _limit(sim, monkeypatch, "G")
+    sim.world.share("G", _person(BOB))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    process, readers = sim.connector._process_drive_item, []
+
+    async def then_moves(metadata: dict, user_id: str, user_email: str, *args: object, **kwargs: object) -> object:
+        update = await process(metadata, user_id, user_email, *args, **kwargs)
+        if metadata["id"] == "c":
+            readers.append((user_email, metadata.get("parents")))
+            if user_email == ALICE and sim.world.files["c"].meta["parents"] == ["F"]:
+                sim.world.move("c", "G")
+        return update
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", then_moves)
+    sim.world.rename("c", "new.txt")
+    await run(sim, then)
+    assert readers == [(ALICE, ["F"]), (BOB, ["G"]), (CAROL, [])]
+    assert await sim.wrong(["c"]) == []
+    await _right_from_the_first_run(sim, "sync", ["c"])
+
+
+@pytest.mark.parametrize(("then", "reported"), [
+    ("sync", "gone by a member"), ("sync", "by nobody else"), ("full_resync", "by nobody else")])
+async def test_a_folder_shown_before_a_file_moved_does_not_stand_against_the_manager(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, then: str, reported: str,
+) -> None:
+    """Alice is shown it in F, then it moves below G. Bob's feed reports it gone. Carol, read last, is told no folder."""
+    await _drive(sim, (ALICE, BOB) if reported == "gone by a member" else (ALICE,))
+    _limit(sim, monkeypatch, "G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await sim.sync()
+    assert await sim.wrong(["c"]) == []
+    process, forget = sim.connector._process_drive_item, sim.processor.forget_record_place
+    readers, gone = [], []
+
+    async def then_moves(metadata: dict, user_id: str, user_email: str, *args: object, **kwargs: object) -> object:
+        update = await process(metadata, user_id, user_email, *args, **kwargs)
+        if metadata["id"] == "c":
+            readers.append((user_email, metadata.get("parents")))
+            if len(readers) == 1:
+                sim.world.move("c", "G")
+        return update
+
+    async def forgets(record: object) -> bool:
+        gone.append(record.external_record_id)
+        return await forget(record)
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", then_moves)
+    monkeypatch.setattr(sim.processor, "forget_record_place", forgets)
+    sim.world.rename("c", "new.txt")
+    await run(sim, then)
+    assert (readers, gone) == ([(ALICE, ["F"]), (CAROL, [])], ["c"] if reported == "gone by a member" else [])
+    assert await sim.wrong(["c"]) == []
+    await _right_from_the_first_run(sim, "sync", ["c"])
+
+
 async def test_a_reindex_asks_again_where_a_file_is(sim: Sim) -> None:
     await _drive(sim, (ALICE, BOB))
     sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
     await _stored_while_managed(sim)
     await sim.full_resync()
-    assert sim.connector._manager_parents[OWN, "c"] == ["F"]
+    assert sim.connector._manager_parents["c"][:2] == (OWN, ["F"])
     sim.connector._holders_checked.add("c")
     await sim.connector.reindex_records([])
     assert (sim.connector._manager_parents, sim.connector._holders_checked) == ({}, set())
@@ -317,7 +385,7 @@ async def test_a_reindex_asks_again_where_a_file_is(sim: Sim) -> None:
 async def test_what_an_earlier_version_left_filed_is_put_right_by_the_full_sync_it_owes(
     sim: Sim, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The file was moved, and the version before filed it where it was: no feed reports it again."""
+    """No feed reports a file that did not change, so the full sync reads where it is."""
     await _drive(sim, (ALICE, BOB))
     _limit(sim, monkeypatch, "G")
     sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
@@ -343,3 +411,33 @@ async def test_what_an_earlier_version_left_filed_is_put_right_by_the_full_sync_
     assert await sim.wrong(["c"]) == []
     with sim.bound():
         assert (await sim.connector.user_sync_point.read_sync_point("files_read_again"))["done"] is True
+
+
+async def test_what_was_removed_before_the_owed_full_sync_goes_though_a_drive_is_unread(
+    graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The full sync starts without the change feeds, and its cleanup is held back while a drive is unread. Another org
+    with the same ids and people, where nothing was removed, is not touched."""
+    orgs = [uuid.uuid4().hex[:24] for _ in range(2)]
+    ours, theirs = (Sim(graph(org), org, fakes.FakeGoogleHttp(), monkeypatch=monkeypatch) for org in orgs)
+    async with _org(ours, hold=False), _org(theirs, hold=False):
+        for sim in (ours, theirs):
+            own(sim, {ALICE: "reader", BOB: "organizer"})
+            sim.world.add_drive("0AOTHER", "Other", {BOB: "organizer"})
+            sim.world.add_item("unread", "unread.txt", parent="0AOTHER")
+            for name in ("m0", "m1"):
+                sim.world.add_item(name, f"{name}.txt", parent="root-bob", owner=BOB, perms=[_person(CAROL)])
+            await sim.sync()
+            assert await sim.wrong() == []
+        with ours.bound():
+            await ours.connector.user_sync_point.delete_sync_point("files_read_again")
+        await ours.sync()
+        ours.world.delete("f0")
+        ours.world.delete("m0")
+        ours.world.unshare("m1", CAROL)
+        ours.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: r.query.get("driveId") == "0AOTHER")
+        await ours.full_resync()
+        assert ours.incomplete
+        removed = {name: (await ours.record(name)).is_deleted for name in ("f0", "f1", "m0", "m1", "unread")}
+        assert removed == {"f0": True, "f1": False, "m0": True, "m1": False, "unread": False}
+        assert await ours.wrong() == [] and await theirs.wrong() == []

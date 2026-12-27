@@ -257,6 +257,9 @@ UNREAD_PERMISSION_IDS_SYNC_POINT_KEY = "unread_permission_ids"
 FILES_READ_AGAIN_SYNC_POINT_KEY = "files_read_again"
 # The full sync for it is asked for at most once in this time: one that never ends complete must not run again and again.
 FILES_READ_AGAIN_ASKED_EVERY_MS = 24 * 60 * 60 * 1000
+# How many stored items no listing had that full sync asks about when it left part of Drive unread; the next one goes on
+# after the last of them.
+UNSEEN_ASKED_A_RUN = 1000
 # On a user's checkpoint: read the files shared with them again before the token moves on (a drive's limits changed).
 RESEED_SHARED_WITH_ME = "reseed_shared_with_me"
 # On a checkpoint: items its listing failed to read, read again by id on later runs until each one succeeds, so a
@@ -364,6 +367,12 @@ class _Settled(Enum):
     REMOVED = "removed"
     UNDECIDED = "undecided"
     NOT_STORED = "not_stored"  # nothing was stored for it: off its list like REMOVED
+
+
+def _is_rate_limited(error: Exception) -> bool:
+    return isinstance(error, HttpError) and (
+        error.resp.status == HttpStatusCode.TOO_MANY_REQUESTS.value or bool(drive_error_reasons(error) & QUOTA_403_REASONS)
+    )
 
 
 @ConnectorBuilder("Drive Workspace")\
@@ -583,7 +592,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # (item id, None for a member of its drive, else the reader): the item's list read as a Manager, this run.
         self._manager_reads: dict[tuple[str, str | None], tuple | None] = {}
         # Per run: item id -> its folder as a drive member who is shown it sees it; None when nobody asked is.
-        self._manager_parents: dict[tuple[str, str], list[str] | None] = {}  # by drive and item
+        # An item's drive, its folder as last seen in this run, and whether someone was asked for it.
+        self._manager_parents: dict[str, tuple[str, list[str] | None, bool]] = {}
         self._manager_read_locks: dict[tuple[str, str | None], asyncio.Lock] = {}
         # This run: drives listed again once (STAND_IN_CLEANUP_SYNC_POINT_KEY), and per drive the folders that turned
         # limited (every limited folder of a drive listed again once).
@@ -642,6 +652,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
+        # Whose listing ended with its page token saved: people's own, and per shared drive one who listed it.
+        self._my_drives_listed: set[str] = set()
+        self._drives_listed_by: dict[str, tuple[AppUser, GoogleDriveDataSource]] = {}
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
         self._asked_files: dict[str, bool | None] = {}
         # A rate limit ended this run's asking about files no listing shows.
@@ -876,15 +889,16 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             await keep_failed_items_linked(
                 self.data_entities_processor, self.connector_id, self._sync_ledger, self.logger
             )
+            if reads_every_file and self.data_entities_processor.full_sync_running(self.connector_id) is True and (
+                not self._sync_ledger.unlink_safe
+            ):
+                await self._settle_unseen_where_all_was_read()
         except Exception as e:
             self._run_report.note_failure(e)
             self._run_report.note_unreadable_folders(sorted(self._blocked_folder_ids | self._unseen_folder_ids))
             await self._run_report.finish(complete=False)
             if reads_every_file:
-                try:
-                    await self._note_every_file_read(done=False)
-                except Exception as note_error:
-                    self.logger.warning(f"When this full sync ended could not be stored ({type(note_error).__name__})")
+                await self._note_every_file_read(done=False)
             raise
         self._run_report.note_unreadable_folders(sorted(self._blocked_folder_ids | self._unseen_folder_ids))
         complete = not self._sync_ledger.has_gaps
@@ -901,33 +915,110 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """Where a file is filed follows the present rules once it is read by them, and no feed reports a file that did
         not change. So a connector that synced before owes one full sync, until one has read every file. True when
         this run may be that one: a full sync, or the first sync of a new connector. Asked for at most once a day,
-        counted from the end of the last full sync, or from the request while none ended. A failed read or write
-        raises."""
-        if await self._copies_no_source_access():
-            return False
-        mark = await self.user_sync_point.read_sync_point(FILES_READ_AGAIN_SYNC_POINT_KEY) or {}
-        if mark.get("done"):
-            return False
-        if self.data_entities_processor.full_sync_running(self.connector_id) is True:
-            return True
-        if not await self.data_entities_processor.get_records_by_status(self.connector_id, None, limit=1):
-            return True
-        last = mark.get("askedAt")
-        if last is None or get_epoch_timestamp_in_ms() - last >= FILES_READ_AGAIN_ASKED_EVERY_MS:
-            if last is not None:
-                self.logger.warning("No full sync has read every file of this Drive yet: another one is asked for")
-            # The request first: a stop in between costs one more full sync, never one too few.
-            await self.data_entities_processor.owe_full_sync(self.connector_id)
-            await self._note_every_file_read(done=False)
+        counted from the end of the last full sync, or from the request while none ended. When this fails the run goes
+        on, and the next one asks."""
+        try:
+            if await self._copies_no_source_access():
+                return False
+            mark = await self.user_sync_point.read_sync_point(FILES_READ_AGAIN_SYNC_POINT_KEY) or {}
+            if mark.get("done"):
+                return False
+            if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+                return True
+            # The deleted ones count: a connector that has only those synced before.
+            if not await self.data_entities_processor.get_records_by_status(
+                self.connector_id, None, limit=1, visibility=RecordVisibility.ALL
+            ):
+                return True
+            last = mark.get("askedAt")
+            if last is None or get_epoch_timestamp_in_ms() - last >= FILES_READ_AGAIN_ASKED_EVERY_MS:
+                if last is not None:
+                    self.logger.warning("No full sync has read every file of this Drive yet: another one is asked for")
+                # The request first: a stop in between costs one more full sync, never one too few.
+                await self.data_entities_processor.owe_full_sync(self.connector_id)
+                await self._note_every_file_read(done=False)
+        except Exception as e:
+            self.logger.warning(f"Whether every file was read again is not known ({type(e).__name__}); asked next run")
         return False
 
     async def _note_every_file_read(self, *, done: bool) -> None:
         """Whether a full sync has read every file, and when one was last asked for or ended. A full sync's own
-        preparation keeps it."""
-        await self.user_sync_point.update_sync_point(
-            FILES_READ_AGAIN_SYNC_POINT_KEY,
-            {"keepOnFullSync": True, "done": done, "askedAt": get_epoch_timestamp_in_ms()},
+        preparation keeps it. A failed write leaves it as it was, so the next run may ask once more."""
+        try:
+            await self.user_sync_point.update_sync_point(
+                FILES_READ_AGAIN_SYNC_POINT_KEY,
+                {"keepOnFullSync": True, "done": done, "askedAt": get_epoch_timestamp_in_ms()},
+            )
+        except Exception as e:
+            self.logger.warning(f"Whether every file was read again could not be stored ({type(e).__name__})")
+
+    async def _settle_unseen_where_all_was_read(self) -> None:
+        """The full sync the connector owes starts without the change feeds, so a removal they had not told yet shows
+        only as a stored item no listing has. The stale-record cleanup settles those, but not in a run that left part
+        of Drive unread. Then each unseen item of a shared drive, or of a person, whose listing did end is settled
+        here as a removal their feed reports is: whoever may open it is asked. What nobody can answer stays, and is
+        checked again in every run. UNSEEN_ASKED_A_RUN of them a run, or fewer when Google limits the rate: the next
+        full sync, which is owed, goes on from there. It never stops the run."""
+        try:
+            mark = await self.user_sync_point.read_sync_point(FILES_READ_AGAIN_SYNC_POINT_KEY) or {}
+            asked, last = 0, mark.get("unseenAskedTo")
+            async for page in self._stored_pages_from_anywhere(last):
+                for record in page:
+                    file_id = record.external_record_id
+                    if (
+                        file_id not in self._sync_ledger.seen and file_id not in self._sync_ledger.failed_ids
+                        and (reader := await self._whose_listing_lacks(record)) is not None
+                    ):
+                        if asked >= UNSEEN_ASKED_A_RUN or not await self._settle_unseen(record, *reader):
+                            await self.user_sync_point.update_sync_point(
+                                FILES_READ_AGAIN_SYNC_POINT_KEY, {"keepOnFullSync": True, "unseenAskedTo": last}
+                            )
+                            self.logger.warning(f"{asked} unseen items were checked; the next full sync goes on from there")
+                            return
+                        asked += 1
+                    last = record.id
+        except Exception as e:
+            self.logger.warning(f"The unseen items could not be checked ({type(e).__name__}); the next full sync does")
+
+    async def _whose_listing_lacks(self, record: Record) -> tuple[AppUser | None, GoogleDriveDataSource | None] | None:
+        """Someone whose listing this run ended and should have had this unseen item: the one who listed its shared
+        drive, or (nobody named) a person it is open to. None when there is none, and nothing is known about it."""
+        if record.external_record_group_id in self._synced_drive_ids:
+            return self._drives_listed_by.get(record.external_record_group_id)
+        holders = await self.data_entities_processor.get_users_with_permission_to_node(
+            record.id, CollectionNames.RECORDS.value, raise_on_error=True
         )
+        listed = self._my_drives_listed.intersection((h.email or "").lower() for h in holders)
+        return (None, None) if listed else None
+
+    async def _settle_unseen(
+        self, record: Record, user: AppUser | None, source: GoogleDriveDataSource | None
+    ) -> bool:
+        """Settle an unseen item by asking whoever may open it. False when Google limits the rate: it is not asked."""
+        drive_id = record.external_record_group_id if user else ""
+        try:
+            if user:
+                settled = await self._apply_shared_drive_removal(
+                    record.external_record_id, user, drive_id, source, ask_audience=True
+                )
+                undecided = settled is _Settled.UNDECIDED
+            else:
+                still_open = await self._still_open_by_asking(record)
+                undecided = still_open is None
+                if still_open is False:
+                    # No cascade: each item below it is settled on its own.
+                    await self.data_entities_processor.on_records_deleted_cascade(
+                        [record.id], self.connector_id, cascade_children=False, include_trashed_roots=True
+                    )
+        except Exception as e:
+            self.logger.warning(f"Whether an unseen item is still there is not known ({type(e).__name__})")
+            self._asking_ended = self._asking_ended or _is_rate_limited(e)
+            undecided = True
+        if undecided and not self._asking_ended:
+            await self._park_undecided_removal(
+                self._undecided_key(user, drive_id) if user else UNDECIDED_KEPT_KEY, f"{record.external_record_id}:{drive_id}"
+            )
+        return not self._asking_ended
 
     full_sync_deletes_unseen = True
 
@@ -1019,6 +1110,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._sharing_read = set()
         self._holder_sources = {}
         self._listed_to_end = set()
+        self._my_drives_listed = set()
+        self._drives_listed_by = {}
         self._asked_files = {}
         self._asking_ended = False
         self._relist_checked = set()
@@ -1089,6 +1182,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 else "a selected folder could not be listed by any synced user"
             )
         await self._keep_records_no_listing_may_show()
+        self._unread_ancestor_ids -= self._sync_ledger.seen  # another person's read had it
         self._sync_ledger.see_kept_ancestors()
         await reconcile_unseen_records(
             self.data_entities_processor,
@@ -3446,13 +3540,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             kept += len(batch) + len(read)
         return kept
 
-    async def _stored_pages_from_anywhere(self) -> AsyncGenerator[list[Record], None]:
-        """The stored records in id order, a page at a time, from a random id to the end and then from the start round
-        to it. A rate limit ends a run's asking (`_still_open_by_asking`): started at the same end every time, the
+    async def _stored_pages_from_anywhere(self, start_after: str | None = None) -> AsyncGenerator[list[Record], None]:
+        """The stored records in id order, a page at a time, from an id (a random one unless given) to the end and then
+        from the start round to it. A rate limit ends a run's asking (`_still_open_by_asking`): started at the same end every time, the
         same files would be asked each run and the rest never."""
         page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
         first: str | None = None
-        for start in (_random_record_id(), None):
+        for start in (start_after or _random_record_id(), None):
             after_key, rounding = start, start is None
             while True:
                 page = await self.data_entities_processor.get_records_by_status(
@@ -3527,9 +3621,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             except Exception as e:
                 self.logger.warning(f"Could not check who can still open {record.record_name} ({type(e).__name__})")
                 self._asked_files[record.id] = None
-                self._asking_ended = isinstance(e, HttpError) and (
-                    e.resp.status == HttpStatusCode.TOO_MANY_REQUESTS.value or bool(drive_error_reasons(e) & QUOTA_403_REASONS)
-                )
+                self._asking_ended = _is_rate_limited(e)
         return self._asked_files[record.id]
 
     async def _unseen_records_an_audience_may_open(self, unseen: list[Record]) -> set[str]:
@@ -5111,6 +5203,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.logger,
                 fields=DRIVE_WORKSPACE_SYNC_FILE_RESOURCE_FIELDS,
                 concurrency=ANCESTOR_FETCH_CONCURRENCY,
+                on_unread=self._unread_ancestor_ids.add,
             )
 
             backfills: List[Tuple[Record, List[Permission]]] = []
@@ -5539,6 +5632,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                  **reseeded, FEED_FAILED_ITEMS: carried, **released(sync_point)}
             )
             await self._trim_feed_queue(user, rest)
+            self._my_drives_listed.add(user.email.lower())
 
             self.logger.info(f"✅ Full sync completed for user {user.source_user_id}. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
 
@@ -6857,6 +6951,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 {"pageToken": start_page_token, **released(sync_point),
                                  FAILED_ITEMS: sorted(drive_failed), DRIVE_RELISTED: False}
                             )
+                            self._drives_listed_by[drive_id] = (user, user_drive_data_source)
 
                             self.logger.debug(
                                 f"✅ Full sync completed for shared drive '{drive_name}' for user {user.email}. "

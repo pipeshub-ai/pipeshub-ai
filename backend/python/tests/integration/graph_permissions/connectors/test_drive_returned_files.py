@@ -428,6 +428,34 @@ async def test_a_my_drive_file_that_returns_is_open_to_whom_its_owner_shares_it_
     await _right_from_the_first_run(sim, "full_resync", ["m"], people=people)
 
 
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+@pytest.mark.parametrize("trashed", ["returns", "only moves"])
+@pytest.mark.parametrize("owner", ["suspended", "of another account"])
+async def test_a_file_that_leaves_a_shared_drive_for_a_personal_one_leaves_the_access_of_its_old_folder(
+    sim: Sim, owner: str, trashed: str, then: str,
+) -> None:
+    """Alice has a share of the file. Drive tells her neither its folder nor a drive, and nobody else is there to read it."""
+    own(sim, {BOB: "reader"}, files=0)
+    sim.world.add_item("F", "F", parent=OWN, mime=FOLDER)
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(ALICE)])
+    boss = CAROL if owner == "suspended" else "boss@partner.org"
+    sim.world.add_item("G", "G", parent="root-carol", mime=FOLDER, owner=boss)
+    await sim.sync()
+    assert await sim.wrong(["c"]) == [] and await sim.opens(BOB, "c")
+    if trashed == "returns":
+        sim.world.trash("c")
+        await sim.sync()
+    sim.world.users[CAROL].suspended = True
+    sim.world.files["c"].perm_access = "sharers"
+
+    def leave() -> None:
+        del sim.world.files["c"].meta["driveId"]
+        sim.world._bump("c", trashed=False, parents=["G"], owners=[{"emailAddress": boss}])
+
+    sim.world._mutate("c", leave)
+    await _right_from_the_first_run(sim, then, ["c"], people=(ALICE, BOB))
+
+
 @pytest.mark.parametrize("share", ["group", "person"])
 async def test_a_share_that_stayed_returns_with_the_file_when_nobody_manages_its_drive(sim: Sim, share: str) -> None:
     """With a domain or a link the same file stays closed to Carol until somebody may read its sharing."""

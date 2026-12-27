@@ -818,12 +818,14 @@ async def fetch_ancestor_metadata(
     *,
     fields: str,
     concurrency: int = ANCESTOR_FETCH_CONCURRENCY,
+    on_unread: Callable[[str], None] = lambda _file_id: None,
 ) -> Dict[str, dict]:
     """Fetch one placeholder-sweep frontier level from source with bounded concurrency.
 
     Returns metadata keyed by external record id. An id missing from the result
     could not be read: the folder was deleted, or it is the parent of a
-    shared-with-me item that this user has no access to.
+    shared-with-me item that this user has no access to. ``on_unread`` is told each id
+    whose read failed another way, which a later run may read.
     """
     semaphore = asyncio.Semaphore(concurrency)
 
@@ -841,6 +843,7 @@ async def fetch_ancestor_metadata(
                     logger.warning(
                         f"Placeholder sweep: no metadata returned for {file_id}"
                     )
+                    on_unread(file_id)
                     return None
                 return (file_id, metadata)
             except HttpError as e:
@@ -848,11 +851,14 @@ async def fetch_ancestor_metadata(
                     f"Placeholder sweep: cannot read ancestor {file_id} "
                     f"(HTTP {e.resp.status}); keeping it as a stub"
                 )
+                if not sharing_refused(e):
+                    on_unread(file_id)
                 return None
             except Exception as e:
                 logger.warning(
                     f"Placeholder sweep: failed to fetch ancestor {file_id}: {e}"
                 )
+                on_unread(file_id)
                 return None
 
     results = await asyncio.gather(*[fetch_one(stub) for stub in frontier])
