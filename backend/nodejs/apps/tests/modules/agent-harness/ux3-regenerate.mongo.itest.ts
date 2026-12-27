@@ -62,7 +62,7 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
       expect(modifiedCount).to.equal(1);
     },
     hasRun: (orgId, runId) => runExists(orgId, runId),
-  }));
+  }), { compares: true });
 
   const harness = (): ContractHarness => {
     const clock = contractClock();

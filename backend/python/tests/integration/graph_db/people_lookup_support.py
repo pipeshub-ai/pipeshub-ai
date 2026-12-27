@@ -1080,9 +1080,9 @@ async def check_a_people_merge_with_an_outsiders_email(store: Store, logged: Cal
 
 
 async def check_a_people_merge_with_a_members_email(store: Store) -> None:
-    """The address is a member's, Pritam's: a reader of a record that named the folded node now sees that account as
-    Pritam, by the entry any linked member has. Nobody else's list changes. (An account the org's own connectors tie to a
-    member is shown as that member wherever a readable record names it.)"""
+    """The address is a member's, Pritam's: a reader of a record that named the folded node sees the survivor in its place,
+    by the name the source gave. Pritam is not listed for it: a member is listed when a readable record links to the
+    member's own node. Nobody else's list changes."""
     world = _twin_world(MEMBER)
     try:
         await _load_twin(store, world)
@@ -1093,9 +1093,9 @@ async def check_a_people_merge_with_a_members_email(store: Store) -> None:
         assert (run.folded, run.deleted) == (1, 1), run
         after = await _listed(store, world)
         for asker, people in after.items():
-            assert set(people) - set(before[asker]) == ({PRITAM} if asker == ARJUN else set()), asker
+            assert set(people) - set(before[asker]) == ({TWYLA_CONF} if asker == ARJUN else set()), asker
             assert set(before[asker]) - set(people) == ({TWYLA_JIRA} if asker == ARJUN else set()), asker
-        assert after[ARJUN][PRITAM] == {"id": PRITAM, "name": NAMES[PRITAM], "isCurrentUser": False, "linked": True}
+        assert after[ARJUN][TWYLA_CONF] == {"id": TWYLA_CONF, "name": TWYLA, "isCurrentUser": False, "linked": True}
     finally:
         await _drop_twin(store)
 
@@ -1112,7 +1112,8 @@ async def check_an_unreadable_record_changes_no_answer_after_a_people_merge(stor
         finally:
             await _drop_twin(store)
             await store.clear(world)
-    assert PRITAM in answers[0][ARJUN]
+    assert TWYLA_CONF in answers[0][ARJUN]
+    assert PRITAM not in answers[0][ARJUN]
     assert answers[0] == answers[1]
 
 
@@ -1167,4 +1168,5 @@ async def check_a_people_merge_equals_a_fresh_install(store: Store, *, joined_fi
     finally:
         await _drop_twin(store)
     assert fresh == merged
-    assert any(name == (TWYLA if joined_first else NAMES[PRITAM]) for name, _, _ in fresh[ARJUN]), fresh[ARJUN]
+    names = {name for name, _, _ in fresh[ARJUN]}
+    assert TWYLA in names and NAMES[PRITAM] not in names, fresh[ARJUN]

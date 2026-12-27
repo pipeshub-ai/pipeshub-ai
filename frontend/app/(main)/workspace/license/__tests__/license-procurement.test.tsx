@@ -680,7 +680,7 @@ describe('License page: the subscription', () => {
     expect(api.changeSeats).not.toHaveBeenCalled();
     click('Change seats');
     click('Change and pay');
-    await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30));
+    await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30, 25));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed.' }));
   });
@@ -701,7 +701,7 @@ describe('License page: the subscription', () => {
     api.changeSeats.mockResolvedValue({ subscription: sub(), ...installed('pro') });
     type('Number of users', '25');
     click('Change seats');
-    await waitFor(() => expect(api.changeSeats).toHaveBeenLastCalledWith(25));
+    await waitFor(() => expect(api.changeSeats).toHaveBeenLastCalledWith(25, 25));
     await waitFor(() => expect(screen.queryByText(goesDown)).toBeNull());
   });
 
@@ -744,6 +744,74 @@ describe('License page: the subscription', () => {
     await screen.findByText(/Renews on/);
     type('Number of users', '1001');
     expect(screen.getByText('For more than 1,000 users, email sales@pipeshub.com.')).toBeTruthy();
+  });
+
+  it('shows the count paid for now, and asks again, when it changed since the page was opened', async () => {
+    api.subscription.mockResolvedValueOnce({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.subscription.mockResolvedValue({ subscription: sub({ seats: 5 }), revoked: false, keyUpdated: false });
+    api.changeSeats.mockRejectedValueOnce(refusal('paid_seats_changed'));
+    api.changeSeats.mockResolvedValue({ subscription: sub({ seats: 10 }), ...installed('pro') });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '10');
+    click('Change seats');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/has changed since you opened this page/);
+    expect(api.changeSeats).toHaveBeenLastCalledWith(10, 25);
+    expect(await screen.findByText('5 users, billed Yearly')).toBeTruthy();
+    // What looked like fewer users is more, so it is a charge to confirm.
+    click('Change seats');
+    expect((await screen.findByRole('alertdialog')).textContent).toMatch(/Users you pay for today: 5\./);
+    click('Change and pay');
+    await waitFor(() => expect(api.changeSeats).toHaveBeenLastCalledWith(10, 5));
+  });
+
+  it('keeps the refusal and the count asked for when the re-read installs the newer key', async () => {
+    api.subscription.mockResolvedValueOnce({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.subscription.mockResolvedValueOnce({ subscription: sub({ seats: 5 }), revoked: false, keyUpdated: true });
+    api.subscription.mockResolvedValue({ subscription: sub({ seats: 5 }), revoked: false, keyUpdated: false });
+    api.changeSeats.mockRejectedValueOnce(refusal('paid_seats_changed'));
+    renderPage();
+    await screen.findByText(/Renews on/);
+    api.getStatus.mockResolvedValue(
+      view({ status: 'active', license: license({ type: 'pro', seats: 5, licenseId: 'lic_renewed' }) }),
+    );
+    type('Number of users', '10');
+    click('Change seats');
+    // The newer key opens the panel anew, which reads the subscription a third time.
+    await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(3));
+    expect(revalidate).toHaveBeenCalledWith(SWR_NS.licenseStatus);
+    expect(await screen.findByText('5 users, billed Yearly')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/has changed since you opened this page/);
+    expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
+  });
+
+  it('drops the load failure once a later re-read works', async () => {
+    api.subscription.mockResolvedValueOnce({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.subscription.mockRejectedValueOnce(refusal('unreachable'));
+    api.subscription.mockResolvedValue({ subscription: sub({ seats: 5 }), revoked: false, keyUpdated: false });
+    api.changeSeats.mockRejectedValue(refusal('paid_seats_changed'));
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '10');
+    click('Change seats');
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    click('Change seats');
+    expect(await screen.findByText('5 users, billed Yearly')).toBeTruthy();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toMatch(/has changed since you opened this page/);
+  });
+
+  it('offers Buy again when the re-read finds the subscription ended', async () => {
+    api.getStatus.mockResolvedValue(view({ status: 'grace', license: license({ type: 'pro', seats: 25 }) }));
+    api.subscription.mockResolvedValueOnce({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.subscription.mockResolvedValue({ subscription: sub({ status: 'canceled' }), revoked: false, keyUpdated: false });
+    api.changeSeats.mockRejectedValueOnce(refusal('paid_seats_changed'));
+    renderPage();
+    await screen.findByText(/Renews on/);
+    expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+    type('Number of users', '10');
+    click('Change seats');
+    expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
   });
 
   it('words a seat count below the people holding seats', async () => {

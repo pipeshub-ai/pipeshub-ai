@@ -37,8 +37,10 @@ const MonthlyScheduleConfigSchema = BaseScheduleConfigSchema.extend({
 
 const CustomScheduleConfigSchema = BaseScheduleConfigSchema.extend({
   scheduleType: z.literal(CrawlingScheduleType.CUSTOM),
+  // Capped like the harness schedules: bullmq 5's cron-parser expands a long field until the process runs out of memory (GHSA-r9w7-75q6-r884).
   cronExpression: z
     .string()
+    .max(120)
     .regex(/^(\S+\s+){4}\S+$/, 'Invalid cron expression format'),
   description: z.string().optional(),
 });

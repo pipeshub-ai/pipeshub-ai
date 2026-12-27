@@ -315,6 +315,7 @@ from app.services.graph_db.common.record_visibility import (
     aql_searchable_record,
     indexed_copy_fields,
     is_live_record,
+    reference_still_stands,
 )
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
@@ -2743,6 +2744,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         await self.http_client.ensure_persistent_index(
             CollectionNames.USERS.value,
             ["orgId"],
+        )
+
+        # ==================== MAIL INDEXES (Medium Priority) ====================
+
+        # SINGLE: threadId (the mails of a thread, and the mail a reply answers). In the background: an upgraded
+        # install builds it over every mail while the connectors keep writing.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.MAILS.value, ["threadId"], in_background=True,
         )
 
         # ==================== RECORDGROUP INDEXES (High Priority) ====================
@@ -12232,7 +12241,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         f"FOR m IN @moves INSERT m INTO {relations}", bind_vars={"moves": fresh}, txn_id=txn,
                     )
             await self.http_client.execute_aql(
-                f"FOR k IN @keys REMOVE k IN {relations}", bind_vars={"keys": [e["_key"] for e in batch]}, txn_id=txn,
+                f"FOR k IN @keys REMOVE k IN {CollectionNames.ENTITY_RELATIONS.value}",
+                bind_vars={"keys": [e["_key"] for e in batch]}, txn_id=txn,
             )
             await self.commit_transaction(txn)
             return len(batch)
@@ -12243,13 +12253,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
 
     async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
         """See :meth:`IGraphDBProvider.delete_merged_person`. One statement, so one transaction."""
-        people = CollectionNames.PEOPLE.value
         rows = await self.http_client.execute_aql(
             f"""
-            FOR p IN {people}
+            FOR p IN {CollectionNames.PEOPLE.value}
                 FILTER p._key == @id AND p.orgId == @org_id AND STARTS_WITH(p.sourceKey, @merged)
                 FILTER NOT {self._has_edges("p._id", (*PERSON_NON_RELATION_EDGES, CollectionNames.ENTITY_RELATIONS.value))}
-                REMOVE p IN {people}
+                REMOVE p IN {CollectionNames.PEOPLE.value}
                 RETURN 1
             """,
             bind_vars={"id": person_id, "org_id": org_id, "merged": MERGED_KEY_PREFIX},
@@ -13910,6 +13919,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
+        run_md5: str | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -13921,6 +13931,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             virtual_record_id (Optional[str]): The virtual record ID to set on duplicates
             transaction (Optional[str]): Optional transaction ID
             promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
+            run_md5 (Optional[str]): The checksum of the content the status is about; a reference record that holds
+                other content by now updates nothing
 
         Returns:
             int: Number of records updated
@@ -13970,6 +13982,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             # this org's virtualRecordId. No orgId fails closed, as dedup does.
             if not org_id:
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
+                return 0
+
+            if not reference_still_stands(ref_record, new_indexing_status, virtual_record_id, run_md5):
+                self.logger.debug(f"Record {record_id} is being indexed again, skipping queued duplicate update")
                 return 0
 
             # Find all queued duplicate records directly from RECORDS collection
@@ -14042,6 +14058,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
+                    "md5Checksum": md5_checksum,
                     # The status and the owed-enrichment markers are one write: a copy is searchable
                     # as soon as its twin is indexed, and carries what it still owes from then on.
                     **copy_enrichment_fields(
@@ -14090,9 +14107,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     async def _promote_queued_copies(
         self, updates: list[dict], transaction: str | None, promoted_ids: list[str] | None = None
     ) -> int:
-        """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
-        ``promoted_ids``, when given, gets their ids."""
+        """Write each copy's new status only while it is still QUEUED, has the ``md5Checksum`` its update names and holds no
+        Force reindex request, in the statement that checks it (what was stored after the copies were read is not
+        overwritten). Returns how many copies were written; ``promoted_ids``, when given, gets their ids."""
         if not updates:
             return 0
         rows = await self.http_client.execute_aql(
@@ -14100,6 +14117,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             FOR doc IN @nodes
                 FOR cur IN @@collection
                     FILTER cur._key == doc._key AND cur.indexingStatus == "QUEUED" AND cur.refreshIntentId == null
+                    FILTER cur.md5Checksum == doc.md5Checksum
                     UPDATE cur WITH UNSET(doc, "_key") IN @@collection
                     RETURN cur._key
             """,
@@ -34237,6 +34255,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         transaction: str | None = None,
         *,
         include_service_accounts: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -34318,6 +34337,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             return result_list if result_list else [], total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_organization_users")
             return [], 0
