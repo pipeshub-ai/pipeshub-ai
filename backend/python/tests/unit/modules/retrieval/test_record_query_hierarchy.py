@@ -610,7 +610,67 @@ async def test_a_failed_read_for_a_pointer_costs_the_pointer_and_not_the_answer(
             result, _, _ = await answer(fail_at)
         assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n != pointer]}), fail_at
         failure_line(caplog.records, "record_query.pointer_not_read", "timeout" if error is TimeoutError else "internal",
-                     logging.WARNING, "zq-", handler="run_record_query")
+                     logging.WARNING, "zq-", handler="_costs_only_its_pointer")
+
+
+async def test_a_failed_read_leaves_the_other_pointers_said(caplog: pytest.LogCaptureFixture) -> None:
+    """An inside pointer and three linked ones in one answer, each read of them failing in turn."""
+    named = ["p1", "p2", "p3"]
+    query = RecordQuery.model_validate(
+        {"where": [{"inside": {"id": "leaf"}}, {"linked_to": {"ids": named}}], "limit": 50})
+    lines = [policy.INSIDE_ZERO_GUARD.format(record_id="leaf", n="1"),
+             *(policy.LINKED_ZERO_GUARD.format(record_id=name, n="1") for name in named)]
+
+    async def answer(fail_at: int | None = None) -> tuple[Any, int, list[str]]:
+        g = WorkGraph()
+        for name in ("leaf", "other"):
+            g.add(Node(name, name, record_type="CONFLUENCE_PAGE"))
+        g.links.append(("leaf", "other", "LINKED_TO"))
+        for name in named:
+            g.add(Node(name, name, record_type="CONFLUENCE_PAGE"))
+            g.add(Node(f"{name}-sub", f"{name}-sub", record_type="CONFLUENCE_PAGE"), name)
+        with pytest.MonkeyPatch.context() as patch:
+            reads, finished = _each_read_counted(g, patch, fail_at=fail_at, error=RuntimeError("down"))
+            result = await run_record_query(g, context("tracker"), query)
+        return result, finished[0], reads
+
+    whole, finished, reads = await answer()
+    assert [note for note in whole.notes if note in lines] == lines
+    lost = []
+    for fail_at in range(finished, len(reads)):
+        caplog.clear()
+        result, _, _ = await answer(fail_at)
+        missing = [line for line in lines if line not in result.notes]
+        assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n not in missing]}), fail_at
+        failure_line(caplog.records, "record_query.pointer_not_read", "internal", logging.WARNING, "down")
+        lost.append(missing)
+    # Only the one read of the named records themselves is shared, by the linked pointers alone.
+    assert all(len(missing) == 1 or missing == lines[1:] for missing in lost), lost
+    assert {missing[0] for missing in lost if len(missing) == 1} == set(lines), lost
+
+
+async def test_each_read_of_a_pointer_gets_the_time_that_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, now, given = WorkGraph(), [0.0], []
+    g.add(Node("page", "page", record_type="CONFLUENCE_PAGE"))
+    g.add(Node("sub", "sub", record_type="CONFLUENCE_PAGE"), "page")
+
+    def slowly(real: Any) -> Any:  # noqa: ANN401
+        async def read(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+            given.append((now[0], kw["timeout_seconds"]))
+            now[0] += 1
+            return await real(*args, **kw)
+        return read
+
+    for name in ("get_record_query_candidates", "get_record_query_rows"):
+        monkeypatch.setattr(g, name, slowly(getattr(g, name)))
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["page"]}}], "limit": 50})
+    with clock.use_monotonic(lambda: now[0]):
+        result = await run_record_query(g, context("tracker"), query, deadline_seconds=100)
+
+    assert policy.LINKED_ZERO_GUARD.format(record_id="page", n="1") in result.notes
+    # The named record, its walk and what the walk found: each ends by the question's one deadline.
+    ends = [at + timeout for at, timeout in given[-3:]]
+    assert len(set(ends)) == 1 and ends[0] == pytest.approx(100 + engine._SERVER_GRACE_SECONDS), given
 
 
 @pytest.mark.parametrize("described", [False, True], ids=["left out", "named content_state"])

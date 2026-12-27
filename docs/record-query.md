@@ -895,9 +895,9 @@ A condition on it brings none in: N is what the question the line gives answers
 with, asked without the query's other conditions. To leave them out the engine
 reads at most one window of rows, and past it the line says "at least". Past
 the deadline no other named record is started, and a count not read yet is not
-said. A read that fails for a pointer costs
-the pointer, never the finished answer (`record_query.pointer_not_read` in the
-log); a read that fails before the count is finished fails the query.
+said. Each read gets the time left when it starts. A read that fails costs its
+own pointer, never another one or the finished answer (a
+`record_query.pointer_not_read` line in the log for each); a read that fails before the count is finished fails the query.
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not

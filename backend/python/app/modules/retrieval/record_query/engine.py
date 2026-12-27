@@ -23,6 +23,7 @@ import asyncio
 import logging
 import uuid
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -118,7 +119,7 @@ from app.utils.logging_fields import log_event
 from app.utils.time_conversion import utc_day
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.modules.retrieval.record_query.evaluate import Row
@@ -383,13 +384,9 @@ async def run_record_query(
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
     if not result.total and not result.approximate:
-        try:
-            result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
-                                               window=window, walk_node_cap=walk_node_cap, deadline=deadline,
-                                               declarations=declarations, query_id=qid, apps=apps_read)
-        except EntityAccessError as exc:
-            # The count is finished, every record of it decided by access checks that answered: it stands without a pointer.
-            log_failure(logger, "record_query.pointer_not_read", exc, level=logging.WARNING, include_error_text=False)
+        result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
+                                           window=window, walk_node_cap=walk_node_cap, deadline=deadline,
+                                           declarations=declarations, query_id=qid, apps=apps_read)
     logger.info(
         "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
         "not_classified=%d ms=%d",
@@ -495,7 +492,7 @@ async def resolve_extensions(
             return Resolution(note=resolution.note)
         return resolution if kept == roots else replace(resolution, walk=replace(resolution.walk, root_ids=kept))
 
-    ctx = _resolve_context(graph_provider, context, query_id=query_id, timeout_seconds=timeout_seconds,
+    ctx = _resolve_context(graph_provider, context, query_id=query_id, deadline=clock.monotonic() + timeout_seconds,
                            declarations=declarations, apps=apps)
     read: dict[str, bool] = {}  # each id asked for, and whether its row was given
 
@@ -523,12 +520,12 @@ async def resolve_extensions(
 
 
 def _resolve_context(
-    graph_provider: IGraphDBProvider, context: EntityAccessContext, *, query_id: str, timeout_seconds: float,
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, *, query_id: str, deadline: float,
     declarations: DeclarationReader | None, apps: Iterable[str] | None,
 ) -> ResolveContext:
     """What an added condition resolves with: rows only through the access check and only of the apps the request
     reads, and the declarations of the asker's own connectors only (never an id the caller named that the asker may
-    not use)."""
+    not use). Each read gets the time left until ``deadline`` when it starts, however many came before it."""
     in_scope = context.app_ids if apps is None else context.app_ids & set(apps)
 
     async def read_rows(ids: list[str]) -> list[Row]:
@@ -536,7 +533,7 @@ def _resolve_context(
         try:
             rows = await graph_provider.get_record_query_rows(
                 context.org_id, admitted=proof, pushdown=Pushdown(),
-                timeout_seconds=timeout_seconds + _SERVER_GRACE_SECONDS,
+                timeout_seconds=max(0.0, deadline - clock.monotonic()) + _SERVER_GRACE_SECONDS,
             ) if proof.ids else []
         except Exception as exc:
             logger.debug("record query id=%s extension: row read failed", query_id)
@@ -787,6 +784,16 @@ def _notes(query: RecordQuery, walk: HierarchyWalk | None, *, approximate: bool)
     return out
 
 
+@contextmanager
+def _costs_only_its_pointer() -> Iterator[None]:
+    """A failed read of one pointer is logged and leaves that pointer unsaid. The count is finished, every record of it
+    decided by access checks that answered: it stands, and so do the other pointers."""
+    try:
+        yield
+    except EntityAccessError as exc:
+        log_failure(logger, "record_query.pointer_not_read", exc, level=logging.WARNING, include_error_text=False)
+
+
 async def _zero_guards(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, walk: HierarchyWalk | None,
     connector_ids: list[str], *, window: int, walk_node_cap: int, deadline: float,
@@ -797,23 +804,24 @@ async def _zero_guards(
     the apps the request reads, archived ones only when the answer shows content_state: the number is the one the
     question the line gives answers with, asked without the query's other conditions, so a condition on content_state
     brings none in. Any other record changes no line, and none is said when that count is 0. Past the deadline no other
-    record is started, and a count that is not read yet is not said."""
+    record is started, and a count that is not read yet is not said. A read that fails costs its own line only."""
     lines = []
 
     def counted(rows: list[Row]) -> list[Row]:
         return rows if _shows_state(query) else [row for row in rows if not is_archived(row)]
 
-    ctx = _resolve_context(graph_provider, context, query_id=query_id,
-                           timeout_seconds=max(0.0, deadline - clock.monotonic()), declarations=declarations, apps=apps)
+    ctx = _resolve_context(graph_provider, context, query_id=query_id, deadline=deadline, declarations=declarations,
+                           apps=apps)
     walking = _walking(query)
     note = walking.resolution.note if walking is not None else None
     link_ids = getattr(note, "link_ids", ())
     if walk is not None and not walk.levels and link_ids:
-        links_read = counted(await ctx.read_rows(list(link_ids)))
-        if links_read:
-            count = policy.count_text(len(links_read), complete=bool(getattr(note, "links_complete", True)))
-            # The record the links are of, not the one the query names first: that one may not be read.
-            lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=note.link_root, n=count))
+        with _costs_only_its_pointer():
+            links_read = counted(await ctx.read_rows(list(link_ids)))
+            if links_read:
+                count = policy.count_text(len(links_read), complete=bool(getattr(note, "links_complete", True)))
+                # The record the links are of, not the one the query names first: that one may not be read.
+                lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=note.link_root, n=count))
     linked = [i for c in query.where if isinstance(c, LinkCondition) for i in c.linked_to.ids]
     linked = list(dict.fromkeys(linked))[:policy.MAX_ZERO_GUARD_ROOTS]
     if not linked or clock.monotonic() >= deadline:
@@ -821,32 +829,36 @@ async def _zero_guards(
     # Imported here: the hierarchy module is an extension, loaded through the registry.
     from app.modules.retrieval.record_query.inside import resolve_hierarchy
 
-    for root in await ctx.read_rows(linked):
+    roots: list[Row] = []
+    with _costs_only_its_pointer():
+        roots = await ctx.read_rows(linked)
+    for root in roots:
         if clock.monotonic() >= deadline:
             break
-        links = [str(link["id"]) for link in root.get("links") or []]
-        if len(links) >= LINKED_PER_ROW or (links and (await admit(graph_provider, context, links)).ids):
-            continue
-        try:
-            resolution = await resolve_hierarchy([root], 1, ctx)
-        except ConditionNotRunnable:
-            continue
-        if resolution.walk is None:
-            continue
-        spec = replace(resolution.walk, max_nodes=min(resolution.walk.max_nodes, walk_node_cap))
-        sub = await _count_walk(graph_provider, context, spec, connector_ids, window=window, deadline=deadline)
-        if sub is None:
-            continue
-        n, complete = len(sub.levels), not sub.approximate
-        if n and not _shows_state(query):
-            if clock.monotonic() >= deadline:
-                break
-            # One window of rows at most, for a line of advice: past it the count is "at least".
-            kept = counted(await ctx.read_rows(list(sub.levels)[:window]))
-            n, complete = len(kept), complete and n <= window
-        if n:
-            lines.append(policy.LINKED_ZERO_GUARD.format(
-                record_id=root["_key"], n=policy.count_text(n, complete=complete)))
+        with _costs_only_its_pointer():
+            links = [str(link["id"]) for link in root.get("links") or []]
+            if len(links) >= LINKED_PER_ROW or (links and (await admit(graph_provider, context, links)).ids):
+                continue
+            try:
+                resolution = await resolve_hierarchy([root], 1, ctx)
+            except ConditionNotRunnable:
+                continue
+            if resolution.walk is None:
+                continue
+            spec = replace(resolution.walk, max_nodes=min(resolution.walk.max_nodes, walk_node_cap))
+            sub = await _count_walk(graph_provider, context, spec, connector_ids, window=window, deadline=deadline)
+            if sub is None:
+                continue
+            n, complete = len(sub.levels), not sub.approximate
+            if n and not _shows_state(query):
+                if clock.monotonic() >= deadline:
+                    break
+                # One window of rows at most, for a line of advice: past it the count is "at least".
+                kept = counted(await ctx.read_rows(list(sub.levels)[:window]))
+                n, complete = len(kept), complete and n <= window
+            if n:
+                lines.append(policy.LINKED_ZERO_GUARD.format(
+                    record_id=root["_key"], n=policy.count_text(n, complete=complete)))
     logger.debug("record query id=%s zero guards: linked=%d lines=%d", query_id, len(linked), len(lines))
     return lines
 
