@@ -13,11 +13,12 @@
  *     and to let us assert the correct payload is sent.
  *
  * Component references (from message-actions.tsx):
- *   - Thumbs-up  : IconButton > MaterialIcon[thumb_up_off_alt]
- *   - Thumbs-down: IconButton > MaterialIcon[thumb_down_off_alt]
- *   - Copy       : Popover.Trigger > MaterialIcon[content_copy]
- *   - Regenerate : IconButton > MaterialIcon[refresh]
- *   - Read aloud : IconButton > MaterialIcon[volume_up / volume_off]
+ *   - Copy       : Popover.Trigger > MaterialIcon[content_copy], on the row
+ *   - ⋯          : IconButton[data-testid=answer-more], on the row
+ *   - Thumbs-up  : menu item in ⋯ > MaterialIcon[thumb_up_off_alt] (on the row once set)
+ *   - Thumbs-down: menu item in ⋯ > MaterialIcon[thumb_down_off_alt] (on the row once set)
+ *   - Regenerate : menu item in ⋯ > MaterialIcon[refresh]
+ *   - Read aloud : menu item in ⋯ > MaterialIcon[volume_up]
  *
  * Note: MessageActions renders null while isStreaming === true, so we wait
  * for the complete event (answer becomes stable) before looking for these buttons.
@@ -149,6 +150,18 @@ async function setupChatWithAnswer(page: import('@playwright/test').Page) {
   await page.waitForTimeout(500);
 }
 
+/**
+ * An action behind the answer's ⋯ (Read aloud, Regenerate, and Like or Dislike until one is set), by its icon.
+ * Opens ⋯ first.
+ */
+async function answerMenuItem(page: import('@playwright/test').Page, icon: string) {
+  await page.getByTestId('answer-more').last().click();
+  return page
+    .getByRole('menuitem')
+    .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: icon }) })
+    .first();
+}
+
 // ---------------------------------------------------------------------------
 // Like / Dislike (feedback) tests
 // ---------------------------------------------------------------------------
@@ -157,12 +170,7 @@ test.describe('Chat — message actions: like / dislike', () => {
   test('thumbs-up button is visible after assistant response', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }),
-      })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn).toBeVisible({ timeout: 8_000 });
   });
@@ -170,12 +178,7 @@ test.describe('Chat — message actions: like / dislike', () => {
   test('clicking thumbs-up opens the like feedback popover', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }),
-      })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn, 'the thumbs-up button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -205,12 +208,7 @@ test.describe('Chat — message actions: like / dislike', () => {
 
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }),
-      })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn, 'the thumbs-up button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -233,12 +231,7 @@ test.describe('Chat — message actions: like / dislike', () => {
   test('thumbs-down button is visible after assistant response', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const dislikeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_down_off_alt' }),
-      })
-      .first();
+    const dislikeBtn = await answerMenuItem(page, 'thumb_down_off_alt');
 
     await expect(dislikeBtn).toBeVisible({ timeout: 8_000 });
   });
@@ -246,12 +239,7 @@ test.describe('Chat — message actions: like / dislike', () => {
   test('clicking thumbs-down opens the dislike feedback popover', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const dislikeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_down_off_alt' }),
-      })
-      .first();
+    const dislikeBtn = await answerMenuItem(page, 'thumb_down_off_alt');
 
     await expect(dislikeBtn, 'the thumbs-down button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -277,12 +265,7 @@ test.describe('Chat — message actions: like / dislike', () => {
 
     await setupChatWithAnswer(page);
 
-    const dislikeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_down_off_alt' }),
-      })
-      .first();
+    const dislikeBtn = await answerMenuItem(page, 'thumb_down_off_alt');
 
     await expect(dislikeBtn, 'the thumbs-down button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -312,24 +295,16 @@ test.describe('Chat — message actions: like / dislike', () => {
 
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }) })
-      .first();
-
-    const dislikeBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_down_off_alt' }) })
-      .first();
-
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
     await expect(likeBtn).toBeVisible({ timeout: 8_000 });
-    await expect(dislikeBtn).toBeVisible({ timeout: 8_000 });
 
     // Open like popover
     await likeBtn.click();
     await page.waitForTimeout(300);
 
-    // Switch to dislike — should close like popover without firing a feedback request
+    // Switch to dislike from ⋯ — should close like popover without firing a feedback request
+    const dislikeBtn = await answerMenuItem(page, 'thumb_down_off_alt');
+    await expect(dislikeBtn).toBeVisible({ timeout: 8_000 });
     await dislikeBtn.click();
     await page.waitForTimeout(300);
 
@@ -434,12 +409,7 @@ test.describe('Chat — message actions: regenerate', () => {
   test('regenerate button is visible after assistant response', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const regenBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'refresh' }),
-      })
-      .first();
+    const regenBtn = await answerMenuItem(page, 'refresh');
 
     await expect(regenBtn).toBeVisible({ timeout: 8_000 });
   });
@@ -460,12 +430,7 @@ test.describe('Chat — message actions: regenerate', () => {
 
     await setupChatWithAnswer(page);
 
-    const regenBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'refresh' }),
-      })
-      .first();
+    const regenBtn = await answerMenuItem(page, 'refresh');
 
     await expect(regenBtn, 'the regenerate button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -541,10 +506,7 @@ test.describe('Chat — feedback "Other" comment flow', () => {
   test('selecting "Other" in like popover shows the comment textarea', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }) })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn, 'the thumbs-up button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -580,10 +542,7 @@ test.describe('Chat — feedback "Other" comment flow', () => {
 
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }) })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn, 'the thumbs-up button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 

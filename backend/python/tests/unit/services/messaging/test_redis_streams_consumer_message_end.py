@@ -4,6 +4,7 @@ Each row drives one delivery through the real loop or PEL drain, with a mocked R
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator
@@ -324,6 +325,17 @@ class TestPendingEntries:
         await _drain(c, claimed=[("1-0", _signed())])
         end = _one_end(caplog)
         assert (end["disposition"], end["reason"]) == ("retry", "exception")
+
+
+    async def test_a_message_given_up_on_keeps_its_error_when_the_cleanup_is_cancelled(self, caplog) -> None:
+        # The ack took it: a cancellation while its retry count is cleared must not leave it without the ERROR.
+        tracker = _Tracker({"1-0": 3})
+        tracker.clear = AsyncMock(side_effect=asyncio.CancelledError())
+        c = _consumer(_handler(), retry_manager=tracker)
+        with contextlib.suppress(asyncio.CancelledError):
+            await _drain(c, claimed=[("1-0", _signed())])
+        end = _one_end(caplog)
+        assert (end["disposition"], end["reason"], end["level"]) == ("dead_letter", "attempts_exhausted", logging.ERROR)
 
 
 class TestConsumedEvent:

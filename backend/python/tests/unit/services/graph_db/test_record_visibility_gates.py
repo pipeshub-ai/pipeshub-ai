@@ -63,7 +63,8 @@ def _arango_queries(provider: ArangoHTTPProvider) -> list[str]:
 
 
 def _neo4j_queries(provider: Neo4jProvider) -> list[str]:
-    return [_query_of(c) for c in provider.client.execute_query.await_args_list]
+    """The statements that read. The planning of a cold one (``EXPLAIN``) is the same text again."""
+    return [q for q in map(_query_of, provider.client.execute_query.await_args_list) if "EXPLAIN " not in q]
 
 
 # ---------------------------------------------------------------------------
@@ -467,6 +468,7 @@ async def test_connector_delete_still_finds_trashed_records(backend) -> None:
     assert not any("isDeleted" in q for q in queries)
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
 @pytest.mark.parametrize("method", ["delete_record_by_external_id", "remove_user_access_to_record"])
 async def test_connector_writes_look_up_trashed_records(backend, method) -> None:

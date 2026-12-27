@@ -30,6 +30,7 @@ class FakeView:
 
     def __init__(self, limit: int, used: int, source: str = "mem=cgroup_v2,cpu=cgroup_v2") -> None:
         self.limit, self.used, self.source = limit, used, source
+        self.own: int | None = None  # the pod's own usage when ``used`` holds a host shortfall too
         self.reads = 0
         self.blind = False
 
@@ -38,7 +39,7 @@ class FakeView:
         self.reads += 1
         if self.blind:
             return None
-        return MemoryReading(self.limit, self.used, self.source)
+        return MemoryReading(self.limit, self.used, self.source, self.own)
 
 
 class FakeReclaimer:

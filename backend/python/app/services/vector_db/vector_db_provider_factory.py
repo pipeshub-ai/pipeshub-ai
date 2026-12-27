@@ -19,6 +19,7 @@ from logging import Logger
 from app.config.configuration_service import ConfigurationService
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.traffic import VectorLane, govern_vector_traffic
+from app.utils.error_class import error_text
 from app.utils.store_timing import announce_store_calls
 
 
@@ -87,10 +88,10 @@ class VectorDBProviderFactory:
         try:
             logger.debug("Creating Qdrant provider (fully async)…")
             provider = await QdrantService.create(config_service)
-            logger.info("✅ Qdrant provider created and connected")
+            logger.info("Qdrant provider created and connected")
             return provider
         except Exception as e:
-            logger.error(f"❌ Failed to create Qdrant provider: {e}")
+            logger.error(f"Failed to create Qdrant provider: {error_text(e)}")
             raise
 
     @staticmethod
@@ -103,10 +104,10 @@ class VectorDBProviderFactory:
         try:
             logger.debug("Creating OpenSearch provider (async)…")
             provider = await OpenSearchService.create(config_service)
-            logger.info("✅ OpenSearch provider created and connected")
+            logger.info("OpenSearch provider created and connected")
             return provider
         except Exception as e:
-            logger.error(f"❌ Failed to create OpenSearch provider: {e}")
+            logger.error(f"Failed to create OpenSearch provider: {error_text(e)}")
             raise
 
     @staticmethod
@@ -140,10 +141,10 @@ class VectorDBProviderFactory:
         try:
             logger.debug("Creating Redis vector provider…")
             provider = await RedisVectorService.create(config_service)
-            logger.info("✅ Redis vector provider created and connected")
+            logger.info("Redis vector provider created and connected")
             return provider
         except Exception as e:
-            logger.error(f"❌ Failed to create Redis vector provider: {e}")
+            logger.error(f"Failed to create Redis vector provider: {error_text(e)}")
             raise
 
     @staticmethod
@@ -156,10 +157,10 @@ class VectorDBProviderFactory:
         try:
             logger.debug("Creating pgvector provider…")
             provider = await PgVectorService.create(config_service)
-            logger.info("✅ pgvector provider created and connected")
+            logger.info("pgvector provider created and connected")
             return provider
         except Exception as e:
-            logger.error(f"❌ Failed to create pgvector provider: {e}")
+            logger.error(f"Failed to create pgvector provider: {error_text(e)}")
             raise
 
 

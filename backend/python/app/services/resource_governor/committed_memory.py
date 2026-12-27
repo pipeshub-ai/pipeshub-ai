@@ -259,6 +259,10 @@ class ReservationLedger:
         self._read_at = now
         # The line is a share of the cgroup's raw limit: a baseline credited to growth (``mem_pressure``) is memory the cgroup really holds.
         self._room = LINE * limit - raw
+        # Everything below learns from what the cgroup itself holds: a change in the host's shortfall is not a record landing or
+        # memory another process of the cgroup let go. The room above keeps it, so a short host still refuses.
+        own = snapshot.mem_own_bytes
+        raw = own if own is not None else raw
         previous, self._last = self._last, raw
         settling, self._settling = self._settling > 0, max(0, self._settling - 1)
         self._readings += 1

@@ -22,6 +22,7 @@ from app.sources.client.resilience import (
     RETRYABLE_NETWORK_ERRORS,
     ResiliencePolicy,
     parse_retry_after,
+    report_source_throttled,
 )
 from app.utils.url_redaction import redact_sensitive_query_params
 
@@ -88,6 +89,7 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
                 note_status(response.status_code, response.headers)
             try:
                 delay = policy.note_retry(attempt, parse_retry_after(response.headers))
+                report_source_throttled(response.status_code, delay)
             except BaseException:
                 # A policy may refuse to wait (an hourly quota spent); the response still holds a connection.
                 with contextlib.suppress(Exception):
@@ -111,7 +113,9 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
         # a write that may have landed); every other path returns a response from inside it.
         if last_exc is None:
             raise RuntimeError("Retry loop exited without a response or an exception")
-        policy.logger.error(
+        # With max_retries 0 the caller owns the retries, so this may be only the first of its attempts.
+        log = policy.logger.error if policy.max_retries else policy.logger.warning
+        log(
             "%s %s failed after %s attempts: %s",
             request.method, redact_sensitive_query_params(str(request.url)), attempt + 1, type(last_exc).__name__,
         )

@@ -1,6 +1,7 @@
 """What the indexing consumers and the PostgreSQL queue announce: ``indexing.stage.completed`` per stage of a
 record's delivery, ``message.consumed`` for the delivery itself and ``message.published`` from the queue's producer."""
 
+import asyncio
 import json
 import logging
 import time
@@ -11,6 +12,7 @@ import pytest
 from app.core import org_context
 from app.platform_events import catalog
 from app.services.messaging import broker_events
+from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.producer import PgMessagingProducer
@@ -40,12 +42,12 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestStages:
     def _timeline(self, **begin: object) -> tuple[timing.RecordTimeline, object]:
-        return timing.begin_record("rec-1", "newRecord", "light", started=time.perf_counter() - 10, **begin)
+        return timing.begin_record("rec-1", "newRecord", "light", **{"started": time.perf_counter() - 10, **begin})
 
     def test_each_stage_a_record_spent_time_in_is_announced_when_it_ends(self) -> None:
         with captured_events("indexing.stage.completed") as events, org_context.for_org("org_a", job="test"):
-            timeline, token = self._timeline(connector="DRIVE")
-            now = time.perf_counter()
+            now = time.perf_counter()  # one clock reading for the start and the marks: the durations below are exact
+            timeline, token = self._timeline(started=now - 10, connector="DRIVE")
             timeline.mark(timing.ADMITTED, now - 8)
             timeline.mark(timing.PARSE_REQUESTED, now - 7)
             timeline.mark(timing.PARSE_ADMITTED, now - 6)
@@ -146,6 +148,60 @@ class TestIndexingConsumers:
 
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
 
+    @BROKERS
+    @pytest.mark.parametrize("error", [None, ConnectionError("down")], ids=["indexed", "retried"])
+    async def test_the_stages_are_announced_before_the_delivery_they_belong_to(self, broker: str, error: Exception | None) -> None:
+        with captured_events("indexing.stage.completed", "message.consumed") as events:
+            await _run(broker, _handler(error), retry_manager=_Tracker() if error else None)
+
+        *stages, last = [name for name, _payload in events]
+        assert last == "message.consumed"
+        assert stages and set(stages) == {"indexing.stage.completed"}
+
+    @BROKERS
+    async def test_a_hand_back_without_an_attempt_is_requeued_not_a_retry(self, broker: str) -> None:
+        with captured_events("message.consumed") as events:
+            await _run(broker, _handler(concurrency.RecordLeaseHeld("busy", delay_s=1.0)))
+
+        assert [c["outcome"] for c in facts(events, "message.consumed")] == ["requeued"]
+
+    @BROKERS
+    async def test_a_hand_back_the_broker_did_not_take_stays_a_retry(self, broker: str) -> None:
+        def setup(c) -> None:
+            c._requeue_message = AsyncMock(side_effect=ConnectionError("broker down"))
+            if broker == "kafka":
+                c._scheduler = object()  # fair scheduling: the message is re-buffered here, not raised
+                c._IndexingKafkaConsumer__rebuffer_after_failed_handback = AsyncMock()
+
+        with captured_events("message.consumed") as events:
+            await _run(broker, _handler(concurrency.RecordLeaseHeld("busy")), setup=setup)
+
+        assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
+
+    @BROKERS
+    @pytest.mark.parametrize("step", ["count", "publish"])
+    async def test_a_hand_back_cancelled_before_the_broker_took_it_stays_a_retry(self, broker: str, step: str) -> None:
+        """The handler's own ``except CancelledError`` does not cover a cancellation inside the hand-back."""
+        def setup(c) -> None:
+            if step == "publish":
+                c._requeue_message = AsyncMock(side_effect=asyncio.CancelledError)
+
+        counted = AsyncMock(side_effect=asyncio.CancelledError) if step == "count" else AsyncMock(return_value=(1, False))
+        with captured_events("message.consumed") as events, patch.object(concurrency, "record_delivery", counted):
+            with pytest.raises(asyncio.CancelledError):
+                await _run(broker, _handler(concurrency.RequeueWithoutAttempt("parse slot wait ran out")), setup=setup)
+
+        assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
+
+    @BROKERS
+    async def test_a_hand_back_given_up_at_the_backstop_is_a_dead_letter(self, broker: str) -> None:
+        with captured_events("message.consumed") as events, patch.object(
+            concurrency, "record_delivery", AsyncMock(return_value=(9, True))
+        ):
+            await _run(broker, _handler(concurrency.RequeueWithoutAttempt("parse slot wait ran out")))
+
+        assert [c["outcome"] for c in facts(events, "message.consumed")] == ["dead_letter"]
+
     async def test_redis_lag_is_the_age_of_the_stream_entry(self) -> None:
         from tests.unit.services.messaging.test_indexing_message_binding import _redis
 
@@ -182,6 +238,32 @@ class TestPostgresQueue:
 
         assert (retried["outcome"], retried["lag_ms"]) == ("retry", None)
         assert (dead["outcome"], dead["message_type"]) == ("dead_letter", "unknown")
+
+    @pytest.mark.parametrize(("still_claimed", "outcome"), [(True, "requeued"), (False, "retry")])
+    async def test_a_hand_back_is_requeued_once_the_queue_took_it(self, still_claimed: bool, outcome: str) -> None:
+        consumer = _pg(_handler(concurrency.RecordLeaseHeld("busy", delay_s=1.0)))
+        consumer.queue.nack.return_value = still_claimed
+
+        (consumed,) = await self._settle(consumer, _value())
+
+        assert consumed["outcome"] == outcome
+
+    @pytest.mark.parametrize(("still_claimed", "outcome"), [(True, "requeued"), (False, "retry")])
+    async def test_a_wait_for_the_embedding_precision_is_requeued_too(self, still_claimed: bool, outcome: str) -> None:
+        consumer = _pg(_handler())
+        consumer.precision_filter = MagicMock(hand_back=MagicMock(return_value={0: 60.0}))
+        consumer.queue.nack.return_value = still_claimed
+
+        (consumed,) = await self._settle(consumer, _value())
+
+        assert consumed["outcome"] == outcome
+
+    async def test_a_hand_back_charged_at_the_limit_stays_a_retry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PG_QUEUE_HANDBACK_LIMIT", "0")
+
+        (consumed,) = await self._settle(_pg(_handler(concurrency.RequeueWithoutAttempt("wait"))), _value())
+
+        assert consumed["outcome"] == "retry"
 
     async def test_a_delivery_of_another_topic_is_announced_too(self) -> None:
         consumer = PgMessagingConsumer(

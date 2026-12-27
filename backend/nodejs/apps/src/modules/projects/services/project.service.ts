@@ -5,10 +5,13 @@ import {
 import { isValidId } from '../../../libs/repositories/ids';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import type { Tx } from '../../../libs/repositories/uow';
 import {
   getProjectRepository,
   type ProjectPatch,
 } from '../../../libs/repositories/project';
+import { projectChangedError } from '../../../libs/repositories/project/expected';
+import { VersionConflictError } from '../../../libs/repositories/errors';
 import { Logger } from '../../../libs/services/logger.service';
 import {
   BadRequestError,
@@ -28,9 +31,12 @@ import {
   ProjectRole,
 } from '../types/project.interfaces';
 import { envFlag } from '../../../libs/utils/env-flags';
+import { notifyAddedToProject } from '../utils/project-added-notice';
+import { keepSavedSourceNames } from '../utils/saved-source-names';
 import {
   ConversationAclExtension,
   conversationExtensions,
+  type ProjectChatsDeletedEvent,
 } from '../../enterprise_search/services/conversation/conversation-extensions';
 
 /** The subset of project fields `computeRole` needs — satisfied by both a hydrated document and a `.lean()` result. */
@@ -325,6 +331,7 @@ export class ProjectService {
     patch: UpdateProjectInput,
     callerTeamIds: string[] = [],
     extension?: ProjectUpdateExtension,
+    expected?: ProjectPatch,
   ): Promise<ProjectDto> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -362,8 +369,18 @@ export class ProjectService {
       changes.instructions = patch.instructions;
     if (patch.knowledgeScope !== undefined)
       changes.knowledgeScope = patch.knowledgeScope;
-    if (patch.appliedFilters !== undefined)
-      changes.appliedFilters = patch.appliedFilters;
+    if (patch.appliedFilters !== undefined) {
+      const kept = keepSavedSourceNames(
+        patch.appliedFilters,
+        project.appliedFilters,
+      );
+      if ('missingName' in kept) {
+        throw new BadRequestError(
+          'Each new source needs a name. Pick the source again and save.',
+        );
+      }
+      changes.appliedFilters = kept.appliedFilters;
+    }
     if (patch.tools !== undefined) changes.tools = patch.tools;
     if (patch.visibility !== undefined) changes.visibility = patch.visibility;
     if (patch.chatSharing !== undefined)
@@ -372,10 +389,13 @@ export class ProjectService {
     const movesAccess =
       patch.visibility !== undefined && patch.visibility !== project.visibility;
     if (movesAccess) refuseUnkeptAclVersions();
-    const saved = await this.write(projectId, changes);
-    if (movesAccess) {
-      await bumpAclVersions('project', orgId, [projectId]);
-    }
+    // One write with the access version: a save that fails has changed neither, and one that stands has moved both.
+    const saved = await this.write(
+      projectId,
+      changes,
+      expected,
+      movesAccess && keepsAclVersions(),
+    );
     return extension ? extension.afterSave(saved) : saved;
   }
 
@@ -383,8 +403,15 @@ export class ProjectService {
   private static async write(
     projectId: string,
     changes: ProjectPatch,
+    expected?: ProjectPatch,
+    bumpAcl = false,
   ): Promise<ProjectDto> {
-    const saved = await getProjectRepository().update(projectId, changes);
+    const repository = getProjectRepository();
+    const saved = await (bumpAcl
+      ? repository.update(projectId, changes, expected, true)
+      : expected
+        ? repository.update(projectId, changes, expected)
+        : repository.update(projectId, changes));
     if (!saved) {
       throw new NotFoundError('Project not found');
     }
@@ -508,33 +535,70 @@ export class ProjectService {
     deletedBy: string,
   ): Promise<boolean> {
     refuseUnkeptAclVersions();
-    const project = { _id: projectId };
-    let marked = false;
     // shortcut: no org check on the project id; callers pass ids listed in `orgId`. Check it here if that changes.
-    // Read before the delete, so the bump below reaches every chat it took.
-    const chatIds = keepsAclVersions()
-      ? await getConversationRepository().liveSessionIdsOfProject(
-          orgId,
-          projectId,
-        )
-      : [];
-
-    await unitOfWork.run(async (tx) => {
-      await getConversationRepository().softDeleteByProject(
+    const { deleted, chatIds } = await unitOfWork.run(async (tx) => {
+      // The ids this write took, so the bump and the extension reach those chats and no other.
+      const took = await getConversationRepository().softDeleteProjectSessions(
         orgId,
-        project._id,
+        projectId,
         deletedBy,
         tx,
       );
-      marked = !!(await getProjectRepository().markDeleted(
-        project._id,
-        deletedBy,
-        tx,
-      ));
+      return {
+        chatIds: took,
+        deleted: await getProjectRepository().markDeleted(
+          projectId,
+          deletedBy,
+          tx,
+        ),
+      };
     });
-    await bumpAclVersions('chat', orgId, chatIds);
-    await bumpAclVersions('project', orgId, [project._id]);
-    return marked;
+    try {
+      await bumpAclVersions('chat', orgId, chatIds);
+      await bumpAclVersions('project', orgId, [projectId]);
+    } catch (error) {
+      // The delete committed: the extension still hears of it. A cached decision lasts at most until it expires.
+      logger.error('Moving access versions after a project delete failed', {
+        project_id: projectId,
+        error_type: error instanceof Error ? error.name : typeof error,
+      });
+    }
+    // Without a transaction a concurrent delete may mark the project after this one took its chats: read what it wrote.
+    const gone =
+      deleted ??
+      (chatIds.length > 0
+        ? await getProjectRepository().getDeleted(projectId)
+        : null);
+    if (gone !== null && chatIds.length > 0) {
+      await this.tellChatsDeleted({
+        orgId,
+        projectId,
+        projectName: gone.name,
+        deletedBy,
+        chatIds,
+        access: {
+          userId: gone.userId,
+          members: gone.members,
+          visibility: gone.visibility,
+        },
+      });
+    }
+    return deleted !== null;
+  }
+
+  /** Lets the extension react to the chats a committed delete took; its failure is logged, the delete stands. */
+  private static async tellChatsDeleted(
+    event: ProjectChatsDeletedEvent,
+  ): Promise<void> {
+    try {
+      await conversationExtensions().events.chatsDeletedWithProject(event);
+    } catch (error) {
+      logger.error('Reacting to the chats deleted with a project failed', {
+        project_id: event.projectId,
+        chats: event.chatIds.length,
+        error_type: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   /**
@@ -643,7 +707,35 @@ export class ProjectService {
     return new Set(users.map((u) => u._id));
   }
 
+  /**
+   * Runs a change of the members, and once more when another save came in
+   * between. `change` reads the project and judges the caller itself, so the
+   * second try goes by the project as it is then. PostgreSQL locks the project
+   * for the write instead and never needs it.
+   */
+  private static async oncePerConflict<T>(
+    change: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await change();
+    } catch (error) {
+      if (!(error instanceof VersionConflictError)) throw error;
+    }
+    try {
+      return await change();
+    } catch (error) {
+      if (error instanceof VersionConflictError) throw projectChangedError();
+      throw error;
+    }
+  }
+
   static async upsertMembers(
+    ...args: Parameters<typeof ProjectService.upsertMembersOnce>
+  ): Promise<ProjectDto> {
+    return this.oncePerConflict(() => this.upsertMembersOnce(...args));
+  }
+
+  private static async upsertMembersOnce(
     orgId: string,
     userId: string,
     projectId: string,
@@ -652,6 +744,10 @@ export class ProjectService {
       principalType?: 'user' | 'team';
       role: 'viewer' | 'editor';
     }>,
+    /** Receives who was a member before this write, once the caller may write. Nothing is stored when it fails. */
+    onPrevious?: (
+      members: ReadonlyArray<{ principalId: unknown; principalType?: string }>,
+    ) => void | Promise<void>,
   ): Promise<ProjectDto> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -665,6 +761,7 @@ export class ProjectService {
     this.assertNotArchived(project);
     refuseUnkeptAclVersions();
 
+    await onPrevious?.([...project.members]);
     const saved = await getProjectRepository().upsertMembers(
       projectId,
       members.map((m) => ({
@@ -678,6 +775,7 @@ export class ProjectService {
       throw new NotFoundError('Project not found');
     }
     await bumpAclVersions('project', orgId, [projectId]);
+    await notifyAddedToProject(project, saved, userId);
     return saved;
   }
 
@@ -689,9 +787,16 @@ export class ProjectService {
    * `beforeSave` runs once a row matched and before the removal is stored: the
    * caller revokes the member's access to the files collection there, so a
    * failed revoke leaves the membership in place to retry instead of a former
-   * member who can still read the project's files.
+   * member who can still read the project's files. It runs again when the
+   * removal is tried again.
    */
   static async removeMember(
+    ...args: Parameters<typeof ProjectService.removeMemberOnce>
+  ): Promise<{ project: ProjectDto; removed: boolean }> {
+    return this.oncePerConflict(() => this.removeMemberOnce(...args));
+  }
+
+  private static async removeMemberOnce(
     orgId: string,
     userId: string,
     projectId: string,
@@ -743,11 +848,8 @@ export class ProjectService {
    * corresponding graph permission — the pull below only touches Mongo.
    */
   /**
-   * Returns projects where the user is a member AND a linked KB exists —
-   * used by `deleteUser` to revoke KB permissions *before* pulling
-   * memberships. Finding first, revoking, then pulling guarantees that a
-   * failed revocation leaves the membership intact so a retry still finds
-   * the projects.
+   * Returns projects where the user is a member AND a linked KB exists: the
+   * collections a restored account keeps its access to.
    */
   static async findProjectsWithLinkedKbForUser(
     orgId: string,
@@ -758,12 +860,16 @@ export class ProjectService {
 
   /**
    * Pulls the user from every project's `members` array in this org.
-   * Call **after** any KB permission revocations that depend on finding
-   * the membership — see `findProjectsWithLinkedKbForUser`.
+   * Their access to the projects' files ends separately, before it
+   * (`ProjectFileAccessService.endForRemoval`).
+   * `inUnit` runs the removal, in a unit of work of the caller's; the versions move once it ended.
    */
   static async removeUserFromAllProjects(
     orgId: string,
     userId: string,
+    inUnit: (removal: (tx?: Tx) => Promise<string[]>) => Promise<string[]> = (
+      removal,
+    ) => removal(),
   ): Promise<void> {
     // Each removal commits on its own: one that committed before a later one failed still moves its project's version,
     // since a retry no longer finds that membership.
@@ -771,10 +877,13 @@ export class ProjectService {
     const removed: string[] = [];
     let memberOf: string[] | undefined;
     try {
-      memberOf = await getProjectRepository().removeUserFromAll(
-        orgId,
-        userId,
-        (id) => removed.push(id),
+      memberOf = await inUnit((tx) =>
+        getProjectRepository().removeUserFromAll(
+          orgId,
+          userId,
+          (id) => removed.push(id),
+          tx,
+        ),
       );
     } finally {
       await bumpAclVersions('project', orgId, memberOf ?? removed);

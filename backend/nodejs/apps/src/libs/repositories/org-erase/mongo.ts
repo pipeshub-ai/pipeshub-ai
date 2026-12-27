@@ -30,11 +30,11 @@ const SHARED: Readonly<Record<string, Record<string, unknown>>> = {
 };
 
 /**
- * Outbox rows are keyed `user:<org>:<user>`, `org:<org>` or, for the control plane's changes, `cp:<org>`; anchored so
- * no other organisation matches.
+ * Outbox rows are keyed `user:<org>:<user>`, `org:<org>`, for the control plane's changes `cp:<org>`, or for a
+ * conversation's change rows `conversation:<org>:<session>`; anchored so no other organisation matches.
  */
 const outboxFilter = (orgId: string): Record<string, unknown> => ({
-  orderingKey: { $regex: `^(org|user|cp):${orgId}(:|$)` },
+  orderingKey: { $regex: `^(org|user|cp|conversation):${orgId}(:|$)` },
 });
 
 /**

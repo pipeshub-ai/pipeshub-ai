@@ -4,6 +4,7 @@ import React, { useMemo } from 'react';
 import { Flex, Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatResponse, buildCitationMapsFromApi } from '@/chat/components';
+import { ConversationSkeleton } from '@/app/(main)/chat/components/message-area/conversation-skeleton';
 import { ChatPixelIcon } from '@/app/components/ui/chat-pixel-icon';
 import type { ConversationMessage } from '../types';
 
@@ -67,13 +68,11 @@ function EmptyState() {
 }
 
 function LoadingState() {
-  const { t } = useTranslation();
+  // The conversation's own column and padding, below.
   return (
-    <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
-        {t('action.loading')}
-      </Text>
-    </Flex>
+    <Box style={{ maxWidth: 720, width: '100%', margin: '0 auto', padding: 'var(--space-7) var(--space-6)', boxSizing: 'border-box' }}>
+      <ConversationSkeleton />
+    </Box>
   );
 }
 
@@ -109,6 +108,7 @@ export function ArchivedChatView({
       <Flex
         align="center"
         justify="center"
+        role="alert"
         style={{ height: '100%', width: '100%' }}
       >
         <Text size="2" style={{ color: 'var(--red-11)' }}>

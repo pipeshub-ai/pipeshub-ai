@@ -45,6 +45,7 @@ import {
   isValidOAuthRedirectUri,
   redirectUriProblemMessage,
 } from '../redirect-uri-validation';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 const GRANT_OPTIONS: { value: OAuthGrantTypeValue; labelKey: string }[] = [
   {
@@ -293,6 +294,7 @@ export function ManageOAuthApplicationPanel({
   const [regeneratingSecret, setRegeneratingSecret] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
+  const [regenerateDialogOpen, setRegenerateDialogOpen] = useState(false);
   const [revokeDialogOpen, setRevokeDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [suspendDialogOpen, setSuspendDialogOpen] = useState(false);
@@ -331,6 +333,7 @@ export function ManageOAuthApplicationPanel({
     return n && n.length > 0 ? n : null;
   }, [detail?.name]);
 
+  const regenerateConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'GENERATE';
   const revokeConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'REVOKE';
   const deleteConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'DELETE';
   const OAUTH_SUSPEND_CONFIRMATION_KEYWORD = typedConfirmKeywordFromAppName ?? 'SUSPEND';
@@ -445,6 +448,7 @@ export function ManageOAuthApplicationPanel({
       setNewClientSecret(null);
       setRegeneratingSecret(false);
       setIsSaving(false);
+      setRegenerateDialogOpen(false);
       setRevokeDialogOpen(false);
       setDeleteDialogOpen(false);
       setSuspendDialogOpen(false);
@@ -800,6 +804,7 @@ export function ManageOAuthApplicationPanel({
     try {
       const res = await Oauth2Api.regenerateOAuthClientSecret(clientId);
       setNewClientSecret(res.clientSecret);
+      setRegenerateDialogOpen(false);
       addToast({
         variant: 'success',
         title: t('workspace.oauth2.manageApplication.regenerateSuccessTitle'),
@@ -1024,7 +1029,7 @@ export function ManageOAuthApplicationPanel({
               setActiveTab(v as 'general' | 'scopes' | 'granular' | 'advanced')
             }
           >
-            <Tabs.List
+            <AnimatedTabsList
               style={{
                 borderBottom: '1px solid var(--olive-3)',
                 marginBottom: 'var(--space-3)',
@@ -1042,7 +1047,7 @@ export function ManageOAuthApplicationPanel({
               <Tabs.Trigger value="advanced">
                 {t('workspace.oauth2.manageApplication.tabAdvanced')}
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
 
             {!isCreator && (
               <Text as="p" size="2" style={{ color: 'var(--slate-11)', marginBottom: 'var(--space-3)' }}>
@@ -1092,7 +1097,7 @@ export function ManageOAuthApplicationPanel({
                       size="2"
                       disabled={regeneratingSecret}
                       style={{ alignSelf: 'flex-start', cursor: 'pointer', gap: 8 }}
-                      onClick={() => void handleRegenerateSecret()}
+                      onClick={() => setRegenerateDialogOpen(true)}
                     >
                       <MaterialIcon
                         name="refresh"
@@ -1176,16 +1181,18 @@ export function ManageOAuthApplicationPanel({
                     )}
                     <Flex wrap="wrap" gap="3" style={{ marginTop: 'var(--space-2)' }}>
                       {GRANT_OPTIONS.map((opt) => (
-                        <Flex key={opt.value} align="center" gap="2">
-                          <Checkbox
-                            checked={grantTypes.has(opt.value)}
-                            onCheckedChange={(c) =>
-                              toggleGrant(opt.value, Boolean(c))
-                            }
-                          />
-                          <Text size="2" style={{ color: 'var(--slate-12)' }}>
-                            {t(opt.labelKey)}
-                          </Text>
+                        <Flex key={opt.value} align="center" gap="2" asChild>
+                          <label style={{ cursor: 'pointer' }}>
+                            <Checkbox
+                              checked={grantTypes.has(opt.value)}
+                              onCheckedChange={(c) =>
+                                toggleGrant(opt.value, Boolean(c))
+                              }
+                            />
+                            <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                              {t(opt.labelKey)}
+                            </Text>
+                          </label>
                         </Flex>
                       ))}
                     </Flex>
@@ -1515,20 +1522,22 @@ export function ManageOAuthApplicationPanel({
                           }}
                         >
                           <Flex align="center" justify="between" gap="3" wrap="wrap">
-                            <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-                              <Checkbox
-                                checked={groupChecked}
-                                onCheckedChange={(c) =>
-                                  toggleCategory(items, c as CheckedState)
-                                }
-                              />
-                              <Text
-                                size="2"
-                                weight="medium"
-                                style={{ color: 'var(--slate-12)' }}
-                              >
-                                {category}
-                              </Text>
+                            <Flex align="center" gap="2" style={{ minWidth: 0 }} asChild>
+                              <label style={{ cursor: 'pointer' }}>
+                                <Checkbox
+                                  checked={groupChecked}
+                                  onCheckedChange={(c) =>
+                                    toggleCategory(items, c as CheckedState)
+                                  }
+                                />
+                                <Text
+                                  size="2"
+                                  weight="medium"
+                                  style={{ color: 'var(--slate-12)' }}
+                                >
+                                  {category}
+                                </Text>
+                              </label>
                             </Flex>
                             <Text size="2" style={{ color: 'var(--slate-11)' }}>
                               {selectedInCat}/{totalInCat}
@@ -1549,35 +1558,38 @@ export function ManageOAuthApplicationPanel({
                                   borderRadius: 'var(--radius-2)',
                                   border: '1px solid var(--olive-4)',
                                 }}
+                                asChild
                               >
-                                <Checkbox
-                                  checked={selectedScopes.has(scope.name)}
-                                  onCheckedChange={(c) =>
-                                    toggleScope(scope.name, Boolean(c))
-                                  }
-                                  style={{ marginTop: 2 }}
-                                />
-                                <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                                  <Text
-                                    size="2"
-                                    weight="medium"
-                                    style={{
-                                      fontFamily:
-                                        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                                      color: 'var(--slate-12)',
-                                    }}
-                                  >
-                                    {scope.name}
-                                  </Text>
-                                  <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                                    {scope.description}
-                                  </Text>
-                                  {scope.requiresUserConsent && (
-                                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                                      {t('workspace.oauth2.create.requiresConsent')}
+                                <label style={{ cursor: 'pointer' }}>
+                                  <Checkbox
+                                    checked={selectedScopes.has(scope.name)}
+                                    onCheckedChange={(c) =>
+                                      toggleScope(scope.name, Boolean(c))
+                                    }
+                                    style={{ marginTop: 2 }}
+                                  />
+                                  <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+                                    <Text
+                                      size="2"
+                                      weight="medium"
+                                      style={{
+                                        fontFamily:
+                                          'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                                        color: 'var(--slate-12)',
+                                      }}
+                                    >
+                                      {scope.name}
                                     </Text>
-                                  )}
-                                </Flex>
+                                    <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                                      {scope.description}
+                                    </Text>
+                                    {scope.requiresUserConsent && (
+                                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                                        {t('workspace.oauth2.create.requiresConsent')}
+                                      </Text>
+                                    )}
+                                  </Flex>
+                                </label>
                               </Flex>
                             ))}
                           </Flex>
@@ -1778,6 +1790,33 @@ export function ManageOAuthApplicationPanel({
           </Tabs.Root>
         )}
       </WorkspaceRightPanel>
+
+      <DestructiveTypedConfirmationDialog
+        open={regenerateDialogOpen}
+        onOpenChange={setRegenerateDialogOpen}
+        heading={t('workspace.oauth2.manageApplication.generateSecret')}
+        body={
+          <>
+            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              {t('workspace.oauth2.manageApplication.regenerateTypedConfirmBodyLine1', {
+                name: oauthAppDisplayName,
+              })}
+            </Text>
+            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              {t('workspace.oauth2.manageApplication.regenerateTypedConfirmBodyLine2')}
+            </Text>
+          </>
+        }
+        confirmationKeyword={regenerateConfirmationKeyword}
+        confirmInputLabel={t('workspace.oauth2.manageApplication.typeKeywordToConfirm', {
+          keyword: regenerateConfirmationKeyword,
+        })}
+        primaryButtonText={t('workspace.oauth2.manageApplication.regenerateConfirmAction')}
+        cancelLabel={t('workspace.oauth2.create.cancel')}
+        isLoading={regeneratingSecret}
+        confirmLoadingLabel={t('workspace.oauth2.manageApplication.generatingSecret')}
+        onConfirm={() => void handleRegenerateSecret()}
+      />
 
       <DestructiveTypedConfirmationDialog
         open={revokeDialogOpen}

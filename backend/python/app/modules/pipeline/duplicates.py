@@ -38,6 +38,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,
     IGraphDBProvider,
 )
+from app.utils.error_class import error_text
 
 SyncVectorMembership = Callable[[str], Awaitable[None]]
 # (record id, virtual record id) of a record whose copies were just promoted.
@@ -223,7 +224,7 @@ class QueuedCopies:
                     await clear_pending_reconcile(self._graph, record_id, token)
                 except Exception as exc:
                     # Only costs one redundant reconcile later.
-                    self._logger.warning("Could not clear the reconcile flag on record %s: %s", record_id, exc)
+                    self._logger.warning("Could not clear the reconcile flag on record %s: %s", record_id, error_text(exc))
                 return
         if await rearm_failed_reconcile(self._graph, self._logger, record_id):
             self._logger.warning(

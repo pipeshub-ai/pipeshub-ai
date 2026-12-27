@@ -1,0 +1,13 @@
+# Not a stack to run. The release's offline bundle pulls each third-party image of a default install by the digest
+# here (scripts/release_artifacts.py), and Dependabot proposes new ones. The names and tags are those of
+# ../docker-compose/docker-compose.yml: change both together. Each digest is the multi-architecture index digest
+# (`docker buildx imagetools inspect <name>:<tag>`).
+services:
+  mongodb:
+    image: mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71
+  neo4j:
+    image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
+  qdrant:
+    image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
+  redis:
+    image: redis:7.4.12-bookworm@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669

@@ -277,7 +277,8 @@ function MarkdownEditorToolbar({ editor }: { editor: ReturnType<typeof useEditor
             color={item.isActive() ? undefined : 'gray'}
             size="1"
             onClick={item.action}
-            style={{ cursor: 'pointer' }}
+            // margin 0: a ghost button's negative margin pulled each hover box over its neighbour's.
+            style={{ cursor: 'pointer', margin: 0 }}
           >
             <MaterialIcon name={item.icon} size={15} color={item.isActive() ? 'white' : 'var(--slate-11)'} />
           </IconButton>
@@ -285,12 +286,12 @@ function MarkdownEditorToolbar({ editor }: { editor: ReturnType<typeof useEditor
       ))}
       <Separator orientation="vertical" size="1" style={{ margin: '0 4px' }} />
       <Tooltip content={t('common.undo')}>
-        <IconButton className="touch-hit" aria-label={t('common.undo')} type="button" variant="ghost" color="gray" size="1" onClick={() => editor.chain().focus().undo().run()} style={{ cursor: 'pointer' }}>
+        <IconButton className="touch-hit" aria-label={t('common.undo')} type="button" variant="ghost" color="gray" size="1" onClick={() => editor.chain().focus().undo().run()} style={{ cursor: 'pointer', margin: 0 }}>
           <MaterialIcon name="undo" size={15} color="var(--slate-11)" />
         </IconButton>
       </Tooltip>
       <Tooltip content={t('common.redo')}>
-        <IconButton className="touch-hit" aria-label={t('common.redo')} type="button" variant="ghost" color="gray" size="1" onClick={() => editor.chain().focus().redo().run()} style={{ cursor: 'pointer' }}>
+        <IconButton className="touch-hit" aria-label={t('common.redo')} type="button" variant="ghost" color="gray" size="1" onClick={() => editor.chain().focus().redo().run()} style={{ cursor: 'pointer', margin: 0 }}>
           <MaterialIcon name="redo" size={15} color="var(--slate-11)" />
         </IconButton>
       </Tooltip>

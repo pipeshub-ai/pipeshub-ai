@@ -279,6 +279,56 @@ async def test_a_resolution_lookup_outage_is_retried() -> None:
     assert (await ClassifyStage().run(_job(), io)).outcome is StageOutcome.RETRY
 
 
+async def _lookup_failure(status: int, body: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> BaseException:
+    """What ``run_lookup`` raises when the embedding call of a candidates lookup is answered with ``status``."""
+    import logging
+
+    import httpx
+    import openai
+
+    from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
+    from app.modules.entity_resolution import lookup as lookup_module
+
+    monkeypatch.setattr(lookup_module, "LOOKUP_RETRY_DELAY_SECONDS", 0.0)
+    response = httpx.Response(status, json=body, request=httpx.Request("POST", "http://gateway/v1/embeddings"))
+
+    async def embed() -> None:
+        raise openai.APIStatusError(f"Error code: {status} - {body}", response=response, body=body)
+
+    with pytest.raises(EntityLookupUnavailableError) as raised:
+        await lookup_module.run_lookup(embed, lookup="candidates", logger=logging.getLogger("test"))
+    assert type(raised.value) is EntityLookupUnavailableError  # not the store-is-down kind, which already waits
+    return raised.value
+
+
+@pytest.mark.asyncio
+async def test_a_resolution_lookup_refused_for_budget_waits_for_the_budget_and_keeps_the_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lookup embeds the names before it searches. A gateway budget refusal of that call is not retried (the retry is
+    refused too and spends an attempt): the job waits for the budget and the next wake only saves."""
+    body = {"type": "budget_exceeded", "message": "budget exceeded: 100.0048 >= 100.0000 dollars"}
+    io = _IO()
+    io.save_error = await _lookup_failure(402, body, monkeypatch)
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED
+    assert result.waited_for == "model budget" and result.sent is False
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+    assert io.saved == []
+
+    io.save_error = None  # the budget is back: the kept classification is saved without a second model call
+    resumed = await ClassifyStage().resume_paused(_job(), io, result.output)
+    assert resumed is not None and resumed.outcome is StageOutcome.COMPLETED
+    assert io.classified == 1 and len(io.saved) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_resolution_lookup_refused_for_another_reason_is_still_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    io = _IO()
+    io.save_error = await _lookup_failure(413, {"type": "invalid_request", "message": "too large"}, monkeypatch)
+    assert (await ClassifyStage().run(_job(), io)).outcome is StageOutcome.RETRY
+
+
 @pytest.mark.asyncio
 async def test_a_resolution_lookup_whose_store_is_down_waits_without_spending_an_attempt() -> None:
     io = _IO()
@@ -389,6 +439,62 @@ async def test_a_budget_refusal_while_saving_waits_and_keeps_the_paid_classifica
     result = await ClassifyStage().run(_job(), io)
     assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget" and result.sent is False
     assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+
+def _connection_error() -> BaseException:
+    import httpx
+    import openai
+
+    return openai.APIConnectionError(request=httpx.Request("POST", "http://provider/v1/embeddings"))
+
+
+class _SummaryEmbedFailsOnSave(_IO):
+    """A save that resolves names in place, then fails to embed the summary as the vector store reports it: the SDK's
+    connection error, wrapped in the batch's ``VectorStoreError``. ``refused`` makes it the send allowance's refusal (the
+    request never left); otherwise it is a real network failure."""
+
+    def __init__(self, *, refused: bool) -> None:
+        super().__init__()
+        self.refused = refused
+
+    async def save(self, job: StageJob, record_ids: list[str], metadata: SemanticMetadata) -> None:
+        from app.exceptions.indexing_exceptions import VectorStoreError
+        from app.services.llm_gateway.wire import SendAllowanceSpent
+
+        metadata.categories = ["Resolved"]
+        error = _connection_error()
+        if self.refused:
+            error.__cause__ = SendAllowanceSpent("the stage job has used its sends; this request was not sent")
+        raise VectorStoreError("Failed to store batch 0", details={"batch_index": 0}) from error
+
+
+@pytest.mark.asyncio
+async def test_a_save_refused_by_the_send_allowance_waits_and_keeps_the_paid_classification() -> None:
+    """The run's one failed send was made before the save; the summary's embedding is then refused before it leaves. The job
+    pauses with what the run sent (the pause budget counts it) and keeps the classification, so the next run only saves."""
+    from app.services.llm_gateway.gateway import llm_job
+
+    io = _SummaryEmbedFailsOnSave(refused=True)
+    with llm_job("classify:vr-1:rev-a", allowance=1) as trace:
+        trace.meter.failed = 1  # the failed send that used the allowance
+        result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for is None
+    assert (result.sent, result.requests) == (True, 1)
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+    # the next run resumes from the kept classification: no model call, and a refusal there keeps it again
+    resumed = await ClassifyStage().resume_paused(_job(), _SummaryEmbedFailsOnSave(refused=True), result.output)
+    assert resumed is not None and resumed.outcome is StageOutcome.PAUSED and resumed.output == result.output
+
+
+@pytest.mark.asyncio
+async def test_a_network_failure_while_saving_is_still_raised() -> None:
+    """Only the allowance's refusal pauses: a connection error that is a real one reaches the worker as before."""
+    from app.exceptions.indexing_exceptions import VectorStoreError
+    from app.services.llm_gateway.gateway import llm_job
+
+    with llm_job("classify:vr-1:rev-a", allowance=1), pytest.raises(VectorStoreError):
+        await ClassifyStage().run(_job(), _SummaryEmbedFailsOnSave(refused=False))
 
 
 @pytest.mark.asyncio

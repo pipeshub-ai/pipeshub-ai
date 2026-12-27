@@ -34,6 +34,7 @@ from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.core.registry.folder_id_scope import Ancestry, FolderIdScoped
 from app.connectors.services.event_service import EventService
 from app.models.entities import FileRecord, RecordType
+from tests.support.config_double import bridge_cas
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -158,7 +159,7 @@ def config_service(values: dict[str, object] | None = None, *, unreadable: bool 
     service.get_config.side_effect = get_config
     service.set_config.side_effect = set_config
     service.stored = stored
-    return service
+    return bridge_cas(service, raise_on_failure=True)
 
 
 def saved_config(operator: str | None = None, folders: list[object] | None = None, **other: dict) -> dict:

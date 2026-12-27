@@ -55,7 +55,7 @@ export function useGeneralDataCollection(active: boolean): GeneralPageSettings {
       title={t('workspace.general.dataCollection')}
       rightAction={
         <Flex align="center" gap="2">
-          <Switch checked={checked} onCheckedChange={setChecked} size="1" />
+          <Switch aria-label={t('workspace.general.enableDataCollection')} checked={checked} onCheckedChange={setChecked} size="1" />
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
             {t('workspace.general.enableDataCollection')}
           </Text>

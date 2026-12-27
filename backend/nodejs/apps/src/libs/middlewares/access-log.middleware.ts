@@ -53,6 +53,11 @@ function trackRouting(req: Request): void {
   });
 }
 
+/** The mount of the route the request matched, also after an error has unwound `req.baseUrl`. */
+export function matchedBaseUrl(req: Request): string {
+  return matched.get(req)?.baseUrl ?? req.baseUrl;
+}
+
 /**
  * The route the request matched, as a template (`/api/v1/kb/:kbId`). A router
  * that answered before any route matched (router-level auth) gives its mount;
@@ -63,7 +68,7 @@ export function routeTemplate(req: Request): string {
   const route = req.route as { path?: unknown } | undefined;
   if (route !== undefined) {
     if (typeof route.path !== 'string') return UNMATCHED;
-    return `${matched.get(req)?.baseUrl ?? req.baseUrl}${route.path}`;
+    return `${matchedBaseUrl(req)}${route.path}`;
   }
   const mount = deepestBase.get(req) ?? req.baseUrl;
   return typeof mount === 'string' && mount !== '' ? mount : UNMATCHED;

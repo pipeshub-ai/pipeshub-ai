@@ -95,7 +95,7 @@ async def test_with_the_swap_off_the_record_moves_and_the_old_copy_goes_first_as
     ep, processor, gp = _processor()
     rewrite = await _run(ep, processor, gp, _doc(), event_type=EventTypes.REINDEX_RECORD.value,
                                   mime=MimeTypes.PPTX.value, ext=ExtensionTypes.PPTX.value)
-    gp.update_node_fields_if_match.assert_not_called()
+    assert not any("pendingVirtualRecordId" in c.args[2] for c in gp.update_node_fields_if_match.await_args_list)
     rewrite.assert_awaited_once_with("org-1", "X")
 
 
@@ -104,13 +104,15 @@ async def test_a_record_without_an_indexed_copy_has_nothing_to_keep(swap_on) -> 
     ep, processor, gp = _processor()
     await _run(ep, processor, gp, _doc(hasIndexedCopy=False, indexingStatus="NOT_STARTED", virtualRecordId=None),
                event_type=EventTypes.NEW_RECORD.value, mime=MimeTypes.PPTX.value, ext=ExtensionTypes.PPTX.value, vrid=None)
-    gp.update_node_fields_if_match.assert_not_called()
+    assert not any("pendingVirtualRecordId" in c.args[2] for c in gp.update_node_fields_if_match.await_args_list)
 
 
 @pytest.mark.asyncio
-async def test_a_forced_reindex_of_a_reconciled_record_writes_its_own_copy(swap_on) -> None:
+@pytest.mark.parametrize("event_type", [EventTypes.REINDEX_RECORD.value, EventTypes.NEW_RECORD.value])
+async def test_a_forced_reindex_of_a_reconciled_record_writes_its_own_copy(swap_on, event_type) -> None:
+    """A collection file's Force reindex arrives as newRecord; its old copy stays searchable all the same."""
     ep, processor, gp = _processor()
-    await _run(ep, processor, gp, _doc(recordType="FILE"), event_type=EventTypes.REINDEX_RECORD.value,
+    await _run(ep, processor, gp, _doc(recordType="FILE", indexingStatus="QUEUED"), event_type=event_type,
                mime=MimeTypes.MARKDOWN.value, ext=ExtensionTypes.MD.value, force=True)
     pending = gp.update_node_fields_if_match.await_args
     assert pending is not None and pending.args[3] == {"virtualRecordId": "X", "pendingVirtualRecordId": None}
@@ -170,7 +172,7 @@ async def test_an_unreadable_metadata_store_fails_the_event_instead_of_reading_a
     with pytest.raises(RuntimeError):
         await _run(ep, processor, gp, _doc(), event_type=EventTypes.UPDATE_RECORD.value,
                    mime=MimeTypes.MARKDOWN.value, ext=ExtensionTypes.MD.value)
-    gp.update_node_fields_if_match.assert_not_called()
+    assert not any("pendingVirtualRecordId" in c.args[2] for c in gp.update_node_fields_if_match.await_args_list)
 
 
 @pytest.mark.asyncio

@@ -114,7 +114,7 @@ from app.services.vector_db.storage_layout import new_collection_config
 from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
 from app.utils.embedding_model_name import same_embedding_model
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.llm import build_embeddings, require_embeddings_placement
 from app.utils.query_instruction import instruct_query
 
@@ -521,7 +521,7 @@ class EntityVectorStore:
         try:
             embedding_configs = await self._load_embedding_configs(use_cache=not fresh)
         except Exception as exc:
-            self.logger.warning("Could not read the embedding model config: %s", exc)
+            self.logger.warning("Could not read the embedding model config: %s", error_text(exc))
             return None
         return embedding_config_hash(embedding_configs), embedding_configs
 
@@ -895,7 +895,7 @@ class EntityVectorStore:
                 try:
                     await lock.release()
                 except Exception as exc:
-                    self.logger.warning("Entity collection recreate lock not released (it expires): %s", exc)
+                    self.logger.warning("Entity collection recreate lock not released (it expires): %s", error_text(exc))
         finally:
             with contextlib.suppress(Exception):
                 await redis.aclose()
@@ -1055,14 +1055,14 @@ class EntityVectorStore:
         except Exception as e:
             if store_unavailable(self.vector_db_service, e) is not None:
                 # Out of reach: every create after it would wait out the same timeout. Raised so the caller does not record the setup as done.
-                self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
+                self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, error_text(e))
                 raise
             if self._placement(name, drops) is None:
                 # An existing collection: re-sending an index that is there without its placement moves it (Qdrant
                 # applies an on_disk-only change), so nothing is sent; the next initialization tries again.
-                self.logger.warning("Could not read the entity indexes of %s, leaving them for the next start: %s", name, e)
+                self.logger.warning("Could not read the entity indexes of %s, leaving them for the next start: %s", name, error_text(e))
                 return
-            self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
+            self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, error_text(e))
         for field, schema in wanted:
             if field in present:
                 continue
@@ -1081,7 +1081,7 @@ class EntityVectorStore:
                 complete = False
                 # Redis reports a refused index instead of hiding it; the entity
                 # index keeps working without it, as it did before.
-                self.logger.warning("Failed to create entity index %s on %s: %s", field, name, e)
+                self.logger.warning("Failed to create entity index %s on %s: %s", field, name, error_text(e))
                 if store_unavailable(self.vector_db_service, e) is not None:
                     # Raised, not returned: an ensure that stopped early is not a success, so initialization fails and retries.
                     raise
@@ -1141,7 +1141,7 @@ class EntityVectorStore:
                 self.logger.warning(
                     "Read %d entity points of '%s' without finding a recorded embedding model "
                     "and cannot read further (%s); treating the collection as written by the "
-                    "current one", seen, collection, exc,
+                    "current one", seen, collection, error_text(exc),
                 )
                 return None
 
@@ -1305,7 +1305,7 @@ class EntityVectorStore:
             except Exception as exc:
                 self.logger.error(
                     "No entity collection for org '%s'; %s/%s not written: %s",
-                    entity.org_id, entity.entity_type.value, entity.entity_id, exc,
+                    entity.org_id, entity.entity_type.value, entity.entity_id, error_text(exc),
                 )
                 outcome.failed += 1
                 failed_keys.append(f"{entity.entity_type.value}/{entity.entity_id}")
@@ -1334,7 +1334,7 @@ class EntityVectorStore:
             try:
                 await self._upsert_batch(collection, named, outcome, settled, merge_membership=merge_membership)
             except _MembershipReadError as exc:
-                self.logger.warning("Skipping entity upsert batch, membership unknown: %s", exc)
+                self.logger.warning("Skipping entity upsert batch, membership unknown: %s", error_text(exc))
             except PrecisionFlip:
                 # Not a failed batch: the index holds the other precision, and the caller waits for that to end.
                 self._ready_collections.discard(collection)
@@ -1398,7 +1398,7 @@ class EntityVectorStore:
         except _MembershipReadError as exc:
             if merge_membership:
                 raise
-            self.logger.warning("Entity state read failed; rewriting %d points in full: %s", len(named), exc)
+            self.logger.warning("Entity state read failed; rewriting %d points in full: %s", len(named), error_text(exc))
             early = {}
         # A point the unlocked read finds already current is settled here, not under its lock. The record-group point is in
         # every file's batch, so with the lock the files of one repo queued on it through each other's whole write.
@@ -1425,7 +1425,7 @@ class EntityVectorStore:
             except _MembershipReadError as exc:
                 if merge_membership:
                     raise
-                self.logger.warning("Entity state re-read failed; rewriting %d points in full: %s", len(named), exc)
+                self.logger.warning("Entity state re-read failed; rewriting %d points in full: %s", len(named), error_text(exc))
                 states = {}
 
             # The pin read before the embed only chose what to embed. A reset can move it while this batch waited for
@@ -2056,7 +2056,7 @@ class EntityVectorStore:
             await self.vector_db_service.delete_points(collection, filter_expr)
             self.logger.info("Deleted all entity vectors for org %s", org_id)
         except Exception as exc:
-            self.logger.error("Failed to delete entity vectors for org %s: %s", org_id, exc)
+            self.logger.error("Failed to delete entity vectors for org %s: %s", org_id, error_text(exc))
 
     async def delete_entities_by_connector(
         self,
@@ -2531,7 +2531,7 @@ class EntityVectorStore:
         except Exception as exc:
             self.logger.error(
                 "Entity search failed org=%s passes=%d query_chars=%d: %s",
-                org_id, len(requests), len(query), exc,
+                org_id, len(requests), len(query), error_text(exc),
             )
             await self._search_failed(collection)
             raise

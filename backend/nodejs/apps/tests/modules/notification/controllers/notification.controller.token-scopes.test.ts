@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { isDeepStrictEqual } from 'node:util';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
@@ -31,7 +32,22 @@ const tokens: [string, Record<string, unknown>, boolean][] = [
   ['browser session', {}, false],
 ];
 
-const perId = { markRead, markUnread, archiveNotification, unarchiveNotification, deleteNotification };
+const RUNS = { type: { $not: /^(AGENT|ARTIFACT)_/ } };
+const LIMIT = { apps: [], recordGroups: ['kb-1'], records: [] };
+const limits: [string, Record<string, unknown>, boolean][] = [
+  ['personal access token limited to certain knowledge', { isOAuth: true, oauthScopes: ['conversation:read'], knowledgeLimit: LIMIT }, true],
+  ['connected app limited to certain knowledge', { isOAuth: true, oauthScopes: ['conversation:read'], oauthAppKnowledgeLimit: LIMIT }, true],
+  ['personal access token without a limit', { isOAuth: true, oauthScopes: ['conversation:read'], knowledgeLimit: null }, false],
+  ['browser session', {}, false],
+];
+
+const perId = {
+  markRead: markRead(),
+  markUnread: markUnread(),
+  archiveNotification: archiveNotification(),
+  unarchiveNotification: unarchiveNotification(),
+  deleteNotification,
+};
 
 describe('notification controller: the token-scope filter on every query', () => {
   afterEach(() => sinon.restore());
@@ -73,6 +89,80 @@ describe('notification controller: the token-scope filter on every query', () =>
       for (const f of filters) {
         if (hidden) expect(f.type).to.deep.equal(HIDDEN);
         else expect(f).to.not.have.property('type');
+      }
+    });
+  }
+
+  for (const [tokenName, token, without] of limits) {
+    it(`every query: ${tokenName} ${without ? 'leaves out' : 'includes'} notices of runs and workflows`, async () => {
+      const one = sinon.stub(Notifications, 'findOneAndUpdate').returns({ lean: sinon.stub().resolves(null) } as never);
+      const find = sinon.stub(Notifications, 'find').returns({
+        sort: sinon.stub().returnsThis(),
+        limit: sinon.stub().returnsThis(),
+        lean: sinon.stub().resolves([]),
+      } as never);
+      const count = sinon.stub(Notifications, 'countDocuments').resolves(0 as never);
+      const many = sinon.stub(Notifications, 'updateMany').resolves({ modifiedCount: 0 } as never);
+      const req = { user: { ...ids(), ...token }, query: {}, params: { id: new mongoose.Types.ObjectId().toString() } };
+      for (const handler of [listNotifications(), getNotificationStats, markAllRead, ...Object.values(perId)])
+        await (handler as (...a: unknown[]) => Promise<void>)(req, res(), sinon.stub());
+      const filters = [find, count, many, one].flatMap((stub) => stub.getCalls().map((c) => c.args[0])) as unknown as { $and: unknown[] }[];
+      expect(filters).to.have.length(10);
+      for (const { $and } of filters) {
+        if (without) expect($and).to.deep.include(RUNS);
+        else expect($and).to.not.deep.include(RUNS);
+      }
+    });
+  }
+});
+
+// A token with a knowledge limit gets, of the notices about a connector or collection, only those of the ones it names.
+describe('notification controller: a token\'s knowledge limit on every query', () => {
+  afterEach(() => sinon.restore());
+
+  const limit = { apps: ['c-in'], recordGroups: ['g'], records: [] };
+  const all = { isOAuth: true, oauthScopes: ['conversation:read'] };
+  const cases: [string, Record<string, unknown>, string[] | undefined][] = [
+    ['a personal access token with a limit', { ...all, knowledgeLimit: limit }, ['c-in']],
+    ['a connected app with a limit', { ...all, oauthAppKnowledgeLimit: limit }, ['c-in']],
+    ['a limit that names no source whole', { ...all, knowledgeLimit: { ...limit, apps: [] } }, []],
+    ['a limit that cannot be read', { ...all, knowledgeLimit: 'c-in' }, []],
+    ['a token without a limit', { ...all, knowledgeLimit: null }, undefined],
+    ['a browser session', {}, undefined],
+  ];
+
+  for (const [name, token, sources] of cases) {
+    it(name, async () => {
+      const query = { sort: sinon.stub().returnsThis(), limit: sinon.stub().returnsThis(), lean: sinon.stub().resolves([]) };
+      const find = sinon.stub(Notifications, 'find').returns(query as never);
+      const count = sinon.stub(Notifications, 'countDocuments').resolves(0 as never);
+      const many = sinon.stub(Notifications, 'updateMany').resolves({ modifiedCount: 0 } as never);
+      const one = sinon.stub(Notifications, 'findOneAndUpdate').returns({ lean: sinon.stub().resolves(null) } as never);
+      const res = { status: sinon.stub().returnsThis(), json: sinon.stub() };
+      const req = { user: { ...ids(), ...token }, query: {}, params: { id: new mongoose.Types.ObjectId().toString() } };
+      const next = sinon.stub();
+      const handlers = [listNotifications(), getNotificationStats, markAllRead, ...Object.values(perId)];
+      for (const handler of handlers) await (handler as (...a: unknown[]) => Promise<void>)(req, res, next);
+      expect(next.called, String(next.firstCall?.args[0])).to.equal(false);
+      const filters = [find, count, many, one].flatMap((stub) => stub.getCalls().map((c) => c.args[0])) as unknown as { $and: unknown[] }[];
+      expect(filters).to.have.length(5 + Object.keys(perId).length);
+      for (const { $and } of filters) {
+        // the notices of runs, left out for a limited token too, have their own test above
+        expect($and.slice(1).filter((part) => !isDeepStrictEqual(part, RUNS))).to.deep.equal(
+          sources
+            ? [
+                {
+                  $or: [
+                    { 'payload.connectorId': { $in: sources } },
+                    {
+                      type: { $not: /^(CONNECTOR_|collection\.)/ },
+                      originService: { $nin: ['Connector Service', 'Indexing Service'] },
+                    },
+                  ],
+                },
+              ]
+            : [],
+        );
       }
     });
   }

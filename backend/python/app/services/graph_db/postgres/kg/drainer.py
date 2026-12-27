@@ -146,20 +146,32 @@ async def is_current(tx: Tx, org: str, app_id: str) -> bool:
 # Everything :func:`current_apps` and :func:`serving_apps` ask, in one statement: per connector its state and whether a restamp job hides it whole, and for the org the
 # principals' copy, whether a row of the log cannot be read, the connectors the log is waiting on, and which of those kg knows and which link across connectors. Read
 # together they are one state of kg in any unit (five to seven statements read at read committed could each see another).
-STATE = r"""/* pipeshub:kg.serving_state */ WITH a AS MATERIALIZED (SELECT k.id, k.sk, s.mode, s.cross_app, s.code_epoch, s.verified_at FROM kg.projection_state s
+# ``pend`` seeks one connector after another in ``graph_changes_app``: a DISTINCT reads the whole log, which holds millions of rows behind a large import. It stops at '', which sorts
+# first: a change of the whole org leaves no connector current (:func:`_current`), so neither the other names nor the unreadable rows, which take a read of every row, are asked for.
+# The org's kg write epoch (kg_0034): the sum of its write marks, the kg.counts rows under app_sk 0 and facet 0 (marks, not counts: no connector has key 0). Two snapshots that
+# read the same sum saw the same committed writes to kg.records and kg.links. It is read here too, so that a check needs no statement of its own for it (``Tx.kg_epoch``).
+EPOCH_SQL = "(SELECT coalesce(sum(m.n), 0)::bigint FROM kg.counts m WHERE m.org_id = $1 AND m.app_sk = 0 AND m.facet = 0)"
+STATE = r"""/* pipeshub:kg.serving_state */ WITH RECURSIVE a AS MATERIALIZED (SELECT k.id, k.sk, s.mode, s.cross_app, s.code_epoch, s.verified_at FROM kg.projection_state s
         JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])),
-    pend AS MATERIALIZED (SELECT DISTINCT app_id FROM kg.graph_changes WHERE org_id = $1),
+    seek AS ((SELECT app_id FROM kg.graph_changes WHERE org_id = $1 ORDER BY app_id LIMIT 1)
+        UNION ALL SELECT (SELECT g.app_id FROM kg.graph_changes g WHERE g.org_id = $1 AND g.app_id > s.app_id ORDER BY g.app_id LIMIT 1) FROM seek s WHERE s.app_id <> ''),
+    pend AS MATERIALIZED (SELECT app_id FROM seek WHERE app_id IS NOT NULL),
     seen AS MATERIALIZED (SELECT k.id, s.cross_app FROM pend JOIN kg.node_keys k ON k.org_id = $1 AND k.coll = 1 AND k.id = pend.app_id
         JOIN kg.projection_state s ON s.org_id = k.org_id AND s.app_sk = k.sk)
 SELECT (SELECT coalesce(json_agg(json_build_object('id', a.id, 'mode', a.mode, 'cross', a.cross_app, 'epoch', a.code_epoch, 'verified', a.verified_at IS NOT NULL,
+            'model_ignored', EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = a.id
+                AND n.doc->>'permissionModel' = 'APP_LEVEL' AND n.doc->>'accessLimit' = 'CREATOR'),
             'fenced', EXISTS (SELECT 1 FROM kg.restamp_queue q WHERE q.org_id = $1 AND q.app_sk = a.sk AND q.kind = 'app' AND q.fenced))), '[]')::text FROM a) AS apps,
     (SELECT p.backfill_cursor FROM kg.projection_state p WHERE p.org_id = $1 AND p.app_sk = 0) AS principals,
-    EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)) AS poison,
-    ARRAY(SELECT app_id FROM pend) AS pending, ARRAY(SELECT id FROM seen) AS known, ARRAY(SELECT id FROM seen WHERE cross_app) AS linked"""
+    CASE WHEN EXISTS (SELECT 1 FROM pend WHERE app_id = '') THEN false ELSE
+        EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)) END AS poison,
+    ARRAY(SELECT app_id FROM pend) AS pending, ARRAY(SELECT id FROM seen) AS known, ARRAY(SELECT id FROM seen WHERE cross_app) AS linked, """ + EPOCH_SQL + " AS epoch"
 
 
 async def _state(tx: Tx, org: str, app_ids: list[str]) -> tuple[dict[str, dict[str, Any]], Any]:
     row = await tx.fetchrow(STATE, org, sorted(set(app_ids)))
+    if getattr(tx, "snapshot", False):
+        tx.kg_epoch = row["epoch"]
     return {a["id"]: a for a in json.loads(row["apps"])}, row
 
 
@@ -186,7 +198,8 @@ async def current_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
 async def serves(tx: Tx, org: str, app_id: str) -> bool:
     """May a reader answer from kg for this connector? The stricter question, for the readers: :func:`is_current`, and the connector is in ``enforce`` (``shadow`` only compares), it was
     verified by this code (``code_epoch`` is the code's, ``verified_at`` is set), and the org's principals are copied (their pseudo-connector, ``app_sk`` 0, has finished its copy:
-    the closure of every user is part of every answer). Anything else is the walk."""
+    the closure of every user is part of every answer). Not one limited to its creator with ``APP_LEVEL`` still stored: its stamps may have been compiled as an app that
+    opens everything, which readers no longer take it for (``app_opens``). Anything else is the walk."""
     return app_id in await serving_apps(tx, org, [app_id])
 
 
@@ -205,7 +218,8 @@ async def serving_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
 
 async def _serving(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
     apps, row = await _state(tx, org, app_ids)
-    return {a for a in _current(apps, row) if apps[a]["mode"] == "enforce" and apps[a]["epoch"] == CODE_EPOCH and apps[a]["verified"] and row["principals"] == "done"}
+    return {a for a in _current(apps, row) if apps[a]["mode"] == "enforce" and apps[a]["epoch"] == CODE_EPOCH and apps[a]["verified"] and not apps[a]["model_ignored"]
+            and row["principals"] == "done"}
 
 
 async def drain_or_retry(db: KernelDB, org: str, *, page: int = PAGE, stop: asyncio.Event | None = None) -> int:

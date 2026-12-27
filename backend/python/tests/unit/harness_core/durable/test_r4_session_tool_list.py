@@ -14,6 +14,8 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from harness_core.failpoints import Arm, Nth, Raise
 from harness_core.gates.plan import PLAN_SCHEMA, SUBMIT_PLAN
 from harness_core.kernel.core.tool_schema import ToolSchema
@@ -32,8 +34,6 @@ from harness_core.tools.call_tool import (
 from .support import ORG, RUN, SESSION, Crash, World, reply, scripted
 
 if TYPE_CHECKING:
-    import pytest
-
     from harness_core.kernel.durable.ports import ModelCall
     from harness_core.kernel.fold import RunState
 
@@ -244,6 +244,127 @@ async def test_r4_a_description_only_change_still_runs() -> None:
     _ = await _second_run_calling_lookup(world)
     status, _ = await _result_text(world)
     assert status == "ok"
+
+
+# The pin compares the contract of a listed tool's input schema, not its text (F42: a parameter's help text changed
+# between two builds and every open chat lost the tool).
+_CONTRACT = {
+    "type": "object",
+    "properties": {
+        "q": {"type": "string", "description": "What to look for.", "title": "Query"},
+        "ids": {"type": "array", "items": {"type": "string", "description": "An id."}},
+        "mode": {"type": "string", "enum": ["a", "b"], "default": "a"},
+        "description": {"type": "string", "description": "A field that is named description."},
+        "opts": {"type": "object", "default": {"description": "kept"}},
+    },
+    "required": ["q"],
+    "$defs": {"Id": {"type": "string", "title": "Id", "examples": ["x"]}},
+    "anyOf": [{"required": ["q"], "$comment": "always"}],
+    "dependencies": {"mode": {"required": ["q"], "description": "Mode needs a query."}, "ids": ["q"]},
+}
+
+
+def _refused(schema: dict[str, Any]) -> bool:
+    from harness_core.kernel.session_tools import changed_since_pinned
+
+    pinned = {"lookup": _schema("lookup", schema=_CONTRACT)}
+    return changed_since_pinned("lookup", pinned, _schema("lookup", schema=schema), available=True) is not None
+
+
+def _edit(path: tuple[str | int, ...], value: Any) -> dict[str, Any]:  # noqa: ANN401
+    schema = json.loads(json.dumps(_CONTRACT))
+    node = schema
+    for key in path[:-1]:
+        node = node[key]
+    if value is _DROP:
+        del node[path[-1]]
+    else:
+        node[path[-1]] = value
+    return schema
+
+
+_DROP = object()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("properties", "q", "description"),
+        ("properties", "q", "title"),
+        ("properties", "ids", "items", "description"),
+        ("properties", "description", "description"),
+        ("$defs", "Id", "title"),
+        ("$defs", "Id", "examples"),
+        ("anyOf", 0, "$comment"),
+        ("dependencies", "mode", "description"),
+    ],
+)
+def test_r4_a_parameters_text_alone_is_not_a_change(path: tuple[str | int, ...]) -> None:
+    assert not _refused(_edit(path, "Other words."))
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("properties", "q", "type"), "integer"),
+        (("required",), ["q", "mode"]),
+        (("properties", "mode", "enum"), ["a", "b", "c"]),
+        (("properties", "mode", "default"), "b"),
+        (("properties", "extra"), {"type": "string"}),
+        (("properties", "ids"), _DROP),
+        (("properties", "description", "type"), "integer"),
+        (("properties", "description"), _DROP),
+        (("properties", "opts", "default", "description"), "changed"),
+        (("$defs", "Id", "type"), "integer"),
+        (("anyOf", 0, "required"), ["ids"]),
+        (("dependencies", "mode", "required"), ["ids"]),
+        (("dependencies", "ids"), ["mode"]),
+    ],
+)
+def test_r4_a_contract_change_fails_closed(path: tuple[str | int, ...], value: Any) -> None:  # noqa: ANN401
+    assert _refused(_edit(path, value))
+
+
+def test_r4_a_ref_into_prose_keeps_that_prose_in_the_contract() -> None:
+    """A ``$ref`` into an ``examples`` value validates with it: changing the type there changes what passes."""
+    from harness_core.kernel.session_tools import changed_since_pinned
+
+    def tool(item_type: str) -> Any:  # noqa: ANN401
+        items = {"$ref": "#/properties/q/items/examples/0", "examples": [{"type": item_type}]}
+        return _schema("lookup", schema={"type": "object", "properties": {"q": {"type": "array", "items": items}}})
+
+    pinned = {"lookup": tool("string")}
+    assert changed_since_pinned("lookup", pinned, tool("integer"), available=True) is not None
+    assert changed_since_pinned("lookup", pinned, tool("string"), available=True) is None
+
+
+@pytest.mark.parametrize("ref", ["#/properties/q/items/examples/0", "#/properties/q/items/%65xamples/0"])
+def test_r4_a_ref_into_prose_is_read_percent_decoded(ref: str) -> None:
+    from harness_core.kernel.session_tools import changed_since_pinned
+
+    def tool(item_type: str) -> Any:  # noqa: ANN401
+        items = {"$ref": ref, "examples": [{"type": item_type}]}
+        return _schema("lookup", schema={"type": "object", "properties": {"q": {"type": "array", "items": items}}})
+
+    assert changed_since_pinned("lookup", {"lookup": tool("string")}, tool("integer"), available=True) is not None
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        # a property named description is a schema, not prose
+        {"type": "object", "properties": {"description": {"type": "string", "description": "WORDS"},
+                                          "q": {"type": "array", "items": {"$ref": "#/properties/description"}}}},
+        # a $ref-shaped value in const is data, not a reference
+        {"type": "object", "const": {"$ref": "#/examples/0"}, "description": "WORDS", "examples": [{"type": "string"}]},
+    ],
+)
+def test_r4_a_ref_that_reads_no_prose_leaves_text_edits_runnable(schema: dict[str, Any]) -> None:
+    from harness_core.kernel.session_tools import changed_since_pinned
+
+    edited = json.loads(json.dumps(schema).replace("WORDS", "Other words."))
+    pinned = {"lookup": _schema("lookup", schema=schema)}
+    assert changed_since_pinned("lookup", pinned, _schema("lookup", schema=edited), available=True) is None
 
 
 async def test_r4_a_plan_gated_run_in_a_pinned_session_still_offers_submit_plan() -> None:

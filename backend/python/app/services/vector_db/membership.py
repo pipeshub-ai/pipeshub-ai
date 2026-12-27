@@ -61,7 +61,10 @@ from app.core.org_context import (
     current_org_id,
 )
 from app.services.graph_db.common.utils import ROOT_SCOPED_CONNECTOR_TYPES
-from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.mode import (
+    graph_serves_scope_fields,
+    scope_fields_enabled,
+)
 from app.services.permissions.projector import ScopeProjector
 from app.services.permissions.scope_fields import ScopeFields
 from app.services.vector_db import membership_seq
@@ -487,12 +490,13 @@ class VirtualRecordState:
     record_group_ids: list[str]
     records: list[Any]
     #: False when the graph did not return a document for every record key it
-    #: reported for this VRID. Both providers' ``get_document`` swallow every
-    #: exception and return ``None``, so a dropped connection is otherwise
-    #: indistinguishable from "this record does not exist" — and a shorter
-    #: ``records`` list makes a collection look abandoned when it is not.
-    #: Destructive callers must refuse to act on an incomplete read.
+    #: reported for this VRID: the read failed (see ``read_error``) or the record
+    #: was deleted meanwhile. A shorter ``records`` list makes a collection look
+    #: abandoned when it is not, so destructive callers must refuse to act on it.
     complete: bool = True
+    #: The first record read that failed, when one did; None when every missing
+    #: document is a record that is gone. A sync raises it so its caller retries.
+    read_error: Exception | None = None
     #: Root of each record's group chain; empty for connectors that don't set it.
     root_record_group_ids: list[str] = field(default_factory=list)
     #: False when a root had to be derived from the graph and that walk failed.
@@ -554,6 +558,7 @@ async def resolve_virtual_record_state(
     virtual_record_id: str,
     current_record: Any = None,
     org_id: str | None = None,
+    alongside: Callable[[list[str]], Awaitable[object]] | None = None,
 ) -> VirtualRecordState:
     """Resolve a VRID's membership arrays and the records they came from.
 
@@ -570,6 +575,7 @@ async def resolve_virtual_record_state(
     seen_roots: set[str] = set()
     root_cache: dict[str, Optional[str]] = {}
     roots_resolved = True
+    read_errors: list[Exception] = []
 
     record_keys: list[str] = []
     docs: list[Any] = []
@@ -594,11 +600,16 @@ async def resolve_virtual_record_state(
         # everything else — and the backfill repeats it for every VRID.
         semaphore = asyncio.Semaphore(MEMBERSHIP_RESOLVE_CONCURRENCY)
 
-        async def _get_document(key: str):
+        async def _get_document(key: str) -> dict[str, Any] | None:
             async with semaphore:
-                return await graph_provider.get_document(
-                    key, CollectionNames.RECORDS.value
-                )
+                try:
+                    return await graph_provider.get_document(
+                        key, CollectionNames.RECORDS.value, raise_on_error=True
+                    )
+                except Exception as exc:
+                    # Kept, not raised: the state is incomplete either way, and each caller decides what a failed read means to it.
+                    read_errors.append(exc)
+                    return None
 
         async def _get_edges(key: str):
             async with semaphore:
@@ -609,9 +620,12 @@ async def resolve_virtual_record_state(
                     raise_on_error=True,
                 )
 
-        docs, edge_lists = await asyncio.gather(
+        # ``alongside`` (the scope projector's read of the same records' ancestry) runs in the same gather, so a sync that also stamps
+        # waits for one read, not two in a row. It handles its own failure.
+        docs, edge_lists, _ = await asyncio.gather(
             asyncio.gather(*(_get_document(key) for key in record_keys)),
             asyncio.gather(*(_get_edges(key) for key in record_keys)),
+            alongside(list(record_keys)) if alongside is not None else asyncio.sleep(0),
         )
         if org_id:
             kept = [i for i, doc in enumerate(docs) if not of_other_org(doc, org_id)]
@@ -655,6 +669,7 @@ async def resolve_virtual_record_state(
         # record deleted mid-flight. Neither is safe to read as "no record
         # here" on a destructive path, so both count as incomplete.
         complete=len(resolved) == len(record_keys),
+        read_error=read_errors[0] if read_errors else None,
     )
 
 
@@ -676,7 +691,7 @@ async def scope_fields_for_state(
     failure, an incomplete read, or no records: `STALE_SCOPE`, which keeps the point on the legacy filter and is redone.
     Refused records are counted (`pipeshub_scope_fields_refused_total`); their point is `legacy`, never container."""
     records = records_of_state(state)
-    if not records or not state.complete:
+    if not records or not state.complete or (projector is None and not graph_serves_scope_fields(graph_provider)):
         return STALE_SCOPE
     try:
         projector = projector or ScopeProjector(graph_provider.permission_stamp_graph())
@@ -690,6 +705,32 @@ async def scope_fields_for_state(
         if p.refused:
             platform_events.emit("permission.scope_fields.refused", reason=p.reason.split(":", 1)[-1].strip()[:60])
     return fields
+
+
+async def scope_fields_for_states(
+    graph_provider: IGraphDBProvider, states: Mapping[str, VirtualRecordState], org_id: str, logger: logging.Logger | None = None,
+) -> dict[str, ScopeFields]:
+    """`scope_fields_for_state` for a page of virtual records with one projector: the app and the ancestry of the whole page are read in one round trip
+    for the whole page, never once per record. A failed read stales the page (each point stays on the legacy filter and is redone)."""
+    out = dict.fromkeys(states, STALE_SCOPE)
+    batch = {v: records_of_state(st) for v, st in states.items() if st.complete}
+    batch = {v: r for v, r in batch.items() if r}
+    if not batch or not graph_serves_scope_fields(graph_provider):
+        return out
+    try:
+        projected = await ScopeProjector(graph_provider.permission_stamp_graph()).project_virtual_records(org_id, batch)
+    except Exception as exc:
+        platform_events.emit("permission.scope_fields.failed", stage="membership")
+        if logger is not None:
+            logger.warning("Scope fields not computed for %d virtual records (their points stay on the legacy filter): %s",
+                           len(batch), type(exc).__name__)
+        return out
+    for v, (fields, outcomes) in projected.items():
+        for p in outcomes:
+            if p.refused:
+                platform_events.emit("permission.scope_fields.refused", reason=p.reason.split(":", 1)[-1].strip()[:60])
+        out[v] = fields
+    return out
 
 
 def scope_org_id() -> str | None:
@@ -710,7 +751,9 @@ _ORG_KEY = "orgId"  # the key inside a point's metadata; a constant so the direc
 async def orgs_holding_points(vector_db, collections: Sequence[str], virtual_record_id: str) -> set[str]:  # noqa: ANN001
     """The orgs that hold points of this virtual record, read from the points themselves (a read, one scroll per org found).
 
-    For a pass with no org bound that must still reach every owner of the record's points, and only those.
+    For a pass with no org bound that must still reach every owner of the record's points, and only those. A store that keeps each
+    org's points apart (pgvector) refuses a read that names no org: there the answer is about the bound org alone, and with none
+    bound the refusal is raised.
     """
     orgs: set[str] = set()
     while len(orgs) < _MAX_ORGS_PER_VIRTUAL_RECORD:
@@ -719,7 +762,12 @@ async def orgs_holding_points(vector_db, collections: Sequence[str], virtual_rec
         )
         found = None
         for name in collections:
-            page = await vector_db.scroll(collection_name=name, scroll_filter=filt, limit=1, with_payload=["metadata.orgId"])
+            try:
+                page = await vector_db.scroll(collection_name=name, scroll_filter=filt, limit=1, with_payload=["metadata.orgId"])
+            except OrgRequired:
+                bound = org_for_filter()
+                filt = await vector_db.filter_collection(must={"virtualRecordId": virtual_record_id, "orgId": bound})
+                return {bound} if [n for n in collections if await vector_db.count_points(n, filt)] else set()
             points = list(getattr(page, "points", None) or [])
             if points:
                 found = ((points[0].payload or {}).get("metadata") or {}).get(_ORG_KEY)
@@ -836,12 +884,18 @@ async def write_membership_batch_locked(
         payload: dict[str, Any] = {CONNECTOR_IDS_FIELD: list(remaining_connector_ids)}
         if remaining_record_group_ids is not None:
             payload[RECORD_GROUP_IDS_FIELD] = list(remaining_record_group_ids)
+        filter_org = org_for_filter()
         if scope_fields_enabled():
             # the points lost records, so whatever they were stamped with may admit through a record that is gone; the next
-            # sync or the back-fill recomputes it. Written first, so a failure after it leaves the marker, never a stale stamp.
-            await write_scope_fields(vector_db, [collection_name], ordered, STALE_SCOPE, scope_org_id())
+            # sync or the back-fill recomputes it. In the same write as the arrays when it is for the same org (one round trip, and
+            # no point ever holds the new arrays beside the old stamp); else first, so a failure after it leaves the marker.
+            scope_org = scope_org_id()
+            if scope_org == filter_org:
+                payload.update(STALE_SCOPE.to_payload())
+            else:
+                await write_scope_fields(vector_db, [collection_name], ordered, STALE_SCOPE, scope_org)
 
-        filt = await vector_db.filter_collection(must={"orgId": org_for_filter(), "virtualRecordId": ordered})
+        filt = await vector_db.filter_collection(must={"orgId": filter_org, "virtualRecordId": ordered})
         # refresh: the connector purge re-reads the matched set after each write to
         # decide when it is done, so a rewritten point must stop matching
         # immediately. Per-record membership writes do not pass it.
@@ -995,7 +1049,21 @@ async def _resolve_and_write_membership(
     expected: BoundMembership | None,
     written_collection: str | None,
 ) -> Optional[list[str]]:
-    state = await resolve_virtual_record_state(graph_provider, virtual_record_id, org_id=org_id)
+    projector: ScopeProjector | None = None
+    alongside = None
+    ambient: str | None = None
+    if scope_fields_enabled() and graph_serves_scope_fields(graph_provider):
+        try:
+            ambient = current_org_id()
+        except (MissingOrgContext, SystemContextNotAllowed):
+            ambient = None      # counted where the scope org is read below
+        if ambient:
+            projector = ScopeProjector(graph_provider.permission_stamp_graph())
+            stamper, stamp_org = projector, ambient
+
+            async def alongside(keys: list[str]) -> None:
+                await stamper.prefetch(stamp_org, keys)
+    state = await resolve_virtual_record_state(graph_provider, virtual_record_id, org_id=org_id, alongside=alongside)
     connector_ids, record_group_ids = state.connector_ids, state.record_group_ids
 
     # A record the graph did not return (a failed read, or one deleted meanwhile) makes the arrays and the stamp partial: writing them
@@ -1004,6 +1072,9 @@ async def _resolve_and_write_membership(
         if logger is not None:
             logger.warning("Skipping vector membership write for %s: not every record of it could be read", virtual_record_id)
         await mark_scope_stale(vector_db, locator, virtual_record_id, logger)
+        if state.read_error is not None:
+            # Returning would report a sync that never happened as done; raised, the event is delivered again.
+            raise state.read_error
         return None
 
     # Every record carries a connectorId, so an empty result means the graph
@@ -1042,7 +1113,8 @@ async def _resolve_and_write_membership(
     scope_org: str | None = None
     if scope_fields_enabled():
         scope_org = scope_org_id()
-        scope = await scope_fields_for_state(graph_provider, state, scope_org, logger) if scope_org else STALE_SCOPE
+        scope = (await scope_fields_for_state(graph_provider, state, scope_org, logger, projector=projector if scope_org == ambient else None)
+                 if scope_org else STALE_SCOPE)
     if expected is not None:
         if await _resync_may_be_skipped(
             expected, state, list(collections), scope, filter_org, virtual_record_id, written_collection, logger
@@ -1056,9 +1128,11 @@ async def _resolve_and_write_membership(
             )
     # One bump, before the first write; the sync's own scope write and its decline paths see it as already sent.
     async with membership_seq.bump_before_write([virtual_record_id]):
-        if scope is not None:
-            # First, and with the org in its filter: a failure after it leaves the new stamp beside the old membership, which the
-            # legacy filter reads as it always did; the membership write below keeps its filter exactly as it was.
+        # The stamp rides in the membership write when both name the same org: one round trip per collection, and the arrays and the
+        # stamp change together. Otherwise it goes first, with its own org in the filter: a failure after it leaves the new stamp beside
+        # the old membership, which the legacy filter reads as it always did.
+        together = scope is not None and scope_org == filter_org
+        if scope is not None and not together:
             await write_scope_fields(vector_db, collections, [virtual_record_id], scope, scope_org)
         filt = await vector_db.filter_collection(
             must={"orgId": filter_org, "virtualRecordId": virtual_record_id}
@@ -1066,6 +1140,7 @@ async def _resolve_and_write_membership(
         payload: dict[str, Any] = {
             CONNECTOR_IDS_FIELD: connector_ids,
             RECORD_GROUP_IDS_FIELD: record_group_ids,
+            **(scope.to_payload() if together and scope is not None else {}),
         }
         # set_payload merges, so omitting the key leaves whatever root is already
         # there. Writing the array we resolved would replace a good root with an

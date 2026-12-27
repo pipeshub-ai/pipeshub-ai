@@ -15,6 +15,13 @@ STALE_BY_TYPE = METRICS_BACKEND.counter(
     ["topic", "event_type"],
 )
 
+LATE_ACCEPTED = METRICS_BACKEND.counter(
+    "pipeshub_envelope_late_accepted_total",
+    "Validly signed broker messages older than the accepted signature age that were processed, because the broker took "
+    "them inside that age and they waited there (counted at each open of such a message; never counted as stale)",
+    ["topic", "event_type"],
+)
+
 UNVERIFIED = METRICS_BACKEND.counter(
     "pipeshub_envelope_unverified_total",
     "Signed broker messages processed without verification because no key is configured",

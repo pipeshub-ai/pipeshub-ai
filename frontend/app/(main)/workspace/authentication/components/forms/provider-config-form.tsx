@@ -9,7 +9,6 @@ import React, {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex } from '@radix-ui/themes';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { CONFIG_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
@@ -23,6 +22,7 @@ import { PasswordInputField } from './password-input-field';
 import { TextareaField } from './textarea-field';
 import { JitField } from './jit-field';
 import { XmlUploadField } from '../../../../../../ee/app/(main)/workspace/authentication/components/forms/xml-upload-field';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 
 // ============================================================
 // Public ref type
@@ -150,9 +150,7 @@ const ProviderConfigForm = forwardRef<ProviderConfigFormRef, ProviderConfigFormP
     // ── Loading state ─────────────────────────────────────
     if (isLoading) {
       return (
-        <Flex align="center" justify="center" style={{ padding: '32px 0' }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.authentication.loadingConfig')} />
-        </Flex>
+        <FormFieldsSkeleton fields={4} label={t('workspace.authentication.loadingConfig')} />
       );
     }
 

@@ -111,6 +111,18 @@ def _not_found_message(text: str) -> str:
     return NOT_A_FOLDER_LINK
 
 
+def shared_link_of(text: str) -> str | None:
+    """The shared link (``app.box.com/s/…``) the text is, with its scheme; None for other text."""
+    found = _SHARED_LINK.fullmatch(text)
+    if found is None:
+        return None
+    return found[1] if found[1].lower().startswith(("http://", "https://")) else f"https://{found[1]}"
+
+
+def is_link(text: str) -> bool:
+    return _URL.match(text) is not None
+
+
 def _box_query(text: str) -> str:
     return _OPERATORS.sub(lambda m: m.group(1).lower(), text)
 
@@ -390,16 +402,15 @@ class BoxFilterPickers:
         """The folder the text names, as the only option ([] when no read finds it); None for other text, and for a
         bare number no folder has as its ID, which may be a name ("2026")."""
         folder_id = box_folder_id(text)
-        shared = _SHARED_LINK.fullmatch(text)
+        shared = shared_link_of(text)
         if folder_id is not None:
             met = await self.c.folder_filter_owners(fresh=True)
             entry = await self._read_by_id(folder_id, met, _Once(self._admin_box_id))
             if entry is None and folder_id == text:
                 return None
         elif shared is not None:
-            link = shared[1] if shared[1].lower().startswith(("http://", "https://")) else f"https://{shared[1]}"
-            entry = await self._read_shared_link(link)
-        elif _URL.match(text):
+            entry = await self._read_shared_link(shared)
+        elif is_link(text):
             return []  # a link to something else: its words are not a folder's name
         else:
             path_form = _PATH_FORM.fullmatch(text)

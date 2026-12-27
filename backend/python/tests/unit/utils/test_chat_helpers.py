@@ -69,6 +69,15 @@ from app.utils.chat_helpers import (
 )
 from tests.support.record_access import InMemoryRecordAccess
 
+
+@pytest.fixture(autouse=True)
+def _record_apps() -> None:
+    """The apps of the records here, as the store holds them: the link rule keeps a link only for a record of its own
+    app."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"conn-1": "Drive", "conf-1": "Confluence"})
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -1172,7 +1181,7 @@ class TestGetEnhancedMetadata:
         result = get_enhanced_metadata(record, block, meta)
         assert result["blockNum"] == [2]  # row_number - 1
 
-    def test_blocknum_derived_for_xlsx_with_non_dict_data(self):
+    def test_xlsx_row_without_a_row_number_names_no_row(self):
         record = _make_record_blob()
         block = {
             "type": BlockType.TABLE_ROW.value,
@@ -1182,9 +1191,9 @@ class TestGetEnhancedMetadata:
         }
         meta = {"extension": "xlsx"}
         result = get_enhanced_metadata(record, block, meta)
-        assert result["blockNum"] == [1]
+        assert result["blockNum"] is None
 
-    def test_blocknum_derived_for_csv_with_non_dict_data(self):
+    def test_csv_row_without_a_row_number_names_no_row(self):
         record = _make_record_blob()
         block = {
             "type": BlockType.TABLE_ROW.value,
@@ -1194,7 +1203,7 @@ class TestGetEnhancedMetadata:
         }
         meta = {"extension": "csv"}
         result = get_enhanced_metadata(record, block, meta)
-        assert result["blockNum"] == [0]
+        assert result["blockNum"] is None
 
     def test_blocknum_default_is_block_index_plus_one(self):
         record = _make_record_blob()
@@ -2345,9 +2354,9 @@ class TestCreateBlockFromMetadata:
         assert block["index"] == 0
 
     def test_block_has_required_fields(self):
-        meta = {"blockType": "text", "blockNum": [2]}
+        meta = {"blockType": "text", "blockNum": [2], "blockId": "blk-2"}
         block = create_block_from_metadata(meta, "content")
-        assert "id" in block
+        assert block["id"] == "blk-2"
         assert "type" in block
         assert "format" in block
         assert block["format"] == "txt"
@@ -2890,6 +2899,37 @@ class TestGetFlattenedResults:
         assert by_text["Laptop models"]["block_sub_type"] == "heading"
         # No sub-type from the parser: no key, as before.
         assert "block_sub_type" not in by_text["Engineers get a 16-inch laptop."]
+
+    @pytest.mark.asyncio
+    async def test_a_heading_stored_with_only_its_level_is_a_heading(self) -> None:
+        """A block that carries a stored ``heading_level`` and no sub-type is still a heading."""
+        title = _make_text_block(index=0, data="Pump manual")
+        title["heading_level"] = 0
+        section = _make_text_block(index=1, data="Key parameters")
+        section["heading_level"] = 2
+        record = _make_record_blob()
+        record["block_containers"]["blocks"] = [title, section]
+        result_set = [
+            {"content": text, "score": 0.9, "metadata": {"virtualRecordId": "vr-1", "blockIndex": i, "isBlockGroup": False}}
+            for i, text in enumerate(["Pump manual", "Key parameters"])
+        ]
+        results = await get_flattened_results(result_set, self._make_blob_store(record), "org-1", False, {"vr-1": record})
+        assert {r["content"]: r.get("block_sub_type") for r in results} == {
+            "Pump manual": "heading", "Key parameters": "heading",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_child_heading_stored_with_only_its_level_is_a_heading(self) -> None:
+        heading = _make_text_block(index=0, data="Key parameters", parent_index=0)
+        heading["heading_level"] = 1
+        item = _make_text_block(index=1, data="Flow rate 40 l/min.", parent_index=0)
+        children = build_group_blocks(
+            [_make_list_group(index=0, children_block_indices=[0, 1])], [heading, item], 0,
+            virtual_record_id="vr-1", record=_make_record_blob(), result={"score": 0.9, "metadata": {}},
+        )
+        by_text = {c["content"]: c for c in children}
+        assert by_text["Key parameters"]["block_sub_type"] == "heading"
+        assert "block_sub_type" not in by_text["Flow rate 40 l/min."]
 
     @pytest.mark.asyncio
     async def test_a_child_of_a_group_carries_its_sub_type(self) -> None:
@@ -8059,7 +8099,7 @@ class TestLinkedContextNamesTheGraphRecord:
 
         merged = _merge_graph_into_blob_record(
             {"id": "x", "weburl": "https://x/1", "hide_weburl": True},
-            {"_key": "y", "webUrl": "https://y/9", "hideWeburl": False},
+            {"_key": "y", "webUrl": "https://y/9", "hideWeburl": False, "connectorName": "CONFLUENCE", "connectorId": "conf-1"},
         )
         assert merged["weburl"] == "https://y/9" and merged["hide_weburl"] is False
 

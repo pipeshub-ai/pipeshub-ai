@@ -4,6 +4,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { Box, Flex, Tabs } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { ThreadMessageLike } from '@assistant-ui/react';
+import { useEscapeToClose } from '@/lib/hooks/use-escape-to-close';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { chatExtension } from '@/config';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -19,12 +20,13 @@ import type { MessagePair } from '../message-area/message-pairs';
 import { useArtifactActions } from '../message-area/use-artifact-actions';
 import { CitationsTab, SourcesTab, useCitationActions, type CitationCallbacks } from '../message-area/response-tabs/citations';
 import { AnswerPicker } from './answer-picker';
-import { onSourcesRequest, pickAnswer, usePanelOpen, useReadingAnswer } from './answer-panel-store';
+import { onSourcesRequest, pickAnswer, setPanelOpen, usePanelOpen, useReadingAnswer } from './answer-panel-store';
 import { PanelEmpty, PanelPending } from './panel-empty';
 import { PanelContext } from './context-list';
 import { PanelClose } from './panel-toggle';
 import { COLUMN_DEFAULT_PX, COLUMN_MAX_PX, COLUMN_MIN_PX, clampColumnWidth, storeColumnWidth, storedColumnWidth } from './column-width';
 import { useSlotPairs } from './use-slot-pairs';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 export type PanelTab = 'sources' | 'citations' | 'context' | 'outputs';
 
@@ -139,7 +141,7 @@ export function AnswerPanelFrame({
           </Flex>
           <Tabs.Root value={tab} onValueChange={(value) => setTab(value as PanelTab)} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             {/* 16px under the header's hairline, inset to the body's gutter, 8px over the body; the tabs pack left (globals.css). */}
-            <Tabs.List
+            <AnimatedTabsList
               size="2"
               className="answer-panel-tabs"
               style={{ flexShrink: 0, marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)', marginInline: 'var(--space-4)' }}
@@ -156,7 +158,7 @@ export function AnswerPanelFrame({
               <Tabs.Trigger value="outputs">
                 <span className="answer-panel-tab-label">{t('chat.answerPanel.outputs')}</span>
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
             {/* 12px more, so the first card does not read as part of the tab row. */}
             <Box px="4" pt="3" pb="4" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
               <Tabs.Content value="sources" style={{ height: '100%' }}>
@@ -304,6 +306,9 @@ export function AnswerSidePanel({ slotId }: { slotId: string | null }) {
   const open = usePanelOpen();
   const wide = !useIsBelowDesktop();
   const show = open && wide && slotId ? slotId : null;
+  // A file preview lies over the column, so Escape closes that first.
+  const covered = useChatStore((s) => s.previewFile !== null);
+  useEscapeToClose(show !== null && !covered, () => setPanelOpen(false));
   // The chat whose column is drawn: kept while it slides shut. Opening slides it in; moving to another chat does not.
   const [drawn, setDrawn] = useState<{ slotId: string; enter: boolean } | null>(null);
   if (show && drawn?.slotId !== show) setDrawn({ slotId: show, enter: drawn === null });

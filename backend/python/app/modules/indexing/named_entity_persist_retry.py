@@ -86,7 +86,7 @@ async def retry_pending_named_entity_persists(
             attempts = int(row.get("attempts") or 0)
             try:
                 if attempts > MAX_PERSIST_ATTEMPTS:
-                    logger.error(
+                    logger.warning(
                         "named_entity_persist_retry: giving up on record %s after %d failures; "
                         "it is written again when next indexed", record_id, attempts,
                     )

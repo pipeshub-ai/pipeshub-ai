@@ -19,6 +19,6 @@ test.describe('Workspace Labs', () => {
 
   test('displays file upload limit setting', async ({ page }) => {
     await expect(page.getByText('File upload limit').first()).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByPlaceholder('max. 1000')).toBeVisible();
+    await expect(page.getByPlaceholder('max. 1024')).toBeVisible();
   });
 });

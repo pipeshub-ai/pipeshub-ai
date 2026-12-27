@@ -581,15 +581,16 @@ def kb_folder_statements() -> list[str]:
 
 
 def read_statements() -> list[str]:
-    """The access check's kg read: the literal check is composed at import with the listing's seek of an id in another collection (``kg.listing.held_elsewhere``)."""
+    """The access check's kg read: the literal check is composed at import with the listing's seek of an id in another collection (``kg.listing.held_elsewhere``), and the
+    epoch and the connector's classes with the drainer's read of the epoch (``kg.drainer.EPOCH_SQL``)."""
     r = importlib.import_module("app.services.graph_db.postgres.kg.read")
-    return [r.LITERALS]
+    return [r.LITERALS, r.EPOCH, r.CLASSES_AT]
 
 
 def gone_statements() -> list[str]:
     """The cleanup of gone nodes and connectors: composed once, at import, from one list of the columns that can name a key (``kg.gone._NAMED``)."""
     g = importlib.import_module("app.services.graph_db.postgres.kg.gone")
-    return [g.PAGE_FREE, g.GONE_APPS]
+    return [g.PAGE_FREE, g.LEFT_OVER, g.GONE_APPS]
 
 
 def kh_listing_statements() -> list[str]:

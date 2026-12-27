@@ -32,7 +32,8 @@ describe('local stored file: range reads', () => {
     app.get('/d', (req, res, next) => {
       try {
         const ifMatch = typeof req.query.ifMatch === 'string' ? req.query.ifMatch : undefined
-        serveFileFromLocalStorage(doc(p), res, undefined, ifMatch, req.headers.range)
+        const ifRange = req.headers['if-range']
+        serveFileFromLocalStorage(doc(p), res, undefined, ifMatch, req.headers.range, typeof ifRange === 'string' ? ifRange : undefined)
       } catch (e) {
         next(e)
       }
@@ -96,6 +97,23 @@ describe('local stored file: range reads', () => {
     const stale = await get({ range: 'bytes=0-9' }, `?ifMatch=${encodeURIComponent('"other"')}`)
     expect(stale.status).to.equal(412)
     expect(stale.body.length).to.equal(0)
+  })
+
+  it('a resume whose If-Range names this file by its tag gets the range', async () => {
+    const tag = String((await get({})).headers['etag'])
+    const res = await get({ range: 'bytes=10-19', 'if-range': tag })
+    expect(res.status).to.equal(206)
+    expect(res.body.equals(body.subarray(10, 20))).to.equal(true)
+  })
+
+  it('a resume whose If-Range names another file, a weak tag or a date gets the whole file', async () => {
+    const tag = String((await get({})).headers['etag'])
+    for (const ifRange of ['"an-older-file"', `W/${tag}`, 'Wed, 21 Oct 2026 07:28:00 GMT']) {
+      const res = await get({ range: 'bytes=10-19', 'if-range': ifRange })
+      expect(res.status, ifRange).to.equal(200)
+      expect(res.headers['content-range'], ifRange).to.equal(undefined)
+      expect(res.body.equals(body), ifRange).to.equal(true)
+    }
   })
 
   it('parseByteRange reads suffixes and refuses a zero-length suffix', () => {

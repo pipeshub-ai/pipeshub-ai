@@ -32,6 +32,7 @@ from app.connectors.sources.box.governor import (
     call_class,
     process_share,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -645,6 +646,9 @@ class MemoryConfig:
 
     async def delete_config(self, key: str, **_: object) -> bool:
         return self.values.pop(key, None) is not None
+
+
+bridge_cas_class(MemoryConfig)
 
 
 class TestBudgetKeys:

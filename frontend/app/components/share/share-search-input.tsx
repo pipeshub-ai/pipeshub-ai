@@ -150,6 +150,8 @@ export function ShareSearchInput({
         <input
           ref={inputRef}
           type="text"
+          // A browser's saved addresses would cover the suggestions below.
+          autoComplete="off"
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
           onKeyDown={(e) => {

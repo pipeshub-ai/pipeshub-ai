@@ -103,6 +103,7 @@ describe('StorageController', () => {
     mockKvs = {
       get: sinon.stub().resolves(null),
       set: sinon.stub().resolves(),
+      compareAndSet: sinon.stub().resolves(true),
       watchKey: sinon.stub().resolves(),
     }
     mockConfig = { endpoint: 'http://localhost:3000' }
@@ -225,7 +226,9 @@ describe('StorageController', () => {
       mockKvs.get.resolves(null)
       const result = await controller.getOrSetDefault(mockKvs, 'key', 'default-val')
       expect(result).to.equal('default-val')
-      expect(mockKvs.set.calledWith('key', 'default-val')).to.be.true
+      // Created by compare-and-set on absent, never a blind set.
+      expect(mockKvs.compareAndSet.calledWith('key', null, 'default-val')).to.be.true
+      expect(mockKvs.set.called).to.be.false
     })
   })
 

@@ -404,13 +404,16 @@ class _Lane:
             worker = self._send(job)
         except _WorkerUnavailable as exc:
             if job.require_worker:
-                _logger.error("Could not start a parse worker (%s) for %s", exc, job.label)
                 raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable") from exc
             _logger.error(
                 "Could not start a parse worker (%s); parsing %s in a thread instead",
                 exc, job.label,
             )
-            return job.fn(*job.args)
+            token = _caller_gone.set(lambda: self._abandoned(job))
+            try:
+                return job.fn(*job.args)
+            finally:
+                _caller_gone.reset(token)
         except OSError as exc:
             raise self._crashed(job) from exc
 
@@ -428,14 +431,15 @@ class _Lane:
                 at_limit_since = now
             elif now - at_limit_since >= _AT_DATA_LIMIT_SECONDS:
                 self._drop_worker()
-                _logger.warning(
+                # The pool's own event (its worker was replaced); the record's failure is the raised error's line.
+                _logger.info(
                     "Parsing %s (%d bytes) sat at its memory limit for %.0fs; its worker was replaced",
                     job.label, job.size, _AT_DATA_LIMIT_SECONDS,
                 )
                 raise ParseWorkerError(PARSE_WORKER_OUT_OF_MEMORY, "at_memory_limit")
             if now >= deadline:
                 self._drop_worker()
-                _logger.warning(
+                _logger.info(
                     "Parsing %s (%d bytes) was stopped after %.0fs; its worker was replaced",
                     job.label, job.size, timeout,
                 )
@@ -611,6 +615,17 @@ def _covered(kind: object | None) -> bool:
     return permit_covers_here()
 
 
+# Set in the context of a job that runs in a thread of this process; a worker process is stopped instead.
+_caller_gone: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar("parse_caller_gone", default=None)
+
+
+def caller_gone() -> bool:
+    """Whether the caller of the job running in this thread was cancelled. The thread itself cannot be stopped, so a
+    job asks before it starts work outside the process that nobody waits for any more."""
+    gone = _caller_gone.get()
+    return gone is not None and gone()
+
+
 async def submit(
     fn: Callable[..., T],
     *args: object,
@@ -670,11 +685,18 @@ async def submit(
                     raise ParseWorkerError("The parse worker pool closed", "pool_closed") from None
         # A thread cannot be stopped: if this coroutine is cancelled, the work goes on and keeps its tokens until it
         # ends, so the permit is released when the thread does, not when the caller goes away.
-        future = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, fn, *args)
+        gone = threading.Event()
+        context = contextvars.copy_context()
+        context.run(_caller_gone.set, gone.is_set)
+        future = asyncio.get_running_loop().run_in_executor(None, context.run, fn, *args)
         if held is not None:
             future.add_done_callback(lambda _f, p=held: p.release())
             release_here = False
-        return await asyncio.shield(future)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            gone.set()
+            raise
     finally:
         if release_here and held is not None:
             held.release()

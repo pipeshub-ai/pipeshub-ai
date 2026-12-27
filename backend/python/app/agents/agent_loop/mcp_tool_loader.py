@@ -139,6 +139,19 @@ def answered_listings(context: "AgentContext", digests: "Mapping[str, Mapping[st
     }
 
 
+def _unused_notice(server: "ResolvedMCPServer", code: str, user_id: str) -> dict[str, str]:
+    """The `notice` part that names a server the reply goes without and why, as a durable run's notice does."""
+    from app.agents.agent_loop.mcp_lazy import NOTICE_INSTANCE, notice_reason
+
+    reason = notice_reason(code)
+    notice = {"type": "notice", "code": "mcp_unavailable", "item": server.display_name[:200], "reason": reason}
+    # Its action starts here: the caller's own OAuth sign-in, or the approvals of this server.
+    sign_in_here = reason == "sign_in" and server.instance.get("authMode") == "oauth" and server.owner_id == user_id
+    if (sign_in_here or reason == "not_approved") and NOTICE_INSTANCE.match(server.instance_id):
+        notice["instance"] = server.instance_id
+    return notice
+
+
 def _server_type(server: "ResolvedMCPServer") -> str:
     return server.instance.get("typeId") or server.name
 
@@ -392,6 +405,8 @@ class MCPToolProvider:
             # refused listing isn't cached, so the card would follow every unrelated reply.
             if failure is not None and not context.is_assistant and note_sign_in_needed(context, server, failure):
                 entry["signInHere"] = True
+            elif not context.is_assistant:
+                context.mcp_unused_notices.append(_unused_notice(server, reason, context.user_id))
             context.mcp_tool_load_failures.append(entry)
             log_discover_end(
                 state_logger, server.instance_id, failure, source="turn", mcp_reason=failure_reason,

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useReactFlow } from '@xyflow/react';
 import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ModelAccountsApi } from '@/app/(main)/workspace/ai-accounts/api';
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { CodingEngineOptions } from '@/app/(main)/workspace/ai-accounts/components/coding-engine-select';
@@ -27,7 +28,6 @@ const selectStyle: React.CSSProperties = {
   fontSize: 12,
   maxWidth: 170,
   outline: 'none',
-  appearance: 'auto',
 };
 
 /**
@@ -123,7 +123,7 @@ export function AgentCodingEngine({
       {load.status === 'unavailable' && !readOnly ? (
         <Flex direction="column" gap="2" align="start" role="alert">
           <Text size="1">{t(`${K}.unavailable`)}</Text>
-          <Button className="nodrag nopan" type="button" size="1" variant="soft" onClick={() => void read()}>
+          <Button className="nodrag nopan" type="button" size="1" variant="soft" color="gray" onClick={() => void read()}>
             {t('aiAccounts.common.tryAgain')}
           </Button>
         </Flex>
@@ -149,11 +149,11 @@ export function AgentCodingEngine({
           </Button>
         ) : null}
       </Flex>
-      {engineProfile && settingsOpen ? (
+      <Fold open={!!engineProfile && settingsOpen}>
         <Box id={settingsId} className="nodrag nopan">
-          <AgentAccountChoice engineProfile={engineProfile} onChange={write} readOnly={readOnly} />
+          {engineProfile ? <AgentAccountChoice engineProfile={engineProfile} onChange={write} readOnly={readOnly} /> : null}
         </Box>
-      ) : null}
+      </Fold>
     </Section>
   );
 }

@@ -33,6 +33,24 @@ export interface WorkspaceHeadRecord {
   mergeBase: number | null;
   /** The fork's last keyed merge (P6.4). */
   lastMerge?: MergeRecord | null;
+  /**
+   * A session root's: its tree's manifests were written under a previous owner's access and are not yet deleted, so
+   * no run and no person reaches the session's workspace or its forks until `reopenRetired` empties it.
+   */
+  retired?: boolean;
+  /**
+   * A session root's latest retirement: every `retireRoots` gives it a new one, so a reopen binds to the retirement its
+   * erase deleted and never clears a later one. It stays once the root is reopened: it names the root's current
+   * ownership, which a fork in the root tree must carry (`rootGeneration`). Absent on a root never retired.
+   */
+  retirement?: string;
+  /**
+   * A fork in a session's root tree: the root's `retirement` when the fork was made (null: none). A fork whose value is
+   * not the root's current one was made from what an earlier owner could read, and nobody reaches it.
+   */
+  rootGeneration?: string | null;
+  /** A session root's, set when its owner changed: the only actor whose runs and views reach it. */
+  principal?: string | null;
 }
 
 /** One revision; the file list is sealed with the org key (`workspace.manifest`). */
@@ -58,6 +76,13 @@ export interface WorkspaceAppend {
   expectedRevision: number;
   /** Creating a fork: recorded on its head row, with merge base = its first revision. */
   forkOf?: ForkOrigin;
+  /** Creating a fork in a session's root tree: the root's ownership it was made under (`rootGeneration`). */
+  rootGeneration?: string | null;
+  /**
+   * Reopening a retired root (`reopenRetired`): the retirement its erase deleted. The head moves only while that
+   * retirement holds it, and stops being retired.
+   */
+  reopen?: string;
   /** A merge: the fork's merge base (and its keyed record) move in the same transaction. */
   mergedFork?: {
     workspaceId: string;
@@ -71,7 +96,7 @@ export interface WorkspaceAppend {
  * `expectedRevision` (else `WORKSPACE_CONFLICT`), and the manifest and any
  * fork bookkeeping land with it or not at all.
  */
-export interface WorkspaceRepository {
+export interface WorkspaceRepository<Tx = unknown> {
   head(orgId: string, workspaceId: string): Promise<WorkspaceHeadRecord | null>;
   manifest(
     orgId: string,
@@ -95,6 +120,45 @@ export interface WorkspaceRepository {
     mergeBase: number,
     record?: MergeRecord,
   ): Promise<void>;
+  /**
+   * The sessions' owner changed to `principal`: each session's root (`ws:{sessionId}`) is retired and names them,
+   * created at revision 0 where it has no head yet, in the caller's transaction. A head that does not move while
+   * retired keeps any writer out until it is reopened.
+   */
+  retireRoots(
+    orgId: string,
+    sessionIds: readonly string[],
+    principal: string,
+    at: number,
+    tx?: Tx,
+  ): Promise<number>;
+  /**
+   * Retires the session's root to `principal` only while it is open and names no principal: a root whose owner
+   * changed before roots were retired. False when the root is missing, retired or names a principal, so a later
+   * change of owner that named its own is never overwritten.
+   */
+  retireUnowned(
+    orgId: string,
+    sessionId: string,
+    principal: string,
+    at: number,
+  ): Promise<boolean>;
+  /**
+   * Deletes a retired root tree's records: every manifest of the root, and the heads, manifests and write leases
+   * of every `ws:{sessionId}:*` workspace (forks, skill bundles) except the participants' own (`ws:{sessionId}:p:*`).
+   * The sealed file objects and the session's key are not touched: no manifest names those objects any more. The
+   * root's head stays, retired, until `append` with `reopen` set to the returned `retirement` moves it. Nothing on a
+   * root that is not retired (`retirement` null).
+   */
+  eraseRetired(
+    orgId: string,
+    sessionId: string,
+  ): Promise<{
+    manifests: number;
+    heads: number;
+    writers: number;
+    retirement: string | null;
+  }>;
 }
 
 /** One workspace's write lease (P6.4); the holder is a run of its session. */

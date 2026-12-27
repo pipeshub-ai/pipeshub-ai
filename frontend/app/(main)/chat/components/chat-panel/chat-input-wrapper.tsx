@@ -8,6 +8,8 @@ import { useChatStore, ctxKeyFromAgent } from '@/chat/store';
 import { useEffectiveAgentId } from '@/chat/hooks/use-effective-agent-id';
 import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { ChatApi } from '@/chat/api';
+import { sourceChecksDone } from '@/chat/utils/check-sources';
+import { isPlainChat, openChatNow, picksAreClosed, sayNothingOpen } from '@/chat/utils/open-scope';
 import { runSearch } from '@/chat/utils/run-search';
 import { useComposerPrefill } from '@/chat/commands';
 import type { AttachmentRef } from '@/chat/types';
@@ -22,6 +24,13 @@ import type { ComposerSendExtra } from '../../chat-extension';
 import { queueSend, shouldQueueSend } from '../../utils/queued-send';
 import { requestExtrasOf } from '../../utils/request-extras-of';
 import { QueueList } from './queue-list';
+import { SetupRequiredCard } from '@/app/(main)/components/setup-required-card';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import type { HeldQuestion } from '@/lib/store/setup-required-store';
+import { applyCompareToRequest, onPrimarySettled, settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
+import { useSetupCardComposer } from '@/lib/store/setup-required-store';
+import { streamMessageForSlot } from '../../streaming';
+import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '../../runtime';
 
 let lastEffectiveAgentIdForQueryMode: string | null = null;
 
@@ -36,6 +45,7 @@ export function ChatInputWrapper() {
     if (prefill) useComposerPrefill.setState({ prefill: null });
   }, [prefill]);
   const aui = useAui();
+  useSetupCardComposer();
   const effectiveAgentId = useEffectiveAgentId();
   const isAgentChat = Boolean(effectiveAgentId);
   const composerSend = chatSlots.useComposerSend({ isAgentChat, agentId: effectiveAgentId ?? null });
@@ -118,9 +128,28 @@ export function ChatInputWrapper() {
     if (!message.trim() && (!attachments || attachments.length === 0)) return;
 
     let store = useChatStore.getState();
+    // A restored source may still be being checked: the question waits to know which of them can be opened.
+    const checks = sourceChecksDone();
+    if (checks) {
+      const askedIn = openChatNow();
+      await checks;
+      store = useChatStore.getState();
+      // Another chat was opened meanwhile: it is not asked there, and the composer files it as the first one's draft.
+      if (openChatNow() !== askedIn) {
+        toast.info(i18n.t('chat.notSentChatChanged'));
+        return false;
+      }
+    }
+    // None of the picked sources can be opened any more: said here, and the question stays in the box.
+    const nothingOpen = (): boolean => {
+      if (!isPlainChat(store, store.activeSlotId, effectiveAgentId) || !picksAreClosed(store)) return false;
+      sayNothingOpen('picked');
+      return true;
+    };
 
     // Search mode: direct API call, no slots/runtime (disabled for agent-scoped chat)
     if (store.settings.mode === 'search' && !isAgentChat) {
+      if (nothingOpen()) return false;
       if (message.trim()) void runSearch(message.trim());
       if (attachments && attachments.length > 0) {
         toast.info(
@@ -139,6 +168,7 @@ export function ChatInputWrapper() {
     if (handled) return;
     // The extension may have waited (a confirm dialog): decide on the chat as it is now.
     store = useChatStore.getState();
+    if (!mentions?.length && nothingOpen()) return false;
 
     // ── Chat mode ──
     // A question asked while the answer runs, or behind questions already
@@ -156,6 +186,12 @@ export function ChatInputWrapper() {
         ? undefined
         : false;
     }
+    // An unchosen compare is settled before the box lets go of the message: refused, the box keeps it, files and all.
+    if (store.activeSlotId && active && !(active.isStreaming && !active.stopping) && !active.remoteRunInProgress) {
+      const settling = settleBeforeSend(store.activeSlotId);
+      // Another chat opened meanwhile is not the one it was asked in: the box keeps it for that chat.
+      if (settling && (!(await settling) || useChatStore.getState().activeSlotId !== store.activeSlotId)) return false;
+    }
     // Nothing sent (a run still going, or one from before a refresh still writing): `false` keeps the
     // refused text in the composer.
     const sent = sendChatMessage(aui, message, attachments, mentions, {
@@ -166,12 +202,42 @@ export function ChatInputWrapper() {
     return sent ? undefined : false;
   };
 
+  // A held question goes out the way a typed one does: behind what already waits, after a compare choice.
+  const askHeldAgain = (held: HeldQuestion): boolean => {
+    const { slotId, question, attachments, mentionIds, turn } = held;
+    const slot = useChatStore.getState().slots[slotId];
+    if (!slot) return false;
+    if (queueSends && shouldQueueSend(slot)) return queueSend(slotId, { query: question, attachments, ...(mentionIds ? { mentionIds } : {}), ...(turn ? { turn } : {}) });
+    // Without the queue, a send over a running answer would cut it off, and one over another tab's run goes nowhere.
+    if (slot.isStreaming || slot.remoteRunInProgress) return false;
+    const settling = settleBeforeSend(slotId);
+    if (settling) {
+      // The card has let go of it by now: a retry that can't go out hands it back.
+      void settling.then((settled) => {
+        if (!(settled && askHeldAgain(held)) && !useSetupRequiredStore.getState().held) useSetupRequiredStore.setState({ held, fromChat: true });
+      });
+      return true;
+    }
+    // Files with no text go out as they first did: the server refuses an empty query.
+    const query = question || (attachments?.length ? ATTACHMENT_ONLY_STREAM_QUERY : '');
+    const request = buildStreamChatRequestForSlot(slotId, query, undefined, undefined, mentionIds ? { mentionIds } : undefined);
+    if (!request) return false;
+    if (attachments?.length) request.attachments = attachments;
+    Object.assign(request, turn);
+    const compared = applyCompareToRequest(slotId, request, question);
+    const run = streamMessageForSlot(slotId, question, request);
+    if (compared) void run.finally(() => onPrimarySettled(slotId));
+    return true;
+  };
+
   return (
     <>
       <JobAskFloat />
       <InteractionWaitingBar />
       {composerSend.accessories}
       <QueueList slotId={openSlotId} />
+      {/* Only in the chat that asked: from another one, the question would go out unseen. */}
+      <SetupRequiredCard onAskAgain={askHeldAgain} shownSlotId={openSlotId} />
       <ChatInput
         onSend={handleSend}
         placeholder={composerSend.placeholder ?? (isTemporaryChat ? i18n.t('chat.temporaryChatPlaceholder') : undefined)}

@@ -51,6 +51,8 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadDevelopmentKey: false,
   hadPurchasedKey: false,
   upgradeGrace: null,
+  seatLimit: null,
+  installId: null,
   ...over,
 });
 
@@ -99,6 +101,18 @@ describe('License page: status', () => {
     expect(screen.queryByText('Start 14-day trial')).toBeNull();
   });
 
+  it('does not call a key active once too many users turned its features off', async () => {
+    const key = license({ type: 'pro', seats: 10 });
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: key, seatLimit: { used: 12, refusing: false } }));
+    renderPage();
+    expect(await screen.findByText('Active')).toBeTruthy();
+    cleanup();
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: key, seatLimit: { used: 12, refusing: true } }));
+    renderPage();
+    expect(await screen.findByText('Paid features off: too many users')).toBeTruthy();
+    expect(screen.queryByText('Active')).toBeNull();
+  });
+
   it('marks a development key as not for production, with unlimited shown in words', async () => {
     api.getStatus.mockResolvedValue(
       view({
@@ -113,11 +127,11 @@ describe('License page: status', () => {
     expect(screen.getByText('Unlimited')).toBeTruthy();
   });
 
-  it('with enforcement off and no key: permission sync on, no grace, the trial started here, no outside link', async () => {
+  it('with no key: permission sync off, no grace, the trial started here, no outside link', async () => {
+    api.getStatus.mockResolvedValue(view({ permissionSync: { allowed: false, until: null } }));
     renderPage();
     expect(await screen.findByText('No license key')).toBeTruthy();
-    expect(screen.getByText('On')).toBeTruthy();
-    expect(screen.getByText(/doesn't require a license key yet/)).toBeTruthy();
+    expect(screen.getByText('Off')).toBeTruthy();
     expect(screen.queryByText(/Permission sync stays on until/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Start 14-day trial' })).toBeTruthy();
     expect(document.querySelector('a')).toBeNull();
@@ -339,6 +353,21 @@ describe('License page: installing a key', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(words);
   });
 
+  it("another installation's key: says whom to ask, and shows the installation ID they need", async () => {
+    const installId = 'acac0002-0000-4000-8000-000000000002';
+    api.install.mockRejectedValue(refusal('HTTP_LICENSE_WRONG_INSTALL'));
+    renderPage();
+    await screen.findByText('No license key');
+    expect(screen.queryByText('Installation ID')).toBeNull();
+    // The refusal gave this installation its ID.
+    api.getStatus.mockResolvedValue(view({ installId }));
+    paste('{"license":{}}');
+    fireEvent.click(screen.getByRole('button', { name: 'Install key' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('sales@pipeshub.com');
+    expect(await screen.findByText(installId)).toBeTruthy();
+    expect(screen.getByText('Installation ID')).toBeTruthy();
+  });
+
   it("keeps the server's sentence for a rarer refusal", async () => {
     api.install.mockRejectedValue(refusal('HTTP_LICENSE_NEVER_IN_FORCE', 'This license would never take effect.'));
     renderPage();
@@ -357,6 +386,22 @@ describe('License page: installing a key', () => {
     fireEvent.change(screen.getByTestId('license-file-input'), { target: { files: [upload] } });
     await waitFor(() =>
       expect((screen.getByLabelText('License key') as HTMLTextAreaElement).value).toBe('{"license":{"licenseId":"x"}}'),
+    );
+  });
+
+  it('forgets the picked file, so the same file can be picked again', async () => {
+    renderPage();
+    await screen.findByText('No license key');
+    const input = screen.getByTestId('license-file-input') as HTMLInputElement;
+    // A browser fires no change event for a file the input already holds; jsdom cannot show that, so watch the clear.
+    const cleared = vi.fn();
+    Object.defineProperty(input, 'value', { configurable: true, get: () => '', set: cleared });
+    const upload = new File(['x'], 'key.json', { type: 'application/json' });
+    Object.defineProperty(upload, 'text', { value: async () => '{"license":{}}' });
+    fireEvent.change(input, { target: { files: [upload] } });
+    expect(cleared).toHaveBeenCalledWith('');
+    await waitFor(() =>
+      expect((screen.getByLabelText('License key') as HTMLTextAreaElement).value).toBe('{"license":{}}'),
     );
   });
 

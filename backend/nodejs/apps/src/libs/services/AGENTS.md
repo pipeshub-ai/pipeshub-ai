@@ -42,11 +42,11 @@ flowchart LR
 
 **`new Logger(config)` does not go through `getInstance`.** Tests stub `getInstance`, and `new Logger` must keep working under the stub. The constructor creates the root once and returns `Logger.forService(config)`.
 
-**In tests, stub `Logger.prototype`; never assign to a logger instance.** An assigned `instance.warn` shadows the class method for every later file in the same mocha worker. `tests/helpers/logger-isolation-global.ts` puts the method back and fails the run, naming the test. Use `tests/helpers/mock-logger.ts` and `log-capture.ts` for assertions.
+**In tests, stub `Logger.prototype`; never assign to a logger instance.** An assigned `instance.warn` shadows the class method for every later file in the same mocha worker. `tests/helpers/logger-isolation-global.ts` puts the method back and fails the run, naming the test. A test that passes a `level` or sets the root's level leaves it so for every later file; the same hook puts it back and fails the run, naming the file. Use `tests/helpers/mock-logger.ts` and `log-capture.ts` for assertions.
 
 **Redact in `logWithLevel`, not in the `printf`.** The file transports run winston's `json()` after the text format, and it re-serialises the record, so anything cleaned only inside `printf` reaches the file raw. The message goes through `redactSecretsInText`, and `metadata` through `sanitizeForLogging`, which masks credential-named keys (`isSensitiveKey`; numbers are kept), replaces a buffer with its size and marks cycles. `textFormat` then runs `redactLogMetadata` on `metadata` (`redactMetadata`), which rewrites the record, so the file sees it too.
 
-**An error is logged by what it says, never by what it carried.** `serializeError` logs an axios error through `axiosErrorForLog` (name, code, status, method and a redacted URL; no headers or body), and any other error as name, code, redacted message, and `statusCode` and `metadata` for a `BaseError`, following `cause`. The stack is kept on ERROR lines only. Tested in `logger.module-loggers.test.ts` ("error serialisation") and `logger.fields-json.test.ts` ("stack only at ERROR").
+**An error is logged by what it says, never by what it carried.** `serializeError` logs an axios error through `axiosErrorForLog` (name, code, status, method and a redacted URL; no headers or body), and any other error as name, code, redacted message, and `statusCode` and `metadata` for a `BaseError`, following `cause`. An error given a log sentence with `withLogMessage` is logged with that sentence in place of its message, in the stack's first line too, so a refusal written for the reader can name people while its line does not. The stack is kept on ERROR lines only. Tested in `logger.module-loggers.test.ts` ("error serialisation") and `logger.fields-json.test.ts` ("stack only at ERROR").
 
 **`log-redaction.utils.ts` is kept in step with the Python redactors.** The query names (`SENSITIVE_QUERY_PARAMS`), the credential words (`CREDENTIAL_WORDS`), the nesting depth and the 8 KiB cap on a logged URL match `url_redaction.py` and `sensitive_names.py`; `redactSecretsInText` matches `log_redaction.py`. Nothing tests the two runtimes together, so change both in the same PR and add the same case to `log-redaction.utils.test.ts` and `test_url_redaction.py` or `test_log_redaction.py`. Every pattern must stay linear in the input, because a URL or Referer comes from anyone before authentication; see "redaction on adversarial input".
 
@@ -105,7 +105,7 @@ For the Python twin, from `backend/python`: `pytest tests/unit/utils/test_url_re
 | `services/logger.service.test.ts` | Level, constructor, `getInstance`, `sanitizeForLogging` |
 | `services/structured-logging.test.ts` | The provider and its wiring |
 | `utils/log-redaction.utils.test.ts` | URL, header, query, metadata and text redaction; adversarial input; the cap |
-| `tests/helpers/logger-isolation-global.ts` | Fails a run whose test assigned a method on a logger instance |
+| `tests/helpers/logger-isolation-global.ts` | Fails a run whose test assigned a method on a logger instance, or whose file left a shared root at another level |
 
 ## Keeping this file true
 

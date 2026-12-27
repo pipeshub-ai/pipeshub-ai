@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import uuid4
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.html_markdown import html_to_markdown, html_to_markdown_async
 from app.utils.logging_fields import log_event
 
@@ -167,6 +168,7 @@ from app.sources.client.salesforce.salesforce import (
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.utils.html_utils import embed_html_images_as_base64
 from app.sources.external.salesforce.salesforce_data_source import SalesforceDataSource
+from app.utils.error_class import log_skipped_part
 from app.utils.oauth_config import normalize_salesforce_instance_url
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -901,6 +903,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             )
             if config and config.get("apiVersion"):
                 return str(config.get("apiVersion"))
+        except SecretUnavailable:
+            raise
         except Exception:
             pass
         return self.api_version
@@ -1160,6 +1164,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self.logger.info("Salesforce client initialized successfully.")
             return True
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize Salesforce client: {e}", exc_info=True)
             return False
@@ -1245,6 +1251,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             await refresh_service._perform_token_refresh(
                 self.connector_id, connector_type, refresh_token
             )
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False
@@ -1288,6 +1296,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if not config:
                 return None
             return config.get("credentials", {}).get("access_token")
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to get access token: {e}")
             return None
@@ -1542,7 +1552,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             return f"data:{mime};base64,{b64}"
 
         except Exception as e:
-            self.logger.error(f"Error fetching file as base64 URI: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error fetching file as base64 URI: {e}")
             return None
     
     async def _fetch_and_build_discussion_block_groups(
@@ -1930,7 +1940,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                                 )
                             )
                     except Exception as e:
-                        self.logger.error(f"Error resolving child record: {e}", exc_info=True)
+                        log_skipped_part(self.logger, e, f"Error resolving child record: {e}")
         except (HTTPException, RuntimeError) as e:
             self.logger.warning(
                 "Linked-file SOQL failed for record %s: %s", record_salesforce_id, e
@@ -1977,7 +1987,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             data={"compositeRequest": composite_request},
         )
         if not response.success or not response.data:
-            self.logger.error(f"Composite request for opportunity {opportunity_id} failed: {response.error}")
+            self.logger.warning(f"Composite request for opportunity {opportunity_id} failed: {response.error}")
             return []
         composite_response = response.data.get("compositeResponse") or []
         child_records: List[ChildRecord] = []
@@ -2021,7 +2031,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             )
                         )
                 except Exception as e:
-                    self.logger.error(f"Could not resolve related record for external_id={external_id}: {e}")
+                    log_skipped_part(self.logger, e, f"Could not resolve related record for external_id={external_id}: {e}")
         return child_records
 
     def _set_block_group_children(self, block_groups: List[BlockGroup]) -> None:
@@ -2402,7 +2412,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             try:
                 weburl = HttpUrl(f"{self.salesforce_instance_url}/{task_id}")
             except Exception as e:
-                self.logger.error(f"Weburl build failed: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Weburl build failed: {e}")
         description_linked_files = await self._get_record_linked_file_child_records(
             api_version, task_id
         )
@@ -3222,7 +3232,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     f"Found {len(updated_record_ids)} records with updated FeedItems since {cutoff_datetime}"
                 )
             except Exception as e:
-                self.logger.error(f"Error querying FeedItems: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error querying FeedItems: {e}")
 
             # ── Query 2: FeedComments created since cutoff ────────────────────────
             # FeedComments are replies to FeedItems. We need to join back to FeedItem
@@ -3272,7 +3282,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     f"Found {len(updated_record_ids)} total records after including FeedComment updates"
                 )
             except Exception as e:
-                self.logger.error(f"Error querying FeedComments: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error querying FeedComments: {e}")
 
             # ── Query 3: Tasks (Call logs) created or modified since cutoff ──────
             # TaskSubtype = 'Call' identifies call logs
@@ -3300,7 +3310,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     f"Found {len(updated_record_ids)} total records after including Call logs"
                 )
             except Exception as e:
-                self.logger.error(f"Error querying Tasks: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error querying Tasks: {e}")
 
             # ── Query 4: Comments on Call logs ────────────────────────────────────
             # Call logs can have FeedComments too — we need to find Tasks that have
@@ -3367,7 +3377,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     f"Found {len(updated_record_ids)} total records after including Call log comments"
                 )
             except Exception as e:
-                self.logger.error(f"Error querying Call log comments: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error querying Call log comments: {e}")
 
             self.logger.info(
                 f"get_updated_record_ids complete: {len(updated_record_ids)} unique record IDs "
@@ -3479,7 +3489,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self.logger.info("Finished syncing %d Salesforce users (%d not linked)", total, len(inactive))
             return inactive
         except Exception as e:
-            self.logger.error(f"Error syncing users: {e}", exc_info=True)
+            self.logger.debug(f"Error syncing users: {e}", exc_info=True)
             raise
 
     def _deletions(self, api_version: str) -> SalesforceDeletions:
@@ -4124,12 +4134,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             )
             return None
         except Exception as e:
-            self.logger.error(
-                "Error checking if record %s (%s) is updated: %s",
+            log_skipped_part(
+                self.logger, e, "Error checking if record %s (%s) is updated: %s",
                 external_id,
                 record_type,
                 e,
-                exc_info=True,
             )
             return None
 
@@ -6126,7 +6135,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_metadata_update(record_update.record)
         except Exception as e:
-            self.logger.error(f"Error handling record updates: {e}", exc_info=True)
+            self.logger.debug(f"Error handling record updates: {e}", exc_info=True)
             raise
 
     async def _sync_files(
@@ -6475,7 +6484,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to sync Salesforce files: {str(e)}", exc_info=True)
+            self.logger.debug(f"Failed to sync Salesforce files: {str(e)}", exc_info=True)
             raise
 
     def _product_record_group(self) -> RecordGroup:
@@ -6534,10 +6543,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         try:
             await self._reinitialize_token_if_needed()
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Salesforce records")
+            self.logger.debug(f"Starting reindex for {len(records)} Salesforce records")
 
             if not self.data_source:
                 raise Exception("Salesforce client not initialized. Call init() first.")
@@ -6579,7 +6588,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if to_reindex:
                 await self.data_entities_processor.reindex_existing_records(to_reindex)
 
-            self.logger.info(
+            self.logger.debug(
                 "Reindex complete: %s updated, %s reindexed as-is",
                 len(records) - len(to_reindex),
                 len(to_reindex),

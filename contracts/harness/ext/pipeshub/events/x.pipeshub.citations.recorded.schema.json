@@ -232,6 +232,10 @@
               }
             }
           }
+        },
+        "asAgent": {
+          "description": "The records this delta names were read as the agent's own identity, not as the person asking: the run is a service agent's, whose knowledge its bound account (else its creator) opens. The person's own answer is then shown to them without asking whether they can open these records themselves. Absent when they were read as the person. Written only when the claim's journal accepts agent_reads.",
+          "type": "boolean"
         }
       }
     }

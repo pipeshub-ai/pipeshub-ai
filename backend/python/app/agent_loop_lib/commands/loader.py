@@ -7,6 +7,7 @@ import re
 import yaml
 
 from app.agent_loop_lib.commands.base import Command
+from app.utils.error_class import error_text
 
 """Parses `commands/<name>.md` files: optional YAML frontmatter (description,
 argument-hint) followed by a Markdown body — the command's prompt template.
@@ -64,5 +65,5 @@ def load_commands_from_dir(root: str) -> list[Command]:
         try:
             commands.append(load_command_file(path))
         except (OSError, yaml.YAMLError) as e:
-            logger.warning("Skipping invalid command at %s: %s", path, e)
+            logger.warning("Skipping invalid command at %s: %s", path, error_text(e))
     return commands

@@ -46,6 +46,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.sync.run_context import set_run_sync_id
 from app.models.entities import RecordType
 from app.sources.external.github.github_async import GhObject
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -138,7 +139,7 @@ class TimestampBackfill:
                 c.connector_id, _resume_hint(e.failure),
             )
         except Exception as e:
-            self.logger.error("Code file timestamp backfill failed for connector %s: %s", c.connector_id, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Code file timestamp backfill failed for connector %s: %s", c.connector_id, e)
         finally:
             self._task = None
 
@@ -157,7 +158,7 @@ class TimestampBackfill:
             await self._backfill_folders_safely(repo, external_group_id)
             raise
         except Exception as e:
-            self.logger.error("Code file timestamp backfill failed for repo %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Code file timestamp backfill failed for repo %s: %s", repo.full_name, e)
             return
         await self._backfill_folders_safely(repo, external_group_id)
 
@@ -165,7 +166,7 @@ class TimestampBackfill:
         try:
             await self._backfill_folder_timestamps(repo, external_group_id)
         except Exception as e:
-            self.logger.error("Code file timestamp backfill failed for repo %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Code file timestamp backfill failed for repo %s: %s", repo.full_name, e)
 
     async def _backfill_file_timestamps(self, repo: GhObject, external_group_id: str) -> None:
         """Fill dates for code files still missing them, from commit history."""

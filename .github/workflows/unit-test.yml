@@ -12,6 +12,9 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
+      # The route inventory check and the file it keeps current.
+      - 'backend/nodejs/apps/scripts/route-inventory/**'
+      - 'integration-tests/helper/node_routes.json'
       # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
       - 'backend/db/versions/**'
       - 'backend/db/surface.snapshot.txt'
@@ -30,6 +33,8 @@ on:
       - 'deployment/sandbox/**'
       # The knowledge-hub sort-field parity test reads it (pr_changes.py python_unit).
       - 'frontend/app/(main)/knowledge-base/sort-fields.json'
+      # Both readers of a dashboard definition run its vectors (test_contract_vectors.py, contract-vectors.test.ts).
+      - 'contracts/dashboards/**'
       # The wait-reason writer inventory test reads the markers the UI matches on.
       - 'frontend/lib/utils/wait-reason.ts'
       - 'frontend/lib/utils/rate-limit-pause.ts'
@@ -40,11 +45,19 @@ on:
       # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
       - 'backend/env.template'
       - 'deployment/docker-compose/**/*.yml'
+      # test_sec_d_store_auth.py checks the ports this test stack publishes.
+      - 'integration-tests/harness/fault/docker-compose.yml'
+      # test_compose_matrix.py reads the supported table and the proxy's settings.
+      - 'deployment/docker-compose/ADVANCED_DEPLOYMENT.md'
+      - 'deployment/docker-compose/caddy/**'
       - 'deployment/docker-compose/docker-compose.parsing.yml'
       # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
       - 'deployment/neo4j/**'
       - 'deployment/docker-compose/neo4j/**'
       - 'deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh'
+      # test_pipe_readers_under_pipefail.py reads the root installer and every deployment shell script.
+      - 'install.sh'
+      - 'deployment/**/*.sh'
       - 'deployment/docker-compose/tests/capacity_blank_env_test.sh'
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'
@@ -110,8 +123,8 @@ jobs:
       - id: changes
         uses: ./.github/actions/pr-changes
 
-  # main.yml checks the inventory on each pull request, but two that each regenerate it can merge into a stale main;
-  # the nightly canary catches that on main itself.
+  # main.yml checks the component map on each pull request, but one that adds a harness file and one that changes the
+  # map can each pass and still leave the file with no component on main; the nightly canary catches that.
   harness-test-inventory:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -123,8 +136,20 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Check the harness test inventory is current
+      - name: Check the harness component map
         run: python3 scripts/harness_test_inventory.py --check
+      - name: Write the test inventory
+        if: always()
+        run: python3 scripts/harness_test_inventory.py
+      # Never a failure: the job reports the check above, not the upload.
+      - name: Upload the test inventory
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-inventory
+          path: docs/test-plan/generated/inventory.*
+          if-no-files-found: ignore
 
   nodejs-unit-tests:
     needs: changes
@@ -178,6 +203,13 @@ jobs:
           done
           docker logs mongo
           exit 1
+
+      # The admin-route suite reads integration-tests/helper/node_routes.json to find
+      # admin-gated routes and to tell whether a route is served; it must list what
+      # the routers serve.
+      - name: Check the route inventory is current
+        working-directory: backend/nodejs/apps
+        run: npm run routes:inventory -- --check
 
       # Mocha runs the tests through ts-node without type-checking them; the
       # count of type errors in the test tree may only go down.
@@ -253,7 +285,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -412,6 +444,39 @@ jobs:
           # run here. It also brings pytest-xdist and pytest-cov.
           requirements/install.sh dev --project . --editable
 
+      # Docling's PDF models, at the revisions and hashes docling_models.py pins, as the image carries them. The parser reads
+      # them from this directory and asks the Hub for nothing: an anonymous download on every run was refused with 429.
+      - name: Cache the PDF models
+        if: ${{ matrix.shard == 'modules' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/docling-models
+          key: docling-pdf-models-${{ hashFiles('backend/python/app/modules/parsers/pdf/docling_models.py') }}
+
+      - name: Fetch the PDF models
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 8
+        run: |
+          models="$RUNNER_TEMP/docling-models"
+          script=backend/python/app/modules/parsers/pdf/docling_models.py
+          for attempt in 1 2 3 4; do
+            if python3 "$script" verify "$models" || python3 "$script" bake "$models" --licences deployment/docling-models/LICENSES; then
+              echo "PIPESHUB_DOCLING_MODELS_DIR=$models" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 15))
+          done
+          echo "Could not fetch the PDF models" >&2
+          exit 1
+
+      # The legacy skew test (CPD10-83) loads the agent route of the last release before the resolved-turn header from
+      # git; the shallow checkout has no tags. It fails, never skips, without them.
+      # From the public repo by URL, not origin: a copy of this workflow in a repo without the tag (a fork) still works.
+      - name: Fetch the release the legacy skew test loads
+        if: ${{ matrix.shard == 'harness' }}
+        run: git fetch --no-tags --depth=1 https://github.com/pipeshub-ai/pipeshub-ai.git +refs/tags/v1.3.0:refs/tags/v1.3.0
+
       - name: Check whether this shard runs the BM25 golden test
         id: bm25
         working-directory: backend/python
@@ -507,18 +572,20 @@ jobs:
           pip install --require-hashes --no-deps -r requirements-test.lock
           pytest -p no:cacheprovider tests/test_kv_access_map.py -m "not postgres" --timeout=300 -q
 
-      # The real odt and rtf conversions, and the chat .ppt conversions, run again with a report of their
-      # own, so a LibreOffice the runner lost fails the build instead of skipping them.
+      # The real odt and rtf conversions, the chat .ppt conversions and the slide-to-PDF-page check run again
+      # with a report of their own, so a LibreOffice the runner lost fails the build instead of skipping them.
       - name: LibreOffice conversion suite ran in full
         if: ${{ matrix.shard == 'modules' }}
         working-directory: backend/python
         run: |
           pytest -p no:cacheprovider tests/unit/modules/parsers/real_files/test_realfile_libreoffice_types.py \
             tests/unit/modules/parsers/real_files/test_chat_ppt.py \
+            tests/unit/modules/parsers/real_files/test_pptx_slide_numbers.py \
             --timeout=300 --junitxml=junit-libreoffice.xml
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
-            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13' \
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_pptx_slide_numbers=3'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
@@ -896,6 +963,29 @@ jobs:
           cd backend/python
           requirements/install.sh dev --project . --editable
 
+      # As in the modules shard: no request to the Hub from the test that reads a PDF with Docling.
+      - name: Cache the PDF models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/docling-models
+          key: docling-pdf-models-${{ hashFiles('backend/python/app/modules/parsers/pdf/docling_models.py') }}
+
+      - name: Fetch the PDF models
+        timeout-minutes: 8
+        run: |
+          models="$RUNNER_TEMP/docling-models"
+          script=backend/python/app/modules/parsers/pdf/docling_models.py
+          for attempt in 1 2 3 4; do
+            if python3 "$script" verify "$models" || python3 "$script" bake "$models" --licences deployment/docling-models/LICENSES; then
+              echo "PIPESHUB_DOCLING_MODELS_DIR=$models" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 15))
+          done
+          echo "Could not fetch the PDF models" >&2
+          exit 1
+
       # The OCR suite runs again with the tools required, so a runner without Tesseract fails instead of skipping it.
       - name: OCR suite ran in full
         working-directory: backend/python
@@ -926,6 +1016,42 @@ jobs:
           python3 ../../scripts/assert_no_skips.py junit-ocr-memory.xml --min-tests 10 \
             --expect-suite 'tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit=10'
 
+  # What a dashboard tile must show each person, compared with find_records over 10,000 generated worlds; a pull request
+  # compares 200 of them in its shard. A job of its own, as a shard has no room for it under its limit.
+  dashboard-reference-worlds:
+    # The weekly coverage run calls this workflow too, and has no use for it.
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.generate-coverage-reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      # The run's id is the seed, so each night compares other worlds and a re-run the same ones.
+      - name: Compare 10,000 worlds
+        timeout-minutes: 25
+        working-directory: backend/python
+        env:
+          DASHBOARD_WORLDS: '10000'
+          DASHBOARD_SEED: ${{ github.run_id }}
+        run: |
+          echo "DASHBOARD_SEED=$DASHBOARD_SEED DASHBOARD_WORLDS=$DASHBOARD_WORLDS"
+          pytest -p no:cacheprovider tests/unit/modules/dashboards/test_reference_equals_find_records.py \
+            -n logical --dist load --timeout=60 --junitxml=junit-dashboard-worlds.xml
+          python3 ../../scripts/assert_no_skips.py junit-dashboard-worlds.xml --min-tests 62
+
   python-unit-tests:
     needs: [changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]
     if: ${{ always() && needs.changes.outputs.python_unit == 'true' }}
@@ -943,7 +1069,7 @@ jobs:
     # A real 3-master Redis Cluster (grokzen/redis-cluster) is the only way to
     # exercise CROSSSLOT/MOVED/failover behaviour for real -- the FakeClusterRedis
     # contract suites in tests/unit/services/redis/ only approximate it. This job
-    # proves the MemoryDB-readiness refactor (R1/R17) against a live cluster on
+    # proves the MemoryDB-readiness refactor against a live cluster on
     # every PR that touches Redis code, not just nightly/manual integration runs.
     needs: changes
     if: needs.changes.outputs.redis_cluster == 'true'
@@ -1011,8 +1137,8 @@ jobs:
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
           # One process loads every spec (the parallel jobs split them over workers), and its peak is close to
-          # V8's default heap on the runner: the run died at "heap out of memory" near 3.9 GB.
-          NODE_OPTIONS: --max-old-space-size=6144
+          # V8's default heap on the runner: the run died at "heap out of memory" near 3.9 GB. The runner has 16 GB.
+          NODE_OPTIONS: --max-old-space-size=8192
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs

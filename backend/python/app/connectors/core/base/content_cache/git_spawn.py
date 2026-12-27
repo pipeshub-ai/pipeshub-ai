@@ -103,9 +103,12 @@ def fsck_check_args() -> list[str]:
     )
 
 
-def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None = None) -> list[str]:
+def fetch_config(
+    git_dir: Path, url: str, *, threads: int, ca_file: str | None = None, resolve: Sequence[str] = (),
+) -> list[str]:
     """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
-    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only."""
+    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only. ``resolve``:
+    ``http.curloptResolve`` entries (``host:port:address[,address]``) that hold the connection to checked addresses."""
     pairs = [
         *fetch_config_pairs(),
         ("pack.threads", str(threads)),
@@ -115,6 +118,7 @@ def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None =
     ]
     if ca_file:
         pairs.append(("http.sslCAInfo", ca_file))
+    pairs.extend(("http.curloptResolve", entry) for entry in resolve)
     require_housekeeping_off(pairs)
     return [*config_args(pairs), "-c", f"remote.origin.url={url}"]
 
@@ -135,13 +139,17 @@ def read_config(git_dir: Path) -> list[str]:
     return config_args(pairs)
 
 
-def fetch_env(home: Path, url: str, token: str | None) -> dict[str, str]:
+# The Basic user GitHub takes with an access token; a host that takes another (GitLab: ``oauth2``) says so in its ``GitHost``.
+DEFAULT_BASIC_USER: Final = "x-access-token"
+
+
+def fetch_env(home: Path, url: str, token: str | None, user: str = DEFAULT_BASIC_USER) -> dict[str, str]:
     """The environment of a fetch, built from nothing. The token is one URL-scoped header in the environment: it is on
-    no command line and in no file."""
+    no command line and in no file. ``user`` is the host's Basic user (the token is the password)."""
     env = git_env(home)
     env["GIT_NO_LAZY_FETCH"] = "1"
     if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        basic = base64.b64encode(f"{user}:{token}".encode()).decode()
         env |= {
             "GIT_CONFIG_COUNT": "1",
             "GIT_CONFIG_KEY_0": f"http.{url}.extraHeader",

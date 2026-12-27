@@ -17,7 +17,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.connectors.api import router as routes
 from app.connectors.core.constants import ConnectorStateKeys
 from app.utils.user_lookup import await_or_503
@@ -63,6 +66,8 @@ if TYPE_CHECKING:
 
 Answer = tuple[int, dict[str, str], object]
 SETTINGS_PATH = "/services/connectors/conn1/config"
+# A compare-and-set write the store could not confirm answers the store's own 503, whatever the route.
+STORE_DOWN = ConfigStoreUnavailable("").detail
 
 
 @pytest.fixture
@@ -99,23 +104,33 @@ def _write_down(kv: KV, path: str) -> None:
 
 
 def _write_answers_false(kv: KV, path: str) -> None:
-    write = kv.create_key
+    write, swap = kv.create_key, kv.compare_and_set
 
     async def create_key(key: str, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
         return False if key == path else await write(key, *args, **kwargs)
 
+    async def compare_and_set(key: str, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        return False if key == path else await swap(key, *args, **kwargs)
+
     kv.create_key = create_key  # type: ignore[method-assign]
+    kv.compare_and_set = compare_and_set  # type: ignore[method-assign]
 
 
 def _write_bug(kv: KV, path: str) -> None:
-    write = kv.create_key
+    write, swap = kv.create_key, kv.compare_and_set
 
     async def create_key(key: str, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
         if key == path:
             raise KeyError("orgId")
         return await write(key, *args, **kwargs)
 
+    async def compare_and_set(key: str, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        if key == path:
+            raise KeyError("orgId")
+        return await swap(key, *args, **kwargs)
+
     kv.create_key = create_key  # type: ignore[method-assign]
+    kv.compare_and_set = compare_and_set  # type: ignore[method-assign]
 
 
 def _registry_answer(failure: BaseException) -> Callable[..., Awaitable[None]]:
@@ -178,17 +193,19 @@ async def test_an_app_route_whose_list_write_fails_in_an_outage_answers_503_and_
 ) -> None:
     await _seed_apps(kv)
     _write_down(kv, APPS_PATH)
-    call, outage_detail, _ = APP_ROUTES[route]
-    _assert_503(await _answer(call(config)), outage_detail)
+    call, _, _ = APP_ROUTES[route]
+    _assert_503(await _answer(call(config)), STORE_DOWN)
     assert kv.saved(APPS_PATH) == [SHARED_APP]
 
 
 @pytest.mark.parametrize("route", list(APP_ROUTES))
-async def test_an_app_route_whose_store_answers_false_keeps_its_500(kv: KV, config: ConfigurationService, route: str) -> None:
+async def test_an_app_route_whose_store_answers_false_is_a_conflict(kv: KV, config: ConfigurationService, route: str) -> None:
+    """A compare-and-set the store answers False lost to another write: 409, and the list is not replaced."""
     await _seed_apps(kv)
     _write_answers_false(kv, APPS_PATH)
-    call, _, refused_detail = APP_ROUTES[route]
-    _assert_500(await _answer(call(config)), refused_detail)
+    call, _, _ = APP_ROUTES[route]
+    status, _, body = await _answer(call(config))
+    assert (status, body["detail"]["code"]) == (409, "CONFIG_CONFLICT"), body
 
 
 async def test_an_app_delete_whose_write_hits_a_bug_stays_500(kv: KV, config: ConfigurationService) -> None:
@@ -209,7 +226,7 @@ async def test_an_app_create_whose_write_landed_before_its_answer_was_lost_answe
     """The route cannot tell a write that landed from one that did not: it answers 503, and a retry may find the name taken."""
     await _seed_apps(kv)
     kv.lost_reply = lambda key, _n: key == APPS_PATH
-    _assert_503(await _answer(_create_app(config)), action_failed("save this sign-in app"))
+    _assert_503(await _answer(_create_app(config)), STORE_DOWN)
     assert [app["oauthInstanceName"] for app in kv.saved(APPS_PATH)] == ["Shared Drive app", "New app"]
 
 
@@ -436,14 +453,15 @@ async def test_a_settings_save_whose_config_write_fails_in_an_outage_answers_503
     kv: KV, config: ConfigurationService, route: str,
 ) -> None:
     _write_down(kv, SETTINGS_PATH)
-    _assert_503(await _save_settings(config, route), SETTINGS[route][2])
+    _assert_503(await _save_settings(config, route), STORE_DOWN)
 
 
 @pytest.mark.usefixtures("_route_patches")
 @pytest.mark.parametrize("route", ["auth", "config", "filters-sync"])
-async def test_a_settings_save_whose_store_answers_false_keeps_its_500(kv: KV, config: ConfigurationService, route: str) -> None:
+async def test_a_settings_save_whose_store_answers_false_is_a_conflict(kv: KV, config: ConfigurationService, route: str) -> None:
     _write_answers_false(kv, SETTINGS_PATH)
-    _assert_500(await _save_settings(config, route), SETTINGS[route][2])
+    status, _, body = await _save_settings(config, route)
+    assert (status, body["detail"]["code"]) == (409, "CONFIG_CONFLICT"), body
 
 
 @pytest.mark.usefixtures("_route_patches")
@@ -519,17 +537,17 @@ async def test_a_sync_that_clears_the_full_sync_before_the_new_filters_land_leav
         app.update(updates)
         return app
 
-    write = kv.create_key
+    swap = kv.compare_and_set
 
     owed_when_the_run_started: list[object] = []
 
-    async def create_key(key: str, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+    async def compare_and_set(key: str, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
         if key == SETTINGS_PATH:
             owed_when_the_run_started.append(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
             app[ConnectorStateKeys.PENDING_FULL_SYNC] = False  # the racing run's start write
-        return await write(key, *args, **kwargs)
+        return await swap(key, *args, **kwargs)
 
-    kv.create_key = create_key  # type: ignore[method-assign]
+    kv.compare_and_set = compare_and_set  # type: ignore[method-assign]
     call = SETTINGS[route][0]
     request = _settings_request(config, {"filters": {"sync": {"values": {"folders": ["new-folder"]}}}})
     request.app.state.connector_registry.update_connector_instance = AsyncMock(side_effect=update)
@@ -696,7 +714,8 @@ async def test_a_save_in_an_outage_logs_one_line_without_the_store_text(
     with caplog.at_level(logging.DEBUG):
         status, _, _ = await call(kv, config)
     assert status == 503
-    assert failure_line(caplog.records, "connector.route.failed", "unavailable", logging.WARNING, store_text)["op"] == op
+    if not op.startswith("oauth_app_"):  # an app list write's outage is the store's own 503, logged by the request layer
+        assert failure_line(caplog.records, "connector.route.failed", "unavailable", logging.WARNING, store_text)["op"] == op
     assert_text_free(caplog.records, store_text)
     assert not [r for r in caplog.records if getattr(r, "event_name", None) == "config.set.failed"]
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

@@ -208,8 +208,14 @@ export const RAIL_SHARED_UNPINNED_ROWS = 3;
 /** Number of conversations fetched per page in the More Chats infinite scroll panel. */
 export const MORE_CHATS_PAGE_SIZE = 20;
 
-/** Page size for GET /api/v1/projects/:id/conversations in the project-scoped sidebar. */
+/**
+ * Page size for GET /api/v1/projects/:id/conversations in the project-scoped sidebar: each section reads one page and
+ * shows its first RAIL_SHARED_UNPINNED_ROWS or RAIL_UNPINNED_ROWS, as the main rail does; More opens the rest.
+ */
 export const SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE = 10;
+
+/** `/chat/?projectId=…&onlyMe=1`: the new chat the + on a project's Your chats starts, which only its author can see. */
+export const ONLY_ME_PARAM = 'onlyMe';
 
 /** Page size for the initial agent sidebar conversations fetch (page 1). */
 export const SIDEBAR_AGENT_CONVERSATIONS_PAGE_SIZE = 10;

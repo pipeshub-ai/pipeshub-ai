@@ -19,6 +19,7 @@ from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
+    ConnectorInitError,
     replace_action_item,
 )
 from app.connectors.core.base.error.stream_errors import is_source_outage
@@ -71,6 +72,7 @@ from app.services.notification.types import NotificationSeverity, NotificationTy
 from app.sources.client.smb.errors import describe
 from app.sources.client.smb.smb import SmbClient
 from app.sources.external.smb.smb import SmbDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -234,16 +236,13 @@ class SmbConnector(BaseConnector):
                 ConfigPaths.CONNECTOR_CONFIG_PATH.format(connector_id=self.connector_id)
             )
             if not config:
-                await self._auth_error("Configuration not found", "SMB configuration not found.")
-                return False
+                raise await self._init_error("Configuration not found", "SMB configuration not found.")
             auth = config.get("auth") or {}
             if not auth.get("password"):
-                await self._auth_error("Credentials missing", "SMB password is required.")
-                return False
+                raise await self._init_error("Credentials missing", "SMB password is required.")
             port = port_of(auth)
             if self.scope != ConnectorScope.TEAM.value and port not in STANDARD_PORTS:
-                await self._auth_error("Port not allowed", _personal_port_message(port))
-                return False
+                raise await self._init_error("Port not allowed", _personal_port_message(port))
             self.configured_share = (auth.get("share") or "").strip() or None
             await self._load_creator_email()
             self.data_source = await self._build_data_source()
@@ -252,12 +251,17 @@ class SmbConnector(BaseConnector):
             )
             return True
         except NetworkShareAuthError as exc:
-            await self._auth_error("Authentication failed", str(exc))
-            return False
+            raise await self._init_error("Authentication failed", str(exc)) from exc
+        except (SecretUnavailable, ConnectorInitError):
+            raise
         except Exception as exc:
             self.logger.exception("SMB init failed")
-            await self._auth_error("Connection failed", await self._describe(exc))
-            return False
+            raise await self._init_error("Connection failed", await self._describe(exc)) from exc
+
+    async def _init_error(self, title: str, message: str) -> ConnectorInitError:
+        """Notifies of a failed ``init`` and gives the error that shows the same words where it was started."""
+        await self._auth_error(title, message)
+        return ConnectorInitError(message)
 
     async def _describe(self, exc: BaseException) -> str:
         """``exc`` as one sentence a user can act on; the raw error is in the logs."""

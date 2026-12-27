@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { create } from 'zustand';
 import { RecordPreview } from '../components/record-preview';
 
-type File = { id: string; name: string; url: string; type: string };
+type File = { id: string; name: string; url: string; type: string; rangeSource?: unknown };
 const useStore = create<{ previewFile: File | null; previewMode: string; clearPreview: () => void; setPreviewMode: (m: string) => void }>((set) => ({
   previewFile: null,
   previewMode: 'sidebar',
@@ -19,7 +19,11 @@ vi.mock('@/chat/record-preview', () => ({ openRecordPreview: (t: { recordId: str
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/app/components/file-preview', () => ({
   FilePreviewSidebar: ({ file, open: shown, onOpenChange }: { file: File; open: boolean; onOpenChange: (o: boolean) => void }) =>
-    shown ? <button type="button" onClick={() => onOpenChange(false)}>{file.name}</button> : null,
+    shown ? (
+      <button type="button" data-range-read={file.rangeSource ? 'yes' : 'no'} onClick={() => onOpenChange(false)}>
+        {file.name}
+      </button>
+    ) : null,
   FilePreviewFullscreen: () => null,
 }));
 
@@ -43,6 +47,14 @@ describe('RecordPreview', () => {
     view.rerender(<RecordPreview record={null} onClose={onClose} />);
     expect(useStore.getState().previewFile).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('hands a PDF read by byte ranges to the preview', async () => {
+    const rangeSource = { length: 1 };
+    open.mockImplementation(async () => useStore.setState({ previewFile: { id: 'r1', name: 'r1.pdf', url: '', type: 'application/pdf', rangeSource } }));
+    render(<RecordPreview record={R1} onClose={vi.fn()} />);
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'r1.pdf' }).getAttribute('data-range-read')).toBe('yes');
   });
 
   it('shows nothing that another page left in the store', () => {

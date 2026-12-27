@@ -362,6 +362,90 @@
           }
         }
       }
+    },
+    "/api/v4/projects/{id}/repository/tags/{tag_name}": {
+      "get": {
+        "x-source": "docs/tags.md 'Get a single repository tag'",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "description": "The ID or URL-encoded path of the project",
+            "type": "string",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tag_name",
+            "type": "string",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "schema": {
+              "$ref": "#/definitions/API_Entities_Tag"
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{id}/repository/commits/{sha}": {
+      "get": {
+        "x-source": "docs/commits.md 'Get a single commit'",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "description": "The ID or URL-encoded path of the project",
+            "type": "string",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "sha",
+            "type": "string",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "schema": {
+              "$ref": "#/definitions/API_Entities_Commit"
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{id}/repository/merge_base": {
+      "get": {
+        "x-source": "docs/repositories.md 'Merge base'",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "description": "The ID or URL-encoded path of the project",
+            "type": "string",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "refs",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "schema": {
+              "$ref": "#/definitions/API_Entities_Commit"
+            }
+          }
+        }
+      }
     }
   },
   "extra_query_params": {
@@ -471,6 +555,38 @@
         "type": "integer",
         "x-source": "docs/group_milestones.md example (\"group_id\": 16)"
       }
+    }
+  },
+  "new_definitions": {
+    "API_Entities_Tag": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "commit": {
+          "$ref": "#/definitions/API_Entities_Commit"
+        },
+        "protected": {
+          "type": "boolean"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "target",
+        "commit",
+        "protected"
+      ],
+      "x-source": "docs/tags.md 'Get a single repository tag'"
     }
   }
 }

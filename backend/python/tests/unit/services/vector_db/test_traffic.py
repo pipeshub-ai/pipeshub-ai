@@ -190,6 +190,19 @@ class TestLimits:
         store.hold = False
         assert await settle(store.upsert_points("records", [])) == "ok"
 
+    async def test_the_calls_waiting_for_a_permit_can_be_read_by_work_that_can_wait(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "1")
+        store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+        assert traffic.lane_waiting(VectorLane.INDEXING) == 0
+        store.hold = True
+        calls = [asyncio.create_task(store.upsert_points("records", [])) for _ in range(3)]
+        await _settle()
+        assert traffic.lane_waiting(VectorLane.INDEXING) == 2          # one holds the permit, two wait for it
+        assert traffic.lane_waiting(VectorLane.SEARCH) == 0
+        store.release.set()
+        assert await asyncio.gather(*calls) == ["ok"] * 3
+        assert traffic.lane_waiting(VectorLane.INDEXING) == 0
+
     async def test_a_store_calling_its_own_methods_does_not_wait_on_itself(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "1")
         store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)

@@ -145,6 +145,14 @@ class World:
 
         config.set_config = hooked
 
+    async def stop_after_the_app(self, body: dict[str, Any]) -> None:
+        """What a save that wrote the OAuth app first and then failed to write the action left: the app for `body`'s
+        settings beside the action as it was. This build writes the action first, but a store may still hold it."""
+        key = get_instance_path(self.id)
+        action = copy.deepcopy(self.api.config.values[key])
+        assert (await self.edit(body)).status_code == 200
+        self.api.config.values[key] = action
+
     def fail_next_write(self, key: str) -> None:
         config, write = self.api.config, self.api.config.set_config
 
@@ -206,7 +214,8 @@ async def test_a_sign_in_finished_between_the_two_writes_of_a_save_sends_no_secr
     async def finish() -> None:
         finished.append(await world.finish(state))
 
-    world.once_after_write(get_oauth_client_path(world.id), finish)
+    # Between the two writes: the action is saved first, then its OAuth app.
+    world.once_after_write(get_instance_path(world.id), finish)
 
     edited = await world.edit(MOVED)
 
@@ -218,9 +227,8 @@ async def test_a_sign_in_finished_between_the_two_writes_of_a_save_sends_no_secr
 
 
 async def test_a_save_that_stopped_half_way_sends_no_secret_to_the_old_endpoint(world: World) -> None:
-    """The OAuth app was saved, the action was not (the save answered 500)."""
-    world.fail_next_write(get_instance_path(world.id))
-    assert (await world.edit(MOVED)).status_code == 500
+    """The OAuth app was saved, the action was not (left by a save that wrote the app first)."""
+    await world.stop_after_the_app(MOVED)
 
     state = await world.start()
     if state is not None:
@@ -232,7 +240,7 @@ async def test_a_save_that_stopped_half_way_sends_no_secret_to_the_old_endpoint(
 async def test_a_save_whose_oauth_app_write_failed_sends_no_old_secret_to_the_new_endpoint(world: World) -> None:
     """Either write of the save may be the one that fails; neither half may pair one app with another's endpoint."""
     world.fail_next_write(get_oauth_client_path(world.id))
-    assert (await world.edit(MOVED)).status_code == 500
+    assert (await world.edit(MOVED)).status_code == 503
 
     state = await world.start()
     if state is not None:
@@ -506,7 +514,8 @@ async def test_a_sign_in_finished_between_the_two_writes_of_a_token_path_edit_se
     async def finish() -> None:
         finished.append((await world.finish(state)).status_code)
 
-    world.once_after_write(get_oauth_client_path(world.id), finish)
+    # Between the two writes: the action is saved first, then its OAuth app.
+    world.once_after_write(get_instance_path(world.id), finish)
 
     edited = await world.edit(_body(spec=NEW_PATH_SPEC, oauthClientId="wiki-app", oauthClientSecret="rotated"))
 
@@ -530,8 +539,7 @@ async def test_an_edit_that_leaves_out_an_app_saved_for_other_settings_is_refuse
 
 
 async def test_a_blank_secret_does_not_keep_a_secret_a_half_finished_save_left_for_other_settings(world: World) -> None:
-    world.fail_next_write(get_instance_path(world.id))
-    assert (await world.edit(MOVED)).status_code == 500
+    await world.stop_after_the_app(MOVED)
 
     resp = await world.edit(_body(oauthClientId="other-app"))
 
@@ -543,8 +551,7 @@ async def test_a_blank_secret_does_not_keep_a_secret_a_half_finished_save_left_f
 
 
 async def test_saving_a_half_finished_save_again_with_a_blank_secret_keeps_its_new_secret(world: World) -> None:
-    world.fail_next_write(get_instance_path(world.id))
-    assert (await world.edit(MOVED)).status_code == 500
+    await world.stop_after_the_app(MOVED)
 
     resp = await world.edit(_body(base_url="https://wiki.other.test", spec=OTHER_SPEC, oauthClientId="other-app"))
 
@@ -587,7 +594,7 @@ async def test_two_saves_at_once_send_no_secret_to_another_endpoint(world: World
     async def other_save() -> None:
         saved.append((await world.edit(_body(**FIRST_APP))).status_code)
 
-    world.once_after_write(get_oauth_client_path(world.id), other_save)
+    world.once_after_write(get_instance_path(world.id), other_save)
     assert (await world.edit(MOVED)).status_code == 200
     assert saved == [200]
     state = await world.start()
@@ -603,8 +610,8 @@ async def test_two_saves_at_once_send_no_secret_to_another_endpoint(world: World
 
 
 async def test_signing_in_after_a_save_that_stopped_half_way_asks_for_the_settings_to_be_saved(world: World) -> None:
-    world.fail_next_write(get_instance_path(world.id))
-    assert (await world.edit(MOVED)).status_code == 500
+    world.fail_next_write(get_oauth_client_path(world.id))
+    assert (await world.edit(MOVED)).status_code == 503
 
     resp = await world.call("GET", f"/instances/{world.id}/oauth/authorize")
 

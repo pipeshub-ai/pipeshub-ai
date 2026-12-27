@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
@@ -16,6 +16,7 @@ import {
   SkillEditorPanel,
   SkillImportDialog,
   SkillCandidatesPanel,
+  SkillShareSidebar,
 } from './components';
 import { useSkillsPageAction } from '@/config';
 import { ShadowedCommandsNotice } from './components/skill-command-tab';
@@ -75,6 +76,8 @@ export default function PersonalSkillsPage() {
     fetchData();
   }, [ready, fetchData]);
 
+  const [sharing, setSharing] = useState<SkillMetadata | null>(null);
+
   const extraAction = useSkillsPageAction({ onClosed: () => void fetchData() });
 
   const handleRefresh = useCallback(() => {
@@ -120,7 +123,9 @@ export default function PersonalSkillsPage() {
         onRefresh={handleRefresh}
         onManage={openEditEditor}
         onToggleAvailability={handleToggleAvailability}
+        onShare={setSharing}
       />
+      <SkillShareSidebar skill={sharing} onClose={() => setSharing(null)} onChanged={() => void fetchData()} />
       <SkillEditorPanel />
       <SkillImportDialog />
       <SkillCandidatesPanel />

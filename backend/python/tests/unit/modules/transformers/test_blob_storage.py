@@ -1055,7 +1055,7 @@ class TestGetSignedUrl:
             await bs._get_signed_url(mock_session, "http://api/url", {}, {})
 
         logger.warning.assert_called_once_with(
-            "⚠️ Signed URL request indicates legacy non-versioned document"
+            "Signed URL request indicates legacy non-versioned document"
         )
 
 

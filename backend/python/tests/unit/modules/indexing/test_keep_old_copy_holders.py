@@ -37,6 +37,8 @@ def test_the_three_store_fragments_carry_the_same_guard_and_statuses() -> None:
 
 def test_the_flag_is_off_by_default(monkeypatch) -> None:
     monkeypatch.delenv(keep_old_copy.ENV_ENABLED, raising=False)
+    assert keep_old_copy.enabled()  # on by default
+    monkeypatch.setenv(keep_old_copy.ENV_ENABLED, "off")
     assert not keep_old_copy.enabled()
     monkeypatch.setenv(keep_old_copy.ENV_ENABLED, "on")
     assert keep_old_copy.enabled()
@@ -78,10 +80,9 @@ async def test_the_postgres_broker_needs_the_operators_statement_and_no_older_cl
     monkeypatch.setenv(keep_old_copy.ENV_ENABLED, "on")
     monkeypatch.setattr("app.services.messaging.config.get_message_broker_type", lambda: MessageBrokerType.POSTGRES)
     monkeypatch.setattr("app.services.messaging.membership.groups_to_check", lambda: {"records_consumer_group": ["record-events"]})
-    monkeypatch.delenv(keep_old_copy.ENV_PG_BROKER_CONFIRMED, raising=False)
-    assert not await keep_old_copy.swap_allowed(None)
-    assert reasons == ["pg_broker_unconfirmed"]  # no statement: refused, before any claim is read
-    monkeypatch.setenv(keep_old_copy.ENV_PG_BROKER_CONFIRMED, "on")
+    monkeypatch.setattr(keep_old_copy, "_pg_quiet_since", None)
+    clock = [1000.0]
+    monkeypatch.setattr(keep_old_copy.time, "monotonic", lambda: clock[0])
     with patch("app.services.messaging.postgres.fleet_claims.untagged_claimants", AsyncMock(return_value=["old-pod"])) as claimants:
         assert not await keep_old_copy.swap_allowed(None)
     claimants.assert_awaited_once()
@@ -91,7 +92,14 @@ async def test_the_postgres_broker_needs_the_operators_statement_and_no_older_cl
         assert not await keep_old_copy.swap_allowed(None)
     assert reasons[-1] == "pg_broker_unreadable"
     with patch("app.services.messaging.postgres.fleet_claims.untagged_claimants", AsyncMock(return_value=[])):
+        assert not await keep_old_copy.swap_allowed(None)  # the first quiet read starts the wait
+        assert reasons[-1] == "pg_broker_settling"
+        clock[0] += keep_old_copy.PG_QUIET_SECONDS
         assert await keep_old_copy.swap_allowed(None)
+    with patch("app.services.messaging.postgres.fleet_claims.untagged_claimants", AsyncMock(return_value=["old-pod"])):
+        assert not await keep_old_copy.swap_allowed(None)  # an older pod back at work starts the wait again
+    with patch("app.services.messaging.postgres.fleet_claims.untagged_claimants", AsyncMock(return_value=[])):
+        assert not await keep_old_copy.swap_allowed(None)
     monkeypatch.setattr("app.services.messaging.membership.groups_to_check", lambda: {})
     assert not await keep_old_copy.swap_allowed(None)
     assert reasons[-1] == "indexing_groups_unknown"
@@ -113,20 +121,6 @@ async def test_the_swap_asks_for_the_strict_verdict_that_counts_idle_consumers(m
     assert not await keep_old_copy.swap_allowed(MagicMock())
     reader.strict_verdict.assert_awaited_once()
     reader.verdict.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_the_membership_publisher_measures_idle_consumers_too() -> None:
-    """The publisher of ``indexing_main`` passes a second check that counts every consumer as live, and its entry carries the result."""
-    import inspect
-
-    from app import indexing_main
-    from app.services.messaging import membership
-
-    source = inspect.getsource(indexing_main.run_membership_publisher)
-    assert "check_any=check_any" in source and "idle_live_ms=None" in source
-    sig = inspect.signature(membership.MembershipPublisher.__init__)
-    assert "check_any" in sig.parameters
 
 
 @pytest.mark.asyncio
@@ -168,12 +162,12 @@ def test_idle_consumers_count_as_live_for_the_strict_fleet_verdict() -> None:
 async def test_a_redis_consumer_idle_for_hours_is_live_when_idle_ones_count() -> None:
     from unittest.mock import AsyncMock, MagicMock
 
-    from app.services.messaging.membership import redis_untagged
+    from app.services.messaging.membership import UntaggedMembers, redis_untagged
 
     redis = MagicMock()
     redis.xinfo_consumers = AsyncMock(return_value=[{"name": "old-pod", "pending": 0, "idle": 3 * 3600 * 1000}])
-    assert await redis_untagged(redis, {"g": ["s"]}) == []
-    assert await redis_untagged(redis, {"g": ["s"]}, idle_live_ms=None) == ["old-pod"]
+    assert await redis_untagged(redis, {"g": ["s"]}) == UntaggedMembers(live=[], including_idle=["old-pod"])
+    redis.xinfo_consumers.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -199,11 +193,11 @@ async def test_a_record_failing_for_good_releases_its_pending_copy_through_the_h
 async def test_the_publisher_writes_what_the_idle_inclusive_check_found() -> None:
     from unittest.mock import AsyncMock, MagicMock
 
-    from app.services.messaging.membership import MembershipPublisher
+    from app.services.messaging.membership import MembershipPublisher, UntaggedMembers
 
     put = AsyncMock()
     publisher = MembershipPublisher(
-        MagicMock(), AsyncMock(return_value=[]), put, check_any=AsyncMock(return_value=["idle-old-pod"]),
+        MagicMock(), AsyncMock(return_value=UntaggedMembers(live=[], including_idle=["idle-old-pod"])), put,
         groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
     )
     await publisher.publish_once()

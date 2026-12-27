@@ -124,6 +124,8 @@ _GITLAB_RATE_LIMIT_DEFAULT_WAIT_SECONDS = 60.0
 # at once, so the reserve is not 0.
 _GITLAB_RATE_LIMIT_RESERVE = 10
 _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS = 120.0
+# No rate-limit window lasts longer than this: a longer wait in a header (1e20, a millisecond epoch) is not a time.
+_GITLAB_RATE_LIMIT_WINDOW_MAX_SECONDS = 3600.0
 
 
 # ---------------------------------------------------------------------------

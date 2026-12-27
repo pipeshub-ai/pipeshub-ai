@@ -215,7 +215,7 @@ async def test_a_store_that_cannot_return_vectors_keeps_the_record_indexed(db) -
     v2 = _text(_paras("x", "a", "b"))
     assert await run(store, blob, v2) is True
     assert embedded_texts(store)[-1:] == _paras("x"), "the update itself is indexed"
-    store.logger.info.assert_any_call(
+    store.logger.debug.assert_any_call(
         "Record rec-race: the vector store cannot return stored vectors; kept points keep their stored position")
 
 
@@ -235,7 +235,7 @@ async def test_a_failed_refresh_never_fails_the_record(db) -> None:
     await run(store, blob, _text(_paras("x", "a", "b")))
     assert calls["n"] == 1
     store.logger.warning.assert_any_call(
-        "Record rec-race: could not refresh the kept points' position and revision: store unavailable")
+        "Record rec-race: could not refresh the kept points' position and revision: RuntimeError: store unavailable")
 
 
 async def test_refreshed_points_are_followed_by_a_membership_resync(db) -> None:
@@ -278,4 +278,4 @@ async def test_a_refresh_that_fails_after_writing_still_resyncs_membership(db) -
     await run(store, blob, _text(_paras("b", "c")))          # no embed: only the refresh writes
     store._resync_membership_after_write.assert_awaited()
     store.logger.warning.assert_any_call(
-        "Record rec-race: could not refresh the kept points' position and revision: store dropped the connection")
+        "Record rec-race: could not refresh the kept points' position and revision: RuntimeError: store dropped the connection")

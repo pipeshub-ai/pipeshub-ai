@@ -5,6 +5,7 @@ import React, { useMemo, useState } from 'react';
 import { Flex, Popover, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ModelRowsSkeleton } from './model-rows-skeleton';
 import { Spinner } from '@/app/components/ui/spinner';
 import { ThemeableAssetIcon } from '@/app/components/ui/themeable-asset-icon';
 import { aiModelsCapabilityLabel } from '../capability-i18n';
@@ -120,11 +121,7 @@ export function ConfiguredModelsGrid({
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ width: '100%', paddingTop: 80 }}>
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>
-          {t('workspace.aiModels.loadingModels')}
-        </Text>
-      </Flex>
+      <ModelRowsSkeleton variant="configured" count={4} label={t('workspace.aiModels.loadingModels')} />
     );
   }
 
@@ -281,7 +278,6 @@ function ConfiguredModelRow({
                 margin: 0,
                 padding: 6,
                 border: 'none',
-                outline: 'none',
                 background: popoverOpen ? 'var(--gray-a3)' : 'transparent',
                 cursor: 'pointer',
                 display: 'flex',
@@ -394,7 +390,6 @@ function PopoverMenuItem({
       style={{
         appearance: 'none',
         border: 'none',
-        outline: 'none',
         background: hovered && !disabled && !loading ? 'var(--gray-a3)' : 'transparent',
         cursor: disabled || loading ? 'default' : 'pointer',
         display: 'flex',

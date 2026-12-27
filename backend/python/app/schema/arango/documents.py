@@ -243,14 +243,47 @@ app_schema = {
             "syncHeartbeatClock": {"type": ["string", "null"]},
             "syncHeartbeatSeen": {"type": ["number", "null"]},
             "syncHeartbeatSeenAt": {"type": ["number", "null"]},
+            # The pod (host name) whose connectors process started the run a running row shows (app.connectors.core.sync.sync_coordinator).
+            "syncRunPod": {"type": ["string", "null"]},
+            # The start time of the run a person asked to stop that could not be stopped there and then; its repair owes no resync (sync_runner.SYNC_STOP_REQUESTED_FOR).
+            "syncStopRequestedFor": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
+            "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
+            # A full sync with a licence ended and could not lift the accessLimit (sync_runner); null once it is lifted.
+            "accessLimitKept": {"type": ["boolean", "null"]},
+            # How many nodes of each collection kept access that sync could not confirm (JSON text), when that was why.
+            "accessLimitHeldBy": {"type": ["string", "null"]},
+            # app.connectors.core.sync.sync_progress: the running sync's live view,
+            # the last runs, and why the last run failed (JSON text).
+            "syncProgress": {"type": ["string", "null"]},
+            "syncRuns": {"type": ["string", "null"]},
+            "lastSyncError": {"type": ["string", "null"]},
+            # app.connectors.core.sync.first_sync_watch
+            "awaitingFirstSync": {"type": ["boolean", "null"]},
+            "readyAtTimestamp": {"type": ["number", "null"]},
             "queuedAtTimestamp": {"type": ["number", "null"]},
             # Set when sync is turned on; see toggle_connector_instance.
             "enabledAtTimestamp": {"type": ["number", "null"]},
             # Moves with every sync toggle, whose events carry the value (_handle_app_disabled). Incremented in AQL, which computes in doubles.
             "toggleSeq": {"type": ["number", "null"]},
+            # The toggleSeq of the last turn-on whose appEnabled was published (toggle_connector_instance).
+            "handedOffSeq": {"type": ["number", "null"]},
+            # app.services.graph_db.common.app_visibility: what an off connector's records do ("keep" served, "hide" not; absent:
+            # made before the setting, kept), when an admin turned it off, when its credentials were found revoked, and when it
+            # was turned off for a configuration save.
+            "recordsWhenOff": {"type": ["string", "null"]},
+            "adminOffAt": {"type": ["number", "null"]},
+            "credentialsRevokedAt": {"type": ["number", "null"]},
+            "configSaveOffAt": {"type": ["number", "null"]},
+            # ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT: a revoked-sign-in switch-off whose event and notice are still owed.
+            "switchOffNoticePendingAt": {"type": ["number", "null"]},
+            # app.connectors.core.base.data_processor.link_catchup: the start of the last run known to have written link
+            # keys and its key version, and the time from which a run without link writes left records owed a catch-up.
+            "linkKeysRunFor": {"type": ["number", "null"]},
+            "linkKeysRunVersion": {"type": ["number", "null"]},
+            "linkCatchUpFrom": {"type": ["number", "null"]},
             "vectorMembershipBackfilled": {"type": "boolean", "default": False},
             # app.modules.retrieval.record_query.role_carriers: "RECORD_TYPE:EDGE_TYPE" pairs the
             # connector's records carry. They are exact for the person-role edge types and writer protocol
@@ -266,7 +299,13 @@ app_schema = {
             # The process paging the connector and when its hold runs out (store clock, ms), so one process pages it.
             "roleCarriersClaim": {"type": ["string", "null"]},
             "roleCarriersClaimUntil": {"type": ["number", "null"]},
+            # app.connectors.core.interfaces.connector.declaration: what the connector declares about the records it writes (JSON text).
+            "connectorDeclaration": {"type": ["string", "null"]},
             "vectorMembershipBackfillAfterKey": {"type": ["string", "null"]},
+            # The version-time runner's scan cursor, its end, and the connector drained once.
+            "versionTimeMarkAfterKey": {"type": ["string", "null"]},
+            "versionTimeMarkDone": {"type": "boolean"},
+            "versionTimeBackfilled": {"type": "boolean"},
             "vectorMembershipBackfillFailures": {"type": ["integer", "null"]},
             "vectorMembershipBackfillAttempts": {"type": ["integer", "null"]},
             "vectorMembershipBackfillVrids": {"type": ["integer", "null"]},
@@ -379,9 +418,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 10
+APP_SCHEMA_GENERATION = 20
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -426,6 +465,16 @@ record_schema = {
             "uploadSourceCreatedAtTimestamp": {"type": ["number", "null"]},
             "uploadSourceLastModifiedTimestamp": {"type": ["number", "null"]},
             "uploadSourceTimestampOrigin": {"type": "string", "pattern": "^[a-z_]{1,32}$"},
+            # The source's time for the content version held, the externalRevisionId it was read for, and the marker of
+            # a read still owed (app.models.source_dates). Null removes them.
+            "sourceVersionTimestamp": {"type": ["number", "null"]},
+            "sourceVersionRevisionId": {"type": ["string", "null"]},
+            "sourceVersionPendingAt": {"type": ["number", "null"]},
+            # Knowledge-base uploads: a day the uploader stated (epoch ms at 00:00 UTC of the day, so a multiple of a day),
+            # who stated it, and through a person or an app.
+            "statedDocumentTimestamp": {"type": ["number", "null"], "multipleOf": 86400000},
+            "statedDocumentDateBy": {"type": ["string", "null"]},
+            "statedDocumentDateVia": {"enum": ["user", "app", None]},
             "isDeleted": {"type": "boolean", "default": False},
             "isArchived": {"type": "boolean", "default": False},
             "isVLMOcrProcessed": {"type": ["boolean", "null"], "default": False},
@@ -444,6 +493,11 @@ record_schema = {
             "purgeLastFailedAt": {"type": ["number", "null"]},
             # The source id a trashed record gave up when a live record moved onto it.
             "trashedExternalRecordId": {"type": ["string", "null"]},
+            # Link keys (internal; never returned by the API): digests of where the record lives and what it refers
+            # to, and the flag a key probe that could not finish inline sets on the record its referrers point at.
+            "linkKeysDigest": {"type": ["string", "null"]},
+            "linkRefsDigest": {"type": ["string", "null"]},
+            "linksJoinPending": {"type": ["boolean", "null"]},
             # When a restore brought the record back; see RESTORED_AT_FIELD.
             "restoredAtTimestamp": {"type": ["number", "null"]},
             "processingStartedAt": {"type": ["number", "null"]},
@@ -539,9 +593,30 @@ record_schema = {
             # Names the life of the vertex: minted at insert, changed only by a restore from the trash.
             "incarnationId": {"type": ["string", "null"]},
             "previewRenderable": {"type": ["boolean", "null"], "default": True},
-            # Record.source_attributes: the source's own fields, as JSON text keyed by attribute catalog key. Accepted by
-            # this release; written only with entities.SOURCE_ATTRIBUTES_WRITE, which is off.
+            # Claims (app/modules/attributes/claims.py): JSON text, written only by the claim writers under attrRev.
             "sourceAttributes": {"type": ["string", "null"]},
+            "extractedAttributes": {"type": ["string", "null"]},
+            "valuesAsOf": {"type": ["string", "null"]},
+            # The source's own version stamp (epoch ms), written by the connector with the core fields.
+            "sourceVersion": {"type": ["number", "null"]},
+            # Whether the content is live at its source (app/models/content_state.py). A pattern, not an enum, as above.
+            "contentState": {"type": ["string", "null"], "pattern": "^[a-z_]{1,32}$"},
+            # Set by the store on every write (computed values, app/services/graph_db/attr_rev.py).
+            "attrRev": {"type": ["number", "null"]},
+            "changedAt": {"type": ["number", "null"]},
+            # Resolved values (attr_rev.RESOLVED_VALUE_PROPERTIES): Neo4j keeps them on the record node, so a record read
+            # and written back carries them; ArangoDB and PostgreSQL keep them outside the record document.
+            "rv_kw": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_nk": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_nv": {"type": ["array", "null"], "items": {"type": "number"}},
+            "rv_dk": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_dv": {"type": ["array", "null"], "items": {"type": "number"}},
+            "rv_unknown": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_draft": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_extracted": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rv_corrected": {"type": ["array", "null"], "items": {"type": "string"}},
+            "rvFence": {"type": ["number", "null"]},
+            "rvHash": {"type": ["string", "null"]},
             "isShared": {"type": ["boolean", "null"], "default": False},
             "isDependentNode": {"type": "boolean", "default": False},
             "parentNodeId": {"type": ["string", "null"], "default": None},
@@ -604,6 +679,8 @@ record_schema = {
             # The virtual record the record is indexing a replacement copy into; it keeps serving `virtualRecordId` until the
             # copy commits, and the field is removed (never null) by the commit and by every other end of the run.
             "pendingVirtualRecordId": {"type": ["string", "null"]},
+            # The externalRevisionId the indexed copy was built from, read before its download; an update at that revision is skipped.
+            "indexedRevisionId": {"type": ["string", "null"]},
             "embedVrid": {"type": ["string", "null"]},
             "embedRev": {"type": ["string", "null"]},
             "embedKey": {"type": ["string", "null"]},
@@ -616,6 +693,9 @@ record_schema = {
             "embedSeconds": {"type": ["number", "null"]},
             "embedUncounted": {"type": ["number", "null"]},
             "embedDone": {"type": ["number", "null"]},
+            # Only while an artifact's record is PENDING_RECONCILE: the run that wrote the version the marker carries ("" for
+            # none), for the repair's bookkeeping entry; cleared with the marker.
+            "pendingVersionRunId": {"type": ["string", "null"]},
         },
         "required": [
             "recordName",
@@ -634,7 +714,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 17
+RECORD_SCHEMA_GENERATION = 24
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -665,6 +745,9 @@ stage_state_schema = {
             "priority": {"type": "string"},
             "trigger": {"type": "string"},
             "force": {"type": "boolean"},
+            # The forced request of the last claim, and the latest ones a run has answered.
+            "forceId": {"type": ["string", "null"]},
+            "forceAnswered": {"type": "array", "items": {"type": "string"}},
             "mimeType": {"type": ["string", "null"]},
             "textDigest": {"type": "string"},
             "blocksDigest": {"type": "string"},
@@ -680,6 +763,9 @@ stage_state_schema = {
             "workerId": {"type": ["string", "null"]},
             "reason": {"type": ["string", "null"]},
             "output": {"type": ["string", "null"]},
+            # What a paused run already had when the pause budget could not keep it, and the fingerprint it is valid for.
+            "pausedOutput": {"type": ["string", "null"]},
+            "pausedFingerprint": {"type": ["string", "null"]},
             # The stage ended STALE: its revision moved on, so followers redrive it.
             "superseded": {"type": ["boolean", "null"]},
             # Followers still owe the copies of this terminal state; progress of that chain.
@@ -1040,6 +1126,8 @@ code_file_record_schema={
             # type_definition | generated -- see parsers/code_parser/file_role.py
             "fileRole": {"type": ["string", "null"]},
             "commitSha": {"type": ["string", "null"]},
+            # Set by a connector that found the file over its download limit without reading it; every write replaces it.
+            "sourceOverSizeLimit": {"type": ["boolean", "null"]},
             # The record's connector and record group, copied from it, so a path is looked up within one repo.
             "connectorId": {"type": ["string", "null"]},
             "recordGroupId": {"type": ["string", "null"]},
@@ -1285,6 +1373,8 @@ record_group_schema = {
             "connectorId": {"type": ["string", "null"]},
             "parentExternalGroupId": {"type": ["string", "null"]},
             "webUrl": {"type": ["string", "null"]},
+            # The group's webUrl is not to be shown (an object-store console link).
+            "hideWeburl": {"type": ["boolean", "null"], "default": False},
             "createdBy":{"type": ["string", "null"]},
             "deletedByUserId":{"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},
@@ -1296,6 +1386,10 @@ record_group_schema = {
             "sourceLastModifiedTimestamp": {"type": ["number", "null"]},
             # Code repository groups: the commit the git connector last synced the repo to.
             "lastSyncedCommit": {"type": ["string", "null"]},
+            # Claims of a group or connector subject: accepted, not yet written.
+            "sourceAttributes": {"type": ["string", "null"]},
+            "attrRev": {"type": ["number", "null"]},
+            "changedAt": {"type": ["number", "null"]},
         },
         "required": [
             "groupName",
@@ -1312,7 +1406,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 1
+RECORD_GROUP_SCHEMA_GENERATION = 4
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {
@@ -2077,6 +2171,8 @@ agent_skills_schema = {
             "resourceSizes": {"type": "array", "items": {"type": "number"}},
             "resourceSha256": {"type": "array", "items": {"type": "string"}},
             "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # A warning per file ("" for none), index-aligned with `resourcePaths`; absent on older documents.
+            "resourceWarnings": {"type": "array", "items": {"type": "string"}},
             # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             # Legacy nested {path: content} map from before the parallel-array
@@ -2100,9 +2196,13 @@ agent_skills_schema = {
             "invocationUser": {"type": "boolean"},
             "invocationModel": {"type": "boolean"},
             "commandArguments": {"type": ["string", "null"]},
-            # Sharing (SLASH1 S4): absent is personal; `teamId` names the team of a team skill.
+            # Sharing (SLASH1 S4): absent is personal; `teamId` names the team of a team skill. Written before shares
+            # had roles; a skill with `shares` holds "personal" here.
             "scope": {"type": "string", "enum": ["personal", "team", "org"]},
             "teamId": {"type": ["string", "null"]},
+            # Who it is shared with: `user:<user key>:<role>`, `team:<team key>:<role>` or `org::<role>`, role
+            # `editor` or `viewer` (`graph_store.SkillShare`).
+            "shares": {"type": "array", "items": {"type": "string"}},
             # The author was erased and the skill passed to the org (`createdBy` is then null).
             "authorFormer": {"type": "boolean"},
             # The conversations whose runs wrote its content (FOLLOWUPS1-1): erasing one erases the skill.
@@ -2175,6 +2275,8 @@ agent_skill_versions_schema = {
             "resourceSizes": {"type": "array", "items": {"type": "number"}},
             "resourceSha256": {"type": "array", "items": {"type": "string"}},
             "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # A warning per file ("" for none), index-aligned with `resourcePaths`; absent on older documents.
+            "resourceWarnings": {"type": "array", "items": {"type": "string"}},
             # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             "resources": {"type": "object"},
@@ -2184,6 +2286,7 @@ agent_skill_versions_schema = {
             # The revised skill's author and scope as archived, so an erased author's revisions are found after a delete.
             "createdBy": {"type": ["string", "null"]},
             "scope": {"type": "string"},
+            "shares": {"type": "array", "items": {"type": "string"}},
             # The archived state's own updatedAtTimestamp: a version superseded in more than one state (a resource
             # write keeps the version) has a row per state, and readers take the latest.
             "stateUpdatedAtTimestamp": {"type": "number"},
@@ -2200,7 +2303,7 @@ agent_skill_versions_schema = {
 
 # Raised by one with every change to ``agent_skills_schema`` or ``agent_skill_versions_schema``; applied as
 # ``RECORD_SCHEMA_GENERATION`` is, so an older start that put its schema back is repaired by a newer process's poll.
-AGENT_SKILLS_SCHEMA_GENERATION = 3
+AGENT_SKILLS_SCHEMA_GENERATION = 4
 agent_skills_schema["rule"]["$comment"] = f"pipeshub-agent-skills-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
 agent_skill_versions_schema["rule"]["$comment"] = (
     f"pipeshub-agent-skill-versions-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"

@@ -63,6 +63,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/metricsCollection/toggle:
     put:
       tags:
@@ -150,6 +152,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -159,6 +163,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/metricsCollection/pushInterval:
     patch:
       tags:
@@ -223,6 +229,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -232,6 +240,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/metricsCollection/serverUrl:
     patch:
       tags:
@@ -311,6 +321,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -320,6 +332,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 components:
   schemas:
     MetricsCollectionConfig:

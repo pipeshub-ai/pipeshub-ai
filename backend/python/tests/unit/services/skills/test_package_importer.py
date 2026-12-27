@@ -102,7 +102,7 @@ class TestPreviewUpload:
         assert preview.name == "pdf-extractor"
         assert preview.resources == {"scripts/run.py": "print('hi')"}
 
-    def test_binary_resource_skipped_with_warning(self) -> None:
+    def test_binary_resource_refused_naming_it_and_saying_why(self) -> None:
         data = _make_zip({
             "SKILL.md": _VALID_SKILL_MD.encode(),
             "assets/logo.png": b"\x89PNG\r\n\x1a\n\x00\x01\x02\xff\xfe",
@@ -113,7 +113,7 @@ class TestPreviewUpload:
             preview = importer.preview_upload("archive.zip", data)
         assert preview.resources == {}
         assert preview.skipped_binary_resources == ["assets/logo.png"]
-        assert any("binary" in w for w in preview.warnings)
+        assert preview.refused == {"assets/logo.png": "assets/logo.png: Only text files can be added to a skill."}
 
     def test_root_level_file_outside_scripts_references_assets_is_kept(self) -> None:
         """agentskills.io allows "any additional files or directories" — a
@@ -156,6 +156,8 @@ class TestPreviewUpload:
         importer = SkillPackageImporter()
         preview = importer.preview_upload("archive.zip", data)
         assert preview.resources == {"assets/ok.txt": "kept"}
+        assert list(preview.refused) == [too_long]
+        assert preview.refused[too_long].startswith(f"{too_long}: a skill can't hold a file at this path")
 
     def test_resources_exceeding_the_total_byte_budget_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Each file stays under the per-file cap; the SUM crosses the
@@ -194,16 +196,17 @@ class TestPreviewUpload:
         with pytest.raises(PackageImportError, match="SKILL.md total"):
             importer.preview_upload("archive.zip", _make_zip({"SKILL.md": skill_md, "assets/a.txt": fits + b"x"}))
 
-    def test_a_skipped_unsafe_path_is_named_in_the_warnings_escaped(self) -> None:
+    def test_a_refused_unsafe_path_is_named_escaped(self) -> None:
         """AP-63: a path the skill can't hold is skipped, and the person is told which, with its control or bidi
         characters escaped rather than rendered."""
         bidi = "assets/‮txt.exe"
         data = _make_zip({"SKILL.md": _VALID_SKILL_MD.encode(), bidi: b"x", "assets/ok.txt": b"kept"})
         preview = SkillPackageImporter().preview_upload("archive.zip", data)
         assert preview.resources == {"assets/ok.txt": "kept"}
-        (warning,) = [w for w in preview.warnings if "can't hold" in w]
-        assert "\\u202e" in warning
-        assert "‮" not in warning
+        (reason,) = preview.refused.values()
+        assert "can't hold" in reason
+        assert "\\u202e" in reason
+        assert "‮" not in reason
 
     def test_missing_skill_md_raises(self) -> None:
         data = _make_zip({"README.md": b"no skill here"})

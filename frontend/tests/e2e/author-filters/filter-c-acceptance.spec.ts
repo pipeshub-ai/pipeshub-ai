@@ -32,7 +32,7 @@ const STR = {
   title: 'Answer only from',
   field: 'Search people',
   tooltip: 'Filters: answer only from the people and dates you choose',
-  minChars: 'Type at least 2 letters to find people.',
+  minChars: 'Type at least 3 letters to find people.',
   peopleNone: 'No people match. Type more of the name.',
   peopleError: "Couldn't load people.",
   clearAll: 'Clear all',

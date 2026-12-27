@@ -140,9 +140,9 @@ async def test_licensed_outlook_grants_the_group_its_mailbox() -> None:
 @pytest.mark.asyncio
 async def test_licensed_outlook_still_reads_group_members() -> None:
     connector = _connector(OutlookPermissionsMixin, gated=False)
-    connector.external_users_client.groups_list_transitive_members = AsyncMock(
-        return_value=MagicMock(success=True, data=MagicMock(value=["member"], odata_next_link=None)),
-    )
+    # Read with the Graph client itself, so a refusal raises Microsoft's own error.
+    members = connector.external_users_client.client.groups.by_group_id.return_value.transitive_members
+    members.get = AsyncMock(return_value=MagicMock(value=["member"], odata_next_link=None))
 
     assert await connector._get_group_members("group-1") == ["member"]
 

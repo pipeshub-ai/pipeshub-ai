@@ -97,6 +97,24 @@ describe('PostgreSQL session list statements', () => {
     expect(text).to.not.match(/\bOR s\.user_id/)
   })
 
+  it('reads a caller’s own section of a project by the owned way alone: no membership or shared project holds a private chat', () => {
+    const own = { ...base({ accessibleProjectIds: [P], projectFilter: { kind: 'project', id: P } }), section: 'own' } as SessionListQuery
+    const page = pageStatement(own, true) as { text: string; values: unknown[] }
+    expect(page.text).to.not.match(/UNION ALL|chat_session_members w|LATERAL/)
+    parametersMatch(page.text, page.values)
+    const count = countStatement(own)
+    expect(count.text).to.not.match(/UNION|chat_session_members w|unnest/)
+    parametersMatch(count.text, count.values)
+    // The shared section keeps every way: the caller's own shared chats, their memberships and the project's chats.
+    const shared = (pageStatement({ ...own, section: 'shared' } as SessionListQuery, true) as { text: string }).text
+    expect(shared.match(/UNION ALL/g)).to.have.length(2)
+    // Its owned way names the caller's shared or project-readable chats, so it reads their index, not every own chat.
+    const ownedWay = "s.user_id = $2::text AND (s.is_shared OR s.project_visibility = 'project') ORDER BY"
+    expect(shared).to.include(ownedWay)
+    expect(countStatement({ ...own, section: 'shared' } as SessionListQuery).text).to.include(ownedWay.replace(' ORDER BY', ''))
+    expect(page.text).to.not.include('s.is_shared OR')
+  })
+
   it('keeps the document store’s order: missing first when ascending, last when descending, the id breaks ties in the sort direction', () => {
     const text = (pageStatement(base({ sort: { title: 1 } }), true) as { text: string }).text
     expect(text).to.include('title ASC NULLS FIRST, d.id ASC')
@@ -177,8 +195,9 @@ describe('PostgreSQL conversation row shapes', () => {
     expect(f.source).to.equal('user')
     expect(f.categories).to.deep.equal([])
     expect(f.timestamp).to.be.a('number')
-    const meta = storedCitationMetadata({ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: O, recordId: 'r', bounding_box: [{ x: 1, y: 2 }] } as never })
+    const meta = storedCitationMetadata({ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: O, recordId: 'r', slideNumber: 5, bounding_box: [{ x: 1, y: 2 }] } as never })
     expect(meta.recordVersion).to.equal(0)
+    expect(meta.slideNumber).to.equal(5)
     expect(meta.previewRenderable).to.equal(true)
     expect((meta.bounding_box as Array<{ _id: string }>)[0]?._id).to.match(/^[0-9a-f]{24}$/)
   })

@@ -6,6 +6,9 @@ const AVAILABLE_FLAGS_URL = `${BASE}/feature-flags/available`;
 
 const BYTES_PER_MB = 1024 * 1024;
 
+/** The largest upload limit the settings API takes (1 GB). */
+export const MAX_FILE_SIZE_LIMIT_MB = 1024;
+
 // ========================================
 // Types
 // ========================================
@@ -66,6 +69,8 @@ export interface AvailableFlag {
   requiresAgentHarness?: boolean;
   /** A feature in beta, whatever it needs (Scheduled runs, ADR-SCH-02): Labs marks it Beta. */
   beta?: boolean;
+  /** Why this install cannot serve the feature; its switch is off and locked. */
+  unavailableReason?: string;
 }
 
 export interface AvailableFlagsResponse {
@@ -106,9 +111,10 @@ export const LabsApi = {
     return data;
   },
 
-  /** POST /platform/settings — records only what is sent */
-  async saveSettings(changes: PlatformSettingsChanges): Promise<SaveWarning[]> {
-    const response = await apiClient.post(SETTINGS_URL, changes, { suppressErrorToast: true });
+  /** POST /platform/settings — records only what is sent. `replaceUnreadable` overwrites settings that cannot be read. */
+  async saveSettings(changes: PlatformSettingsChanges, replaceUnreadable = false): Promise<SaveWarning[]> {
+    const body = replaceUnreadable ? { ...changes, replaceUnreadable: true } : changes;
+    const response = await apiClient.post(SETTINGS_URL, body, { suppressErrorToast: true });
     return readSaveWarnings(response?.data);
   },
 

@@ -23,6 +23,7 @@ from app.connectors.core.base.token_service.toolset_token_refresh_service import
 )
 from app.connectors.core.registry.auth_builder import OAuthConfig, OAuthScopeType
 from app.utils.oauth_config import get_oauth_config
+from tests.support.config_double import bridge_cas
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -162,11 +163,13 @@ class TestStartStop:
     async def test_start_creates_periodic_and_cleanup_tasks(self):
         svc = _make_service()
         svc._refresh_all_tokens = AsyncMock()
-        created_tasks = []
-        with patch("app.connectors.core.base.token_service.toolset_token_refresh_service.spawn_detached", side_effect=lambda c: created_tasks.append(c)):
-            await svc.start()
-        # Should have created 2 tasks: periodic_refresh_check and cleanup_old_locks
-        assert len(created_tasks) == 2
+        svc._periodic_refresh_check = AsyncMock()
+        svc._cleanup_old_locks = AsyncMock()
+        await svc.start()
+        assert len(svc._background_tasks) == 2  # the first scan start() waited for is no longer tracked
+        await asyncio.gather(*svc._background_tasks)
+        svc._periodic_refresh_check.assert_awaited_once()
+        svc._cleanup_old_locks.assert_awaited_once()
 
     async def test_stop(self):
         svc = _make_service()
@@ -1302,10 +1305,11 @@ class TestPerformTokenRefresh:
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token(access_token="at_new", refresh_token="rt_new")
@@ -1344,6 +1348,7 @@ class TestPerformTokenRefresh:
         # Read at the start of the refresh, then gone by the time the new token is stored.
         cs.get_config = AsyncMock(side_effect=[config, None])
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
             "clientId": "cid", "clientSecret": "csecret", "tokenUrl": "https://token.example.com",
@@ -1369,11 +1374,12 @@ class TestPerformTokenRefresh:
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         # First set_config returns False, second returns True
         cs.set_config = AsyncMock(side_effect=[False, True])
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1405,10 +1411,11 @@ class TestPerformTokenRefresh:
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         cs.set_config = AsyncMock(return_value=False)  # Always fails
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1444,6 +1451,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(side_effect=[Exception("etcd write error"), True])
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1479,6 +1487,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1513,6 +1522,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -2662,6 +2672,7 @@ class TestPersonalRefreshEndToEnd:
 
         cs.get_config = AsyncMock(side_effect=_get_config)
         cs.set_config = AsyncMock(side_effect=_set_config)
+        bridge_cas(cs)
         svc = _make_service(cs)
         new_token = _make_token(access_token="new_at", refresh_token="rt")
 

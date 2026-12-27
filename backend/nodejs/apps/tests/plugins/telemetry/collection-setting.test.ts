@@ -5,14 +5,32 @@ import {
   applyStoredCollectionSetting,
   watchStoredCollectionSetting,
 } from '../../../src/plugins/telemetry/collection-setting';
+import { SecretUnavailable } from '../../../src/libs/errors/encryption.errors';
 import { METRICS_CONSENT_DEFAULT } from '../../../src/edition';
 import type { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
+import { configPaths } from '../../../src/modules/configuration_manager/paths/paths';
 import type { Logger } from '../../../src/libs/services/logger.service';
 
+// The setting is read through the cipher; the values below are plaintext, which is still read until the startup
+// re-encryption's marker says it has run, so that marker is absent here.
+const settingOnly =
+  (get: () => Promise<string | null>) =>
+  async (key: string): Promise<string | null> =>
+    key === configPaths.metricsCollection ? get() : null;
+
 const kvReturning = (get: () => Promise<string | null>): KeyValueStoreService =>
-  ({ get }) as unknown as KeyValueStoreService;
+  ({ get: settingOnly(get) }) as unknown as KeyValueStoreService;
 
 describe('The stored Data Collection setting, without a push plug-in', () => {
+  const savedSecretKey = process.env.SECRET_KEY;
+  before(() => {
+    process.env.SECRET_KEY =
+      savedSecretKey ?? 'b38198beda1f029bb69bcae4b605266eaff37f11f4192377c2e4b1bda4627edb';
+  });
+  after(() => {
+    if (savedSecretKey === undefined) delete process.env.SECRET_KEY;
+    else process.env.SECRET_KEY = savedSecretKey;
+  });
   afterEach(() => sinon.restore());
 
   it('applies the stored switch as this process\'s consent', async () => {
@@ -41,6 +59,23 @@ describe('The stored Data Collection setting, without a push plug-in', () => {
     expect(consent.called).to.equal(false);
   });
 
+  for (const [what, stored] of [
+    ['ciphertext no key here opens', `${'0a'.repeat(12)}:${'0b'.repeat(8)}:${'0c'.repeat(16)}`],
+    ['a damaged value', '{"enableMetricCollection":'],
+  ] as const) {
+    it(`${what} throws and leaves the consent as it was, never the edition default`, async () => {
+      const consent = sinon.stub(flagModule, 'setCollectionConsent');
+      let thrown: unknown;
+      try {
+        await applyStoredCollectionSetting(kvReturning(async () => stored));
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).to.be.instanceOf(SecretUnavailable);
+      expect(consent.called).to.equal(false);
+    });
+  }
+
   describe('watching it', () => {
     let clock: sinon.SinonFakeTimers;
     let timer: NodeJS.Timeout | undefined;
@@ -62,7 +97,7 @@ describe('The stored Data Collection setting, without a push plug-in', () => {
       let stored = String(METRICS_CONSENT_DEFAULT);
       const consent = sinon.stub(flagModule, 'setCollectionConsent');
       const kv = {
-        get: async () => JSON.stringify({ enableMetricCollection: stored }),
+        get: settingOnly(async () => JSON.stringify({ enableMetricCollection: stored })),
         watchKey: async () => undefined,
       } as unknown as KeyValueStoreService;
       timer = watchStoredCollectionSetting(kv, logger(), 1_000);
@@ -78,7 +113,7 @@ describe('The stored Data Collection setting, without a push plug-in', () => {
       const consent = sinon.stub(flagModule, 'setCollectionConsent');
       const pending: ((value: string) => void)[] = [];
       const kv = {
-        get: () => new Promise<string>((resolve) => pending.push(resolve)),
+        get: settingOnly(() => new Promise<string>((resolve) => pending.push(resolve))),
         watchKey: async () => undefined,
       } as unknown as KeyValueStoreService;
       timer = watchStoredCollectionSetting(kv, logger(), 1_000);
@@ -97,7 +132,7 @@ describe('The stored Data Collection setting, without a push plug-in', () => {
       const consent = sinon.stub(flagModule, 'setCollectionConsent');
       const pending: ((value: string) => void)[] = [];
       const kv = {
-        get: () => new Promise<string>((resolve) => pending.push(resolve)),
+        get: settingOnly(() => new Promise<string>((resolve) => pending.push(resolve))),
         watchKey: async () => undefined,
       } as unknown as KeyValueStoreService;
       timer = watchStoredCollectionSetting(kv, logger(), 1_000);

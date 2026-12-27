@@ -110,8 +110,9 @@ describe('MongoOrgEraseRepository', () => {
     await new MongoOrgEraseRepository().deleteOrgDocs('o1', new Set());
     const filter = (OutboxEvent.find as sinon.SinonStub).firstCall.args[0];
     const re = new RegExp(filter.orderingKey.$regex);
-    expect(['org:o1', 'user:o1:u1', 'cp:o1'].every((k) => re.test(k))).to.equal(true);
-    expect(['org:o10', 'user:o10:u1', 'user:x:o1', 'cp:o10'].some((k) => re.test(k))).to.equal(false);
+    // A conversation's change rows (`conversation:<org>:<session>`) go with the org too.
+    expect(['org:o1', 'user:o1:u1', 'cp:o1', 'conversation:o1:s1'].every((k) => re.test(k))).to.equal(true);
+    expect(['org:o10', 'user:o10:u1', 'user:x:o1', 'cp:o10', 'conversation:o10:s1', 'conversation:x:o1'].some((k) => re.test(k))).to.equal(false);
   });
 
   it("the control plane's head row of the org (keyed by the org's id) is erased and counted", async () => {

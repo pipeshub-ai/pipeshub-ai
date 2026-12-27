@@ -58,6 +58,13 @@ def _kept(query: str, name: str) -> bool:
     return key in (name_query_key(name_key) if (" " in key or "σ" in key) else name_key)
 
 
+def test_a_query_with_an_ending_is_also_a_files_whole_name() -> None:
+    assert name_query_params("Q3_100%.PDF") == {"kh_search": "q3 100% pdf", "kh_norm": True, "kh_stem": "q3_100%", "kh_ext": "pdf"}
+    assert name_query_params("archive.tar.gz")["kh_stem"] == "archive.tar"
+    for no_ending in ("report", "report.", ".pdf", "v1. final", "a.b c", "a.averylongending"):
+        assert "kh_ext" not in name_query_params(no_ending), no_ending
+
+
 def test_the_name_pattern_finds_every_name_the_listing_search_keeps() -> None:
     """graph.records_by_name finds a name search's candidates by ``name_pattern`` (ILIKE on the node's names); the listing then keeps those whose key holds the
     query's. The pattern must match each kept name in any PostgreSQL locale, or a search would lose rows: names and queries of capitals of other scripts that

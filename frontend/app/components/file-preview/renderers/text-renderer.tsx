@@ -289,6 +289,9 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
               fontSize: '14px',
               lineHeight: '1.5',
               whiteSpace: 'pre-wrap',
+              // Each line runs in the direction of its own first letter, so Arabic or Hebrew starts at the right.
+              unicodeBidi: 'plaintext',
+              textAlign: 'start',
               wordBreak: 'break-word',
               color: 'var(--slate-12)',
             }}

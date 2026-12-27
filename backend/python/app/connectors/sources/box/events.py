@@ -349,7 +349,7 @@ class EventReconciler:
                 self.path, use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
         except Exception as e:
-            error_class.log_failure(self.c.logger, "box.events.marks_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.c.logger, "box.events.marks_read_failed", e, include_error_text=False)
             return False
         value = value if isinstance(value, Mapping) else {}
         marks = value.get("marks")
@@ -382,9 +382,8 @@ class EventReconciler:
                     await self.c.config_service.delete_config(self.path)
                     self._stored = False
                 return True
-            saved = await self.c.config_service.set_config(
-                self.path, {"marks": [m.as_value() for m in self.marks.values()]}, keep_in_cache=False,
-            )
+            stored = {"marks": [m.as_value() for m in self.marks.values()]}
+            saved = await self.c.config_service.update_config(self.path, lambda _current: stored, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.c.logger, "box.events.marks_write_failed", e, include_error_text=False)
             return False
@@ -563,7 +562,7 @@ class EventReconciler:
         try:
             stored = await self.c.raise_seer_marks(wanted, trigger or ("shared_with" if now else "group_joined"))
         except Exception as e:
-            error_class.log_failure(self.c.logger, "box.events.seer_marks_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.c.logger, "box.events.seer_marks_failed", e, include_error_text=False)
             stored = False
         if stored is False:
             # Not stored: the page stays unsaved, so the stream does not move past the event that owed the read.

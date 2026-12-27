@@ -31,6 +31,7 @@ from app.utils.cluster_refresh_lock import (
     TOKEN_REQUEST_TIMEOUT_SECONDS,
     RefreshLockLostError,
 )
+from tests.support.config_double import bridge_cas_class
 
 CONNECTOR_PATH = "/services/connectors/c1/config"
 TOOLSET_PATH = "/services/toolsets/inst-1/user-1"
@@ -59,6 +60,9 @@ class _Store:
 
     async def delete_config(self, key: str) -> bool:
         return self.data.pop(key, None) is not None
+
+
+bridge_cas_class(_Store)
 
 
 def _note_lock_requests(config: _Store) -> asyncio.Event:
@@ -655,6 +659,35 @@ async def test_a_sign_in_keeps_a_settings_change_made_during_its_exchange() -> N
     saved = store.data[CONNECTOR_PATH]
     assert saved["credentials"]["access_token"] == "at-signin"
     assert saved["filters"] == {"sync": {"folders": ["legal"]}}
+
+
+async def test_a_sign_in_stores_its_credentials_fields_in_the_same_write_as_its_tokens() -> None:
+    """An agent's sign-in replaces tokens an admin set and an admin confirmed: the record must never hold the new
+    tokens beside the old ``setByAdmin`` and version, not even between this write and the route's next one."""
+    config = oauth_service.OAuthConfig(client_id="c", client_secret="s", redirect_uri="https://app.example/cb",
+                                       authorize_url="https://idp.example/a", token_url="https://idp.example/t")
+    store = _Store({CONNECTOR_PATH: {
+        "credentials": EXPIRED, "oauth": {"state": "s1"}, "setByAdmin": True, "credentialVersion": "v-old",
+    }})
+    provider = _REAL_PROVIDER(
+        config, store, CONNECTOR_PATH, sign_in_fields={"setByAdmin": False, "credentialVersion": "v-new"},
+    )
+    provider.exchange_code_for_token = AsyncMock(  # type: ignore[method-assign]
+        return_value=OAuthToken(access_token="at-signin", refresh_token="rt-signin", expires_in=3600))
+    writes: list[dict[str, Any]] = []
+    update = store.update_config
+
+    async def recording(key: str, change: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        done = await update(key, change, **kwargs)
+        if key == CONNECTOR_PATH:
+            writes.append(copy.deepcopy(store.data[CONNECTOR_PATH]))
+        return done
+
+    store.update_config = recording  # type: ignore[method-assign]
+    await provider.handle_callback("code-1", "s1")
+
+    (saved,) = [w for w in writes if (w.get("credentials") or {}).get("access_token") == "at-signin"]
+    assert (saved["setByAdmin"], saved["credentialVersion"]) == (False, "v-new")
 
 
 async def test_an_api_action_renewal_keeps_a_client_secret_changed_meanwhile() -> None:

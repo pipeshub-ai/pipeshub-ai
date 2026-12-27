@@ -58,7 +58,7 @@ def jira_token_connector(connectors_api: ConnectorsClient) -> Iterator[CreatedCo
             "authType": "API_TOKEN",
             "config": {
                 "auth": {
-                    "baseUrl": "http://127.0.0.1:1",
+                    "baseUrl": "https://connector-spec-it.atlassian.net",
                     "email": "connector-spec-it@example.com",
                     "apiToken": f"token-{uuid4().hex}",
                 }

@@ -5,11 +5,13 @@ import sinon from 'sinon'
 import mongoose from 'mongoose'
 import jwt from 'jsonwebtoken'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
-import { HttpError } from '../../../../src/libs/errors/http.errors'
+import { ForbiddenError, HttpError } from '../../../../src/libs/errors/http.errors'
+import { withLogMessage } from '../../../../src/libs/errors/base.error'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { logLevelFor } from '../../../../src/libs/utils/error.middleware.utils'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
+import { assertNotLogged } from '../../../helpers/mock-logger'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from '../helpers/admin-refusals'
@@ -17,6 +19,7 @@ import { CONVERSATION_ID_HEADER, nonStreamingRunDeadlineMs } from '../../../../s
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { RedactedRecord } from '../../../../src/modules/enterprise_search/schema/redacted.record.schema'
 import { setUserRepository } from '../../../../src/libs/repositories/user'
 import { setSlackIdentityLinksForTests } from '../../../../src/modules/configuration_manager/slack-identity/slack-linked-account'
 import {
@@ -205,7 +208,7 @@ describe('es_controller non-streaming chat routes', () => {
         const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Read but not cited.', { sourcesRead: read })))
 
         expect(r.next.called, String(r.error()?.message)).to.be.false
-        expect(r.messages().at(-1)?.sourcesRead).to.deep.equal(read)
+        expect(r.messages().at(-1)?.sourcesRead).to.deep.equal({ ...read, memories: false })
         expect(JSON.stringify(r.res.jsonBody)).to.not.include('sourcesRead')
       })
 
@@ -271,6 +274,19 @@ describe('es_controller non-streaming chat routes', () => {
           expect(JSON.stringify(stored)).to.not.contain('An older answer.')
           expect(stored.some((m) => m.answerHidden !== undefined)).to.equal(true)
           expect(stored.some((m) => m.content === 'A fresh answer.' && m.answerHidden === undefined)).to.equal(true)
+        })
+
+        it('leaves out an earlier answer that names no source once a record its run read is closed to the asker', async () => {
+          sinon.stub(RedactedRecord, 'find').returns({ lean: async () => [] } as never)
+          const r = await run(flow, (ai, store) => {
+            const earlier = store.messages.find((m) => m.get('messageType') === 'bot_response')
+            earlier?.set('sourcesRead', { recordIds: ['rec-read'], complete: true })
+            ai.reply(/\/chat\/records\/access$/, 200, { accessible: [], accessibleUrls: [] })
+            ai.reply(exactPath(flow.aiPath), 200, answer('A fresh answer.'))
+          })
+          expect(r.next.called, String(r.error()?.message)).to.be.false
+          const sent = r.ai.calls.find((c) => c.url.endsWith(flow.aiPath))!.body.previousConversations as Array<{ content: string }>
+          expect(sent.map((turn) => turn.content)).to.deep.equal(['What changed in the release?', ''])
         })
       }
 
@@ -779,7 +795,7 @@ describe('es_controller non-streaming chat routes', () => {
         expect(next.called, String(next.firstCall?.args[0]?.message)).to.equal(false)
         return res
       }
-      ai.reply(exactPath('/api/v1/chat'), 200, answer('A1', { referenceData: [{ name: 'Alpha plan', id: 'a1', type: 'record', app: 'drive' }] }))
+      ai.reply(exactPath('/api/v1/chat'), 200, answer('A1', { referenceData: [{ name: 'Alpha plan', id: 'a1', type: 'record', app: 'drive' }], sourcesRead: { recordIds: [], complete: true } }))
       const first = await send(controller.createConversation(appConfig, turnDeps()) as Handler, {}, 'Q1')
       const conversationId = first.headers[CONVERSATION_ID_HEADER.toLowerCase()]!
       ai.resetReplies()
@@ -963,6 +979,77 @@ describe('es_controller non-streaming chat routes', () => {
       expect(r.store.writes).to.deep.equal([])
     })
   })
+})
+
+describe('a non-streaming turn refused with a message written for the reader', () => {
+  beforeEach(() => registerAppUpstreams(appConfig))
+  afterEach(() => {
+    registerUpstreams({})
+    sinon.restore()
+  })
+
+  for (const agent of [false, true]) {
+    it(`${agent ? 'agent' : 'chat'}: the turn's own failure line logs the refusal's log sentence, never the reader's`, async () => {
+      const refusal = withLogMessage(new ForbiddenError('Carol Reader is not in Launch Plan.'), 'Refused people who are not in the project')
+      const feed = { historyBefore: () => Promise.reject(refusal) }
+      const handler = agent
+        ? behindGuard(realGuards(), 'send', controller.addMessageToAgentConversation(appConfig, turnDeps({ feed })) as never, 'agent')
+        : behindGuard(realGuards(), 'send', controller.addMessage(appConfig, turnDeps({ feed })) as never)
+      const store = new InMemoryChatStore()
+      const ai = new FakeAIBackend()
+      store.install()
+      ai.install()
+      const { session } = seedConversation(store, agent)
+      const next = sinon.stub()
+      const req = {
+        headers: { authorization: 'Bearer user-token' },
+        params: { conversationId: String(session._id), ...(agent && { agentKey: AGENT_KEY }) },
+        body: { query: 'What changed in the release?' },
+        query: {},
+        user: { userId: OWNER, orgId: ORG, email: 'owner@example.com' },
+        context: { requestId: 'req-non-stream' },
+      }
+      const records = captureLogRecords()
+      const requestId = newRequestId('non-stream-refusal')
+      await inRequestContext(requestId, () => (handler as Handler)(req as never, new FakeSSEResponse() as never, next as never))
+
+      expect(next.firstCall?.args[0], 'the reader is answered with the refusal itself').to.equal(refusal)
+      const line = recordsOf(records, requestId).filter((r) => r.message === 'Non-streaming chat turn failed')
+      expect(line.map((r) => r.metadata?.error)).to.deep.equal(['Refused people who are not in the project'])
+      const requestLines = sinon.stub()
+      for (const record of recordsOf(records, requestId)) requestLines(record)
+      assertNotLogged({ info: requestLines }, 'Carol', 'Reader', 'Launch Plan')
+    })
+
+    it(`${agent ? 'agent' : 'chat'}: an ordinary error with no log sentence keeps its own message in that line`, async () => {
+      const refusal = new ForbiddenError('You can no longer send in this chat.')
+      const feed = { historyBefore: () => Promise.reject(refusal) }
+      const handler = agent
+        ? behindGuard(realGuards(), 'send', controller.addMessageToAgentConversation(appConfig, turnDeps({ feed })) as never, 'agent')
+        : behindGuard(realGuards(), 'send', controller.addMessage(appConfig, turnDeps({ feed })) as never)
+      const store = new InMemoryChatStore()
+      const ai = new FakeAIBackend()
+      store.install()
+      ai.install()
+      const { session } = seedConversation(store, agent)
+      const next = sinon.stub()
+      const req = {
+        headers: { authorization: 'Bearer user-token' },
+        params: { conversationId: String(session._id), ...(agent && { agentKey: AGENT_KEY }) },
+        body: { query: 'What changed in the release?' },
+        query: {},
+        user: { userId: OWNER, orgId: ORG, email: 'owner@example.com' },
+        context: { requestId: 'req-non-stream' },
+      }
+      const records = captureLogRecords()
+      const requestId = newRequestId('non-stream-plain-refusal')
+      await inRequestContext(requestId, () => (handler as Handler)(req as never, new FakeSSEResponse() as never, next as never))
+
+      expect(next.firstCall?.args[0]).to.equal(refusal)
+      const line = recordsOf(records, requestId).filter((r) => r.message === 'Non-streaming chat turn failed')
+      expect(line.map((r) => r.metadata?.error)).to.deep.equal(['You can no longer send in this chat.'])
+    })
+  }
 })
 
 describe('nonStreamingRunDeadlineMs', () => {

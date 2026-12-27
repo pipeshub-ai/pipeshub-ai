@@ -1,5 +1,6 @@
 'use client';
 
+import { StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import type { TFunction } from 'i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Callout, Checkbox, Flex, Switch, Text } from '@radix-ui/themes';
@@ -181,6 +182,7 @@ const PUBLIC_CONFIG_KEYS = new Set([
   'modelFriendlyName',
   'dimensions',
   'defaultReasoningEffort',
+  'authMethod',
 ]);
 
 /**
@@ -217,6 +219,28 @@ function findHiddenCredentialFields(
           !(name in configured),
       )
   );
+}
+
+/** The fields the form asks for, given what is chosen in it: a choice not made yet counts as its default. */
+export function fieldsInUse(
+  fields: AIModelProviderField[],
+  values: Record<string, unknown>,
+): AIModelProviderField[] {
+  return fields.filter((field) => {
+    if (!field.showWhen) return true;
+    const { field: name, equals } = field.showWhen;
+    const chosen = values[name] || fields.find((f) => f.name === name)?.defaultValue;
+    return String(chosen ?? '') === equals;
+  });
+}
+
+/** Whether saving with the chosen sign-in removes a stored secret: a key field it hides. */
+export function signInDropsSavedKey(
+  fields: AIModelProviderField[],
+  values: Record<string, unknown>,
+): boolean {
+  const inUse = fieldsInUse(fields, values);
+  return fields.some((field) => field.isSecret && field.showWhen && !inUse.includes(field));
 }
 
 function isFieldValueSatisfied(field: AIModelProviderField, value: unknown): boolean {
@@ -298,6 +322,12 @@ interface ModelConfigDialogProps {
    * always first-time setup) preserve the first-model-auto-defaults behavior.
    */
   existingModelsCount?: number;
+  /**
+   * Explicit recovery of AI models that are stored but cannot be read (add mode only): every secret field of the
+   * provider is required and starts empty, and the save is sent as `replaceUnreadable: true`. The server then replaces
+   * the unreadable settings with this model alone (admin sessions only, audited).
+   */
+  replaceUnreadable?: boolean;
   onClose: () => void;
   onSaved: (result: ModelConfigSaveResult) => void;
 }
@@ -309,6 +339,7 @@ export function ModelConfigDialog({
   capability,
   editModel,
   existingModelsCount = 0,
+  replaceUnreadable = false,
   onClose,
   onSaved,
 }: ModelConfigDialogProps) {
@@ -381,6 +412,9 @@ export function ModelConfigDialog({
     const capFields = (provider.fields[capability] ?? []).filter(
       (f) => !f.name.startsWith(IDENTITY_FORWARDING_FIELD_PREFIX),
     );
+    // A replacement starts empty and asks what the provider registry marks required, which is what the server's
+    // replacement table is derived from: a required secret is typed again, an optional one (bedrock's keys, since an
+    // IAM role works) stays optional.
     setFields(capFields as AIModelProviderField[]);
     setPicked([]);
     setDefaultModelId(null);
@@ -440,7 +474,7 @@ export function ModelConfigDialog({
       if (takesRateLimit(provider, capability)) defaults[RATE_LIMIT_FIELD] = EMPTY_RATE_LIMIT_DRAFT;
       setValues(defaults);
     }
-  }, [open, provider, capability, mode, editModel, resetDiscoveryState, resetBatch]);
+  }, [open, provider, capability, mode, editModel, replaceUnreadable, resetDiscoveryState, resetBatch]);
 
   const hiddenCredentials = useMemo(
     () => findHiddenCredentialFields(mode, editModel, fields),
@@ -591,7 +625,8 @@ export function ModelConfigDialog({
       // returns it, and if the user touches it and clears it that is an explicit
       // clear which must reach the backend as "" — not get rejected here before the
       // update loop below can send it.
-      const missingRequiredFiles = fields.filter((f) => {
+      const inUse = fieldsInUse(fields, values);
+      const missingRequiredFiles = inUse.filter((f) => {
         const field = f as AIModelProviderField;
         if (hiddenCredentials.has(field.name)) {
           return false;
@@ -625,6 +660,11 @@ export function ModelConfigDialog({
         } else {
           configuration[key] = val;
         }
+      }
+
+      // Choosing to sign in without a key removes the saved one: a blank value clears it.
+      for (const field of fields) {
+        if (field.isSecret && !inUse.includes(field)) configuration[field.name] = '';
       }
 
       Object.assign(configuration, rateLimitConfiguration());
@@ -677,6 +717,7 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: shouldAutoDefault,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
+          ...(replaceUnreadable ? { replaceUnreadable: true } : {}),
           ...(local ? { locality: 'local' as const } : {}),
         });
       } else if (editModel) {
@@ -807,7 +848,7 @@ export function ModelConfigDialog({
       (fields.length === 0
         ? true
         : allRequiredFieldsValid(
-            perModelMode ? fields.filter((field) => !perModelFieldNames.has(field.name)) : fields,
+            fieldsInUse(fields, values).filter((field) => !perModelMode || !perModelFieldNames.has(field.name)),
             values,
             hiddenCredentials,
           )),
@@ -970,9 +1011,14 @@ export function ModelConfigDialog({
   const listingFields = provider?.discovery?.requiredFields ?? [];
   // An endpoint answers with the key when it has one, but discovery does not require the
   // key because only some capabilities do. Wait for it where this form requires it.
-  const apiKeyField = listingFields.includes('endpoint') ? fields.find((f) => f.name === 'apiKey') : undefined;
-  const requiredFields = apiKeyField?.required ? [...listingFields, 'apiKey'] : listingFields;
-  const credentialKey = [...requiredFields, ...DISCOVERY_SCOPE_FIELDS, ...(apiKeyField ? ['apiKey'] : [])]
+  const apiKeyField = listingFields.includes('endpoint')
+    ? fieldsInUse(fields, values).find((f) => f.name === 'apiKey')
+    : undefined;
+  // A provider that lists with its key needs none when the chosen sign-in takes none.
+  const keyNotAsked = fields.some((f) => f.name === 'apiKey') && !fieldsInUse(fields, values).some((f) => f.name === 'apiKey');
+  const askedFields = keyNotAsked ? listingFields.filter((name) => name !== 'apiKey') : listingFields;
+  const requiredFields = apiKeyField?.required ? [...askedFields, 'apiKey'] : askedFields;
+  const credentialKey = [...requiredFields, 'authMethod', ...DISCOVERY_SCOPE_FIELDS, ...(apiKeyField ? ['apiKey'] : [])]
     .map((name) => String(values[name] ?? ''))
     .join('\u0000');
   const seenCredential = useRef<string | null>(null);
@@ -1023,6 +1069,11 @@ export function ModelConfigDialog({
         ? sanitizeAzureOpenAiCommaFreeValue(val)
         : val;
     }
+    // A key typed before the sign-in was changed would be refused beside one that takes none.
+    const inUse = fieldsInUse(fields, values);
+    for (const field of fields) {
+      if (field.isSecret && !inUse.includes(field)) delete configuration[field.name];
+    }
     return { ...configuration, ...rateLimitConfiguration() };
   };
 
@@ -1041,6 +1092,7 @@ export function ModelConfigDialog({
         provider: provider.providerId,
         configuration: sharedBatchConfiguration(),
         models: prepared,
+        ...(replaceUnreadable ? { replaceUnreadable: true } : {}),
         defaultModel:
           provider.providerId === 'azureOpenAI' && defaultModel
             ? String(sanitizeAzureOpenAiCommaFreeValue(defaultModel) ?? '').trim() || undefined
@@ -1162,6 +1214,15 @@ export function ModelConfigDialog({
     </Flex>
   );
 
+  // Says on each secret field why it is required when the stored settings are being replaced.
+  const shownFields = useMemo(
+    () =>
+      replaceUnreadable
+        ? fields.map((f) => (f.isSecret && f.required ? { ...f, description: t('storedSettings.replaceRequired') } : f))
+        : fields,
+    [fields, replaceUnreadable, t],
+  );
+
   const headerActions = useMemo(
     () => (
       <Button
@@ -1204,11 +1265,23 @@ export function ModelConfigDialog({
       }}
       onSecondaryClick={onClose}
     >
+      {replaceUnreadable && (
+        <Box mb="3">
+          <StoredSettingsReplacingNote />
+        </Box>
+      )}
+      {mode === 'edit' && signInDropsSavedKey(fields, values) && (
+        <Box mb="3">
+          <Text size="1" color="gray">
+            {t('workspace.aiModels.keylessRemovesSavedKey')}
+          </Text>
+        </Box>
+      )}
       <ModelConfigFormBody
         provider={provider}
         capability={capability}
         capLabel={capLabel}
-        fields={fields}
+        fields={fieldsInUse(shownFields, values)}
         values={values}
         saving={saving}
         error={error}
@@ -1329,7 +1402,7 @@ function ModelConfigFormBody({
   revealed: boolean;
   /** The "runs on this network" declaration, under the connection settings it is about. */
   localitySlot?: React.ReactNode;
-  /** Fields an edition adds to the add form, after the connection settings. */
+  /** Fields an edition adds to the add form, after the model's capabilities (the edition draws its own card). */
   extrasSlot?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -1494,7 +1567,6 @@ function ModelConfigFormBody({
           {rateLimitSlot}
           {discoverySlot}
           {localitySlot}
-          {extrasSlot}
         </Flex>
       </Box>
 
@@ -1538,6 +1610,8 @@ function ModelConfigFormBody({
           </Flex>
         </Box>
       ) : null}
+
+      {extrasSlot}
 
       <ConfigSaveError error={error} />
     </Flex>

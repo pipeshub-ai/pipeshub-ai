@@ -460,7 +460,7 @@ class TestPerformSttHealthCheck:
         assert "SENTINEL" not in resp.body.decode()
         log_call = logger.error.call_args
         assert log_call.kwargs["exc_info"] is True
-        assert error in log_call.args
+        assert "RuntimeError: SENTINEL /opt/venv/lib/python3.12/site-packages unreadable" in log_call.args
 
     @pytest.mark.asyncio
     async def test_gemini_success(self):

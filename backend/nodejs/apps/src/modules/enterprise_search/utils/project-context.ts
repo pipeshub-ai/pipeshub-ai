@@ -13,6 +13,7 @@ import { AppConfig } from '../../tokens_manager/config/config';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
+import { isSourceHandle } from '../../projects/utils/saved-source-names';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
 import {
@@ -20,11 +21,22 @@ import {
   projectSearchCarriedIdsOf,
   type ProjectSearchSelectionKey,
 } from './stored-scope';
+import type { ChatTarget } from './ai-chat-payload';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
 /** Sentinel accepted by `?projectId=` query params to mean "no project". */
 export const PROJECT_ID_UNASSIGNED = 'unassigned';
+
+/**
+ * Everything in a project uses only the assistant with the project's knowledge, so an agent chat never goes in one:
+ * not by a move, a visibility change, a first send or a fork. Taking one out (unlink) stays allowed.
+ */
+export const AGENT_CHAT_NOT_IN_PROJECT_MESSAGE =
+  "Agent chats can't go in a project. Start a new chat in the project instead.";
+
+export const agentChatNotInProjectError = (): ForbiddenError =>
+  new ForbiddenError(AGENT_CHAT_NOT_IN_PROJECT_MESSAGE);
 
 export interface ResolvedProjectLink {
   projectId?: string;
@@ -97,9 +109,11 @@ function assertProjectReadScope(caller: ProjectCaller | undefined): void {
  * in shared projects are private by default" decision).
  *
  * Returns `{}` (no-op) when the caller didn't supply a projectId — the
- * common, non-project chat path is untouched.
+ * common, non-project chat path is untouched. An agent's first send with a
+ * projectId is refused: agent chats never go in a project.
  */
 export async function resolveProjectLink(
+  target: Pick<ChatTarget, 'kind'>,
   orgId: string,
   userId: string,
   body: Record<string, unknown>,
@@ -109,6 +123,9 @@ export async function resolveProjectLink(
     typeof body.projectId === 'string' ? body.projectId : undefined;
   if (!projectId) {
     return {};
+  }
+  if (target.kind === 'agent') {
+    throw agentChatNotInProjectError();
   }
   await ProjectsFeature.assertEnabled();
   assertProjectReadScope(caller);
@@ -141,6 +158,46 @@ export const newChatProjectVisibility = (
       ? 'project'
       : 'private';
 
+/**
+ * The visibility of a chat moved into a project: a move keeps the setting, not the readers. It stays visible to the
+ * project only when it was visible to the one it is in now and that project is live (`currentProjectLive`); its
+ * project readers are then the target's members. A private chat, a chat in no project, or one marked visible to a
+ * project that is gone grants no one through a project, so it moves in private, whatever the target's default for
+ * new chats.
+ */
+export const movedChatProjectVisibility = (
+  chat: {
+    projectId?: unknown;
+    projectVisibility?: unknown;
+  },
+  currentProjectLive: boolean,
+): 'private' | 'project' =>
+  currentProjectLive &&
+  chat.projectId != null &&
+  chat.projectVisibility === 'project'
+    ? 'project'
+    : 'private';
+
+/**
+ * {@link movedChatProjectVisibility} with the chat's current project looked up, for the move and anything that
+ * previews it. Live means not deleted and of the chat's org, as the read checks load it; an archived project counts,
+ * because its members still read the chats visible to it. A failed read is passed on, never read as a gone project.
+ */
+export async function resolveMovedChatProjectVisibility(
+  orgId: string,
+  chat: {
+    projectId?: { toString(): string } | null;
+    projectVisibility?: unknown;
+  },
+): Promise<'private' | 'project'> {
+  const projectId = chat.projectId?.toString() ?? '';
+  const live =
+    chat.projectVisibility === 'project' &&
+    isValidId(projectId) &&
+    (await getProjectRepository().getLive(projectId))?.orgId === orgId;
+  return movedChatProjectVisibility(chat, live);
+}
+
 /** Reads a string-id array off an unknown `filters`/`tools` payload value. Anything else (missing, non-array, non-string entries) reads as "not provided". */
 function readIdArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -148,17 +205,18 @@ function readIdArray(value: unknown): string[] | undefined {
 }
 
 /**
- * Narrows one request-supplied list to a project's allowed set: an empty/
- * absent request list means "the caller didn't narrow this turn" and falls
- * back to the *whole* project set (the composer's default, fully-selected
- * state); a non-empty request list is intersected with the project set so
- * the caller can only deselect, never add beyond what the project allows.
+ * Narrows one request-supplied list to a project's allowed set: an absent
+ * request list means "the caller didn't narrow this turn" and falls back to
+ * the *whole* project set (the composer's default, fully-selected state); a
+ * list that was sent is intersected with the project set so the caller can
+ * only deselect, never add beyond what the project allows. An empty list is
+ * everything deselected.
  */
 function narrowToProjectScope(
   requested: string[] | undefined,
   projectSet: string[],
 ): string[] {
-  if (!requested || requested.length === 0) return projectSet;
+  if (!requested) return projectSet;
   const allowed = new Set(projectSet);
   return requested.filter((id) => allowed.has(id));
 }
@@ -195,19 +253,34 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    (Python) to return *no* records for an empty effective scope instead
  *    of falling back to "search everything the user can access" (see
  *    `ChatQuery.strictScope` in chatbot.py/agent.py).
- *  - `tools` — `requested ∩ project.tools`, same empty-means-whole-set
- *    fallback. Agent mode only; `chatbot.py`'s `ChatQuery` has no `tools`
- *    field so plain chat mode silently ignores it.
+ *  - `tools` — `requested ∩ project.tools`; the whole project set only when
+ *    the request carried no list. Unlike the sources, an empty list is every
+ *    tool turned off, as outside a project. Agent mode only; `chatbot.py`'s
+ *    `ChatQuery` has no `tools` field so plain chat mode silently ignores it.
  *
- * No-ops when `project` is undefined, so call sites can call this
- * unconditionally after resolving (or not) a project link.
+ * Without a `project` it only keeps an asked-for strict scope, and no source for `noSources`, so call sites can call this
+ * unconditionally after resolving (or not) a project link. `noSources` is `asksNoSources`'s answer.
  */
 export function applyProjectScope(
   aiPayload: Record<string, unknown>,
   project: ProjectDto | undefined,
   noSources = false,
 ): void {
-  if (!project) return;
+  if (!project) {
+    // What was asked within a project stays so when the project can't be loaded.
+    const { strictScope } = (aiPayload.filters ?? {}) as {
+      strictScope?: unknown;
+    };
+    if (noSources || strictScope === true) aiPayload.strictScope = true;
+    // A list left out would be filled with every source by the assistant's agent; one sent empty stays empty.
+    if (noSources)
+      aiPayload.filters = {
+        ...((aiPayload.filters ?? {}) as Record<string, unknown>),
+        apps: [],
+        kb: [],
+      };
+    return;
+  }
   const context = ProjectService.buildContext(project);
 
   if (context.instructions) {
@@ -222,6 +295,12 @@ export function applyProjectScope(
       : {};
   delete requestedFilters.apps;
   delete requestedFilters.kb;
+  // A stand-in for a source the caller can't open finds nothing: it counts as selected, and is not sent on.
+  for (const key of SELECTION_FILTER_KEYS) {
+    const ids = readIdArray(requestedFilters[key]);
+    if (ids?.some(isSourceHandle))
+      requestedFilters[key] = ids.filter((id) => !isSourceHandle(id));
+  }
 
   const projectApps = context.knowledgeScope?.apps ?? [];
   const projectKb = context.knowledgeScope?.kb ?? [];
@@ -243,9 +322,10 @@ export function applyProjectScope(
       ]),
     ),
   );
-  const hasSelection = SELECTION_FILTER_KEYS.some(
-    (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
-  );
+  // An entry that is no id still counts as a choice: it selects nothing, never everything.
+  const names = (list: unknown): boolean =>
+    Array.isArray(list) && list.length > 0;
+  const hasSelection = SELECTION_FILTER_KEYS.some((key) => names(chosen[key]));
   // Ids sent on below app level, chosen or added, still get the project bound to be checked against.
   const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
@@ -257,17 +337,14 @@ export function applyProjectScope(
   // deselected (only a Collection, or only a connector): it stays empty.
   // Only a request naming nothing at all is the whole project.
   const namesSources =
-    noSources ||
-    hasSelection ||
-    (requestedApps?.length ?? 0) > 0 ||
-    (requestedKb?.length ?? 0) > 0;
+    noSources || hasSelection || names(requested?.apps) || names(requested?.kb);
   const narrow = (
     requested: string[] | undefined,
     projectSet: string[],
   ): string[] =>
     namesSources
       ? (requested ?? []).filter((id) => projectSet.includes(id))
-      : narrowToProjectScope(requested, projectSet);
+      : projectSet;
   // A collection may be sent under `apps` like any other app.
   const collectionsUnderApps = (requestedApps ?? []).filter((id) =>
     projectKb.includes(id),
@@ -329,6 +406,26 @@ export function applyProjectScope(
   );
 }
 
+/** As the search service words a selection with nothing to search (`selection_scope.py`). */
+export const SELECTION_EMPTY_MESSAGE =
+  'Nothing in your selection is available to search. The items may have been removed, or you may no longer have access to them.';
+
+/** Whether a request picks stand-ins and no source the project lists. */
+function selectsOnlyStandIns(
+  filters: Record<string, unknown>,
+  listed: ReadonlySet<string>,
+): boolean {
+  const picked = SELECTION_FILTER_KEYS.flatMap(
+    (key) => readIdArray(filters[key]) ?? [],
+  );
+  return (
+    picked.some(isSourceHandle) &&
+    !picked.some((id) => listed.has(id)) &&
+    !readIdArray(filters.apps)?.length &&
+    !readIdArray(filters.kb)?.length
+  );
+}
+
 /**
  * The filters a search run inside a project sends to the AI service: the
  * project's sources, narrowed by what the request selected, worked out by
@@ -346,6 +443,8 @@ export function applyProjectScope(
  *    only when the project lists that id itself; any other is dropped here, so
  *    it can never reach past the project. A request left with no selection
  *    then searches the whole project, as a chat that selected nothing does.
+ *    One that selected only sources the caller can't open (their stand-ins)
+ *    is refused before anything is searched.
  *    Ids an edition added for its own search and names with
  *    `registerProjectSearchCarriedIds` (its search service removes them before
  *    retrieval) are kept as sent; by default there are none.
@@ -369,6 +468,10 @@ export function projectSearchFilters(
   // they are added back after it. Every other id is narrowed to what the project lists.
   const carried = projectSearchCarriedIdsOf(given);
   const kept: Record<string, string[]> = {};
+  if (selectsOnlyStandIns(given, listed)) {
+    // The list, empty: nothing found, not a failure, as for any search that found nothing.
+    throw new NotFoundError(SELECTION_EMPTY_MESSAGE, { accessNotices: [] });
+  }
   const requested = Object.fromEntries(
     Object.entries(given).flatMap(([key, value]) => {
       if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
@@ -398,6 +501,21 @@ export function bareToolFullName(key: string): string {
   const colon = key.indexOf(':');
   return colon >= 0 ? key.slice(colon + 1) : key;
 }
+
+/**
+ * Whether a turn is asked with every project source turned off (`noSources`). The flag counts for a chat in a project,
+ * also one that can't be loaded, and for a question marked as narrowed in a project (`appliedFilters.narrowed`): the
+ * chat may have left it since, and none must not become everything. Elsewhere it is ignored.
+ */
+export const asksNoSources = (
+  noSources: unknown,
+  inProject: boolean,
+  appliedFilters: unknown,
+): boolean =>
+  noSources === true &&
+  (inProject ||
+    (appliedFilters as { narrowed?: unknown } | null | undefined)?.narrowed ===
+      true);
 
 /**
  * Loads the project for an *existing* session's `projectId` (follow-up

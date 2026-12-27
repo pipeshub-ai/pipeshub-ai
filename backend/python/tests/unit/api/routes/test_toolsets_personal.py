@@ -7,6 +7,7 @@ These tests go through the real routes and lookups against one in-memory store.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -23,9 +24,12 @@ from app.api.routes.toolset_resolvers import (
     get_oauth_credentials_for_toolset,
     get_toolset_by_id,
 )
+from app.config.configuration_service import ConfigStoreUnavailable
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from app.utils.url_fetcher import FetchError
 from tests.support.bound_org import bind_test_org
+from tests.support.log_capture import logged_line
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
 if TYPE_CHECKING:
@@ -129,7 +133,9 @@ class _RecordDeleteAnswersFalse(FakeConfigService):
 
     async def get_config(self, key: str, default: Any = None, use_cache: bool = False, *,  # noqa: ANN401
                          raise_on_error: bool = False, keep_in_cache: bool = True) -> Any:  # noqa: ANN401
-        if key == self.RECORD and raise_on_error and self.unreadable and self.deletes:
+        # Only the read-back after the delete: the owner's own record is read (raising) before it, and a real service
+        # answers an unreachable store as ConfigStoreUnavailable, a ConnectionError.
+        if key == self.RECORD and raise_on_error and self.unreadable and self.RECORD in self.deletes:
             raise ConnectionError("store down")
         return await super().get_config(key, default, use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache)
 
@@ -301,6 +307,16 @@ class TestAMemberAddsTheirOwn:
 
         assert created["instance"]["scope"] == "personal"
         lookup.assert_awaited_once()
+
+
+async def test_a_listing_that_fails_deletes_nothing() -> None:
+    # Read as "no sign-ins", the instance would go and its sign-ins would stay.
+    store = _store()
+    alice = store.data[USER_PATH.format("u-alice", "alice-jira")]
+    with patch.object(store, "list_keys_in_directory", side_effect=ConfigStoreUnavailable("/services/toolsets/", read=True)), \
+         pytest.raises(ConfigStoreUnavailable):
+        await toolset_store.delete_personal_instance(store, alice)
+    assert store.deletes == []
 
 
 async def _my_toolsets(store: FakeConfigService, user_id: str, scope: str | None = None) -> list[dict[str, Any]]:
@@ -542,6 +558,17 @@ class TestUsingIt:
         app = await get_oauth_credentials_for_toolset(record, _store())  # type: ignore[arg-type]
         assert (app["clientId"], app["clientSecret"]) == ("alice-client", "alice-secret")
 
+    @pytest.mark.parametrize(("scope", "level"), [("personal", logging.INFO), ("org", logging.WARNING), (None, logging.WARNING)])
+    async def test_only_a_personal_sign_in_without_an_oauth_config_id_is_expected(
+        self, caplog: pytest.LogCaptureFixture, scope: str | None, level: int,
+    ) -> None:
+        record = {"instanceId": "alice-gmail", "toolsetType": "gmail", "orgId": "org-1", "credentials": {}}
+        if scope:
+            record["scope"] = scope
+        with caplog.at_level(logging.INFO):
+            await get_oauth_credentials_for_toolset(record, _store(), logging.getLogger("test.toolset_client"))  # type: ignore[arg-type]
+        logged_line(caplog.records, level, "No oauthConfigId in the user's toolset config", "alice-gmail")
+
 
 class TestCleanup:
     async def test_a_deleted_users_instances_sign_ins_and_rules_go(self) -> None:
@@ -555,6 +582,23 @@ class TestCleanup:
         assert not [key for key in store.data if "alice" in key]
         assert USER_PATH.format("u-bob", "bob-jira") in store.data
         assert CRED_PATH.format("bob-jira", "u-bob") in store.data
+
+    async def test_a_deleted_users_unreadable_instance_goes_too(self) -> None:
+        """One unreadable record never stops the cleanup, and is deleted itself: its path names its owner."""
+        store = _store(**{CRED_PATH.format("alice-gmail", "u-alice"): {"isAuthenticated": True}})
+        unreadable = USER_PATH.format("u-alice", "alice-gmail")
+        real_get = store.get_config
+
+        async def get_config(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if key == unreadable:
+                raise SecretUnavailable(key, "tag_failure")
+            return await real_get(key, *args, **kwargs)
+
+        store.get_config = get_config  # type: ignore[method-assign]
+        assert await toolset_store.remove_user_personal_instances(store, "org-1", "u-alice") == 2  # type: ignore[arg-type]
+
+        assert not [key for key in store.data if "alice" in key]
+        assert USER_PATH.format("u-bob", "bob-jira") in store.data
 
     async def test_a_deleted_orgs_all_go(self) -> None:
         store = _store()

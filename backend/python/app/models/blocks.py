@@ -446,6 +446,11 @@ class Block(BaseModel):
     semantic_metadata: Optional[SemanticMetadata] = None
     children_records: Optional[list[ChildRecord]] = Field(default=None, description="List of child records associated with this block")
     content_hash: Optional[str] = Field(default=None, description="Hash of the content")
+    # Left out of a dump when unset, so a block that is no heading serialises as before.
+    heading_level: Optional[int] = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="A heading's level (1 = top; 0 = a document title) when the parser knows it; not part of the text",
+    )
 
 
 class Blocks(BaseModel):

@@ -19,10 +19,24 @@ import { asQueryFilter } from '../../../utils/mongo-filter';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
+import { withoutHandOvers } from '../chat-files';
+import { handedOverChats, notAnEarlierOwners } from '../hand-overs/mongo';
+import { withoutOthersTurns } from '../hand-overs/rows';
+import { UNNAMED_FAILURE } from '../hand-overs/turn-writer';
+import {
+  PROJECT_LIST_ORDER,
+  type ListIndex,
+  ownSectionClause,
+  projectSectionIndexes,
+  readWithHint,
+  sharedSectionClauses,
+} from './mongo-hints';
 import type {
   AgentArchiveGroup,
   ChatSessionDto,
   ContentCandidates,
+  ContentSearchLimits,
+  MatchingAnswer,
   ConversationListFilter,
   ConversationListPart,
   ConversationListQuery,
@@ -96,6 +110,9 @@ export function accessFilter(
         // A temporary chat is reached by its id alone, never through a list or a search.
         isTemporary: { $ne: true },
         ...kindClause(access),
+        ...(access.excludedProjectIds?.length && {
+          projectId: { $nin: access.excludedProjectIds.map(oid) },
+        }),
         $or: branches,
       },
     ],
@@ -150,6 +167,20 @@ function constraintFilter(f: ConversationListFilter): Filter {
   return out;
 }
 
+/**
+ * The caller's section of a list, as alternatives: `own` is their chats with nobody else in them and not readable by
+ * the project; `shared` everything else the list shows (someone else's, shared, or readable by the project), stated
+ * so that each alternative can be read through the shared section's partial index.
+ */
+function sectionClauses(
+  userId: string,
+  section: NonNullable<ConversationListFilter['section']>,
+): Filter[] {
+  return section === 'own'
+    ? [ownSectionClause(oid(userId))]
+    : sharedSectionClauses(oid(userId));
+}
+
 const searchFilter = (
   search: NonNullable<ConversationListFilter['search']>,
 ): Filter => ({
@@ -193,20 +224,39 @@ export function composeListFilter(
   };
 }
 
-/** The filter of one list part: its scope, state, constraints, the policy's own clause and its search. */
+/** The branches of a composed list filter: those of its top-level `$or`, or the filter itself. */
+function branchesOf(filter: Filter): Filter[] {
+  const branches = (filter as { $or?: unknown }).$or;
+  return Object.keys(filter).length === 1 && Array.isArray(branches)
+    ? (branches as Filter[])
+    : [filter];
+}
+
+/**
+ * The filter of one list part: its scope, state, constraints, section, the policy's own clause and its search. A
+ * section with several alternatives is one top-level `$or` with each alternative in every access branch, so that
+ * MongoDB reads each through an index whose partial filter it states, in index order.
+ */
 export const partFilter = (
   orgId: string,
   userId: string,
   part: ConversationListPart,
   withSearch = true,
-): Filter =>
-  composeListFilter(
-    scopeFilter(orgId, userId, part.scope),
-    stateFilter(part),
-    constraintFilter(part),
-    part.editionClause,
-    withSearch && part.search ? searchFilter(part.search) : undefined,
-  );
+): Filter => {
+  const composed = (section: Filter | undefined): Filter =>
+    composeListFilter(
+      scopeFilter(orgId, userId, part.scope),
+      stateFilter(part),
+      constraintFilter(part),
+      section,
+      part.editionClause,
+      withSearch && part.search ? searchFilter(part.search) : undefined,
+    );
+  if (part.section === undefined) return composed(undefined);
+  const clauses = sectionClauses(userId, part.section);
+  if (clauses.length === 1) return composed(clauses[0]);
+  return { $or: clauses.flatMap((clause) => branchesOf(composed(clause))) };
+};
 
 /**
  * `filter` and `clause`, with `clause` added to each branch when `filter` is one top-level `$or` (as
@@ -264,20 +314,40 @@ async function pinnedFirstRows(
   return [...head, ...rest];
 }
 
+/** Whether `sort` is the order the project list's indexes keep (newest activity first, then newest id). */
+const inListOrder = (sort: Record<string, 1 | -1>): boolean =>
+  JSON.stringify(sort) === JSON.stringify(PROJECT_LIST_ORDER);
+
 export async function listConversations(
   q: ConversationListQuery,
 ): Promise<{ rows: ChatSessionDto[]; total: number }> {
   const filter = partFilter(q.orgId, q.userId, q);
   const select = q.editionSelect ?? defaultListSelect(schemaExtensions);
+  const project =
+    q.projectFilter?.kind === 'project' ? q.projectFilter.id : undefined;
+  // One project's list, newest first (the project route's), through the index of its section or, whole, the project's.
+  const indexes: { page?: ListIndex; count?: ListIndex } =
+    project !== undefined && inListOrder(q.sort)
+      ? projectSectionIndexes(q.section)
+      : {};
+  const ids = {
+    orgId: q.orgId,
+    ...(project !== undefined && { projectId: project }),
+  };
   const rowsRead =
     q.ownPinIds === undefined
-      ? ChatSession.find(filter)
-          .sort(q.sort)
-          .skip(q.skip)
-          .limit(q.limit)
-          .select(select)
-          .lean()
-          .exec()
+      ? readWithHint(
+          indexes.page,
+          (options) =>
+            ChatSession.find(filter, null, options)
+              .sort(q.sort)
+              .skip(q.skip)
+              .limit(q.limit)
+              .select(select)
+              .lean()
+              .exec(),
+          ids,
+        )
       : pinnedFirstRows(
           filter,
           {
@@ -291,22 +361,95 @@ export async function listConversations(
           q.limit,
           select,
         );
-  const [rows, total] = await Promise.all([
-    rowsRead,
-    q.countCap === undefined
-      ? Promise.resolve(0)
-      : ChatSession.countDocuments(
-          filter,
-          q.countCap > 0 ? { limit: q.countCap } : {},
-        ),
-  ]);
-  return { rows: toPlain<ChatSessionDto[]>(rows), total };
+  const { countCap } = q;
+  const counted = (f: Filter, hint: ListIndex | undefined): Promise<number> =>
+    readWithHint(
+      hint,
+      (options) =>
+        ChatSession.countDocuments(f, {
+          ...(countCap !== undefined && countCap > 0 && { limit: countCap }),
+          ...options,
+        }),
+      ids,
+    );
+  let totalRead: Promise<number>;
+  if (countCap === undefined) {
+    totalRead = Promise.resolve(0);
+  } else if (
+    project !== undefined &&
+    q.section === 'shared' &&
+    countCap === 0
+  ) {
+    // The whole list less the caller's own chats: the same number, the whole list counted as it is without sections.
+    // On MongoDB 7 the shared filter costs more per chat than the whole list's plan.
+    const { section: _shared, ...whole } = q;
+    totalRead = Promise.all([
+      counted(
+        partFilter(q.orgId, q.userId, whole),
+        projectSectionIndexes(undefined).count,
+      ),
+      counted(
+        partFilter(q.orgId, q.userId, { ...whole, section: 'own' }),
+        projectSectionIndexes('own').count,
+      ),
+    ]).then(([all, own]) => Math.max(0, all - own));
+  } else {
+    totalRead = counted(filter, indexes.count);
+  }
+  const [rows, total] = await Promise.all([rowsRead, totalRead]);
+  return { rows: toPlain<ChatSessionDto[]>(rows).map(withoutHandOvers), total };
+}
+
+/**
+ * The newest answers `filter` matches, newest first: at most `answersPerSession` of a session and `answers` in all.
+ * Read in batches of what is still wanted, each without the sessions that gave theirs, so one chat full of matches is
+ * not read to its end: a batch that finds less than it asked for has filled another session, or is the last.
+ */
+export async function newestMatchingAnswers(
+  filter: QueryFilter<IChatSessionMessageDocument>,
+  limits: Pick<ContentSearchLimits, 'answers' | 'answersPerSession'>,
+): Promise<MatchingAnswer[]> {
+  const out: MatchingAnswer[] = [];
+  if (limits.answersPerSession <= 0) return out;
+  const taken = new Map<string, number>();
+  const full: unknown[] = [];
+  let before: unknown;
+  while (out.length < limits.answers) {
+    const wanted = limits.answers - out.length;
+    const rest = [
+      ...(filter.$and ?? []),
+      ...(full.length > 0 ? [{ sessionId: { $nin: full } }] : []),
+      ...(before !== undefined ? [{ _id: { $lt: before } }] : []),
+    ];
+    const rows = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        ...filter,
+        ...(rest.length > 0 && { $and: rest }),
+      }),
+    )
+      .sort({ _id: -1 })
+      .limit(wanted)
+      .select('_id sessionId seq')
+      .lean()
+      .exec();
+    for (const row of rows) {
+      const sessionId = String(row.sessionId);
+      const n = (taken.get(sessionId) ?? 0) + 1;
+      if (n > limits.answersPerSession) continue;
+      taken.set(sessionId, n);
+      if (n === limits.answersPerSession) full.push(row.sessionId);
+      out.push({ _id: String(row._id), sessionId, seq: row.seq });
+    }
+    if (rows.length < wanted) break;
+    before = rows[rows.length - 1]?._id;
+  }
+  return out;
 }
 
 export async function findContentCandidates(
   q: { orgId: string; userId: string; parts: readonly ConversationListPart[] },
   escapedSearch: string,
-  limits: { sessions: number; answers: number },
+  limits: ContentSearchLimits,
 ): Promise<ContentCandidates> {
   const none: ContentCandidates = {
     sessionIds: [],
@@ -335,15 +478,17 @@ export async function findContentCandidates(
   if (own.length === 0) return none;
   const scanCut = own.length > limits.sessions;
   own.splice(limits.sessions);
+  const handed = await handedOverChats(own, q.orgId);
   const matching = {
     orgId: oid(q.orgId),
     sessionId: { $in: own },
-    // A row with no author is the owner's: only the owner added turns before authorship was stored.
+    // A row with no author is the owner's of its time (`notAnEarlierOwners`).
     authorUserId: { $in: [owner, null] },
     requestedBy: { $in: [owner, null] },
     // A participant's harness turn names them by `senderId` alone: theirs, never the owner's words (NB-16).
     senderId: { $in: [owner, null] },
     content: { $regex: escapedSearch, $options: 'i' },
+    ...notAnEarlierOwners(owner, handed),
     ...NOT_REMOVED,
   };
   // The caller's own words match as they are; their own answers only while the reader check shows them.
@@ -363,22 +508,35 @@ export async function findContentCandidates(
   const sessionIds = rows.slice(0, limits.sessions).map((r) => String(r._id));
   // A chat its question already matched needs no answer: the answer cap is spent on the other chats only.
   const matched = new Set(sessionIds);
-  const answers = await ChatSessionMessage.find(
+  const answers = await newestMatchingAnswers(
     asQueryFilter<IChatSessionMessageDocument>({
       ...matching,
       sessionId: { $in: own.filter((id) => !matched.has(String(id))) },
       messageType: { $in: ANSWER_ROW_TYPES },
     }),
+    limits,
+  );
+  // A failed run that names no one is its turn's: only one that is the owner's stays.
+  const failed = await ChatSessionMessage.find(
+    asQueryFilter<IChatSessionMessageDocument>({
+      _id: { $in: answers.map((a) => oid(a._id)) },
+      orgId: matching.orgId,
+      ...UNNAMED_FAILURE,
+    }),
+    { sessionId: 1, seq: 1, messageType: 1 },
   )
-    .sort({ _id: -1 })
-    .limit(limits.answers)
-    .select('_id sessionId messageType requestedBy labelVer content parts')
     .lean()
     .exec();
+  const unnamed = new Set(failed.map((row) => String(row._id)));
+  const owned = new Set(
+    (await withoutOthersTurns(failed, owner, q.orgId, handed)).map((row) =>
+      String(row._id),
+    ),
+  );
   return {
     sessionIds,
     truncated: scanCut || rows.length > limits.sessions,
-    answers: toPlain<ContentCandidates['answers']>(answers),
+    answers: answers.filter((a) => !unnamed.has(a._id) || owned.has(a._id)),
   };
 }
 
@@ -454,7 +612,12 @@ export async function listConversationUnion(q: {
     ]),
     ...filters.map((f) => ChatSession.countDocuments(f)),
   ]);
-  return { rows: toPlain(rows), counts: counts };
+  return {
+    rows: toPlain<Array<ChatSessionDto & { source: 'agent' | 'assistant' }>>(
+      rows,
+    ).map(withoutHandOvers),
+    counts: counts,
+  };
 }
 
 /** The caller's own archived agent chats grouped by agent, newest group first. */
@@ -525,7 +688,10 @@ export async function archivedAgentGroups(q: {
     ]),
   ]);
   return {
-    groups: toPlain<AgentArchiveGroup[]>(rawGroups),
+    groups: toPlain<AgentArchiveGroup[]>(rawGroups).map((group) => ({
+      ...group,
+      conversations: group.conversations.map(withoutHandOvers),
+    })),
     totalAgents: countRows[0]?.totalAgentCount ?? 0,
   };
 }

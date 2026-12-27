@@ -38,9 +38,10 @@ import urllib.request
 import uuid
 from dataclasses import asdict
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
+from unittest.mock import create_autospec
 
+from app.services.vector_db.interface.vector_db import IVectorDBService
 from tests.perf.indexing_throughput import gates
 from tests.perf.indexing_throughput.scenarios import PARITY, SCENARIOS, Scenario
 
@@ -126,8 +127,9 @@ class _Graph:
         return {"_key": key, "orgId": "org-bench", "isActive": True}
 
 
-class _Vectors:
-    """Accepts every write at once: the embedding loop is what is measured."""
+class _Vectors(IVectorDBService):
+    """Accepts every write at once: the embedding loop is what is measured. The interface's own defaults (``wire_costs``,
+    ``prepare_points``, ...) answer the rest, so a method the store starts calling is the real one, not a missing attribute."""
 
     def __init__(self, capabilities: Any) -> None:
         self._caps = capabilities
@@ -138,6 +140,9 @@ class _Vectors:
 
     async def upsert_points(self, collection_name: str, points: list, batch_size: int = 500) -> None:
         self.points += len(points)
+
+
+_Vectors.__abstractmethods__ = frozenset()  # the methods it does not define raise NotImplementedError when called
 
 
 class _Config:
@@ -174,10 +179,12 @@ async def _build_store(sc: Scenario, server: str, model: str):
         raise RuntimeError(f"a limited row needs EMBED_PERF_REDIS_URL: without the shared store it would run unlimited ({sc})")
     logging.getLogger().setLevel(logging.ERROR)
     from app.modules.transformers import vectorstore as vsmod
+    from app.services.vector_db.collection_registry import CollectionRegistry
     from app.services.vector_db.qdrant.qdrant import _QDRANT_CAPABILITIES
 
     vectors = _governed(_Vectors(_QDRANT_CAPABILITIES))
-    registry = SimpleNamespace(strategy=None, manifest_store=None, list_managed_collections=None)
+    # specced on the real class: a method the store starts calling is there (a no-op), not an AttributeError in every child
+    registry = create_autospec(CollectionRegistry, instance=True, strategy=None, manifest_store=None, list_managed_collections=None)
     vs = vsmod.VectorStore(logging.getLogger("embed-bench"), _Config(), _Graph(), registry, vectors)
     config = {"provider": sc.provider, "isDefault": True, "configuration": {
         "model": model, "apiKey": "sk-bench-not-a-key", "endpoint": f"{server}/v1"}}

@@ -59,12 +59,13 @@ from app.utils.chat_helpers import (
     keep_row_summaries_inside_connection,
     resolve_frontend_url,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.record_access import knowledge_user_id_of
+from harness_core.context.results import RESULT_CAP_STATE, running_result_cap
 
 from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
-from .models import NavigationView
+from .models import NavigationView, NodeRow
 from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
@@ -80,7 +81,8 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
-    OUTSIDE_FILTERS_MESSAGE,
+    NOT_SYNCED,
+    OUTSIDE_FILTERS_MESSAGES,
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
@@ -88,6 +90,8 @@ from .ops.scope import (
     ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
+    outside_filters_message,
+    placeholder_ids_among,
     resolve_scope,
     selection_browse_refusal,
     turn_dates_of,
@@ -95,20 +99,27 @@ from .ops.scope import (
 )
 from .ops.search_budget import RESPONSE_FORMATS
 from .ops.time_range import records_only, time_range_to_kh_filters
-from .ops.turn_people import ids_by_turn_people, turn_people_clauses
+from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
+    LISTING_RESERVE_CHARS,
+    MIN_PAGE_ROWS,
+    NO_CURSOR_NOTE,
+    NO_ROOM_NOTE,
+    NO_SHORTER_PAGE_NOTE,
+    listing_fits,
     render_lookup_result_with_ids,
     render_navigation_view_with_ids,
+    rows_within,
     unnamed_sources_note,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
     from app.agent_loop_lib.tools.base import Tool
-
-    from .models import NodeRow
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +215,35 @@ def _lookup_result_summary(args: dict[str, Any], result: "ToolResult") -> str | 
 # ---------------------------------------------------------------------------
 
 
+def _listing_max_chars(state: ChatState) -> int | None:
+    """The characters a listing may take before the agent loop's cap on this call would cut it, or None."""
+    cap = running_result_cap(state.get(RESULT_CAP_STATE))
+    return None if cap is None else max(cap - LISTING_RESERVE_CHARS, 1)
+
+
+def _has_cursors(view: NavigationView) -> bool:
+    """Whether the listing can go on after any of its rows: not where its cursors could not be signed."""
+    return not view.rows or (view.cursor_after is not None and bool(view.cursor_after(view.rows[0].id)))
+
+
+def _keep_rows_that_fit(state: ChatState, view: NavigationView, shown_page: int) -> bool:
+    """Leave out of `view` the rows past what the loop would keep of the answer, with the next cursor at the last
+    row kept: the middle of a cut answer is lost, and the page's own cursor would resume past it. False when not
+    even one row fits with its next call."""
+    max_chars = _listing_max_chars(state)
+    if max_chars is None or view.pagination is None:
+        return True
+    if not _has_cursors(view):
+        # The rows left out could not be asked for: the whole page is the better answer, unless no room is left at all.
+        return running_result_cap(state.get(RESULT_CAP_STATE)) != 0
+    count = rows_within(view, shown_page, max_chars)
+    if count < len(view.rows):
+        cursor = view.cursor_after(view.rows[count - 1].id)
+        view.rows = view.rows[:count]
+        view.pagination = view.pagination.model_copy(update={"has_next": True, "next_cursor": cursor})
+    return len(view.rows) != 1 or listing_fits(view, shown_page, max_chars)
+
+
 def _bounds_only(*windows: dict | None) -> tuple[dict[str, int | None] | None, ...]:
     """The ``gte`` / ``lte`` of each listing window, without its markers (a linked record is a record: the records-only mark says nothing to it)."""
     return tuple({k: w[k] for k in ("gte", "lte") if w.get(k) is not None} or None if w else None for w in windows)
@@ -218,8 +258,8 @@ def _normalize_identifiers(raw: Any) -> list[str]:
 
 
 def _flatten_row_ids(rows: Any) -> list[str]:
-    """Every record/folder id in `rows`."""
-    return [row.id for row in rows if row.is_record and row.id]
+    """Every record/folder id in `rows`, placeholders aside: they cannot be read."""
+    return [row.id for row in rows if row.is_record and row.id and not getattr(row, "is_placeholder", False)]
 
 
 def _record_ids_in_view(view: NavigationView) -> list[str]:
@@ -231,20 +271,37 @@ def _record_ids_in_view(view: NavigationView) -> list[str]:
     recursion is needed here.
     """
     ids = _flatten_row_ids((*view.rows, *view.related))
-    if view.current and view.current.is_record and view.current.id:
-        ids.append(view.current.id)
+    if view.current:
+        ids.extend(_flatten_row_ids([view.current]))
     return ids
 
 
 def _label_ids_in_view(view: NavigationView) -> dict[str, list[str]]:
     """Everything a navigation names, for the answer's label: records and
     folders by record id, apps and record groups as containers, the path to
-    the current node included."""
-    named = [*view.breadcrumbs, *view.rows, *view.related, *([view.current] if view.current else [])]
+    the current node included. A placeholder is shown without its name (`_hide_placeholders`), so it is not one."""
+    shown = [*view.breadcrumbs, *view.rows, *view.related, *([view.current] if view.current else [])]
+    named = [n for n in shown if not n.is_placeholder]
     return {
         "records": [n.id for n in named if n.id and n.is_record],
         "nodes": [n.id for n in named if n.id and not n.is_record],
     }
+
+
+def _hide_placeholders(view: NavigationView, placeholder_ids: set[str]) -> None:
+    """Take off a view what its placeholders say (name, link, metadata). The rows know theirs from the listing;
+    ``placeholder_ids`` are those of the path, the related records and the opened node."""
+    others = [*view.breadcrumbs, *view.related, *([view.current] if view.current else [])]
+    for node in others:
+        node.is_placeholder = node.is_placeholder or node.id in placeholder_ids
+    for node in (*others, *view.rows):
+        if node.is_placeholder:
+            node.name = NOT_SYNCED
+    for row in (*view.rows, *view.related):
+        if row.is_placeholder:
+            row.web_url = row.context_summary = None
+    if view.current and view.current.is_placeholder:
+        view.web_url = view.context_block = None
 
 
 def _nameable_rows(state: ChatState, rows: list[NodeRow]) -> tuple[list[NodeRow], int]:
@@ -356,7 +413,8 @@ class KnowledgeGraph:
             "  Record ID / Node ID: stable id, pass back to navigate() or to fetch_record()\n"
             "  Children listing with record_id= or node_id= for each item, with a created: date "
             "when known (uploaded: for a knowledge-base file — an upload time, not a document date)\n"
-            "  Related: cross-references (page 1 only, record nodes only)\n"
+            "  Related: cross-references, and for a mail the mails before and after it in its "
+            "email thread, oldest first (page 1 only, record nodes only)\n"
             "  Next: exactly what to call next\n\n"
             "Time-scoped browsing: pass created_after/created_before or modified_after/modified_before "
             "to filter children by source timestamp (see parameter descriptions for date format) — "
@@ -484,6 +542,7 @@ class KnowledgeGraph:
         args_summary=_navigate_args_summary,
         result_summary=_navigate_result_summary,
     )
+    @gate_once_per_call
     async def navigate(
         self,
         node_id: str | None = None,
@@ -517,7 +576,7 @@ class KnowledgeGraph:
         node_types = node_types if node_types else None
 
         page = max(1, page)
-        limit = min(max(50, limit), 200)
+        limit = min(max(MIN_PAGE_ROWS, limit), 200)
         depth = min(max(1, depth), 3)
 
         # Same parser knowledgegraph__search uses for its own
@@ -660,19 +719,20 @@ class KnowledgeGraph:
                             state, graph_provider, user_key, org_id, [match.id for match in result.matches],
                         )
                         if refused:
-                            return True, OUTSIDE_FILTERS_MESSAGE
+                            return True, outside_filters_message(state)
                     if (
                         connection_sources_of(state.get("filters")) is not None
                         or turn_people_clauses(state) is not None
                         or turn_dates_of(state) is not None
                     ):
                         return False, _no_readable_match(node_id)
+                    note_named(state, records=[match.id for match in result.matches])
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
         if refusal:
-            return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
+            return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
 
         navigator = GraphNavigator(
             graph_provider=graph_provider,
@@ -693,6 +753,11 @@ class KnowledgeGraph:
             return False, str(exc)
         cursor = cursor.strip() if cursor else None
 
+        async def nameable_mails(ids: list[str]) -> set[str]:
+            return (await navigation_nameable_ids(
+                state, graph_provider, user_key, org_id, ancestor_ids=[], row_ids=[], related_ids=ids,
+            ))[2]
+
         try:
             view = await navigator.navigate(
                 node_id=node_id,
@@ -710,6 +775,7 @@ class KnowledgeGraph:
                 **({"cursor_dates": cursor_dates} if cursor_dates else {}),
                 # The turn's dates hold the opened record's links too: a link outside them is never named or fetchable.
                 **({"related_dates": _bounds_only(created_at, updated_at)} if turn_dated else {}),
+                thread_within=nameable_mails,
             )
             if node_id and view.current is None:
                 return False, NODE_NOT_FOUND_MESSAGE
@@ -735,7 +801,7 @@ class KnowledgeGraph:
                 # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
                 # person the run acts for may not open it, and then it reads as not there.
                 refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
-                return (True, OUTSIDE_FILTERS_MESSAGE) if refused else (False, NODE_NOT_FOUND_MESSAGE)
+                return (True, outside_filters_message(state)) if refused else (False, NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -753,8 +819,11 @@ class KnowledgeGraph:
                 [*view.rows, *view.related], graph_provider, knowledge_user_id_of(state), org_id, limit_sources,
                 admit_ids=people,
             )
+            _hide_placeholders(view, await placeholder_ids_among(
+                graph_provider, user_key, org_id, [*(n.id for n in (*view.breadcrumbs, *view.related)), *current],
+            ))
         except ListingFailedError as exc:
-            logger.warning("navigate listing failed for node_id=%s: %s", node_id, exc)
+            logger.warning("navigate listing failed for node_id=%s: %s", node_id, error_text(exc))
             if exc.status_code == HTTPStatus.UNPROCESSABLE_ENTITY:
                 return False, (
                     f"Listing failed: {exc} knowledgegraph__list_files with a name query, "
@@ -765,15 +834,41 @@ class KnowledgeGraph:
             logger.exception("navigate failed for node_id=%s", node_id)
             return False, "Navigation failed — try again or use a different node_id."
 
-        if view.pagination is not None:
-            view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
-        fetchable = set(_record_ids_in_view(view))
-        cite_refs = await cite_listed_records(state, graph_provider, org_id, _listed_facts(view, fetchable))
         # A cursor page is past the first: no header, breadcrumbs or related again.
         shown_page = 2 if cursor else page
-        text, emitted = render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs)
-        # Only the groups this reply shows: the opened node and rows past the byte cap or the
-        # access filters above are left out, and the path only on the first page.
+        # Before the fit below: a page it shortens is not a sparse one.
+        rows_read = len(view.rows)
+        # Before it too: the fit measures the cursors as they are printed.
+        if view.pagination is not None:
+            view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
+        if (cursor_after := view.cursor_after) is not None:
+            view.cursor_after = lambda row_id: window_cursor(cursor_after(row_id), listing_window)
+        if not _keep_rows_that_fit(state, view, shown_page):
+            return False, NO_ROOM_NOTE
+        fetchable = set(_record_ids_in_view(view))
+        facts = _listed_facts(view, fetchable)
+        renders: list[tuple[str, list[str]]] = []
+
+        def render(cite_refs: Mapping[str, str]) -> dict[str, str]:
+            """Render the listing, and return the facts of the records it printed, as it printed them."""
+            shortened: dict[str, NodeRow | str] = {}
+            renders.append(render_navigation_view_with_ids(
+                view, shown_page, record_id_shortener, cite_refs, _listing_max_chars(state), shortened,
+            ))
+            printed = {rid: facts[rid] for rid in renders[-1][1] if rid in facts}
+            return {**printed, **{
+                rid: row_facts(cut) if isinstance(cut, NodeRow) else context_facts(cut)
+                for rid, cut in shortened.items() if rid in printed
+            }}
+
+        cite_refs = await cite_listed_records(state, graph_provider, org_id, facts, shown=render)
+        if not renders:
+            render(cite_refs)
+        text, emitted = renders[-1]
+        # Nothing below may name a related item the answer had no room for.
+        view.related = [row for row in view.related if row.id in emitted]
+        # Only the groups this reply shows: rows the access filters above removed are not
+        # in it, and the path only on the first page.
         # search(entity_ids) re-checks every record anyway.
         path = view.breadcrumbs if shown_page == 1 else []
         shown = set(emitted) | {crumb.id for crumb in path}
@@ -788,6 +883,8 @@ class KnowledgeGraph:
             names={n.id: n.name for n in (*view.rows, *view.related, *([view.current] if view.current else []))},
         )
         note_named(state, **_label_ids_in_view(view))
+        if view.pagination is not None and not _has_cursors(view):
+            text += f"\n\n{NO_CURSOR_NOTE if limit > MIN_PAGE_ROWS else NO_SHORTER_PAGE_NOTE}"
         if unnamed_sources:
             text += f"\n\n{unnamed_sources_note(unnamed_sources)}"
 
@@ -797,12 +894,12 @@ class KnowledgeGraph:
         had_time_filters = bool(created_at or updated_at)
         # A listing still being prepared looked at nothing yet: it says so itself, and no dates note goes with it.
         preparing = bool(getattr(view, "preparing", False)) and not view.rows
-        if turn_dated and len(view.rows) < 3 and not preparing:
+        if turn_dated and rows_read < 3 and not preparing:
             # Dropping the call's own dates cannot widen past the turn's: say what holds the listing instead.
             text += f"\n\n{TURN_DATES_NOTE}" + (
                 " Within them, widen or drop this call's own date filters." if own_dated else ""
             )
-        elif not turn_dated and had_time_filters and len(view.rows) < 3:
+        elif not turn_dated and had_time_filters and rows_read < 3:
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "
@@ -853,6 +950,7 @@ class KnowledgeGraph:
         args_summary=_lookup_args_summary,
         result_summary=_lookup_result_summary,
     )
+    @gate_once_per_call
     async def lookup_record(
         self,
         identifiers: list[str] | str,
@@ -965,7 +1063,7 @@ class KnowledgeGraph:
         )
         text, emitted = render_lookup_result_with_ids(result, record_id_shortener, cite_refs)
         if outside_filters:
-            text = "\n".join([*filter(None, [text]), *(f"{ident}: {OUTSIDE_FILTERS_MESSAGE}" for ident in outside_filters)])
+            text = "\n".join([*filter(None, [text]), *(f"{ident}: {outside_filters_message(state)}" for ident in outside_filters)])
         remember_record_ids(
             state,
             emitted,
@@ -997,7 +1095,7 @@ class KnowledgeGraph:
             "  • A record whose content is not indexed yet has no text to search. When its name "
             "matches the query it is listed after the content blocks, in a block of its own, "
             "labelled 'content not indexed yet'. Unless its note says its content cannot be read, read "
-            "it with fetch_record before answering from it (the first read can take up to a minute); "
+            "it with fetch_record before answering from it (the first read can take a minute or more); "
             "use only its name and link when that read says it cannot be read.\n\n"
             "When to combine with other tools:\n"
             "  - Call navigate() on any returned Record ID to see its children, siblings, "
@@ -1147,6 +1245,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _timeline_result_summary(args, result),
         display_name="Searched the knowledge base",
     )
+    @gate_once_per_call
     async def search(
         self,
         query: str | None = None,
@@ -1233,6 +1332,7 @@ class KnowledgeGraph:
         args_summary=lambda args: f'Summarized results for "{args.get("query", "")}"' if args.get("query") else None,
         display_name="Summarized results in isolation",
     )
+    @gate_once_per_call
     async def summarize(
         self,
         query: str,
@@ -1344,6 +1444,7 @@ class KnowledgeGraph:
         ),
         display_name="Searched knowledge graph entities",
     )
+    @gate_once_per_call
     async def search_entities(
         self,
         query: str | None = None,
@@ -1361,6 +1462,7 @@ class KnowledgeGraph:
             named_entity_kinds=named_entity_kinds,
         )
 
+    @gate_once_per_call
     async def _search_entities_with_queries(
         self,
         query: str | None = None,
@@ -1458,6 +1560,7 @@ class KnowledgeGraph:
         ),
         display_name="Found records connected to entity",
     )
+    @gate_once_per_call
     async def find_records_by_entity(
         self,
         entity_id: str | None = None,
@@ -1493,8 +1596,11 @@ class KnowledgeGraph:
             "approximate when a limit stopped it). Use it instead of counting search results. Results lead "
             "with the total, then a page of matching records to cite.\n\n"
             "where: conditions that must all hold. Each is one of {\"field\": name, \"in\": [values]}, "
-            "{\"field\": name, \"from\": ..., \"to\": ...} (dates as YYYY-MM-DD, inclusive), "
+            "{\"field\": name, \"from\": ..., \"to\": ...} (dates as YYYY-MM-DD, inclusive, or relative: now, "
+            "today, today-7d, now-24h; past due is {\"field\": \"due\", \"to\": \"today-1d\"}), "
+            "{\"field\": name, \"missing\": true|false}, "
             "{\"person\": {\"role\": role, \"name\": full name, email or \"me\"}}, "
+            "{\"person\": {\"role\": role, \"missing\": true}} (nobody holds it: unassigned), "
             "{\"organization\": {\"ids\": [...]}}, "
             "{\"linked_to\": {\"ids\": [record ids]}}, {\"entity\": {\"type\": ..., \"id\": ...}}, "
             + _added_conditions_text()
@@ -1502,15 +1608,24 @@ class KnowledgeGraph:
             + "or {\"any_of\": [...]}, {\"all_of\": [...]}, {\"not\": {...}}.\n"
             f"Fields: {_record_field_guide()}.\n{_record_work_guide()}\nRoles: {_record_roles_guide()}.\n"
             "Values are not listed here: pass describe=[field] to get a field's values among the matches; "
-            "describe also takes the name of a field not listed (a custom field such as \"story points\"), "
-            "which finds the attributes of that name in the sources the user can open. "
+            "describe also takes the name of a field not listed (a custom field such as \"story points\"): "
+            "it finds the attributes of that name you can see, each with its key and values. Use the key as "
+            "a field in where, group_by or aggregate (its values match exactly, case included). "
             "A person name matching several people lists them to pick by email. "
             "Get organization and entity ids from search_entities.\n\n"
             "Examples: highest-priority tickets opened in March: where=[{\"field\": \"priority\", \"in\": "
             "[\"HIGHEST\"]}, {\"field\": \"created\", \"from\": \"2026-03-01\", \"to\": \"2026-03-31\"}]. "
             "Won deal value by month: where=[{\"field\": \"deal_outcome\", \"in\": [\"WON\"]}], "
             "aggregate={\"op\": \"sum\", \"field\": \"amount\"}, group_by={\"month\": \"close_date\"}.\n\n"
-            "A record that does not carry a field is reported as not counted, never as a non-match."
+            "A record that does not carry a field is reported as not counted, never as a non-match.\n\n"
+            "text: the words no field covers. A word goes in where only if it names a field and value, a person, an "
+            "organisation, a container, a date window on the field meant, or a record type; topics, symptoms and wording go "
+            "in text.about, and exact strings the user typed (quoted text, error codes, ids) in text.phrases. Never drop a "
+            "word or use a neighbouring field; never also call search for the same question. The filter alone decides the "
+            "total and groups: about ranks the matches, each phrase gets its own count. Both read only each record's own "
+            "body text, not titles, comments or linked records. Open P1 bugs about checkout latency: "
+            "where=[{\"field\": \"priority\", \"in\": [\"HIGHEST\"]}, {\"field\": \"item_type\", \"in\": [\"BUG\"]}], "
+            "text={\"about\": \"checkout latency\"}."
         ),
         parameters=[
             ToolParameter(
@@ -1558,11 +1673,20 @@ class KnowledgeGraph:
                 name="cursor", type=ParameterType.STRING, required=False,
                 description="Cursor from the previous page's output, copied exactly. Omit for the first page.",
             ),
+            ToolParameter(
+                name="text", type=ParameterType.OBJECT, required=False,
+                description='{"about": topic or wording to rank by, "phrases": [exact strings the user typed, up to 5]}.',
+                properties={
+                    "about": {"type": "string"},
+                    "phrases": {"type": "array", "items": {"type": "string"}},
+                },
+            ),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: "Queried records",
         display_name="Queried records",
     )
+    @gate_once_per_call
     async def find_records(
         self,
         where: list[dict[str, Any]] | None = None,
@@ -1573,12 +1697,13 @@ class KnowledgeGraph:
         limit: int | None = None,
         sort: str | None = None,
         cursor: str | None = None,
+        text: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Exact record query — calls ops/record_query.py."""
         from .ops.record_query import execute_find_records
         return await execute_find_records(
             self.state, where=where, aggregate=aggregate, group_by=group_by, describe=describe,
-            top=top, limit=limit, sort=sort, cursor=cursor,
+            top=top, limit=limit, sort=sort, cursor=cursor, text=text,
         )
 
     @tool(
@@ -1652,6 +1777,7 @@ class KnowledgeGraph:
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found records by typed value",
     )
+    @gate_once_per_call
     async def find_records_by_value(
         self,
         kinds: list[str] | None = None,
@@ -1720,6 +1846,7 @@ class KnowledgeGraph:
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found entities mentioned together",
     )
+    @gate_once_per_call
     async def find_co_mentioned_entities(
         self, entity_ids: list[str], kinds: list[str] | None = None, limit: int = 20,
     ) -> tuple[bool, str]:
@@ -1793,6 +1920,7 @@ class KnowledgeGraph:
         ),
         display_name="Found records linked to a person",
     )
+    @gate_once_per_call
     async def find_records_by_person(
         self,
         person: str | None = None,
@@ -1805,6 +1933,35 @@ class KnowledgeGraph:
         return await execute_find_records_by_person(
             self.state, person=person, roles=roles, record_types=record_types, limit=limit, cursor=cursor,
         )
+
+    @tool(
+        path="/tools/knowledgegraph/find_members",
+        short_description="Look up members of this workspace by name: their full name and email address",
+        description=(
+            "Look up members of this workspace by name or email: their full name and email address. Use it before you "
+            "write to, invite, share with or assign to someone the user named without an address. When several members "
+            "have the name, ask the user which one. When none has it, ask the user for the address: one found in a "
+            "mail or document may be someone else's with the same name."
+        ),
+        parameters=[
+            ToolParameter(
+                name="names",
+                type=ParameterType.ARRAY,
+                description="The names as the user gave them, one per person (1-10).",
+                required=True,
+                items={"type": "string"},
+            ),
+        ],
+        tags=[
+            Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read"),
+            # Kept from a service account agent, whose audience may be wider than the members.
+            Tag(key="people", value="enumerate"),
+        ],
+        display_name="Looked up workspace members",
+    )
+    async def find_members(self, names: list[str] | None = None) -> tuple[bool, str]:
+        from .ops.members import execute_find_members
+        return await execute_find_members(self.state, names)
 
     # -----------------------------------------------------------------------
     # search_by_entities — offered only where the deployment turns it on
@@ -1876,6 +2033,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _search_by_entities_result_summary(args, result),
         display_name="Searched records mentioning named entities",
     )
+    @gate_once_per_call
     async def search_by_entities(
         self,
         mentions: list[dict[str, Any]] | None = None,
@@ -1894,14 +2052,17 @@ class KnowledgeGraph:
         from .entity_search_surface import retired_tools
         return retired_tools(self, tools, knowledge_graph_policy_in(self.state))
 
+    @gate_once_per_call
     async def _merged_find_records_by_entity(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_entity
         return await find_records_for_entity(self.state, **args)
 
+    @gate_once_per_call
     async def _merged_find_records_by_person(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_person
         return await find_records_for_person(self.state, **args)
 
+    @gate_once_per_call
     async def _merged_find_records_by_value(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_value
         return await find_records_for_value(self.state, **args)
@@ -2022,6 +2183,7 @@ class KnowledgeGraph:
             _list_files_result_summary(args, result)
         ),
     )
+    @gate_once_per_call
     async def list_files(
         self,
         query: str | None = None,
@@ -2151,6 +2313,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _timeline_result_summary(args, result),
         display_name="Searched the knowledge base over time",
     )
+    @gate_once_per_call
     async def search_timeline(
         self,
         query: str | None = None,
@@ -2254,13 +2417,16 @@ def _find_records_by_entity_result_summary(args: dict[str, Any], result: "ToolRe
 def _failed_if_error(result: Any) -> Any:  # noqa: ANN401 - passes the op's own result through
     """The search ops report a failure as a JSON payload with status "error". Return it as a failed call
     (the agent loop records it as an error; the model still gets the same text). One the model caused
-    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed."""
+    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed; one the
+    search service answered (it has a ``status_code``) carries that service's message, written for people."""
     if isinstance(result, str):
         from app.agents.actions.util.tool_summaries import parse_json_maybe
         parsed = parse_json_maybe(result)
         if isinstance(parsed, dict) and parsed.get("status") == "error":
             if parsed.get("error_code") == INVALID_CALL:
                 return ToolOutput(success=False, error=result, error_code=INVALID_CALL)
+            if "status_code" in parsed:
+                return ToolOutput(success=False, error=result, public_reason=parsed.get("message"))
             return False, result
     return result
 

@@ -119,9 +119,11 @@ class AlertCooldown:
         stored, claim = value(None)
         if await self._call(self._config.create_config_if_absent(key, stored, ttl_seconds=self._cooldown_s)):
             return claim
-        current = await self.read(level)
-        if current is None or current.get("state") != STATE_RESOLVED:
+        stored_value = await self._call(self._config.get_config(key, use_cache=False, raise_on_error=True))
+        current = stored_value if isinstance(stored_value, dict) else None
+        if stored_value is None or (current is not None and current.get("state") != STATE_RESOLVED):
             return None
+        # A value that is not a claim (an earlier release stored claims encrypted) is taken as absent and replaced.
         stored, claim = value(current)
         # The store has no compare-and-set; only the leader of this scope
         # writes these keys, and the create below is still atomic.

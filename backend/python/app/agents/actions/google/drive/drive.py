@@ -11,6 +11,7 @@ from app.agents.actions.util.live_record import (
     LiveCitations,
     live_connector_id,
     live_file_record,
+    revision_if_unchanged,
     toolset_instance_of,
 )
 from app.agents.actions.util.parse_file import FileContentParser
@@ -40,6 +41,7 @@ from app.connectors.sources.google.common.scopes import GOOGLE_TOOLSET_SCOPES
 from app.modules.agents.qna.chat_state import ChatState
 from app.sources.client.google.google import GoogleClient
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -446,7 +448,7 @@ class GoogleDrive:
 
             return True, json.dumps(response_data)
         except Exception as e:
-            logger.error(f"Failed to get files list: {e}")
+            logger.error(f"Failed to get files list: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     def _filter_files_by_size(self, files: list, size_condition: str) -> list:
@@ -481,7 +483,7 @@ class GoogleDrive:
             return filtered_files
 
         except Exception as e:
-            logger.error(f"Error filtering files by size: {e}")
+            logger.error(f"Error filtering files by size: {error_text(e)}")
             return files
 
     @tool(
@@ -530,7 +532,7 @@ class GoogleDrive:
 
             return True, json.dumps(file)
         except Exception as e:
-            logger.error(f"Failed to get file details for {fileId}: {e}")
+            logger.error(f"Failed to get file details for {fileId}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -610,7 +612,7 @@ class GoogleDrive:
                 "folder_webViewLink": folder.get("webViewLink", "")
             })
         except Exception as e:
-            logger.error(f"Failed to create folder {folderName}: {e}")
+            logger.error(f"Failed to create folder {folderName}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -704,7 +706,7 @@ class GoogleDrive:
                 "importFormats": about.get("importFormats", {})
             })
         except Exception as e:
-            logger.error(f"Failed to get drive info: {e}")
+            logger.error(f"Failed to get drive info: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -747,7 +749,7 @@ class GoogleDrive:
                 "totalResults": len(drives.get("drives", []))
             })
         except Exception as e:
-            logger.error(f"Failed to get shared drives: {e}")
+            logger.error(f"Failed to get shared drives: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -759,7 +761,7 @@ class GoogleDrive:
             ToolParameter(name="page_size", type=ParameterType.INTEGER, description="Maximum number of permissions to return", required=False),
             ToolParameter(name="page_token", type=ParameterType.STRING, description="Token from a previous response's nextPageToken, to fetch the next page", required=False),
         ],
-        tags=[Tag(key="category", value="file_storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="file_storage"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_file_permissions(
         self,
@@ -790,7 +792,7 @@ class GoogleDrive:
                 "file_id": file_id
             })
         except Exception as e:
-            logger.error(f"Failed to get permissions for file {file_id}: {e}")
+            logger.error(f"Failed to get permissions for file {file_id}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
 
@@ -815,11 +817,20 @@ class GoogleDrive:
         file_id: str,
     ) -> tuple[bool, str]:
         try:
-            file_info = await self.client.files_get(
-                fileId=file_id,
-                fields="id,name,mimeType,size,fileExtension",
-                supportsAllDrives=True,
-            )
+            async def read_info() -> dict[str, Any]:
+                return await self.client.files_get(
+                    fileId=file_id,
+                    fields="id,name,mimeType,size,fileExtension,headRevisionId,version",
+                    supportsAllDrives=True,
+                )
+
+            def revision_of(info: dict[str, Any]) -> object:
+                return info.get("headRevisionId") or info.get("version")
+
+            async def revision_now() -> object:
+                return revision_of(await read_info())
+
+            file_info = await read_info()
 
             mime_type: str = file_info.get("mimeType", "")
             file_name: str = file_info.get("name", f"document_{file_id}")
@@ -894,6 +905,8 @@ class GoogleDrive:
                 record_name=file_name if file_name else f"document.{ext}",
                 mime_type=effective_mime,
                 extension=ext,
+                # What the Drive connector stores as the record's revision.
+                revision=await revision_if_unchanged(revision_of(file_info), revision_now),
             )
 
             parser = FileContentParser(logger=logger, config_service=configuration_service)
@@ -910,7 +923,7 @@ class GoogleDrive:
                 return True, json.dumps(serialized)
             return False, json.dumps(serialized)
         except Exception as e:
-            logger.error("Failed to get content for file %s: %s", file_id, e)
+            logger.error("Failed to get content for file %s: %s", file_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # @tool(

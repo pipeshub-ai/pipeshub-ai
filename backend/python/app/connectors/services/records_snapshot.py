@@ -137,7 +137,8 @@ class RecordsSnapshot:
             app_id = _id(app)
             if app_id is None:
                 continue
-            result = await self._graph.get_connector_stats(org_id, app_id)
+            # only the indexing status is announced, so the entities state is not looked up per record
+            result = await self._graph.get_connector_stats(org_id, app_id, include_entities=False)
             if not result.get("success"):
                 complete = False
                 continue

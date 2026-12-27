@@ -38,6 +38,7 @@ from app.services.graph_db.page_budget import (
 )
 from app.services.permissions.structure_generation import note_org_structure_change
 from app.utils import error_class
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -245,7 +246,7 @@ async def run_local_repo_browse_migration(
                 await graph_provider.drop_record_group_walk_index()
             return {"success": True, "skipped": True}
     except Exception as e:
-        logger.debug(f"Unable to read migration flag (assuming not done): {e}")
+        logger.debug(f"Unable to read migration flag (assuming not done): {error_text(e)}")
     totals = {"groups": 0, "listed": 0}
     try:
         # For the length of the walk only: every page of a group's records is a seek of it, and it is no permanent cost of writing records.

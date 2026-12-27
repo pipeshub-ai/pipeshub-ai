@@ -268,7 +268,7 @@ class TestDeliveries:
             await _deliver(c, _record(_signed()))
         end = _one_end(caplog)
         assert (end["disposition"], end["reason"], end["error_class"], end["level"]) == (
-            "retry", "exception", "internal", logging.ERROR,
+            "retry", "exception", "internal", logging.WARNING,  # read again: the dead-letter line is the ERROR
         )
 
     async def test_cancellation_during_the_commit_is_a_retry_not_an_ack(self, caplog) -> None:
@@ -276,6 +276,13 @@ class TestDeliveries:
         c.consumer.commit = AsyncMock(side_effect=asyncio.CancelledError())
         await _deliver(c, _record(_signed()))
         assert _row(_one_end(caplog)) == ("failure", "retry", "cancelled", 1, logging.INFO)
+
+    async def test_a_message_given_up_on_keeps_its_error_when_the_commit_is_cancelled(self, caplog) -> None:
+        # The retried attempts were WARNINGs: the dead-letter line is written before the commit, so it is never lost.
+        c = _consumer(_handler(False), retry_manager=_Tracker({f"{TOPIC}-0-7": 2}))
+        c.consumer.commit = AsyncMock(side_effect=asyncio.CancelledError())
+        await _deliver(c, _record(_signed()))
+        assert _row(_one_end(caplog)) == ("failure", "dead_letter", "handler_false", 3, logging.ERROR)
 
     async def test_repeated_errors_outside_the_handler_are_given_up_on(self, caplog) -> None:
         c = _consumer(_handler(), _Tracker())

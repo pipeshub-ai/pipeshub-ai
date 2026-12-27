@@ -9,6 +9,8 @@ from app.utils.lazy_heavy import require_off_loop
 if TYPE_CHECKING:
     from docling.document_converter import DocumentConverter
 
+    from app.models.blocks import BlocksContainer
+
 
 class PPTXParser:
     """Parses PPTX with Docling. The library is imported when the converter is first
@@ -25,7 +27,11 @@ class PPTXParser:
             from docling.datamodel.base_models import InputFormat
             from docling.document_converter import DocumentConverter
 
-            self._converter = DocumentConverter(allowed_formats=[InputFormat.PPTX])
+            from app.modules.parsers.pptx.chart_smartart import pptx_format_option
+
+            self._converter = DocumentConverter(
+                allowed_formats=[InputFormat.PPTX], format_options={InputFormat.PPTX: pptx_format_option()}
+            )
         return self._converter
 
     @converter.setter
@@ -86,3 +92,20 @@ class PPTXParser:
             )
 
         return result.document
+
+
+def mark_slides(container: "BlocksContainer") -> "BlocksContainer":
+    """Stamp each block's slide. Docling numbers a deck's pages by slide, 1-based, counting
+    empty slides (``test_pptx_slide_numbers.py``), so the page is the slide."""
+    for item in (*container.blocks, *container.block_groups):
+        meta = item.citation_metadata
+        if meta is not None and meta.page_number is not None:
+            meta.slide_number = meta.page_number
+    return container
+
+
+def mark_slides_of_deck(doc: DoclingDocument, container: "BlocksContainer") -> "BlocksContainer":
+    """``mark_slides`` when Docling read ``doc`` as a deck (every deck reaches it as a PowerPoint file),
+    for a path that builds blocks without knowing the record's type."""
+    mimetype = getattr(getattr(doc, "origin", None), "mimetype", None) or ""
+    return mark_slides(container) if "presentation" in mimetype else container

@@ -19,6 +19,7 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.core.work_periods import (
     ACTIVE,
     CLOSED,
@@ -186,6 +187,7 @@ class WorkPeriodsSync:
                 c.data_entities_processor, periods,
                 connector_name=c.connector_name, connector_id=c.connector_id,
                 group_external_id=f"{project_id}-work-items", group_type=RecordGroupType.PROJECT,
+                indexing_off=bool(c.indexing_filters) and not c.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
             )
             removed = await withdraw_unlisted_work_periods(
                 c.data_entities_processor, c.record_sync_point, self._key(project_id, suffix),

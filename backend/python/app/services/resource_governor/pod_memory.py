@@ -86,6 +86,15 @@ class MemoryReading:
     limit_bytes: int
     used_bytes: int
     source: str
+    own_bytes: int | None = None
+    """What the pod itself holds: ``used_bytes`` without the host's shortfall (``ResourceSnapshot.mem_own_bytes``).
+    ``None``: the reading has no shortfall in it, so it is ``used_bytes``."""
+
+    @property
+    def own(self) -> int:
+        """What the guard learns from (settled usage, the idle floor, whether the models are in memory). Room reads
+        ``used_bytes``: a host short of memory is room the pod does not have now, not memory it holds or will hold."""
+        return self.used_bytes if self.own_bytes is None else self.own_bytes
 
 
 @dataclass(frozen=True)
@@ -114,7 +123,8 @@ class ProbeMemoryView:
             used = snap.mem_working_set_bytes
         if used is None or not snap.mem_limit_bytes or snap.mem_limit_bytes <= 0:
             return None
-        return MemoryReading(int(snap.mem_limit_bytes), int(used), str(snap.source))
+        own = getattr(snap, "mem_own_bytes", None)  # a probe's snapshot without the field: the reading holds no shortfall
+        return MemoryReading(int(snap.mem_limit_bytes), int(used), str(snap.source), None if own is None else int(own))
 
 
 class MemoryView(Protocol):
@@ -531,7 +541,7 @@ class PodMemoryGuard:
             self._log_warn("parse.refused_memory", reason="make_way", footprint_bytes=footprint)
             return Full(footprint, 0, reading.limit_bytes)
         loaded = dview.ready and dview.models_loaded
-        if loaded or reading.used_bytes < POD_BASE_BYTES:
+        if loaded or reading.own < POD_BASE_BYTES:
             self._unloaded_since = None
             self.docling_models_unreported = False
         else:
@@ -549,18 +559,19 @@ class PodMemoryGuard:
         occupied = 0
         reclaimed = False  # a reclaim returned: what the pod only kept warm was given back before the last reading
         for attempt in (0, 1):
-            limit, used = reading.limit_bytes, reading.used_bytes
+            limit, used, own_used = reading.limit_bytes, reading.used_bytes, reading.own
             headroom = self._headroom(limit)
             with self._lock:
                 tickets, generation = self._others(own), self._generation
                 # A release or a parse that started or ended during the read makes the reading older than the ledger.
                 quiet = tickets == 0 and self._unguarded == 0 and not dview.busy and generation == read_generation
             if quiet and loaded:
-                self._settled = (used, self._clock(), generation)
-                self._floor_seen = used if self._floor_seen is None else min(self._floor_seen, used)
+                self._settled = (own_used, self._clock(), generation)
+                self._floor_seen = own_used if self._floor_seen is None else min(self._floor_seen, own_used)
             settled = self._settled
             fresh = settled is not None and settled[2] == generation and self._clock() - settled[1] < SETTLED_MAX_AGE_SECONDS
-            base = max(used, settled[0] + tickets) if fresh and settled is not None else used + tickets
+            # Settled usage is the pod's own: the host's shortfall now is added beside it, or it would hide the tickets.
+            base = max(used, settled[0] + tickets + (used - own_used)) if fresh and settled is not None else used + tickets
             occupied = base + model_term
             if attempt == 1 and quiet and loaded:
                 headroom = self._idle_headroom(limit)  # reclaim ran and nothing else runs: waiting would free nothing
@@ -593,6 +604,13 @@ class PodMemoryGuard:
             self._log_error("parse.refused_memory", reason="never_fits", limit_bytes=limit, min_limit_bytes=need)
             self._waiting_done(key, force=True)  # a final answer: the request is not coming back for its place
             return NeverFits(footprint, limit, need)
+        host_short = reading.used_bytes - reading.own
+        if quiet and loaded and reclaimed and host_short > 0 and occupied - host_short + footprint + idle_headroom <= limit:
+            # Only the host's shortfall stands in the way: the pod alone would hold the file. That is a wait for the host,
+            # not a pod that is full: it starts no five-minute timer, and the parse never runs alone past a short host. It
+            # takes no waiting place either: other parses would make way for it after the host has room again.
+            self._log_warn("parse.refused_memory", reason="host_short", footprint_bytes=footprint)
+            return Full(footprint, occupied, limit)
         if quiet and loaded and reclaimed:
             # The pod runs nothing, gave back what it could, and a freshly started pod of this size would hold the file:
             # waiting frees nothing more. A reclaim that did not finish may still be freeing an idle worker on another
@@ -718,7 +736,11 @@ class PodMemoryGuard:
                     generation = self._generation
                 settled = self._settled
                 fresh = settled is not None and settled[2] == generation and self._clock() - settled[1] < SETTLED_MAX_AGE_SECONDS
-                occupied = max(reading.used_bytes, settled[0] + others) if fresh and settled is not None else reading.used_bytes + others
+                host_short = reading.used_bytes - reading.own
+                occupied = (
+                    max(reading.used_bytes, settled[0] + others + host_short) if fresh and settled is not None
+                    else reading.used_bytes + others
+                )
                 if attempt == 1 and alone:
                     headroom = self._idle_headroom(reading.limit_bytes)
                 if occupied + extra_bytes + headroom <= reading.limit_bytes:
@@ -737,6 +759,14 @@ class PodMemoryGuard:
                     if again is None:
                         return None
                     reading = again
+            if (
+                alone and reclaimed and host_short > 0
+                and occupied - host_short + extra_bytes + self._idle_headroom(reading.limit_bytes) <= reading.limit_bytes
+            ):
+                # Only the host's shortfall stands in the way: waiting for the host may help, so this is Full (the route answers
+                # a retryable 429), not FallbackDeclined, which lets the parse run anyway. No waiting place (see _decide).
+                self.refused["full"] += 1
+                return Full(extra_bytes, reading.used_bytes, reading.limit_bytes)
             if alone and reclaimed:  # a reclaim still running may free the room: Full (wait), not "waiting frees nothing"
                 # The parse runs anyway (waiting frees nothing), so the ledger carries it: a second parse is refused beside it.
                 with self._lock:

@@ -66,6 +66,7 @@ export function documentRow(d: NeutralDoc): Row | null {
     is_deleted: d.isDeleted ?? false,
     s3: d.s3 ?? null,
     azure_blob: d.azureBlob ?? null,
+    gcs: d.gcs ?? null,
     local: d.local ?? null,
     storage_vendor: d.storageVendor,
     idempotency_key: str(d.idempotencyKey),

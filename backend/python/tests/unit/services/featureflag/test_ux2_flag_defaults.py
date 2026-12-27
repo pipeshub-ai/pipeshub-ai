@@ -23,12 +23,12 @@ class _Config:
     def __init__(self, settings: object) -> None:
         self.settings = settings
 
-    async def get_config(self, key: str, default: object = None, use_cache: bool = True) -> object:
+    async def get_config(self, key: str, default: object = None, use_cache: bool = True, raise_on_error: bool = False) -> object:
         return self.settings
 
 
 class _Unreadable:
-    async def get_config(self, key: str, default: object = None, use_cache: bool = True) -> object:
+    async def get_config(self, key: str, default: object = None, use_cache: bool = True, raise_on_error: bool = False) -> object:
         raise ConnectionError("kv down")
 
 

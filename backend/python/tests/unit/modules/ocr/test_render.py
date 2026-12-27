@@ -251,25 +251,39 @@ def test_a_page_whose_picture_is_black_is_read_as_black() -> None:
     assert _rendered(pdf, [1, 2], OcrLimits()) == ["image", "image"]
 
 
-@LINUX_ONLY
-def test_a_render_whose_peak_came_near_its_limit_is_suspect() -> None:
-    """The other sign of a refused allocation: the render's resident peak reached the limit's margin."""
+def test_a_render_whose_peak_came_near_its_limit_is_suspect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other sign of a refused allocation: the render's resident peak reached the limit's margin. Read from fixed
+    readings of /proc/self/status: the real peak is the whole worker's, which every other test's memory moves."""
     from PIL import Image
 
     blank = render._image({"mode": "L", "width": 2, "height": 1, "stride": 2}, b"\xff\xff", grayscale=True)
-    freed = mmap.mmap(-1, 4 * MIB)
-    freed.write(b"x" * (4 * MIB))
-    start = render._peak_reset()
-    # The rest of a busy worker frees memory after the reset, so the peak gains less than the render holds: the
-    # render holds 32 MiB more than the margin needs (with 1 MiB to spare, 4 MiB freed here hid the peak).
-    freed.close()
-    held = bytearray(128 * MIB)
-    held[:: 4096] = b"x" * len(held[:: 4096])  # touched: resident
+    start, allowance = 512 * MIB, 96 * MIB + render._SUSPECT_MARGIN
+    readings = {"VmHWM": start + 96 * MIB}
+    monkeypatch.setattr(render, "_status_kb", lambda key: readings[key])
 
-    assert render._suspect(_Bitmap(blank), start, 96 * MIB + render._SUSPECT_MARGIN, has_images=False) == "near_limit"
+    assert render._suspect(_Bitmap(blank), start, allowance, has_images=False) == "near_limit"
+    readings["VmHWM"] = start + 96 * MIB - 1  # one byte short of the margin
+    assert render._suspect(_Bitmap(blank), start, allowance, has_images=False) is None
     assert render._suspect(_Bitmap(blank), start, 1 << 30, has_images=True) is None
     assert render._suspect(_Bitmap(Image.new("RGB", (4, 4))), start, 1 << 30, has_images=True) == "black"
-    del held
+
+
+@LINUX_ONLY
+def test_the_peak_is_reset_to_the_memory_held_now() -> None:
+    """`_peak_reset` lowers the resident peak to the memory held now, so a render's peak is its own. Memory others free
+    meanwhile only lowers the peak further: the check cannot fail for it."""
+    try:
+        with open("/proc/self/clear_refs", "w") as refs:
+            refs.write("5")
+    except OSError as exc:  # a read-only /proc (some sandboxes): the reset cannot happen here, whatever the code does
+        pytest.skip(f"/proc/self/clear_refs is not writable here ({type(exc).__name__})")
+    # a mapping of its own, not malloc: malloc may serve 128 MiB from heap memory an earlier test freed, and that stays resident after it
+    held = mmap.mmap(-1, 128 * MIB)
+    held[:: 4096] = b"x" * len(held[:: 4096])  # touched: resident
+    held.close()  # unmapped: back to the system at once
+    before = render._status_kb("VmHWM")
+    render._peak_reset()
+    assert render._status_kb("VmHWM") < before - 64 * MIB
 
 
 class _Bitmap:

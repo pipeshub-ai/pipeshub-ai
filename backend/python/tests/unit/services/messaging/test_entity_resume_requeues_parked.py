@@ -31,6 +31,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.connectors.core.sync.task_manager import reindex_task_manager
+from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.modules.indexing.connector_off_events import connector_off_updates
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
@@ -281,6 +282,53 @@ async def test_nothing_is_requeued_while_the_connector_is_still_off() -> None:
 
     assert producer.sent == []
     assert graph.records()["parked"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+
+
+class IndexNotReadyGraph(FakeGraph):
+    """Refuses the first ``refusals`` page reads, as Neo4j does while the index of the parked records is being built."""
+
+    def __init__(self, refusals: int) -> None:
+        super().__init__()
+        self.refusals = refusals
+        self.reads = 0
+
+    async def get_documents_paginated(self, *args, **kwargs) -> list[dict]:
+        self.reads += 1
+        if self.reads <= self.refusals:
+            raise GraphIndexNotReady("the index is not online")
+        return await super().get_documents_paginated(*args, **kwargs)
+
+
+def _parked_graph(refusals: int) -> IndexNotReadyGraph:
+    graph = IndexNotReadyGraph(refusals)
+    _set_active(graph, True)
+    graph.records()["parked"] = _record("parked", ProgressStatus.AUTO_INDEX_OFF.value, reason=CONNECTOR_OFF)
+    return graph
+
+
+@pytest.mark.asyncio
+async def test_the_requeue_waits_for_an_index_that_is_still_being_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entity_module, "_PARKED_INDEX_POLL_S", 0.001)
+    graph, producer = _parked_graph(refusals=3), FakeProducer()
+
+    assert await _service(graph, producer)._requeue_records_parked_while_off(CONNECTOR_ID) == 1
+
+    assert producer.sent_keys() == {"parked"}
+    assert graph.records()["parked"]["indexingStatus"] == ProgressStatus.QUEUED.value
+    assert graph.reads == 4
+
+
+@pytest.mark.asyncio
+async def test_the_requeue_stops_waiting_for_an_index_that_never_comes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entity_module, "_PARKED_INDEX_POLL_S", 0.001)
+    monkeypatch.setattr(entity_module, "_PARKED_INDEX_WAIT_S", 0.002)
+    graph, producer = _parked_graph(refusals=1000), FakeProducer()
+
+    with pytest.raises(GraphIndexNotReady):
+        await _service(graph, producer)._requeue_records_parked_while_off(CONNECTOR_ID)
+
+    assert graph.reads == 3
+    assert producer.sent == []
 
 
 @pytest.mark.asyncio

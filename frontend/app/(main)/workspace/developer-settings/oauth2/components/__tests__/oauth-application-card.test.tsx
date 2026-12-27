@@ -43,4 +43,12 @@ describe('OAuthApplicationCard', () => {
     renderCard(app);
     expect(screen.queryByText(/^Created by/)).toBeNull();
   });
+
+  it('says when the app is suspended, and only then', () => {
+    renderCard({ ...app, status: 'suspended' });
+    expect(screen.getByText('Suspended')).toBeTruthy();
+    cleanup();
+    renderCard({ ...app, status: 'active' });
+    expect(screen.queryByText('Suspended')).toBeNull();
+  });
 });

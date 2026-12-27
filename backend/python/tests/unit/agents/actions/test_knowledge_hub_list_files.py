@@ -9,7 +9,7 @@ import inspect
 import json
 import logging
 from typing import Any
-from unittest.mock import MagicMock, create_autospec
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
 
@@ -17,6 +17,7 @@ from app.agents.actions.knowledge_hub.knowledge_hub import (
     MAX_QUERY_LENGTH,
     KnowledgeHub,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 
 from .kh_listing_stub import connector_pages, node, root_listings, stub_listing
@@ -334,6 +335,18 @@ class TestBrowsing:
         assert json.loads(payload) == {"status": "error", "message": "Node not found"}
         assert "app-demo" not in connector_pages(graph)[-1]["gated_app_ids"]
 
+    async def test_a_placeholder_is_listed_without_its_name_and_not_remembered(self, graph: MagicMock) -> None:
+        stub = {**node("stub-1", "Secret folder", "folder"), "isPlaceholder": True, "webUrl": "https://x.test/secret"}
+        stub_listing(graph, USER_KEY, {"app-jira": [stub, node("rec-1", "plan.md")]})
+        state = _state(graph)
+
+        ok, payload = await KnowledgeHub(state).list_files(parent_id="app-jira", parent_type="app")
+
+        assert ok is True
+        assert "ecret" not in payload and "(not synced)" in payload
+        assert state["known_record_ids"] == {"rec-1"}
+        assert "stub-1" not in sources_read_of_state(state)["recordIds"]
+
     async def test_only_fetchable_ids_are_remembered(self, graph: MagicMock) -> None:
         stub_listing(graph, USER_KEY, {"app-jira": [
             node("rec-1", "docs a.pdf"),
@@ -426,6 +439,13 @@ class TestTurnPeople:
         graph.get_nodes_by_field_in.side_effect = lambda _c, _f, ids, **_: [
             {"id": i, "isFile": kinds[i]} for i in ids if i in kinds
         ]
+
+        async def org_node_kinds(org: str, ids: list[str]) -> dict[str, str]:
+            # The people check asks only for the turn's own org.
+            assert org == ORG_ID, org
+            return {i: "records" for i in ids if i in kinds}
+
+        graph.org_node_kinds = AsyncMock(side_effect=org_node_kinds)
         filters = {"people": [{"roles": ["author"], "ids": [person]}]} if person else {}
         ok, payload = await KnowledgeHub(_state(graph, filters=filters, retrieval_service=self._engine())).list_files(
             query="doc",

@@ -46,6 +46,11 @@ describe('a chat shared with you', () => {
     expect(t.action?.href).toBe('/chat/?conversationId=c1&orgId=o1');
   });
 
+  it('sits clear of the page\'s own buttons: the reader did not ask for it', () => {
+    popUpChatShared(share());
+    expect(toasts()[0].placement).toBe('clear');
+  });
+
   it('says so for an agent chat, and opens it under its agent', () => {
     popUpChatShared(
       share({ redirectLink: '/chat/?agentId=a1&conversationId=c1' }, { agentKey: 'a1' }),
@@ -53,6 +58,18 @@ describe('a chat shared with you', () => {
     const [t] = toasts();
     expect(t.title).toBe('Ann shared an agent chat with you');
     expect(t.action?.href).toBe('/chat/?agentId=a1&conversationId=c1');
+  });
+
+  it('opens a project chat inside its project, as the link names it', () => {
+    popUpChatShared(share({ redirectLink: '/chat/?projectId=p1&conversationId=c1&orgId=o1' }));
+    const [t] = toasts();
+    expect(t.action?.href).toBe('/chat/?projectId=p1&conversationId=c1&orgId=o1');
+  });
+
+  it('stays quiet while that chat is open inside its project', () => {
+    open('/chat/?projectId=p1&conversationId=c1');
+    popUpChatShared(share({ redirectLink: '/chat/?projectId=p1&conversationId=c1' }));
+    expect(toasts()).toHaveLength(0);
   });
 
   it('names "A colleague" and points at Shared when the sharer and title are unknown', () => {

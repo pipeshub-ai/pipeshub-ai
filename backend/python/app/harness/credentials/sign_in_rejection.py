@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Final
 
+from app.config.configuration_service import NO_CHANGE
 from app.harness.credentials.legacy_records import legacy_records
 from app.harness.credentials.migration import record_expiry_ms
 from app.harness.credentials.read_through import record_digest
@@ -44,17 +45,26 @@ async def withdraw_rejected_toolset_credential(
 ) -> bool:
     """Withdraws ``owner_id``'s record for the instance; ``False`` when it was left as it is (changed since the
     client was built, already withdrawn, or only expired)."""
-    records = legacy_records(config_service)
-    current = await records.load("toolset", org_id, instance_id, owner_id)
-    if not isinstance(current, dict) or not current.get("isAuthenticated", False):
-        return False
-    if used_digest is None or record_digest(current) != used_digest:
-        return False
     now_ms = clock_ms()
-    if _renewable(current, now_ms):
-        return False
-    withdrawn = {**current, "isAuthenticated": False, "deauthReason": DEAUTH_REASON, "deauthAt": now_ms, "updatedAt": now_ms}
-    return await records.save("toolset", org_id, instance_id, owner_id, withdrawn, narrowing=True)
+    withdrawn = False
+
+    def withdraw(current: Any) -> Any:  # noqa: ANN401 - the stored record
+        nonlocal withdrawn
+        withdrawn = (
+            isinstance(current, dict)
+            and bool(current.get("isAuthenticated", False))
+            and used_digest is not None
+            and record_digest(current) == used_digest
+            and not _renewable(current, now_ms)
+        )
+        if not withdrawn:
+            return NO_CHANGE
+        return {**current, "isAuthenticated": False, "deauthReason": DEAUTH_REASON, "deauthAt": now_ms, "updatedAt": now_ms}
+
+    saved = await legacy_records(config_service).update(
+        "toolset", org_id, instance_id, owner_id, withdraw, narrowing=True
+    )
+    return saved and withdrawn
 
 
 __all__ = ["DEAUTH_REASON", "withdraw_rejected_toolset_credential"]

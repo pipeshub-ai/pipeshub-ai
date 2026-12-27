@@ -6,6 +6,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import {
   ADMIN,
   KB_ID,
+  KB_LINK_ROUTES,
   KB_ROUTES,
   KbHarness,
   MEMBER,
@@ -37,7 +38,9 @@ describe('Knowledge base routes over HTTP: who may call what', () => {
   })
 
   it('lists every route the router declares, so none escapes the checks below', () => {
-    expect(declaredRoutes(h.router).sort()).to.deep.equal(KB_ROUTES.map((r) => `${r.method} ${r.pattern}`).sort())
+    expect(declaredRoutes(h.router).sort()).to.deep.equal(
+      [...KB_ROUTES.map((r) => `${r.method} ${r.pattern}`), ...KB_LINK_ROUTES].sort(),
+    )
   })
 
   it('refuses every route without a sign-in, before reaching any other service', async () => {

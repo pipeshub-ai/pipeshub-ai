@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from app import platform_events
 from app.core.org_context import spawn_detached
 from app.exceptions.graph_db_exceptions import RecordSchemaNarrowError
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -208,7 +209,7 @@ class RecordSchemaGuard:
         try:
             return await self.live_generation() >= self.generation
         except Exception as error:  # treated as narrow: the caller widens and retries, as for a narrowing
-            self._logger.warning("could not read the %s schema generation: %s", self._collection, error)
+            self._logger.warning("could not read the %s schema generation: %s", self._collection, error_text(error))
             return False
 
     async def wait_wide(self, timeout: float = REWIDEN_TIMEOUT_S) -> bool:
@@ -252,7 +253,7 @@ class RecordSchemaGuard:
                     raise RuntimeError("no lock")
                 acquired = await lock.acquire(LOCK_TTL_MS)
             except Exception as error:
-                self._logger.warning("%s schema widening skipped: could not take its lock: %s", self._collection, error)
+                self._logger.warning("%s schema widening skipped: could not take its lock: %s", self._collection, error_text(error))
                 return False
             if not acquired:
                 # another process is fixing it
@@ -288,7 +289,7 @@ class RecordSchemaGuard:
                 try:
                     holding = await lock.renew(LOCK_TTL_MS)
                 except Exception as error:
-                    self._logger.warning("%s schema widening skipped: could not renew its lock: %s", self._collection, error)
+                    self._logger.warning("%s schema widening skipped: could not renew its lock: %s", self._collection, error_text(error))
                     return False
                 if not holding:
                     self._logger.warning("%s schema widening skipped: the lock lease was lost", self._collection)
@@ -305,7 +306,7 @@ class RecordSchemaGuard:
                         return False
                 except Exception as error:
                     self._logger.warning(
-                        "%s schema widening skipped: could not read the live generation before the write: %s", self._collection, error,
+                        "%s schema widening skipped: could not read the live generation before the write: %s", self._collection, error_text(error),
                     )
                     return False
                 started = time.monotonic()
@@ -315,7 +316,7 @@ class RecordSchemaGuard:
                         self._collection, self._schema, timeout=REWIDEN_TIMEOUT_S,
                     )
                 except Exception as error:
-                    self._logger.warning("%s schema widening did not finish in %.0fs: %s", self._collection, REWIDEN_TIMEOUT_S, error)
+                    self._logger.warning("%s schema widening did not finish in %.0fs: %s", self._collection, REWIDEN_TIMEOUT_S, error_text(error))
                     applied = False
                 elapsed = time.monotonic() - started
                 platform_events.emit("graph.schema.widened", collection=self._collection, trigger=trigger, wait_seconds=elapsed)
@@ -367,7 +368,7 @@ class RecordSchemaGuard:
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
-                    self._logger.warning("%s schema poll failed: %s", self._collection, error)
+                    self._logger.warning("%s schema poll failed: %s", self._collection, error_text(error))
 
         self._poller = spawn_detached(poll(), name=f"{self._collection}-schema-poll")
 

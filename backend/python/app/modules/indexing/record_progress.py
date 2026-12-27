@@ -36,6 +36,8 @@ from collections import deque
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from app.utils.error_class import error_text
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
@@ -214,7 +216,7 @@ class RecordProgress:
         try:
             applied = await self._commit(seconds, self.prior_uncounted + 1)
         except Exception as exc:
-            logger.warning("Record %s: could not hand back the cut attempt: %s", self.record_id, exc)
+            logger.warning("Record %s: could not hand back the cut attempt: %s", self.record_id, error_text(exc))
             return COUNTED_NOT_WRITTEN
         return None if applied else COUNTED_NOT_OWNER
 
@@ -397,7 +399,7 @@ class RecordProgress:
         try:
             await self._display(self.done)
         except Exception as exc:
-            logger.warning("Record %s: could not write the embedding progress: %s", self.record_id, exc)
+            logger.warning("Record %s: could not write the embedding progress: %s", self.record_id, error_text(exc))
 
     # ---- the deadline -----------------------------------------------------------------------------------------------------------
     def _deadline(self) -> float | None:

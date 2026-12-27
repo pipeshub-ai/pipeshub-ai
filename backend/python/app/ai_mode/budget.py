@@ -108,6 +108,9 @@ THINKING_TOKENS_BY_EFFORT: Final[dict[str, int]] = {
 # A thinking call gets this much more time per thinking token: the measured cpu decode rate of a 4B-class model on
 # 16 threads (about 13 tokens a second), the slowest a Private mode runs.
 THINKING_DECODE_TOKENS_PER_S: Final = 13.0
+# Once an answer is streaming, its call may take as long as its output limit needs at this rate: a model writing slower
+# than this has stalled. Below the slowest cpu rate measured on a shared host (about 6 tokens a second).
+ANSWER_FLOOR_TOKENS_PER_S: Final = 4.0
 
 
 def thinking_tokens_for(budget: EndpointBudget, effort: object) -> int | None:

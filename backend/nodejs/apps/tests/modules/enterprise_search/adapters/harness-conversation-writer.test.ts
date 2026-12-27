@@ -114,6 +114,17 @@ describe('HarnessConversationWriter', () => {
     expect(update.firstCall.args).to.deep.equal([{ _id: run.sessionId, orgId: run.orgId }, { $inc: { nextSeq: 1, rev: 1 } }, { session: tx }]);
   });
 
+  it('a question asked again is stored with whose files it carries', async () => {
+    const { rows } = session(stored);
+    const filesPutBy = [{ recordId: 'file-1', userId: '507f191e810c19729de860ec' }];
+    await new HarnessConversationWriter().appendUserTurn(
+      { orgId: run.orgId, sessionId: run.sessionId } as never,
+      { query: 'again?', chatMode: 'quick', attachments: [{ recordId: 'file-1' }], filesPutBy },
+      { id: 'tx' } as never,
+    );
+    expect(rows()[0]!.filesPutBy).to.deep.equal(filesPutBy);
+  });
+
   it('stores an answer as the legacy row writer does: each row stamped from the session, the answer sealed', async () => {
     const { update, rows } = session(stored);
     await new HarnessConversationWriter().saveRunTranscript(
@@ -172,6 +183,23 @@ describe('HarnessConversationWriter', () => {
       expect(errors.$each[0]).to.deep.include({ message: 'It kept failing.', errorType: 'quarantined' });
     });
 
+    it('names what the run read beside the answers it keeps', async () => {
+      const { rows } = session(stored);
+      const sourcesRead = { recordIds: ['rec-1'], complete: true };
+      await new HarnessConversationWriter().saveRunTranscript(
+        run,
+        {
+          kind: 'failure',
+          code: 'quarantined',
+          message: 'It kept failing.',
+          parts: [{ type: 'text', content: 'An essay.', runId: run.runId }, input],
+          sourcesRead,
+        },
+        {} as never,
+      );
+      expect(rows()[0]).to.deep.include({ messageType: 'error', sourcesRead });
+    });
+
     it('writes the error message as before when the run left none', async () => {
       const { rows } = session(stored);
       await new HarnessConversationWriter().saveRunTranscript(
@@ -214,6 +242,33 @@ describe('HarnessConversationWriter', () => {
       expect(write.$set).to.not.have.property('failReason');
       expect(write).to.not.have.property('$push');
       expect(rows()[0]).to.deep.include({ messageType: 'error', content: 'It kept failing.' });
+    });
+
+    it('a failed run and a question card say who asked: a collaborator as their sender, the owner as who asked', async () => {
+      const failure = { kind: 'failure', code: 'quarantined', message: 'It kept failing.' } as const;
+      const card = { kind: 'answer', completion: { answer: 'Ten.', citations: [] }, questions: [{ toolData: { questions: [] } }] } as never;
+      const classified = {
+        kind: 'answer',
+        completion: { answer: 'Model error.', answerMatchType: 'Error', errorCode: 'model_failed', citations: [] },
+        questions: [],
+      } as never;
+      const theirs = { ...run, actorId: COLLABORATOR, sessionRole: 'collaborator' } as HarnessRun;
+      for (const [who, names] of [
+        [theirs, { senderId: COLLABORATOR }],
+        [run, { requestedBy: run.actorId }],
+      ] as const) {
+        for (const [transcript, type] of [[failure, 'error'], [card, 'tool_call'], [classified, 'error']] as const) {
+          const { rows } = session(stored);
+          await new HarnessConversationWriter().saveRunTranscript(who, transcript, {} as never);
+          const row = rows()[0]!;
+          expect(row.messageType).to.equal(type);
+          const said = Object.fromEntries(
+            ['senderId', 'requestedBy', 'authorUserId'].flatMap((name) => (row[name] == null ? [] : [[name, (row[name] as { toString(): string }).toString()]])),
+          );
+          expect(said, type).to.deep.equal(names);
+          sinon.restore();
+        }
+      }
     });
 
     it('an answer classified as a failure records it as a failed run does, the reason the owner’s only', async () => {

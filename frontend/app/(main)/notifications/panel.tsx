@@ -18,6 +18,7 @@ import { useNotificationStore, getVisibleNotifications } from './store';
 import { NotificationRow, chatConversationIdFromHref, type NotificationRowAction } from './notification-row';
 import { CONNECT_DIALOG_ATTR } from '@/app/(main)/workspace/connectors/components/user-access/connect-account';
 import { useChatStore } from '@/chat/store';
+import { openAgainIfShown } from '@/chat/chat-open';
 import {
   NotificationFilterMenu,
   NOTIFICATIONS_PANEL_TOOLTIP_CLASS,
@@ -336,6 +337,7 @@ export function NotificationsPanel() {
       // to its trigger also marks Escape handled, and must not keep the panel open.
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]')) return;
+      e.preventDefault();
       closePanel();
     };
     window.addEventListener('keydown', handler);
@@ -414,10 +416,12 @@ export function NotificationsPanel() {
   // A link to the page already open changes no route, so neither the route-change close
   // above nor the chat page's own loading runs: close here, and refetch the conversation
   // whether it is open now or cached from earlier, since the notification says it changed.
+  // The chat page counts it as opening that chat again (what it was told about its project is asked again).
   const onOpenLink = (href: string) => {
     closePanel();
     const conversationId = chatConversationIdFromHref(href);
     if (conversationId) useChatStore.getState().invalidateConversation(conversationId);
+    openAgainIfShown(href);
   };
 
   const onMarkRead = async (n: NotificationListItem) => {
@@ -569,10 +573,9 @@ export function NotificationsPanel() {
           top: 50%;
           transform: translateY(-50%);
           opacity: 0;
-          visibility: hidden;
           pointer-events: none;
         }
-        [data-ph-notification-row]:hover [data-ph-notification-row-actions] {
+        [data-ph-notification-row]:is(:hover, :focus-within) [data-ph-notification-row-actions] {
           opacity: 1;
           visibility: visible;
           pointer-events: auto;
@@ -591,7 +594,7 @@ export function NotificationsPanel() {
           visibility: visible;
           white-space: nowrap;
         }
-        [data-ph-notification-row]:hover [data-ph-notification-row-time] {
+        [data-ph-notification-row]:is(:hover, :focus-within) [data-ph-notification-row-time] {
           opacity: 0;
           visibility: hidden;
           pointer-events: none;
@@ -718,7 +721,7 @@ export function NotificationsPanel() {
               >
                 <IconButton
                   variant="ghost"
-                  className="touch-hit"
+                  className="touch-size"
                   size="1"
                   color="gray"
                   disabled={unreadCount === 0 || markingAllRead}
@@ -726,8 +729,7 @@ export function NotificationsPanel() {
                   onClick={() => void onMarkAllRead()}
                   style={{
                     // Radix trims a ghost button with negative margins; without them the
-                    // three buttons sit 4px apart (28px pitch), so their touch areas never
-                    // reach a neighbour's centre.
+                    // three buttons sit 4px apart.
                     margin: 0,
                     cursor: unreadCount === 0 || markingAllRead ? 'not-allowed' : 'pointer',
                     pointerEvents: unreadCount === 0 || markingAllRead ? 'auto' : undefined,
@@ -744,7 +746,7 @@ export function NotificationsPanel() {
             <NotificationFilterMenu value={listFilter} onChange={handleFilterChange} />
             <IconButton
               variant="ghost"
-              className="touch-hit"
+              className="touch-size"
               size="1"
               color="gray"
               aria-label={t('notifications.close')}

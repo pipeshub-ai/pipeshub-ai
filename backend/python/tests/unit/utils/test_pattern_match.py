@@ -812,11 +812,13 @@ class TestMergePatternMatchResults:
         graph_rec = {
             "_key": "rec-1", "id": "rec-1", "orgId": "org-1", "virtualRecordId": "vr-1",
             "indexingStatus": "COMPLETED", "recordName": "msa.pdf", "recordType": "FILE",
-            "mimeType": "application/pdf", "connectorId": "kb-1", **graph_extra,
+            "mimeType": "application/pdf", "connectorId": "kb-1", "connectorName": "KB", **graph_extra,
         }
         graph_provider = AsyncMock()
         graph_provider.filter_accessible_virtual_record_ids = AsyncMock(return_value={"vr-1": "rec-1"})
         graph_provider.get_records_by_record_ids = AsyncMock(return_value=[graph_rec])
+        # The record's app, which the link rule reads from the store.
+        graph_provider.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"type": "KB"} if coll == "apps" else None)
         vr_map: dict[str, dict] = {}
         await merge_pattern_match_results(
             raw_records=[{"virtual_record_id": "vr-1", **raw}],
@@ -2641,6 +2643,9 @@ class TestRenderPatternMatchHint:
         assert render_pattern_match_hint([], {}) == ""
 
     def test_single_record_renders_full_metadata(self):
+        from app.models.entities import remember_app_types
+
+        remember_app_types({"conn-1": "Drive"})           # the record's app, as the store holds it
         entries = [{"virtual_record_id": "vrid-1", "score": 0.0, "source": "pattern_match"}]
         vr_map = {
             "vrid-1": {
@@ -2674,7 +2679,7 @@ class TestRenderPatternMatchHint:
         assert "Created At: 2021-09-11" in result
         assert "Last Updated At: 2021-09-11" in result
         assert "Connector ID: conn-1" in result
-        assert "External Parent ID: parent-1" in result
+        assert "External Parent ID" not in result and "parent-1" not in result   # a reader may not read the folder
         assert "MIME Type: application/pdf" in result
         assert "Web URL: https://drive.google.com/doc/123" in result
         assert "Summary: Quarterly revenue report" in result
@@ -2684,6 +2689,21 @@ class TestRenderPatternMatchHint:
         assert "Extension: pdf" in result
         assert "knowledgegraph__fetch_record" in result
         assert "metadata only" in result
+
+    @pytest.mark.parametrize("typed", [True, False], ids=["typed", "bare-document"])
+    def test_a_source_link_that_spells_folders_is_the_records_own_page(self, typed: bool) -> None:
+        """A stored OneDrive link names the folders above the file; the hint gives the record's page, whether the
+        typed record builds or the bare document is used."""
+        entries = [{"virtual_record_id": "vrid-1"}]
+        vr_map = {"vrid-1": {
+            "id": "rec-od", "recordName": "a.docx", "recordType": "FILE", "connectorName": "ONEDRIVE",
+            "webUrl": "https://contoso-my.sharepoint.com/Secret%20Folder/a.docx",
+        }}
+        bare = patch("app.utils.pattern_match.create_record_instance_from_dict", return_value=None)
+        with contextlib.nullcontext() if typed else bare:
+            result = render_pattern_match_hint(entries, vr_map)
+        assert "Secret" not in result and "sharepoint.com" not in result
+        assert typed or "Web URL: /record/rec-od" in result
 
     def test_multiple_records(self):
         entries = [
@@ -4090,3 +4110,24 @@ class TestGrepHitsOnLoadedRecords:
         ]
         entries = grep_hits_on_loaded_records(raw, {v: self._loaded(v) for v in "ab"})
         assert [e["virtual_record_id"] for e in entries] == ["a", "b"]
+
+
+class TestFallbackMetadataKeepsAHiddenLinkHidden:
+    """When the record will not build, the plain block still leaves a hidden source link out."""
+
+    @pytest.mark.parametrize(("setting", "shown"), [(True, False), ("yes", False), (False, True), (None, True)])
+    def test_the_fallback_block_shows_a_link_only_when_the_record_shows_it(self, monkeypatch, setting, shown) -> None:
+        from app.utils import pattern_match
+
+        def refuse(*_a: object, **_k: object) -> None:
+            raise ValueError("will not build")
+        monkeypatch.setattr(pattern_match, "create_record_instance_from_dict", refuse)
+        from app.models.entities import remember_app_types
+
+        remember_app_types({"s3-app": "S3"})       # the record's app, as the store holds it
+        doc = {"id": "rec-1", "recordName": "item.pdf", "recordType": "FILE", "connectorName": "S3", "connectorId": "s3-app",
+               "webUrl": "https://console.example.com/bucket/item.pdf", "hideWeburl": setting}
+
+        block = pattern_match._render_graph_record_metadata(doc)
+
+        assert ("Web URL: https://console.example.com/bucket/item.pdf" in block) is shown

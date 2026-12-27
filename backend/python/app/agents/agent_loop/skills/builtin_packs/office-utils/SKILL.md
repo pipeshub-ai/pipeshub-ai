@@ -10,7 +10,7 @@ metadata:
     status: active
     source: builtin
     pack_name: office-utils
-    pack_version: 1.1.2
+    pack_version: 1.1.5
 ---
 
 # Office Open XML utilities

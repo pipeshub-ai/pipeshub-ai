@@ -1,4 +1,5 @@
 """Taking the kg writers away (a development downgrade to kg_0001) leaves a database the catalog check accepts, and an upgrade brings them back."""
+import psycopg
 import pytest
 
 from .conftest import run_migrate
@@ -900,6 +901,38 @@ def _indexes(c) -> tuple[bool, bool]:
     return valid("kg.records_depth_name"), valid("kg.records_depth_updated")
 
 
+def test_a_retired_index_whose_drop_was_stopped_half_way_is_dropped_by_the_next_run(db):
+    """The drop of a retired index runs after the commit, without blocking the table: first it marks the index invalid, then it waits for the
+    transactions that may still use it. A runner stopped in that wait leaves an invalid index, which the next run drops; it refuses any other one."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+
+    def stop_half_way(index: str) -> None:
+        with connect(cluster, name) as reader, connect(cluster, name) as owner:
+            owner.execute(f"CREATE INDEX {index} ON retrieval.record_index_v2 (org_id, connector_id, record_id)")
+            reader.execute("BEGIN")
+            reader.execute("SELECT 1 FROM retrieval.record_index_v2 LIMIT 1")
+            owner.execute("SET statement_timeout = '500ms'")
+            with pytest.raises(psycopg.errors.QueryCanceled):
+                owner.execute(f"DROP INDEX CONCURRENTLY retrieval.{index}")
+            reader.execute("ROLLBACK")
+
+    def invalid() -> list[str]:
+        with connect(cluster, name) as c:
+            return [x[0] for x in c.execute("SELECT object FROM kernel.rls_violations WHERE rule = '23 invalid index' ORDER BY 1")]
+    stop_half_way("record_index_v2_connector")
+    assert invalid() == ["retrieval.record_index_v2_connector"]
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert "index retrieval.record_index_v2_connector: dropped (retired by a revision)" in r.stdout, r.stdout
+    assert invalid() == []
+    stop_half_way("record_index_v2_other")
+    r = run_migrate(url)
+    assert r.returncode != 0 and "('23 invalid index', 'retrieval.record_index_v2_other')" in r.stdout, r.stdout
+
+
 def test_the_default_order_depth_index_is_built_online_the_name_one_retired_after_the_commit_and_the_downgrade_restores_it(db):
     """kg_0036: from kg_0035, records_depth_updated is built before the upgrade's transaction and records_depth_name is dropped after its commit; down to kg_0035
     the name index is back and the new one gone, with a clean catalog; up again, the same as the first time."""
@@ -909,6 +942,7 @@ def test_the_default_order_depth_index_is_built_online_the_name_one_retired_afte
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert _indexes(c) == (False, True)
+        head = c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0]
     r = run_migrate(url, "downgrade", "kg_0035", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
@@ -920,4 +954,4 @@ def test_the_default_order_depth_index_is_built_online_the_name_one_retired_afte
     assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert _indexes(c) == (False, True)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 37
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == head

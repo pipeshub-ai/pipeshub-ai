@@ -62,6 +62,7 @@ const ROUTES_WITHOUT_VALIDATION = new Set<string>([
   'createConnectorRouter POST /vector-store/reindex',
   'createMcpServersRouter POST /oauth/discover',
   'createMcpServersRouter POST /instances',
+  'createMcpServersRouter POST /instances/delete-unreadable',
   'createMcpServersRouter PUT /instances/:instanceId',
   'createMcpServersRouter PUT /instances/:instanceId/logo',
   'createMcpServersRouter PUT /instances/:instanceId/my-tool-rules',

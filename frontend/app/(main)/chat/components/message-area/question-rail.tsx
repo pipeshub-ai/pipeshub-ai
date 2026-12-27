@@ -186,6 +186,7 @@ export function QuestionRail({
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      if (open) e.preventDefault();
       setOpen(false);
       return;
     }

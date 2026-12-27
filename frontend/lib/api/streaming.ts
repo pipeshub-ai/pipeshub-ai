@@ -44,12 +44,15 @@ import {
   accountChanged,
   sessionOver,
 } from './token-refresh';
+import { quietStop, renewForRefusedStream } from './app-session-renewal';
+import { captureSession } from './session-cache';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { streamingFetch, isElectron } from '@/lib/electron';
 import { generateRequestId } from '@/lib/utils/request-id';
 import { uiLanguageHeader } from './ui-language';
 import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
+import { noteSettingsSaved, watchSetupResponse } from './setup-required';
 import { sessionUnavailableMessage } from './session-notice';
 
 /**
@@ -180,6 +183,24 @@ async function ensureFreshToken(): Promise<
   return { token, sessionExpired: false };
 }
 
+/**
+ * Throws what `renewForRefusedStream` said about a refused stream; returns for any other refusal. Not
+ * async, and called in the step the renewal ends in, so a sign-out cannot come between the check of
+ * `live` and the caller hearing it. The words are shown as they are (`serverText`), without the
+ * refusal's code, which screens word as "sign in again".
+ */
+function throwIfRenewed(
+  message: string | null,
+  live: () => boolean,
+  asError: (message: string) => Error,
+): void {
+  if (!message) return;
+  throw live() ? asError(message) : quietStop();
+}
+
+const renewedStreamError = (status: number) => (message: string): Error =>
+  new StreamError(message, status, undefined, { serverText: true });
+
 export interface StreamingOptions {
   onChunk: (chunk: string) => void;
   onComplete: () => void;
@@ -208,6 +229,7 @@ export async function streamRequest(
       onError(sessionExpiredError());
       return;
     }
+    const current = captureSession();
 
     const requestInit: RequestInit = {
       method: 'POST',
@@ -226,8 +248,12 @@ export async function streamRequest(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
+      await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
+    noteSettingsSaved(url, body);
     responseStarted = true;
 
     const reader = response.body?.getReader();
@@ -407,6 +433,7 @@ export async function streamSSERequest<T = unknown>(
       onError(sessionExpiredError());
       return;
     }
+    const current = captureSession();
 
     const requestInit: RequestInit = {
       method,
@@ -428,6 +455,10 @@ export async function streamSSERequest<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
+      // A regenerate or an answer to a card can be refused for missing setup too.
+      await watchSetupResponse(response);
       throw await streamHttpError(response, CHAT_STREAM_ERROR_MESSAGES);
     }
     responseStarted = true;
@@ -572,6 +603,7 @@ export async function streamSSEUpload<T = unknown>(
       onError(sessionExpiredError());
       return;
     }
+    const current = captureSession();
 
     const requestInit: RequestInit = {
       method: 'POST',
@@ -599,10 +631,16 @@ export async function streamSSEUpload<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live,
+        (message) => new UploadHttpError({ status: response.status, message }));
       // Rate limit / payload-too-large / 5xx arrive as a normal JSON response
       // (the rate limiter short-circuits before the SSE handler). Surface the
       // server's exact error so the user knows the real cause.
-      throw await readUploadHttpError(response);
+      const refused = await readUploadHttpError(response.clone());
+      // `fetch` skips the API client, so the setup card is opened here.
+      await watchSetupResponse(response);
+      throw refused;
     }
 
     responseStarted = true;
@@ -690,6 +728,7 @@ export async function streamSSEGet<T = unknown>(
       onError(sessionExpiredError());
       return;
     }
+    const current = captureSession();
 
     const requestInit: RequestInit = {
       method: 'GET',
@@ -708,6 +747,9 @@ export async function streamSSEGet<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
+      await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
     responseStarted = true;

@@ -5,7 +5,10 @@ from __future__ import annotations
 import pytest
 
 import app.services.graph_db.postgres.access as access_module
+from app.core.org_context import for_org
+from tests.integration.graph_db import record_rows_hidden_volume_support as volume
 from tests.permissions.scenario import load_all
+from tests.support import plan_gate
 
 from .pg_support import statements
 from .test_access import (
@@ -14,6 +17,7 @@ from .test_access import (
     rec,
     w,  # noqa: F401  (the fixture)
 )
+from .test_connector_stats_counts import NO_GRAPH_STATS, RESTORE_GRAPH, _admin
 
 pytestmark = pytest.mark.integration
 
@@ -167,3 +171,45 @@ async def test_past_the_prefetch_a_snapshot_check_reads_each_nodes_info_once_not
     assert seen["repeatable_read"].get("graph.access_parents", 0) >= 10, seen
     assert seen["repeatable_read"].get("graph.access_node_info", 0) <= 1, seen
     assert seen["read_committed"].get("graph.access_node_info", 0) >= 10, seen
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics of shared tables
+@pytest.mark.parametrize("state", ["no statistics", "org not known to the statistics", "analysed"])
+async def test_the_prefetch_reads_each_edge_by_its_node_whatever_the_statistics_say(pg_service_provider, pg_db, monkeypatch, state: str) -> None:
+    """Plan gate: the prefetch costs the nodes it goes up from, not the org's edges for each of them, on an org just loaded too (a check of 1,000 records in a group of 100,000
+    ran past its statement's limit there). The rows examined are those of a store of any size: the group's other records are many enough to show."""
+    p, starts = pg_service_provider, 100
+    monkeypatch.setattr(volume, "READABLE", starts)
+    monkeypatch.setattr(volume, "HIDDEN", 3000)
+    worlds = [volume._identity() for _ in range(2)]
+    try:
+        if state == "org not known to the statistics":
+            await volume.world(p, worlds[1], "inherit_restricted")
+            await _admin(RESTORE_GRAPH)
+        await volume.world(p, worlds[0], "inherit_restricted")
+        if state != "org not known to the statistics":
+            await _admin(NO_GRAPH_STATS if state == "no statistics" else RESTORE_GRAPH)
+        org, pre = worlds[0]["org"], worlds[0]["pre"]
+        plans: list[object] = []
+
+        async def go(tx) -> object:
+            real = tx.fetch
+
+            async def fetch(sql: str, *args: object) -> list:
+                if "graph.access_prefetch" in sql:      # as the check sends it: under the settings of that moment
+                    plans.append(plan_gate.root(await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)))
+                return await real(sql, *args)
+            monkeypatch.setattr(tx, "fetch", fetch)
+            return await access_module._prefetch(tx, org, [("records", f"{pre}r{i:07d}") for i in range(starts)], [pre + "u"])
+        with for_org(org, job="prefetch_plan"):
+            pf = await pg_db.run(go, isolation="repeatable_read", custom_plan=True)
+        assert len(pf.info) == starts + 1 and pf.parents[f"{pre}r0000000"] == [("recordGroups", pre + "g", "records")]      # the records and their group
+        (plan,) = plans
+        reads = [n for n in plan_gate.scans(plan, "edges") if n.get("Actual Loops")]
+        examined = sum(n["Actual Loops"] * (n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) for n in reads)
+        assert reads and all(plan_gate.keyed(n, r"\b(from_id|to_id)\b") for n in reads), [(n.get("Index Name"), plan_gate.bounds(n)) for n in reads]
+        assert examined <= 10 * starts, f"{examined} edge rows examined for {starts} nodes"
+    finally:
+        for world in worlds:
+            await volume._drop(p, world)
+        await _admin(RESTORE_GRAPH)

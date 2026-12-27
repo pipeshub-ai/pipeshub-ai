@@ -1,6 +1,7 @@
 """Values the shared tests read here instead of hard-coding, where a build of the
 product may differ. A build that differs replaces this one file."""
 
+import inspect
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -226,8 +227,8 @@ def golden_contract_patches() -> tuple[tuple[str, object], ...]:
 
 def agent_context_extras(*, owner_key: str) -> dict[str, object]:
     """Fields this build's ``AgentContext`` takes beside the shared ones, for a test that builds one for an agent
-    whose owner is ``owner_key``. Here none."""
-    return {}
+    whose owner is ``owner_key``: the owner, whose live membership in the org gates the skills assigned to the agent."""
+    return {"agent_owner_key": owner_key}
 
 
 # Whether the parsing and extraction services read each requesting org's own settings. Here not: settings belong to the
@@ -260,7 +261,7 @@ def connectors_exact_open_path() -> str:
 
 def refused_record_group_reindex_code() -> int:
     """What ``reindex_record_group_records`` answers a caller who may not reach the record group."""
-    return 403
+    return 404
 
 
 def golden_snapshot(path: Path) -> Path:
@@ -275,9 +276,18 @@ def edition_chat_driver() -> None:
     ``test_private_chat_turn_e2e.py``) needs from this build beyond ``loop_caller_verified``. Here nothing."""
 
 
+def golden_records_of_this_build(path: Path) -> Path | None:
+    """The file with the records of the golden file ``path`` that this build answers otherwise. Here none."""
+    return None
+
+
 def route_config_updates_to_set_config(config_service: object) -> None:
     """For a test that reads a connector's configuration writes off a mocked ``config_service.set_config``: the writes this
-    build makes with ``update_config`` land there too. Here every such write is a ``set_config``."""
+    build makes with ``update_config`` land there too. Here ``update_config`` reads and writes through the mock's
+    ``get_config`` and ``set_config``."""
+    from tests.support.config_double import bridge_cas
+
+    bridge_cas(config_service)
 
 
 def rig_config_nodes_extra() -> dict[str, object]:
@@ -286,10 +296,15 @@ def rig_config_nodes_extra() -> dict[str, object]:
     return {}
 
 
-async def rig_update_config(config: object, key: str, value: object, **_kwargs: object) -> bool:
+async def rig_update_config(config: object, key: str, value: object, *, default: object = None, **_kwargs: object) -> bool:
     """``update_config`` of the rigs' fake configuration service, as this build's ``ConfigurationService.update_config``
-    takes it: here the new value."""
-    return await config.set_config(key, value)  # type: ignore[attr-defined]
+    takes it: here a mutator of the stored value, which may answer ``NO_CHANGE``."""
+    from app.config.configuration_service import NO_CHANGE
+
+    changed = value(await config.get_config(key, default))  # type: ignore[attr-defined, operator]
+    if inspect.isawaitable(changed):
+        changed = await changed
+    return True if changed is NO_CHANGE else await config.set_config(key, changed)  # type: ignore[attr-defined]
 
 
 def rig_unscoped_key(key: str) -> str | None:
@@ -299,11 +314,35 @@ def rig_unscoped_key(key: str) -> str | None:
 
 
 async def compare_and_set_value(store: object, key: str, expected: object, new: object) -> bool:
-    """``new`` under ``key`` only if the stored value still equals ``expected`` (``None``: only if nothing is stored)."""
-    return await store.compare_and_set(key, expected, new)  # type: ignore[attr-defined]
+    """``new`` under ``key`` only if the stored value still equals ``expected`` (``None``: only if nothing is stored). A
+    compare on the decoded value, as ConfigurationService.compare_and_set_config makes it: read the value with the exact
+    bytes it came from, then swap only those bytes (the store's compare-and-set takes the bytes)."""
+    value, raw = await store.get_for_update(key)  # type: ignore[attr-defined]
+    if value != expected:
+        return False
+    return await store.compare_and_set(key, raw, new)  # type: ignore[attr-defined]
 
 
 def raw_llm_readers_extra() -> frozenset[str]:
     """Modules this build adds to ``RAW_LLM_READERS`` in ``tests/unit/harness/test_wp49_meter_all.py`` (paths under
     ``backend/python``): each reads the provider's model without handing it on. Here none."""
     return frozenset()
+
+
+# The fields that make a service agent, on create or on an agent that becomes one.
+NEW_SERVICE_AGENT: dict[str, object] = {"isServiceAccount": True}
+
+# Whether a service agent has an account from the start and keeps one. If not, an administrator may take it away.
+SERVICE_AGENTS_ARE_BOUND = False
+
+# What a save that takes a service agent's account away is told when the agent has a source its editor cannot open.
+REMOVED_SERVICE_ACCOUNT_ANSWER = "what it searches as can't be changed"
+
+
+@pytest.fixture
+def service_agent_caller() -> None:
+    """Who makes and changes service agents in the shared route tests: here any editor."""
+
+
+def add_service_agent_accounts(graph: object) -> None:
+    """The service accounts ``NEW_SERVICE_AGENT`` names, in the in-memory graph of the agent route tests. Here it names none."""

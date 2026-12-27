@@ -53,7 +53,8 @@ async def _post(client: TestClient, n_inputs: int = 1, model: str = "m") -> int:
 
 
 async def test_offered_load_includes_requests_answered_429() -> None:
-    client = await _client(rpm=60, burst_s=2.0)          # a bucket of 2 requests, refilled at 1 per second
+    # A bucket of 2 requests, refilled at 1 per minute: a slow host's six posts are not long enough for a third.
+    client = await _client(rpm=1, burst_s=120.0)
     try:
         statuses = [await _post(client) for _ in range(6)]
         stats = await (await client.get("/stats")).json()

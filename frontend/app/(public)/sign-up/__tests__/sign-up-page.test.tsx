@@ -84,6 +84,7 @@ class NoopResizeObserver {
 
 const EMAIL = 'first.admin@example.com';
 const PASSWORD = 'Str0ng-Passw0rd!';
+const TOKEN = '0123456789abcdef0123456789abcdef';
 
 async function signUpThroughTheForm(beforeContinue?: () => void) {
   render(
@@ -94,6 +95,7 @@ async function signUpThroughTheForm(beforeContinue?: () => void) {
   const fill = (id: string, value: string) =>
     fireEvent.change(document.getElementById(id) as HTMLInputElement, { target: { value } });
   await waitFor(() => expect(document.getElementById('first-name')).not.toBeNull());
+  fill('signup-setup-token', TOKEN);
   fill('first-name', 'First');
   fill('last-name', 'Admin');
   fill('registered-name', 'Acme');
@@ -119,12 +121,12 @@ describe('SignUpPage', () => {
     vi.unstubAllGlobals();
   });
 
-  it('signs the new admin in and opens onboarding, since creating the org returns no session', async () => {
+  it('signs the new admin in and opens the app, since creating the org returns no session', async () => {
     signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
 
     await signUpThroughTheForm();
 
-    await waitFor(() => expect(push).toHaveBeenCalledWith('/onboarding'));
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/'));
     expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ email: EMAIL, registeredName: 'Acme' }));
     expect(initAuth).toHaveBeenCalledTimes(1);
     expect(signInWithPassword).toHaveBeenCalledWith(EMAIL, PASSWORD);
@@ -203,5 +205,51 @@ describe('SignUpPage', () => {
     });
 
     await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: false })));
+  });
+
+  it('asks for the setup token, says where to find it, and sends it with the sign-up', async () => {
+    signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
+
+    await signUpThroughTheForm(() => {
+      expect(screen.getByText(en.auth.signUp.setupTokenLabel)).toBeTruthy();
+      expect(screen.getByText(en.auth.signUp.setupTokenHint)).toBeTruthy();
+    });
+
+    await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ setupToken: TOKEN })));
+  });
+
+  it('cannot be continued without the setup token', async () => {
+    render(
+      <Theme>
+        <SignUpPage />
+      </Theme>,
+    );
+    await waitFor(() => expect(document.getElementById('first-name')).not.toBeNull());
+    for (const [id, value] of [
+      ['first-name', 'First'],
+      ['last-name', 'Admin'],
+      ['registered-name', 'Acme'],
+      ['signup-email', EMAIL],
+      ['signup-password', PASSWORD],
+      ['signup-confirm-password', PASSWORD],
+    ]) {
+      fireEvent.change(document.getElementById(id) as HTMLInputElement, { target: { value } });
+    }
+
+    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('marks the setup token field when the server refuses the token', async () => {
+    signUp.mockRejectedValue(
+      serverRefusal(403, {
+        error: { code: 'HTTP_FORBIDDEN', message: 'The setup token is not correct.', reasonCode: 'setup_token_invalid' },
+      }),
+    );
+
+    await signUpThroughTheForm();
+
+    expect(await screen.findByText(en.auth.signUp.errors.setupTokenInvalid)).toBeTruthy();
+    expect(toastError).toHaveBeenCalledWith('The setup token is not correct.');
+    expect(initAuth).not.toHaveBeenCalled();
   });
 });
