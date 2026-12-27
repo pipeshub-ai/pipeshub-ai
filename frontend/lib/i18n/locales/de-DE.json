@@ -1920,7 +1920,7 @@
       "copiesOthersTurns": "Nachrichten und Antworten anderer Personen, wenn Sie alle Quellen öffnen können, die die Antwort verwendet hat",
       "copiesWorkspace": "Die Dateien im Arbeitsbereich dieser Unterhaltung",
       "notCopiedHeading": "Nicht kopiert",
-      "othersBecomePlaceholders": "Nachrichten anderer Personen mit Quellen, die Sie nicht öffnen können: jede wird zu einem Platzhalter",
+      "othersBecomePlaceholders": "Nachrichten anderer Personen mit einer Quelle, die nicht geprüft werden kann oder die Sie außerhalb dieser Unterhaltung nicht öffnen können: jede wird zu einem Platzhalter",
       "noToolResults": "Werkzeugergebnisse, Denkschritte und Anhänge",
       "confirm": "Privat fortsetzen",
       "forkTitle": "Diesen Chat abzweigen",

@@ -56,6 +56,19 @@ describe('API text: which tokens a route takes', () => {
     })
   }
 
+  it('reads the security of an operation as OpenAPI does', () => {
+    const session = { bearerAuth: [] }
+    const token = { oauth2: ['user:read'] }
+    const problems = (security: unknown, root?: unknown) =>
+      textProblems({ security: root, paths: { '/x': { get: { security } } } }, 'GET', '/x', ['user:read']).map((p) => p.slice('GET /x: '.length))
+
+    expect(problems([session, token])).to.deep.equal([])
+    expect(problems(undefined, [session, token]), 'inherited').to.deep.equal([])
+    expect(problems([], [session, token]), 'switched off').to.include("the app's session is not named")
+    expect(problems([{}, session, token])).to.deep.equal(['offered without signing in'])
+    expect(problems([{ ...session, ...token }])).to.deep.equal(['asks for two kinds of sign-in at once'])
+  })
+
   it('GET /control-plane/bindings', () => {
     const access = [...CONNECTION_ROUTES.find((r) => r.id === 'R14')!.scopes!]
     expect(access).to.deep.equal(['config:read'])

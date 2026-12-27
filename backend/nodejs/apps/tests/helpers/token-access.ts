@@ -101,8 +101,11 @@ export function textProblems(spec: any, method: string, specPath: string, access
   const operation = spec.paths[specPath]?.[method.toLowerCase()]
   const id = `${method} ${specPath}`
   if (!operation) return [`${id}: not in the API text`]
-  const security: Array<Record<string, string[]>> = operation.security ?? []
+  const security: Array<Record<string, string[]>> = operation.security ?? spec.security ?? []
   const problems: string[] = []
+  // Each entry is one way in on its own: an empty one needs no sign-in, and one naming two schemes needs both.
+  if (security.some((s) => Object.keys(s).length === 0)) problems.push(`${id}: offered without signing in`)
+  if (security.some((s) => Object.keys(s).length > 1)) problems.push(`${id}: asks for two kinds of sign-in at once`)
   if (!security.some((s) => 'bearerAuth' in s)) problems.push(`${id}: the app's session is not named`)
   const offered = security.filter((s) => 'oauth2' in s).map((s) => s.oauth2!)
   if (access === 'session') {

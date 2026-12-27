@@ -1920,7 +1920,7 @@
       "copiesOthersTurns": "Other people's messages and answers, where you can open all the sources the answer used",
       "copiesWorkspace": "The files in this conversation's workspace",
       "notCopiedHeading": "Not copied",
-      "othersBecomePlaceholders": "Other people's messages that used sources you can't open: each becomes a placeholder",
+      "othersBecomePlaceholders": "Other people's messages with a source that can't be checked, or that you can't open outside this conversation: each becomes a placeholder",
       "noToolResults": "Tool results, reasoning and attachments",
       "confirm": "Continue privately",
       "forkTitle": "Fork this chat",

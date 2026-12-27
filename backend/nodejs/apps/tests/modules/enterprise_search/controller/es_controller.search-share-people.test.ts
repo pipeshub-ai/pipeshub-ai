@@ -21,6 +21,8 @@ const ORG = String(oid())
 const CALLER = String(oid())
 const MEMBER = String(oid())
 const SERVICE = String(oid())
+/** Has letters, so upper case differs. */
+const UPPER = 'abcdefabcdefabcdefabcdef'
 const SWITCHED_OFF = String(oid())
 const SWITCHED_OFF_SERVICE = String(oid())
 /** Another organization's person, a removed one, or an id nobody has: the store lists none of them here. */
@@ -28,14 +30,16 @@ const STRANGER = String(oid())
 
 describe('who a search can be shared with', () => {
   let shared: string[] | undefined
+  let sharedBefore: string[]
   let asked: sinon.SinonStub
   let isAdmin: sinon.SinonStub
 
   beforeEach(() => {
     shared = undefined
-    const search = { _id: SEARCH_ID, records: [], sharedWith: [{ userId: MEMBER, accessLevel: 'read' }] }
+    sharedBefore = [MEMBER]
+    const search = { _id: SEARCH_ID, records: [], sharedWith: [] as Array<{ userId: string }> }
     setSemanticSearchRepository({
-      findVisible: async () => ({ ...search, sharedWith: [...search.sharedWith] }),
+      findVisible: async () => ({ ...search, sharedWith: sharedBefore.map((userId) => ({ userId, accessLevel: 'read' })) }),
       setSharing: async (_id: string, patch: { sharedWith: Array<{ userId: string }> }) => {
         shared = patch.sharedWith.map((s) => s.userId)
         return { ...search, ...patch }
@@ -49,6 +53,7 @@ describe('who a search can be shared with', () => {
       (orgId === ORG
         ? [
             { _id: MEMBER },
+            { _id: UPPER },
             { _id: SERVICE, kind: 'service' },
             // Switched off, not removed: the store still lists them.
             { _id: SWITCHED_OFF, isDisabled: true },
@@ -98,6 +103,7 @@ describe('who a search can be shared with', () => {
 
       it(`can still be taken off a search (${who})`, async () => {
         isAdmin.resolves(true)
+        sharedBefore = [MEMBER, id]
         expect(await run(controller.unshareSearch(appConfig), [id])).to.equal(undefined)
         expect(shared).to.deep.equal([MEMBER])
       })
@@ -119,6 +125,12 @@ describe('who a search can be shared with', () => {
         const error = await run(handler, [MEMBER, STRANGER])
         expect(error).to.include({ statusCode: 400, message: `User not found: ${STRANGER}` })
         expect(shared).to.equal(undefined)
+      })
+
+      it('takes an id in upper case, once, as the same person', async () => {
+        sharedBefore = [UPPER]
+        expect(await run(handler, [UPPER.toUpperCase(), UPPER])).to.equal(undefined)
+        expect(shared).to.deep.equal(name === 'share' ? [UPPER] : [])
       })
 
       it('refuses a malformed id', async () => {

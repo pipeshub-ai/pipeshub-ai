@@ -102388,7 +102388,7 @@ paths:
                 $ref: '#/components/schemas/MemoryChoice'
         '400': { description: Not a boolean }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for a personal access token or an OAuth-app token, or for a deployment without the switch" }
+        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for a personal access token or an OAuth-app token that holds `user:write`, or for a deployment without the switch; `HTTP_FORBIDDEN` for a token without `user:write`" }
         '404': { description: The caller's user was not found }
         '503': { description: Memory is not configured on this deployment }
   /agent-harness/memories/{memoryId}:
@@ -102447,7 +102447,7 @@ paths:
                 $ref: '#/components/schemas/Memory'
         '400': { description: "`HTTP_AGENT_HARNESS_MEMORY_INVALID`: empty, too long or with control characters" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for a personal access token or an OAuth-app token" }
+        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for a personal access token or an OAuth-app token that holds `user:write`; `HTTP_FORBIDDEN` for one that does not" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not the caller's, or not visible to the caller now" }
         '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_CHANGED`: a correction replaced it after it was read, or the request did not name the version a waiting correction's card shows (`expectedCurrentMemoryId`); reload" }
         '503': { description: Memory is not configured on this deployment }
@@ -102463,7 +102463,7 @@ paths:
       responses:
         '204': { description: Deleted }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for a personal access token or an OAuth-app token" }
+        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for a personal access token or an OAuth-app token that holds `user:write`; `HTTP_FORBIDDEN` for one that does not" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
         '503': { description: Memory is not configured on this deployment }
   /agent-harness/memories/{memoryId}/review:
@@ -102497,7 +102497,7 @@ paths:
                 $ref: '#/components/schemas/MemoryReview'
         '400': { description: An unknown decision }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for a personal access token or an OAuth-app token" }
+        '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for a personal access token or an OAuth-app token that holds `user:write`; `HTTP_FORBIDDEN` for one that does not" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
         '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile. `HTTP_AGENT_HARNESS_MEMORY_CHANGED`: accepting a correction whose memory was replaced since the review card was shown, or without naming the version a waiting correction's card shows (`expectedCurrentMemoryId`); it waits, naming the version now current" }
         '503': { description: Memory is not configured on this deployment }
@@ -107503,7 +107503,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            OAuth token lacks the `semantic:write` scope.
+            The token lacks the `semantic:write` scope, or it is a service token: those are
+            read-only.
           content:
             application/json:
               schema:
@@ -107647,7 +107648,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            OAuth token lacks the `semantic:write` scope.
+            The token lacks the `semantic:write` scope, or it is a service token: those are
+            read-only.
           content:
             application/json:
               schema:

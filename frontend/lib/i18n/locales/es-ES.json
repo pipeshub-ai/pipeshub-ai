@@ -1946,7 +1946,7 @@
       "copiesOthersTurns": "Los mensajes y respuestas de otras personas, si puedes abrir todas las fuentes que usó la respuesta",
       "copiesWorkspace": "Los archivos del espacio de trabajo de esta conversación",
       "notCopiedHeading": "No se copia",
-      "othersBecomePlaceholders": "Los mensajes de otras personas que usaron fuentes que no puedes abrir: cada uno se convierte en un marcador",
+      "othersBecomePlaceholders": "Los mensajes de otras personas con una fuente que no se puede comprobar o que no puedes abrir fuera de esta conversación: cada uno se convierte en un marcador",
       "noToolResults": "Resultados de herramientas, razonamiento y adjuntos",
       "confirm": "Continuar en privado",
       "forkTitle": "Bifurcar este chat",

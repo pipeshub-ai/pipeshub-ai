@@ -1936,7 +1936,7 @@
       "copiesOthersTurns": "답변에 사용된 출처를 모두 열 수 있는 경우, 다른 사람의 메시지와 답변",
       "copiesWorkspace": "이 대화 작업 공간의 파일",
       "notCopiedHeading": "복사되지 않는 항목",
-      "othersBecomePlaceholders": "열 수 없는 출처를 사용한 다른 사람의 메시지: 각각 자리 표시자로 바뀝니다",
+      "othersBecomePlaceholders": "확인할 수 없거나 이 대화 밖에서 열 수 없는 출처가 있는 다른 사람의 메시지: 각각 자리 표시자로 바뀝니다",
       "noToolResults": "도구 결과, 추론 과정 및 첨부 파일",
       "confirm": "비공개로 계속하기",
       "forkTitle": "이 채팅 분기",

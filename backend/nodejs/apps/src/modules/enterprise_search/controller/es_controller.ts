@@ -5865,19 +5865,21 @@ export const deleteSearchById = async (
 /**
  * Refuses any id `GET /users/:id` would not show this caller: unknown here, removed, or a service account to
  * someone who is no admin. Read from the store, because asking that route with the caller's own token needs
- * `user:read`, which a token that may share does not have.
+ * `user:read`, which a token that may share does not have. Answers the ids as the store writes them, each once.
  */
 async function assertKnownPeople(
   userIds: string[],
   orgId: string,
   callerId: string,
   options: { readonly refuseSwitchedOff?: boolean } = {},
-): Promise<void> {
+): Promise<string[]> {
   const malformed = userIds.find((id) => !isValidId(id));
   if (malformed !== undefined) {
     throw new BadRequestError(`Invalid user ID format: ${malformed}`);
   }
-  const people = await getUserRepository().listLiveByIds(orgId, userIds);
+  // Ids are hex and accepted in either case; the store answers them in lower case.
+  const ids = [...new Set(userIds.map((id) => id.toLowerCase()))];
+  const people = await getUserRepository().listLiveByIds(orgId, ids);
   const hidesServiceAccounts =
     people.some((person) => person.kind === 'service') &&
     !(await isUserOrgAdmin(callerId, orgId));
@@ -5888,10 +5890,11 @@ async function assertKnownPeople(
       .filter((person) => !(options.refuseSwitchedOff && person.isDisabled))
       .map((person) => idOf(person._id)),
   );
-  const unknown = userIds.find((id) => !known.has(id));
+  const unknown = userIds.find((id) => !known.has(id.toLowerCase()));
   if (unknown !== undefined) {
     throw new BadRequestError(`User not found: ${unknown}`);
   }
+  return ids;
 }
 
 export const shareSearch =
@@ -5932,13 +5935,13 @@ export const shareSearch =
 
       const shareLink = `${appConfig.frontendUrl}/api/v1/search/${search._id}`;
 
-      await assertKnownPeople(
+      const recipientIds = await assertKnownPeople(
         userIds as string[],
         String(orgId),
         String(userId),
         { refuseSwitchedOff: true },
       );
-      const validUsers = (userIds as string[]).map((id) => ({
+      const validUsers = recipientIds.map((id) => ({
         userId: id,
         accessLevel: accessLevel || 'read',
       }));
@@ -6041,7 +6044,7 @@ export const unshareSearch =
         throw new NotFoundError('Search Id not found or unauthorized');
       }
 
-      await assertKnownPeople(
+      const removedIds = await assertKnownPeople(
         userIds as string[],
         String(orgId),
         String(userId),
@@ -6052,7 +6055,7 @@ export const unshareSearch =
 
       // Remove specified users from sharedWith array
       const updatedSharedWith = existingSharedWith.filter(
-        (share) => !userIds.includes(idOf(share.userId)),
+        (share) => !removedIds.includes(idOf(share.userId)),
       );
 
       // With nobody left the search stops being shared and loses its link;
@@ -6070,7 +6073,7 @@ export const unshareSearch =
       notifyAccess(
         SEARCH_UNSHARED,
         orgId,
-        userIds.filter((id: string) =>
+        removedIds.filter((id) =>
           existingSharedWith.some((share) => idOf(share.userId) === id),
         ),
         userId,

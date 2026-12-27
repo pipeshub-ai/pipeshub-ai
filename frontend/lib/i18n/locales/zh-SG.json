@@ -1936,7 +1936,7 @@
       "copiesOthersTurns": "其他人的消息和回答（前提是你能打开回答所用的全部来源）",
       "copiesWorkspace": "此对话工作区中的文件",
       "notCopiedHeading": "不会复制",
-      "othersBecomePlaceholders": "使用了你无法打开的来源的其他人消息：每条都会变成占位符",
+      "othersBecomePlaceholders": "其他人的消息中，若有来源无法核实，或你在此对话之外无法打开：每条都会变成占位符",
       "noToolResults": "工具结果、推理过程和附件",
       "confirm": "私下继续",
       "forkTitle": "分叉此聊天",
