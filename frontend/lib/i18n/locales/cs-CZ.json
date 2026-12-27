@@ -1264,7 +1264,8 @@
         "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte.",
         "agent": "Tato odpověď je skrytá, protože použila agenta, kterého nemůžete používat.",
         "deleted": "Tato odpověď je skrytá, protože zdroj, který použila, byl smazán.",
-        "stopped": "Osoba, která se ptala, tuto odpověď zastavila."
+        "stopped": "Osoba, která se ptala, tuto odpověď zastavila.",
+        "sourcesNotKnown": "Tuto odpověď vidí jen osoba, která se ptala, protože její zdroje nejsou známé."
       },
       "unconfirmed": "Nepodařilo se ověřit váš přístup ke zdrojům, které tato odpověď použila, proto je zatím skrytá. Zkuste to za chvíli znovu.",
       "askAgain": "Zeptat se znovu"

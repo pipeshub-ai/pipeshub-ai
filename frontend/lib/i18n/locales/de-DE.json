@@ -1208,7 +1208,8 @@
         "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",
         "agent": "Diese Antwort ist ausgeblendet, weil sie einen Agenten verwendet hat, den Sie nicht nutzen können.",
         "deleted": "Diese Antwort ist ausgeblendet, weil eine von ihr verwendete Quelle gelöscht wurde.",
-        "stopped": "Die fragende Person hat diese Antwort angehalten."
+        "stopped": "Die fragende Person hat diese Antwort angehalten.",
+        "sourcesNotKnown": "Nur die fragende Person kann diese Antwort sehen, weil ihre Quellen nicht bekannt sind."
       },
       "unconfirmed": "Wir konnten Ihren Zugriff auf die Quellen dieser Antwort nicht prüfen, daher ist sie vorerst ausgeblendet. Versuchen Sie es gleich noch einmal.",
       "askAgain": "Erneut fragen"

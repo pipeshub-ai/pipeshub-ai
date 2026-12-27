@@ -1209,7 +1209,8 @@
         "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have.",
         "agent": "This answer is hidden because it used an agent you can't use.",
         "deleted": "This answer is hidden because a source it used was deleted.",
-        "stopped": "The person who asked stopped this answer."
+        "stopped": "The person who asked stopped this answer.",
+        "sourcesNotKnown": "Only the person who asked can see this answer, because its sources aren't known."
       },
       "unconfirmed": "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.",
       "askAgain": "Ask again"

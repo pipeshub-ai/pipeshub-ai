@@ -1247,7 +1247,8 @@
         "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai.",
         "agent": "Questa risposta è nascosta perché ha usato un agente che non puoi usare.",
         "deleted": "Questa risposta è nascosta perché una fonte che ha usato è stata eliminata.",
-        "stopped": "La persona che ha chiesto ha interrotto questa risposta."
+        "stopped": "La persona che ha chiesto ha interrotto questa risposta.",
+        "sourcesNotKnown": "Solo la persona che ha chiesto può vedere questa risposta, perché le sue fonti non sono note."
       },
       "unconfirmed": "Non è stato possibile verificare il tuo accesso alle fonti usate da questa risposta, quindi per ora è nascosta. Riprova tra un momento.",
       "askAgain": "Chiedi di nuovo"

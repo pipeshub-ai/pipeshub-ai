@@ -122,6 +122,8 @@ export const ANSWER_UNNAMED = {
 } as const;
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const ANSWER_UNNAMED_TEXT =
+  "Only the person who asked can see this answer, because its sources aren't known.";
 const ANSWER_DELETED_TEXT =
   "You can't see this answer. A source it used was deleted.";
 const SEARCH_OUTSIDE_LIMIT_TEXT =
@@ -1216,7 +1218,7 @@ type HiddenMarker =
 const HIDDEN_TEXT: Record<HiddenMarker['reason'], string> = {
   no_longer_accessible: ANSWER_LOST_TEXT,
   deleted: ANSWER_DELETED_TEXT,
-  sources_not_known: ANSWER_LOST_TEXT,
+  sources_not_known: ANSWER_UNNAMED_TEXT,
   access_check_unavailable: ANSWER_UNCONFIRMED_TEXT,
 };
 /** The markers a turn's answers may leave on its cards, the one that counts first. */
