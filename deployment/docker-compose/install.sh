@@ -6990,7 +6990,7 @@ fi
 if $FLAG_PRINT_ENV_ONLY; then
   persist_requested_image_source
   # The image the printed command starts: the digest .env pins, else the tag.
-  _ca_image="$(env_unquoted PIPESHUB_APP_PINNED)"
+  _ca_image="$(env_resolved PIPESHUB_APP_PINNED)"
   _ca_image="${_ca_image:-${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}}"
   _ca_bundle_step=""
   if [[ -f "$CA_COMPOSE_FILE" ]] && ! ca_bundle_is_current "$CA_DIR"; then
