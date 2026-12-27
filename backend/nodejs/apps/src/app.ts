@@ -241,6 +241,8 @@ import {
   MigrationConfig,
   unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
+  EtcdLost,
+  etcdSilentMessage,
   KVStoreMigrationService,
   type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
@@ -2008,11 +2010,16 @@ export class Application {
     // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
     // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
     // Not asked over the mark of a copy: what is in the namespace then came from etcd, also where etcd has changed since
+    const silent = (error: unknown): never => {
+      throw error instanceof EtcdLost
+        ? new StoreRecordRefused(etcdSilentMessage(error))
+        : error;
+    };
     if (
       copy === 'allowed' &&
       outside !== false &&
       !(await migration.isCopyUnfinished()) &&
-      (await migration.isRedisInUse())
+      (await migration.isRedisInUse().catch(silent))
     ) {
       sayOutside(outside);
       return;
@@ -2024,6 +2031,11 @@ export class Application {
       markEmpty: copy !== 'required' && outside === false && !lost,
       ...(lost && { requires: configPaths.secretKeys }),
       ...(copy === 'required' && { moveCode: pendingMoveCode(process.env) }),
+    }).catch(async (error: unknown) => {
+      // these starts are refused below without a copy, each with the code or the flag that is its way on
+      const refusedBelow =
+        copy === 'required' || lost || (await migration.isCopyUnfinished());
+      return error instanceof EtcdLost && refusedBelow ? null : silent(error);
     });
 
     if (migrationResult !== null) {

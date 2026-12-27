@@ -101,8 +101,6 @@ def types_stored_as(*nodes: TypedNode) -> frozenset[str]:
 
 
 TICKET_TYPES = types_stored_as(TypedNode.TICKET)
-# A task is stored with a ticket too. It is not in the registry, which would let a walk over work items pass through it.
-TICKET_BACKED_TYPES = TICKET_TYPES | {RecordType.TASK.value}
 PROJECT_TYPES = types_stored_as(TypedNode.PROJECT)
 DEAL_TYPES = types_stored_as(TypedNode.DEAL)
 # A record with a ticket, project or pull request node has a state category.
@@ -115,7 +113,6 @@ __all__ = [
     "DEAL_TYPES",
     "PROJECT_TYPES",
     "RECORD_TYPES",
-    "TICKET_BACKED_TYPES",
     "TICKET_TYPES",
     "WORK_ITEM_TYPES",
     "WORK_TYPES",

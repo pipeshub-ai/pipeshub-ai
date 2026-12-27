@@ -401,17 +401,33 @@ export function mayLackReads(
  */
 const MARKS_UNNAMED = 'harness/marks_unnamed';
 
-const TOOK_IN: Readonly<
-  Record<string, (data: Record<string, unknown>) => boolean>
-> = {
-  // The steps before the first model call.
-  'loop.state_saved': ({ slots }) =>
-    holds(slots) &&
-    Object.keys(slots).some((key) => key.startsWith('pre_run.')),
-  // An engine's own answer takes nothing in that its calls and its files did not.
-  'model.response': ({ provider }) => provider !== 'engine',
-  'turn.started': ({ inputs }) => Array.isArray(inputs) && inputs.length > 0,
-  'tool.outcome': ({ status }) => status !== 'cancelled',
+/**
+ * By the type of the event, whether it took something in. A `switch`, not a lookup by name: a type such as
+ * `constructor` or `__proto__` names nothing here rather than what every object inherits, and no call goes to a target
+ * the event chose.
+ */
+const tookIn = (type: string, data: Record<string, unknown>): boolean => {
+  switch (type) {
+    // The steps before the first model call.
+    case 'loop.state_saved': {
+      const { slots } = data;
+      return (
+        holds(slots) &&
+        Object.keys(slots).some((key) => key.startsWith('pre_run.'))
+      );
+    }
+    // An engine's own answer takes nothing in that its calls and its files did not.
+    case 'model.response':
+      return data['provider'] !== 'engine';
+    case 'turn.started': {
+      const { inputs } = data;
+      return Array.isArray(inputs) && inputs.length > 0;
+    }
+    case 'tool.outcome':
+      return data['status'] !== 'cancelled';
+    default:
+      return false;
+  }
 };
 
 /** Whether the spec the server pinned a run to ran on the loop: one that names no executor is older than engines. */
@@ -463,7 +479,7 @@ export class AttemptMarks {
         this.onLoop.add(runId);
       if (writer !== 'worker') continue;
       const attempt = JSON.stringify([runId, attemptId]);
-      if (TOOK_IN[type]?.(data ?? {}) === true) this.took.add(attempt);
+      if (tookIn(type, data ?? {})) this.took.add(attempt);
       const labels = type === CITATIONS_EVENT ? data?.['skillLabels'] : null;
       if (
         Array.isArray(labels) &&

@@ -682,7 +682,7 @@ class PipesHubRuntimeAssembler:
         memory_search: Callable[[], Awaitable[MemorySearch]] | None = None,
     ) -> None:
         """``admission``: where each of the run's own model calls takes its provider slot (G-45); unset, none.
-        ``memory_search``: the worker's memory index search, for the pre-run memory packet (memory v2 B1); unset, none."""
+        ``memory_search``: the memory index search, for the pre-run memory packet (memory v2 B1) and ``recall_memories``' passages (B2), given by the worker and the query service's inline claimer alike; unset, none."""
         self._services = services
         self.admission = admission
         self._memory_search = memory_search
