@@ -573,15 +573,18 @@ export function SubscriptionPanel({
         })
       : null;
 
-  const changeSeats = async () => {
+  const changeSeats = async (paidSeats: number) => {
     setError(null);
     setBusy('seats');
     try {
-      const result = await LicenseApi.changeSeats(count);
+      const result = await LicenseApi.changeSeats(count, paidSeats);
       setAnswer({ subscription: result.subscription, revoked: false, keyUpdated: false });
       onInstalled(result, seatsGoDown(result.subscription) ?? t('workspace.license.procurement.seatsChanged'));
     } catch (failure) {
       setError(errorText(failure));
+      // The count shown is out of date, so the admin would confirm against the wrong one again.
+      if (procurementReason(failure) === 'paid_seats_changed')
+        await LicenseApi.subscription().then(setAnswer, () => setLoadFailed(true));
     }
     setBusy(null);
     setConfirming(false);
@@ -684,7 +687,7 @@ export function SubscriptionPanel({
               />
               {/* More seats are charged at once, so they are confirmed; fewer cost nothing and can be set back. */}
               <Button
-                onClick={() => (count > subscription.seats ? setConfirming(true) : void changeSeats())}
+                onClick={() => (count > subscription.seats ? setConfirming(true) : void changeSeats(subscription.seats))}
                 disabled={!seatsChanged || busy !== null}
                 loading={busy === 'seats'}
               >
@@ -700,7 +703,7 @@ export function SubscriptionPanel({
               confirmLoadingLabel={t('workspace.license.procurement.confirmSeatsBusy')}
               confirmVariant="primary"
               isLoading={busy === 'seats'}
-              onConfirm={() => void changeSeats()}
+              onConfirm={() => void changeSeats(subscription.seats)}
               returnFocus
             />
             <Text id="license-seats-hint" size="1" style={{ color: 'var(--slate-11)' }}>

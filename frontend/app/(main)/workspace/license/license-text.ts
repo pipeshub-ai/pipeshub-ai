@@ -62,6 +62,7 @@ const PROCUREMENT_REASONS = new Set([
   'disposable_email',
   'email_not_verified',
   'seats_in_use',
+  'paid_seats_changed',
   'payment_failed',
   'subscription_not_active',
   'subscription_cancelled',

@@ -680,7 +680,7 @@ describe('License page: the subscription', () => {
     expect(api.changeSeats).not.toHaveBeenCalled();
     click('Change seats');
     click('Change and pay');
-    await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30));
+    await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30, 25));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed.' }));
   });
@@ -701,7 +701,7 @@ describe('License page: the subscription', () => {
     api.changeSeats.mockResolvedValue({ subscription: sub(), ...installed('pro') });
     type('Number of users', '25');
     click('Change seats');
-    await waitFor(() => expect(api.changeSeats).toHaveBeenLastCalledWith(25));
+    await waitFor(() => expect(api.changeSeats).toHaveBeenLastCalledWith(25, 25));
     await waitFor(() => expect(screen.queryByText(goesDown)).toBeNull());
   });
 
@@ -744,6 +744,25 @@ describe('License page: the subscription', () => {
     await screen.findByText(/Renews on/);
     type('Number of users', '1001');
     expect(screen.getByText('For more than 1,000 users, email sales@pipeshub.com.')).toBeTruthy();
+  });
+
+  it('shows the count paid for now, and asks again, when it changed since the page was opened', async () => {
+    api.subscription.mockResolvedValueOnce({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.subscription.mockResolvedValue({ subscription: sub({ seats: 5 }), revoked: false, keyUpdated: false });
+    api.changeSeats.mockRejectedValueOnce(refusal('paid_seats_changed'));
+    api.changeSeats.mockResolvedValue({ subscription: sub({ seats: 10 }), ...installed('pro') });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '10');
+    click('Change seats');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/has changed since you opened this page/);
+    expect(api.changeSeats).toHaveBeenLastCalledWith(10, 25);
+    expect(await screen.findByText('5 users, billed Yearly')).toBeTruthy();
+    // What looked like fewer users is more, so it is a charge to confirm.
+    click('Change seats');
+    expect((await screen.findByRole('alertdialog')).textContent).toMatch(/Users you pay for today: 5\./);
+    click('Change and pay');
+    await waitFor(() => expect(api.changeSeats).toHaveBeenLastCalledWith(10, 5));
   });
 
   it('words a seat count below the people holding seats', async () => {
