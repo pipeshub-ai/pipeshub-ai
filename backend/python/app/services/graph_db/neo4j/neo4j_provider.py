@@ -25658,6 +25658,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
         key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
         self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
+        if timeout is not None:
+            limited = self._kh_limited()
+            entry = limited.pop(key, None)
+            limited[key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
+            if len(limited) > self._KH_BEHIND_STATEMENTS:
+                del limited[next(iter(limited))]
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
         # planning excepted: that check answers, or fails closed, within its limit. The planning is not the caller's
         # alone, so it keeps the planner's limit: ended at the caller's, a statement slower to plan than that would
@@ -25703,10 +25709,72 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline, or at its caller's own limit, whichever it is doing, and a statement already sent
         # ends at that limit on the server.
-        return await self._kh_timed(self._kh_until_deadline(
-            self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
-            None if timeout is None else limit,
-        ))
+        try:
+            return await self._kh_timed(self._kh_until_deadline(
+                self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
+                None if timeout is None else limit,
+            ))
+        except BaseException:
+            # A caller that gave up from outside counts as well.
+            if timeout is not None:
+                self._kh_plan_behind_refusal()
+            raise
+
+    # A store that drops its plans under a running process (a new index, a cleared cache) is planned again by nobody: the
+    # texts count as planned here, and a check's own limit can be too short to plan one. So a refused check has the limited
+    # statements planned behind it. Nothing waits for that: every check goes on sending its own read, so a planning that
+    # fails or never answers holds nobody back.
+    # How often one statement is planned this way at most: a store that is merely slow refuses often.
+    _KH_BEHIND_EVERY_S = 10.0
+    # While a statement's planning is out it is not planned again, so that a slow store is not asked for the same plan over
+    # and over. One still out after this long may be on a dead connection, and no longer counts.
+    _KH_BEHIND_HUNG_S = 30.0
+    # The client's own ends for the two calls: the driver may wait on a dead connection far past the server's limit.
+    _KH_BEHIND_PLAN_S = 120.0
+    _KH_BEHIND_RUN_S = 30.0
+    # The limited statements a process remembers: an access check has three.
+    _KH_BEHIND_STATEMENTS = 8
+
+    def _kh_limited(self) -> dict[str, list[Any]]:
+        """The statements run under a caller's own limit: ``key -> [text, invented parameters, last planned behind, its task]``."""
+        return vars(self).setdefault("_kh_limited_statements", {})
+
+    def _kh_plan_behind_refusal(self) -> None:
+        """A store that dropped one plan has dropped them all, so each limited statement is planned, side by side."""
+        now = time.monotonic()
+        for entry in self._kh_limited().values():
+            out = entry[3] is not None and not entry[3].done()
+            if now - entry[2] >= (self._KH_BEHIND_HUNG_S if out else self._KH_BEHIND_EVERY_S):
+                entry[2] = now
+                entry[3] = spawn_detached(self._kh_plan_behind(entry[0], entry[1]), name="kh-plan-behind")
+
+    async def _kh_plan_behind(self, query: str, parameters: dict[str, Any]) -> None:
+        """Plan ``query`` and run it once, so that the checks that follow find a plan that is ready. Both calls take
+        invented values (``_kh_nobodys_parameters``), never a caller's: the run finds nothing."""
+        step = "explain"
+        try:
+            await asyncio.wait_for(self.client.execute_query(
+                self._kh_explain(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_PLAN_S),
+                self._KH_BEHIND_PLAN_S)
+            step = "run"
+            await asyncio.wait_for(self.client.execute_query(
+                self._kh_text(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_RUN_S),
+                self._KH_BEHIND_RUN_S)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.WARNING,
+                                    include_error_text=False, op="_kh_plan_behind", step=step)
+
+    @classmethod
+    def _kh_nobodys_parameters(cls, parameters: dict[str, Any]) -> dict[str, Any]:
+        """``parameters`` asking about nobody and nothing: each list emptied and each string replaced by one of its length
+        (the plan cache tells lengths apart) that no node has."""
+        def nothing(value: object) -> object:
+            if isinstance(value, str):
+                return "-" * len(value)
+            if isinstance(value, dict):
+                return {k: nothing(v) for k, v in value.items()}
+            return value
+        return {k: nothing(v) for k, v in cls._kh_plan_parameters(parameters).items()}
 
     # A listing statement keeps its cached plan whatever the counts have done since (`replan=skip`): the plan is the
     # same query over the same schema, and a request never pays for planning it again. `kh_refresh_plans` plans it again
