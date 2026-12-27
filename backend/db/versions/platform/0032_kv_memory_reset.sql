@@ -1,7 +1,7 @@
 -- Changing the embedding model removes the memory index of the outgoing one, and the query service does it (app/api/routes/health.py
 -- ::_reset_memory_projection): it moves the org's generation (/services/memory_index/watermark/<org>/<collection>/generation) and deletes
 -- the org's watermarks beside it (app/modules/memory_index/watermarks.py). platform_0026 opened that prefix to indexing and connectors
--- only, so in enforce the reset was refused and an install on PostgreSQL answered every model change with 503.
+-- only, so in enforce the reset was refused and an install with settings in PostgreSQL and vectors in pgvector answered every model change with 503.
 -- This replaces platform.kv_may with platform_0031's definition plus the query write to that prefix; nothing else changes.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
