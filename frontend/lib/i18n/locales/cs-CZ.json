@@ -668,6 +668,7 @@
     "required": "Toto pole je povinné",
     "invalidEmail": "Neplatná e-mailová adresa",
     "invalidUrl": "Neplatná URL",
+    "invalidSignInAddress": "Přihlašovací adresa není platná webová adresa, proto nebyla otevřena.",
     "name": "Název",
     "optional": "(volitelné)"
   },

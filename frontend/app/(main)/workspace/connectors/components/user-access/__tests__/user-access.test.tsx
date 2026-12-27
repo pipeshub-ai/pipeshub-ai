@@ -494,7 +494,8 @@ describe('connect-account landing page', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Continue to Notion' }));
 
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue to Notion' })).toBeNull());
+    expect(await screen.findByText('The sign-in address is not a valid web address, so it was not opened.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Continue to Notion' })).toBeNull();
     expect(assign).not.toHaveBeenCalled();
   });
 

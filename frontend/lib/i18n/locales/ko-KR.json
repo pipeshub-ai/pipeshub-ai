@@ -647,6 +647,7 @@
     "required": "필수 입력 항목입니다",
     "invalidEmail": "유효하지 않은 이메일 주소입니다",
     "invalidUrl": "유효하지 않은 URL입니다",
+    "invalidSignInAddress": "로그인 주소가 유효한 웹 주소가 아니어서 열지 않았습니다.",
     "name": "이름",
     "optional": "(선택 사항)"
   },

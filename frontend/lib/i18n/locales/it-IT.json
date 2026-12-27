@@ -658,6 +658,7 @@
     "required": "Questo campo è obbligatorio",
     "invalidEmail": "Indirizzo email non valido",
     "invalidUrl": "URL non valido",
+    "invalidSignInAddress": "L'indirizzo di accesso non è un indirizzo web valido, quindi non è stato aperto.",
     "name": "Nome",
     "optional": "(facoltativo)"
   },

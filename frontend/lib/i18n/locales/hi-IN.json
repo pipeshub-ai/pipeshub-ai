@@ -631,6 +631,7 @@
     "required": "यह फ़ील्ड आवश्यक है",
     "invalidEmail": "अमान्य ईमेल पता",
     "invalidUrl": "अमान्य URL",
+    "invalidSignInAddress": "साइन-इन पता मान्य वेब पता नहीं है, इसलिए इसे नहीं खोला गया।",
     "name": "नाम",
     "optional": "(वैकल्पिक)"
   },

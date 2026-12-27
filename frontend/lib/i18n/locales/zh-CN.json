@@ -647,6 +647,7 @@
     "required": "此字段为必填项",
     "invalidEmail": "无效的电子邮件地址",
     "invalidUrl": "无效的 URL",
+    "invalidSignInAddress": "登录地址不是有效的网址，因此未打开。",
     "name": "名称",
     "optional": "（可选）"
   },

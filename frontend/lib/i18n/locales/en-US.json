@@ -648,6 +648,7 @@
     "required": "This field is required",
     "invalidEmail": "Invalid email address",
     "invalidUrl": "Invalid URL",
+    "invalidSignInAddress": "The sign-in address is not a valid web address, so it was not opened.",
     "name": "Name",
     "optional": "(optional)"
   },
