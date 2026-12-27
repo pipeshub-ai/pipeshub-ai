@@ -404,7 +404,7 @@ const TOOK_IN: Readonly<
 export class AttemptMarks {
   private readonly took = new Set<string>();
   private readonly said = new Set<string>();
-  private readonly tools = new Map<string, unknown>();
+  private readonly tools = new Map<string, string>();
   private readonly failed = new Set<string>();
   private readonly recorded = new Set<string>();
 
@@ -415,7 +415,8 @@ export class AttemptMarks {
   ): this {
     for (const { type, data, writer, runId, attemptId } of events) {
       const call = JSON.stringify([runId, data?.['invocationId']]);
-      if (type === 'tool.intent') this.tools.set(call, data?.['toolId']);
+      if (type === 'tool.intent' && typeof data?.['toolId'] === 'string')
+        this.tools.set(call, data['toolId']);
       if (type === PROVENANCE_EVENT || type === 'tool.denied')
         this.recorded.add(call);
       if (
@@ -447,7 +448,7 @@ export class AttemptMarks {
     return [...this.failed].some(
       (call) =>
         !this.recorded.has(call) &&
-        !isAccountedCall(String(this.tools.get(call) ?? '')),
+        !isAccountedCall(this.tools.get(call) ?? ''),
     );
   }
 
