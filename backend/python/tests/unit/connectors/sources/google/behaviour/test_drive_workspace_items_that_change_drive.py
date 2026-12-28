@@ -1,6 +1,7 @@
 """An item that comes to another drive while nobody can read its sharing keeps the grants Drive confirms there, and no
 other: from a My Drive to a shared drive, the way back, and between shared drives."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -451,3 +452,39 @@ async def test_a_check_owed_goes_when_the_sharing_is_read_in_both_places_within_
     assert moved and PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
     await ws.sync()
     assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+
+
+async def test_checks_owed_at_the_same_time_are_all_kept(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = drives  # noqa: F811
+    await ws.sync()
+    point = ws.connector.drive_delta_sync_point
+    read = point.read_sync_point
+
+    async def slowly(key: str) -> dict:
+        stored = await read(key)
+        await asyncio.sleep(0)
+        return stored
+
+    monkeypatch.setattr(point, "read_sync_point", slowly)
+    await asyncio.gather(*(ws.connector._park_holder_recheck(f"f{i}", None, changed_drive=True) for i in range(5)))
+    owed = ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["items"]
+    assert owed == [f"f{i}::moved" for i in range(5)]
+
+
+async def test_a_check_owed_while_the_others_are_asked_again_is_kept(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = drives  # noqa: F811
+    await ws.sync()
+    await ws.connector._park_holder_recheck("answered", None, changed_drive=True)
+    await ws.connector._park_holder_recheck("not-answered", None, changed_drive=True)
+    lookup = ws.records.get_record_by_external_id
+
+    async def another_comes(connector_id: str, external_record_id: str) -> object:
+        await ws.connector._park_holder_recheck("new", None, changed_drive=True)
+        if external_record_id == "not-answered":
+            raise RuntimeError("no answer")
+        return await lookup(connector_id=connector_id, external_record_id=external_record_id)
+
+    monkeypatch.setattr(ws.records, "get_record_by_external_id", another_comes)
+    await ws.connector._recheck_parked_holders()
+    owed = ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["items"]
+    assert owed == ["new::moved", "not-answered::moved"]

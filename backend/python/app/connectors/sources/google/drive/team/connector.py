@@ -638,6 +638,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # Those, and the files whose holders were asked, with the shared drive they were in then (None in a My Drive).
         self._asked_in: dict[str, str | None] = {}
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
+        self._holder_recheck_lock = asyncio.Lock()
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).

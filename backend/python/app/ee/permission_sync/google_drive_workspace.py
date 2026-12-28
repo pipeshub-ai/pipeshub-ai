@@ -1367,10 +1367,18 @@ class GoogleDriveWorkspacePermissionsMixin:
         item is stored where it is now, and nothing else says they are of another drive, so a full sync keeps the list.
 
         shortcut: one list for the connector, read and rewritten whole; split it if it ever holds many thousands."""
-        items = [str(x) for x in ((await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}).get("items") or [])]
         entry = f"{file_id}:{(reader_email or '').lower()}{':moved' if changed_drive else ''}"  # Drive ids never contain ":"
-        if entry not in items:
-            await self.drive_delta_sync_point.update_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY, {"items": sorted([*items, entry]), "keepOnFullSync": True})
+        await self._change_owed_checks(owed={entry})
+
+    async def _change_owed_checks(self, *, owed: set[str] | None = None, answered: set[str] | None = None) -> None:
+        """Every write of the list, on what it holds now: a check that came to be owed meanwhile stays on it."""
+        async with self._holder_recheck_lock:
+            stored = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
+            items = [str(x) for x in stored.get("items") or []]
+            if (left := sorted({*items, *(owed or ())} - (answered or set()))) != items:
+                await self.drive_delta_sync_point.update_sync_point(
+                    HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left, "keepOnFullSync": True}
+                )
 
     async def _recheck_parked_holders(self) -> None:
         """Ask again about each item `_park_holder_recheck` listed: every holder and group but the reader the first
@@ -1379,7 +1387,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         if await self._copies_no_source_access():
             return
         items = [str(x) for x in ((await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}).get("items") or [])]
-        left: list[str] = []
+        answered: set[str] = set()
         for entry in items:
             file_id, _, rest = entry.partition(":")
             reader_email, _, changed_drive = rest.partition(":")
@@ -1393,11 +1401,11 @@ class GoogleDriveWorkspacePermissionsMixin:
                     )
                 elif record is not None and file_id not in self._sharing_read:  # read since, its grants are that list
                     await self._settle_stored_grants(record)
+                answered.add(entry)
             except Exception as e:
                 self.logger.warning(f"Still not known who can open item {file_id}: {_failure_summary(e)}")
-                left.append(entry)
-        if left != items:
-            await self.drive_delta_sync_point.update_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left, "keepOnFullSync": True})
+        if answered:
+            await self._change_owed_checks(answered=answered)
 
     async def _drop_grants_of_people_who_cannot_open(
         self,
