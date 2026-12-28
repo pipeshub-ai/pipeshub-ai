@@ -546,7 +546,7 @@ async def _with_a_disabled_one(graph: FakeGraphProvider) -> None:
     await GraphSkillStore(graph, ORG, "u1").update_skill(NAME, text, status=SkillStatus.DISABLED)
 
 
-@pytest.mark.parametrize(("called", "listed"), [("skills_list", True), ("load_skill", False)])
+@pytest.mark.parametrize(("called", "listed"), [("skills_list", True), ("skill_search", True), ("load_skill", False)])
 async def test_a_list_from_before_a_restart_counts_for_what_is_saved_after_it(called: str, listed: bool) -> None:
     graph, state = FakeGraphProvider(), _state()
     await _with_a_disabled_one(graph)
@@ -574,6 +574,7 @@ async def test_a_list_that_cannot_be_read_again_is_not_known() -> None:
     (None, False), ([{"role": "user_query", "content": "q"}], False),
     ([{"role": "bot_response", "tool_results": [{"tool_name": "load_skill"}, "?"]}], False),
     ([{"role": "bot_response", "tool_results": [{"tool_name": "skills_list"}]}], True),
+    ([{"role": "bot_response", "tool_results": [{"tool_name": "skill_search"}]}], True),
 ])
 def test_an_earlier_turn_that_listed_the_skills_is_seen(turns: list[dict[str, Any]] | None, listed: bool) -> None:
     assert _listed_in(turns) is listed

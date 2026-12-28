@@ -118,7 +118,7 @@ ToolKind = Literal["records", "none", "public", "opaque"]
 _GENERATING = frozenset(
     {Connectors.CODING_SANDBOX.value, Connectors.DATABASE_SANDBOX.value, Connectors.IMAGE_GENERATION.value}
 )
-_SKILLS_LIST: Final = "/skills_list"
+_SKILL_LISTINGS: Final = ("/skills_list", "/skill_search")
 _TERMINAL = frozenset({"run.completed", "run.failed", "run.cancelled"})
 
 
@@ -1026,7 +1026,7 @@ class SessionSourceLedger:
                 if isinstance(slots, dict) and gave_passages(slots.get(PACKET_SLOT)):
                     self._memory.add(self._memory_source(run))
             elif event.type == "tool.intent":
-                self._skills_listed = self._skills_listed or str(event.data.get("toolId")).endswith(_SKILLS_LIST)
+                self._skills_listed = self._skills_listed or str(event.data.get("toolId")).endswith(_SKILL_LISTINGS)
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
                     self._pinned.add(run)
@@ -1041,7 +1041,7 @@ class SessionSourceLedger:
                     self._memory.add(self._memory_source(run))
 
     def skills_were_listed(self, run_id: str) -> bool:
-        """Whether a run of the session listed the skills so far, or, for a child, its parent may have."""
+        """Whether a run of the session listed or searched the skills so far, or, for a child, its parent may have."""
         return self._skills_listed or self._parent_unseen(run_id)
 
     def label_for(self, run_id: str) -> TurnLabel:

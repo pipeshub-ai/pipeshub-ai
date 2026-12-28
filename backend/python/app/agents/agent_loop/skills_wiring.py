@@ -109,8 +109,9 @@ logger = logging.getLogger(__name__)
 
 # The default assistant's agent key: not a saved agent, so it has no configuration to name.
 _ASSISTANT_PLACEHOLDER = "agentIdPlaceholder"
-SKILLS_LIST_TOOL = "skills_list"
-_SKILL_READ_TOOL_NAMES = (SKILLS_LIST_TOOL, "load_skill", "load_skill_resource", "skill_search")
+# Each answers with the names and descriptions of skills the run has not loaded.
+_SKILL_LISTING_TOOLS = ("skills_list", "skill_search")
+_SKILL_READ_TOOL_NAMES = (*_SKILL_LISTING_TOOLS, "load_skill", "load_skill_resource")
 # Its own toolset, deliberately NOT in the essential/pinned set `factory.py`
 # builds: `skill_manage` is the write surface and its schema is the single
 # largest of the five (~670 of the ~1,210 tokens all five cost), yet a chat
@@ -232,9 +233,9 @@ async def build_skill_manager(
 
 
 def _listed_in(turns: "list[dict[str, Any]] | None") -> bool:
-    """Whether an earlier turn of the chat listed the skills: the model is given that call's result again."""
+    """Whether an earlier turn of the chat listed or searched the skills: the model is given that call's result again."""
     return any(
-        isinstance(call, dict) and call.get("tool_name") == SKILLS_LIST_TOOL
+        isinstance(call, dict) and call.get("tool_name") in _SKILL_LISTING_TOOLS
         for turn in turns or () if isinstance(turn, dict) for call in turn.get("tool_results") or ()
     )
 

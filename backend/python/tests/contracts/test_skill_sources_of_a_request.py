@@ -180,7 +180,7 @@ async def test_a_run_given_a_projects_instructions_saves_a_skill_whose_sources_a
     assert (read["recordIds"], read["complete"]) == ([], False)
 
 
-@pytest.mark.parametrize(("called", "listed"), [("skills_list", True), ("load_skill", False)])
+@pytest.mark.parametrize(("called", "listed"), [("skills_list", True), ("skill_search", True), ("load_skill", False)])
 async def test_a_follow_up_counts_the_skills_an_earlier_turn_listed(skills: FakeGraphProvider, called: str, listed: bool) -> None:
     """The catalog leaves a disabled skill out; the list the chat holds from its earlier turn doesn't."""
     _ = await _run(SAVE, reads=True)
