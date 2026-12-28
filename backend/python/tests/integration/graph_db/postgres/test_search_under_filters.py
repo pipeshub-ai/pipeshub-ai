@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.integration.graph_db import attached_file_support as attached_file
 from tests.integration.graph_db import search_e2e_support as search_e2e
 from tests.integration.graph_db import search_under_filters_support as cases
 from tests.integration.graph_db.postgres.title_pg_store import PgStore
@@ -44,6 +45,12 @@ def harness(store: PgStore, monkeypatch: pytest.MonkeyPatch, tmp_path) -> search
 @pytest.mark.parametrize("case", search_e2e.CASES)
 async def test_search_under_filters_e2e(harness: search_e2e.Harness, case: str) -> None:
     await getattr(search_e2e, f"check_{case}")(harness)
+
+
+@pytest.mark.parametrize("loop", attached_file.LOOPS)
+@pytest.mark.usefixtures("container_filter_on")
+async def test_an_attached_file_does_not_change_what_a_turn_reads(harness: search_e2e.Harness, loop: str) -> None:
+    await attached_file.check_an_attached_file_does_not_change_what_is_read(harness, loop)
 
 
 async def test_titles_honour_caller_bound(store: PgStore) -> None:
