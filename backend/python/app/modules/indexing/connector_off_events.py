@@ -647,7 +647,7 @@ class GraphConnectorOffFilter:
 
 # The revision a run indexes, read with the record before anything is downloaded, for the write that marks it indexed.
 # Never read after the download: the stamp must not name bytes newer than the ones indexed.
-_run_revision: ContextVar[tuple[str, str | None] | None] = ContextVar("indexed_revision_run", default=None)
+_run_revision: ContextVar[tuple[str, str | None, object] | None] = ContextVar("indexed_revision_run", default=None)
 
 
 # The checksum of the bytes a run indexes, for the write that ends it. Filled in by the duplicate check, so it is a holder: what a
@@ -657,7 +657,7 @@ _run_checksum: ContextVar[dict[str, str | None] | None] = ContextVar("indexed_ch
 
 def begin_run_revision(record: Mapping[str, Any]) -> None:
     record_id = record.get("_key") or record.get("id")
-    _run_revision.set((str(record_id), record.get("externalRevisionId")) if record_id else None)
+    _run_revision.set((str(record_id), record.get("externalRevisionId"), record.get("createdAtTimestamp")) if record_id else None)
     _run_checksum.set({})
 
 
@@ -704,6 +704,13 @@ def run_revision(record_id: str) -> tuple[bool, str | None]:
     if run is None or run[0] != record_id:
         return False, None
     return True, run[1] if isinstance(run[1], str) and run[1] else None
+
+
+def run_life(record_id: str) -> int | None:
+    """When the record this run read was created; None outside a run. A record deleted and written again under the same
+    id is another record, even with the same text."""
+    run = _run_revision.get()
+    return run[2] if run is not None and run[0] == record_id else None
 
 
 def indexed_revision_fields(record_id: str) -> dict[str, Any]:
