@@ -1027,9 +1027,15 @@ repo_max_mb_valid() { [[ "$1" =~ ^[1-9][0-9]{0,3}$ ]] && (( $1 <= 4096 )); }
 if [[ -n "$REPO_MAX_MB_ASKED" ]] && ! repo_max_mb_valid "$REPO_MAX_MB_ASKED"; then
   die "The largest repository (--repo-max-mb, HARNESS_REPO_MAX_MB) must be a whole number of MB from 1 to 4096, not '${REPO_MAX_MB_ASKED}'."
 fi
-if [[ -n "$CLI_REPO_MAX_MB" ]] && { $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE || $FLAG_STATUS || $FLAG_LOGS || $FLAG_SUPPORT_BUNDLE \
-    || { { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && [[ -f "$ENV_FILE" ]] && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; }; }; then
-  die "--repo-max-mb goes with a run that starts the stack (install, --upgrade or --reconfigure, or on its own). Nothing was changed."
+_repo_max_unused=false
+if $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE || $FLAG_STATUS || $FLAG_LOGS || $FLAG_SUPPORT_BUNDLE; then
+  # An exported value is left alone here: it must not stop a --status or a --stop.
+  [[ -z "$CLI_REPO_MAX_MB" ]] || _repo_max_unused=true
+elif { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && [[ -f "$ENV_FILE" ]] && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; then
+  [[ -z "$REPO_MAX_MB_ASKED" ]] || _repo_max_unused=true
+fi
+if $_repo_max_unused; then
+  die "--repo-max-mb (or an exported HARNESS_REPO_MAX_MB) goes with a run that starts the stack (install, --upgrade or --reconfigure, or on its own). Nothing was changed."
 fi
 
 case "$CLI_AI_MODE" in

@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
     from app.harness.sandbox.docker_broker import DockerSandboxBroker
+    from harness_core.repos.hand_off import HandedCopy
     from harness_core.sandbox.ports import SandboxHandle
     from tests.unit.harness.engines.real_stack import RealStack
 
@@ -304,8 +305,8 @@ class _SandboxShelf:
         self.endpoint.repos = REPOS
         self.endpoint.repos_left = max(0, repos_mb - HAND_OFF_SLACK_MB) * MIB if repos_mb > HAND_OFF_SLACK_MB else repos_mb * MIB // 2
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
-        return await self.endpoint.hand_off(archive, size_bytes)
+    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
+        return await self.endpoint.hand_off(archive, size_bytes, copy=copy)
 
 
 class _Volume:

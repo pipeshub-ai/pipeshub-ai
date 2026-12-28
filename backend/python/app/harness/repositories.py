@@ -79,6 +79,11 @@ from harness_core.repos.fetch import (
     FetchConfig,
     RepositoryFetcher,
 )
+from harness_core.repos.hand_off import (
+    CheckoutTooLarge,
+    HandedCopy,
+    HandOffTooLarge,
+)
 from harness_core.repos.location import (
     RepositoryLocation,
     RepositoryRefused,
@@ -557,7 +562,9 @@ class VolumeAccount(Protocol):
 
 
 class HandsOff(Protocol):
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None: ...
+    async def hand_off(
+        self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None
+    ) -> str | None: ...
 
 
 async def file_chunks(path: Path) -> AsyncIterator[bytes]:
@@ -755,9 +762,6 @@ class RepositoryFetchTools:
                 raise RepositoryRefused(
                     "repository_volume_cap", "This run has already moved as much data from outside as it may."
                 )
-        # The controller is imported when a repository is handed over: it brings the whole engine run path with it.
-        from harness_core.engines.controller import HandOffTooLarge
-
         held = self.references.reference_for(location.shown_url) if self.references is not None else None
         fetched = await self.fetcher.fetch(
             ctx.org_id, location, ref=ref, full=full, max_bytes=remaining, held=held.version if held else None
@@ -767,7 +771,16 @@ class RepositoryFetchTools:
         with self.fetcher.cache.pinned(fetched.key):
             try:
                 # Only a complete fetch and a complete tar reach this point: the sandbox's folder gets all of it or nothing.
-                folder = await self.shelf.hand_off(file_chunks(fetched.tar), fetched.size_bytes)
+                folder = await self.shelf.hand_off(file_chunks(fetched.tar), fetched.size_bytes, copy=fetched.copy)
+            except CheckoutTooLarge as exc:
+                self.log.warning("repository.hand_off_failed", errorType=type(exc).__name__, bytes=exc.size_bytes)
+                raise RepositoryRefused(
+                    "repository_hand_off_failed",
+                    f"The repository takes {max(1, exc.size_bytes // MIB)} MB checked out, and this sandbox keeps checkouts "
+                    f"in its memory, which has {exc.left_bytes // MIB} MB left for them. Nothing was copied. Ask for the "
+                    "latest commit only, or a smaller repository. An administrator can keep checkouts on disk instead "
+                    "(SANDBOX_DATA_VOLUME set, SANDBOX_WARM_POOL_MAX=0).",
+                ) from None
             except HandOffTooLarge as exc:
                 self.log.warning("repository.hand_off_failed", errorType=type(exc).__name__)
                 raise RepositoryRefused(

@@ -181,6 +181,7 @@ from harness_core.interactions.ports import RunBinding
 from harness_core.kernel.core.stall import RoundCall, StallState, next_stall, stalled
 from harness_core.logs import HarnessLog
 from harness_core.repos.fetch import HAND_OFF_SLACK_MB, MIB
+from harness_core.repos.hand_off import CheckoutTooLarge, HandOffTooLarge
 from harness_core.sandbox.egress.sealed import new_placeholder
 from harness_core.sandbox.errors import (
     IsolationUnavailable,
@@ -284,6 +285,7 @@ if TYPE_CHECKING:
     )
     from harness_core.journal.types import CompactAsk
     from harness_core.knowledge.bulk_export import ShelfRelay
+    from harness_core.repos.hand_off import HandedCopy
     from harness_core.sandbox.ports import SandboxBroker, SandboxHandle
     from harness_core.skills.ports import SkillBundleBuilder, SkillMaterializer
     from harness_core.skills.types import SkillBundleRef, SkillPin
@@ -762,6 +764,21 @@ def references_mount_for(workspace: MountSpec, target: str, size_mb: int) -> Mou
     return MountSpec(target, source=f"{workspace.source}-references")
 
 
+# What a sandbox's memory keeps for the engine and its commands when checkouts are held in it too.
+ENGINE_MEMORY_RESERVE_MB = 256
+
+
+def checkout_room(spec: SandboxSpec, target: str, health: BrokerHealth) -> int | None:
+    """The bytes checkouts at ``target`` may take in ``spec``'s sandbox, or ``None`` when they are on disk. A scratch
+    mount is memory charged to the sandbox, and so is a persistent one a broker without subpath volumes copies in:
+    past the sandbox's limit the kernel ends the engine, whatever the mount's own size allows."""
+    mount = spec.mount_for(target)
+    if mount is None or (mount.source is not None and health.detail.get("subpath") != "false"):
+        return None
+    mount_mb = mount.size_mb or spec.resources.scratch_mb
+    return max(0, min(spec.resources.memory_mb - ENGINE_MEMORY_RESERVE_MB, mount_mb)) * MIB
+
+
 def engine_sandbox_spec(
     config: EngineControllerConfig,
     *,
@@ -857,15 +874,6 @@ STOPPING_TEXT = (
 TURN_ENDED_TEXT = "Not run: this turn has already ended."
 
 
-class HandOffTooLarge(Exception):
-    """A repository that would not fit in what the turn's repository folder has left; nothing was written."""
-
-    def __init__(self, size_bytes: int, left_bytes: int) -> None:
-        super().__init__(f"{size_bytes} bytes do not fit in the {left_bytes} the repository folder has left")
-        self.size_bytes = size_bytes
-        self.left_bytes = left_bytes
-
-
 class _SavingEndpoint:
     """The run's tool endpoint, saving the workspace before each call (autosave before external actions)."""
 
@@ -892,6 +900,10 @@ class _SavingEndpoint:
         # the bytes it can still take (a hand-off that would not fit is refused before anything is written).
         self.repos: str | None = None
         self.repos_left = 0
+        # What checkouts can still take where they are held in the sandbox's memory; ``None``: they are on disk.
+        self.checkout_left: int | None = None
+        # The copies room was taken for, by ``HandedCopy.key``.
+        self._handed: set[str] = set()
         # ADR-RUN-01 D2: the session's references as the turn's workspace revision records them (earlier turns'
         # fetches, re-materialised from the cache under the approval they were fetched with), and the repositories
         # the worker fetched for this turn (``reference_identity``), the only marks the sync records.
@@ -946,24 +958,35 @@ class _SavingEndpoint:
         """The worker fetched the repository at ``address`` for this turn: its checkout is a reference to record."""
         self.vouched.add(reference_identity(address))
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+    async def hand_off(
+        self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None
+    ) -> str | None:
         """Seeds ``archive`` (a complete tar of ``size_bytes``) into the turn's read-only repository folder (WP-63
         part A); the folder's path in the sandbox, or ``None`` while no turn's sandbox holds one. One that would not
         fit in what the folder has left is refused before anything is written (``HandOffTooLarge``), so a refused
-        hand-off leaves nothing in the folder."""
+        hand-off leaves nothing in the folder; so is a repository (``copy``) whose checkout would not fit in the
+        sandbox's memory (``CheckoutTooLarge``). A copy that failed keeps its room: a lost answer does not say
+        whether it was written. The same copy tried again uses that room."""
         if self.shelf is None or self.repos is None:
             return None
-        if size_bytes > self.repos_left:
-            raise HandOffTooLarge(size_bytes, self.repos_left)
+        if copy is None or copy.key not in self._handed:
+            self._take_room(size_bytes, copy)
         _, sandbox, log = self.shelf
-        self.repos_left -= size_bytes
-        try:
-            await sandbox.seed_tar(self.repos, archive)
-        except BaseException:
-            self.repos_left += size_bytes
-            raise
+        await sandbox.seed_tar(self.repos, archive)
         log.info("engine.handed_off")
         return self.repos
+
+    def _take_room(self, size_bytes: int, copy: HandedCopy | None) -> None:
+        if size_bytes > self.repos_left:
+            raise HandOffTooLarge(size_bytes, self.repos_left)
+        if copy is not None:
+            if self.checkout_left is not None:
+                checkout = copy.checkout_bytes(size_bytes)
+                if checkout > self.checkout_left:
+                    raise CheckoutTooLarge(checkout, self.checkout_left)
+                self.checkout_left -= checkout
+            self._handed.add(copy.key)
+        self.repos_left -= size_bytes
 
     async def push_session_branch(self, grant: Callable[[str, str], Awaitable[None]]) -> PushOutcome | None:
         """The push a person allowed (``repository_push``): a fresh placeholder, which ``grant(sandbox_id,
@@ -1741,6 +1764,8 @@ class EngineController:
                 sandbox = await _acquire_or_release(self._broker, spec, lease, key)
                 span.set({"pipeshub.sandbox.id": sandbox.id})
             log = log.bind(sandboxId=sandbox.id)
+            if self._config.references_mount is not None:
+                endpoint.checkout_left = checkout_room(spec, self._config.references_mount[0], health)
             await afailpoint("engine.turn.after_acquire")
             parking = _Parking()
             try:

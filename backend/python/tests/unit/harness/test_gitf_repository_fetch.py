@@ -83,6 +83,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping, Sequence
     from pathlib import Path
 
+    from harness_core.repos.hand_off import HandedCopy
+
 HOST = "git.pxh-gitf.dev"
 LOCATION = RepositoryLocation(HOST, "acme/widgets")
 
@@ -558,7 +560,7 @@ class _Shelf:
         self.folder = folder
         self.received: list[bytes] = []
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
         self.received.append(b"".join([chunk async for chunk in archive]))
         return self.folder
 
@@ -1050,10 +1052,10 @@ async def test_gitf34_the_cache_never_grows_into_its_disk_reserve_and_says_so(
 
 
 async def test_gitf35_the_repository_folder_takes_a_complete_tar_or_nothing(tmp_path: Path) -> None:
-    from harness_core.engines.controller import (  # pyright: ignore[reportPrivateUsage]
-        HandOffTooLarge,
-        _SavingEndpoint,
+    from harness_core.engines.controller import (
+        _SavingEndpoint,  # pyright: ignore[reportPrivateUsage]
     )
+    from harness_core.repos.hand_off import HandOffTooLarge
 
     class _Sandbox:
         id = "sbx-1"
@@ -1080,7 +1082,7 @@ async def test_gitf35_the_repository_folder_takes_a_complete_tar_or_nothing(tmp_
 
     # A fetch that fails (too large, refused, cut) never reaches the hand-off at all.
     class _Never:
-        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
             raise AssertionError("handed off before the fetch completed")
 
     class _Failing(RepositoryFetcher):
@@ -1091,36 +1093,125 @@ async def test_gitf35_the_repository_folder_takes_a_complete_tar_or_nothing(tmp_
     assert (await tools.execute(_call(f"https://{HOST}/acme/widgets"), CTX)).status == "error"
 
 
-async def test_a_failed_copy_into_the_sandbox_gives_its_room_back() -> None:
+async def _tar(data: bytes = b"x") -> AsyncIterator[bytes]:
+    yield data
+
+
+def _endpoint(sandbox: object, room: int) -> Any:  # noqa: ANN401
     from harness_core.engines.controller import (
         _SavingEndpoint,  # pyright: ignore[reportPrivateUsage]
     )
 
-    class _Broken:
-        id = "sbx-1"
-
-        async def seed_tar(self, dest: str, stream: AsyncIterator[bytes]) -> None:
-            raise RuntimeError("broker down")
-
-    async def tar() -> AsyncIterator[bytes]:
-        yield b"x"
-
     endpoint = _SavingEndpoint(cast("Any", None))
-    endpoint.shelf = (cast("Any", None), cast("Any", _Broken()), cast("Any", logging.getLogger("t")))
-    endpoint.repos, endpoint.repos_left = "/pipeshub/repos", 100
+    endpoint.shelf = (cast("Any", None), cast("Any", sandbox), cast("Any", logging.getLogger("t")))
+    endpoint.repos, endpoint.repos_left = "/pipeshub/repos", room
+    return endpoint
+
+
+class _LosesItsFirstAnswer:
+    """A sandbox that writes the first copy and then loses the answer, as a dropped connection does."""
+
+    id = "sbx-1"
+
+    def __init__(self) -> None:
+        self.seeded = 0
+
+    async def seed_tar(self, dest: str, stream: AsyncIterator[bytes]) -> None:
+        self.seeded += 1
+        if self.seeded == 1:
+            raise RuntimeError("answer lost")
+
+
+async def test_a_copy_whose_outcome_is_unknown_keeps_its_room_and_only_the_same_copy_may_use_it() -> None:
+    from harness_core.repos.hand_off import HandedCopy, HandOffTooLarge
+
+    endpoint = _endpoint(_LosesItsFirstAnswer(), 100)
     with pytest.raises(RuntimeError):
-        _ = await endpoint.hand_off(tar(), 60)
-    assert endpoint.repos_left == 100
+        _ = await endpoint.hand_off(_tar(), 60, copy=HandedCopy("a.git@1", 1))
+    assert endpoint.repos_left == 40, "the files may be there"
+    for other in (HandedCopy("b.git@1", 1), HandedCopy("a.git@2", 1)):
+        with pytest.raises(HandOffTooLarge):
+            _ = await endpoint.hand_off(_tar(), 60, copy=other)
+    assert await endpoint.hand_off(_tar(), 60, copy=HandedCopy("a.git@1", 1)) == "/pipeshub/repos"
+    assert endpoint.repos_left == 40, "the same files take no more room"
+
+
+async def test_a_checkout_that_would_not_fit_in_the_sandbox_s_memory_is_refused_before_it_is_copied() -> None:
+    from harness_core.repos.hand_off import CheckoutTooLarge, HandedCopy
+
+    sandbox = _LosesItsFirstAnswer()
+    sandbox.seeded = 1
+    endpoint = _endpoint(sandbox, 1000)
+    endpoint.checkout_left = 100
+    for copy in (HandedCopy("a.git@1", 61), HandedCopy("unmeasured.git@1")):
+        with pytest.raises(CheckoutTooLarge):
+            _ = await endpoint.hand_off(_tar(), 40 if copy.tree_bytes else 51, copy=copy)
+    assert (sandbox.seeded, endpoint.repos_left, endpoint.checkout_left) == (1, 1000, 100), "nothing was written or taken"
+    assert await endpoint.hand_off(_tar(), 40, copy=HandedCopy("b.git@1", 60)) == "/pipeshub/repos"
+    assert endpoint.checkout_left == 0
+    endpoint.checkout_left = None
+    assert await endpoint.hand_off(_tar(), 40, copy=HandedCopy("a.git@1", 10**9)) == "/pipeshub/repos", "on disk"
+
+
+def test_only_checkouts_held_in_memory_are_bound_by_the_sandbox_s_memory() -> None:
+    from app.harness.engines.worker import controller_config
+    from harness_core.engines.controller import checkout_room, engine_sandbox_spec
+    from harness_core.sandbox.types import BrokerHealth, MountSpec, RuntimeMode
+
+    config = controller_config(())
+    assert config.references_mount is not None
+    target = config.references_mount[0]
+
+    def room(source: str | None, subpath: str) -> int | None:
+        spec = engine_sandbox_spec(
+            config, image="i", mode=RuntimeMode.DOCKER_HARDENED, workspace=MountSpec("/workspace", source=source),
+            labels={}, placeholders=("m", "t"), tools_upstream="http://t",
+        )
+        assert (spec.resources.memory_mb, spec.resources.scratch_mb) == (1024, 512)
+        return checkout_room(spec, target, BrokerHealth(ok=True, modes=frozenset(), active=0, detail={"subpath": subpath}))
+
+    assert room("o/s", "true") is None, "a persistent folder is on disk"
+    assert room(None, "true") == 768 * MIB, "the 1 GB sandbox less what the engine keeps"
+    assert room("o/s", "false") == 512 * MIB, "copied into a memory folder of the scratch size"
+
+
+async def test_a_fetch_measures_what_its_checkout_takes_and_the_cache_keeps_it(
+    https_host: tuple[GitHttpHost, Path, str, int], tmp_path: Path
+) -> None:
+    _, _, ca, port = https_host
+    fetcher = _local(tmp_path, port, ca)
+    location = parse_repository_url(f"https://{HOST}/acme/widgets")
+    first = await fetcher.fetch("org-1", location, ref=None, full=False)
+    again = await fetcher.fetch("org-1", location, ref=None, full=False)
+    assert again.cached and first.tree_bytes == again.tree_bytes == 4 * 4096, "four small files, a page each"
+    assert first.copy == again.copy
+
+
+async def test_a_checkout_too_large_for_the_sandbox_is_answered_with_what_to_do(
+    https_host: tuple[GitHttpHost, Path, str, int], tmp_path: Path
+) -> None:
+    from harness_core.repos.hand_off import CheckoutTooLarge
+
+    class _Refuses:
+        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
+            raise CheckoutTooLarge(1200 * MIB, 768 * MIB)
+
+    _, _, ca, port = https_host
+    done = await _tools(_local(tmp_path, port, ca), cast("Any", _Refuses())).execute(
+        _call(f"https://{HOST}/acme/widgets"), CTX
+    )
+    said = str(done.content)
+    assert done.status == "error" and "1200 MB" in said and "768 MB" in said and "SANDBOX_DATA_VOLUME" in said
 
 
 @pytest.mark.parametrize("too_large", [True, False])
 async def test_only_a_full_folder_is_blamed_on_the_repository_s_size(
     https_host: tuple[GitHttpHost, Path, str, int], tmp_path: Path, too_large: bool
 ) -> None:
-    from harness_core.engines.controller import HandOffTooLarge
+    from harness_core.repos.hand_off import HandOffTooLarge
 
     class _Refuses:
-        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
             raise HandOffTooLarge(size_bytes, 7 * MIB) if too_large else RuntimeError("no space left on device")
 
     _, _, ca, port = https_host

@@ -48,6 +48,7 @@ from harness_core.repos.git_cli import (
     kill_group,
     read_git_version,
 )
+from harness_core.repos.hand_off import HandedCopy
 from harness_core.repos.location import (
     HTTPS_PORT,
     RepositoryLocation,
@@ -88,6 +89,7 @@ REPO_MAX_CEILING_MB: Final = 4096
 # What the folder holds beyond the largest repository: the tar's own folders and the file system's bookkeeping.
 HAND_OFF_SLACK_MB: Final = 16
 _WATCH_S: Final = 0.2
+_PAGE: Final = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,11 +146,17 @@ class FetchedRepository:
     # The address git dialled, which the org's classifier checks its declared ranges against (WP83-FU-3); ``None``: a
     # cache entry from before it was recorded.
     address: str | None = None
+    # The bytes its checked-out files take; ``None``: not measured.
+    tree_bytes: int | None = None
 
     @property
     def hand_off_name(self) -> str:
         """The folder the sandbox reads it in, under the hand-off directory: one per fetch key."""
         return f"{self.key[:20]}.git"
+
+    @property
+    def copy(self) -> HandedCopy:
+        return HandedCopy(f"{self.hand_off_name}@{self.head}", self.tree_bytes)
 
 
 def git_config_args(address: str, host: str, ca_file: str | None, port: int = HTTPS_PORT) -> list[str]:
@@ -216,6 +224,12 @@ def parse_tree_listing(listing: bytes) -> RepositoryTree:
         elif entry.kind == b"blob":
             files.add(path)
     return RepositoryTree(frozenset(files), frozenset(folders))
+
+
+def tree_bytes(listing: bytes) -> int:
+    """What the files of ``git ls-tree -r -t -z -l``'s output take checked out, in whole pages, as a memory folder
+    holds them."""
+    return sum(-(-entry.size // _PAGE) * _PAGE for entry in iter_ls_tree([listing]))
 
 
 def _tar_bare(bare: Path, out: Path, name: str, owner: Owner | None = None) -> None:
@@ -458,7 +472,7 @@ class RepositoryFetcher:
                 public = hit.public if hit.public is not None else not self.private_allow
                 return FetchedRepository(
                     location, key, hit.tar, hit.size_bytes, hit.head, ref, full, cached=True, public=public,
-                    address=hit.address,
+                    address=hit.address, tree_bytes=hit.tree_bytes,
                 )
             await self._check_git()
             known = await asyncio.to_thread(self.cache.known_size, key)
@@ -478,7 +492,7 @@ class RepositoryFetcher:
             head = await self._head(bare, home)
             # ADR-RUN-01 D3: the paths at the fetched commit, so a link into the repository is cited only for a path
             # that exists there. Best effort: without the listing no link into the repository is cited.
-            await self._write_tree(bare, home, staged / TREE_FILE)
+            files = await self._write_tree(bare, home, staged / TREE_FILE)
             name = f"{key[:20]}.git"
             await asyncio.to_thread(_tar_bare, bare, staged / TAR_FILE, name)
             shutil.rmtree(bare, ignore_errors=True)
@@ -486,14 +500,16 @@ class RepositoryFetcher:
             if (staged / TAR_FILE).stat().st_size > cap:
                 raise self._too_large(cap)
             entry = await asyncio.to_thread(
-                self.cache.put, key, staged, head=head, ref=ref, label=location.label, public=public, address=address
+                self.cache.put, key, staged, head=head, ref=ref, label=location.label, public=public, address=address,
+                tree_bytes=files,
             )
         except BaseException:
             shutil.rmtree(staged, ignore_errors=True)
             raise
         self.log.info("repository.fetched", host=location.host, bytes=entry.size_bytes, full=full)
         return FetchedRepository(
-            location, key, entry.tar, entry.size_bytes, head, ref, full, cached=False, public=public, address=address
+            location, key, entry.tar, entry.size_bytes, head, ref, full, cached=False, public=public, address=address,
+            tree_bytes=entry.tree_bytes,
         )
 
     @staticmethod
@@ -546,20 +562,22 @@ class RepositoryFetcher:
         if await asyncio.to_thread(_folder_bytes, bare) > cap:
             raise self._too_large(cap)
 
-    async def _write_tree(self, bare: Path, home: Path, out: Path) -> None:
+    async def _write_tree(self, bare: Path, home: Path, out: Path) -> int | None:
+        """Writes the commit's paths to ``out``; the bytes its files take, ``None`` when git did not list them."""
         process = await asyncio.create_subprocess_exec(
-            self.config.git_bin, "--git-dir", str(bare), "ls-tree", "-r", "-t", "-z", "HEAD",
+            self.config.git_bin, "--git-dir", str(bare), "ls-tree", "-r", "-t", "-z", "-l", "HEAD",
             env=git_env(home, reads=True), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
         try:
             listing, _ = await asyncio.wait_for(process.communicate(), 60)
         except TimeoutError:
             kill_group(process.pid)
-            return
+            return None
         if process.returncode != 0:
-            return
+            return None
         tree = parse_tree_listing(listing)
         await asyncio.to_thread(out.write_text, json.dumps({"files": sorted(tree.files), "folders": sorted(tree.folders)}))
+        return tree_bytes(listing)
 
     async def _head(self, bare: Path, home: Path) -> str:
         process = await asyncio.create_subprocess_exec(
@@ -603,4 +621,5 @@ __all__ = [
     "git_env",
     "git_version",
     "parse_tree_listing",
+    "tree_bytes",
 ]

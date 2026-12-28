@@ -1703,6 +1703,13 @@ STUB
   done
   status=0; out="$(cd "$work" && bash ./install.sh --repo-max-mb 100 --enable-engines --yes 2>&1)" || status=$?
   check_exact "it is refused beside an engine-only run, which would not apply it" "$((status != 0))" "1"
+  for flag in --enable-engines --disable-engines; do
+    status=0; out="$(cd "$work" && HARNESS_REPO_MAX_MB=100 bash ./install.sh "$flag" --yes 2>&1)" || status=$?
+    check_exact "an exported value is refused there too (${flag})" "$((status != 0))" "1"
+    check "and says which runs take it (${flag})" "$out" "exported HARNESS_REPO_MAX_MB"
+  done
+  out="$(cd "$work" && HARNESS_REPO_MAX_MB=100 bash ./install.sh --status 2>&1)" || true
+  [[ "$out" != *"goes with a run that starts the stack"* ]] && pass "an exported value does not stop --status" || fail "an exported value does not stop --status"
   check_exact "a refused value changes nothing" "$(saved)" "HARNESS_REPO_MAX_MB=3000 "
   check "the sudo re-exec keeps HARNESS_REPO_MAX_MB" "$(awk '/for _v in PIPESHUB_DEPLOY_TYPE/{g=1} g{print} g&&/; do$/{exit}' "$INNER_INSTALLER")" "HARNESS_REPO_MAX_MB"
 )
