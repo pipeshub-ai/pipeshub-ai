@@ -54,10 +54,12 @@ async def test_a_child_and_its_parent_made_again(pg_provider: Any, pg_db: Any, f
 
 @pytest.mark.parametrize("commits", ["before_the_clear", "while_the_clear_waits"])
 async def test_a_grant_written_meanwhile_stays(pg_provider: Any, pg_db: Any, commits: str) -> None:  # noqa: ANN401
-    async def waits() -> bool:
-        return await pg_db.run(lambda tx: tx.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)"))
-    await scenario.a_grant_written_meanwhile_stays(pg_provider, _drop(pg_db), waits if commits == "while_the_clear_waits" else None)
+    async def session(transaction: str) -> int:
+        return await pg_provider.run_in_transaction(transaction, lambda tx: tx.fetchval("SELECT pg_backend_pid()"))
+
+    async def waits(pid: int) -> bool:
+        return await pg_db.run(lambda tx: tx.fetchval("SELECT cardinality(pg_blocking_pids($1)) > 0", pid))
+    await scenario.a_grant_written_meanwhile_stays(pg_provider, _drop(pg_db), (session, waits) if commits == "while_the_clear_waits" else None)
 
 
 async def test_rightful_access_stays(pg_provider: Any) -> None:  # noqa: ANN401

@@ -291,9 +291,10 @@ async def both_made_again(graph: Any, drop: Callable[[list[str]], Awaitable[obje
         assert await a.opens(a.before, parent, child) == set()
 
 
-async def a_grant_written_meanwhile_stays(graph: Any, drop: Callable[[list[str]], Awaitable[object]], waits: Callable[[], Awaitable[bool]] | None) -> None:  # noqa: ANN401
+async def a_grant_written_meanwhile_stays(graph: Any, drop: Callable[[list[str]], Awaitable[object]], waits: tuple[Callable[[str], Awaitable[int]], Callable[[int], Awaitable[bool]]] | None) -> None:  # noqa: ANN401
     """Another writer makes the record and writes its grant over the old one while a transaction that began before clears the key. With
-    ``waits`` (it says that a statement waits for a lock) the other writer commits once the clear waits for it, else before the clear."""
+    ``waits`` (a transaction's session, and whether that session waits for a lock) the other writer commits once the clear waits for it, else
+    before the clear."""
     async with world(graph) as a:
         key, (coll, edge) = a.w.replaced, a.edge("person")
         await graph.batch_create_edges([edge], coll)
@@ -302,6 +303,7 @@ async def a_grant_written_meanwhile_stays(graph: Any, drop: Callable[[list[str]]
         async with transactions(graph, cols, 2) as still_open:
             clears, other = still_open
             assert await graph.get_document(key, R, clears) is None
+            session = None if waits is None else await waits[0](clears)
             await graph.batch_upsert_records([a.record(key)], other)
             await graph.batch_create_edges([edge], coll, other)
             if waits is None:
@@ -311,7 +313,7 @@ async def a_grant_written_meanwhile_stays(graph: Any, drop: Callable[[list[str]]
             try:
                 if waits is not None:
                     async with asyncio.timeout(30):
-                        while not clear.done() and not await waits():      # noqa: ASYNC110 -- only the database knows when it waits
+                        while not clear.done() and not await waits[1](session):      # noqa: ASYNC110 -- only the database knows when it waits
                             await asyncio.sleep(0.02)
                     assert not clear.done()
                     await graph.commit_transaction(other)
