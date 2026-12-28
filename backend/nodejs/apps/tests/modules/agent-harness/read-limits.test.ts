@@ -293,7 +293,6 @@ describe('C24: a longer request bound for upload routes only', () => {
     const server = boundedServer(listener(app()), { ...LIMITS, longRequestTimeoutMs: 100 * HANG_MS });
     const port = await listen(server);
     try {
-      // The same slow body as the upload above, which the long bound lets through: refused, so the ordinary one held.
       const r = await slowPost(port, '/other', 100);
       expect(r.sent).to.match(REQUEST_TIMEOUT_ANSWER);
       expect(r.ms).to.be.at.least(LIMITS.requestTimeoutMs);
