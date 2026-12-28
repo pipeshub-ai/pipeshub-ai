@@ -26,7 +26,7 @@ import { setOrgRepository } from '../../src/libs/repositories/org';
 import { setActivityRepository } from '../../src/libs/repositories/activity';
 import { setUserRepository } from '../../src/libs/repositories/user';
 import { setUsedAddressRepository } from '../../src/libs/repositories/used-address';
-import { hashUsedAddress } from '../../src/libs/repositories/used-address/types';
+import { hashUsedAddress, normalisedAddress } from '../../src/libs/repositories/used-address/types';
 import { answerAddresses } from '../../src/modules/user_management/services/push-addresses.service';
 import { PgUsedAddressRepository } from '../../src/libs/repositories/used-address/pg';
 import { describeLookupContract, describeMetricsContract, describeOrgContract } from './contract/rest.contract';
@@ -214,6 +214,24 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           const { rows } = await world.stack.admin((c) => c.query('SELECT identity.used_address_hash($1, $2) AS h', [org, address]));
           expect(rows[0].h).to.equal(hashUsedAddress(org, address));
         }
+      });
+
+      it('the database takes off what `trim` takes off, and leaves an address that Node has lowered as it is, for every character', async () => {
+        const org = newId();
+        const chars = Array.from({ length: 0xffff }, (_, i) => i + 1).filter((i) => i < 0xd800 || i > 0xdfff).map((i) => String.fromCharCode(i));
+        const around = (c: string): string => `${c}ada@example.com${c}`;
+        const wrong = async (addresses: string[]): Promise<string[]> => {
+          const { rows } = await world.stack.admin((c) =>
+            c.query('SELECT a, identity.used_address_hash($1, a) AS h, lower(a) AS low FROM unnest($2::text[]) AS a', [org, addresses]));
+          expect(rows).to.have.length(addresses.length);
+          return rows.filter((r) => r.h !== hashUsedAddress(org, r.a) || r.low !== r.a).map((r) => encodeURIComponent(r.a));
+        };
+        const blanks = chars.filter((c) => c.trim() === '');
+        expect(blanks).to.have.length(25);
+        expect(await wrong([...blanks.map(around), around(blanks.join(''))])).to.deep.equal([]);
+        // not blank to `trim`, so part of the address on both sides
+        expect(await wrong(['\u0085', '\u180e', '\u200b', '\u2060'].map(around))).to.deep.equal([]);
+        expect(await wrong(chars.map((c) => normalisedAddress(around(c))))).to.deep.equal([]);
       });
     });
 
