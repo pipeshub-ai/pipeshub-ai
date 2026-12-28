@@ -1648,7 +1648,8 @@ class TestUniquePermissions:
 
         await sync_site(connector)
 
-        assert len(api.calls("GET", f"{LIBRARY_REST}/items")) == 1
+        listings = [call for call in api.calls("GET", f"{LIBRARY_REST}/items") if "$filter" not in api.query(call)]
+        assert len(listings) == 2, "to compare the role assignments, and again after the list of changes"
 
     async def test_unique_items_are_read_across_pages_and_a_throttled_page_is_retried(
         self, connector, api, db, monkeypatch

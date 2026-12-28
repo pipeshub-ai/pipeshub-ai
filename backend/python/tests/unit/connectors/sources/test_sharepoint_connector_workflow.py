@@ -102,7 +102,7 @@ def _mock_drive_root(connector, root_id="root-item") -> None:
 def _mock_container_sync_point(connector) -> None:
     """The sync point ContainerTracker keeps the last listing's sites and libraries in."""
     connector.drive_delta_sync_point = MagicMock()
-    connector.drive_delta_sync_point.read_sync_point = AsyncMock(return_value=None)
+    connector.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={})
     connector.drive_delta_sync_point.update_sync_point = AsyncMock()
     connector.drive_delta_sync_point.delete_sync_point = AsyncMock()
 

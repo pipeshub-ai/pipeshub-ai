@@ -20,6 +20,7 @@ from sharepoint_behaviour_fakes import (
     LIBRARY_REST,
     SITE_ID,
     SITE_PAGES_REST,
+    SP_HOST,
     deleted_item,
     delta_path,
     delta_url,
@@ -440,15 +441,20 @@ class TestAReindexAtTheSameTime:
         assert await self.is_closed(connector, sync=False), "and for whoever asks next"
 
     async def test_what_a_reindex_asked_for_earlier_does_not_decide(self, connector, api, db, monkeypatch) -> None:
-        """It has asked which items have permissions of their own. pay.pdf is closed, the changes name it, and only then does the reindex get its
-        answer, before the sync asks."""
+        """It has asked which items have permissions of their own, beside the sync's comparison. pay.pdf is closed, the changes name it, and only
+        then does the reindex get its answer, before the sync asks again."""
         ask, look_up, asked, named = connector._sharepoint_rest_pages, db.get_record_by_external_id, asyncio.Event(), asyncio.Event()
 
         async def pages(url: str, **options: Any) -> Any:  # noqa: ANN401
+            nonlocal reindex
             bodies = [body async for body in ask(url, **options)]
-            if asyncio.current_task().get_name() == "reindex" and url.partition("?")[0].endswith("/items"):
-                asked.set()
-                await named.wait()
+            if url.partition("?")[0] == f"https://{SP_HOST}{ITEMS}":
+                if asyncio.current_task().get_name() == "reindex":
+                    asked.set()
+                    await named.wait()
+                elif reindex is None:
+                    reindex = asyncio.create_task(the_reindex(), name="reindex")
+                    await asked.wait()
             for body in bodies:
                 yield body
 
@@ -461,19 +467,9 @@ class TestAReindexAtTheSameTime:
         async def the_reindex() -> bool | None:
             return await connector._drive_item_has_unique_permissions(SimpleNamespace(id="pay", e_tag=pdf("pay")["eTag"], sharepoint_ids=None), DRIVE_ID)
 
-        changes = connector.msgraph_client.get_delta_response_sharepoint
-
-        async def answered(url: str) -> dict[str, Any]:
-            nonlocal reindex
-            if "d1" in url:
-                reindex = asyncio.create_task(the_reindex(), name="reindex")
-                await asked.wait()
-            return await changes(url)
-
         reindex: Any = None
         monkeypatch.setattr(connector, "_sharepoint_rest_pages", pages)
         monkeypatch.setattr(db, "get_record_by_external_id", looked_up)
-        monkeypatch.setattr(connector.msgraph_client, "get_delta_response_sharepoint", answered)
         answers(api, {"d1": meanwhile(lambda: have_their_own(api, folder=(ANA,), pay=(ANA,)), pdf("pay"))})
 
         await connector.run_sync()
@@ -824,35 +820,52 @@ class TestTheListCannotBeRead:
 class TestWhatItCosts:
     @staticmethod
     def reads(api: Any) -> dict[str, int]:  # noqa: ANN401
-        """Reads for the permissions of Eng's library: which list it is, whether that has its own, and the items that do. No item is ever
-        asked for by itself here."""
-        assert not [r for r in api.requests if "GetItemByUniqueId" in str(r.url)]
-        return {what: len(api.calls("GET", path)) for what, path in
-                {"id": f"/v1.0/drives/{DRIVE_ID}", "library": LIBRARY_REST, "items": ITEMS}.items()}
+        """Reads for the permissions of Eng's library: which list it is, whether that has its own, the items that do, a page of 5,000 at a time,
+        and who holds roles on those, a hundred at a time. No item is ever asked for by itself here."""
+        assert not [r for r in api.requests if "GetItemByUniqueId" in str(r.url) or f"{ITEMS}(" in r.url.path or "/items/" in r.url.path]
+        asked = api.calls("GET", ITEMS)
+        assert all(api.query(call)["$top"] == ("100" if "$filter" in api.query(call) else "5000") for call in asked)
+        return {what: len(api.calls("GET", path)) for what, path in {"id": f"/v1.0/drives/{DRIVE_ID}", "library": LIBRARY_REST}.items()} | {
+            "items": len([call for call in asked if "$filter" not in api.query(call)]),
+            "holders": len([call for call in asked if "$filter" in api.query(call)])}
 
     async def test_the_items_of_a_library_are_forgotten_when_it_is_through(self, connector, api) -> None:
         """A library can hold a million of them, and a company thousands of libraries."""
         await connector.run_sync()
 
-        assert len(api.calls("GET", ITEMS)) == 1
+        assert len(api.calls("GET", ITEMS)) == 2, "to compare who holds roles, and for the listing"
         assert connector._library_scopes == {}
 
-    async def test_an_hour_without_changes_does_not_read_the_items(self, connector, api) -> None:
+    @pytest.mark.parametrize(("pages", "own", "holders"), [(1, 0, 0), (1, 1, 1), (1, 100, 1), (1, 101, 2), (3, 0, 0), (3, 250, 3)])
+    async def test_an_hour_without_changes_reads_the_items_once_to_compare_who_holds_roles(self, connector, api, pages, own, holders) -> None:
+        """No change list names somebody who was taken off above. A page holds 5,000 items: it tells which have permissions of their own."""
+        def listed(request: Any) -> Any:  # noqa: ANN401
+            query = api.query(request)
+            if "$filter" in query:
+                numbers = [int(condition.removeprefix("Id eq ")) for condition in query["$filter"].split(" or ")]
+                return json_response(rest_results(*[{"Id": number, "RoleAssignments": {"results": []}} for number in numbers]))
+            number = int(query.get("$skiptoken", 1))
+            following = f"https://{SP_HOST}{ITEMS}?$top=5000&$skiptoken={number + 1}" if number < pages else None
+            entries = [{"Id": n, "UniqueId": f"a1b2c3d4-0000-4000-8000-{n:012d}", "HasUniqueRoleAssignments": True} for n in range(1, own + 1)]
+            others = [{"Id": n, "UniqueId": unique_id, "HasUniqueRoleAssignments": False} for n, unique_id in IN_THE_LIST.values()]
+            return json_response(rest_results(*(entries if number == pages else others), *(others if pages == 1 else ()), next_url=following))
+
+        api.on("GET", ITEMS, listed)
         await connector.run_sync()
         api.requests.clear()
 
         await connector.run_sync()
 
-        assert self.reads(api) == {"id": 1, "library": 1, "items": 0}
+        assert self.reads(api) == {"id": 1, "library": 1, "items": pages, "holders": holders}
 
-    async def test_nothing_is_read_twice_in_an_hour_with_changes(self, connector, api) -> None:
+    async def test_an_hour_with_changes_reads_the_items_once_more(self, connector, api) -> None:
         await connector.run_sync()
         api.requests.clear()
         answers(api, {"d1": [pdf("pay", 2), pdf("plan", 2)]})
 
         await connector.run_sync()
 
-        assert self.reads(api) == {"id": 1, "library": 1, "items": 1}
+        assert self.reads(api) == {"id": 1, "library": 1, "items": 2, "holders": 0}
 
     async def test_changes_on_many_pages_read_them_for_the_first_and_the_last(self, connector, api) -> None:
         """A new folder's files are listed with it, and the changes name them again on the pages after it."""
@@ -865,11 +878,12 @@ class TestWhatItCosts:
         await connector.run_sync()
 
         assert len(api.calls("GET", FOLDER_CHILDREN)) == 1
-        assert self.reads(api) == {"id": 1, "library": 1, "items": 2}
+        api.requests = [r for r in api.requests if r.url.path != FOLDER_CHILDREN]
+        assert self.reads(api) == {"id": 1, "library": 1, "items": 3, "holders": 0}
 
     async def test_a_listing_of_many_pages_does_the_same(self, connector, api) -> None:
         answers(api, {ALL: [root_item(), pdf("pay")], "all.2": [pdf("plan")], "all.3": [pdf("new")]})
 
         await connector.run_sync()
 
-        assert self.reads(api) == {"id": 1, "library": 1, "items": 2}
+        assert self.reads(api) == {"id": 1, "library": 1, "items": 3, "holders": 0}

@@ -2,6 +2,10 @@
 
 SharePoint takes such a person or group off what has rights of its own below that part, too. Graph's change list names a
 folder alone, and nothing at all for a library or a site, so what is below must be read again without being named.
+
+Two ways lead there. Every sync compares who holds rights on each such item with what the last one saw. Where SharePoint
+refuses that request, the sync compares the holders of the site, the library and each named folder, and reads what is
+below one that lost somebody. The tests run both ways.
 """
 
 from __future__ import annotations
@@ -90,6 +94,10 @@ class SharePoint:
         self.rights: dict[str, set[str]] = {"site": set(ALL)}
         self.changes: list[list[str]] = []
         self.refused: set[str] = set()
+        self.longest_filter = 100  # items one request may ask the role assignments of; 0: such a request is refused
+        self.refusal = 500  # as above the list view threshold; 429 and 503 when it is busy
+        self.not_answered: set[str] = set()
+        self.shared_below: set[str] = set()
         self.blocked: set[str] = set()  # accounts that cannot sign in; SharePoint keeps their rights
         self.limited: dict[str, set[str]] = {}  # who holds Limited Access alone on a part
         self._numbers: dict[str, int] = {}
@@ -100,9 +108,7 @@ class SharePoint:
         api.on("GET", LIBRARY_REST, lambda _: json_response(
             rest_body({"Id": LIST_ID, "HasUniqueRoleAssignments": "library" in self.rights, **NO_DRAFTS})))
         api.on("GET", f"{LIBRARY_REST}/roleassignments", lambda _: self._holders("library"))
-        api.on("GET", f"{LIBRARY_REST}/items", lambda _: json_response(rest_results(*[
-            {"Id": self._numbers[item], "UniqueId": self.unique_id(item), "HasUniqueRoleAssignments": item in self.rights}
-            for item in self.items])))
+        api.on("GET", f"{LIBRARY_REST}/items", self._list_items)
         api.on("GET", delta_path(), self._delta)
         api.on("GET", f"/v1.0/sites/{SITE_ID}/pages", page([{
             "@odata.type": "#microsoft.graph.sitePage", "id": PAGE_ID, "name": "news.aspx", "title": "News", "eTag": "p1",
@@ -145,6 +151,11 @@ class SharePoint:
                 rights.discard(who)
         self.changes = [[part]] if part in self._numbers else []
 
+    def comparisons(self) -> list[int]:
+        """How many items each request for their role assignments named."""
+        asked = [self.api.query(call).get("$filter") for call in self.api.calls("GET", f"{LIBRARY_REST}/items")]
+        return [named.count("Id eq") for named in asked if named]
+
     def reads_of(self, item: str) -> int:
         return len(self.api.calls("GET", f"{LIBRARY_REST}/items({self._numbers[item]})/roleassignments"))
 
@@ -160,6 +171,24 @@ class SharePoint:
             answer |= {"name": item, "package": {"type": "oneNote"}}
             del answer["file"]
         return answer
+
+    def _list_items(self, request: httpx.Request) -> httpx.Response:
+        """The library's items, or with ``$filter`` the named ones with who holds which roles on them, as SharePoint
+        answers it: also for one that inherits, and with Limited Access for whom something below is shared with."""
+        named = self.api.query(request).get("$filter")
+        if named is None:
+            return json_response(rest_results(*[
+                {"Id": self._numbers[item], "UniqueId": self.unique_id(item), "HasUniqueRoleAssignments": item in self.rights}
+                for item in self.items]))
+        numbers = {int(condition.removeprefix("Id eq ")) for condition in named.split(" or ")}
+        if len(numbers) > self.longest_filter:
+            return json_response({"error": "SPQueryThrottledException"}, self.refusal, headers={"Retry-After": "0"})
+        return json_response(rest_results(*[{"Id": number, "RoleAssignments": {"results": [
+            {"PrincipalId": PRINCIPALS[who]["Id"], "RoleDefinitionBindings": {"results": [{"Id": 1073741826}]}}
+            for who in sorted(self.holders(item))
+        ] + [
+            {"PrincipalId": 99, "RoleDefinitionBindings": {"results": [{"Id": 1073741825}]}} for _ in self.shared_below & {item}
+        ]}} for item, number in self._numbers.items() if number in numbers and item not in self.not_answered]))
 
     def _holders(self, part: str) -> httpx.Response:
         if part in self.refused:
@@ -203,9 +232,10 @@ def api(cloud: MicrosoftCloudStub, monkeypatch: pytest.MonkeyPatch) -> Microsoft
     return cloud
 
 
-@pytest.fixture
-def sharepoint(api: MicrosoftCloudStub) -> SharePoint:
+@pytest.fixture(params=[100, 0], ids=["items compared", "comparison refused"])
+def sharepoint(api: MicrosoftCloudStub, request: pytest.FixtureRequest) -> SharePoint:
     sharepoint = SharePoint(api)
+    sharepoint.longest_filter = request.param
     sharepoint.add("folder", to="library", own=True)
     sharepoint.add("named", to="folder", own=True)
     sharepoint.add("inherits", to="folder")
@@ -473,6 +503,26 @@ async def test_who_is_taken_off_while_blocked_does_not_get_what_is_below_back(co
     assert_as_in_sharepoint(db, sharepoint)
 
 
+async def test_a_grant_to_an_earlier_account_costs_no_reads_every_hour(connector, sharepoint, api, db, monkeypatch) -> None:
+    """A file names an account that held Ben's address before him. It stays left out, though the address is that of an open account."""
+    save = db.on_new_app_users
+
+    async def on_new_app_users(users: list) -> None:  # as the processor: the accounts are admitted first
+        await connector.source_accounts.before_link(users, lambda: save(users))
+
+    monkeypatch.setattr(db, "on_new_app_users", on_new_app_users)
+    api.on("GET", "/v1.0/directory/deletedItems/graph.user", page([]))
+    api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/loose/permissions", page([
+        {"id": "p1", "roles": ["read"], "grantedToV2": {"user": {"id": "an-earlier-ben", "displayName": "Ben", "email": BEN}}}]))
+    sharepoint.changes = [["loose"]]
+    assert await sync(connector)
+    api.requests.clear()
+
+    assert await sync(connector)
+
+    assert read_again(sharepoint) == set()
+
+
 async def test_a_deleted_sharing_link_costs_no_reads_elsewhere(connector, sharepoint, db) -> None:
     """The hidden group of a link holds Limited Access above what it opens, and goes with the link."""
     sharepoint.limited["site"] = {LINK}
@@ -499,4 +549,134 @@ async def test_who_only_passes_through_the_site_and_is_taken_off_it_loses_the_fi
     assert await sync(connector)
 
     assert BEN not in who_reads(db, "loose")
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+compared_only = pytest.mark.parametrize("sharepoint", [100], indirect=True, ids=["items compared"])
+
+
+@compared_only
+@pytest.mark.parametrize("part", ["folder", "library", "site"])
+async def test_who_is_taken_off_and_put_back_between_two_syncs_loses_what_is_below(connector, sharepoint, db, part) -> None:
+    """The part itself looks as before; SharePoint gives back that alone."""
+    if part == "library":
+        sharepoint.rights[part] = set(ALL)
+        assert await sync(connector)
+    sharepoint.take_off(BEN, part)
+    sharepoint.rights[part].add(BEN)
+
+    assert await sync(connector)
+
+    assert BEN not in who_reads(db, "named") | who_reads(db, "deep")
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@compared_only
+async def test_who_is_deleted_from_the_site_loses_a_file_nothing_else_named_them_on(connector, sharepoint, db) -> None:
+    sharepoint.take_off(BEN, "site")
+    sharepoint.rights["loose"].add(BEN)
+    sharepoint.changes = [["loose"]]
+    assert await sync(connector)
+    assert BEN in who_reads(db, "loose")
+
+    sharepoint.rights["loose"].discard(BEN)
+    assert await sync(connector)
+
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@compared_only
+async def test_an_item_that_is_no_longer_listed_opens_to_nobody_new(connector, sharepoint, db) -> None:
+    """Whether it inherits again or is deleted, the change list tells; its folder's readers may never have read it."""
+    sharepoint.rights["named"] = {ANA}
+    sharepoint.changes = [["named"]]
+    assert await sync(connector)
+
+    sharepoint.rights.pop("named")
+    assert await sync(connector)
+    assert who_reads(db, "named") == {ANA}
+
+    sharepoint.changes = [["named"]]
+    assert await sync(connector)
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@compared_only
+async def test_only_the_changed_items_are_read_and_a_named_one_once(connector, sharepoint, db) -> None:
+    sharepoint.take_off(BEN, "folder-below")
+    sharepoint.changes = [["deep", "folder-below"]]
+
+    assert await sync(connector)
+
+    assert {item: sharepoint.reads_of(item) for item in sharepoint.items if sharepoint.reads_of(item)} == {
+        "folder-below": 1, "deep": 1}
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@compared_only
+async def test_a_quiet_sync_asks_once_for_a_hundred_items_and_reads_none(connector, sharepoint, db) -> None:
+    sharepoint.shared_below = {"folder"}  # Limited Access opens nothing
+
+    assert await sync(connector)
+
+    assert sharepoint.comparisons() == [len([item for item in sharepoint.items if item in sharepoint.rights])]
+    assert not any(sharepoint.reads_of(item) for item in sharepoint.items)
+    assert db.permission_updates == [] or {r.external_record_id for r, _ in db.permission_updates} == {PAGE_ID}
+
+
+@compared_only
+async def test_a_request_that_asks_too_much_is_halved(connector, sharepoint, db, monkeypatch) -> None:
+    monkeypatch.setattr(sharepoint_online, "ASSIGNMENTS_PER_REQUEST", 4)
+    sharepoint.longest_filter = 2
+    sharepoint.take_off(BEN, "site")
+    sharepoint.rights["site"].add(BEN)
+
+    assert await sync(connector)
+
+    own = len([item for item in sharepoint.items if item in sharepoint.rights])
+    assert sharepoint.comparisons() == [4, *[2] * (own // 2), *[1] * (own % 2)], "the size that is answered serves for the rest"
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@compared_only
+@pytest.mark.parametrize(("refusal", "longest", "asked"), [(500, 4, [4, 2]), (500, 100, [9]), (429, 4, [4] * 3), (503, 4, [4] * 3)],
+                         ids=["refused", "refused, and few items", "throttled", "away"])
+async def test_an_hour_in_which_the_role_assignments_are_not_told_costs_no_more(
+    connector, sharepoint, monkeypatch, refusal, longest, asked,
+) -> None:
+    """Asked once more at half the size when that may help, and never item by item."""
+    monkeypatch.setattr(sharepoint_online, "ASSIGNMENTS_PER_REQUEST", longest)
+    sharepoint.longest_filter, sharepoint.refusal = 0, refusal
+
+    assert await sync(connector)
+
+    assert sharepoint.comparisons() == asked
+    assert not any(sharepoint.reads_of(item) for item in sharepoint.items)
+
+
+@compared_only
+@pytest.mark.parametrize("part", ["site", "folder"])
+async def test_what_is_not_answered_is_compared_by_the_parts_above_it(connector, sharepoint, db, part) -> None:
+    sharepoint.not_answered = {"named"}
+    sharepoint.take_off(BEN, part)
+
+    assert await sync(connector)
+
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@compared_only
+async def test_what_is_not_answered_is_not_taken_for_held_by_nobody(connector, sharepoint, db) -> None:
+    sharepoint.not_answered = {"named"}
+    assert await sync(connector)
+    assert sharepoint.reads_of("named") == 0
+
+    sharepoint.longest_filter = 0
+    sharepoint.take_off(BEN, "site")
+    sharepoint.rights["site"].add(BEN)
+    assert await sync(connector), "a refused comparison does not fail the sync"
+    assert BEN in who_reads(db, "named"), "nothing tells of the change yet"
+
+    sharepoint.longest_filter, sharepoint.not_answered = 100, set()
+    assert await sync(connector)
     assert_as_in_sharepoint(db, sharepoint)

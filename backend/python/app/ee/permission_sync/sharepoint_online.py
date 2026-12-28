@@ -12,6 +12,9 @@ licence key a company-wide connector reads none of this (the processor's licence
 
 import asyncio
 import contextlib
+import hashlib
+import json
+import logging
 import re
 import urllib.parse
 import uuid
@@ -75,6 +78,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils import error_class
 from app.utils.error_class import classify_error, error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -84,18 +88,21 @@ SP_PRINCIPAL_SHAREPOINT_GROUP = 8
 # View Items in a permission level's BasePermissions.Low. Limited Access, which SharePoint grants so a principal can
 # reach a uniquely shared child, lacks it: it opens nothing at the level it is assigned on.
 SP_VIEW_ITEMS = 1
+SP_LIMITED_ACCESS_ROLE_ID = 1073741825  # the same on every site
 
 TENANT_CLAIM_PATTERN = re.compile(r'\|tenant\|([0-9a-fA-F-]{36})')
 DIRECTORY_ROLE_ODATA_TYPE = "#microsoft.graph.directoryRole"
 
 _PERMISSION_RANK = {PermissionType.READ: 0, PermissionType.WRITE: 1, PermissionType.OWNER: 2}
 
-# Per library: the folders and items whose rights are owed another read, with all below them that has rights of its own
-# (the library's id for all of it), who held rights on the site and the library when that was last noted, and the people
-# whose rights on its items were not written because their account was closed.
+# Per library: what is owed another read of its rights (a folder or item with all below it that has rights of its own,
+# one item by its unique id, or the library's id for all of it), who held rights on the site and the library when that
+# was last noted, the people whose rights on its items were not written because their account was closed, and a mark of
+# the role assignments of each item with rights of its own.
 OWED_RIGHTS_SYNC_POINT_KEY = "sharepoint-owed-rights"
 OWED_ITEMS_MAX = 1000  # more are kept as the whole library
 STORED_RECORDS_PAGE_SIZE = 1000
+ASSIGNMENTS_PER_REQUEST = 100
 
 
 def is_org_wide_claim(login_name: str) -> bool:
@@ -392,7 +399,8 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         the others are withheld without failing the item, and the next run writes them once the set is known."""
         email = email.lower()
         if not self._account_is_open(email, object_id):
-            self._left_out.add(email)
+            # With the id, as it is asked again (_note_rights_above): without one, an earlier account's address looks open every hour.
+            self._left_out.add(f"{email} {object_id}" if object_id else email)
             return False
         if self._disabled_set_unknown and email not in self._confirmed_active_emails:
             self._withheld_unknown_user = True
@@ -850,9 +858,10 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         has rights of its own, and delta names the folder alone. So those items are owed another read
         (``_read_owed_rights``). Noted before the folder is written: once it is, no later run sees the change. For
         somebody whose account is closed that waits until it is open again (``_note_left_out``): read now, the items
-        would lose the rights they still hold.
+        would lose the rights they still hold. Not needed in a library whose items this run compared one by one
+        (``_note_changed_rights``).
         """
-        if await self._copies_no_source_access():
+        if drive_id in self._rights_compared or await self._copies_no_source_access():
             return
         people, groups = await self.data_entities_processor.get_roles_on_record(folder.id)
         stored = people.keys() | groups.keys()
@@ -881,11 +890,15 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         held = sorted([*(f"site:{holder}" for holder in site), *(f"library:{holder}" for holder in library)])
         noted = await self._owed_rights(drive_id)
         left_out = noted.get("leftOut", [])
-        still_closed = [email for email in left_out if not self._account_is_open(email)]
+        still_closed = [entry for entry in left_out if not self._account_is_open(*entry.split(" ", 1))]
         if noted.get("held") == held and still_closed == left_out:
             return
-        if "held" in noted:
-            owed = still_closed != left_out or bool(set(noted["held"]) - set(held))
+        if still_closed != left_out:
+            owed = True
+        elif drive_id in self._rights_compared:
+            owed = False  # each item whose holders changed is owed on its own
+        elif "held" in noted:
+            owed = bool(set(noted["held"]) - set(held))
         else:
             owed = bool(await self.data_entities_processor.get_records_in_record_group(self.connector_id, drive_id, 1))
         await self._save_owed_rights(
@@ -904,10 +917,71 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             )
         self._left_out = set()
 
+    async def _note_changed_rights(self, drive_id: str) -> None:
+        """Owes a read to every item whose role assignments are not those of the last run. That sees what no change list
+        names and no comparison of the parts above shows: somebody taken off above and put back, or deleted from the
+        site. When SharePoint does not answer for all of them nothing is concluded, and ``_note_folder_rights`` and
+        ``_note_rights_above`` do their part in this run."""
+        self._rights_read = set()
+        scope = None if await self._copies_no_source_access() else await self._get_library_items_scope(drive_id)
+        marks = await self._read_assignment_marks(drive_id, scope) if scope is not None else None
+        if marks is None:
+            return
+        if marks.keys() >= set(scope.unique_items.values()):  # one the answer left out is compared by the parts above it
+            self._rights_compared.add(drive_id)
+        noted = await self._owed_rights(drive_id)
+        before = json.loads(noted.get("assignments") or "{}")
+        # One missing from the answer (deleted meanwhile, say) keeps its mark: that is no answer that nobody holds it.
+        now = {
+            unique_id: mark for unique_id, item_id in scope.unique_items.items()
+            if (mark := marks.get(item_id) or before.get(unique_id))
+        }
+        if now == before:
+            return
+        # Not one that is no longer listed: whether it inherits again or is gone, the change list tells.
+        changed = {unique_id for unique_id, mark in now.items() if before.get(unique_id) != mark}
+        if not before and not await self.data_entities_processor.get_records_in_record_group(self.connector_id, drive_id, 1):
+            changed = set()  # a first sync reads them all
+        await self._save_owed_rights(drive_id, changed | set(noted.get("owed", [])), assignments=json.dumps(now))
+
+    async def _read_assignment_marks(self, drive_id: str, scope: ListPermissionScope) -> dict[int, str] | None:
+        """For a library's items with rights of their own, by list item id, a mark that changes with who holds which
+        roles; None when SharePoint refuses a request, also at half its size, or is busy."""
+        ids = sorted(scope.unique_items.values())
+        size, done = ASSIGNMENTS_PER_REQUEST, 0
+        marks: dict[int, str] = {}
+        while block := ids[done:done + size]:
+            url = (
+                f"{scope.list_url}/items?$select=Id,RoleAssignments/PrincipalId,RoleAssignments/RoleDefinitionBindings/Id"
+                f"&$expand=RoleAssignments,RoleAssignments/RoleDefinitionBindings&$top={ASSIGNMENTS_PER_REQUEST}"
+                f"&$filter={'%20or%20'.join(f'Id%20eq%20{item_id}' for item_id in block)}"
+            )
+            try:
+                async for body in self._sharepoint_rest_pages(url, follow_next=True):
+                    for item in body.get('results', []):
+                        holders = {
+                            assignment['PrincipalId']: sorted(role['Id'] for role in assignment['RoleDefinitionBindings']['results'])
+                            for assignment in item['RoleAssignments']['results']
+                        }
+                        # Limited Access comes and goes with what is shared below the item, and opens nothing.
+                        held = sorted(entry for entry in holders.items() if entry[1] != [SP_LIMITED_ACCESS_ROLE_ID])
+                        marks[item['Id']] = hashlib.sha256(json.dumps(held).encode()).hexdigest()[:16]
+            except Exception as e:
+                busy = error_class.classify_error(e) in ("rate_limited", "unavailable", "timeout")
+                if busy or len(block) <= ASSIGNMENTS_PER_REQUEST // 2:
+                    error_class.log_failure(self.logger, "sharepoint.role_assignments_uncompared", e, level=logging.WARNING,
+                                            include_error_text=False, drive_id=drive_id, items=len(ids))
+                    return None
+                # A long filter can be too much for a library above SharePoint's list view threshold.
+                size //= 2
+                continue
+            done += size
+        return marks
+
     async def _owed_rights(self, drive_id: str) -> dict:
         return await self.drive_delta_sync_point.read_sync_point(f"{OWED_RIGHTS_SYNC_POINT_KEY}/{drive_id}")
 
-    async def _save_owed_rights(self, drive_id: str, owed: set[str], **noted: list[str]) -> None:
+    async def _save_owed_rights(self, drive_id: str, owed: set[str], **noted: list[str] | str) -> None:
         """Kept by a full sync's preparation: one that is cut off would leave nothing that says what is owed."""
         if drive_id in owed or len(owed) > OWED_ITEMS_MAX:
             owed = {drive_id}
@@ -927,8 +1001,11 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         if scope is None:
             self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True, part=drive_id, access=True)
             return
+        # Read in this run after their assignments were compared: a later change shows in the next comparison.
+        read = self._rights_read if drive_id in self._rights_compared else set()
         unread: set[str] = set()
-        known = dict.fromkeys(owed, True)
+        parts = {entry for entry in owed if not GUID_PATTERN.fullmatch(entry)}  # all below one is owed as well
+        known = dict.fromkeys(parts, True)
         after_key, more = None, bool(scope.unique_items)
         while more:
             page = await self.data_entities_processor.get_records_in_record_group(
@@ -938,12 +1015,13 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             after_key = page[-1].id if page else None
             for record in page:
                 item = SimpleNamespace(id=record.external_record_id, e_tag=record.external_revision_id)
-                if drive_item_unique_id(item) not in scope.unique_items:
-                    continue  # it inherits
-                if not (
-                    drive_id in owed or record.external_record_id in owed
+                unique_id = drive_item_unique_id(item)
+                if unique_id not in scope.unique_items or record.external_record_id in read:
+                    continue
+                if unique_id not in owed and not (parts and (
+                    drive_id in parts or record.external_record_id in parts
                     or await self._is_below_owed(record.parent_external_record_id, drive_id, known)
-                ):
+                )):
                     continue
                 access = await self._drive_item_access(item, drive_id, site_id)
                 if access is None:

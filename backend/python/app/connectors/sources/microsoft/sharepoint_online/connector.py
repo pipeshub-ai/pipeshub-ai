@@ -939,6 +939,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._entra_groups_stored: set[str] = set()
         # Per site, and per library with permissions of its own, the ids of the principals that hold a role on it.
         self._holders: dict[str, set[str]] = {}
+        # The libraries whose items' role assignments this run compared with the last run's (_note_changed_rights), and
+        # the items with rights of their own that it read since, in the library at hand.
+        self._rights_compared: set[str] = set()
+        self._rights_read: set[str] = set()
         # In the library at hand, the people whose rights were not written because their account is closed.
         self._left_out: set[str] = set()
 
@@ -1900,6 +1904,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         for drive_record_group, _permissions in drive_record_groups_with_permissions:
             drive_id = drive_record_group.external_group_id
+            await self._note_changed_rights(drive_id)
             await self._note_rights_above(site_id, drive_id, inherits=drive_record_group.inherit_permissions)
             async for item_tuple in self._process_drive_delta(site_id, drive_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
                 yield item_tuple
@@ -2115,6 +2120,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     if drive_id not in unreadable_noted:
                         unreadable_noted.add(drive_id)
                         self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True, part=drive_id)
+                elif record_update.record is not None and not record_update.record.inherit_permissions:
+                    self._rights_read.add(external_id)
                 if below.holds_restore(external_id, record_update):
                     continue
                 if list_below and restores:
