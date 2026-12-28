@@ -1382,7 +1382,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     if app_user:
                         member_app_users.append(app_user)
                     else:
-                        self.logger.warning(f"⚠️ Team member {member_email} not found in synced users - skipping")
+                        self.logger.warning(f"⚠️ Team member {member.get('id')} not found in synced users - skipping")
 
             user_groups.append((user_group, member_app_users))
             if team_id not in synced_team_ids:

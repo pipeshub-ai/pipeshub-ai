@@ -124,13 +124,32 @@ def merge_chunk(
     return {SOURCE_ATTRIBUTES: encode_map(attrs), VALUES_AS_OF: encode_map(as_of)}
 
 
+def clear_claims(node: Mapping[str, Any], chunk: int, read_at: int) -> dict[str, Any] | None:
+    """The claim fields of a record read at ``read_at`` as no longer a subject of the connector's claims (a row moved
+    out of its table): every claim is removed and ``chunk`` is stamped, so its keys read as absent, not as current
+    values of what the record was. A move need not change the source's version, so the upsert's version alone may leave
+    the old claims current. ``None`` when there is nothing to clear (a record that never held claims is not written on
+    each save) or the node holds the chunk read at a later version."""
+    attrs = decode_map(node, SOURCE_ATTRIBUTES)
+    as_of = decode_map(node, VALUES_AS_OF)
+    held = as_of.get(str(chunk))
+    if isinstance(held, (int, float)) and held > read_at:
+        return None
+    if not attrs and (held is None or held == read_at):
+        return None
+    as_of[str(chunk)] = read_at
+    return {SOURCE_ATTRIBUTES: None, VALUES_AS_OF: encode_map(as_of)}
+
+
 @dataclass(frozen=True)
 class ChunkRead:
-    """One record's values of one chunk, as the source returned them, and the source version they were read at."""
+    """One record's values of one chunk, as the source returned them, and the source version they were read at.
+    ``clears``: the read found the record holds no claims of the connector at all (``clear_claims``)."""
 
     record_id: str
     values: Mapping[str, Any]
     read_at: int
+    clears: bool = False
 
 
 async def write_chunk(
@@ -149,6 +168,8 @@ async def write_chunk(
 
     def mutate(key: str, node: Mapping[str, Any]) -> dict[str, Any] | None:
         read = by_record[key]
+        if read.clears:
+            return clear_claims(node, chunk, read.read_at)
         return merge_chunk(node, chunk, chunk_keys, read.values, read.read_at)
 
     outcome = await write_claims(graph, collection, by_record, mutate, writer=f"values_pass.{chunk}")

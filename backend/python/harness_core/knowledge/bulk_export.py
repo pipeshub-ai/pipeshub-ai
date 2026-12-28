@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from harness_core.invoker.ports import ToolCatalog
     from harness_core.journal.types import NewEvent
     from harness_core.kernel.core.messages import ToolCall
+    from harness_core.repos.hand_off import HandedCopy
     from harness_core.workspace.sync.storage_classes import Reference
 
 # Rows one page of the source is asked for.
@@ -77,7 +78,9 @@ class ShelvesFiles(Protocol):
 
     async def shelve(self, name: str, text: str, *, suffix: str = ".md") -> str | None: ...
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+    async def hand_off(
+        self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None
+    ) -> str | None:
         """Seeds ``archive`` (a complete tar of ``size_bytes``, paths relative to the turn's read-only repository
         folder) into its sandbox; the folder's path there, or ``None`` while no sandbox holds it (WP-63 part A)."""
         ...
@@ -101,10 +104,12 @@ class ShelfRelay:
         target = self._target
         return None if target is None else await target.shelve(name, text, suffix=".jsonl")
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+    async def hand_off(
+        self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None
+    ) -> str | None:
         """``archive`` into the sandbox of the turn that holds the shelf now; ``None`` between turns."""
         target = self._target
-        return None if target is None else await target.hand_off(archive, size_bytes)
+        return None if target is None else await target.hand_off(archive, size_bytes, copy=copy)
 
     def reference_for(self, address: str) -> Reference | None:
         """The session's recorded reference of the repository at ``address`` (a ``Reference``), from the turn that

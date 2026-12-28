@@ -246,6 +246,13 @@ class GhObject:
         return f"GhObject({keys})"
 
 
+class GitHubListingUnreadable(Exception):
+    """A listing answered something other than an array: read as empty it would say "there are none"."""
+
+    def __init__(self) -> None:
+        super().__init__("the listing did not answer a list")
+
+
 class GitHubAsyncRESTClient:
     """Thin httpx wrapper: live token, GitHub media headers, JSON in/out.
 
@@ -416,6 +423,15 @@ class GitHubAsyncDataSource:
     def paused_until(self, resource: str = "core") -> int | None:
         """See ``GitHubAsyncRESTClient.paused_until``."""
         return self._rest.paused_until(resource)
+
+    # ``GitSync._account_window`` prices the account from these two; without them it reads a full, unreserved window.
+    @property
+    def _budgets(self) -> dict[str, tuple[int, int, int]]:
+        return self._rest._budgets
+
+    @property
+    def _reserve_percent(self) -> int:
+        return self._rest._reserve_percent
 
     # ------------------------------------------------------------------
     # Repositories & discovery
@@ -658,6 +674,12 @@ class GitHubAsyncDataSource:
     async def list_milestones(self, owner: str, repo: str, state: str = "all") -> GitHubResponse:
         """Every milestone of a repository, open and closed, in one paged read."""
         return await self._listing(f"/repos/{owner}/{repo}/milestones", {"state": state}, None, None)
+
+    async def list_labels(
+        self, repo_id: int, per_page: int | None = None, page: int | None = None,
+    ) -> GitHubResponse:
+        """One page of a repository's labels, by its numeric id: a name can be given to another repository meanwhile."""
+        return await self._listing(f"/repositories/{repo_id}/labels", None, per_page, page)
 
     async def get_issue(self, owner: str, repo: str, number: int) -> GitHubResponse:
         return await self._get_wrapped(f"/repos/{owner}/{repo}/issues/{number}")
@@ -1055,9 +1077,12 @@ class GitHubAsyncDataSource:
                 query["page"] = _page
             response = await self._rest.request("GET", path, params=query)
             batch = response.json()
+            if not isinstance(batch, list):
+                raise GitHubListingUnreadable
             return GitHubResponse(
-                success=True, data=_wrap(batch if isinstance(batch, list) else []),
+                success=True, data=_wrap(batch),
                 next_cursor=_next_cursor(response.headers.get("link", "")),
+                has_next_page=bool(_LINK_NEXT_RE.search(response.headers.get("link", "") or "")),
             )
         except Exception as e:
             return self._err(e)
@@ -1071,7 +1096,9 @@ class GitHubAsyncDataSource:
             query = dict(params or {})
             query.update({"per_page": _SERVER_PAGE_SIZE, "page": page})
             batch = await self._rest.get_json(path, query)
-            if not isinstance(batch, list) or not batch:
+            if not isinstance(batch, list):
+                raise GitHubListingUnreadable
+            if not batch:
                 break
             items.extend(batch)
             if len(batch) < _SERVER_PAGE_SIZE:
