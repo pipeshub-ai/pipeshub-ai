@@ -301,7 +301,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/common/utils.py', 'dict', "'Not found, already deleted, or outside this connector'"): 1,
     ('services/graph_db/common/utils.py', 'dict', "f'Record not found: {record_id}'"): 1,
     ('services/graph_db/interface/graph_db_provider.py', 'dict', "'not supported by this backend'"): 1,
-    ('services/graph_db/neo4j/ingest_rows.py', 'text', "SET n.accessState = 'unresolved', n.lastError = $reason, n.h"): 1,  # the same ledger write
+    ('services/graph_db/neo4j/ingest_rows.py', 'text', 'MATCH (n:<<ledger>>) WHERE n.id IN $ids AND <<owned>> SET n.'): 1,  # the same ledger write
     ('services/graph_db/neo4j/kh_scope.py', 'attribute', 'reason'): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a sync is running'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a sync started while stamping'"): 1,
