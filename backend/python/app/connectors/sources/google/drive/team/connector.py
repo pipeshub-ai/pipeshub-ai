@@ -2736,7 +2736,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if read and (settled := await self._checks_owed_after_move(read)):
                 await self._change_owed_checks(answered=settled)
         except Exception as e:
-            self.logger.warning(f"The checks owed for {len(read)} item(s) stay listed ({_failure_summary(e)})")
+            self.logger.warning(f"The checks owed for {len(read)} item(s) stay listed ({type(e).__name__})")
 
     async def _another_can_open_unstored(self, record: Record, perms: list, reporter: str) -> bool | None:
         """Whether someone other than the reporter can still open the file of a new record the sync's own removal

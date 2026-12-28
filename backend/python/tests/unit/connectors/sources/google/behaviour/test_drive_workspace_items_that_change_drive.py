@@ -752,6 +752,9 @@ async def test_a_check_owed_leaves_the_list_as_soon_as_the_new_list_is_stored(
                 stopped.setattr(connector, "_change_owed_checks", not_taken_off)
             with contextlib.suppress(asyncio.CancelledError):
                 await ws.sync()
+            if how == "taking it off fails":
+                ws.connector._sharing_not_stored["f"] = "sd-2"
+                await ws.connector._note_sharing_stored({"f"})  # nor does it fail the item
         assert bool(_owed(ws)) == (how == "taking it off fails")
     assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
     ws.http.clear_faults()
