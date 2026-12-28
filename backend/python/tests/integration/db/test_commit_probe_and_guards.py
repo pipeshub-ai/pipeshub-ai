@@ -359,8 +359,8 @@ async def test_do_block_cannot_end_the_transaction(env, make) -> None:
 # What decides where a string, a comment or a name ends, and what may stand around it.
 _PIECES = ("E'", "e'", "'", "'", "''", "U&'", 'U&"', "N'", "B'", "\\", "\\'", "\\\\", '"', '""', "$$", "$a$", "$é$", "$1$", "$", "/*", "*/", "/", "*", "--", "-", "\n", "\r", "\t",
            "\v", " ", "x", "a", "é", "1", "1e", "0x1", "::text", "::", ",", "||", " AS a", "E'x'", "'y'", "'\n'", "'\r\n'")
-_HIDDEN = ("SET LOCAL app.x='hit'", "SET\"app.x\"='hit'", "SET LOCAL\"app\".\"x\"='hit'", "SET LOCAL U&\"app\\002ex\"='hit'", "RESET app.x;SET LOCAL app.x='hit'",
-           "SELECT set_config('app.x','hit',false)", "SELECT\"set_config\"('app.x','hit',true)", "DO$q$BEGIN SET LOCAL app.x='hit';END$q$")
+_HIDDEN = ("SET LOCAL app . x='hit'", "RESET ALL", "SET\"app.x\"='hit'", "SET LOCAL\"app\".\"x\"='hit'", "SET LOCAL U&\"app\\002ex\"='hit'",
+           "SELECT set_config('app.x','hit',false)", "SELECT\"set_config\"('app.x','hit',true)", "DO$q$BEGIN EXECUTE 'SET LOCAL ap'||'p.x=1';END$q$")
 
 
 def statement_with_a_hidden_change(r: random.Random) -> str:
@@ -378,7 +378,7 @@ async def test_what_the_server_runs_as_a_change_of_a_setting_is_refused(env) -> 
             await con.execute("BEGIN; SET LOCAL app.x = 'no'")
             with contextlib.suppress(asyncpg.PostgresError):
                 await con.execute(sql)
-                if await con.fetchval("SELECT current_setting('app.x')") == "hit":
+                if await con.fetchval("SELECT current_setting('app.x')") != "no":
                     changed += 1
                     try:
                         Tx._check_usage(sql)
