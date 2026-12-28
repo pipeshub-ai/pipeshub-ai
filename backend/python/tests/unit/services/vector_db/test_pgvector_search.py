@@ -698,6 +698,9 @@ class _LexTx:
     def __init__(self, total: int, ok: object) -> None:
         self.total, self.ok, self.calls = total, ok, []
 
+    async def execute(self, sql: str, *args: object) -> None:
+        """The settings the leg makes before its statement."""
+
     async def fetch(self, sql: str, *args: object) -> list[dict]:
         self.calls.append((sql, args))
         asked = args[9]                                                     # $10
@@ -756,6 +759,47 @@ async def test_a_selective_condition_pages_further_into_the_function_rows_and_sa
     tx = _LexTx(5000, lambda i: True)                                          # enough kept in the first statement: one statement
     rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, sparse, _extra(), 10, T)
     assert len(rows) == 10 and len(tx.calls) == 1
+
+
+async def test_the_lexical_search_is_given_the_stamps_and_the_pinned_owner_and_partition_before_it_runs() -> None:
+    from app.services.vector_db.filters import ScopeFilter
+    from app.services.vector_db.models import (
+        FieldCondition,
+        FilterExpression,
+        SparseVector,
+    )
+    from app.services.vector_db.pgvector import lexical
+
+    class Tx(_LexTx):
+        async def execute(self, sql: str, *args: object) -> None:
+            self.calls.append((sql, args))
+
+    async def sent(scope: Scope) -> dict[str, object]:
+        """The settings made before the search, by name; the search is the last statement."""
+        tx = Tx(0, lambda i: True)
+        await lexical.search(_LexDb(tx), ORG, 7, SparseVector([4], [1.0]), scope, 20, T)
+        *before, (last, _) = tx.calls
+        assert "retrieval.search_sparse" in last
+        found = {}
+        for sql, args in before:
+            made = re.findall(r"set_config\('([\w.]+)', ([^,]+(?:, ''\))?), true\)", sql)
+            assert len(made) == sql.count("set_config(")                         # each one ends with the transaction
+            for name, value in made:
+                n = re.search(r"\$(\d+)", value)
+                found[name] = args[int(n[1]) - 1] if n else value.strip("'")
+        return found
+
+    must = [FieldCondition(key="metadata.ownerId", value="u1"), FieldCondition(key="metadata.partitionKey", value="person:u1"),
+            FieldCondition(key="metadata.entityType", value="x")]
+    assert await sent(Scope()) == {} and await sent(_extra()) == {}
+    assert await sent(Scope(extra=FilterExpression(must=must))) == {"pipeshub.idf_own": ["u1"], "pipeshub.idf_part": ["person:u1"]}
+    twice = [FieldCondition(key="metadata.ownerId", values=["u1", "u2"]), FieldCondition(key="metadata.ownerId", values=["u2", "u3"])]
+    assert await sent(Scope(extra=FilterExpression(must=twice))) == {"pipeshub.idf_own": ["u2"], "pipeshub.idf_part": None}
+    flt = ScopeFilter(current=frozenset({"c"}), open_apps=frozenset({"o"}), readable_groups=frozenset({"g"}), readable_scopes=frozenset({"s"}),
+                      excluded=frozenset({"x"}), version=3, generation=5, pending=frozenset({"p"}), blocked=frozenset({"b"}), defer=True)
+    assert await sent(Scope(scope_filter=flt)) == {
+        "pipeshub.sf_on": "true", "pipeshub.sf_cur": ["c"], "pipeshub.sf_opn": ["o"], "pipeshub.sf_grp": ["g"], "pipeshub.sf_reach": ["g", "o", "s"],
+        "pipeshub.sf_exc": ["x"], "pipeshub.sf_pen": ["p"], "pipeshub.sf_blk": ["b"], "pipeshub.sf_ver": "3", "pipeshub.sf_gen": "5"}
 
 
 @pytest.mark.parametrize(("error", "reason"), [("DbTimeout", "timeout"), ("PoolTimeout", "timeout"), ("DbError", "error")])

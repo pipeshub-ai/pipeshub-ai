@@ -19,9 +19,12 @@ Run: KERNEL_TEST_PG_BINS=<pg bin> KERNEL_TEST_PGBOUNCER=<pgbouncer> pytest \
 """
 from __future__ import annotations
 
+import math
+import random
 import uuid
 from typing import TYPE_CHECKING
 
+import asyncpg
 import pytest
 
 from app.services.permissions.scope_fields import SCOPE_FIELDS_VERSION
@@ -32,8 +35,10 @@ from app.services.vector_db.models import (
     SparseVector,
     VectorPoint,
 )
+from app.services.vector_db.pgvector import lexical
 from app.services.vector_db.pgvector.config import PgVectorConfig
 from app.services.vector_db.pgvector.pgvector import PgVectorService
+from app.services.vector_db.pgvector.scope import org_scope
 from app.services.vector_db.pgvector.visibility import scope_of
 from tests.integration.db.conftest import cluster, env  # noqa: F401  (fixtures)
 
@@ -236,3 +241,96 @@ async def test_stamp_hidden_records_in_a_whole_org_search_do_not_move_scores(sto
     assert on0 == off0, "with no hidden records the two idf modes must agree"
     assert off0 != off1, "global idf: the stamp-hidden records did NOT move scores -> the A/B is not exercising the leak"
     assert on0 == on1, "scoped idf: a stamp-hidden record moved the reader's whole-org scores (GHSA-5m8p)"
+
+
+# ---- one count for every kind of point: the provider's own lexical leg, over random scopes ------------------------------------------------
+
+
+async def leg_scores(store: PgVectorService, scope) -> dict[str, float]:
+    """The raw scores, by group key, of the rows the lexical leg gets for ``scope``, with the settings the leg itself makes."""
+    coll = (await store._catalog.require_collection("records")).collection_id
+
+    async def read(tx) -> dict[str, float]:
+        await lexical._set_idf_scope(tx, scope)
+        extra, params = scope.extra_sql(first_param=11)
+        rows = await tx.fetch(lexical.lexical_sql(extra).replace("SELECT p.point_sk,", "SELECT p.group_key, s.score, p.point_sk,", 1),
+                              ORG, coll, [T, T + 1, T + 2], [1.0, 1.0, 1.0], *scope.args(), 1000, *params)
+        return {r["group_key"]: float(r["score"]) for r in rows if r["ok"]}
+
+    with org_scope(ORG):
+        return await store._db.run(read, custom_plan=True)
+
+
+def expected_scores(world: dict[str, dict[int, float]], mine: set[str]) -> dict[str, float]:
+    """BM25 of the points ``mine`` counted over themselves alone."""
+    df = {t: sum(t in world[v] for v in mine) for t in (T, T + 1, T + 2)}
+    idf = {t: math.log(len(mine) + 1) - math.log(c + 0.5) for t, c in df.items()}
+    return {v: sum(idf[t] * w for t, w in world[v].items() if t in idf) for v in mine if any(t in idf for t in world[v])}
+
+
+async def test_the_scores_of_any_scope_are_those_of_its_own_points(store) -> None:
+    """Random points under two connectors, four record groups and three path scopes, and random scopes over them (arms, stamps, both, a
+    narrowing list): the established points' scores equal a reference computed from those points alone, whatever else the collection holds."""
+    rng = random.Random(11)
+    world: dict[str, dict[int, float]] = {}
+    where: dict[str, tuple[str, str, str]] = {}
+    batch = []
+    for i in range(240):
+        vrid, at = f"v{i:03}", (rng.choice(["c1", "c2"]), rng.choice(["g1", "g2", "g3", "g4"]), rng.choice(["s1", "s2", "s3"]))
+        weights = {t: float(rng.randint(1, 8)) / 4 for t in (T, T + 1, T + 2, 99) if rng.random() < 0.6}
+        p = stamped(vrid, at[1], None)
+        payload = {**p.payload, "connectorIds": [at[0]], "scopeStamp": "union", "pathIds": [at[2]]}
+        batch.append(VectorPoint(id=p.id, dense_vector=p.dense_vector, payload=payload,
+                                 sparse_vector=SparseVector(list(weights), list(weights.values())) if weights else None))
+        where[vrid] = at
+        if weights:
+            world[vrid] = weights
+    await store.upsert_points("records", batch)
+    checked = 0
+    for _ in range(40):
+        arms = {"connectorIds": rng.sample(["c1", "c2"], rng.randint(0, 1)), "recordGroupIds": rng.sample(["g1", "g2", "g3", "g4"], rng.randint(0, 2)),
+                "virtualRecordId": rng.sample(sorted(where), 5)} if rng.random() < 0.6 else None
+        reach = set(rng.sample(["s1", "s2", "s3"], rng.randint(0, 3))) if rng.random() < 0.7 else None
+        must = rng.sample(sorted(where), 80) if rng.random() < 0.3 else None
+        if arms is None and reach is None and must is None:
+            continue
+        flt = FilterExpression(
+            must=[FieldCondition(key="metadata.orgId", value=ORG), *([FieldCondition(key="metadata.virtualRecordId", values=must)] if must else [])],
+            should=[FieldCondition(key=k if k != "virtualRecordId" else "metadata.virtualRecordId", values=v) for k, v in (arms or {}).items()])
+        sf = None if reach is None else ScopeFilter(current=frozenset({"c1", "c2"}), readable_scopes=frozenset(reach), version=SCOPE_FIELDS_VERSION,
+                                                    generation=GEN, defer=rng.random() < 0.5)
+        mine = {v for v in world for c, g, s in [where[v]]
+                if (arms is None or c in arms["connectorIds"] or g in arms["recordGroupIds"] or v in arms["virtualRecordId"])
+                and (reach is None or s in reach) and (must is None or v in must)}
+        got = await leg_scores(store, scope_of(flt, sf))
+        want = expected_scores(world, mine)
+        assert set(got) == set(want), (arms, reach, must)
+        assert got == pytest.approx(want, rel=1e-5), (arms, reach, must)
+        checked += bool(want)
+    assert checked > 15
+
+
+async def test_a_pinned_owner_and_partition_are_counted_alone_too(store) -> None:
+    def item(name: str, owner: str, weights: dict[int, float]) -> VectorPoint:
+        payload = {"page_content": name, "metadata": {"orgId": ORG, "ownerId": owner, "partitionKey": f"person:{owner}", "itemId": name}}
+        return VectorPoint(id=pid(name), dense_vector=[1.0, 0.0, 0.0, 0.0], payload=payload, sparse_vector=SparseVector(list(weights), list(weights.values())))
+
+    world = {pid("a"): {T: 1.0}, pid("b"): {T: 2.0, T + 1: 1.0}, pid("c"): {T + 2: 1.0}, pid("d"): {99: 1.0}}
+    await store.upsert_points("records", [item(n, "u1", world[pid(n)]) for n in "abcd"])
+    scope = scope_of(FilterExpression(must=[FieldCondition(key="metadata.orgId", value=ORG), FieldCondition(key="metadata.ownerId", value="u1"),
+                                            FieldCondition(key="metadata.partitionKey", value="person:u1")]))
+    first = await leg_scores(store, scope)
+    assert first == pytest.approx(expected_scores(world, set(world)), rel=1e-5)
+    await store.upsert_points("records", [item(f"o{i}", "u2", {T: 1.0, T + 1: 1.0}) for i in range(9)])
+    assert await leg_scores(store, scope) == first
+
+
+async def test_a_scope_that_names_no_stamp_list_is_refused(store) -> None:
+    conn = await store.env.admin()
+    try:
+        await store.upsert_points("records", [point("R1", R, 1.0)])
+        await conn.execute("SELECT set_config('app.org_id', $1, false), set_config('pipeshub.sf_on', 'true', false)", ORG)
+        with pytest.raises(asyncpg.InvalidParameterValueError):
+            await conn.fetch("SELECT * FROM retrieval.search_sparse(1::smallint, '{7}', '{1}', NULL, NULL, NULL, NULL, NULL, 10)")
+    finally:
+        await conn.close()

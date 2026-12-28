@@ -2,6 +2,8 @@
 and the space checks. The generic checks of the vetted functions are in test_vetted.py (its manifest list includes this module's manifest)."""
 
 
+from pathlib import Path
+
 import psycopg
 import pytest
 from psycopg import errors as pg
@@ -522,29 +524,37 @@ def test_a_fold_keeps_no_frequency_row_for_a_term_that_has_no_postings_left(rdb)
     assert kept_frequencies(cluster, name, ORG_A) == counted_frequencies(cluster, name, ORG_A) == {5: 1}
 
 
+def scope_sample(terms) -> int:
+    """How many points of a scope the search counts term rarity over at most: a function of the query alone."""
+    return min(5000, max(200, 25000 // len(terms)))
+
+
 def bm25_reference(cluster, name, org, terms, weights, groups=None, leg=10) -> list[tuple[int, float]]:
     """The exhaustive answer, computed here from the rows: every posting of every query term summed per point, the points whose group is in
-    ``groups`` (None: all), best first and the lower point id first on a tie. When ``groups`` narrows the points (a permission filter),
-    term rarity is counted over those admitted points alone, as GHSA-5m8p requires: n is the admitted points bearing any query term and a
-    term's df its admitted postings. Unfiltered (``groups`` is None), n is the collection-wide point count and df the global frequency."""
+    ``groups`` (None: all), best first and the lower point id first on a tie. Term rarity is the collection's without ``groups``, and with
+    them that of their points alone (retrieval's lexical_scope_idf revision): of the first ``scope_sample(terms)`` in group key, then point id order."""
     import math
 
     with cluster.admin(name) as c:
-        n_global = c.execute("SELECT coalesce(sum(n_points), 0) FROM retrieval.collection_stats WHERE org_id = %s", (org,)).fetchone()[0] + \
+        n = c.execute("SELECT coalesce(sum(n_points), 0) FROM retrieval.collection_stats WHERE org_id = %s", (org,)).fetchone()[0] + \
             c.execute("SELECT coalesce(sum(d), 0) FROM retrieval.lexical_df_delta WHERE org_id = %s AND term = -1", (org,)).fetchone()[0]
         rows = c.execute("SELECT q.term, q.point_sk, q.w, p.group_key, p.point_id FROM retrieval.postings q JOIN retrieval.points p USING (org_id, point_sk) "
                          "WHERE q.org_id = %s AND q.term = ANY(%s)", (org, list(terms))).fetchall()
-    scored_rows = rows if groups is None else [r for r in rows if r[3] in groups]
-    df: dict[int, int] = {}
-    for t, *_ in scored_rows:
-        df[t] = df.get(t, 0) + 1
-    n = n_global if groups is None else len({sk for _, sk, *_ in scored_rows})
+        held = None
+        if groups is not None:
+            held = {sk for (sk,) in c.execute("SELECT point_sk FROM retrieval.points WHERE org_id = %s AND group_key = ANY(%s) AND lex_terms IS NOT NULL "
+                                              "ORDER BY group_key, point_id LIMIT %s", (org, list(groups), scope_sample(terms))).fetchall()}
+            n = len(held)
+    df: dict[int, int] = dict.fromkeys(terms, 0)
+    for t, sk, *_ in rows:
+        df[t] += held is None or sk in held
     score: dict[int, float] = {}
     ids: dict[int, object] = {}
-    for t, sk, w, g, point_id in scored_rows:
-        f = sum(qw for qt, qw in zip(terms, weights, strict=True) if qt == t) * (math.log(max(n, df[t]) + 1) - math.log(df[t] + 0.5))
-        score[sk] = score.get(sk, 0.0) + f * w
-        ids[sk] = point_id
+    for t, sk, w, g, point_id in rows:
+        if groups is None or g in groups:
+            f = sum(qw for qt, qw in zip(terms, weights, strict=True) if qt == t) * (math.log(max(n, df[t]) + 1) - math.log(df[t] + 0.5))
+            score[sk] = score.get(sk, 0.0) + f * w
+            ids[sk] = point_id
     return sorted(score.items(), key=lambda kv: (-kv[1], ids[kv[0]]))[:leg]
 
 
@@ -622,7 +632,7 @@ def test_a_large_collection_is_answered_exactly_by_pruning_and_by_scoring_narrow
     terms = (1, 2, 3, 4, 5, 6, 7)
     queries = [(terms, [1.0] * 7), (terms, [0.4, 1.5, 0.3, 1.0, 1.2, 0.9, 1.1]), (terms, [1.0, 1.0, -0.5, 1.0, 2.0, 0.5, 1.0])]
     # arms of 16,000 points (rg1: g1 and g6) take the pruned path, of 8,000 (g0 alone) are scored directly (100,000 / 7 terms = 14,285)
-    check_against_reference(cluster, name, ORG_A, queries, (((None, None, None, None), None), ((["conn"], None, None, None), None),
+    check_against_reference(cluster, name, ORG_A, queries, (((None, None, None, None), None), ((["conn"], None, None, None), {f"g{i}" for i in range(10)}),
                                                             ((None, ["rg1"], None, None), {"g1", "g6"}), ((None, None, None, ["g0"]), {"g0"})), (1, 10, 40))
     _, read = postings_scanned(cluster, name, ORG_A, terms)
     assert read < 20_000
@@ -864,17 +874,13 @@ def test_a_full_answer_in_final_order_ends_the_search_and_a_narrowing_that_admit
 
 
 def test_a_search_that_admits_nothing_reads_its_candidates_in_windows_of_bounded_size(rdb):
-    """An unfiltered search of 20,000 candidates that are all tombstoned admits none, so no answer stops it and every candidate is checked;
-    the windows double up to 4,096 candidates and stay there (they doubled without end: a window of half the candidates). A permission
-    filter no longer reaches this path -- it scores the admitted points directly (GHSA-5m8p) -- so admitting nothing is reached by
-    tombstoning every point, which the candidate windows buffer before the tombstone filter drops them, as the arms did before."""
+    """A narrowing that admits none of 20,000 candidates sets no answer to stop at, so every candidate is checked; the windows double up
+    to 4,096 candidates and stay there (they doubled without end: a window of half the candidates)."""
     import re
 
     cluster, name = rdb
     adopt(cluster, name, ORG_A)
     tied_corpus(cluster, name, ORG_A, 20_000)
-    with cluster.admin(name) as a:
-        a.execute("INSERT INTO retrieval.point_tombstones (org_id, point_sk) SELECT org_id, point_sk FROM retrieval.points WHERE org_id = %s", (ORG_A,))
     notes: list[str] = []
     with cluster.admin(name) as a:
         a.add_notice_handler(lambda d: notes.append(d.message_primary or ""))
@@ -888,7 +894,7 @@ def test_a_search_that_admits_nothing_reads_its_candidates_in_windows_of_bounded
                 a.execute(f"SET LOCAL auto_explain.{setting}")
             a.execute("SET LOCAL ROLE pipeshub_query")
             a.execute("SELECT set_config('app.org_id', %s, true)", (ORG_A,))
-            assert a.execute("SELECT * FROM retrieval.search_sparse(1::smallint, '{9}', '{1}', NULL, NULL, NULL, NULL, NULL, 1)").fetchall() == []
+            assert a.execute("SELECT * FROM retrieval.search_sparse(1::smallint, '{9}', '{1}', NULL, NULL, NULL, NULL, '{nobody}', 1)").fetchall() == []
             a.execute("RESET ROLE")
     windows = [int(n) for p in notes for n in re.findall(r"Function Scan on c .*?\(actual[^)]*?rows=(\d+)", p)]
     first = next(i for i in range(len(windows) + 1) if sum(windows[:i]) >= 128)
@@ -1060,7 +1066,7 @@ def test_a_tie_cut_by_the_leg_keeps_the_lowest_point_ids_whatever_order_they_wer
     ties = sorted(falling_ids(700))
     for leg in (1, 2, 3, 7, 702):                       # 3 and 7: one and five rows of the tie, out of 700, past a first pass of 384 and 896
         got = search(cluster, name, ORG_A, (5,), arms=arms, leg=leg)
-        want = bm25_reference(cluster, name, ORG_A, (5,), [1.0], None, leg)
+        want = bm25_reference(cluster, name, ORG_A, (5,), [1.0], arms[3], leg)
         assert [r[0] for r in got] == [r[0] for r in want], leg
         assert ids_of(cluster, name, ORG_A, [r[0] for r in got])[2:] == ties[:max(leg - 2, 0)], leg
 
@@ -1086,11 +1092,10 @@ def test_a_tie_cut_by_the_leg_in_a_large_collection_keeps_the_lowest_point_ids_w
         assert read < 20_000, (leg, read)                # of over 216,000: the tie is read in full, the common terms are not
 
 
-def test_choosing_the_path_reads_a_wide_arms_whole_group_set_to_scope_term_rarity(rdb):
+def test_choosing_the_path_reads_a_wide_arms_groups_only_until_it_admits_too_many_points(rdb):
     """A reader whose arm holds 100,000 groups of one point each among 2,000,000 membership rows, the other arms empty as the service sends
-    them. GHSA-5m8p: a filtered search now counts term rarity over the admitted points alone, which means enumerating the admitted set, so
-    it reads every key of the arm (100,000) rather than stopping once it has admitted too many -- the old arm-by-arm count and its direct /
-    pruned path choice are now reached only by an unfiltered search. The answer is still the reference's."""
+    them: choosing the path counts the arm's points only up to the most the direct path takes (100,000 / 20 terms = 5,000). Under one
+    UNION ALL of the arms the count read every key of the arm (a bitmap) before its limit applied. The answer is the reference's."""
     cluster, name = rdb
     adopt(cluster, name, ORG_A)
     with cluster.admin(name) as c:
@@ -1112,7 +1117,7 @@ def test_choosing_the_path_reads_a_wide_arms_whole_group_set_to_scope_term_rarit
     want = bm25_reference(cluster, name, ORG_A, terms, [1.0] * 20, {f"w{i}" for i in range(1, 100001)}, 10)
     assert [r[0] for r in got] == [r[0] for r in want]
     assert [r[1] for r in got] == pytest.approx([r[1] for r in want], rel=1e-5, abs=1e-6)
-    assert read == 100_000                                  # the whole arm: the admitted set is enumerated to scope the idf (GHSA-5m8p)
+    assert read < 10_000                                    # 5,001 keys to count, a probe per candidate after; the whole arm is 100,000
 
 
 def test_downgrading_the_arm_by_arm_count_restores_the_previous_search_and_an_upgrade_brings_it_back(rdb):
@@ -1131,6 +1136,90 @@ def test_downgrading_the_arm_by_arm_count_restores_the_previous_search_and_an_up
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout
     assert arm_by_arm() == (True, 1)
+
+
+STAMPS = {"on": "true", "cur": "{conn,other}", "opn": "{}", "grp": "{}", "reach": "{s1,none}", "exc": "{}", "pen": "{}", "blk": "{}", "ver": "1", "gen": "1"}
+
+
+@pytest.mark.parametrize("groups", [3_000, 12_000], ids=["read-by-arm", "read-by-stamp"])
+def test_a_scope_of_arms_and_stamps_is_counted_alone_whichever_list_its_groups_are_read_from(rdb, groups):
+    """An arm of ``groups`` groups (over 10,000: the scope is read from the stamps' lists), of which the stamps admit a third, a reader with
+    no arms, and a narrowing list. The admitted points' scores are the reference's over themselves, and stay the same when points
+    outside the scope are added, removed or restamped."""
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+
+    def write(first: int, last: int, stamp: str) -> None:
+        with cluster.admin(name) as c:
+            c.execute("INSERT INTO retrieval.point_groups (org_id, collection_id, group_key, connector_ids, computed_at, path_ids, acl_scope, scope_stamp, "
+                      "scope_version, scope_generation) SELECT %s, 1, md5('g' || i), '{conn}', now(), ARRAY[" + stamp + "], '{}', 'union', 1, 1 "
+                      "FROM generate_series(%s::int, %s::int) i", (ORG_A, first, last))
+            c.execute("INSERT INTO retrieval.group_members SELECT org_id, 1, group_key, k.kind, k.m FROM retrieval.point_groups g "
+                      "CROSS JOIN LATERAL (VALUES (1, 'conn'), (4, g.path_ids[1])) k(kind, m) WHERE org_id = %s ON CONFLICT DO NOTHING", (ORG_A,))
+            c.execute("INSERT INTO retrieval.points (org_id, collection_id, space_id, point_id, group_key, embedding, embedding_dim, lex_terms) "
+                      "SELECT %s, 1, 1, md5('p' || i)::uuid, md5('g' || i), %s::ext.halfvec, 4, '{1}' FROM generate_series(%s::int, %s::int) i",
+                      (ORG_A, VEC, first, last))
+            c.execute("INSERT INTO retrieval.postings (org_id, collection_id, space_id, term, point_sk, w) SELECT p.org_id, 1, 1, t.term, p.point_sk, "
+                      "0.2 + ((p.point_sk * 7919 + t.term * 104729) %% 1801) * 0.001 FROM retrieval.points p CROSS JOIN (VALUES (1, 2), (2, 7), (3, 101)) t(term, every) "
+                      "WHERE p.org_id = %s AND p.point_sk %% t.every = 0 ON CONFLICT DO NOTHING", (ORG_A,))
+            c.execute("INSERT INTO retrieval.lexical_df_delta (org_id, collection_id, space_id, term, d) VALUES (%s, 1, 1, -1, %s)", (ORG_A, last - first + 1))
+            c.execute("ANALYZE retrieval.points, retrieval.postings, retrieval.group_members, retrieval.point_groups")
+
+    def scores(arms=(None, None, None, None), must=None) -> dict[int, float]:
+        with connect_as(cluster, name, "pipeshub_query_login") as c, uow(c, "pipeshub_query", ORG_A):
+            for key, value in STAMPS.items():
+                c.execute("SELECT set_config(%s, %s, true)", (f"pipeshub.sf_{key}", value))
+            rows = c.execute("SELECT s.point_sk, s.score, p.group_key FROM retrieval.search_sparse(1::smallint, '{1,2,3}', '{1,1,1}', %s::text[], %s::text[], "
+                             "%s::text[], %s::text[], %s::text[], 1000) s JOIN retrieval.points p ON p.org_id = %s AND p.point_sk = s.point_sk",
+                             (*arms, must, ORG_A)).fetchall()
+            return {sk: score for sk, score, g in rows if g in mine}
+
+    write(1, groups, "'s' || (i %% 3)")
+    with cluster.admin(name) as c:
+        mine = {g for (g,) in c.execute("SELECT group_key FROM retrieval.point_groups WHERE org_id = %s AND path_ids = '{s1}'", (ORG_A,)).fetchall()}
+    few = sorted(mine)[::4]
+    first = {}
+    for case, (arms, must, held) in {"arm": ((["conn"], [], [], []), None, mine), "whole": ((None,) * 4, None, mine),
+                                     "list": ((["conn"], [], [], []), few, set(few))}.items():
+        got = first[case] = (arms, must, scores(arms, must))
+        want = dict(bm25_reference(cluster, name, ORG_A, (1, 2, 3), [1.0] * 3, held, 100_000))
+        assert len(got[2]) > 100 and got[2] == pytest.approx({sk: want[sk] for sk in got[2]}, rel=1e-5), case
+    assert first["arm"][2].keys() & first["whole"][2].keys() and all(first["arm"][2][k] == first["whole"][2][k] for k in first["arm"][2].keys() & first["whole"][2].keys())
+    write(groups + 1, groups + 9_000, "'s2'")                                     # inside the arm, outside the stamps
+    for case, (arms, must, was) in first.items():
+        now = scores(arms, must)
+        assert now.keys() & was.keys() and all(now[k] == was[k] for k in now.keys() & was.keys()), case
+
+
+def test_downgrading_the_scoped_term_rarity_restores_the_previous_search_and_an_upgrade_brings_it_back(rdb):
+    """The revision replaces the lexical search's body: a downgrade puts the one before it back with its registry row and grants and no
+    catalog violation, and an upgrade from there installs it again. Both bodies answer a caller that makes no settings, as an older one."""
+    cluster, name = rdb
+    url = cluster.url(name, "pipeshub_migrate")
+
+    def state() -> tuple:
+        with cluster.admin(name) as a:
+            return (a.execute(f"SELECT prosrc LIKE '%%v_scoped%%' FROM pg_proc WHERE oid = '{SPARSE}'::regprocedure").fetchone()[0],
+                    a.execute(f"SELECT prosecdef, proowner::regrole::text FROM pg_proc WHERE oid = '{SPARSE}'::regprocedure").fetchone(),
+                    a.execute(f"SELECT count(*) FROM kernel.function_registry WHERE proc = '{SPARSE}'::regprocedure").fetchone()[0],
+                    a.execute(f"SELECT has_function_privilege('pipeshub_query', '{SPARSE}', 'EXECUTE')").fetchone()[0],
+                    a.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0])
+
+    adopt(cluster, name, ORG_A)
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        sk = write_terms(c, ORG_A, "a0000000-0000-0000-0000-000000000001", "g1", {5: 1.0})
+        delta(c, ORG_A, 1)
+    owner = (True, "pipeshub_vetted_retrieval")
+    assert state() == (True, owner, 1, True, 0)
+    [own] = (Path(__file__).parents[1] / "versions/retrieval").glob("*_lexical_scope_idf.py")
+    r = run_migrate(url, "downgrade", f"retrieval_{int(own.name[:4]) - 1:04}", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    assert state() == (False, owner, 1, True, 0)
+    assert [r[0] for r in search(cluster, name, ORG_A, (5,), arms=(None, None, None, ["g1"]))] == [sk]
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert state() == (True, owner, 1, True, 0)
+    assert [r[0] for r in search(cluster, name, ORG_A, (5,), arms=(None, None, None, ["g1"]))] == [sk]
 
 
 SPARSE = "retrieval.search_sparse(smallint, bigint[], real[], text[], text[], text[], text[], text[], int)"

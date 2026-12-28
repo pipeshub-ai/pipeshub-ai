@@ -4,7 +4,8 @@ tombstones applied inside it, the org taken from the unit of work), joined to th
 The function cannot see the extra conditions on promoted point columns (entity or block), so they are applied to the rows it returns:
 it is asked for ``lexical_overfetch`` rows per row wanted when there are any, and the answer may then be shorter than asked.
 Parameters: ``$1`` org, ``$2`` collection, ``$3`` term ids, ``$4`` weights, ``$5``-``$9`` the scope, ``$10`` the rows the function
-returns, ``$11`` the rows kept, then the scope's extra conditions.
+returns, ``$11`` the rows kept, then the scope's extra conditions. What the function needs of the scope beyond its arguments, to count term
+rarity over the scope's own points, it reads from settings of the transaction (``_set_idf_scope``).
 """
 
 from __future__ import annotations
@@ -16,6 +17,11 @@ from typing import TYPE_CHECKING
 
 from app import platform_events
 from app.core.db import ConnectionLost, DbError, DbTimeout
+from app.services.vector_db.memory_fields import (
+    MEMORY_OWNER_ID_FIELD,
+    MEMORY_PARTITION_KEY_FIELD,
+)
+from app.services.vector_db.pgvector.sql_filters import values_of
 from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
 
 if TYPE_CHECKING:
@@ -63,26 +69,40 @@ def rows_asked(leg: int, scope: Scope, t: Tuning) -> int:
     return min(leg * (t.lexical_overfetch if scope.filtered else 1), MAX_LEG)
 
 
-async def _set_idf_scope(tx: Tx, scope: Scope) -> None:
-    """GHSA-5m8p: hand ``search_sparse`` the caller's established-read scope-filter stamps as transaction-local settings, so it counts term
-    rarity (the idf) over the points the stamps let the caller read, not the whole collection. These scope the idf only; which rows the leg
-    returns is still decided by the ``ok`` post-filter below (the request's own defer) and the graph check after the search.
+def _pinned(scope: Scope, key: str) -> list[str] | None:
+    """The values every row of the search must have on ``key`` (its MUST conditions, all of them together), or None when it names none."""
+    found: list[str] | None = None
+    for cond in scope.extra.must if scope.extra is not None else ():
+        vals = values_of(cond) if cond.key == key else None
+        if vals is not None:
+            found = vals if found is None else [v for v in found if v in set(vals)]
+    return found
 
-    The settings are ``SET LOCAL`` (``set_config(..., true)``), so they last the one transaction the search runs in and cannot leak to another
-    on a pooled connection; the lists go through PostgreSQL's own array I/O (``$n::text[]::text``), so an id that holds the array delimiter
-    cannot corrupt them. No scope filter: nothing is set and the function counts rarity as before (``pipeshub.sf_on`` unset reads as off)."""
+
+async def _set_idf_scope(tx: Tx, scope: Scope) -> None:
+    """Hand ``search_sparse`` the part of the scope that is not among its arguments, as settings of this transaction: the stamps of the scope
+    filter, and the owner and partition the search pins. The function counts term rarity over the points of the scope, so there is one count
+    for every kind of point. The settings change the scores only; which rows are returned is decided as before, by the arms, the ``ok``
+    column and the graph check after the search. The stamps are applied without the filter's deferral: a point no stamp decides is
+    returned for the graph check, but not counted.
+
+    ``set_config(..., true)`` lasts for the transaction, so nothing reaches the next user of a pooled connection, and every list goes through
+    PostgreSQL's own array output, so no id can break out of it. The function refuses an incomplete set of stamps."""
     sf = scope.scope_filter
-    if sf is None:
-        return
-    cur, opn, grp, reach, exc, pen, blk = sf.lists()
-    await tx.execute(
-        "SELECT set_config('pipeshub.sf_on', 'true', true),"
-        " set_config('pipeshub.sf_cur', $1::text[]::text, true), set_config('pipeshub.sf_opn', $2::text[]::text, true),"
-        " set_config('pipeshub.sf_grp', $3::text[]::text, true), set_config('pipeshub.sf_reach', $4::text[]::text, true),"
-        " set_config('pipeshub.sf_exc', $5::text[]::text, true), set_config('pipeshub.sf_pen', $6::text[]::text, true),"
-        " set_config('pipeshub.sf_blk', $7::text[]::text, true), set_config('pipeshub.sf_ver', $8, true),"
-        " set_config('pipeshub.sf_gen', $9, true)",
-        cur, opn, grp, reach, exc, pen, blk, str(sf.version), str(sf.generation))
+    if sf is not None:
+        cur, opn, grp, reach, exc, pen, blk = sf.lists()
+        await tx.execute(
+            "SELECT set_config('pipeshub.sf_on', 'true', true),"
+            " set_config('pipeshub.sf_cur', $1::text[]::text, true), set_config('pipeshub.sf_opn', $2::text[]::text, true),"
+            " set_config('pipeshub.sf_grp', $3::text[]::text, true), set_config('pipeshub.sf_reach', $4::text[]::text, true),"
+            " set_config('pipeshub.sf_exc', $5::text[]::text, true), set_config('pipeshub.sf_pen', $6::text[]::text, true),"
+            " set_config('pipeshub.sf_blk', $7::text[]::text, true), set_config('pipeshub.sf_ver', $8, true),"
+            " set_config('pipeshub.sf_gen', $9, true)",
+            cur, opn, grp, reach, exc, pen, blk, str(sf.version), str(sf.generation))
+    own, part = _pinned(scope, MEMORY_OWNER_ID_FIELD), _pinned(scope, MEMORY_PARTITION_KEY_FIELD)
+    if own is not None or part is not None:         # an absent one is the empty string, which the function reads as not named
+        await tx.execute("SELECT set_config('pipeshub.idf_own', coalesce($1::text[]::text, ''), true),"
+                         " set_config('pipeshub.idf_part', coalesce($2::text[]::text, ''), true)", own, part)
 
 
 async def _run(tx: Tx, org: str, collection_id: int, sparse: SparseVector, scope: Scope, leg: int, t: Tuning) -> tuple[list[tuple[int, str]], bool]:

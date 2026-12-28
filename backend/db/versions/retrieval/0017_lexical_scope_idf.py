@@ -1,4 +1,8 @@
-"""retrieval: the lexical search counts term rarity over only the points the caller may read -- the membership arms and (via the session-local idf stats the lexical leg sets) the scope-filter stamps -- so records a caller cannot read never shift the caller's own scores (GHSA-5m8p)"""
+"""retrieval: a lexical search with a scope takes its term rarity from the points of that scope (the arms and the narrowing list among its
+arguments, the stamps, owner and partition its caller sets for the transaction), and without one from the collection, as before
+
+A scope of up to about 5,000 points is counted whole; of a larger one the first points in group key order stand for it, so the cost of the
+count does not grow with the scope. The body reads what the tables already hold: no table, index or stored row changes."""
 from pathlib import Path
 
 from alembic import op
@@ -8,8 +12,8 @@ revision = "retrieval_0017"
 down_revision = "retrieval_0016"
 branch_labels = None
 depends_on = None
-older_code_compatible = ("replaces the body of the lexical search with the same signature, grants, owner and settings; an unfiltered search "
-                         "is unchanged and a filtered one scores term rarity over the admitted points, so older callers read the same columns")
+older_code_compatible = ("replaces the body of the lexical search with the same signature, grants, owner and settings, so older callers read the same "
+                         "columns; a caller that makes no settings gets the scoped count for its arms and narrowing list alone")
 
 SIG = "retrieval.search_sparse(smallint, bigint[], real[], text[], text[], text[], text[], text[], int)"
 
