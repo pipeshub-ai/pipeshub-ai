@@ -322,8 +322,8 @@ async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, m
         for path_before, body_before in (_group("team", 1), _group("gone", 1), (
                 "/delete", {"deletes": [{"entity": "group", "id": "gone", "version": 2}]})):
             await pushed.send(path_before, **body_before)
-    await pushed.item(1, id="top", container="box", access=access(1, "bob"))
-    await pushed.item(1, id="under", container="box", access=access(1, "ann"))
+    await pushed.item(1, "top", id="top", container="box", access=access(1, "bob"))
+    await pushed.item(1, "under", id="under", container="box", access=access(1, "ann"))
     await pushed.item(2, **{"container": "box", **before})
     settling = hooks._state["invalidator"]._settling
     assert await _within(30, lambda: asyncio.sleep(0, not settling)), "a drop still owed for the steps above would hide a missing one"
@@ -333,4 +333,26 @@ async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, m
 
     await pushed.send(path, **body)
 
+    assert await _within(6, lambda: wired.finds("bob"))
+
+
+@pytest.mark.parametrize("how", ["a second grant within the five seconds", "one reader out, one in"])
+async def test_who_is_given_access_beside_another_change_finds_the_item(wired: Wired, how: str) -> None:
+    pushed = wired.p
+    await pushed.item(1, "other", id="other", container="box", access=access(1, "ann"))
+    await pushed.item(2, container="box", access=access(2, "ann"))
+    settling = hooks._state["invalidator"]._settling
+    assert await _within(30, lambda: asyncio.sleep(0, not settling)), "a drop still owed for the steps above would hide a missing one"
+    assert not await wired.finds("bob")
+    if how == "one reader out, one in":
+        assert await wired.finds("ann")
+        path, body = _item(3, access=access(3, "bob"))
+        await pushed.send(path, **body)
+        assert not await wired.finds("ann"), "the loss counts at once"
+    else:
+        path, body = _added("item", "other", 1)
+        await pushed.send(path, **body)
+        assert not await wired.finds("bob"), "and the list is saved again, inside the five seconds"
+        path, body = _added("item", "doc", 2)
+        await pushed.send(path, **body)
     assert await _within(6, lambda: wired.finds("bob"))
