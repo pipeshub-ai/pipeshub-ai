@@ -209,7 +209,10 @@ import {
   closeBeforeReturn,
   RETURN_NOT_READY,
 } from '../services/account-return.service';
-import { withoutHiddenEmail } from '../utils/hide-email';
+import {
+  withoutHiddenEmail,
+  withoutOthersInstructions,
+} from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
 import { eventIsLive } from '../../notification/registry/notification-emitter';
@@ -617,7 +620,9 @@ export class UserController {
     });
 
     res.status(200).json({
-      users: enrichedUsers.map(withoutHiddenEmail),
+      users: enrichedUsers.map((u) =>
+        withoutOthersInstructions(withoutHiddenEmail(u), req.user?.userId),
+      ),
       pagination: buildPaginationMetadata(totalCount, page, limit),
     });
   }
@@ -682,7 +687,9 @@ export class UserController {
         throw new NotFoundError('User not found');
       }
 
-      res.json(withoutHiddenEmail(user));
+      res.json(
+        withoutOthersInstructions(withoutHiddenEmail(user), req.user?.userId),
+      );
     } catch (error) {
       next(error);
     }
@@ -1034,7 +1041,10 @@ export class UserController {
       }
 
       const enrichedUsers = users.map((u) =>
-        withoutHiddenEmail({ ...u, profilePicture: dpMap.get(u._id) }),
+        withoutOthersInstructions(
+          withoutHiddenEmail({ ...u, profilePicture: dpMap.get(u._id) }),
+          req.user?.userId,
+        ),
       );
 
       res.status(200).json(enrichedUsers);
@@ -2058,6 +2068,7 @@ export class UserController {
           fullName: user.fullName,
           ...(user.firstName && { firstName: user.firstName }),
           ...(user.lastName && { lastName: user.lastName }),
+          ...(user.middleName && { middleName: user.middleName }),
           ...(user.designation && { designation: user.designation }),
           // Always sent, empty when removed, so the graph user loses them too.
           personalInstructions: user.personalInstructions ?? '',
@@ -4038,13 +4049,19 @@ export class UserController {
       }
 
       // The same rule as the other directory reads: with HIDE_EMAIL on, no row carries an email.
-      res
-        .status(HTTP_STATUS.OK)
-        .json(
-          Array.isArray(data?.users)
-            ? { ...data, users: data.users.map(withoutHiddenEmail) }
-            : data,
-        );
+      res.status(HTTP_STATUS.OK).json(
+        Array.isArray(data?.users)
+          ? {
+              ...data,
+              users: data.users.map((u: object) =>
+                withoutOthersInstructions(
+                  withoutHiddenEmail(u),
+                  req.user?.userId,
+                ),
+              ),
+            }
+          : data,
+      );
     } catch (error: any) {
       next(error);
     }

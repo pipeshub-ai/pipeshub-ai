@@ -9,6 +9,7 @@ import * as userRepository from '../../../src/libs/repositories/user';
 import { UserController } from '../../../src/modules/user_management/controller/users.controller';
 import { ForbiddenError, NotFoundError } from '../../../src/libs/errors/http.errors';
 import { EventType } from '../../../src/modules/user_management/services/entity_events.service';
+import { withoutOthersInstructions } from '../../../src/modules/user_management/utils/hide-email';
 
 const ME = '507f1f77bcf86cd799439011';
 const SOMEONE_ELSE = '507f1f77bcf86cd799439012';
@@ -83,5 +84,26 @@ describe('Saving personal instructions on the account', () => {
     const { next } = await call(ME, 'Answer briefly.');
     expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
     expect(eventService.publishEvent.called).to.equal(false);
+  });
+});
+
+describe("Reads of someone else's record leave out their personal instructions", () => {
+  const record = { _id: ME, fullName: 'Asha Rao', personalInstructions: 'Answer briefly.' };
+
+  it('keeps them on the caller\'s own record, in either case of the id', () => {
+    expect(withoutOthersInstructions(record, ME)).to.include({ personalInstructions: 'Answer briefly.' });
+    expect(withoutOthersInstructions(record, ME.toUpperCase())).to.include({ personalInstructions: 'Answer briefly.' });
+    // A graph user names the account in `userId`.
+    expect(withoutOthersInstructions({ userId: ME, personalInstructions: 'x' }, ME)).to.include({ personalInstructions: 'x' });
+  });
+
+  it('drops them for anyone else, an admin included, and leaves the rest of the record', () => {
+    expect(withoutOthersInstructions(record, SOMEONE_ELSE)).to.deep.equal({ _id: ME, fullName: 'Asha Rao' });
+    expect(withoutOthersInstructions(record, undefined)).to.not.have.property('personalInstructions');
+  });
+
+  it('returns a record without them as it is', () => {
+    const plain = { _id: ME, fullName: 'Asha Rao' };
+    expect(withoutOthersInstructions(plain, SOMEONE_ELSE)).to.equal(plain);
   });
 });
