@@ -24,7 +24,7 @@ import { Logger } from '../../services/logger.service';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
 import { MongoUsedAddressRepository } from '../used-address/mongo';
-import { normalisedAddress } from '../used-address/types';
+import { BLANKS, normalisedAddress } from '../used-address/types';
 import {
   HOLD_FULL,
   HOLD_UNCHECKED,
@@ -69,6 +69,8 @@ const dto = (row: unknown): UserDto => {
 };
 
 const usedAddresses = new MongoUsedAddressRepository();
+// a string: the source of a RegExp writes some of these as escapes the server does not read
+const BLANK_AROUND = { $regex: `^[${BLANKS}]|[${BLANKS}]$` };
 
 /** The stored values a change of the hold is decided on, and a filter that matches only while they are still stored. */
 interface HoldRow {
@@ -1120,23 +1122,32 @@ export class MongoUserRepository implements UserRepository {
   ): Promise<string[]> {
     if (addresses.length === 0) return [];
     const asked = [...new Set(addresses.map(normalisedAddress))];
-    const rows = await Users.find(
+    const rows: LivedRow[] = [];
+    // One query each: in one `$or` the server reads the addresses of every organisation for the second.
+    for (const where of [
       {
-        orgId,
         $or: [
           { email: { $in: asked }, isDeleted: true },
           { pushAddress: { $in: asked } },
         ],
-        ...NOT_A_SERVICE_ACCOUNT,
       },
-      'email isDeleted +pushAddress',
-      { session: sessionOf(tx) },
-    ).lean();
+      { email: BLANK_AROUND, isDeleted: true },
+      { pushAddress: BLANK_AROUND },
+    ])
+      rows.push(
+        ...(await Users.find(
+          { orgId, ...where, ...NOT_A_SERVICE_ACCOUNT },
+          'email isDeleted +pushAddress',
+          { session: sessionOf(tx) },
+        ).lean<LivedRow[]>()),
+      );
     return asked.filter((address) =>
       rows.some(
         (row) =>
-          (row.isDeleted === true && sameAddress(row.email, address)) ||
-          (row.pushAddress === address && !sameAddress(row.email, address)),
+          (row.isDeleted === true &&
+            normalisedAddress(row.email ?? '') === address) ||
+          (normalisedAddress(row.pushAddress ?? '') === address &&
+            !sameAddress(row.email, row.pushAddress)),
       ),
     );
   }

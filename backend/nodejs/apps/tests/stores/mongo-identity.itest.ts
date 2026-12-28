@@ -218,6 +218,18 @@ describe('Identity repositories against a real MongoDB', function () {
       expect(await used.usedAmong(o, [u.email])).to.deep.equal([u.email]);
     });
 
+    it('an address it takes from an account counts as given up, also one stored with a blank character after it', async () => {
+      const o = org();
+      const address = mail('blank');
+      const u = await users.create(o, { email: `${address}\u00a0` });
+      expect(await users.givenUpAmong(o, [address])).to.deep.equal([]);
+      await older.move(u._id, mail('second'));
+      const next = await older.create(o, address);
+      expect(await users.givenUpAmong(o, [address])).to.deep.equal([address]);
+      await users.settleHolds(o, [next]);
+      expect(await holdSeen(o, address)).to.equal('full');
+    });
+
     it('a confirmation after it changed the address still remembers the one before', async () => {
       const o = org();
       const u = await users.create(o, { email: mail('first') });

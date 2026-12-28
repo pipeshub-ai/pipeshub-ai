@@ -435,7 +435,7 @@ export interface UserRepository {
   reinstate(orgId: string, id: string): Promise<boolean>;
   /** The people who have these addresses now, switched off or not; an address nobody has is left out. */
   findHolders(orgId: string, addresses: string[]): Promise<AddressHolder[]>;
-  /** Those of the addresses that somebody gave up or was removed with and that are not noted as used yet. */
+  /** Those of the addresses that somebody gave up or was removed with and that are not noted as used yet, also ones stored with blank characters around them. */
   givenUpAmong(orgId: string, addresses: string[]): Promise<string[]>;
   /**
    * At every start and every hour: the holds that a release without holds did not write. PostgreSQL does this with a trigger. Returns the accounts it looked at.
