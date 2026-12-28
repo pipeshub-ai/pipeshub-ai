@@ -266,6 +266,8 @@ def is_log_call(node: ast.Call) -> str | None:
     f = node.func
     if isinstance(f, ast.Name) and f.id in HELPERS | SKIPPED:
         return f.id
+    if isinstance(f, ast.Attribute) and f.attr in HELPERS | SKIPPED:  # error_class.log_failure(...)
+        return f.attr
     if isinstance(f, ast.Attribute) and f.attr in LOG_METHODS and LOGGER_WORDS & set(words(re.sub(r"\W+", "_", ast.unparse(f.value)))):
         return f.attr
     return None
