@@ -356,14 +356,20 @@ class _Work:
         return WrittenOutcome(self.index, self.entity, self.external_id, error=Problem(code, retryable))
 
 
+def _may_relink(work: _Work, row: LedgerRow | None) -> bool:
+    """Whether the entry may follow its place again, which a push without ``access`` does as well."""
+    return work.change is not None and row is not None and row.access_state == "unresolved"
+
+
 class _Narrowed:
     narrowed = False
 
 
 @dataclass(frozen=True)
 class _OpenDeletes:
-    """The source's cascade deletes under way: everything above their roots, or too many to tell."""
+    """The source's cascade deletes under way: their roots and everything above those, or too many to tell."""
 
+    roots: frozenset[str] = frozenset()
     above: frozenset[str] = frozenset()
     any_open: bool = False
     too_many: bool = False
@@ -842,7 +848,7 @@ class Writer:
         if refused:
             self._broker_after = time.monotonic() + _BROKER_PAUSE
         if sent:
-            async with self._store.transaction() as tx:
+            async with self._store.transaction(explicit=True) as tx:
                 await self._forget_owed(tx, org_id, connector_id, sent)
         return len(sent.keys() - refused)
 
@@ -875,7 +881,7 @@ class Writer:
                 by_source.setdefault(row.connector_id, []).append(row.id)
         sent = 0
         for source_id, ids in by_source.items():
-            async with self._store.transaction() as tx:
+            async with self._store.transaction(explicit=True) as tx:
                 details = await self._rows.read_details(tx.txn, org_id, source_id, ids)
             owed = [
                 (node_id, key, message)
@@ -908,7 +914,7 @@ class Writer:
                 if owner not in uploads:
                     bodies[owner] = (body, rules.digests(change).body)
         if bodies:
-            async with self._store.transaction() as tx:
+            async with self._store.transaction(explicit=True) as tx:
                 rows = await self._rows.read_rows(tx.txn, ctx.org_id, ctx.connector_id, list(bodies))
             for owner, (body, digest) in bodies.items():
                 if body.kind == "ref":
@@ -967,7 +973,7 @@ class Writer:
                     ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})
                 )
                 state.holders = await people.recheck(tx, ctx.org_id, holders)
-                if any(w.may_add for w in group):
+                if any(w.may_add or _may_relink(w, rows.get(state.id(w.entity, w.external_id))) for w in group):
                     state.deletes = await self._open_deletes(state)
             if guard is not None:
                 try:
@@ -1079,21 +1085,26 @@ class Writer:
             return _OpenDeletes(any_open=True, too_many=True)
         above: set[str] = set()
         for root in roots:
-            chain = [root, *await self._ancestors(state, root.id)]
-            above.update(r.id for r in chain[1:])
-            containers = set()
-            for r in chain:
-                if root.entity != "group":
-                    above.update(
-                        state.id(r.entity, p) for p in (r.parent, r.pending_parent) if p is not None
-                    )
-                containers.update(
-                    state.id("container", c) for c in (r.container, r.pending_container) if c is not None
+            above |= await self._over(state, root)
+        return _OpenDeletes(frozenset(r.id for r in roots), frozenset(above), any_open=bool(roots))
+
+    async def _over(self, state: _Group, row: LedgerRow) -> set[str]:
+        """Everything above ``row``: its parents, and the containers of all of them; pending places too."""
+        chain = [row, *await self._ancestors(state, row.id)]
+        above = {r.id for r in chain[1:]}
+        containers = set()
+        for r in chain:
+            if row.entity != "group":
+                above.update(
+                    state.id(r.entity, p) for p in (r.parent, r.pending_parent) if p is not None
                 )
-            for container in containers:
-                above.add(container)
-                above.update(r.id for r in await self._ancestors(state, container))
-        return _OpenDeletes(frozenset(above), any_open=bool(roots))
+            containers.update(
+                state.id("container", c) for c in (r.container, r.pending_container) if c is not None
+            )
+        for container in containers:
+            above.add(container)
+            above.update(r.id for r in await self._ancestors(state, container))
+        return above
 
     async def _facts(self, state: _Group, work: _Work, row: LedgerRow) -> Facts:
         ctx, tx, change = state.ctx, state.tx, work.change
@@ -1136,6 +1147,11 @@ class Writer:
             session_round = session.round
         source, capabilities, deletes = state.source, ctx.capabilities, state.deletes
         items = source.totals.get("items", 0) + state.deltas["items"]
+        over: set[str] = set()
+        if deletes.roots:
+            for place in (parent_row, container_row):
+                if place is not None:
+                    over |= {place.id, *await self._over(state, place)}
         return Facts(
             removing_lists=source.removing_lists,
             removals_left=source.removals_left,
@@ -1148,6 +1164,7 @@ class Writer:
             and await self._rows.source_uses_all(txn, org, source_id),
             deleting_below=deletes.too_many
             or (deletes.any_open if entity == "group" else row.id in deletes.above),
+            deleting_above=deletes.too_many or not deletes.roots.isdisjoint(over),
             container_state=container_row.state if container_row else None,
             parent_state=parent_row.state if parent_row else None,
             parent_container=_place(parent_row)[0] if parent_row and entity == "item" else None,

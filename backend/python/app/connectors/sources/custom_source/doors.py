@@ -19,6 +19,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.config.custom_source_stores import CustomSourcesNotSupported
 from app.connectors.sources.custom_source import old_text
 from app.connectors.sources.custom_source.model import lower_address
 from app.connectors.sources.custom_source.push_addresses import (
@@ -74,6 +75,8 @@ PERSONS = 200
 _PHASES = ("open", "persons", "pens", "waiting")
 #: Open nodes looked at in one step of the first phase: one question to the user service.
 OPEN = BATCH
+#: How often a node that is given something while it is emptied is emptied again.
+REMOVALS = 5
 
 
 def _owned(person: PersonNode, answer: AddressAnswer) -> bool:
@@ -134,6 +137,8 @@ class Doors:
         self._ledger = ingest_rows_for(store.graph_provider)
 
     async def _write(self, work: Callable[[GraphTransactionStore], Awaitable[Any]]) -> Any:  # noqa: ANN401
+        if not self._store.graph_provider.takes_custom_sources():
+            raise CustomSourcesNotSupported
         return await self._store.execute_in_transaction(work, explicit=True)
 
     async def _write_access(
@@ -480,7 +485,9 @@ class Doors:
         """One step of the pass over an organization: how many it looked at, and where to go on (None: done)."""
         phase, _, last = (after or f"{_PHASES[0]}:").partition(":")
         full = PERSONS
-        if after is None and not await has_source(self._store, org_id):
+        if not self._store.graph_provider.takes_custom_sources() or (
+            after is None and not await has_source(self._store, org_id)
+        ):
             return 0, None
         if phase == "persons":
             persons = await self._rows.page_unsettled(org_id, last, PERSONS)
@@ -556,6 +563,23 @@ class Doors:
             return True
 
         await self._pages(org_id, USERS, node_id, None, page)
+
+    async def remove(self, org_id: str, node_id: str) -> None:
+        """Removes a user node for good, after ``give_back``. A push that asked who has the address before the account went
+        may still add a grant; the removal looks for one under the lock a push holds until its commit."""
+
+        async def work(tx: GraphTransactionStore) -> bool:
+            await tx.lock_nodes(USERS, [node_id])
+            if await self._rows.page_grants(org_id, USERS, node_id, "", 1, tx=tx.txn):
+                return False
+            await tx.delete_nodes_and_edges([node_id], USERS)
+            return True
+
+        for _ in range(REMOVALS):
+            await self.give_back(org_id, node_id)
+            if await self._write(work):
+                return
+        raise RuntimeError("the user node was given new entries each time it was emptied; it stays until the next purge")
 
 
 #: Seconds before an opening that failed is tried again; after the last one it is left to the clean-up pass.

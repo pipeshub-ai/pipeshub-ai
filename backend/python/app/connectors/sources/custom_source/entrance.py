@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from fastapi import HTTPException, Request
 
+from app.config.custom_source_stores import NOT_ON_THIS_STORE, offered_here
 from app.connectors.sources.custom_source import contract
 from app.connectors.sources.custom_source.entries import (
     Decoded,
@@ -85,6 +86,12 @@ def refuse(code: str, message: str | None = None, *, retry_after: int | None = N
     headers = {"Retry-After": str(retry_after or 1)} if retryable else None
     detail = {"reasonCode": code, "message": message or REQUEST_MESSAGES[code], **more}
     return HTTPException(status_code=status, detail=detail, headers=headers)
+
+
+def refuse_where_not_offered() -> None:
+    """Ahead of the flag: this one answer, whether the flag is stored as on or off."""
+    if not offered_here():
+        raise refuse("not_supported_yet", NOT_ON_THIS_STORE)
 
 
 def refused(error: RequestError) -> HTTPException:

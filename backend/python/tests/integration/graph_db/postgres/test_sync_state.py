@@ -317,11 +317,12 @@ def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
 
 # the methods whose org argument is required: a call names it, and a None one is refused (never the ambient org by default)
 NAMED_ORG = {"get_user_sync_state", "update_user_sync_state"}
+KEYWORDS = {**dict.fromkeys(NAMED_ORG, {"org_id": None}), "update_queued_duplicates_status": {"run_md5": "m"}}
 
 
 @pytest.mark.parametrize("name", sorted(CALLS))
 async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_provider, name: str) -> None:
-    kwargs = {"org_id": None} if name in NAMED_ORG else {}
+    kwargs = KEYWORDS.get(name, {})
     with pytest.raises(MissingOrgContext):
         await getattr(pg_provider, name)(*CALLS[name], **kwargs)
     if name == "backfill_indexed_copy_flags":

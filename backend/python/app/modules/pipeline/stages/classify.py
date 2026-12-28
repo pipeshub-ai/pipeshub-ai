@@ -194,9 +194,14 @@ class ClassifyStage:
 
     async def output_lost(self, job: StageJob, io: ClassifyIO, output: str | None) -> bool:
         """Whether the graph no longer holds the labels ``output`` names, so that the stage has to run again. A text that gave
-        none stays finished. A department alone does not count: one the organization does not have is never written."""
+        none stays finished. So does one whose only labels are departments the organization does not have: they are never written."""
         kept = SemanticMetadata.model_validate_json(output) if output else None
-        return kept is not None and any((kept.topics, kept.categories, kept.languages)) and await io.labels_lost(job)
+        if kept is None:
+            return False
+        written = any((kept.topics, kept.categories, kept.languages)) or (
+            bool(kept.departments) and not set(kept.departments).isdisjoint(await io.departments(job.org_id))
+        )
+        return written and await io.labels_lost(job)
 
     async def output_present(self, job: StageJob, io: ClassifyIO) -> bool:
         """Whether this revision's classification is still in the stored record."""

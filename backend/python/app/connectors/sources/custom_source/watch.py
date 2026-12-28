@@ -200,9 +200,10 @@ def log_sweep(source_id: str, kind: str, deleted: int, failed: int, seconds: flo
     )
 
 
-def log_files_left(source_id: str, count: int) -> None:
+def log_files_left(source_id: str, count: int, upload_ids: list[str]) -> None:
     logger.warning(
-        "custom_source.files_left source=%s count=%d reason=storage_changed", _id(source_id), count,
+        "custom_source.files_left source=%s count=%d reason=storage_changed uploads=%s",
+        _id(source_id), count, ",".join(map(_id, upload_ids)),
     )
 
 

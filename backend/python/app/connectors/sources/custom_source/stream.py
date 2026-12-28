@@ -59,6 +59,8 @@ _CHUNK = 64 * 1024
 _SURE_BINARY = (b"%PDF-", b"PK\x03\x04", b"\xd0\xcf\x11\xe0", b"\x89PNG\r\n", b"\xff\xd8\xff")
 # GIF, RIFF and gzip begin like words can.
 _BINARY = (b"GIF87a", b"GIF89a", b"RIFF", b"\x1f\x8b")
+#: How much of a file is read before its type is told.
+_HEAD = 1024
 _WIDE_BOMS = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
 # The shared rules read `name = value` only at the start of a line. These read it anywhere: a list item, `ENV`,
 # `-e`, one-line JSON, YAML in braces, a connection string. One start per name, so linear.
@@ -254,7 +256,10 @@ async def stream_stored_content(
         mime = (record.mime_type or "").split(";")[0].strip().lower()
         chunks = read.chunks()
         try:
-            first = await anext(chunks, b"")
+            first = b""
+            # Storage may hand over its first bytes in pieces shorter than what names a file's type.
+            while len(first) < _HEAD and (chunk := await anext(chunks, b"")):
+                first += chunk
             if _is_binary(first, mime):
                 async def relay() -> AsyncIterator[bytes]:
                     try:

@@ -1037,46 +1037,53 @@ class EntityEventService(BaseEventService):
             await self.graph_provider.batch_upsert_nodes(
                 [user_data], CollectionNames.USERS.value
             )
-            # A return through this release closes the doors to custom sources first; one through an older release does not. A
-            # suspension leaves them: whoever the directory brings back under the same id keeps what they had.
-            if user_id and payload.get("reason") != "suspend":
-                await self.graph_provider.close_push_doors(org_id, [user_id])
-            # At once, before any awaited cleanup: until it moves, a scope read before the delete is still served.
-            await notify_principals_changed(org_id)
-            if user_id:
-                await self._stop_running_answers(org_id, user_id)
-            await self._unlink_source_accounts(existing_user_id)
-            await notify_principals_changed(org_id)      # again, for what the unlink changed
-            self.logger.info("Soft-deleted graph user %s", existing_user_id)
-            # A failed skill erasure (its files' storage unreachable) must not keep the user's credentials: the
-            # cleanup below runs first, and the failure is raised after it, so the event is redelivered.
             skills_failed: Exception | None = None
-            # A suspended user may come back with their skills; an heir takes them over (_after_user_deactivated).
-            if payload.get("reason") != "suspend" and not _heir_of(payload):
-                try:
-                    # Skills may be stamped under the graph key (REST) or the user id (run time).
-                    erased, reassigned = await erase_skill_author(
-                        self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
-                    )
-                    self.logger.info(
-                        "Skills of deleted graph user %s: erased=%s, passed to the org=%s",
-                        existing_user_id, erased, reassigned,
-                    )
-                except Exception as e:
-                    error_class.log_failure(
-                        # Its class's level: the skill records are gone before the files, so a redelivery finds nothing
-                        # left to purge and this line is the last record of files left in storage.
-                        self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
-                    )
-                    skills_failed = e
-            if payload.get("userId"):
-                await self._remove_mcp_data("user", payload["orgId"], payload["userId"])
-                await self._remove_personal_toolsets("user", payload["orgId"], payload["userId"])
-                await self._remove_api_toolset_data(payload["orgId"], payload["userId"])
-                await self._remove_personal_oauth_apps(org_id, user_id)
-            await self._after_user_deactivated(payload, existing_user_id)
-            if skills_failed is not None:
-                raise skills_failed
+            closing_failed: Exception | None = None
+            try:
+                # At once, before any awaited cleanup: until it moves, a scope read before the delete is still served.
+                await notify_principals_changed(org_id)
+                if user_id:
+                    await self._stop_running_answers(org_id, user_id)
+                await self._unlink_source_accounts(existing_user_id)
+                await notify_principals_changed(org_id)      # again, for what the unlink changed
+                self.logger.info("Soft-deleted graph user %s", existing_user_id)
+                # A failed skill erasure (its files' storage unreachable) must not keep the user's credentials: the
+                # cleanup below runs first, and the failure is raised after it, so the event is redelivered.
+                # A suspended user may come back with their skills; an heir takes them over (_pass_on).
+                if payload.get("reason") != "suspend" and not _heir_of(payload):
+                    try:
+                        # Skills may be stamped under the graph key (REST) or the user id (run time).
+                        erased, reassigned = await erase_skill_author(
+                            self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
+                        )
+                        self.logger.info(
+                            "Skills of deleted graph user %s: erased=%s, passed to the org=%s",
+                            existing_user_id, erased, reassigned,
+                        )
+                    except Exception as e:
+                        error_class.log_failure(
+                            # Its class's level: the skill records are gone before the files, so a redelivery finds nothing
+                            # left to purge and this line is the last record of files left in storage.
+                            self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
+                        )
+                        skills_failed = e
+                if payload.get("userId"):
+                    await self._remove_mcp_data("user", payload["orgId"], payload["userId"])
+                    await self._remove_personal_toolsets("user", payload["orgId"], payload["userId"])
+                    await self._remove_api_toolset_data(payload["orgId"], payload["userId"])
+                    await self._remove_personal_oauth_apps(org_id, user_id)
+                await self._after_user_deactivated(payload, existing_user_id)
+            finally:
+                # Last: a store that is busy must not keep what is served from a cache, or the credentials. And also when
+                # one of them could not be removed. A return through this release closes the doors to custom sources
+                # first; one through an older release does not. A suspension leaves them: whoever the directory brings back under the
+                # same id keeps what they had.
+                if user_id and payload.get("reason") != "suspend":
+                    closing_failed = await self._close_custom_sources(org_id, user_id)
+            await self._pass_on(payload, existing_user_id)
+            for failed in (skills_failed, closing_failed):
+                if failed is not None:
+                    raise failed
             return True
 
         except SchemaValidationError:
@@ -1144,7 +1151,7 @@ class EntityEventService(BaseEventService):
     async def _after_user_deactivated(self, payload: dict, user_key: str) -> None:
         """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender,
         adds nothing). Suspend: the personal connectors stop. Delete: also the user's
-        per-user connections to the org's connectors go, and what they own passes to the heir. Each step can run
+        per-user connections to the org's connectors go (``_pass_on`` does the rest). Each step can run
         again, and a failure raises so the event is redelivered."""
         reason = payload.get("reason")
         if reason not in ("delete", "suspend") or not payload.get("userId"):
@@ -1160,6 +1167,25 @@ class EntityEventService(BaseEventService):
             self.app_container.config_service(), await org_connector_ids(self.graph_provider, org_id), user_id,
         )
         self.logger.info("Deleted user %s: %d per-user connection(s) removed", user_key, removed)
+
+    async def _close_custom_sources(self, org_id: str, user_id: str) -> Exception | None:
+        """Closes what the account could open in custom sources; ``process_event`` drops what was cached meanwhile. Answers
+        the failure: what is left to do for the account goes on, and the caller raises it after that."""
+        try:
+            await self.graph_provider.close_push_doors(org_id, [user_id])
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="close_push_doors", target_user_id=user_id,
+            )
+            return e
+        return None
+
+    async def _pass_on(self, payload: dict, user_key: str) -> None:
+        """What a deleted user owns passes to the heir. Each step can run again, and a failure raises so the event is
+        redelivered."""
+        if payload.get("reason") != "delete" or not payload.get("userId"):
+            return
+        org_id, user_id = payload["orgId"], payload["userId"]
         heir = _heir_of(payload)
         if heir:
             heir_doc = await self.graph_provider.get_user_by_user_id(heir, org_id=org_id, raise_on_error=True) or {}
