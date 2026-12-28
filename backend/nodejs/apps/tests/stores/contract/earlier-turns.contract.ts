@@ -19,32 +19,65 @@ import {
   addMessageStream,
   addMessageStreamToAgentConversation,
   addMessageToAgentConversation,
+  archiveAgentConversation,
+  archiveConversation,
+  deleteAgentConversationByIdWith,
+  getAllAgentConversations,
+  getAllConversations,
+  listAllArchivesAgentConversation,
+  listAllArchivesConversation,
+  searchArchivedConversations,
   forkAgentConversation,
   forkConversation,
   getAgentConversationById,
   getConversationById,
   regenerateAgentAnswers,
   regenerateAnswers,
+  shareConversationById,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { getProjectConversations } from '../../../src/modules/projects/controller/project.controller';
+import { ProjectService } from '../../../src/modules/projects/services/project.service';
+import type * as compareController from '../../../src/modules/enterprise_search/controller/compare.controller';
+import { ConversationSharing } from '../../../src/modules/enterprise_search/services/conversation/sharing/conversation-sharing';
+import * as conversationArtifacts from '../../../src/modules/artifacts/services/conversation-artifacts.service';
+import { senderHistoryCheck } from '../../../src/modules/enterprise_search/utils/own-answers';
+import { withUnnamedWords } from '../../../src/modules/agent-harness/domain/sources-given';
+import { UNTITLED_CHAT } from '../../../src/libs/utils/quoted-selection';
 import { formatUntrustedThreadContextQuery } from '../../../src/integrations/slack-bot/src/helpers';
+import { DefaultConversationGuards } from '../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
 import { threadTurn } from '../../../src/modules/enterprise_search/services/conversation/http/thread-turn';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend, FakeSSEResponse, streamCalled, type RecordedCall } from '../../modules/enterprise_search/controller/chat-test-harness';
-import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
+import { behind, behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { chatsShowingWords } from '../../../src/modules/enterprise_search/utils/shown-matches';
+import { filesReadableThroughChats } from '../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files';
 import { FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 import { inOrg } from '../pg-store-harness';
 
 const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
+
+/** The Compare handlers as a process of the store under test has them: they pick their store as they are loaded. */
+const compareHandlers = (): typeof compareController => {
+  const at = require.resolve('../../../src/modules/enterprise_search/controller/compare.controller');
+  const loaded = require.cache[at];
+  delete require.cache[at];
+  try {
+    return require(at) as typeof compareController;
+  } finally {
+    if (loaded) require.cache[at] = loaded;
+  }
+};
 
 export interface EarlierTurnsFixture {
   repo: ConversationRepository;
   newId: () => string;
   /** Whether a failed unit of work is rolled back: not on a MongoDB without a replica set. */
   transactional: boolean;
+  /** Whether Compare can branch a chat: the PostgreSQL store keeps no branches. */
+  branches: boolean;
 }
 
 const ASKS = ['follow-up', 'regenerate', 'edit'] as const;
@@ -252,13 +285,14 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   const answersOf = (all: Array<{ content: string }>, turnName: string): string[] =>
     all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
 
-  /** The answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
-  const shownTo = async (org: string, user: string, chat: ToldChat, open: string[] = [], limit = 100): Promise<Array<{ content: string; answerHidden?: { reason?: string } }>> => {
+  type PageRow = { messageType: string; content: string; answerHidden?: { reason?: string } };
+  /** The questions and answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
+  const pageShownTo = async (org: string, user: string, chat: ToldChat, open: string[] = [], limit = 100, page = 1): Promise<PageRow[]> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
     ai.replyWith(/\/chat\/records\/access/, access(open));
-    const out: { body?: { conversation?: { messages?: Array<{ messageType: string; content: string }> } }; error?: unknown } = {};
+    const out: { body?: { conversation?: { messages?: PageRow[] } }; error?: unknown } = {};
     const res = { status: () => res, json: (body: object) => ((out.body = body), res), end: () => res, setHeader: () => res };
     await inOrg(
       org,
@@ -268,7 +302,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             headers: { authorization: 'Bearer token' },
             params: paramsOf(chat),
             body: {},
-            query: { page: '1', limit: String(limit) },
+            query: { page: String(page), limit: String(limit) },
             user: { userId: user, orgId: org, email: 'ann@example.com' },
             context: { requestId: 'req-2' },
           } as never,
@@ -281,8 +315,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(out.error, 'the page').to.equal(undefined);
     // Whom a copied row's note names is the server's alone.
     expect(JSON.stringify(out.body)).to.not.contain('partAuthorId');
-    return out.body!.conversation!.messages!.filter((m) => m.messageType === 'bot_response');
+    return out.body!.conversation!.messages!;
   };
+  /** The answers of that page. */
+  const shownTo = async (...of: Parameters<typeof pageShownTo>): Promise<PageRow[]> =>
+    (await pageShownTo(...of)).filter((m) => m.messageType === 'bot_response');
 
   it('a model is given no answer the page leaves out; what the page shows beside is copied rows nobody is known to have said', async () => {
     const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
@@ -1211,6 +1248,638 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect(await viewsShowing(org, ann, copy)).to.deep.equal([]);
           expect(await viewsShowing(org, ann, await copied(org, ann, copy)), 'a copy of it').to.deep.equal([]);
         });
+
+    describe('a file made in a chat that is shared', () => {
+      const LINES = 'Slack thread context:\nBob: threadonly\n\nCurrent slack message/query: And now?';
+      const chatOf = async (org: string, ann: string, readers: string[], agentKey: string | undefined, asked: Partial<NewMessage>): Promise<string> =>
+        inOrg(
+          org,
+          async () => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(agentKey ? ofAgent : { sessionType: 'chat' }) } as never,
+              { ...question('asked'), ...asked },
+            );
+            await repo.appendMessages(_id, org, [plainTurn('made', known)[1]!]);
+            await repo.setSharing(agentKey ? { kind: 'agent', agentKey } : { kind: 'chat' }, _id, { isShared: true, sharedWith: readers.map((userId) => ({ userId, accessLevel: 'read' as const })), orgId: org });
+            return _id;
+          },
+          ann,
+        );
+      const opens = (org: string, readerId: string, ownerId: string, conversationId: string): Promise<{ readable: string[]; undecided: string[] }> =>
+        inOrg(org, () => filesReadableThroughChats(realGuards(), org, { readerId, teamIds: [], files: [{ recordId: 'made-file', ownerId, conversationId }] }), readerId);
+
+      for (const agentKey of [undefined, AGENT]) {
+        const where = agentKey ? "an agent's chat" : 'a plain chat';
+        for (const [form, asked] of [['stored with what its thread said', { content: LINES }], ['marked as asked in a thread', { content: 'And now?', carriedThread: true }]] as const)
+          it(`${where} with a question ${form}: the chat opens it to nobody else`, async () => {
+            const [org, ann, bob, cem] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+            const chatId = await chatOf(org, ann, [bob, cem], agentKey, asked);
+            for (const reader of [bob, cem]) expect(await opens(org, reader, ann, chatId)).to.deep.equal({ readable: [], undecided: [] });
+          });
+        it(`${where} with nothing of a thread: the chat opens it to those it is shared with`, async () => {
+          const [org, ann, bob, eve] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+          const chatId = await chatOf(org, ann, [bob], agentKey, {});
+          expect((await opens(org, bob, ann, chatId)).readable).to.deep.equal(['made-file']);
+          expect((await opens(org, eve, ann, chatId)).readable).to.deep.equal([]);
+        });
+      }
+
+      describe('through another chat it is held in', () => {
+        let org: string, ann: string, bob: string, cem: string;
+        beforeEach(() => ([org, ann, bob, cem] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()]));
+        const threads = [['with nothing of a thread', {}], ['with a question asked in a thread', { content: LINES }]] as const;
+        const attaching = (over: object = {}): NewMessage => ({ ...question('with a file'), authorUserId: ann, attachments: [{ recordId: OWN, recordName: 'f' }], ...over }) as unknown as NewMessage;
+        const nobody = { authorUserId: undefined };
+        const add = (chatId: string, rows: NewMessage[]) => inOrg(org, () => repo.appendMessages(chatId, org, rows), ann);
+        /** Whether each of the two chats, one of them with a thread's text, opens Ann's file, made in chat `madeIn`, to Cem once `rows` are in it. */
+        const openIn = async (rows: () => Promise<NewMessage[]>, { madeIn = fx.newId(), then = (chatId: string) => Promise.resolve(chatId) }: { madeIn?: string | null; then?: (chatId: string) => Promise<string> } = {}): Promise<boolean[]> => {
+          const out: boolean[] = [];
+          for (const [, asked] of threads) {
+            const chatId = await chatOf(org, ann, [bob, cem], undefined, asked);
+            await add(chatId, await rows());
+            const holding = await then(chatId);
+            const conversationId = madeIn === 'here' ? holding : madeIn === 'the original' ? chatId : madeIn;
+            const { readable } = await inOrg(org, () => filesReadableThroughChats(realGuards(), org, { readerId: cem, teamIds: [], files: [{ recordId: OWN, ownerId: ann, ...(conversationId && { conversationId }) }] }), cem);
+            out.push(readable.includes(OWN));
+            // The next one is asked about alone.
+            for (const id of new Set([chatId, holding])) await unshare(id);
+          }
+          return out;
+        };
+        const share = (chatId: string) =>
+          inOrg(org, () => repo.setSharing({ kind: 'chat' }, chatId, { isShared: true, sharedWith: [{ userId: cem, accessLevel: 'read' }], orgId: org }), ann);
+        const unshare = (chatId: string) => inOrg(org, () => repo.setSharing({ kind: 'chat' }, chatId, { isShared: false, sharedWith: [], orgId: org }), ann);
+        const citing = async (): Promise<NewMessage[]> => {
+          const [citation] = await inOrg(org, () => repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: org, recordId: OWN, connector: 'ATTACHMENTS', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } } as never]), ann);
+          return plainTurn('citing', { citations: [{ citationId: citation!._id }] });
+        };
+
+        it('one its maker attached there is open, wherever it was made', async () => {
+          expect(await openIn(async () => [attaching()])).to.deep.equal([true, true]);
+          // As the durable harness stores it: a note on a question that names nobody.
+          expect(await openIn(async () => [attaching({ ...nobody, filesPutBy: [{ recordId: OWN, userId: ann }] })])).to.deep.equal([true, true]);
+          expect(await openIn(async () => [attaching()], { madeIn: 'here' })).to.deep.equal([true, true]);
+        });
+
+        it('one only made there, or only cited there, is not open where a thread came with a question', async () => {
+          expect(await openIn(async () => [], { madeIn: 'here' })).to.deep.equal([true, false]);
+          expect(await openIn(citing)).to.deep.equal([true, false]);
+        });
+
+        it('one somebody else attached there is not open', async () => {
+          expect(await openIn(async () => [attaching({ authorUserId: bob })])).to.deep.equal([false, false]);
+          expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: bob }] })])).to.deep.equal([false, false]);
+        });
+
+        /** Ann's copy of the chat, shared with Cem in its place. */
+        const copy = async (chatId: string): Promise<string> => {
+          const rows = await inOrg(org, () => repo.listMessages(chatId, { orgId: org }), ann);
+          const { chatId: made } = await copied(org, ann, { chatId, lastAnswer: rows.at(-1)!.dto._id });
+          await share(made);
+          await unshare(chatId);
+          return made;
+        };
+
+        it('one a copy only cites is not open where a thread came with a question', async () => {
+          expect(await openIn(citing, { then: copy, madeIn: 'the original' })).to.deep.equal([true, false]);
+        });
+
+        it("one a copy holds, whoever attached it in the original, is not open where a thread came with a question; one attached to the copy is", async () => {
+          const answer = plainTurn('after')[1]!;
+          for (const by of [{}, nobody, { authorUserId: bob }])
+            expect((await openIn(async () => [attaching(by), answer], { then: copy }))[1], JSON.stringify(by)).to.equal(false);
+          expect((await openIn(async () => [attaching(), answer], { then: copy }))[0], 'with nothing of a thread').to.equal(true);
+          expect(await openIn(async () => [answer], { then: async (chatId) => { const made = await copy(chatId); await add(made, [attaching()]); return made; } })).to.deep.equal([true, true]);
+        });
+
+        it('a note filled in later, and a question that names nobody, do not say that its maker attached it', async () => {
+          expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: ann, assumed: true }] })])).to.deep.equal([true, false]);
+          expect(await openIn(async () => [attaching(nobody)])).to.deep.equal([true, false]);
+        });
+
+        it('nor does it in a chat whose hand-over was filled in later', async () => {
+          for (const [by, there] of [[nobody, false], [{ authorUserId: ann }, true]] as const) {
+            const out: boolean[] = [];
+            for (const [, asked] of threads) {
+              const chatId = await inOrg(org, async () => {
+                const { _id } = await repo.openSession(
+                  { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', metadata: { handedOver: [{ from: bob, seq: 1, filled: true }] } } as never,
+                  attaching({ ...by, ...asked }),
+                );
+                return _id;
+              }, ann);
+              await share(chatId);
+              const { readable } = await inOrg(org, () => filesReadableThroughChats(realGuards(), org, { readerId: cem, teamIds: [], files: [{ recordId: OWN, ownerId: ann, conversationId: fx.newId() }] }), cem);
+              out.push(readable.includes(OWN));
+              await unshare(chatId);
+            }
+            expect(out, JSON.stringify(by)).to.deep.equal([true, there]);
+          }
+        });
+
+        it('in a chat handed over since, what its maker attached while it was theirs is open, and what the next owner attached is not', async () => {
+          const toBob = async (chatId: string): Promise<string> => {
+            await inOrg(org, async () => expect(await repo.transferOwners(org, [chatId], ann, bob)).to.deep.equal([chatId]), bob);
+            return chatId;
+          };
+          for (const by of [{}, { ...nobody, filesPutBy: [{ recordId: OWN, userId: ann }] }])
+            expect(await openIn(async () => [attaching(by)], { then: toBob }), JSON.stringify(by)).to.deep.equal([true, true]);
+          expect(await openIn(async () => [attaching(nobody)], { then: toBob }), 'nobody named').to.deep.equal([true, false]);
+          expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: bob }] })], { then: toBob }), 'noted for the next owner').to.deep.equal([false, false]);
+          for (const by of [nobody, { authorUserId: bob }]) {
+            const nextOwners = async (chatId: string) => (await add(await toBob(chatId), [attaching(by)]), chatId);
+            expect(await openIn(async () => [], { then: nextOwners }), 'attached by the next owner').to.deep.equal([false, false]);
+            expect(await openIn(async () => [], { madeIn: 'here', then: nextOwners }), 'made there before').to.deep.equal([true, false]);
+          }
+        });
+
+        it('a file nobody made in a chat is open as ever', async () => {
+          expect(await openIn(async () => [attaching()], { madeIn: null })).to.deep.equal([true, true]);
+          expect(await openIn(citing, { madeIn: null })).to.deep.equal([true, true]);
+        });
+      });
+    });
+
+    describe('a chat shared with someone, its question kept as typed and asked in a thread, then a next one in the web app', () => {
+      /** A next question that quotes the thread's answer. */
+      const QUOTING = 'Quoted excerpt:\n"""\nthreaded answered\n"""\n\nquoting asked';
+      const handled = async (org: string, user: string, handler: unknown, req: object): Promise<Record<string, any>> => {
+        accessCheckBreakers.reset();
+        const ai = new FakeAIBackend();
+        ai.install();
+        ai.replyWith(/\/chat\/records\/access/, access([]));
+        const out: { body?: Record<string, any>; error?: unknown } = {};
+        const res = { status: () => res, json: (body: Record<string, any>) => ((out.body = body), res), end: () => res, setHeader: () => res };
+        await inOrg(
+          org,
+          () =>
+            (handler as (...args: unknown[]) => Promise<unknown>)(
+              { headers: { authorization: 'Bearer token' }, params: {}, body: {}, query: {}, user: { userId: user, orgId: org, email: 'x@example.com' }, context: { requestId: 'req-3' }, ...req },
+              res,
+              (error: unknown) => (out.error = error),
+            ),
+          user,
+        );
+        sinon.restore();
+        if (out.error) throw out.error instanceof Error ? out.error : new Error('refused', { cause: out.error });
+        return out.body!;
+      };
+
+      /** `ann` asks through the streaming handler, and the AI service answers `answer`, calling all it used known. */
+      const answered = async (org: string, ann: string, chat: ToldChat, answer: string, body: Record<string, unknown>, frames?: string[]): Promise<Record<string, unknown>> => {
+        accessCheckBreakers.reset();
+        const ai = new FakeAIBackend();
+        ai.install();
+        ai.replyWith(/\/chat\/records\/access/, access([]));
+        const handler = (chat.agentKey ? addMessageStreamToAgentConversation : addMessageStream)(appConfig, turnDeps({ appConfig })) as unknown as (...args: never[]) => unknown;
+        const res = new FakeSSEResponse();
+        let refused: unknown;
+        const done = inOrg(
+          org,
+          () =>
+            behindGuard(
+              realGuards(),
+              'send',
+              ((req: never, response: never, next: never) => {
+                if ('slackThread' in body) void threadTurn(req, response, (() => undefined) as never);
+                return handler(req, response, next);
+              }) as never,
+              kindOf(chat),
+            )(
+              { headers: { authorization: 'Bearer token' }, params: paramsOf(chat), body: { chatMode: 'quick', ...body }, query: {}, user: { userId: ann, orgId: org, email: 'ann@example.com' }, context: { requestId: 'req-4' } } as never,
+              res as never,
+              ((error: unknown) => (refused = error)) as never,
+            ),
+          ann,
+        );
+        for (let i = 0; i < 400 && ai.streamCalls.length === 0 && refused === undefined; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(refused).to.equal(undefined);
+        const sent = ai.streamCalls[0]!.body as Record<string, unknown>;
+        ai.send('TEXT_MESSAGE_CONTENT', { runId: 'run-root', messageId: 'm1', delta: answer });
+        ai.send('RUN_FINISHED', { runId: 'run-root', result: { answer, citations: [], confidence: 'High', sourcesRead: known.sourcesRead, label: { complete: true, sources: [] } } });
+        ai.finish();
+        await done;
+        // The last frame is written once the answer is stored.
+        if (frames) {
+          await res.ended;
+          frames.push(res.body);
+        }
+        sinon.restore();
+        expect(res.body).to.contain(answer);
+        const isStored = async () => (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), ann)).some(({ dto }) => dto.content === answer);
+        for (let i = 0; i < 400 && !(await isStored()); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+        return sent;
+      };
+
+      /** The chat, its rows as the chat loop's handlers or the durable harness's writer store them. */
+      const threaded = async (org: string, ann: string, bob: string, loop: 'chat loop' | 'durable harness', kind: 'chat' | 'agent'): Promise<ToldChat> => {
+        const chat = await inOrg(
+          org,
+          async (): Promise<ToldChat> => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(kind === 'agent' ? ofAgent : { sessionType: 'chat' }) } as never,
+              plainTurn('plover', known)[0]!,
+            );
+            await repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, _id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org });
+            const [row] = await repo.appendMessages(_id, org, [plainTurn('plover', known)[1]!]);
+            return { chatId: _id, lastAnswer: row!._id, ...(kind === 'agent' && { agentKey: AGENT }) };
+          },
+          ann,
+        );
+        if (loop === 'chat loop') {
+          const sent = await answered(org, ann, chat, 'threaded answered', { query: formatUntrustedThreadContextQuery('threaded asked', ['Bob: threadonly']), slackThread: { channel: 'C0123456789', threadTs: '1792183630.868055' } });
+          expect(sent.query).to.contain('threadonly');
+          await answered(org, ann, chat, 'following answered', { query: 'following asked' });
+          await answered(org, ann, chat, 'quoting answered', { query: QUOTING });
+        } else {
+          registerAppUpstreams(appConfig);
+          const store = (rows: NewMessage[]) => inOrg(org, () => repo.appendMessages(chat.chatId, org, rows), ann);
+          await store(plainTurn('threaded', { sourcesRead: known.sourcesRead, sourcesGiven: withUnnamedWords({ recordIds: [], complete: true }) }));
+          for (const [name, asked] of [['following', 'following asked'], ['quoting', QUOTING]] as const) {
+            accessCheckBreakers.reset();
+            const ai = new FakeAIBackend();
+            ai.install();
+            ai.replyWith(/\/chat\/records\/access/, access([]));
+            const checked = await inOrg(org, () => senderHistoryCheck(() => appConfig)({ orgId: org, actorId: ann, sessionId: chat.chatId, ...(chat.agentKey && { agentKey: chat.agentKey }) } as never), ann);
+            sinon.restore();
+            await store(plainTurn(name, { sourcesRead: known.sourcesRead, sourcesGiven: checked!.given }, { content: asked }));
+          }
+        }
+        const rows = (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), ann)).map(({ dto }) => dto);
+        expect(rows.map((row) => row.content)).to.deep.equal(['plover asked', 'plover answered', 'threaded asked', 'threaded answered', 'following asked', 'following answered', QUOTING, 'quoting answered']);
+        return { ...chat, lastAnswer: rows.at(-1)!._id };
+      };
+
+      const NAMES = ['plover', 'threaded', 'following', 'quoting'];
+      const named = (rows: ReadonlyArray<{ content?: unknown }>): string[] => NAMES.filter((name) => rows.some((row) => row.content === `${name} answered`));
+
+      /** The same chat as a release before the typed words were kept alone stored it: its rows say nothing of what was read. */
+      const storedBefore = async (org: string, ann: string, bob: string, form: string, kind: 'chat' | 'agent'): Promise<ToldChat> =>
+        inOrg(
+          org,
+          async (): Promise<ToldChat> => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: form.slice(0, 100), lastActivityAt: Date.now(), status: 'Complete', ...(kind === 'agent' ? ofAgent : { sessionType: 'chat' }) } as never,
+              plainTurn('plover')[0]!,
+            );
+            await repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, _id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org });
+            const rows = await repo.appendMessages(_id, org, [
+              plainTurn('plover')[1]!,
+              ...plainTurn('threaded', {}, { content: form }),
+              ...plainTurn('following'),
+              ...plainTurn('quoting', {}, { content: QUOTING }),
+            ]);
+            return { chatId: _id, lastAnswer: rows.at(-1)!._id, ...(kind === 'agent' && { agentKey: AGENT }) };
+          },
+          ann,
+        );
+
+      /** What each view of the chat shows `user` of its three answers. */
+      const seenBy = async (org: string, ann: string, user: string, chat: ToldChat): Promise<Record<string, string[]>> => {
+        /** A view that refuses the reader the whole chat. */
+        const refusedAs = (error: unknown): string[] => {
+          sinon.restore();
+          if (!/NotFoundError: Conversation n/.test(String(error))) throw error;
+          return ['refused'];
+        };
+        const pageOf = async () => named(await shownTo(org, user, chat));
+        const page = await pageOf();
+        /** Whether a view holds the thread's answer anywhere, the question that quotes it included. */
+        const quotes = (view: unknown): string[] => (JSON.stringify(view).includes('threaded answered') ? ['threaded'] : []);
+        const pageQuotes = quotes(await pageShownTo(org, user, chat));
+        const newestQuotes = quotes(await pageShownTo(org, user, chat, [], 2));
+        /** The views that hold what the thread itself said. */
+        const holding: string[] = [];
+        const look = (name: string, view: unknown): void => {
+          const at = (v: unknown, path: string): string[] =>
+            typeof v === 'string' ? (/threadonly|SLACK THREAD|Slack thread context/.test(v) ? [path] : []) : v && typeof v === 'object' ? Object.entries(JSON.parse(JSON.stringify(v)) as object).flatMap(([k, x]) => at(x, `${path}.${k}`)) : [];
+          holding.push(...at(view, name));
+        };
+        look('page', await pageShownTo(org, user, chat));
+        look('page of the newest', await pageShownTo(org, user, chat, [], 2));
+        const newest = named(await shownTo(org, user, chat, [], 1));
+        const viewer = viewerOf(user, org);
+        const reading = async <T>(read: () => Promise<T>): Promise<T> => {
+          accessCheckBreakers.reset();
+          const ai = new FakeAIBackend();
+          ai.install();
+          ai.replyWith(/\/chat\/records\/access/, access([]));
+          visibility.configureVisibility({ appConfig: () => appConfig });
+          try {
+            return await inOrg(org, read, user);
+          } finally {
+            sinon.restore();
+          }
+        };
+        const rows = (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), user)).map(({ dto }) => dto);
+        const session = { _id: chat.chatId, orgId: org, userId: ann, initiator: ann, isShared: true, sharedWith: [{ userId: rows.length > 0 && user !== ann ? user : ann, accessLevel: 'read' }], ...(chat.agentKey && ofAgent) };
+        const stored = await reading(() => redactWithTurns(appConfig, viewer, rows as never[], () => ann));
+        const one: string[] = [];
+        for (const name of NAMES) {
+          const { seq } = rows.find((row) => row.content === `${name} answered`)!;
+          if (await reading(() => storedAnswerShown(appConfig, viewer, chat.chatId, seq as number, () => ann))) one.push(name);
+        }
+        const ended = await reading(() => searchUtils.redactRunConversationFor(appConfig, viewer, { ...session, messages: rows } as never, { citationsDecided: false, checkFailed: false }));
+        const frame = await reading(async () =>
+          searchUtils.conversationForViewer(appConfig, viewer, (await searchUtils.attachPopulatedCitations(await repo.findById(chat.chatId), [], [], null, user)) as never));
+        for (const [name, view] of Object.entries({ 'end of a run': ended, "a turn's frame": frame })) look(name, view);
+        const finds = async (archived: boolean): Promise<string[]> => {
+          const out: string[] = [];
+          for (const name of [...NAMES, 'threadonly']) {
+            const req = { query: { search: name === 'threadonly' ? name : `${name} answered`, page: '1', limit: '20', ...(!archived && { source: user === ann ? 'owned' : 'shared' }) } };
+            visibility.configureVisibility({ appConfig: () => appConfig });
+            const { conversations } = await handled(org, user, archived
+              ? behind(realGuards().listScope('chat', { archived: 'only' }), searchArchivedConversations(appConfig) as never)
+              : behind(realGuards().listScope('any', { includeOwned: user === ann, includeShared: user !== ann, archived: 'exclude' }), getAllConversations as never), req);
+            if ((conversations as Array<{ _id: unknown }>).some((c) => String(c._id) === chat.chatId)) out.push(name);
+          }
+          return out;
+        };
+        const found = await finds(false);
+        /** The answers whose words a list's response holds anywhere; the chat is in it. */
+        const lists = async (handler: unknown, kind: 'chat' | 'agent' | 'any', scope: object, req: object = {}): Promise<string[]> => {
+          visibility.configureVisibility({ appConfig: () => appConfig });
+          const text = JSON.stringify(await handled(org, user, behind(realGuards().listScope(kind, scope as never), handler as never), { query: { page: '1', limit: '20' }, params: { ...(chat.agentKey && { agentKey: chat.agentKey }) }, ...req }));
+          listed.push(text.includes(chat.chatId));
+          look('a list', text);
+          return NAMES.filter((name) => text.includes(`${name} answered`));
+        };
+        const listed: boolean[] = [];
+        const history = chat.agentKey
+          ? await lists(getAllAgentConversations, 'agent', { shareRows: 'never', sharedWithMeList: true, archived: 'exclude' })
+          : await lists(getAllConversations, 'any', { includeOwned: user === ann, includeShared: user !== ann, archived: 'exclude' }, { query: { page: '1', limit: '20', source: user === ann ? 'owned' : 'shared' } });
+        const copy = await copied(org, user, chat).catch(refusedAs);
+        const ofCopy: Record<string, string[]> = Array.isArray(copy)
+          ? { 'a copy': copy }
+          : await (async () => {
+              const shown = await pageShownTo(org, user, copy);
+              look('a copy', shown);
+              look('the copied chat', await inOrg(org, () => repo.findById(copy.chatId), user));
+              const toldNext = await told('follow-up', org, user, copy);
+              look("the model of a copy's next turn", toldNext);
+              const next = named(toldNext);
+              sinon.restore();
+              const sent = JSON.stringify(await sentFor('follow-up', org, user, copy, { query: 'Quoted excerpt:\n"""\nplover answered\n"""\n\nwhat of it' }));
+              sinon.restore();
+              return {
+                'a copy': named(shown),
+                'the quote in a copy': quotes(shown),
+                "the model of a copy's next turn": next,
+                'all a model is sent for a question that quotes': NAMES.filter((name) => sent.includes(`${name} answered`)),
+              };
+            })();
+        await handled(org, ann, behindGuard(realGuards(), 'archiveSelf', (chat.agentKey ? archiveAgentConversation : archiveConversation) as never, kindOf(chat)), { params: paramsOf(chat) });
+        const archive = await finds(true);
+        const archivedPage = await pageOf().catch(refusedAs);
+        const archivedList = await lists(chat.agentKey ? listAllArchivesAgentConversation() : listAllArchivesConversation(appConfig), kindOf(chat), { archived: 'only' });
+        visibility.resetVisibility();
+        return {
+          page, 'page of the newest': newest, 'stored rows': named(stored as never[]), 'one stored row': one,
+          'end of a run': named((ended as { messages: never[] }).messages), "a turn's frame": named((frame as { messages: never[] }).messages),
+          search: found, ...ofCopy, 'search of the archive': archive, 'an archived page': archivedPage,
+          'the quote on the page': pageQuotes, 'the quote on the newest page': newestQuotes,
+          'the quote at the end of a run': quotes(ended), "the quote in a turn's frame": quotes(frame),
+          'the chat list': history, 'the archive list': archivedList, 'in the lists': listed.map(String), 'the words of the thread': holding,
+        };
+      };
+
+      for (const kind of ['chat', 'agent'] as const)
+        it(`${kind === 'agent' ? "an agent's chat" : 'a plain chat'}: a step on a page without its run's answer goes with that answer`, async () => {
+          const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+          const made = (inThread: boolean) => inOrg(org, async (): Promise<ToldChat> => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(kind === 'agent' ? ofAgent : { sessionType: 'chat' }) } as never,
+              { ...question('threaded asked'), authorUserId: ann, ...(inThread && { carriedThread: true }) } as never,
+            );
+            await repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, _id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org });
+            const rows = await repo.appendMessages(_id, org, [
+              { messageType: 'tool_call', content: 'stepwords', runId: 'run-1', requestedBy: ann, createdAt: new Date(), updatedAt: new Date(), tools: [{ toolName: 'ask_user_question', toolResult: { question: 'stepwords' } }] } as never,
+              plainTurn('threaded', { ...known, ...(inThread && { sourcesGiven: withUnnamedWords({ recordIds: [], complete: true }) }), runId: 'run-1', requestedBy: ann })[1]!,
+            ]);
+            return { chatId: _id, lastAnswer: rows.at(-1)!._id, ...(kind === 'agent' && { agentKey: AGENT }) };
+          }, ann);
+          const stepOf = async (user: string, chat: ToldChat) => {
+            const cut = await pageShownTo(org, user, chat, [], 1, 2);
+            expect(cut.map((m) => m.messageType)).to.deep.equal(['tool_call']);
+            const whole = await pageShownTo(org, user, chat);
+            return {
+              reason: cut[0]!.answerHidden?.reason,
+              words: JSON.stringify(cut).includes('stepwords') || JSON.stringify(whole).includes('stepwords'),
+              asItsAnswer: [whole.find((m) => m.messageType === 'tool_call'), whole.at(-1)].every((m) => m!.answerHidden?.reason === cut[0]!.answerHidden?.reason),
+            };
+          };
+          const [threaded, typed] = [await made(true), await made(false)];
+          expect(await stepOf(bob, threaded)).to.deep.equal({ reason: 'sources_not_known', words: false, asItsAnswer: true });
+          expect(await stepOf(bob, typed)).to.deep.equal({ reason: undefined, words: false, asItsAnswer: true });
+          for (const chat of [threaded, typed]) expect(await stepOf(ann, chat)).to.deep.equal({ reason: undefined, words: true, asItsAnswer: true });
+        });
+
+      for (const loop of ['chat loop', 'durable harness'] as const)
+        for (const kind of ['chat', 'agent'] as const)
+          it(`${loop}, ${kind === 'agent' ? "an agent's chat" : 'a plain chat'}: who asked reads all in every view, the other person none given from the thread or after it`, async () => {
+            const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+            const own = await seenBy(org, ann, ann, await threaded(org, ann, bob, loop, kind));
+            const other = await seenBy(org, ann, bob, await threaded(org, ann, bob, loop, kind));
+            const VIEWS = ['page', 'stored rows', 'one stored row', 'end of a run', "a turn's frame"];
+            for (const view of VIEWS) {
+              expect(own[view], view).to.deep.equal(NAMES);
+              expect(other[view], view).to.deep.equal(['plover']);
+            }
+            for (const view of Object.keys(own).filter((name) => name.startsWith('the quote')))
+              expect(own[view], view).to.deep.equal(['threaded']);
+            for (const [view, names] of Object.entries(other)) {
+              expect(names, view).to.not.include('threaded');
+              expect(names, view).to.not.include('following');
+              expect(names, view).to.not.include('quoting');
+            }
+          });
+
+      for (const [form, content] of [['others write in', asked], ['its person is alone in', alone]] as const)
+        for (const kind of ['chat', 'agent'] as const)
+          it(`stored by an earlier release, of a thread ${form}, ${kind === 'agent' ? "an agent's chat" : 'a plain chat'}: the other person is given none of it, nor of the thread's words`, async () => {
+            const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+            const own = await seenBy(org, ann, ann, await storedBefore(org, ann, bob, content, kind));
+            const other = await seenBy(org, ann, bob, await storedBefore(org, ann, bob, content, kind));
+            expect(own.page).to.deep.equal(NAMES);
+            // Rows as they are stored, before the page puts each after the ones it was given: only the thread's own answer.
+            const { 'stored rows': stored, 'one stored row': one, ...views } = other;
+            for (const rows of [stored, one]) expect(rows).to.not.include('threaded');
+            for (const [view, names] of Object.entries(views))
+              for (const name of ['threaded', 'following', 'quoting', 'threadonly']) expect(names, view).to.not.include(name);
+            expect(other['the words of the thread']).to.deep.equal([]);
+            expect(own['the words of the thread']).to.deep.equal([]);
+          });
+
+      type Turns = (name: string) => NewMessage[];
+      /**
+       * A chat of `ann`'s stored by an earlier release and `cem`'s since: his turn, hers (`between`) and two more of his,
+       * each answer with `lists`. The answers he and a third person read there, in his copy of it and in a copy of that.
+       */
+      const handedOn = async (kind: 'chat' | 'agent', lists: object, between: (hers: Turns, his: Turns) => NewMessage[]) => {
+        const org = fx.newId(), ann = fx.newId(), cem = fx.newId(), eve = fx.newId();
+        const his: Turns = (name) => plainTurn(name, { ...lists, requestedBy: cem }, { authorUserId: cem });
+        const hers: Turns = (name) => plainTurn(name, { ...known, requestedBy: ann }, { authorUserId: ann });
+        const chat = await inOrg(org, async (): Promise<ToldChat> => {
+          const { _id } = await repo.openSession(
+            { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(kind === 'agent' ? ofAgent : { sessionType: 'chat' }) } as never,
+            his('early')[0]!,
+          );
+          await repo.appendMessages(_id, org, [his('early')[1]!, ...between(hers, his), ...his('after'), ...his('second')]);
+          expect(await repo.transferOwners(org, [_id], ann, cem)).to.deep.equal([_id]);
+          return { chatId: _id, lastAnswer: '', ...(kind === 'agent' && { agentKey: AGENT }) };
+        }, cem);
+        /** What he and `eve` read of it. */
+        const readOf = async (of: ToldChat) => {
+          const [own, third] = [await pageShownTo(org, cem, of), await pageShownTo(org, eve, of)].map((rows) =>
+            ['early', 'after', 'second', 'later', 'last'].filter((name) => answersOf(rows, name).length > 0));
+          return { own, third };
+        };
+        return { org, ann, cem, eve, chat, readOf };
+      };
+      const copiedOn = async (kind: 'chat' | 'agent', ...of: [lists: object, between: (hers: Turns, his: Turns) => NewMessage[]]) => {
+        const { org, cem, eve, chat, readOf } = await handedOn(kind, ...of);
+        const readIn = async (of: ToldChat) => {
+          await inOrg(org, () => repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, of.chatId, { isShared: true, sharedWith: [{ userId: eve, accessLevel: 'read' }], orgId: org }), cem);
+          return readOf(of);
+        };
+        const copyOf = async (of: ToldChat, next: string): Promise<ToldChat> => {
+          const rows = await inOrg(org, () => repo.listMessages(of.chatId, { orgId: org }), cem);
+          const copy = await copied(org, cem, { ...of, lastAnswer: rows.at(-1)!.dto._id });
+          await answered(org, cem, copy, `${next} answered`, { query: `${next} asked` });
+          return copy;
+        };
+        const inChat = await readIn(chat);
+        const copy = await copyOf(chat, 'later');
+        return { inChat, inCopy: await readIn(copy), inCopyOfCopy: await readIn(await copyOf(copy, 'last')) };
+      };
+      const HIS = ['early', 'after', 'second'];
+      const label = { v: 1, complete: true, sources: [] };
+
+      for (const kind of ['chat', 'agent'] as const) {
+        const where = `${kind === 'agent' ? "an agent's chat" : 'a plain chat'} stored by an earlier release that is someone else's since, copied by them`;
+        for (const [first, content] of [["a thread's question", asked], ['a typed one', 'threaded asked']] as const)
+          for (const [says, lists] of [['its lists', known], ['its lists and its label', { ...known, label }], ['its label alone', { label }], ['nothing', {}]] as const)
+            it(`${where}, after ${first}: their own answers, known by ${says}, as they and a third person read them`, async () => {
+              const third = content === asked ? ['early'] : HIS;
+              // An answer that does not list what it was given is not known in a copy, whatever came before it.
+              const inCopy = 'sourcesGiven' in lists ? third : [];
+              expect(await copiedOn(kind, lists, (hers) => [{ ...hers('threaded')[0]!, content }, hers('threaded')[1]!])).to.deep.equal({
+                inChat: { own: HIS, third },
+                inCopy: { own: [...HIS, 'later'], third: inCopy },
+                inCopyOfCopy: { own: [...HIS, 'later', 'last'], third: inCopy },
+              });
+            });
+
+        for (const [first, content] of [["a thread's question", asked], ['a typed one', 'threaded asked']] as const) {
+          it(`${where}, after ${first} whose turn failed: their own answers as they and a third person read them`, async () => {
+            const third = content === asked ? ['early'] : HIS;
+            expect(await copiedOn(kind, known, (hers) => [{ ...hers('threaded')[0]!, content }, { ...hers('threaded')[1]!, messageType: 'error', content: 'It failed.' }])).to.deep.equal({
+              inChat: { own: HIS, third },
+              inCopy: { own: [...HIS, 'later'], third },
+              inCopyOfCopy: { own: [...HIS, 'later', 'last'], third },
+            });
+          });
+
+          it(`${where}, more than a batch of rows after ${first}: their own answers as they and a third person read them`, async () => {
+            const between = (hers: Turns, his: Turns) => [
+              { ...hers('threaded')[0]!, content },
+              hers('threaded')[1]!,
+              ...Array.from({ length: FORK_COPY_BATCH_SIZE / 2 }, (_, i) => his(`filling ${String(i)}`)).flat(),
+            ];
+            // The newest page holds no row from before them.
+            const own = ['after', 'second'];
+            const third = content === asked ? [] : own;
+            expect(await copiedOn(kind, known, between)).to.deep.equal({
+              inChat: { own, third },
+              inCopy: { own: [...own, 'later'], third },
+              inCopyOfCopy: { own: [...own, 'later', 'last'], third },
+            });
+          });
+        }
+      }
+
+      for (const [first, content] of [["a thread's question", asked], ['a typed one', 'threaded asked']] as const) {
+        const third = content === asked ? ['early'] : HIS;
+        for (const kind of ['chat', 'agent'] as const)
+          it(`${kind === 'agent' ? "an agent's chat" : 'a plain chat'} stored by an earlier release that is someone else's since, after ${first} nothing answered: their own answers as they and a third person read them`, async () => {
+            expect(await copiedOn(kind, known, (hers) => [{ ...hers('threaded')[0]!, content }])).to.deep.equal({
+              inChat: { own: HIS, third },
+              inCopy: { own: [...HIS, 'later'], third },
+              inCopyOfCopy: { own: [...HIS, 'later', 'last'], third },
+            });
+          });
+
+        for (const how of ['answered', 'not answered'] as const)
+          it(`a chat stored by an earlier release that is someone else's since, after ${first} ${how}: the newest rows as a third person reads them, the page of its owner and what their model is given`, async () => {
+            const { org, cem, eve, chat } = await handedOn('chat', known, (hers) => [{ ...hers('threaded')[0]!, content }, ...(how === 'answered' ? [hers('threaded')[1]!] : []), ...hers('hers')]);
+            const names = (rows: Array<{ content: string }>) => ['early', 'hers', 'after', 'second'].filter((name) => answersOf(rows, name).length > 0);
+            await inOrg(org, () => repo.setSharing({ kind: 'chat' }, chat.chatId, { isShared: true, sharedWith: [{ userId: eve, accessLevel: 'read' }], orgId: org }), cem);
+            const newest = names(await pageShownTo(org, eve, chat, [], 4));
+            const owner = names(await pageShownTo(org, cem, chat));
+            expect({ newest, owner, model: names(await told('follow-up', org, cem, chat)) }).to.deep.equal(
+              content === asked
+                ? { newest: [], owner: HIS, model: HIS }
+                : { newest: ['after', 'second'], owner: ['early', 'hers', 'after', 'second'], model: HIS },
+            );
+          });
+
+        if (fx.branches) for (const how of ['answered', 'failed', 'not answered'] as const)
+          for (const [says, lists] of [['its lists', known], ['its lists and its label', { ...known, label }], ['its label alone', { label }], ['nothing', {}]] as const)
+            it(`the branch Compare makes of a chat stored by an earlier release that is someone else's since, after ${first} ${how}, known by ${says}: their own answers as they and a third person read them`, async () => {
+              const { org, cem, eve, chat, readOf } = await handedOn('chat', lists, (hers) => {
+                const [question, answer] = [{ ...hers('threaded')[0]!, content }, hers('threaded')[1]!];
+                return how === 'answered' ? [question, answer] : how === 'failed' ? [question, { ...answer, messageType: 'error', content: 'It failed.' }] : [question];
+              });
+              const rows = await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), cem);
+              const compared = rows.find(({ dto }) => dto.content === 'second asked')!.dto._id;
+              const made = await handled(org, cem, behindGuard(realGuards(), 'read', compareHandlers().createCompareBranchHandler() as never, 'chat'), { params: { conversationId: chat.chatId }, body: { userMessageId: compared } });
+              const branch = { ...chat, chatId: String(made.branchConversationId) };
+              sinon.stub(ConversationSharing.prototype as unknown as { assertOrgUsers: () => Promise<void> }, 'assertOrgUsers').resolves();
+              await handled(org, cem, behindGuard(realGuards(), 'manageSharing', shareConversationById(appConfig) as never, 'chat'), { params: { conversationId: branch.chatId }, body: { userIds: [eve] } });
+              expect(await readOf(branch)).to.deep.equal({ own: ['early', 'after'], third: third.filter((name) => name !== 'second') });
+            });
+      }
+
+      for (const [form, content] of [['others write in', asked], ['its person is alone in', alone]] as const)
+        for (const kind of ['chat', 'agent'] as const) {
+          it(`stored by an earlier release, of a thread ${form}, ${kind === 'agent' ? "an agent's chat" : 'a plain chat'}, and someone else's since: the frames of their own turn hold nothing of the thread`, async () => {
+            const org = fx.newId(), ann = fx.newId(), bob = fx.newId(), cem = fx.newId();
+            const chat = await storedBefore(org, ann, bob, content, kind);
+            expect(await inOrg(org, () => repo.transferOwners(org, [chat.chatId], ann, cem), cem)).to.deep.equal([chat.chatId]);
+            const frames: string[] = [];
+            const sent = await answered(org, cem, chat, 'next answered', { query: 'next asked' }, frames);
+            expect(frames[0], 'the last frame holds the chat').to.match(/"RUN_FINISHED".*plover asked/);
+            for (const out of [frames[0]!, JSON.stringify(sent)]) {
+              expect(out).to.not.match(/threadonly|SLACK THREAD|Slack thread context/);
+              for (const name of ['threaded', 'following']) expect(out).to.not.include(`${name} answered`);
+            }
+            if (kind === 'chat') return;
+            const remove = (req: never, res: never, next: never) => {
+              sinon.stub(conversationArtifacts, 'deleteConversationArtifacts').resolves();
+              return behindGuard(realGuards(), 'delete', deleteAgentConversationByIdWith(appConfig) as never, 'agent')(req, res, next);
+            };
+            const { conversation } = await handled(org, cem, remove, { params: paramsOf(chat) });
+            expect(conversation).to.include({ title: UNTITLED_CHAT, _id: chat.chatId });
+            expect(JSON.stringify(conversation)).to.not.match(/threadonly|SLACK THREAD|Slack thread context/);
+          });
+
+          // The project's list holds plain chats only.
+          if (kind === 'chat') it(`stored by an earlier release, of a thread ${form}: its project's list names it for nobody by the thread's words`, async () => {
+            const org = fx.newId(), ann = fx.newId(), bob = fx.newId(), eve = fx.newId(), projectId = fx.newId();
+            const chat = await storedBefore(org, ann, bob, content, kind);
+            await inOrg(org, () => repo.setProjectLink({ kind }, chat.chatId, { projectId, projectVisibility: 'project' }), ann);
+            for (const user of [ann, bob, eve]) {
+              const list = async (req: never, res: never, next: never) => {
+                sinon.stub(ProjectService, 'assertAccess').resolves({ _id: projectId } as never);
+                await behind(new DefaultConversationGuards({ projects: { accessibleProjectIds: async () => [projectId] } } as never).listScope('chat', { archived: 'exclude' }), getProjectConversations(appConfig) as never)(req, res, next);
+              };
+              const { conversations } = await handled(org, user, list, { params: { projectId }, query: { page: 1, limit: 20 } });
+              expect(conversations.map((row: { _id: unknown; title: string }) => [String(row._id), row.title])).to.deep.equal([[chat.chatId, UNTITLED_CHAT]]);
+              expect(JSON.stringify(conversations)).to.not.match(/threadonly|SLACK THREAD|Slack thread context/);
+            }
+          });
+        }
+    });
 
     it('a copy of a copy from before rows kept a note is read as that one is', async () => {
       const org = fx.newId(), ann = fx.newId();

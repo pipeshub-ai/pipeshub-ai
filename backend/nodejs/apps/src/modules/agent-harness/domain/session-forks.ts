@@ -6,7 +6,12 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
-import { allBehind, sourcesOfCopy, type SourcesGiven } from './sources-given';
+import {
+  allBehind,
+  givenUnnamedWords,
+  sourcesOfCopy,
+  type SourcesGiven,
+} from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
@@ -60,6 +65,11 @@ export interface ForkedMessageFields {
   sourcesRead?: unknown;
   /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
   sourcesGiven?: SourcesGiven;
+  /**
+   * It came with what a thread says (`cameWithThreadText`): a stub in its place says so too, since a later answer may
+   * repeat it.
+   */
+  carriedThread?: true;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
 }
@@ -99,6 +109,8 @@ export interface ForkSourceMessage {
   stored?: StoredAnswer;
   /** Itself a copy: one that names nobody was made before copies kept who said them. */
   copied?: boolean;
+  /** It is stored with what a thread says (`holdsThreadText`), which only its sender's own copy keeps. */
+  holdsThread?: true;
 }
 
 export interface ForkedMessage {
@@ -134,13 +146,18 @@ const stubPair = (
     run[0]?.message.fields.createdAt,
     run.at(-1)?.message.fields.createdAt,
   ];
+  const carriedThread = run.some(({ message }) => message.fields.carriedThread);
   return (['user_query', 'bot_response'] as const).map((messageType, i) => {
     const createdAt = at[i];
     return {
       messageType,
       content: FOREIGN_TURN_STUB,
       citations: [],
-      fields: createdAt === undefined ? {} : { createdAt },
+      fields: {
+        ...(createdAt !== undefined && { createdAt }),
+        ...(messageType === 'user_query' &&
+          carriedThread && { carriedThread: true as const }),
+      },
       foreignTurn: true,
     };
   });
@@ -350,7 +367,7 @@ export function forkTranscript(
       (index) => shown?.has(index) !== true,
     ),
   );
-  const turns = messages
+  const turns = withoutOthersThreads(messages, own)
     .map((message, index) => ({ message, index, answer: answerOf[index] }))
     .filter(({ message }) => TURN_MESSAGE_TYPES.has(message.messageType));
   return projectTurns<(typeof turns)[number], ForkedMessage>(
@@ -388,6 +405,23 @@ export function forkTranscript(
     }),
     stubPair,
   );
+}
+
+/**
+ * The copy holds none of what a thread says in another person's message: each answer after one says that not all it was
+ * given is known.
+ */
+function withoutOthersThreads(
+  messages: readonly ForkSourceMessage[],
+  own: (message: ForkSourceMessage) => boolean,
+): ForkSourceMessage[] {
+  let lost = false;
+  return messages.map((message) => {
+    lost ||= message.holdsThread === true && !own(message);
+    return lost && message.messageType === 'bot_response'
+      ? { ...message, fields: givenUnnamedWords(message.fields) }
+      : message;
+  });
 }
 
 /**

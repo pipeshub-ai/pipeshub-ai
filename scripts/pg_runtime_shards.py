@@ -65,7 +65,7 @@ DURATIONS = HERE / "pg_runtime_shard_durations.json"
 SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
-SHARDS = 14
+SHARDS = 15
 # The budget is derived, not chosen: a shard's job has JOB_LIMIT_MINUTES; SETUP_MINUTES go to set-up and the two collections (measured:
 # 4-5 min of set-up, a collection each for the shard and the assert_no_skips list), and the same cases took up to RUNNER_SPREAD times as long
 # on one runner as on another (python (17, 4): 17.9 and 31.1 min for 365 cases). So the tests may be predicted at
@@ -76,10 +76,11 @@ RUNNER_SPREAD = 1.8
 BUDGET_SECONDS = (JOB_LIMIT_MINUTES - SETUP_MINUTES) * 60 / RUNNER_SPREAD
 # Time a shard spends outside the folder's cases that the plan cannot see, as measured on PostgreSQL 17 and 18. Shard 2 also runs pg_runtime and the
 # indexing service's window store (14 and 1 min, at most 16 together), shard 3 pg_runtime again with key-value access in shadow (14 min, at most
-# 15), shard 5 tests/integration/db (4 min, at most 5). Shard 4 also runs the source-account and licence gate suites (about a minute) and the
-# deletion log, claim write and projection feed suites (about two): its extra step may take up to five minutes. A shard whose other suites alone
-# reach the others' load gets no case of the folder, and pytest fails a run without a case: split its suites over the shards then.
-SHARD_EXTRA_SECONDS = {2: 16 * 60, 3: 15 * 60, 4: 5 * 60, 5: 5 * 60}
+# 15), shard 5 tests/integration/db (4 min, at most 5). Shard 4 also runs the source-account and licence gate suites (about a minute, at most
+# three). Shard 7 runs the PostgreSQL cases of the shared graph suites beside the folder (scripts/pg_shared_graph_files.py; 13.5 min on a
+# local run of PostgreSQL 18 in Docker, two thirds of it in the linear access and graph view paging files; at most 16). A shard whose other
+# suites alone reach the others' load gets no case of the folder, and pytest fails a run without a case: split its suites over the shards then.
+SHARD_EXTRA_SECONDS = {2: 16 * 60, 3: 15 * 60, 4: 3 * 60, 5: 5 * 60, 7: 16 * 60}
 HEAVY_SECONDS = 45.0
 SPLIT_FILE_SECONDS = 240.0
 # A case with no measured time (a new test) is estimated at this percentile of the measured times of its directory's cases, never at a

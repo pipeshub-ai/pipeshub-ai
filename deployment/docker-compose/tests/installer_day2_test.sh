@@ -114,6 +114,8 @@ case " $* " in
   *" config "*) printf 'services:\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
   *" logs "*) [[ -n "${PLANT:-}" ]] && cat "$PLANT"; echo "log line for ${!#}"; exit 0 ;;
   *" exec "*python3*) [[ "${HEALTHY:-0}" == 1 ]]; exit ;;
+  # ORG_EXISTS=1: the app answers that the first organisation was created.
+  *" exec "*/api/v1/org/exists*) [[ "${HEALTHY:-0}" == 1 ]] || exit 1; echo "{\"exists\":$([[ "${ORG_EXISTS:-0}" == 1 ]] && echo true || echo false)}"; exit 0 ;;
   *" exec "*) [[ "${HEALTHY:-0}" == 1 ]] || exit 1; echo '{"services":{"query":"healthy"}}'; exit 0 ;;
   # A pull that works brings the images of the tag asked for.
   *" pull "*) [[ "${PULL_FAILS:-0}" != 1 ]] || exit 1
@@ -574,6 +576,15 @@ check "and shows the version" "$out" "Image tag:       slim"
 refute "and starts nothing" "$(cat "$DOCKER_LOG")" " up "
 HEALTHY=0 run_in "$work" --status
 check_exact "unhealthy: 1" "$rc" 1
+echo PIPESHUB_SETUP_TOKEN=day2-setup-token-0123456789 >>"$work/.env"
+HEALTHY=1 run_in "$work" --status
+check "--status shows the setup token while there is no organisation" "$out" "day2-setup-token-0123456789"
+HEALTHY=1 ORG_EXISTS=1 run_in "$work" --status
+refute "and not once the first organisation exists" "$out" "day2-setup-token-0123456789"
+HEALTHY=0 run_in "$work" --status
+check "or when the app cannot say" "$out" "day2-setup-token-0123456789"
+rc=0; out="$(cd "$work" && HEALTHY=1 bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
+refute "--status --json shows no setting's value, the token included" "$out" "day2-setup-token-0123456789"
 run_in "$work" --logs redis
 check "--logs names the service" "$(cat "$DOCKER_LOG")" "logs --tail 200 redis"
 run_in "$work" --logs

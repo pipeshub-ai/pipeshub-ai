@@ -5,6 +5,10 @@ deployment/docker-compose/integration/docker-compose.integration.graph-db.yml an
 NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL and ARANGO_IT_PASSWORD. A local
 run exports the URL of each backend it means to use (the ports in that file are
 bolt://localhost:17687 and http://localhost:18529); an unset one is skipped.
+
+PostgreSQL (``connect_postgres``) is a migrated database named by PG_CORE_URL with PG_POOLER=none, as
+scripts/prepare_pg_test_db.sh prints them; pg-runtime.yml runs the shared files' PostgreSQL cases, and
+scripts/pg_graph_it_local.sh runs them on a throwaway server.
 """
 
 from __future__ import annotations
@@ -34,12 +38,46 @@ if TYPE_CHECKING:
 
     import pytest
 
+    from app.core.db import KernelDB
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 REQUIRED_WHEN_SET = {"neo4j": "NEO4J_IT_URI", "arango": "ARANGO_IT_URL"}
 
 NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
+
+
+@contextlib.asynccontextmanager
+async def connect_postgres(logger: logging.Logger) -> AsyncIterator[tuple[IGraphDBProvider, KernelDB, str]]:
+    """The PostgreSQL graph provider, its database and a fresh org whose graph rows are removed afterwards.
+
+    Every call of the provider runs bound to that org, as a request's would: a binding made in a fixture does not
+    reach the test. Unset PG_CORE_URL skips; a database that is named but cannot be reached fails (its URL, which
+    holds a password, is not printed).
+    """
+    if not os.environ.get("PG_CORE_URL", "").strip():
+        pytest.skip("set PG_CORE_URL (and PG_POOLER=none) to run against PostgreSQL: scripts/prepare_pg_test_db.sh")
+    from app.core.db import DbConfig, KernelDB
+    from app.core.org_context import OrgContext, bind
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+    from tests.integration.graph_db.postgres.pg_support import OrgBound, new_org
+
+    db = KernelDB(DbConfig.from_env("connectors"))
+    try:
+        await db.start()
+    except Exception as exc:
+        pytest.fail(f"PostgreSQL is configured (PG_CORE_URL) but not reachable: {type(exc).__name__}")
+    org = new_org()
+    try:
+        yield OrgBound(PostgresGraphProvider(logger, db), org), db, org
+    finally:
+        try:
+            # Teardown runs outside the provider's binding, and the database opens an org's unit of work only inside one.
+            with bind(OrgContext(org, None, "job", "job:test", "t")):
+                for table in ("edges", "nodes"):
+                    await db.run(lambda tx, table=table: tx.execute(f"DELETE FROM graph.{table} WHERE org_id = $1", org), write=True)
+        finally:
+            await db.close()
 
 
 async def connect_neo4j(logger: logging.Logger, monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:

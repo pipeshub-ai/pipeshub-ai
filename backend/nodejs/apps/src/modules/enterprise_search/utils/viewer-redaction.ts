@@ -34,6 +34,7 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { copiedWithChat } from '../../../libs/repositories/conversation/chat-files';
 import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
@@ -357,6 +358,8 @@ export interface Readable {
   storeUnread?: true;
   /** The answers of others that may rest on a memory nothing names (`MemoryDoubt`), by id; '' for one asked and in no doubt. */
   memoryDoubts?: Map<string, MemoryDoubt | ''>;
+  /** The questions, by id, stored with what their Slack thread says that may be another person's: later answers were given those words. */
+  othersThreads?: Set<string>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
 }
@@ -2694,6 +2697,15 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   messages.forEach((m, i) => {
     const why = notKnownOwn.get(m);
     if (why !== undefined) copiedThreadTurns.set(turnOf[i] ?? 0, why);
+    const id = idOfValue(m._id);
+    if (
+      id !== undefined &&
+      m.messageType === 'user_query' &&
+      typeof m.content === 'string' &&
+      opensWithThreadText(m.content) &&
+      (why !== undefined || isOthers(m))
+    )
+      (known.othersThreads ??= new Set()).add(id);
   });
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;
@@ -5544,6 +5556,38 @@ const savedHit = (h: unknown): unknown => {
 const recordEntries = (s: ViewerSearch): Array<[string, string]> =>
   s.records instanceof Map ? [...s.records] : Object.entries(s.records ?? {});
 
+/** What a saved search found, by record. A list's hits are bare ids: there the records say it. */
+const foundRecords = (s: ViewerSearch): Array<string | undefined> => [
+  ...(s.citationIds ?? []).filter(isHit).map(hitRecord),
+  ...recordEntries(s).map(([k]) => keyToRecordId(k)),
+];
+
+/**
+ * Whether a token limited to some knowledge may read the whole of a saved search, its text included (the rule of
+ * `redactSearchesFor`: it found something, all within reach). True with no limit. Throws when the check could not
+ * answer.
+ */
+export const readsWholeSearch = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  search: ViewerSearch,
+): Promise<boolean> => {
+  if (knowledgeLimitOf(viewer.userId) === undefined) return true;
+  const found = foundRecords(plain(search));
+  if (found.length === 0) return false;
+  const readable = await readableRecordIds(
+    appConfig,
+    viewer,
+    found as string[],
+  );
+  if (readable.failed === true) {
+    throw new ServiceUnavailableError(
+      'Could not check what this token can read. Try again.',
+    );
+  }
+  return found.every((id) => readable.ids.has(id ?? ''));
+};
+
 /**
  * Saved searches, for the person looking at them. A hit on a record the viewer
  * cannot read becomes a placeholder and its `records` entry is dropped. On a
@@ -5566,19 +5610,12 @@ export const redactSearchesFor = async <S extends ViewerSearch>(
   const readable = await readableRecordIds(
     appConfig,
     viewer,
-    all.flatMap((s) => [
-      ...(s.citationIds ?? []).filter(isHit).map(hitRecord),
-      ...recordEntries(s).map(([k]) => keyToRecordId(k)),
-    ]) as string[],
+    all.flatMap(foundRecords) as string[],
   );
   const verdict = readable.failed === true ? ANSWER_UNCONFIRMED : ANSWER_LOST;
   const limited = knowledgeLimitOf(viewer.userId) !== undefined;
   const outsideLimit = (o: ViewerSearch): boolean => {
-    // A list's hits are bare ids: there the records say what was found.
-    const found = [
-      ...(o.citationIds ?? []).filter(isHit).map(hitRecord),
-      ...recordEntries(o).map(([k]) => keyToRecordId(k)),
-    ];
+    const found = foundRecords(o);
     return (
       found.length === 0 || !found.every((id) => readable.ids.has(id ?? ''))
     );
