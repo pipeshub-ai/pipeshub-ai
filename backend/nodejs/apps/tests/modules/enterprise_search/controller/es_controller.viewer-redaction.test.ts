@@ -2183,9 +2183,11 @@ describe('a share viewer and a card reply in the stored row order', () => {
   const view = async (rows: any[], query: Record<string, string> = {}, who = VIEWER) => {
     stubAccess([])
     stubConversation(rows)
-    sinon.stub(MongoConversationRepository.prototype, 'listMessages').callsFake(async (_id: string, q: { skip?: number; limit?: number }) => {
+    sinon.stub(MongoConversationRepository.prototype, 'listMessages').callsFake(async (_id: string, q: { skip?: number; limit?: number; afterSeq?: number; maxSeq?: number; order?: 'asc' | 'desc' }) => {
+      const kept = placed(rows, { seq: { $gt: q.afterSeq, $lte: q.maxSeq } })
+      const ordered = q.order === 'desc' ? kept.reverse() : kept
       const skip = q.skip ?? 0
-      return rows.slice(skip, skip + (q.limit ?? rows.length)).map((dto) => ({ dto: { ...dto } })) as any
+      return ordered.slice(skip, skip + (q.limit ?? ordered.length)).map((dto) => ({ dto: { ...dto } })) as any
     })
     const r = res()
     await getChat()(req(who, { params: { conversationId: SESSION }, query }), r, sinon.stub() as any)
