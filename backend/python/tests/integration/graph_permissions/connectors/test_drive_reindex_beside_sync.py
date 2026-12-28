@@ -19,6 +19,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     unless_synced_since,
 )
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.sources.google.drive.team import connector as drive_module
 from app.connectors.sources.google.drive.team.connector import (
     GoogleDriveTeamConnector,
     _reindex_notes,
@@ -104,10 +105,14 @@ async def _sync_that_reads_the_list(sim: Sim, *shares: dict) -> None:
 async def _reindex(
     sim: Sim, monkeypatch: pytest.MonkeyPatch, *, no_answer_for: str | None = None, meanwhile: tuple[dict, ...] | None = None,
 ) -> bool:
-    """Re-index f as the event service does. Once Google has said whether Alice and Carol open it, ``meanwhile`` a sync
-    runs that finds these shares; Google has no answer about ``no_answer_for``. Returns whether a write was refused."""
+    """Re-index f as the event service does, reading it as Bob: whom it reads as is never asked about. Once Google has said
+    whether Alice and Carol open it, ``meanwhile`` a sync runs that finds these shares; Google has no answer about
+    ``no_answer_for``. Returns whether a write was refused."""
     outside, answered, asked = contextvars.copy_context(), asyncio.Event(), set()
-    real = GoogleDriveTeamConnector._file_state_for
+    real, readers = GoogleDriveTeamConnector._file_state_for, drive_module.get_impersonation_candidates
+
+    async def bob_first(*args: object) -> list:
+        return sorted(await readers(*args), key=lambda user: user.email != BOB)
 
     async def state(self: GoogleDriveTeamConnector, record: object, user: object, sources: dict) -> str:
         if _reindex_notes.get() is None:
@@ -126,6 +131,7 @@ async def _reindex(
     record = await _stored(sim)
     with monkeypatch.context() as patched:
         patched.setattr(GoogleDriveTeamConnector, "_file_state_for", state)
+        patched.setattr(drive_module, "get_impersonation_candidates", bob_first)
         async with unless_synced_since(sim.provider, sim.connector_id) as stamp:
             with contextlib.suppress(ReindexSuperseded):
                 await sim.connector.reindex_records([record])
@@ -188,6 +194,7 @@ async def test_who_cannot_open_it_any_more_loses_it_though_no_feed_reports_it(
         world.add_item("g", "g.txt", parent=world.users[ALICE].root_id, owner=ALICE)
         await sim.sync()
         world.users[BOB].suspended = True
+        world.files["f"].perm_access = "forbidden"
         await sim.sync()
         assert await _who(sim) - {BOB} == {ALICE, CAROL, GUEST} and not await _owed(sim)
         world.files["f"].perms[:] = [p for p in world.files["f"].perms if p.get("emailAddress") != CAROL]
@@ -249,7 +256,7 @@ async def test_a_share_of_many_outlasts_one_person_who_cannot_open_it(
     shared: Sim, monkeypatch: pytest.MonkeyPatch, share: str, owed: bool,
 ) -> None:
     """f's list can be read. A re-index that would write a new name is refused; in the next sync, after it has listed the
-    groups, Google answers "not found" for Carol alone: she has left the group, or cannot open it for a reason of her own."""
+    groups, Google answers "not found" for Carol alone, who cannot open it for a reason of her own."""
     sim, world = shared, shared.world
     world.files["f"].perms.append(
         {"type": "group", "role": "reader", "emailAddress": TEAM} if share == "a group"
@@ -262,7 +269,6 @@ async def test_a_share_of_many_outlasts_one_person_who_cannot_open_it(
     recheck = GoogleDriveTeamConnector._recheck_parked_holders
 
     async def carol_goes_first(self: GoogleDriveTeamConnector) -> None:
-        world.groups[TEAM]["members"].remove(CAROL)
         sim.http.fail("GET", "/drive/v3/files/f", 404, "notFound", when=lambda r: r.identity == CAROL)
         if owed:
             await self._change_owed_checks(owed={"f:"})
@@ -285,6 +291,7 @@ async def test_a_group_that_lost_a_file_nobody_can_list_loses_it(shared: Sim) ->
     world.files["f"].perms.append({"type": "group", "role": "reader", "emailAddress": TEAM})
     await sim.sync()
     world.users[BOB].suspended = True
+    world.files["f"].perm_access = "forbidden"
     await sim.sync()
     assert await _who(sim) - {BOB} == {ALICE, CAROL}
     # Alice keeps a share of her own, so there is still someone who can read the file for the re-index.

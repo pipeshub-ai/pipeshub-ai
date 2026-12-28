@@ -1049,7 +1049,8 @@ async def test_the_people_of_a_run_are_synced_one_after_another(drives: Workspac
 async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check_of_a_move(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, refused: str,
 ) -> None:
-    """The refusal says that a sync has run, whose stored sharing is newer than what the re-index asked Google."""
+    """The refusal says that a sync has run, whose stored sharing is newer than what the re-index asked Google. That sync
+    may not have met the file: where the re-index had asked who opens it, the next run asks once more, plainly."""
     ws = drives  # noqa: F811
     ws.world.add_group(TEAM, [CAROL])
     ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
@@ -1077,7 +1078,7 @@ async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check_of_a_move(
             ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == ALICE)
         with pytest.raises(ReindexSuperseded):
             await connector._drop_grants_of_people_who_cannot_open(record, connector._holder_sources)
-    assert refuse.await_count and not _owed(ws)
+    assert refuse.await_count and _owed(ws) == (["f:"] if refused == "the list" else [])
 
 
 async def test_a_limited_folder_a_reindex_could_not_list_is_left_to_the_sync(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:

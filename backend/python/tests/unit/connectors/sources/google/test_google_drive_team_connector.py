@@ -161,6 +161,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         mock_sync_point = AsyncMock()
         mock_sync_point.read_sync_point = AsyncMock(return_value=None)
         mock_sync_point.update_sync_point = AsyncMock()
+        mock_sync_point.rewrite_sync_point = AsyncMock(return_value={})
         MockSyncPoint.return_value = mock_sync_point
 
         from app.connectors.sources.google.drive.team.connector import (
