@@ -251,3 +251,29 @@ async def test_a_walk_holds_what_each_root_holds_alone_or_says_it_was_cut(store:
             whole += not found.walk_capped
             cut += found.walk_capped
     assert min(whole, cut) > 100, (whole, cut)
+
+
+async def _bound_containment(store: str, pushed: Pushdown) -> list[list[str]]:
+    seen: list[list[str]] = []
+    if store == "neo4j":
+        async def execute_query(query: str, parameters: dict[str, Any], **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            if "frontier" in parameters:
+                seen.append(parameters["containment"])
+            return []
+        provider = Neo4jProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+        provider.client = MagicMock(execute_query=execute_query)
+        await provider.get_record_query_candidates("org", connector_ids=["app"], pushdown=pushed, scan_cap=100)
+        return seen
+    provider = ArangoHTTPProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+    provider.execute_query = AsyncMock(side_effect=[[], [{"keys": [], "capped": False}]])
+    await provider.get_record_query_candidates("org", connector_ids=["app"], pushdown=pushed, scan_cap=100)
+    return [provider.execute_query.await_args_list[0].kwargs["bind_vars"]["containment"]]
+
+
+@pytest.mark.parametrize("store", ["neo4j", "arangodb"])
+async def test_a_walk_follows_the_containment_relations_it_pushes(store: str) -> None:
+    # An attachments walk must not reach a folder joined to the page as its child.
+    assert await _bound_containment(store, _pushed("A", containment=["ATTACHMENT"])) == [["ATTACHMENT"]]
+    assert await _bound_containment(store, _pushed("A")) == [["PARENT_CHILD", "ATTACHMENT"]]
+    with pytest.raises(ValueError, match="not a containment relation"):
+        await _bound_containment(store, _pushed("A", containment=["LINKED_TO"]))

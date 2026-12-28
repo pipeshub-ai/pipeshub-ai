@@ -229,7 +229,7 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
-from app.services.graph_db.common.containment import containment_param
+from app.services.graph_db.common.containment import containment_param, walk_containment
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
@@ -25574,11 +25574,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         n = len(value)
         return n if n <= 1 else 10 ** math.ceil(math.log10(n))
 
+    @classmethod
+    def _kh_plan_key(cls, key: str, parameters: dict[str, Any]) -> str:
+        """``key`` with the size class of each parameter: a string of another length is another cached plan."""
+        sizes = sorted((k, c) for k, v in parameters.items() if (c := cls._kh_size_class(v)) is not None)
+        return f"{key}|{sizes}" if sizes else key
+
     def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> list[Any]:
-        # One entry per size class as well: a search string of another length is another cached plan, kept fresh on its own.
-        sizes = sorted((k, c) for k, v in parameters.items() if (c := self._kh_size_class(v)) is not None)
-        if sizes:
-            key = f"{key}|{sizes}"
+        key = self._kh_plan_key(key, parameters)  # each cached plan is kept fresh on its own
         seen, now = self._kh_statements(), time.monotonic()
         entry = seen.get(key)
         if entry is not None:
@@ -25663,6 +25666,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
         key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
         self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
+        if timeout is not None:
+            limited, plan_key = self._kh_limited(), self._kh_plan_key(key, parameters)
+            entry = limited.pop(plan_key, None)
+            limited[plan_key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
+            if len(limited) > self._KH_BEHIND_STATEMENTS:
+                del limited[next(iter(limited))]
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
         # planning excepted: that check answers, or fails closed, within its limit. The planning is not the caller's
         # alone, so it keeps the planner's limit: ended at the caller's, a statement slower to plan than that would
@@ -25708,10 +25717,77 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline, or at its caller's own limit, whichever it is doing, and a statement already sent
         # ends at that limit on the server.
-        return await self._kh_timed(self._kh_until_deadline(
-            self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
-            None if timeout is None else limit,
-        ))
+        try:
+            return await self._kh_timed(self._kh_until_deadline(
+                self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
+                None if timeout is None else limit,
+            ))
+        except BaseException:
+            # A caller that gave up from outside counts as well.
+            if timeout is not None:
+                self._kh_plan_behind_refusal()
+            raise
+
+    # A store that drops its plans under a running process (a new index, a cleared cache) is planned again by nobody: the
+    # texts count as planned here, and a check's own limit can be too short to plan one. So a refused check has the limited
+    # statements planned behind it. Nothing waits for that: every check goes on sending its own read, so a planning that
+    # fails or never answers holds nobody back. It runs past the request's ``store_deadline`` on purpose: ended there, the
+    # planning would be cut off as the check's was, and the checks of that request (record rows) would never come back.
+    # How often one statement is planned this way at most: a store that is merely slow refuses often.
+    _KH_BEHIND_EVERY_S = 10.0
+    # While a statement's planning is out it is not planned again, so that a slow store is not asked for the same plan over
+    # and over. One still out after this long may be on a dead connection, and no longer counts.
+    _KH_BEHIND_HUNG_S = 30.0
+    # The client's own ends for the two calls: the driver may wait on a dead connection far past the server's limit.
+    _KH_BEHIND_PLAN_S = 120.0
+    _KH_BEHIND_RUN_S = 30.0
+    # The plans of limited statements a process remembers, the last used: an access check has three statements, each with
+    # one plan per size class of the ids it is asked with.
+    _KH_BEHIND_STATEMENTS = 8
+
+    def _kh_limited(self) -> dict[str, list[Any]]:
+        """The statements run under a caller's own limit: ``_kh_plan_key -> [text, invented parameters, last planned behind, its task]``."""
+        return vars(self).setdefault("_kh_limited_statements", {})
+
+    def _kh_plan_behind_refusal(self) -> None:
+        """A store that dropped one plan has dropped them all, so each limited statement is planned, side by side."""
+        now = time.monotonic()
+        for entry in self._kh_limited().values():
+            out = entry[3] is not None and not entry[3].done()
+            if now - entry[2] >= (self._KH_BEHIND_HUNG_S if out else self._KH_BEHIND_EVERY_S):
+                entry[2] = now
+                entry[3] = spawn_detached(self._kh_plan_behind(entry[0], entry[1]), name="kh-plan-behind")
+
+    async def _kh_plan_behind(self, query: str, parameters: dict[str, Any]) -> None:
+        """Plan ``query`` and run it once, so that the checks that follow find a plan that is ready. Both calls take
+        invented values (``_kh_nobodys_parameters``), never a caller's: the run finds nothing. Nobody waits for them, so a
+        lost connection fails them and never replaces the driver that other requests are using."""
+        step = "explain"
+        try:
+            await asyncio.wait_for(self.client.execute_query(
+                self._kh_explain(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_PLAN_S,
+                may_rebuild=False),
+                self._KH_BEHIND_PLAN_S)
+            step = "run"
+            await asyncio.wait_for(self.client.execute_query(
+                self._kh_text(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_RUN_S,
+                may_rebuild=False),
+                self._KH_BEHIND_RUN_S)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.WARNING,
+                                    include_error_text=False, op="_kh_plan_behind", step=step)
+
+    @classmethod
+    def _kh_nobodys_parameters(cls, parameters: dict[str, Any]) -> dict[str, Any]:
+        """``parameters`` asking about nobody and nothing: each list emptied and each string replaced by one of its length
+        (the plan cache tells lengths apart) that no node has."""
+        def nothing(value: object) -> object:
+            if isinstance(value, str):
+                return "-" * len(value)
+            if isinstance(value, dict):
+                return {k: nothing(v) for k, v in value.items()}
+            return value
+        return {k: nothing(v) for k, v in cls._kh_plan_parameters(parameters).items()}
 
     # A listing statement keeps its cached plan whatever the counts have done since (`replan=skip`): the plan is the
     # same query over the same schema, and a request never pays for planning it again. `kh_refresh_plans` plans it again
@@ -31445,7 +31521,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 self._walk_first_level(root_children=root_children, direction=str(spec.get("link_direction") or "any"))
                 if linked else self._WALK_LEVEL,
                 parameters={"frontier": frontier, "org_id": org_id, "record_types": list(spec["record_types"]),
-                            "containment": containment_param(),
+                            "containment": walk_containment(spec),
                             "links": list(spec["link_relations"]), "limit": budget - len(edges) + 1},
                 **options,
             )

@@ -399,6 +399,26 @@ class RecordType(str, Enum):
 FIELDS_ONLY_RECORD_TYPES: frozenset[str] = frozenset({RecordType.RELEASE.value, RecordType.ITERATION.value})
 
 
+# The record types that carry files: a file synced under one of them is its attachment (``ATTACHMENT``), a file under
+# any other record (a folder) its child. The processor writes by this list and the record query reads by it, so a
+# condition on attachments covers what the sync wrote.
+ATTACHMENT_CARRIER_TYPES: tuple[RecordType, ...] = (
+    RecordType.MAIL,
+    RecordType.GROUP_MAIL,
+    RecordType.WEBPAGE,
+    RecordType.CONFLUENCE_PAGE,
+    RecordType.CONFLUENCE_BLOGPOST,
+    RecordType.SHAREPOINT_PAGE,
+    RecordType.PROJECT,
+    RecordType.LINK,
+    RecordType.TICKET,
+    RecordType.DEAL,
+    RecordType.CASE,
+    RecordType.TASK,
+    RecordType.MESSAGE,
+)
+
+
 class LinkPublicStatus(str, Enum):
     """Status of link accessibility"""
     TRUE = "true"

@@ -7,6 +7,7 @@ Records are written and read through the class production builds (``app.edition_
 from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,7 +18,7 @@ from ..write_path_support import ORG, _seed_org
 from . import record_parent_twins as twins
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -26,8 +27,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 async def stores(backend) -> AsyncIterator[tuple[object, object]]:
     """(writer, reader) on the backend's one connection: the connector write path writes through the base class (as
     the processor harness does), routes read through the class production builds (``app.edition_services``)."""
-    from types import SimpleNamespace
-
     from app import edition_services
 
     base = type(backend.provider)
@@ -115,6 +114,34 @@ def _hub_cases() -> list:
                      ] if (spec[:2], shape) in twins.HUB_PLACEMENT_DIFFERS else []
             out.append(pytest.param(spec, shape, marks=marks, id=f"{spec[:2]}-{shape}"))
     return out
+
+
+MIDNIGHT = 1_798_416_000_000      # 2026-12-28, UTC
+
+
+def _listed(updated_ms: int | None, name: str = "a.txt") -> str:
+    """The product's own listing line of a record last updated then."""
+    from app.agents.actions.knowledge_graph.ops.entity_records import record_line
+
+    record = {"_key": "r1", "recordType": "FILE", "recordName": name, "updatedAtTimestamp": updated_ms}
+    return record_line(record, SimpleNamespace(app_names={}), None, "https://app.test")
+
+
+def test_worlds_built_either_side_of_midnight_compare_equal() -> None:
+    """A listing shows the day a record was last updated; a missing day still differs."""
+    before, after, undated = (_listed(updated) for updated in (MIDNIGHT - 1_000, MIDNIGHT + 1_000, None))
+    assert before != after, "the listing shows no day: the case proves nothing"
+    world = twins.World("org", "conn", "drive")
+    assert world.neutral(before) == world.neutral(after) != world.neutral(undated)
+
+
+@pytest.mark.parametrize("told", [
+    lambda day: {"path": f"Ops/{day}/report.pdf"}, lambda day: {"webUrl": f"https://drive.test/{day}/a.txt"},
+    lambda day: {"entity": _listed(MIDNIGHT, name=f"{day} notes.txt")},
+], ids=["path", "link", "name"])
+def test_a_day_outside_the_update_field_still_differs(told: Callable[[str], dict[str, str]]) -> None:
+    world = twins.World("org", "conn", "drive")
+    assert world.neutral(told("2026-12-27")) != world.neutral(told("2026-12-28"))
 
 
 @pytest.mark.parametrize("spec", sorted(twins.SPECS))

@@ -507,6 +507,7 @@ def remove_org_dir(org_id: str, base: Path | None = None) -> bool:
 
 
 GENERATION_RE = re.compile(r"g\d{6,12}")
+EMPTY_GENERATION = "g000000"  # what a new repository has until its first commit
 # A sync marks the generation it reads; a mark older than this is a sync that died, and no longer keeps its generation.
 # shortcut: a sync that really runs longer than this loses its generation to the next commit; upgrade by refreshing the mark while it runs.
 READER_TTL_SECONDS = 6 * 3600
@@ -1200,7 +1201,7 @@ class Repo:
         if (self.dir / "current").exists():
             return
         self.generations.mkdir(parents=True, exist_ok=True)
-        first = self.generations / "g000000"
+        first = self.generations / EMPTY_GENERATION
         first.mkdir(exist_ok=True)
         self._point_at(first.name)
 

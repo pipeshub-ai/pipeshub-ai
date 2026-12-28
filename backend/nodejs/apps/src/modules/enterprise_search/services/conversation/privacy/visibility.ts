@@ -91,8 +91,17 @@ import {
 } from '../../../utils/viewer-redaction';
 import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
+import {
+  idOf,
+  rowAuthorOf,
+  SHARED_ANSWER,
+} from '../../../../../libs/repositories/conversation/chat-files';
 import { listsAllGiven } from '../../../../agent-harness/domain/sources-given';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
+import {
+  asTyped,
+  opensWithThreadText,
+} from '../../../../../libs/utils/thread-text';
 import {
   allItRead,
   filesBehindEarlier,
@@ -112,7 +121,7 @@ import {
 
 const logger = Logger.getInstance({ service: 'Reader Check' });
 
-export { READER_REV };
+export { idOf, READER_REV, rowAuthorOf };
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -742,20 +751,8 @@ type Plain = Record<string, unknown>;
 const isPlain = (value: unknown): value is Plain =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** An id as a string: an ObjectId, a string, or undefined. */
-export const idOf = (value: unknown): string | undefined => {
-  if (value === null || value === undefined) return undefined;
-  if (typeof value === 'string') return value === '' ? undefined : value;
-  if (typeof value === 'object' && 'toString' in value) {
-    const text = (value as { toString(): string }).toString();
-    return text === '' || text === '[object Object]' ? undefined : text;
-  }
-  return undefined;
-};
-
 const LABELLED = new Set(['bot_response', 'error']);
 const HUMAN = new Set(['user_query', 'note', 'system', 'feedback']);
-const SHARED_ANSWER = 'shared_answer';
 
 const isLabelledType = (row: ReaderRow): boolean =>
   typeof row.messageType === 'string' && LABELLED.has(row.messageType);
@@ -954,23 +951,6 @@ const legacyFileOfKey = (key: string): LegacyFile | undefined => {
   } catch {
     return undefined;
   }
-};
-
-/**
- * Who a row is: the person who wrote a question or note, or who asked for an answer, card or error. A row that names
- * neither is its sender's (a collaborator's turn as the harness stores it), else the chat owner's.
- */
-export const rowAuthorOf = (
-  row: ReaderRow,
-  ownerId: string | undefined,
-): string | undefined => {
-  const by =
-    row.messageType === 'user_query' ||
-    row.messageType === 'note' ||
-    row.messageType === SHARED_ANSWER
-      ? (idOf(row.authorUserId) ?? idOf(row.requestedBy))
-      : idOf(row.requestedBy);
-  return by ?? idOf(row.senderId) ?? ownerId;
 };
 
 /**
@@ -6529,7 +6509,7 @@ const NOT_THEIRS = {
   // What it was made from is not all known, and never will be: trying again changes nothing.
   // `ANSWER_UNNAMED`'s reason, spelled out: its file may still be loading when this map is made.
   sources_not_known:
-    "You can't see this answer. It used content you don't have access to.",
+    "Only the person who asked can see this answer, because its sources aren't known.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
     "You can't see this answer. It was made with the access of the person who asked.",
@@ -7160,7 +7140,7 @@ export async function readerView<M extends object>(
     deps: opts.deps,
   });
   return {
-    rows: shown.map((view) => withoutAskerIds(view, viewer.userId)),
+    rows: shown.map((view) => asTyped(withoutAskerIds(view, viewer.userId))),
     verdicts,
   };
 }
@@ -7708,12 +7688,16 @@ interface HiddenEarlier {
   byMemory?: boolean;
 }
 
-/** A message that holds words no later answer's list names the source of: it quotes an answer, or answers a card. */
+/**
+ * A message that holds words no later answer's list names the source of: it quotes an answer, answers a card, or was
+ * stored with what its Slack thread says.
+ */
 const quotesAnswer = (message: ReaderRow): boolean =>
   answersACard(message) ||
   (message.replyTo ?? null) !== null ||
   (typeof message.content === 'string' &&
-    message.content.trimStart().startsWith(QUOTE_HEADER));
+    (message.content.trimStart().startsWith(QUOTE_HEADER) ||
+      opensWithThreadText(message.content)));
 
 /** An answer whose run took in such a message: its row keeps what was added while it was written as parts of itself. */
 const tookInQuote = (row: ReaderRow): boolean =>
@@ -8432,10 +8416,7 @@ const withCheckedReply = <M>(
     isPlain(reply) &&
     !QUOTES_AN_ANSWER.has(String(reply.kind)) &&
     typeof reply.excerpt === 'string' &&
-    reply.excerpt
-      .replace(/\s+/gu, ' ')
-      .trimStart()
-      .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
+    opensWithOthersWords(reply.excerpt)
   )
     return withheld();
   // A row that is not the reader's at all: none of its words, nor the agent behind it, nor its id or author, which
@@ -8490,6 +8471,15 @@ const withCheckedReply = <M>(
 
 const QUOTE_HEADER = 'Quoted excerpt:\n"""\n';
 
+/** Whether a line cut from a question still opens with an excerpt it quotes, or with what its Slack thread says. */
+const opensWithOthersWords = (line: string): boolean => {
+  const words = line.replace(/\s+/gu, ' ').trimStart();
+  return (
+    words.startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim()) ||
+    opensWithThreadText(words)
+  );
+};
+
 /**
  * A question that opens with a quoted excerpt of an answer names no answer, so no reader check can say who may
  * read the excerpt: only its author keeps it. Everyone else reads the question alone.
@@ -8501,8 +8491,9 @@ export function withoutQuote<T extends object>(row: T): T {
     typeof r.content !== 'string'
   )
     return row;
-  if (!r.content.startsWith(QUOTE_HEADER)) return row;
-  const view: Plain = { ...r, content: withoutQuotedExcerpt(r.content) };
+  const { quoted, question } = splitQuotedSelection(r.content);
+  if (!quoted) return row;
+  const view: Plain = { ...r, content: question };
   return view as T;
 }
 
