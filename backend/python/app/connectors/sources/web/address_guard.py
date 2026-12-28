@@ -46,6 +46,7 @@ from app.utils.url_fetcher import (
     PublicTarget,
     _hostname_is_blocked,
     _ip_is_blocked,
+    announce_refused,
     is_never_allowed_address,
     private_addresses_blocked,
     resolve_public_http_target,
@@ -124,6 +125,7 @@ def is_allowed_host(host: str | None) -> bool:
 
 def _refuse_never_allowed(host: str, ip: IPAddress) -> None:
     if is_never_allowed_address(ip):
+        announce_refused(ip)
         raise UnsafeAddressError(f"{host!r} resolves to a link-local or cloud metadata address")
 
 
@@ -213,9 +215,11 @@ def _check(host: str, address: str, *, allow_private: bool = False, allowed_host
         return
     if allow_private:
         if _hostname_is_blocked(host, allow_private=True) or _ip_is_blocked(ip, allow_private=True):
+            announce_refused(ip)
             raise UnsafeAddressError(f"{host!r} is this server, a link-local or a cloud metadata address")
         return
     if _hostname_is_blocked(host) or _ip_is_blocked(ip):
+        announce_refused(ip)
         raise UnsafeAddressError(f"{host!r} is not a public address")
 
 
@@ -250,6 +254,7 @@ async def _check_resolved_here(host: str, port: int | None, *, allow_private: bo
     the session's resolver about its host, so its middleware asks here instead; a host that
     doesn't resolve here is left to the proxy."""
     if not (allowed_hosts and _host_allowed(host)) and _hostname_is_blocked(host, allow_private=allow_private):
+        announce_refused(host)
         raise UnsafeAddressError(f"{host!r} is not a public address")
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)

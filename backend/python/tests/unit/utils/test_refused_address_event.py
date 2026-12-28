@@ -1,4 +1,4 @@
-"""A guard that refuses an address announces it once, by kind, and never says which address."""
+"""Every guard that refuses an address announces it once, by kind, and never says which address."""
 
 import ipaddress
 import socket
@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from app.agents.mcp.url_guard import MCPUrlBlockedError, assert_mcp_url_allowed
+from app.connectors.sources.web import address_guard
 from app.sources.client.smb.smb import NetworkShareAuthError, dial_address
 from app.utils import url_fetcher
 from app.utils.aimodels import require_allowed_endpoint, require_public_endpoint
@@ -15,7 +16,7 @@ from app.utils.oauth_config import _refuse_unreachable_destination
 from tests.support.platform_event_capture import captured_events, facts
 
 EVENT = "outbound_address.refused"
-REFUSALS = (ValueError, MCPUrlBlockedError, NetworkShareAuthError)
+REFUSALS = (ValueError, MCPUrlBlockedError, NetworkShareAuthError, address_guard.UnsafeAddressError)
 
 
 def _resolves_to(address: str) -> object:
@@ -95,8 +96,16 @@ async def _oauth(host: str) -> None:
     _refuse_unreachable_destination("tokenAccessUrl", host)
 
 
-@pytest.mark.parametrize("asks", [_database, _model_saved, _model_used, _mcp, _smb, _oauth])
-async def test_each_guard_announces_a_metadata_address_once(asks) -> None:
+async def _web_page(host: str) -> None:
+    await address_guard.resolve_target(f"http://{host}/")
+
+
+async def _web_session(host: str) -> None:
+    address_guard._check("rebind.example.com", host)
+
+
+@pytest.mark.parametrize("asks", [_database, _model_saved, _model_used, _mcp, _smb, _oauth, _web_page, _web_session])
+async def test_every_way_in_announces_a_metadata_address_once(asks) -> None:
     with captured_events(EVENT) as events, pytest.raises(REFUSALS):
         await asks("169.254.169.254")
     assert events == [(EVENT, {"kind": "metadata"})]
