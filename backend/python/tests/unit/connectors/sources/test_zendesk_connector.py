@@ -7658,6 +7658,19 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
         assert await graph.connector._ticket_grants_outdated() is False
 
+    @pytest.mark.parametrize("owed", [True, False])
+    async def test_chunk_one_coverage_still_owed_reads_every_ticket(self, graph, owed: bool) -> None:
+        """A full read that left a ticket to retry recorded the model as current; once the retries drain, only another
+        full read can index the custom fields."""
+        await self._seed(graph)
+        connector = graph.connector
+        connector._ticket_field_coverage_owed = AsyncMock(return_value=owed)
+        connector._record_ticket_field_coverage = AsyncMock()
+
+        await connector.run_sync()
+
+        connector._record_ticket_field_coverage.assert_awaited_once_with(every_ticket_read=owed)
+
     async def test_a_ticket_left_out_and_gone_at_lookup_is_still_unlinked(self, graph) -> None:
         self._add_ticket(graph, 103, 9)
         await self._seed(graph)

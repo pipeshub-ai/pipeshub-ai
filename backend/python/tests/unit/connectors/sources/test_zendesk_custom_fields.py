@@ -285,6 +285,19 @@ class TestDefinitionsPass:
         assert not zendesk_connector._ticket_fields_read
         assert await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN) == ()
 
+    async def test_a_lone_field_object_in_place_of_the_list_registers_nothing(self, zendesk_connector) -> None:
+        # Read as a complete list of one, it would retire every other stored field.
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await zendesk_connector._load_ticket_fields()
+        config = zendesk_connector.config_service
+        before = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        lone = _make_response(data={"ticket_fields": zendesk_world.TICKET_FIELDS[0]}, status_code=200)
+        _wire(zendesk_connector, [lone])
+        zendesk_connector.config_service = config
+        await zendesk_connector._load_ticket_fields()
+        assert not zendesk_connector._ticket_fields_read
+        assert await GenerationalCatalogStore(config).load_scope(ORG, CONN) == before
+
 async def _ticket_record(connector: Any, ticket: dict[str, Any]) -> Any:  # noqa: ANN401
     record, _ = await connector._ticket_to_record({
         "group_id": 7, "requester_id": 10, "status": "open", "created_at": "2026-01-01T00:00:00Z",
@@ -407,6 +420,52 @@ class TestCoverage:
         sync_point.update_sync_point.reset_mock()
         await self._run(zendesk_connector, every=False)
         sync_point.update_sync_point.assert_not_awaited()
+
+
+class TestFullReadOwed:
+    """A full read that left a ticket to retry, or stopped before its coverage save, records the model as current; the
+    run after the retries drain must still read every ticket, as only such a run indexes chunk 1."""
+
+    async def _owed(self, connector: Any, *, state: dict[str, Any], coverage: dict[str, str] | None = None) -> bool:  # noqa: ANN401
+        _wire(connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await connector._load_ticket_fields()
+        if coverage is not None:
+            await CoverageStore(connector.config_service).update(ORG, CONN, lambda _: coverage)
+        connector.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value=state))
+        return await connector._ticket_field_coverage_owed()
+
+    def _all(self, state: str) -> dict[str, str]:
+        return {_key(f): state for f in zendesk_world.ATTRIBUTE_IDS}
+
+    async def test_a_drained_retry_queue_with_chunk_one_building_owes_a_full_read(
+            self, zendesk_connector, claims_on) -> None:
+        state = {"lastEndTime": 5, "grantModel": 4, "pendingTicketIds": []}
+        assert await self._owed(zendesk_connector, state=state, coverage=self._all(BUILDING)) is True
+
+    async def test_coverage_never_saved_owes_a_full_read(self, zendesk_connector, claims_on) -> None:
+        # The run stopped between its last checkpoint and the coverage save.
+        assert await self._owed(zendesk_connector, state={"lastEndTime": 5, "grantModel": 4}) is True
+
+    async def test_a_ticket_still_waiting_for_its_retry_owes_nothing_yet(self, zendesk_connector, claims_on) -> None:
+        state = {"lastEndTime": 5, "grantModel": 4, "pendingTicketIds": ["101"]}
+        assert await self._owed(zendesk_connector, state=state, coverage=self._all(BUILDING)) is False
+
+    async def test_indexed_coverage_owes_nothing(self, zendesk_connector, claims_on) -> None:
+        state = {"lastEndTime": 5, "grantModel": 4}
+        assert await self._owed(zendesk_connector, state=state, coverage=self._all(INDEXED)) is False
+
+    async def test_without_claims_nothing_is_owed(self, zendesk_connector, values_on) -> None:
+        assert await self._owed(zendesk_connector, state={"lastEndTime": 5, "grantModel": 4}) is False
+
+    async def test_without_the_field_list_nothing_is_owed(self, zendesk_connector, claims_on) -> None:
+        zendesk_connector._ticket_fields_read = False
+        zendesk_connector.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={"lastEndTime": 5}))
+        assert await zendesk_connector._ticket_field_coverage_owed() is False
+
+    async def test_a_coverage_read_that_fails_keeps_the_run_incremental(
+            self, zendesk_connector, claims_on, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(CoverageStore, "load_stored", AsyncMock(side_effect=RuntimeError("down")))
+        assert await self._owed(zendesk_connector, state={"lastEndTime": 5, "grantModel": 4}) is False
 
 
 class TestTicketModel:

@@ -225,8 +225,11 @@ again with `complete=True` from a later run, and only while every value stored s
 
 A field the source retires keeps its key. `FieldSpec.deprecated` marks one the source still lists as inactive (its
 values are still read), and an adapter that sets `deprecates_removed` keeps every field its definitions answer no longer
-lists as a deprecated, RESTRICTED definition placed after the live ones and never fetched, so a filter on its key reads
-`building`, never "no such attribute", and the values records still hold for it are shown to nobody. `register` reads the stored scope for that, so pass it only a complete definitions answer:
+lists as a deprecated, RESTRICTED definition placed after the live ones and never fetched. The catalog keeps its
+identity and the live keys keep their chunks; a field that returns is live again under the same key. Query visibility is
+separate: RESTRICTED keeps it out of what any asker may name (`record_query.attributes.visible`), so a filter on its
+key raises `UnknownAttribute` like any key the asker cannot see, and the values records still hold for it are shown to
+nobody. `register` reads the stored scope for that, so pass it only a complete definitions answer:
 a cut list would deprecate every field past the cut. Zendesk's adapter (`zendesk/custom_fields.py`) uses both.
 
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there

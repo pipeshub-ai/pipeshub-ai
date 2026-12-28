@@ -135,6 +135,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.models.work_state import StateCategory
+from app.modules.attributes.coverage import INDEXED, CoverageStore
 from app.modules.attributes.values_pass import ChunkRead
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.http.address_guard import (
@@ -662,6 +663,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 self._refresh_ticket_grants, users_checkpoint = (
                     await self._users_revoked_since_last_sync()
                 )
+                await self._load_ticket_fields()
                 model_outdated = (
                     not self._rebuild_ticket_edges and await self._ticket_grants_outdated()
                 )
@@ -671,11 +673,15 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "ticket once to bring their grants and fields up to date"
                     )
                     self._refresh_ticket_grants = True
+                elif not (self._rebuild_ticket_edges or self._refresh_ticket_grants) and (
+                    await self._ticket_field_coverage_owed()
+                ):
+                    log_event(self.logger, "zendesk.ticket_fields.full_read_owed", connector_id=self.connector_id)
+                    self._refresh_ticket_grants = True
                 # A rewrite that leaves a ticket's source time where it was does not make its
                 # projected values stale, so the values an older model projected are dropped here.
                 # A sync that rebuilds every edge may follow a reset sync point, which forgot the model.
                 self._clear_ticket_projections = model_outdated or self._rebuild_ticket_edges
-                await self._load_ticket_fields()
                 ticket_count = await self._sync_tickets()
                 await self._record_ticket_field_coverage(
                     every_ticket_read=self._rebuild_ticket_edges or self._refresh_ticket_grants
@@ -1013,6 +1019,29 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             # Recorded as current, the model would ask for no other full read, and only a full read indexes these keys.
             state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
             await self.records_sync_point.update_sync_point(SYNC_POINT_KEY, {**state, "grantModel": None})
+
+    async def _ticket_field_coverage_owed(self) -> bool:
+        """Whether this run must read every ticket because chunk 1 is not yet indexed and nothing stands in the way of a
+        run indexing it now. The model records only that tickets were rewritten: a full read that left a ticket to
+        retry, or that stopped between its last checkpoint and the coverage save, recorded it as current, and an
+        incremental run never indexes these keys. While a ticket still waits for its retry, a full read could not index
+        them either, so this waits for the retries to drain. Without the field list there is nothing to index."""
+        if not (entities.writes_claims(self.connector_name) and self._ticket_fields_read
+                and self._ticket_fields.fetched):
+            return False
+        state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+        if not state.get("lastEndTime") or state.get("pendingTicketIds"):
+            return False
+        try:
+            stored = await CoverageStore(self.config_service).load_stored(
+                self.data_entities_processor.org_id, self.connector_id
+            )
+        except Exception as e:
+            # Unread, the run stays incremental and indexes nothing; the next run asks again.
+            error_class.log_failure(self.logger, "zendesk.ticket_fields.coverage_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return False
+        return any(stored.get(d.key) != INDEXED for d in self._ticket_fields.fetched.values())
 
     async def _fetch_custom_status_labels(self) -> dict[str, str]:
         """Map custom status id -> the label end users see, e.g. "In Progress".
@@ -3655,7 +3684,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 return results, False
             if isinstance(response.data, dict):
                 value = response.data.get(key)
-                if not isinstance(value, (list, dict)):
+                # A lone object passed here would read as a complete list of one, and the walk's caller retires
+                # whatever it no longer lists.
+                if not isinstance(value, list):
                     self.logger.warning(
                         "Zendesk %s %s omitted the expected %s list",
                         label,
