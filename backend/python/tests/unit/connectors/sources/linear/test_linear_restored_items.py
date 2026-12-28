@@ -464,6 +464,34 @@ async def test_in_a_large_workspace_it_is_back_within_a_day(world: LinearWorld, 
     assert {world.trash.where(i) for i in ids} == {LIVE}
 
 
+@pytest.mark.parametrize("linear_fails", [False, True])
+async def test_a_restored_parent_comes_with_its_new_sub_issue(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch, *, linear_fails: bool,
+) -> None:
+    """In a large workspace, long before the daily check: until its parents are back nobody could read the sub-issue."""
+    top, top_ids = _full_issue(world, "Top")
+    middle, middle_ids = _full_issue(world, "Middle")
+    middle.parent = top
+    await world.sync()
+    for item in (middle, top):
+        world.ws.trash(item)
+    await world.sync()
+    monkeypatch.setattr(source_reconciler, "CHEAP_PASS_CALLS", 0)
+    for item in (middle, top):
+        world.ws.restore(item)
+    child = world.ws.issue(world.team, "New", parent=middle)
+    if linear_fails:
+        world.ws.failing["issues"] = lambda variables: middle.id in str(variables.get("filter"))
+
+    await world.sync()
+    assert world.calls("attachmentIds") == 0, "without the daily check"
+    if linear_fails:
+        assert world.trash.where(middle.id) == TRASH, "the sync goes on without it"
+        return
+    assert {world.trash.where(i) for i in [*top_ids, *middle_ids, child.id]} == {LIVE}
+    assert [world.trash.inherits_from(i.id) for i in (child, middle, top)] == [{middle.id}, {top.id}, {world.team.id}]
+
+
 async def test_a_new_team_does_not_hold_up_the_others(world: LinearWorld) -> None:
     """A sync that reads a new team from the beginning reads what is missing in the other teams too."""
     issue, ids = _full_issue(world)

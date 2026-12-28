@@ -495,6 +495,54 @@ async def test_one_stored_under_a_stub_of_another_team_is_put_right(
     assert not {"issues", "issue"} & set(world.ws.operations), "read again without a reason"
 
 
+@pytest.mark.parametrize("read_again", ["by a comment", "by an edit", "by a full sync"])
+async def test_a_stub_between_two_teams_keeps_the_access_of_its_own(
+    world: LinearWorld, two_teams: tuple[Team, Team, Team], read_again: str,
+) -> None:
+    """The top issue is there in full, its sub-issue in a team outside the sync, and the lowest in another synced team.
+    Each write of the lowest one writes the stub above it too."""
+    ops, sec, outside = two_teams
+    top = _issue(world, ops, "Top")[0]
+    middle = _issue(world, outside, "Middle", parent=top)[0]
+    low = _issue(world, sec, "Low", parent=middle)[0]
+    await world.sync()
+    for _ in range(2):
+        now = world.ws.tick()
+        if read_again == "by a comment":
+            low.comments.append(Comment("news", world.alice, created_at=now, updated_at=now))
+        elif read_again == "by an edit":
+            world.ws.change(low, title=low.title + "!")
+        await (world.full_sync() if read_again == "by a full sync" else world.sync())
+        assert (_reached_through(world, top.id), _reached_through(world, low.id)) == ("OPS", "SEC")
+        assert _reached_through(world, low.documents[0].id) == "SEC"
+        assert world.trash.row(middle.id)["isPlaceholder"] is True
+
+
+@pytest.mark.parametrize("linear_gives_it", [True, False])
+async def test_a_stub_stored_under_another_team_is_put_right_once(
+    world: LinearWorld, two_teams: tuple[Team, Team, Team], *, linear_gives_it: bool,
+) -> None:
+    """As it was stored before, with the access already lost. Nothing changes in Linear."""
+    ops, sec, outside = two_teams
+    top = _issue(world, ops, "Top")[0]
+    middle = _issue(world, outside, "Middle", parent=top)[0]
+    low = _issue(world, sec, "Low", parent=middle)[0]
+    await world.sync()
+    row = world.trash.row(middle.id)
+    row["externalParentId"] = top.id
+    world.trash.graph.delete_edge(CollectionNames.INHERIT_PERMISSIONS.value, row["_key"], CollectionNames.RECORDS.value,
+                                  *_above(world, middle.id))
+    if not linear_gives_it:
+        world.ws.failing["issues"] = lambda variables: middle.id in str(variables)
+        world.ws.failing["issue"] = lambda _: True
+
+    await world.sync()
+    assert _reached_through(world, low.id) == _reached_through(world, low.documents[0].id) == "SEC"
+
+    await world.sync()
+    assert not {"issues", "issue"} & set(world.ws.operations), "asked for again without a reason"
+
+
 async def test_a_stand_in_for_a_parent_stays(world: LinearWorld) -> None:
     """The parent was past the end before the first sync: its sub-issue hangs under a stub without content."""
     parent, _ = _issue(world, title="Parent")

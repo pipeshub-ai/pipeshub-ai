@@ -38,6 +38,7 @@ from app.connectors.core.sync.sync_runner import (
     _unlink_what_full_sync_missed,
 )
 from app.connectors.sources.linear import connector as connector_module
+from app.connectors.sources.linear import source_reconciler
 from app.connectors.sources.linear.connector import LinearConnector
 from app.connectors.sources.linear.cycles import cycle_external_id
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
@@ -1183,6 +1184,29 @@ async def test_a_parent_outside_the_sync_lends_no_access_to_another_team(
         await env.assert_matches_linear()
 
 
+async def test_a_stub_between_two_teams_keeps_the_access_of_its_own(env: _Env) -> None:
+    """The top issue is stored in full, its sub-issue is in a team outside the filter, the lowest in another synced
+    team. A comment on the lowest one writes the stub above it too."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    ops = ws.team("OPS", visibility="private", members=[p["sync"], p["alice"]])
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["bob"]])
+    out = ws.team("OUT", members=[p["sync"]])
+    env.select_teams(ops, sec)
+    top = ws.issue(ops, "Top")
+    low = ws.issue(sec, "Low", parent=ws.issue(out, "Middle", parent=top), documents=[Document("Of the lowest", "d")])
+    ws.tick(10 * 60_000)
+    for sync in (env.sync, env.sync, env.full_sync, env.sync):
+        await sync()
+        names = {d["id"]: d["recordName"] for d in await env.records()}
+        assert {names[i] for i in await env.readable(p["bob"].email)} == {_name(low), "Of the lowest"}
+        assert {names[i] for i in await env.readable(p["alice"].email)} == {_name(top)}
+        await env.assert_matches_linear()
+        now = ws.tick()
+        low.comments.append(Comment("news", p["bob"], created_at=now, updated_at=now))
+        ws.tick(10 * 60_000)
+
+
 # ---------------------------------------------------------------------- back from the trash
 
 async def test_what_linear_restores_comes_back_for_its_readers_of_now(env: _Env) -> None:
@@ -1226,6 +1250,35 @@ async def test_what_linear_restores_comes_back_for_its_readers_of_now(env: _Env)
 
     await env.sync()
     assert env.sent_for_indexing() == []
+
+
+async def test_a_restored_parent_comes_with_its_new_sub_issue(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a large workspace the check that finds restored issues runs once a day. The new sub-issue is stored under its
+    parent at once, and is readable only with it."""
+    p = await _people(env, "alice")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    top = ws.issue(sec, "Top", documents=[Document("Of the top", "d")])
+    middle = ws.issue(sec, "Middle", parent=top)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    for item in (middle, top):
+        ws.trash(item)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.records() == []
+
+    monkeypatch.setattr(source_reconciler, "CHEAP_PASS_CALLS", 0)
+    for item in (middle, top):
+        ws.restore(item)
+    child = ws.issue(sec, "New", parent=middle)
+    ws.tick(10 * 60_000)
+    await env.sync()
+
+    names = {d["id"]: d["recordName"] for d in await env.records()}
+    assert set(names.values()) == {_name(top), _name(middle), _name(child), "Of the top"}
+    assert await env.readable(p["alice"].email) == set(names)
+    await env.assert_matches_linear()
 
 
 async def test_a_person_suspended_during_the_restore_reads_it_when_active_again(env: _Env) -> None:

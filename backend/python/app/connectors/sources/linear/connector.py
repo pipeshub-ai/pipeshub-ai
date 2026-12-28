@@ -1709,6 +1709,16 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             team_key, len(failures), MAX_HELD_RUNS, ", ".join(failures[:10]))
         return False
 
+    async def _bring_back_parents(self, synced_team_ids: set[str]) -> None:
+        """Parents of the issues just stored that are in the trash here while Linear has them again. In a large workspace
+        the check that finds them runs once a day, and until then nobody could read what hangs under them."""
+        looked_at: set[str] = set()
+        while parents := self._issue_parent_ids - looked_at:      # reading one again names its own parent
+            looked_at |= parents
+            stored = await self.data_entities_processor.get_records_by_external_ids(self.connector_id, sorted(parents))
+            if away := sorted(i for i, r in stored.items() if in_connector_trash(r)):
+                await self._read_part(self._refresh_issues(away, synced_team_ids))
+
     async def _sweep_placeholder_records(
         self,
         synced_team_ids: set[str],
@@ -1726,11 +1736,16 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if not synced_team_ids:
             return 0
 
+        await self._bring_back_parents(synced_team_ids)
         full_sync_team_ids = full_sync_team_ids or set()
         visited: set[str] = set()
         frontier: list[Record] = []
         stubs = await self.data_entities_processor.get_placeholder_records(self.connector_id)
         filed_under = {s.external_record_id: s.external_record_group_id for s in stubs}
+        if in_full := {s.parent_external_record_id for s in stubs if s.parent_external_record_id} - filed_under.keys():
+            stored = await self.data_entities_processor.get_records_by_external_ids(self.connector_id, sorted(in_full))
+            filed_under.update({i: None if in_connector_trash(r) else r.external_record_group_id for i, r in stored.items()})
+        misplaced: set[str] = set()
         for stub in stubs:
             if (
                 stub.record_type != RecordType.TICKET
@@ -1742,9 +1757,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             # so BELONGS_TO / parent edges wiped by full-sync edge deletion are restored.
             needs_backfill = stub.external_revision_id is None
             needs_edge_restore = stub.external_record_group_id in full_sync_team_ids
-            # Under a stub of another team its sub-issues are read by that team (see ``_parent_is_lost``).
-            misplaced = filed_under.get(stub.parent_external_record_id, stub.external_record_group_id) != stub.external_record_group_id
-            if not (needs_backfill or needs_edge_restore or misplaced):
+            # Stored under a parent of another team, or one in the trash (see ``_stub_stands_alone``)
+            if filed_under.get(stub.parent_external_record_id, stub.external_record_group_id) != stub.external_record_group_id:
+                misplaced.add(stub.external_record_id)
+            if not (needs_backfill or needs_edge_restore or stub.external_record_id in misplaced):
                 continue
             visited.add(stub.external_record_id)
             frontier.append(stub)
@@ -1780,10 +1796,12 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         issue, stub, describe=self._may_describe_ancestor(issue, stub, synced_team_ids))
                     if record is not None:
                         total_backfilled += 1
-                        if await self._parent_is_lost(issue, record.external_record_group_id):
+                        if await self._stub_stands_alone(issue, record.external_record_group_id):
                             record.parent_external_record_id = record.parent_record_type = None
                 if record is None:
                     record = stub
+                    if stub.external_record_id in misplaced:      # Linear gives no answer: not asked again with every sync
+                        record.parent_external_record_id = record.parent_record_type = None
                 record.is_placeholder = True
                 backfills.append((record, []))
                 if record.parent_external_record_id:
@@ -2474,14 +2492,26 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         return records
 
+    def _parent_is_synced(self, issue_data: dict[str, Any]) -> bool:
+        """Whether the sync stores an issue's parent in full: its team is synced, and the date filters cover it."""
+        parent = issue_data.get("parent") or {}
+        return (parent.get("team") or {}).get("id") in self._team_permissions and self._listed_in_date_scope(parent)
+
+    async def _stub_stands_alone(self, issue_data: dict[str, Any], team_id: str) -> bool:
+        """Whether the stub of an issue, filed under the team *team_id*, must not hang under the issue's parent. Its access
+        is that team's, for the sub-issues below it. It keeps that only under a parent of the same team: with each write
+        of a sub-issue the processor takes a stub for a child of its parent, and takes the team's access away."""
+        parent_team = ((issue_data.get("parent") or {}).get("team") or {}).get("id")
+        return await self._parent_is_lost(issue_data, team_id) or (
+            self._parent_is_synced(issue_data) and parent_team != team_id)
+
     async def _parent_is_lost(self, issue_data: dict[str, Any], team_id: str) -> bool:
         """Whether an issue of the team *team_id*, which takes its access from its parent, must not hang under it. Only
         for a parent that is in a team outside the sync, or that the date filters leave out: it is in the trash here, and
         nobody could read the issue; or it is a stub filed under the team of another of its sub-issues, and that team's
         readers would."""
         parent = issue_data.get("parent") or {}
-        if not parent.get("id") or (
-                (parent.get("team") or {}).get("id") in self._team_permissions and self._listed_in_date_scope(parent)):
+        if not parent.get("id") or self._parent_is_synced(issue_data):
             return False
         stored = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=parent["id"])
