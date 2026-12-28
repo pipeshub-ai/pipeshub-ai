@@ -396,7 +396,7 @@ UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;redis=running healthy 0 0" 
 check_exact "the run fails" "$rc" 1
 check "naming the slow store" "$out" "neo4j is not ready yet"
 check "saying nothing was deleted" "$out" "Nothing was deleted"
-check "and to run the same command again" "$out" "run the same command again"
+check "and to run the same command again" "$out" "run the same command again: it carries on from here"
 check "with the command that shows its progress" "$out" "logs -f neo4j"
 refute "a healthy store is not named" "$out" "redis is not ready"
 refute "and it is not called a crash" "$out" "keeps stopping"
@@ -424,8 +424,8 @@ refute "neither is called slow" "$out" "is not ready yet"
 refute "nor a crash" "$out" "keeps stopping"
 : >"$DOCKER_LOG"
 UP_FAILS=1 run_in "$work" --yes
-check "before the start: how long a database may take" "$out" "up to 10 minutes"
-check "and how to follow it" "$out" "To follow it: docker compose -f $(printf '%q' "$(cd "$work" && pwd)/docker-compose.yml") -p pxh-day2-test --env-file"
+check "before the start: how long a database may take" "$out" "up to 4 minutes"
+check "that a crash is reported sooner" "$out" "one that crashes is reported sooner"
 spaced="$TMP_ROOT/slow store"; new_install "$spaced"
 UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;mongodb=exited unhealthy 0 1" run_in "$spaced" --yes
 quoted="$(printf '%q' "$(cd "$spaced" && pwd)/.env")"
@@ -437,7 +437,7 @@ UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0" run_in "$built" --build --
 check_exact "a source build that cannot start: status 1" "$rc" 1
 check "it was a build" "$(cat "$DOCKER_LOG")" " up -d --build"
 check "it names the slow store" "$out" "neo4j is not ready yet"
-check "and says how long one may take" "$out" "up to 10 minutes"
+check "and says how long one may take" "$out" "up to 4 minutes"
 # Containers from before the run keep a lifetime count of restarts.
 work="$TMP_ROOT/old-restarts"; new_install "$work"
 UP_FAILS=1 BASE_STATES="neo4j=3 true t1" STORE_STATES="neo4j=running unhealthy 3 0 t1" run_in "$work" --yes
@@ -450,36 +450,63 @@ check "a container that was stopped counts from its start" "$out" "neo4j keeps s
 # The broker switch and MongoDB's fixes start containers too, and wait for stores.
 PIPESHUB_AGENT_HARNESS=on UP_ECHO=1 UP_FAILS=1 run_in "$work" --upgrade --yes
 check "a start before the main one happens here" "$out" "Starting the sandbox broker"
-refute "and the wait is announced before anything starts" "${out%%up to 10 minutes*}" "UP-CALLED"
+refute "and the wait is announced before anything starts" "${out%%up to 4 minutes*}" "UP-CALLED"
 
 echo "== While a start waits for a store =="
-# The installer speaks after 2 minutes and then every minute; a copy with 1 s for both is what the stand-in can wait for.
-soon() { sed 's/local after=120 every=60 /local after=1 every=1 /' "$1/install.sh" >"$1/i" && mv "$1/i" "$1/install.sh"; }
+# The installer speaks every 30 seconds; a copy with 1 s is what the stand-in can wait for.
+soon() { sed 's/local after=30 every=30 /local after=1 every=1 /' "$1/install.sh" >"$1/i" && mv "$1/i" "$1/install.sh"; }
 waiting="neo4j=running starting 0 0 t1;redis=running healthy 0 0 t1;mongodb=restarting starting 2 1 t1;etcd=paused healthy 0 0 t1"
 work="$TMP_ROOT/waiting"; new_install "$work"; soon "$work"
 check_exact "the copy is the quick one" "$(grep -c 'local after=1 every=1 ' "$work/install.sh")" 1
 UP_SECS=4 UP_FAILS=1 STORE_STATES="$waiting" run_in "$work" --yes
 check_exact "the status of the start is unchanged" "$rc" 1
-check "a store that is not healthy is named, with how long" "$out" "neo4j is not healthy yet, "
-check "and the command for its log" "$out" "logs neo4j"
-check "a restarting one as such" "$out" "mongodb is restarting (restarted 2 times)"
+check "a store that is not healthy is named, with how long of how long" "$out" "Waiting for neo4j: 0m0"
+check "with the limit" "$out" "of up to 4m00s"
+check "and the command for its log" "$out" "logs -f neo4j"
+check_exact "said once for it" "$(grep -c 'Its log: .* logs -f neo4j' <<<"$out")" 1
+check "a restarting one as such" "$out" "Waiting for mongodb: it keeps restarting (restarted 2 times"
 check "a paused one as such" "$out" "etcd is paused"
-refute "a healthy one is not named" "$out" "redis is not healthy"
+refute "a healthy one is not named" "$out" "Waiting for redis"
 refute "no log line is printed" "$out" "log line for neo4j"
+refute "no cursor control" "$(grep 'Waiting for' <<<"$out")" $'\033['"[0-9;]*[A-HJK]"
 UP_SECS=4 HEALTHY=1 STORE_STATES="neo4j=running starting 0 0 t1" run_in "$work" --yes
 check_exact "a start that succeeds still exits 0" "$rc" 0
-check "having said what it waited for" "$out" "neo4j is not healthy yet, "
+check "having said what it waited for" "$out" "Waiting for neo4j: "
 work="$TMP_ROOT/waiting-short"; new_install "$work"
 UP_SECS=3 UP_FAILS=1 STORE_STATES="$waiting" run_in "$work" --yes
-refute "a start under 2 minutes is quiet" "$out" "is not healthy yet, "
-refute "about every store" "$out" "is restarting"
+refute "a start under 30 seconds is quiet" "$out" "Waiting for "
+refute "about every store" "$out" "keeps restarting"
+
+# The words, at the times they are said.
+words="$TMP_ROOT/words.sh"
+fn_text() { awk -v start="$1() {" 'index($0, start) == 1 { on = 1; if (/}$/) { print; exit } } on { print } on && /^}/ { exit }' "$INSTALLER"; }
+{ printf 'set -euo pipefail\n'
+  grep '^STORE_START_SECONDS=' "$INSTALLER"
+  fn_text duration_shown; fn_text report_waiting_stores
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }' 'warn() { echo "! $*"; }' 'info() { echo "> $*"; }' \
+    'store_states() { printf "%s\n" "neo4j running starting 0 0" "kafka-1 ${KAFKA} 0 0"; }' \
+    'for at in 30 90 240 270; do KAFKA="created none"; (( at < 240 )) || KAFKA="running starting"; echo "@$at"; report_waiting_stores "$at"; done'
+} >"$words"
+got="$(bash "$words" 2>&1)" || true
+check_exact "each store's own time, the log command once, and no promise of when it ends" "$got" "@30
+! Waiting for neo4j: 0m30s of up to 4m00s
+>   Its log: docker compose logs -f neo4j
+@90
+! Waiting for neo4j: 1m30s of up to 4m00s
+@240
+! Waiting for neo4j: 4m00s, over its 4m00s. The start will fail soon unless it answers.
+! Waiting for kafka-1: 2m30s of up to 4m00s
+>   Its log: docker compose logs -f kafka-1
+@270
+! Waiting for neo4j: 4m30s, over its 4m00s. The start will fail soon unless it answers.
+! Waiting for kafka-1: 3m00s of up to 4m00s"
 
 echo "== The watch on a start leaves nothing behind =="
 watch_script="$TMP_ROOT/watched.sh"
 { printf 'set -euo pipefail\n'
-  for f in with_store_watch watch_stores; do awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$INSTALLER" | sed 's/local after=120 every=60 /local after=1 every=1 /'; done
+  for f in with_store_watch watch_stores; do fn_text "$f" | sed 's/local after=30 every=30 /local after=1 every=1 /'; done
   printf '%s\n' 'report_waiting_stores() { echo "waiting ${1}s"; [[ -z "${PROBE_FAILS:-}" ]] || { false; exit 9; }; }' \
-    '_PROGRESS=(--progress "${MODE:-plain}")' 'rc=0; with_store_watch bash -c "$UP" || rc=$?' \
+    'rc=0; with_store_watch bash -c "$UP" -- --progress "${MODE:-plain}" || rc=$?' \
     'echo "rc=$rc jobs=$(jobs -p)"'
 } >"$watch_script"
 left() { sleep 2; pgrep -f "$watch_script" | tr '\n' ' '; }
@@ -506,9 +533,40 @@ sleep 2; kill -KILL "$group" 2>/dev/null; wait "$group" 2>/dev/null || true
 check_exact "and after the script is killed the watch ends too" "$(left)" ""
 kill -KILL -- "-$group" 2>/dev/null || true   # the stand-in's own sleep, started here
 
+# A start that ends at once stops the watch before it has settled; it must not run what the script does on exit.
+quick="$TMP_ROOT/quick.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch watch_stores; do fn_text "$f"; done
+  printf '%s\n' 'report_waiting_stores() { :; }' "trap 'echo left >>\"$TMP_ROOT/quick.log\"' EXIT" \
+    'for i in {1..100}; do with_store_watch true --progress plain; done'
+} >"$quick"
+: >"$TMP_ROOT/quick.log"
+bash "$quick" 2>"$TMP_ROOT/quick.err"
+check_exact "the script's own exit work runs once, however fast the starts end" "$(grep -c left "$TMP_ROOT/quick.log")" 1
+check_exact "and stopping the watch says nothing" "$(cat "$TMP_ROOT/quick.err")" ""
+
+echo "== A start on a terminal =="
+terminal_script="$TMP_ROOT/terminal.sh"
+{ printf 'set -euo pipefail\n'
+  fn_text compose_up
+  printf '%s\n' 'with_store_watch() { echo "watched: $*"; "$@"; }' 'mark_started() { :; }' "SCRIPT_DIR=$TMP_ROOT/terminal" \
+    'docker() { echo "docker $*"; [[ " $* " != *" create "* ]] || return "${CREATE_RC:-0}"; return "${UP_RC:-0}"; }' \
+    '_PROGRESS=(--progress "${MODE:-tty}"); _UP_ARGS=(--no-build); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e' \
+    'rc=0; compose_up || rc=$?; echo "rc=$rc"'
+} >"$terminal_script"
+base="compose --progress tty -f c.yml -p p --env-file e"
+plain="compose --progress plain -f c.yml -p p --env-file e"
+check_exact "images and containers with Compose's display, then a start that can be spoken beside" \
+  "$(bash "$terminal_script" 2>&1)" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$base" "$plain" "$plain")"
+check_exact "a create that fails leaves the start as it was, to report it" \
+  "$(CREATE_RC=1 UP_RC=3 bash "$terminal_script" 2>&1)" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=3' "$base" "$base" "$base")"
+check_exact "captured output: no create" \
+  "$(MODE=plain bash "$terminal_script" 2>&1)" "$(printf 'watched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$plain" "$plain")"
+
 echo "== The report after a Redis log repair =="
 repaired_report() { # args: service cut backup -> what the report says, the store running and not ready
   (
+    eval "$(grep '^STORE_START_SECONDS=' "$INSTALLER")"
     eval "$(for f in compose_shown restarts_this_run store_states report_unready_stores; do
       awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /}$/ && (/^}/ || index($0, start) == 1) { exit }' "$INSTALLER"; done)"
     COMPOSE_FILES=(-f x.yml) COMPOSE_FILES_SHOWN="-f x.yml" PROJECT_NAME=p ENV_FILE=.env

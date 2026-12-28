@@ -58,7 +58,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 30
-      start_period: 600s
+      start_period: 240s
 
   # The base file's TLS etcd (SEC-D-06) with its data in /tmp; etcd-tls (docker-compose.e2e.yml) writes the certificates.
   etcd:

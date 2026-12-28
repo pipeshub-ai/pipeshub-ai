@@ -17,7 +17,10 @@ REPO = Path(__file__).resolve().parents[5]
 DEPLOYMENT = REPO / "deployment" / "docker-compose"
 # What an overlay under deployment/ is merged over.
 BASE = Path("deployment", "docker-compose", "docker-compose.yml")
-AT_LEAST_SECONDS = 600
+# What the installer tells the operator a store gets; every store a stack waits for gets exactly that.
+AT_LEAST_SECONDS = int(
+    re.search(r"^STORE_START_SECONDS=(\d+)$", (REPO / "deployment/docker-compose/install.sh").read_text(), re.M)[1]
+)
 # Waited for, but not a store whose start has data to read back. A new name has to be given the time or be listed here.
 NOT_STORES = {"docker-socket-proxy", "parsing", "pgbouncer"}
 # Stand-ins and third-party applications of the integration tests (and every *-sim and *-guard).
@@ -267,6 +270,15 @@ def test_an_overlay_that_leaves_the_start_alone_passes(tmp_path: Path) -> None:
         "services:\n  qdrant:\n    cpus: 4\n    healthcheck: {interval: 1s}\n", encoding="utf-8"
     )
     assert _weakened(tmp_path) == []
+
+
+def test_every_store_gets_the_time_the_installer_says() -> None:
+    wrong = [
+        f"{path}: {store} {check.get('start_period')}"
+        for path, store, check in _stack_checks()
+        if check is not None and _seconds(check.get("start_period")) != AT_LEAST_SECONDS
+    ]
+    assert wrong == []
 
 
 def test_no_file_weakens_a_store_check() -> None:

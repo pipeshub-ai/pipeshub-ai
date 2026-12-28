@@ -765,6 +765,8 @@ INSTALL_SEPARATE=false
 DEFAULT_APP_PORT=3000
 # First start downloads the embedding model and cold-starts the full stack, which
 # on smaller hosts can edge past 5 min; default generously and allow overriding.
+# The start_period of every store a Compose file here waits for; a test compares them.
+STORE_START_SECONDS=240
 HEALTH_WAIT_SECS="${HEALTH_WAIT_SECS:-420}"
 # APP_PORT and HEALTH_URL are resolved later (after port selection in the wizard)
 
@@ -7449,7 +7451,7 @@ migrate_mongo_to_replset() {
   stop_mongo_probe
 
   info "Starting MongoDB as replica set rs0..."
-  if ! with_store_watch "${compose_cmd[@]}" up -d --wait mongodb; then
+  if ! with_store_watch "${compose_cmd[@]}" --progress plain up -d --wait mongodb; then
     "${compose_cmd[@]}" logs --tail 40 mongodb 2>&1 || true
     die "MongoDB did not become a writable replica-set primary. The data volume is unchanged apart from the replica-set config; the backup (if taken) is ${backup}."
   fi
@@ -8157,7 +8159,15 @@ mark_started() {
 compose_up() {
   mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
   mark_started
-  with_store_watch docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
+  local progress=("${_PROGRESS[@]}")
+  # On a terminal Compose redraws its display, and nothing can be said beside it. So the images and containers come
+  # first, with that display, and the start itself, which is what waits, prints line by line. A `create` that fails
+  # leaves `up` as it was, to report the failure itself.
+  if [[ "${_PROGRESS[*]}" == *tty* ]] \
+      && docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" create ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"; then
+    progress=(--progress plain)
+  fi
+  with_store_watch docker compose "${progress[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
 }
 _UP_ARGS=()
 # "IMAGE PLATFORM CONTEXT DOCKERFILE PULL_POLICY" for each service Compose would start, tab-separated (a checkout's path
@@ -8281,7 +8291,7 @@ no_build_when_images_cached() {
 # `docker compose` for this install, to be pasted into a shell.
 compose_shown() { printf 'docker compose %s -p %s --env-file %q' "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$ENV_FILE"; }
 say_database_wait() {
-  info "A database with a lot to read back can take up to 10 minutes on a slow disk; Compose shows it as Waiting. To follow it: $(compose_shown) logs -f"
+  info "Each database gets up to $(( STORE_START_SECONDS / 60 )) minutes to start. A normal start takes no longer for it, and one that crashes is reported sooner."
 }
 # "service state health restarts-this-run exit-code", one line for each store of this project that has a container.
 store_states() {
@@ -8324,9 +8334,9 @@ report_unready_stores() {
       warn "${svc} was created but never started: something it waits for was not ready, or Docker could not start it"
       warn "(the messages above say which). Fix that, then run the same command again."
     elif [[ "$state" == running && "$health" != none ]]; then
-      warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need longer."
+      warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need more than the $(( STORE_START_SECONDS / 60 )) minutes it gets."
       [[ "$svc" == redis && -n "${_REDIS_AOF_BACKUP:-}" ]] || warn "Nothing was deleted: its data is where it was."
-      warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again."
+      warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again: it carries on from here."
       warn "Its progress (look there for errors too): ${compose} logs -f ${svc}"
     fi
   done < <(store_states)
@@ -8338,39 +8348,56 @@ report_unready_stores() {
     warn "This run tried to repair Redis's append-only log, and that failed. The log as it was is in ${_REDIS_AOF_BACKUP}"
   fi
 }
-# While a start waits: which stores are not healthy after this many seconds. Names and commands only; a log line can
-# hold a secret.
-report_waiting_stores() { # args: seconds
-  local svc state health restarts code compose
+duration_shown() { printf '%dm%02ds' $(( $1 / 60 )) $(( $1 % 60 )); }
+# While a start waits: how long each store that is not healthy has been at it. Names and commands only; a log line can
+# hold a secret. Called again and again by one shell, which remembers what it has said.
+report_waiting_stores() { # args: seconds since the start began
+  local svc state health restarts code compose since took limit
   compose="$(compose_shown)"
+  limit="$(duration_shown "$STORE_START_SECONDS")"
   while read -r svc state health restarts code; do
+    # One that waits for another store has not begun: its time is counted from the last look that found it so.
+    if [[ "$state" == created ]]; then
+      _NOT_STARTED=" ${svc}=$1${_NOT_STARTED-}"
+      continue
+    fi
+    since=0
+    if [[ "${_NOT_STARTED-}" == *" ${svc}="* ]]; then
+      since="${_NOT_STARTED#*" ${svc}="}"
+      since="${since%% *}"
+    fi
+    took=$(( $1 - since ))
     if [[ "$state" == paused ]]; then
       warn "${svc} is paused, and the start waits for it. Resume it: ${compose} unpause ${svc}"
       continue
     fi
     [[ "$health" != healthy ]] || continue
     if [[ "$state" == restarting ]] || (( restarts > 0 )); then
-      warn "${svc} is restarting (restarted ${restarts} times). Its log: ${compose} logs ${svc}"
+      warn "Waiting for ${svc}: it keeps restarting (restarted ${restarts} times, $(duration_shown "$took") so far)."
     elif [[ "$state" == exited || "$state" == dead ]]; then
-      warn "${svc} has stopped (exit code ${code}). Its log: ${compose} logs ${svc}"
-    elif [[ "$state" == running && "$health" != none ]]; then
-      warn "${svc} is not healthy yet, $(( $1 / 60 )) min into this start. Its log: ${compose} logs ${svc}"
+      warn "Waiting for ${svc}: it has stopped (exit code ${code})."
+    elif [[ "$state" != running || "$health" == none ]]; then
+      continue
+    elif (( took < STORE_START_SECONDS )); then
+      warn "Waiting for ${svc}: $(duration_shown "$took") of up to ${limit}"
+    else
+      warn "Waiting for ${svc}: $(duration_shown "$took"), over its ${limit}. The start will fail soon unless it answers."
     fi
+    [[ "${_LOG_SHOWN-}" != *" ${svc} "* ]] || continue
+    _LOG_SHOWN="${_LOG_SHOWN- } ${svc} "
+    info "  Its log: ${compose} logs -f ${svc}"
   done < <(store_states)
 }
 
-# Says, after 2 minutes and then every minute, what a start is still waiting for, until it is told to stop or the
-# script is gone: a background job ignores Ctrl-C, so it looks for the script itself.
+# Says, every 30 seconds, what a start is still waiting for, until it is killed or the script is gone: a background job
+# ignores Ctrl-C, so it looks for the script itself.
 watch_stores() {
-  local after=120 every=60 began=$SECONDS nap="" next
-  trap 'kill "${nap:-}" 2>/dev/null; exit 0' TERM
+  local after=30 every=30 began=$SECONDS next
   trap - EXIT
   set +e
   next=$after
   while kill -0 "$$" 2>/dev/null; do
-    sleep 1 &
-    nap=$!
-    wait "$nap"
+    sleep 1
     (( SECONDS - began >= next )) || continue
     next=$(( next + every ))
     report_waiting_stores $(( SECONDS - began ))
@@ -8378,17 +8405,18 @@ watch_stores() {
 }
 
 # Runs a command that waits for the stores, with the watch beside it. The command's status and output are untouched;
-# the watch writes to stderr. Only with plain progress: on a terminal Compose redraws its own block, which would wipe
-# the lines or be torn by them, and already shows each container it is waiting for and for how long.
+# the watch writes to stderr. Only with plain progress: a display Compose redraws would wipe the lines or be torn by
+# them.
 with_store_watch() { # args: command...
   local watch="" rc=0
-  if [[ "${_PROGRESS[*]-}" == *plain* ]]; then
+  if [[ " $* " == *" --progress plain "* ]]; then
     watch_stores </dev/null >&2 &
     watch=$!
   fi
   "$@" || rc=$?
   if [[ -n "$watch" ]]; then
-    kill "$watch" 2>/dev/null || true
+    # KILL: a job that has only just started still has this script's traps, and any other signal would run them.
+    kill -KILL "$watch" 2>/dev/null || true
     wait "$watch" 2>/dev/null || true
   fi
   return "$rc"

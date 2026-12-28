@@ -517,7 +517,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -544,7 +544,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -576,7 +576,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -637,7 +637,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -862,7 +862,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
 
   # Pull-only helper: ensures the sandbox image exists before pipeshub-ai starts.
   # Release: the release workflow (.github/workflows/release-publish.yml) builds

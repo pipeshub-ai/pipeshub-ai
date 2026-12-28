@@ -125,7 +125,7 @@ x-sandbox-plane-env: &sandbox-plane-env
   # from Docker's default pools (a busy host has none left).
   SANDBOX_OPEN_EGRESS_SUBNETS: ${SANDBOX_OPEN_EGRESS_SUBNETS:-10.212.0.0/16}
 
-# Every store that another service waits to see healthy has `start_period: 600s`. `docker compose up` fails as soon
+# Every store that another service waits to see healthy has `start_period: 240s`. `docker compose up` fails as soon
 # as such a store is called unhealthy, and one that replays its log after a hard stop, or upgrades its files, can need
 # minutes on a slow disk. The first successful check ends the period, so a normal start is no slower; `retries` still
 # decides when a store that fails later is called unhealthy.
@@ -1151,7 +1151,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 6
-      start_period: 600s
+      start_period: 240s
 
   # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
   # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
@@ -1273,7 +1273,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -1354,7 +1354,7 @@ services:
       timeout: 3s
       retries: 10
       # first init and the role setup take time too (see the note on start_period above the services)
-      start_period: 600s
+      start_period: 240s
 
   # Same image, other command. Transaction pooling with the session reset in postgres/pgbouncer.ini.
   pgbouncer:
@@ -1718,7 +1718,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
 
   # Pull-only helper: ensures the sandbox image exists before pipeshub-ai starts.
   # With --build it builds the sandbox image locally from deployment/sandbox/Dockerfile.
@@ -2174,7 +2174,7 @@ services:
       interval: 15s
       timeout: 10s
       retries: 4
-      start_period: 600s
+      start_period: 240s
 
   # ---------------------------------------------------------------------------
   # Graph DB — profile: graph-neo4j  (set DATA_STORE=neo4j)
@@ -2237,7 +2237,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
 
   # Neo4j Community has no roles: every login may do everything. What can be kept apart is the login: a migrator user that is
   # not the app's, so a move to PostgreSQL can end every connection the app holds (dbms.killConnections) and still sign in.
@@ -2419,7 +2419,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-      start_period: 600s
+      start_period: 240s
 
   # ---------------------------------------------------------------------------
   # Message broker — profile: broker-kafka  (set MESSAGE_BROKER=kafka)
@@ -2455,7 +2455,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -2559,7 +2559,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
