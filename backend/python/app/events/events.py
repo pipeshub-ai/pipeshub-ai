@@ -1607,7 +1607,7 @@ class EventProcessor:
         """
         return (
             reads_as_code_file or record_type == RecordTypes.CODE_FILE.value
-            or (is_repository_connector(connector) and route in READ_AS_TEXT_ROUTES)
+            or (is_repository_connector(connector) and (route in READ_AS_TEXT_ROUTES or route is Route.PLAIN_TEXT))
         )
 
     async def _redact_code_secrets(
@@ -1618,7 +1618,8 @@ class EventProcessor:
         ``scanned`` is the pre-dedup judgement of the same text: its redaction is reused, so the file is scanned once.
         None for a file too large to scan: it is not indexed, never indexed unscanned."""
         raw = content.encode("utf-8") if isinstance(content, str) else content
-        if len(raw) > MAX_SCAN_BYTES:
+        # Binary (a NUL in the head, as the scanner checks) is left as it is at any size, not refused as too large.
+        if len(raw) > MAX_SCAN_BYTES and b"\x00" not in raw[:8000]:
             return None
         if scanned is not None and scanned.result is not None and scanned.raw == raw:
             redacted, result = scanned.redacted, scanned.result

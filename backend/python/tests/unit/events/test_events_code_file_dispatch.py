@@ -470,6 +470,33 @@ async def test_a_file_too_large_to_scan_is_not_indexed(monkeypatch: pytest.Monke
     )
 
 
+@pytest.mark.parametrize("name", ["app.cfg", "setup.cfg", "deploy.log"])
+@pytest.mark.parametrize("connector", ["LOCAL REPOSITORY", "GITHUB TEAMS", "GITLAB"])
+def test_a_cfg_or_log_file_of_a_repository_is_scanned(name: str, connector: str) -> None:
+    """Every text route of a repository file is scanned, the one read as capped lines included."""
+    from app.connectors.sources.local_folder.connector import _mime
+
+    ext = name.rsplit(".", 1)[1]
+    dispatch, _, reads_as_code = EventProcessor._read_plan("FILE", _mime(name, ext), ext, name, name, None)
+    assert dispatch is not None and dispatch.route is Route.PLAIN_TEXT  # read as lines: it reaches read_code
+    assert EventProcessor._scans_for_secrets("FILE", reads_as_code_file=reads_as_code, connector=connector,
+                                             route=dispatch.route)
+
+
+@pytest.mark.parametrize(("content", "refused"), [(b"x" * 64, True), (b"\xd0\xcf\x11\xe0\x00\x00" + b"x" * 64, False)],
+                         ids=["text", "binary"])
+async def test_a_binary_file_past_the_scan_cap_is_left_as_it_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch, content: bytes, refused: bool,
+) -> None:
+    """Binary content is not scanned at any size, so the size cap refuses only text."""
+    monkeypatch.setattr(events, "MAX_SCAN_BYTES", 16)
+    ep = MagicMock(update_record_fields=AsyncMock())
+    out = await EventProcessor._redact_code_secrets(ep, {"_key": "rec-1"}, "mail.msg", content)
+    assert (out is None) is refused
+    if not refused:
+        assert out == content
+
+
 @pytest.mark.parametrize("name", ["fixtures.json", "values.yml", "site.css"])
 @pytest.mark.parametrize("service", ["true", "false"])
 async def test_a_repository_json_yaml_or_text_file_stored_as_plain_text_never_reaches_the_parsing_service(name: str, service: str) -> None:

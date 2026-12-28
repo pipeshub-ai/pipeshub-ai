@@ -248,3 +248,31 @@ def test_the_largest_file_a_pushed_repository_takes_is_still_scanned() -> None:
     limit = store.MAX_BODY_BYTES - store.ENVELOPE_BYTES
     body = b"API_TOKEN=Zx81kq0LmP4vT7rW2yN6\n" + b"a" * (limit - 64) + b"\n"
     assert redact_secrets_bytes(body)[1].count == 1
+
+
+def test_a_one_line_token_keeps_the_line_count() -> None:
+    """Only a block that spans lines gets newlines back; a one-line token adds none."""
+    text = "a = 1\nkey = 'AKIAABCDEFGHIJKLMNOP'\nb = 2\n"
+    out = redact_secrets(text).text
+    assert out.count("\n") == text.count("\n") and "AKIA" not in out
+
+
+_JWT = "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0" + ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"
+_OPENAI = "sk-" + "proj-Ab3dEf6hIj9kLm2nOp5q" + "T3BlbkFJ" + "Zz9yXw8vUt7sRq6pOn5m"
+_PGP = ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\nComment: a-b\n\nlQOYBFxyz\n=abcd\n"
+        "-----END PGP " + "PRIVATE KEY BLOCK-----")
+_ENCRYPTED_PEM = ("-----BEGIN RSA " + "PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\nMIIEowIBAAKC\n"
+                  "-----END RSA " + "PRIVATE KEY-----")
+
+
+@pytest.mark.parametrize(("text", "secret", "kind"), [
+    (f"Authorization: Bearer {_JWT}", "eyJzdWIi", "jwt"),
+    (f'{{"id_token":"{_JWT}"}}', "eyJzdWIi", "jwt"),
+    (f"OPENAI_API_KEY={_OPENAI}", "T3BlbkFJ", "openai-key"),
+    (_PGP, "lQOYBFxyz", "private-key"),
+    (_ENCRYPTED_PEM, "MIIEowIBAAKC", "private-key"),
+    ("-----BEGIN RSA " + "PRIVATE KEY-----\nabc\n" + _PEM, "MIIEowIBAAKCAQEA7Yt0aQ", "private-key"),
+])
+def test_the_linear_token_rules_still_find_their_tokens(text: str, secret: str, kind: str) -> None:
+    result = redact_secrets(text)
+    assert secret not in result.text and kind in result.kinds

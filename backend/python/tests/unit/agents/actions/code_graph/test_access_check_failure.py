@@ -58,3 +58,28 @@ async def test_a_readable_record_id_still_resolves() -> None:
     tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": FakeGraphProvider(), "blob_store": object()})
     path, _, error = await tool._anchor_path(CONN, None, "rec-b")
     assert error is None and path == "src/b.py"
+
+
+class _SwallowsUnlessAsked(FakeGraphProvider):
+    """``method`` is down; like the Neo4j, ArangoDB and PostgreSQL stores it logs and answers empty unless asked to raise."""
+
+    def __init__(self, method: str, empty: object) -> None:
+        super().__init__()
+
+        async def down(*_a: object, raise_on_error: bool = False, **_k: object) -> object:
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return empty
+
+        setattr(self, method, down)
+
+
+@pytest.mark.parametrize(("method", "empty"), [("get_file_paths_for_records", {}), ("get_nodes_by_filters", [])],
+                         ids=["path lookup", "connector check"])
+async def test_a_down_lookup_that_answers_empty_unless_asked_to_raise_still_asks_to_try_again(method, empty) -> None:
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": _SwallowsUnlessAsked(method, empty),
+                         "blob_store": object()})
+    path, _, error = await tool._anchor_path(CONN, None, "rec-b")
+    assert path is None
+    assert "not an indexed code file" not in error["error"]
+    assert "try again" in error["error"].lower()

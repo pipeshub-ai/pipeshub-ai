@@ -893,7 +893,7 @@ async def path_for_record(
     lookup raises, for the caller to log and answer "try again".
     """
     file_info = await graph_provider.get_file_paths_for_records(
-        org_id=org_id, record_ids=[record_id]
+        org_id=org_id, record_ids=[record_id], raise_on_error=True
     )
     info = (file_info or {}).get(record_id)
     return info.file_path if info else None
