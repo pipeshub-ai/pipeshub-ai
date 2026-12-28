@@ -189,7 +189,6 @@ from app.schedules.toolset import register_schedules_toolset
 from app.services.featureflag.platform_settings import (
     bind_pinned_stages,
     is_agent_harness_on,
-    is_deep_research_enabled,
     is_scheduled_runs_on,
 )
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
@@ -725,9 +724,6 @@ class PipesHubRuntimeAssembler:
         tuning = policy.tuning()
         # Every Labs flag read of this attempt's task answers from the run's pin (none for a run without one).
         bind_pinned_stages(policy.stages())
-        # Labs ENABLE_DEEP_RESEARCH off: a deep turn runs as react, without deep research (read under the run's pin).
-        if (run.deep or run.deep_research) and not await is_deep_research_enabled(self._services.config_service()):
-            run = run.model_copy(update={"chat_mode": "react", "deep_research": False})
         # As legacy's producer task (main): record headers the tools render show dates in the user's zone.
         from app.utils.time_conversion import set_llm_time_zone
 

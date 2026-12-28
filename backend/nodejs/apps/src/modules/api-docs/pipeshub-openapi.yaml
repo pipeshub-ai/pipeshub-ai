@@ -25508,7 +25508,7 @@ components:
         orphanGraphNodeMinAgeDays: { type: integer, minimum: 1, maximum: 365, default: 7, description: Minimum age in days of an unconnected graph node before it is removed }
         tempDirMaxAgeHours: { type: integer, minimum: 1, maximum: 720, default: 24, description: Hours a temporary directory is kept }
         skillCandidateMaxAgeDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days a skill suggestion nobody acted on is kept }
-        chatRetentionDays: { type: integer, minimum: 7, maximum: 3650, default: 365, description: Days since its last activity after which a chat is deleted (pinned and temporary chats excepted), once the chatRetention task is turned on in tasks (off by default); the deleted chat is then erased after softDeleteGraceDays }
+        chatRetentionDays: { type: integer, minimum: 7, maximum: 3650, default: 365, description: Days since its last activity after which a chat is deleted, shared and project chats included (pinned and temporary chats excepted), once the chatRetention task is turned on in tasks (off by default); the deleted chat is then erased after softDeleteGraceDays }
         fullSyncDelete:
           type: object
           additionalProperties: false
