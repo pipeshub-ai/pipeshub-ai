@@ -217,9 +217,9 @@ class _FixedWorld(GateWorld):
 
     def _random_part(self) -> None:
         self.records.append(self.node(
-            "Record", "r0", orgId=self.ns.org, recordName="r0", externalRecordId="ext-r0", recordType="FILE", origin="CONNECTOR",
-            createdAtTimestamp=TS, virtualRecordId=self._id("v-r0"), isDeleted=False, isPlaceholder=False, isInternal=False,
-            indexingStatus="COMPLETED"))
+            "Record", "r0", orgId=self.ns.org, connectorId=self._id("team-app"), recordName="r0", externalRecordId="ext-r0",
+            recordType="FILE", origin="CONNECTOR", createdAtTimestamp=TS, virtualRecordId=self._id("v-r0"), isDeleted=False,
+            isPlaceholder=False, isInternal=False, indexingStatus="COMPLETED"))
 
 
 async def _load(layer: GraphCheckLayer, world: GateWorld) -> None:
