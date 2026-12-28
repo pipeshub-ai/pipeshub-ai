@@ -112,7 +112,11 @@ const anything: unknown = new Proxy(function stub() {}, {
         ? (hint: string) => (hint === 'string' ? '' : 1_000_000)
         : anything,
   apply: (_target, _self, args: unknown[]) => {
-    if (isHandlerCall(args)) {
+    // A controller handed only the response answers too, so that no route is left waiting.
+    if (args.length === 1 && args[0] instanceof http.ServerResponse) {
+      args[0].statusCode = 299;
+      args[0].end();
+    } else if (isHandlerCall(args)) {
       if (typeof args[2] === 'function') (args[2] as () => void)();
       else (args[1] as express.Response).status(299).end();
     }
@@ -508,7 +512,10 @@ describe('a push token on every Node route', function () {
     for (const route of routes.filter((r) => PUBLIC.includes(r.id))) {
       const without = await probe(route, null);
       const with_ = await probe(route, pushToken(EVERY_OTHER_SCOPE));
-      if (with_ !== without) different.push(`${route.id}: ${without} / ${with_}`);
+      // Two requests that were never answered are not the same answer.
+      if (with_ !== without || typeof without !== 'number') {
+        different.push(`${route.id}: ${without} / ${with_}`);
+      }
     }
     expect(different).to.deep.equal([]);
   });
