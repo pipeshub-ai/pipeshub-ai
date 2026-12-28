@@ -17,6 +17,7 @@ import base64
 import contextlib
 import contextvars
 import copy
+import functools
 import hashlib
 import logging
 import os
@@ -64,7 +65,8 @@ from app.services.messaging.consumer_concurrency import (
 )
 from app.services.messaging.kafka.handlers import record as record_module
 from app.utils import fetch_full_record
-from app.utils.user_errors import RETRIES_EXHAUSTED
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import RETRIES_EXHAUSTED, RETRY_SCHEDULED
 from tests.integration import (
     test_duplicate_copies_found_by_real_search_e2e as real_search,
 )
@@ -101,6 +103,8 @@ OFF_STATUS = ProgressStatus.AUTO_INDEX_OFF.value
 #: What the start of a run writes on its record. The run writes these before it asks whether another record holds the copy, so
 #: they change on a delivery that is handed back too. They are left out of the comparison; every other field must stay as it was.
 STARTED = ("indexingStatus", "parsingStatus", "processingStartedAt", "contentRev", "updatedAtTimestamp")
+#: What the start of a run (its count, when it first stood in line) and the hand-back (why, since when it waits again) write besides.
+WAITS_AGAIN = ("firstQueuedAt", "indexingAttempts", "queuedAtTimestamp", "reason")
 
 
 #: How the file's run on the new content ends. The first five leave the stored copy of the earlier content in place.
@@ -1249,7 +1253,7 @@ async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(
 ) -> None:
     """The second file has looked at the first one's finished copy and holds its guard, and has not named it yet. The first file is saved with
     new content, and its run asks who holds the copy. It gets no answer while the guard is held, so its message is handed back before anything
-    is parsed, written or counted. Then the second file names the copy, and the message handled again gives the first file a copy of its own.
+    is parsed or written, and the consumer counts no attempt. Then the second file names the copy, and the message handled again gives the first file a copy of its own.
     Both runs are the product's; only their order is held."""
     monkeypatch.setenv("INDEXING_RECORD_LEASE_WAIT_SECONDS", "1")
     runs = Runs(world, keep=keep)
@@ -1276,14 +1280,21 @@ async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(
     joining = asyncio.create_task(runs.own_message("waiting"), context=contextvars.copy_context())
     await asyncio.wait_for(looked.wait(), 30)
 
-    parsed = AsyncMock()
+    parsed, record = AsyncMock(), f"{CollectionNames.RECORDS.value}/{world.ids['first']}"
 
     async def stored_now() -> tuple[Any, ...]:
-        """The row of the first file without what the start of a run writes, its copy, and the points."""
+        """The row of the first file without what the start of a run writes, who has access to it, its copy, and the points."""
         row = {k: v for k, v in (await world.stored("first")).items() if k not in STARTED}
         flt = await world.vectors.filter_collection(must={"orgId": world.org})
         points = (await world.vectors.scroll(collection_name=world.collection, scroll_filter=flt, limit=100)).points
-        return row, copy.deepcopy(world.copies), sorted((str(point.id), repr(point.payload)) for point in points)
+        access = [
+            sorted(repr(sorted(edge.items(), key=str)) for edge in await read(raise_on_error=True)) for read in (
+                functools.partial(world.graph.get_edges_to_node, record, CollectionNames.PERMISSION.value),
+                functools.partial(world.graph.get_edges_from_node, record, CollectionNames.INHERIT_PERMISSIONS.value),
+            )
+        ]
+        assert any(access), "somebody has access to the first file"
+        return row, access, copy.deepcopy(world.copies), sorted((str(point.id), repr(point.payload)) for point in points)
 
     async def first_runs() -> None:
         await (runs.own_message("first") if run == "own-message" else runs.reindexed("first", force=run == "force-reindex"))
@@ -1292,17 +1303,24 @@ async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(
     await runs.sync_saves("first", events._hash_for_dedup(runs.content, "FILE", "text/plain"))
     await world.write("first", indexingStatus=ProgressStatus.NOT_STARTED.value)
     runs.moments["parse"] = parsed
-    before = await stored_now()
+    before, sent = await stored_now(), get_epoch_timestamp_in_ms()
+    assert not any(before[0].get(k) for k in WAITS_AGAIN), "the file has not waited in line before"
     try:
         await asyncio.wait_for(first_runs(), 60)
-        after = await stored_now()
+        after, handed_back = await stored_now(), await world.stored("first")
         parsed.assert_not_awaited()
     finally:
         names_it.set()
         await asyncio.wait_for(joining, 60)
     assert _names(runs.raised) == ["VirtualRecordBusy"], "the message is handed back while the second file is attaching"
-    assert isinstance(runs.raised[0], RequeueWithoutAttempt), "and no attempt is counted"
-    assert after == before, "nothing of the first file is changed"
+    assert isinstance(runs.raised[0], RequeueWithoutAttempt), "and the consumer counts no attempt against the message"
+    # The delivery is over, so the row says that the file waits again; a row left in progress would count as a run for good.
+    wait = {k: after[0].pop(k, None) for k in WAITS_AGAIN}
+    assert (handed_back["indexingStatus"], wait["reason"], wait["indexingAttempts"]) == (QUEUED, RETRY_SCHEDULED, 1)
+    assert sent <= wait["firstQueuedAt"] <= wait["queuedAtTimestamp"]
+    for k in WAITS_AGAIN:
+        before[0].pop(k, None)
+    assert after == before, "nothing else of the first file is changed"
     assert (await world.stored("waiting"))["virtualRecordId"] == held, "the second file took the copy"
     points = (await world.holds(held))[1]
     await first_runs()  # the message that was handed back
