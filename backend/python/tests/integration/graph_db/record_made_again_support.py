@@ -276,7 +276,7 @@ async def a_grant_written_meanwhile_stays(graph: Any, drop: Callable[[list[str]]
         try:
             if waits is not None:
                 async with asyncio.timeout(30):
-                    while not clear.done() and not await waits():
+                    while not clear.done() and not await waits():      # noqa: ASYNC110 -- only the database knows when it waits
                         await asyncio.sleep(0.02)
                 assert not clear.done()
                 await graph.commit_transaction(other)
