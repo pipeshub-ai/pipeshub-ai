@@ -1665,9 +1665,11 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     # never reports files deleted since the stored link.
                     self.logger.warning(f"Delta page for user {user_id} had neither a next nor a delta link; keeping the saved checkpoint")
                     break
-                if removal_due and not await self._remove_unlisted_items(user_id, listed) and may_hold:
-                    await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
-                    raise DrivePageIncompleteError("Graph could not say just now whether some items it did not list are gone")
+                if removal_due and not await self._remove_unlisted_items(user_id, listed):
+                    if may_hold:
+                        await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
+                        raise DrivePageIncompleteError("Graph could not say just now whether some items it did not list are gone")
+                    self._pass_over_change()
                 await self.drive_delta_sync_point.update_sync_point(
                     cursor.key,
                     sync_point_data={

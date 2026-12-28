@@ -1164,10 +1164,13 @@ class TestDriveDeltaSync:
     async def test_a_file_graph_never_answers_for_does_not_hold_the_drive_for_ever(self, cloud, tenant, db, checkpoints) -> None:
         _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
         cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(503, "serviceNotAvailable"))
-        for _ in range(5):
+        for _ in range(4):
             await connector.run_sync()
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
 
         assert "f2" in db.records and drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert unread_parts() == 1, "the run that gives up on it says so"
 
     @pytest.mark.parametrize("answer", ["still there", "no answer"])
     async def test_a_fresh_start_keeps_an_unlisted_file_graph_does_not_say_is_gone(self, cloud, tenant, db, checkpoints, answer) -> None:
