@@ -4108,6 +4108,7 @@ const withStoredLabel = (
         labelHistory: undefined,
         consent: undefined,
         consentTo: undefined,
+        threadText: 'unread',
       };
 
 /**
@@ -4126,10 +4127,7 @@ const storedLabelsOf = async (
       ...new Set(rows.map((r) => idOf(r._id) as string)),
     ]);
   } catch {
-    return rows.map((row) => ({
-      ...withStoredLabel(row, undefined),
-      threadText: 'unread' as const,
-    }));
+    return rows.map((row) => withStoredLabel(row, undefined));
   }
   return rows.map((row) =>
     withStoredLabel(row, stored.get(idOf(row._id) as string)),

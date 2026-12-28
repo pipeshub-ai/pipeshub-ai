@@ -418,6 +418,19 @@ describe('the reader check: who may see an answer', () => {
       expect(((await seen(DANA)).rows[0] as { content?: string }).content).to.equal('R says revenue grew.')
     })
 
+    it('an answer the read of the labels leaves out is judged as one that cannot be read', async () => {
+      const [gone, there] = [answer('R says revenue grew.', { cited: [R] }, {}), answer('R says costs fell.', { cited: [R] }, {})]
+      const w = world([there])
+      w.deps.strictLabels = async () => false
+      const seen = async (who: string) =>
+        (await readerView(reader(who), session, [gone, there], { deps: w.deps, member: true, perRecordView: byCited(who), perRecordFor: unlabelledAnswers }))
+      const carol = await seen(CAROL)
+      expect(carol.verdicts.get(String(gone._id))?.verdict).to.equal('unchecked')
+      expect(JSON.stringify(carol.rows)).to.not.include('revenue grew')
+      expect((carol.rows[1] as { content?: string }).content).to.equal('R says costs fell.')
+      expect(((await seen(DANA)).rows[0] as { content?: string }).content).to.equal('R says revenue grew.')
+    })
+
     it('a stale label (text changed behind it) still hides it', async () => {
       const a = answer('Original.', { cited: [R] }, {})
       const carol = await viewOf(CAROL, { ...a, content: 'Changed by a write that bypassed the save.' }, false)
