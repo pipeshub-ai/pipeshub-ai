@@ -575,6 +575,67 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       });
     });
 
+    describe('after an answer a deleted source emptied', () => {
+      const emptiedTurn = (over: Fields = {}): void => {
+        deleted = [CLOSED];
+        closedTurn({ content: '', sourceRemoved: true, ...over });
+      };
+      const olderText = { ...list(OPEN), readCut: true, olderText: true };
+
+      it('one that could not be confirmed stays unconfirmed, and no later list is a way past it', async () => {
+        emptiedTurn();
+        ask();
+        say([], list(), { label: { complete: true, sources: [], memories: ['m1'] }, sourcesRead: list() });
+        ask();
+        say([OPEN], { ...list(), memories: false });
+        expect((await answers(CAROL)).at(-1)).to.not.equal('open');
+        expect(await last()).to.not.equal('open');
+      });
+
+      it("the asker's own that was given older text, with a token limited to some sources, goes with one of someone else before it", async () => {
+        const limited = (): Promise<string[]> =>
+          runWithRequestContext({ rootId: 'r' }, () => {
+            setContextIdentity({ userId: CAROL, orgId: ORG });
+            setContextKnowledgeLimit({ apps: ['app-1'], recordGroups: [], records: [] });
+            return answers(CAROL);
+          });
+        const own = { requestedBy: CAROL, senderId: CAROL };
+        const later = (): void => {
+          ask();
+          say([OPEN], olderText);
+          ask({ authorUserId: CAROL, senderId: CAROL });
+          say([OPEN], olderText, own);
+        };
+        ask();
+        say([OPEN], list());
+        later();
+        expect((await limited()).at(-1), 'nothing emptied').to.equal('open');
+        rows = [];
+        emptiedTurn();
+        later();
+        expect((await limited()).at(-1), 'limited').to.not.equal('open');
+        expect((await answers(CAROL)).at(-1), 'not limited').to.equal('open');
+      });
+
+      it("in a copy, its owner's own that names nothing goes with a listed one of someone else before it", async () => {
+        owner = CAROL;
+        const copied = (said: string): Fields => ({ requestedBy: undefined, copied: true, metadata: { partAuthorId: said } });
+        const turns = (): void => {
+          ask(copied(DANA));
+          add('bot_response', { ...copied(DANA), sourcesRead: list(OPEN) });
+          ask(copied(CAROL));
+          add('bot_response', copied(CAROL));
+        };
+        turns();
+        expect(await answers(CAROL), 'nothing emptied').to.deep.equal(['open', 'open']);
+        rows = [];
+        emptiedTurn(copied(CAROL));
+        turns();
+        const [, theirs, own] = await answers(CAROL);
+        expect([theirs, own]).to.not.include('open');
+      });
+    });
+
     describe("in a chat two people write in, the co-writer's answer that used nothing", () => {
       const byCarol = { senderId: CAROL, requestedBy: CAROL };
       /** Carol's question and its answer, with the list worked out as her run is admitted; as the chat's owner reads it. */

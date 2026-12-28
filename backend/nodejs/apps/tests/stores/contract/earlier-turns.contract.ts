@@ -54,7 +54,7 @@ import { behind, behindGuard, realGuards } from '../../modules/enterprise_search
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { chatsShowingWords } from '../../../src/modules/enterprise_search/utils/shown-matches';
 import { filesReadableThroughChats } from '../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files';
-import { createCompareBranch, FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
+import { compareRowsFor, createCompareBranch, FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 import { inOrg } from '../pg-store-harness';
 
 const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
@@ -98,18 +98,21 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   /** The agent whose runs read them, in chats of its own: only there does a run read as an agent. */
   const AGENT = 'agent-1';
   const ofAgent = { sessionType: 'agent', agentKey: AGENT, conversationSource: 'agent_chat' };
+  /** The records that were deleted: nobody opens them, and the access check says so. */
+  let deleted: string[] = [];
   /** The access check: a person can open the `open` records, the agent every one it `reads`. */
   const access =
     (open: string[], reads: string[] = [CITED, READ, OWN]) =>
     ({ body }: RecordedCall) => {
-      const { agentKey } = body as { agentKey?: string };
+      const { agentKey, recordIds = [] } = body as { agentKey?: string; recordIds?: string[] };
       // The service says which agent it answered for.
-      const accessible = agentKey === undefined ? open : agentKey === AGENT ? reads : [];
-      return { status: 200, body: { ...(agentKey && { agentKey }), accessible, accessibleUrls: [], unmatchedUrls: [] } };
+      const accessible = (agentKey === undefined ? open : agentKey === AGENT ? reads : []).filter((id) => !deleted.includes(id));
+      return { status: 200, body: { ...(agentKey && { agentKey }), accessible, accessibleUrls: [], unmatchedUrls: [], deleted: recordIds.filter((id) => deleted.includes(id)) } };
     };
 
   beforeEach(() => registerAppUpstreams(appConfig));
   afterEach(() => {
+    deleted = [];
     sinon.restore();
     registerUpstreams({});
   });
@@ -644,6 +647,226 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         expect(among(await shownTo(org, eve, made, [OWN, READ])), 'both open').to.deep.equal(['wren']);
         expect(among(await shownTo(org, bob, made, [OWN])), 'its asker').to.deep.equal(['wren']);
       });
+
+    // What the asker, and a reader who could open the record too, see: while it is there, once it is deleted, and once what
+    // was made from it is removed. A `removed` answer is an empty one.
+    for (const [what, cites, fields, asker, reader] of [
+      ['its label alone names', undefined, { ...lists, label: label(READ) }, ['shown', 'shown', 'shown'], ['shown', 'no_access', 'no_access']],
+      ['its run read', undefined, { ...reads(READ), label: label(READ) }, ['shown', 'deleted', 'removed'], ['shown', 'no_access', 'removed']],
+      ['its run read, beside another it cites,', OWN, { ...reads(READ, OWN), label: label(READ, OWN) }, ['shown', 'shown', 'removed'], ['shown', 'no_access', 'removed']],
+      [
+        'an earlier answer it was given used', undefined, { ...lists, sourcesGiven: { ...none, recordIds: [READ] }, label: label(READ) },
+        ['shown', 'no_longer_accessible', 'no_longer_accessible'], ['shown', 'no_access', 'no_access'],
+      ],
+      ['it cites', READ, { ...reads(READ), label: label(READ) }, ['shown', 'deleted', 'removed'], ['shown', 'no_access', 'removed']],
+    ] as const)
+      it(`an answer after a record ${what} is deleted, on the page of who asked and of a reader`, async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const chatFor = async (to?: string): Promise<ToldChat> => {
+          const [, citing] = cites === undefined ? [] : await turn(org, 'wren', cites, true);
+          return chatWith(org, bob, to, {}, [
+            ...turnOf(bob, 'wren', { ...fields, ...(citing && { citations: (citing as { citations?: unknown }).citations }) }),
+            // One that has nothing to do with the record stays, whatever happens to it.
+            ...turnOf(bob, 'dove', { ...reads(OWN), label: label(OWN) }),
+          ]);
+        };
+        const own = await inOrg(org, () => chatFor(), bob);
+        const theirs = await inOrg(org, () => chatFor(ann), bob);
+        const seenBy = async (user: string, chat: ToldChat): Promise<string> => {
+          const [first, other] = await shownTo(org, user, chat, deleted.length > 0 ? [OWN] : [OWN, READ]);
+          expect(other?.content, 'the other answer').to.equal('dove answered');
+          if (first!.content === 'wren answered') return 'shown';
+          expect(JSON.stringify(first)).to.not.include('wren answered');
+          return first!.answerHidden?.reason ?? (first!.content === '' ? 'removed' : first!.content);
+        };
+        const seen: Array<[string, string]> = [];
+        const look = async () => seen.push([await seenBy(bob, own), await seenBy(ann, theirs)]);
+        await look();
+        deleted = [READ];
+        await look();
+        await inOrg(org, async () => {
+          await repo.redactRecordText(org, [READ]);
+          await repo.finishRedaction(org, [READ]);
+        }, bob);
+        await look();
+        expect(seen.map(([first]) => first), 'its asker').to.deep.equal(asker);
+        expect(seen.map(([, second]) => second), 'a reader').to.deep.equal(reader);
+      });
+
+    describe('after an answer a deleted record emptied', () => {
+      const older = { sourcesRead: { ...none, callsCounted: true }, sourcesGiven: { ...none, readCut: true, olderText: true } };
+      /**
+       * `wren` cites the record; `rook` came after it, and says of what it was given what its kind says; `dove` lists all it was
+       * given, and nothing of theirs. Per state, whom of these the asker, a reader with the record and one
+       * without it are shown. `most`: no rule may show more than these once the record is removed; the asker sees exactly these.
+       */
+      const KINDS: Record<string, { wren: object; rook: object; cites?: true; there: string[]; deleted: string[]; most: string[]; removed: string[] }> = {
+        'says nothing, as the first': {
+          wren: {}, rook: {},
+          there: ['wren rook dove', 'wren rook dove', ''], deleted: ['dove', '', ''], most: ['rook dove', 'rook dove', 'rook dove'], removed: ['rook dove', '', ''],
+        },
+        'was given the text of older ones': {
+          wren: reads(READ), rook: older,
+          there: ['wren rook dove', 'wren rook dove', ''], deleted: ['rook dove', '', ''], most: ['rook dove', 'rook dove', 'rook dove'], removed: ['rook dove', '', ''],
+        },
+        'lists that it was given that record': {
+          wren: reads(READ), rook: { ...lists, sourcesGiven: { ...none, recordIds: [READ] } },
+          there: ['wren rook dove', 'wren rook dove', 'dove'], deleted: ['dove', 'dove', 'dove'], most: ['dove', 'dove', 'dove'], removed: ['dove', 'dove', 'dove'],
+        },
+        'lists all it was given, and not that record': {
+          wren: reads(READ), rook: lists,
+          there: ['wren rook dove', 'wren rook dove', 'rook dove'], deleted: ['rook dove', 'rook dove', 'rook dove'],
+          most: ['rook dove', 'rook dove', 'rook dove'], removed: ['rook dove', 'rook dove', 'rook dove'],
+        },
+        'is emptied too': {
+          wren: {}, rook: {}, cites: true,
+          there: ['wren rook dove', 'wren rook dove', ''], deleted: ['dove', '', ''], most: ['dove', 'dove', 'dove'], removed: ['dove', 'dove', 'dove'],
+        },
+      };
+      const citing = (org: string, bob: string): Promise<object> =>
+        inOrg(org, async () => ({ citations: ((await turn(org, 'wren', READ, true))[1] as { citations?: unknown }).citations }), bob);
+      /** Three turns of `bob`'s. */
+      const threeTurns = async (org: string, bob: string, kind: string): Promise<NewMessage[]> => {
+        const { wren, rook, cites } = KINDS[kind]!;
+        return [
+          ...turnOf(bob, 'wren', { ...wren, ...(await citing(org, bob)) }),
+          ...turnOf(bob, 'rook', { ...rook, ...(cites && (await citing(org, bob))) }),
+          ...turnOf(bob, 'dove', lists),
+        ];
+      };
+      /** A chat of `bob`'s that `ann` may read. */
+      const sharedChat = async (org: string, bob: string, ann: string, kind: string): Promise<ToldChat> => {
+        const chat = await chatWith(org, bob, undefined, {}, await threeTurns(org, bob, kind));
+        await shareWith(org, bob, ann, chat);
+        return chat;
+      };
+      const shareWith = (org: string, bob: string, ann: string, chat: ToldChat): Promise<unknown> =>
+        inOrg(org, () => repo.setSharing({ kind: 'chat' }, chat.chatId, { isShared: true, sharedWith: [{ userId: ann, accessLevel: 'read' }], orgId: org } as never), bob);
+      const remove = (org: string, user: string): Promise<unknown> => {
+        deleted = [READ];
+        return inOrg(org, async () => {
+          await repo.redactRecordText(org, [READ]);
+          await repo.finishRedaction(org, [READ]);
+        }, user);
+      };
+      const seen = async (org: string, bob: string, ann: string, chat: ToldChat, limit?: number): Promise<string[]> => {
+        const open = deleted.length > 0 ? [OWN] : [OWN, READ];
+        const names: string[] = [];
+        for (const [user, opens] of [[bob, open], [ann, open], [ann, [OWN]]] as const)
+          names.push(among(await shownTo(org, user, chat, [...opens], limit)).join(' '));
+        return names;
+      };
+
+      for (const [kind, { there, deleted: gone, most, removed }] of Object.entries(KINDS))
+        it(`one that ${kind}: as shown while the record is there, once it is deleted and once it is removed`, async () => {
+          const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+          const chat = await sharedChat(org, bob, ann, kind);
+          expect(await seen(org, bob, ann, chat), 'there').to.deep.equal(there);
+          deleted = [READ];
+          expect(await seen(org, bob, ann, chat), 'deleted').to.deep.equal(gone);
+          // Its removal is asked for and not finished: as deleted, not as removed.
+          await inOrg(org, () => repo.redactRecordText(org, [READ]), bob);
+          const [asker, ...readers] = await seen(org, bob, ann, chat);
+          expect(readers, 'being removed').to.deep.equal(gone.slice(1));
+          expect([gone[0], removed[0]], 'its asker, being removed').to.include(asker);
+          await remove(org, bob);
+          const now = await seen(org, bob, ann, chat);
+          now.forEach((names, i) => expect(most[i]!.split(' '), 'no more than these').to.include.members(names.split(' ').filter(Boolean)));
+          expect(now[0], 'the asker keeps what they had').to.equal(most[0]);
+          expect(now, 'removed').to.deep.equal(removed);
+        });
+
+      for (const [kind, { removed }] of Object.entries(KINDS))
+        for (const how of ASKS)
+          it(`one that ${kind}: a model is given what the page shows whoever asks, ${how}`, async () => {
+            // The chat is `ann`'s since, then `bob`'s own all along; the last turn is whose chat it is.
+            for (const since of ['ann', undefined]) {
+              deleted = [];
+              const org = fx.newId(), bob = fx.newId(), ann = since && fx.newId();
+              const asks = ann ?? bob;
+              const chat = await chatWith(org, bob, ann, {}, await threeTurns(org, bob, kind));
+              const last = await inOrg(org, () => repo.appendMessages(chat.chatId, org, turnOf(asks, 'the last', lists)), asks);
+              const asked = { ...chat, lastAnswer: last.at(-1)!._id };
+              await remove(org, asks);
+              const shown = removed[ann === undefined ? 0 : 1]!;
+              expect(among(await shownTo(org, asks, asked, [OWN])).join(' '), 'the page').to.equal(shown);
+              const model = among(await told(how, org, asks, asked, [OWN]));
+              sinon.restore();
+              expect(model.includes('rook'), ann === undefined ? 'its asker' : 'someone else').to.equal(shown.includes('rook'));
+              if (ann !== undefined) expect(model.join(' ')).to.equal(shown);
+            }
+          });
+
+      for (const how of ASKS)
+        it(`none emptied, after a question of someone else that came with what a thread says: a model is not given a later answer without a list, ${how}`, async () => {
+          for (const isAnswered of [true, false]) {
+            const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+            const threaded = { ...question(formatUntrustedThreadContextQuery('wren asked', ['Bob: threadonly'])), authorUserId: bob } as NewMessage;
+            const chat = await chatWith(org, bob, ann, {}, [threaded, ...(isAnswered ? [turnOf(bob, 'wren', {})[1]!] : []), ...turnOf(bob, 'rook', {})]);
+            const last = await inOrg(org, () => repo.appendMessages(chat.chatId, org, turnOf(ann, 'the last', lists)), ann);
+            const asked = { ...chat, lastAnswer: last.at(-1)!._id };
+            expect(among(await shownTo(org, ann, asked, [OWN])), 'the page').to.deep.equal([]);
+            const model = among(await told(how, org, ann, asked, [OWN]));
+            sinon.restore();
+            expect(model, isAnswered ? 'answered' : 'not answered').to.deep.equal([]);
+          }
+        });
+
+      for (const kind of ['says nothing, as the first', 'was given the text of older ones']) {
+        it(`one that ${kind}: on a page that starts after the emptied one`, async () => {
+          const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+          const chat = await sharedChat(org, bob, ann, kind);
+          await remove(org, bob);
+          expect(await seen(org, bob, ann, chat, 4)).to.deep.equal(KINDS[kind]!.removed);
+        });
+
+        it(`one that ${kind}: in a copy of the chat its asker makes and shares`, async () => {
+          const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+          const chat = await sharedChat(org, bob, ann, kind);
+          await remove(org, bob);
+          const copy = await copied(org, bob, chat);
+          await shareWith(org, bob, ann, copy);
+          const rows = await inOrg(org, () => repo.listMessages(copy.chatId, { orgId: org }), bob);
+          expect(rows[1]!.dto).to.include({ content: '', sourceRemoved: true });
+          expect(await seen(org, bob, ann, copy)).to.deep.equal(KINDS[kind]!.removed);
+        });
+
+        it(`one that ${kind}: where the emptied one was generated again before`, async () => {
+          const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+          const chat = await sharedChat(org, bob, ann, kind);
+          await inOrg(org, async () => {
+            const [, first] = await repo.listMessages(chat.chatId, { orgId: org });
+            const [, again] = turnOf(bob, 'wren', { ...KINDS[kind]!.wren, citations: ((await turn(org, 'wren', READ, true))[1] as { citations?: unknown }).citations });
+            expect(await repo.replaceMessage(first!.dto._id, org, again!)).to.not.equal(null);
+          }, bob);
+          await remove(org, bob);
+          expect(await seen(org, bob, ann, chat)).to.deep.equal(KINDS[kind]!.removed);
+        });
+
+        it(`one that ${kind}: in what Compare copies for the chat's owner, who did not ask it`, async () => {
+          const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+          const [, citing] = await inOrg(org, () => turn(org, 'wren', READ, true), bob);
+          const { wren, rook } = KINDS[kind]!;
+          const chat = await chatWith(org, ann, undefined, {}, [
+            ...turnOf(ann, 'heron', lists),
+            ...[...turnOf(bob, 'wren', { ...wren, citations: (citing as { citations?: unknown }).citations }), ...turnOf(bob, 'rook', rook)].map((row) => ({ ...row, senderId: bob }) as NewMessage),
+          ]);
+          await remove(org, bob);
+          const ai = new FakeAIBackend();
+          ai.install();
+          ai.replyWith(/\/chat\/records\/access/, access([OWN]));
+          const rows = await inOrg(org, async () => {
+            const session = await repo.findHarnessSession(chat.chatId, org);
+            const stored = await repo.listMessages(chat.chatId, { orgId: org, withLabels: true, withCitations: true });
+            return compareRowsFor(session!.session, stored, ann, { userId: ann, orgId: org });
+          }, ann);
+          const answers = rows.map(({ dto }) => dto as unknown as { messageType: string; content: string; foreignTurn?: boolean }).filter((dto) => dto.messageType === 'bot_response');
+          expect(answers[0]!.content).to.equal('heron answered');
+          expect(JSON.stringify(answers)).to.not.include('rook answered');
+          expect(answers[2]!.foreignTurn, 'it stands in its place').to.equal(true);
+        });
+      }
+    });
 
     it('a copy made once that record is removed holds no tool result of it', async () => {
       const org = fx.newId(), bob = fx.newId();
