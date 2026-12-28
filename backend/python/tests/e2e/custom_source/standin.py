@@ -901,7 +901,7 @@ class Standin:
         upload = self.uploads.get(upload_id)
         if not upload or upload["source"] != source_id:
             raise Bad("upload_not_found")
-        known = {"entity": "item", "id": upload["item"], "uploadId": upload_id}
+        known = {"entity": "item", "uploadId": upload_id}
         if upload["ref"]:
             return known | {"result": "ready", "contentRef": upload["ref"]}
         if upload["data"] is None:
@@ -916,7 +916,7 @@ class Standin:
     def abort(self, source_id: str, _source: Json, upload_id: str) -> Json:
         if upload_id in self.uploads and self.uploads[upload_id]["source"] == source_id:
             del self.uploads[upload_id]
-        return {"result": "removing", "uploadId": upload_id}
+        return {"entity": "item", "result": "removing", "uploadId": upload_id}
 
 
 def new_row() -> Json:

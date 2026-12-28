@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from jsonschema import Draft4Validator
 
 import app.edition_config  # noqa: F401
-from app import connectors_main
+from app import connectors_main, edition_services
 from app.api.middlewares import auth as auth_module
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.middlewares.ingest_scope import INGEST_SCOPE
@@ -1071,6 +1071,9 @@ def test_the_description_names_the_routes_with_the_smaller_body() -> None:
 async def test_the_example_of_a_source_has_the_capabilities_of_a_new_one(world: World) -> None:
     get = openapi_spec()["paths"]["/connectors/{connectorId}/ingest"]["get"]
     example = get["responses"]["200"]["content"]["application/json"]["examples"]["new-source"]["value"]
+    # What a source is granted here, not what the other tests give it.
+    granted = await edition_services.custom_source_edition().capabilities(ORG)
+    world.context = replace(world.context, capabilities=granted)
     said, answered = dict(example["capabilities"]), (await world.send("GET")).json()["capabilities"]
     # Whether files can be uploaded depends on the storage service, and there is none here.
     assert said.pop("uploads") is True and answered.pop("uploads") is False

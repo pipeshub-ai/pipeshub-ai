@@ -35476,7 +35476,8 @@ components:
           - group
         id:
           type: string
-          description: Your id. Left out when the entry had none that could be read.
+          description: Your id. Left out when the entry had none that could be read, and by `/uploads/complete` and
+            `/uploads/abort`, which name an upload by `uploadId` only.
         warnings:
           type: array
           items:
@@ -75417,7 +75418,7 @@ paths:
                       attributes: true
                       attributeFilters: false
                       uploads: true
-                      combineAll: true
+                      combineAll: false
                     limits:
                       requestBytes: 8388608
                       requestsInFlight: 4
@@ -76298,7 +76299,6 @@ paths:
                     results:
                     - index: 0
                       entity: item
-                      id: file-501
                       uploadId: up_01
                       result: ready
                       contentRef: cref_a1
@@ -76363,7 +76363,6 @@ paths:
                     results:
                     - index: 0
                       entity: item
-                      id: file-501
                       uploadId: up_01
                       result: removing
         '400':

@@ -19,6 +19,7 @@ from app.connectors.sources.custom_source.upload_storage import CANNOT_STORE
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.storage_documents import StorageUploadError
+from tests.support.openapi_spec import openapi_spec
 from tests.unit.connectors.sources.custom_source.test_router import (
     ORG,
     SOURCE,
@@ -98,6 +99,29 @@ async def test_ask_send_finish(world: World, files: Files) -> None:  # noqa: F81
 
     [again] = await asked(world, one())
     assert (again["result"], again["uploadId"]) == ("ready", waiting["uploadId"]) and "url" not in again
+
+
+async def test_the_published_examples_have_the_keys_of_the_answers(world: World, files: Files) -> None:  # noqa: F811
+    """Somebody who writes a client from the description reads the fields its examples show."""
+    def published(route: str, example: str) -> dict:
+        post = openapi_spec()["paths"]["/connectors/{connectorId}/ingest" + route]["post"]
+        return post["responses"]["200"]["content"]["application/json"]["examples"][example]["value"]
+
+    async def answered(route: str, *uploads: object) -> dict:
+        answer = await world.post(route, {"uploads": list(uploads)})
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    def keys(body: dict) -> tuple[set[str], set[str]]:
+        [result] = body["results"]
+        return set(body), set(result)
+
+    waiting = await answered("/uploads", one())
+    assert keys(published("/uploads", "waiting")) == keys(waiting)
+    [upload] = waiting["results"]
+    files.storage.send(upload["url"], b"hello")
+    assert keys(published("/uploads/complete", "ready")) == keys(await answered("/uploads/complete", upload["uploadId"]))
+    assert keys(published("/uploads/abort", "removing")) == keys(await answered("/uploads/abort", upload["uploadId"]))
 
 
 async def test_the_same_file_asked_twice_is_the_same_upload(world: World, files: Files) -> None:  # noqa: F811
