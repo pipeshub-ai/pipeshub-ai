@@ -48,6 +48,7 @@ interface Account {
 interface Client {
   orgId: unknown;
   name?: string;
+  tokenIdentityUserId?: unknown;
   createdAt?: Date | string;
 }
 
@@ -142,34 +143,6 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
   const bound = async (req: Request): Promise<string[]> =>
     (await source<{ clientIds: string[] }>(req, HttpMethod.GET)).clientIds;
 
-  /** The source's own account. One of the same name that was not made for it is not. */
-  const accountOf = async (
-    connectorId: string,
-    orgId: string,
-  ): Promise<Account | null> => {
-    const account = await deps.findAccount(orgId, slugOf(connectorId));
-    return account?.fullName === accountName(connectorId) ? account : null;
-  };
-
-  /** Makes the account if there is none; a name held by anything else is refused. */
-  const ensureAccount = async (
-    connectorId: string,
-    orgId: string,
-  ): Promise<string> => {
-    const slug = slugOf(connectorId);
-    const held = await deps.findAccount(orgId, slug);
-    if (!held) {
-      return deps.createAccount(orgId, {
-        slug,
-        fullName: accountName(connectorId),
-      });
-    }
-    if (held.fullName !== accountName(connectorId)) {
-      throw new ConflictError(`The name ${slug} is already in use.`);
-    }
-    return held.id;
-  };
-
   const isOfSource = (
     client: Client | null,
     orgId: string,
@@ -192,6 +165,49 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
       }
     }
     return found;
+  };
+
+  /**
+   * Whether the account of the source's name is its own: made for it, or acted as by one of its clients, which only
+   * these routes make. The second holds after an admin renames the account.
+   */
+  const isOwnAccount = async (
+    account: Account,
+    orgId: string,
+    connectorId: string,
+  ): Promise<boolean> =>
+    account.fullName === accountName(connectorId) ||
+    (await clientsOf(orgId, connectorId)).some(
+      ([, client]) => String(client.tokenIdentityUserId) === account.id,
+    );
+
+  const accountOf = async (
+    connectorId: string,
+    orgId: string,
+  ): Promise<Account | null> => {
+    const account = await deps.findAccount(orgId, slugOf(connectorId));
+    return account && (await isOwnAccount(account, orgId, connectorId))
+      ? account
+      : null;
+  };
+
+  /** Makes the account if there is none; a name held by anything else is refused. */
+  const ensureAccount = async (
+    connectorId: string,
+    orgId: string,
+  ): Promise<string> => {
+    const slug = slugOf(connectorId);
+    const held = await deps.findAccount(orgId, slug);
+    if (!held) {
+      return deps.createAccount(orgId, {
+        slug,
+        fullName: accountName(connectorId),
+      });
+    }
+    if (!(await isOwnAccount(held, orgId, connectorId))) {
+      throw new ConflictError(`The name ${slug} is already in use.`);
+    }
+    return held.id;
   };
 
   /** Clients of the source that it does not accept: what a killed process leaves. */
@@ -304,8 +320,9 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
         return;
       }
       (async (): Promise<void> => {
-        await revokeAll(orgId, connectorId, null);
+        // Told before the clients go: they may be what shows that a renamed account is the source's.
         const account = await accountOf(connectorId, orgId);
+        await revokeAll(orgId, connectorId, null);
         if (account) await deps.removeAccount(orgId, account.id);
         res.status(204).end();
       })().catch(next);

@@ -216,6 +216,18 @@ export function describeSourceCredentials(world: SourceWorld): void {
       expect((await liveAccounts(other)).map((a) => a.id)).to.deep.equal([theirs.account]);
     });
 
+    it('keeps the account after an admin renames it, and removes it with the source', async () => {
+      const first = await newKey();
+      await world.inOrg(org, () => accounts.update(org, first.account, { fullName: 'Renamed' }));
+
+      const second = await newKey();
+      expect(second.account).to.equal(first.account);
+      await removeSource();
+
+      for (const key of [first, second]) expect(await works(key)).to.deep.equal(DEAD);
+      expect(await liveAccounts()).to.deep.equal([]);
+    });
+
     it('refuses a service account of that name made by hand, and leaves it', async () => {
       const made = await world.inOrg(org, () => accounts.create(org, { slug: SLUG, fullName: 'Nightly sync' }));
 
