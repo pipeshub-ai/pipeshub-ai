@@ -592,3 +592,30 @@ async def test_another_reader_meets_the_item_while_its_list_waits_to_be_stored(
         await ws.sync()
         assert CAROL not in _people(ws, "f") and not _owed(ws)
         assert PARTNER in _people(ws, "f") or moves
+
+
+@pytest.mark.parametrize("saved", [True, False])
+async def test_the_list_of_a_new_item_counts_only_when_the_item_was_saved(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, saved: bool,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    if not saved:  # rejected by the store: the call returns, without it
+        monkeypatch.setattr(ws.records, "on_new_records", AsyncMock(return_value=[]))
+    await ws.sync()
+    assert ("f" in ws.connector._sharing_read) == saved
+
+
+async def test_of_the_records_handed_over_those_the_store_answers_for_count_by_their_drive_id(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = drives  # noqa: F811
+    for item in ("f", "rejected"):
+        ws.world.add_item(item, f"{item}.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    connector, stored = ws.connector, ws.records.records["f"]  # already stored, as it is: the store answers with it too
+    connector._sharing_read, connector._sharing_not_stored = set(), {"f": "sd-1", "rejected": "sd-1"}
+    monkeypatch.setattr(ws.records, "on_new_records", AsyncMock(return_value=[stored]))
+    await connector._store_new_records([(stored.model_copy(), []), (ws.records.records["rejected"], [])])
+    assert connector._sharing_read == {"f"} and connector._sharing_not_stored == {"rejected": "sd-1"}
+    assert connector._asked_in["f"] == "sd-1"

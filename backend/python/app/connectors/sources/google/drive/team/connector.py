@@ -2717,8 +2717,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             await self._store_new_records(kept)
 
     async def _store_new_records(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
-        await self.data_entities_processor.on_new_records(records)
-        for record, _ in records:
+        saved = await self.data_entities_processor.on_new_records(records)
+        for record in saved or []:  # one left out (rejected, or in the trash) is not stored
             self._note_sharing_stored(record.external_record_id)
 
     def _note_sharing_stored(self, file_id: str) -> None:
