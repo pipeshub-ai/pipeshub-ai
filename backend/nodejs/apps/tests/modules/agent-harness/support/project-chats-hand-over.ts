@@ -470,6 +470,7 @@ export async function expectChatsFollowTheirProject(
     await removeWithPlan(w, service, org, back, second);
     await w.inOrg(org, async () => {
       const removed = await moveProjects(back);
+      expect(await users.noteClosed(org, await users.prepareReturn(org, [back])), 'closed for the graph').to.equal(true);
       expect((await users.restoreByEmails(org, [removed.email!])).map((user) => user._id)).to.deep.equal([back]);
       await passOnWithProjects(removed, service);
     });
