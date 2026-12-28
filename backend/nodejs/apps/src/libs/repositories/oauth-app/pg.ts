@@ -452,10 +452,11 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     allowedScopes: string[];
     knowledgeLimit?: KnowledgeLimit;
     clientSecretEncrypted: string;
+    tokenIdentityUserId?: string;
   } | null> {
     return this.byClient(
       clientId,
-      'allowed_scopes, knowledge_limit, client_secret_encrypted',
+      'allowed_scopes, knowledge_limit, client_secret_encrypted, token_identity_user_id',
       true,
       (r) => ({
         allowedScopes: r.allowed_scopes,
@@ -463,11 +464,15 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
         ...(r.knowledge_limit !== null && {
           knowledgeLimit: r.knowledge_limit,
         }),
+        ...(r.token_identity_user_id !== null && {
+          tokenIdentityUserId: r.token_identity_user_id,
+        }),
       }),
     ) as Promise<{
       allowedScopes: string[];
       knowledgeLimit?: KnowledgeLimit;
       clientSecretEncrypted: string;
+      tokenIdentityUserId?: string;
     } | null>;
   }
 

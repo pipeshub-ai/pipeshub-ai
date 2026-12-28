@@ -43,6 +43,27 @@ def _record_and_org_deletes_do_not_reach_storage(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.fixture(autouse=True)
+def _shared_rate_budget_does_not_reach_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector call takes a token from the process's shared rate budget, which lives in Redis. A unit test gets one
+    that always grants, as the real one does while Redis is down, without dialing it. The real one's outage window is
+    process state: whichever later test came after it closed paid the reconnect, and one that bounds a call at 5 s
+    failed when that took 7 s (test_outlook_sync_behaviour.py, the open attachment). A Redis on the host would also
+    pace the tests. Tests of the budget set their own."""
+    from app.services.rate_budget import budget
+
+    class AlwaysGrants(budget.IRateBudget):
+        async def take(
+            self, account: budget.RateAccount, limits: budget.BudgetLimits, priority: budget.RatePriority
+        ) -> float:
+            return 0.0
+
+        async def pause(self, account: budget.RateAccount, seconds: float) -> None:
+            return None
+
+    monkeypatch.setattr(budget._Process, "budget", AlwaysGrants())
+
+
+@pytest.fixture(autouse=True)
 def _no_neo4j_restart_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """A knowledge-hub listing on Neo4j first reads the server's start time (`_kh_server_restarted`); unit tests script
     and count the statements a client is sent, so the read is off unless a test turns it on."""

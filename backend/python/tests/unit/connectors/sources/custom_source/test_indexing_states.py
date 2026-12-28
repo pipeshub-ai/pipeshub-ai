@@ -60,7 +60,7 @@ async def test_one_page_of_each_status_is_merged_in_id_order_and_cut() -> None:
 def test_the_postgres_index_and_function_hold_these_statuses() -> None:
     # A status missing from either would be read without its index, or refused.
     graph = Path(__file__).resolve().parents[6] / "db/versions/graph"
-    revision = (graph / "0053_unsearchable_record_page.py").read_text(encoding="utf-8")
+    revision = (graph / "0056_unsearchable_record_page.py").read_text(encoding="utf-8")
     function = (graph / "vetted/records_by_status_page.sql").read_text(encoding="utf-8")
     for text, pattern in ((revision, r"\"where\": (.*?)\}"), (function, r"p_status NOT IN \((.*?)\)")):
         assert sorted(re.findall(r"'([A-Z_]{3,})'", re.search(pattern, text, re.S).group(1))) == sorted(UNSEARCHABLE_STATUSES)

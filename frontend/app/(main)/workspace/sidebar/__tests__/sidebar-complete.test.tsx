@@ -99,7 +99,7 @@ const ADMIN_WORKSPACE = [
   '/workspace/general', '/workspace/labs', '/workspace/users', '/workspace/teams',
   '/workspace/groups', '/workspace/tenants', '/workspace/enterprise/scim',
   '/workspace/ai-models', ...FLAGGED.ai, '/workspace/prompts', '/workspace/web-search',
-  '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots',
+  '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots', '/workspace/enterprise/webhooks',
   '/workspace/authentication', '/workspace/service-accounts', '/workspace/mcp-access',
   '/workspace/enterprise/audit-logs', '/workspace/enterprise/agent-activity',
   '/workspace/license', '/workspace/mail', '/workspace/storage', '/workspace/services',

@@ -101,7 +101,7 @@ tags:
 
       **Who can see which apps**
       - **Members** see and manage only OAuth apps **they created** (`createdBy`). Other members' apps are hidden (not listed; individual operations return not found).
-      - **Org admins** see every OAuth app of their organization (internal and dynamically registered clients excepted), with its creator, and may view, suspend, activate or delete any of them and list or revoke its tokens. Changing an app (`PUT /oauth-clients/{appId}`, `regenerate-secret`, `token-identity`) stays with its creator; an admin gets `404` on someone else's app there, as a member does.
+      - **Org admins** see every OAuth app of their organization (internal and dynamically registered clients excepted), with its creator, and may view, suspend, activate or delete any of them and list or revoke its tokens. An admin may also choose the service account an app's tokens act as (`token-identity`). Changing the app itself (`PUT /oauth-clients/{appId}`, `regenerate-secret`) stays with its creator; an admin gets `404` on someone else's app there, as a member does.
       - **Deleting a user** hands the apps they created to the admin who deleted them, so other people's connections keep working. An app whose own `client_credentials` tokens act as that user (no service account named) is deleted instead, with its tokens.
 
       **Session only**
@@ -13883,8 +13883,20 @@ components:
                 leave out. Page with `hasNext` and `nextCursor`; don't use `totalItems` or
                 `totalPages` to detect the end. Items counted another way, and totals across
                 connectors, are added on top, so a capped total can exceed 10,000. The counts
-                by type add up to `totalItems`. Absent on older servers, which count exactly:
+                by type add up to `totalItems`. When `exactTotalAvailable` is `true`, the
+                exact number can be asked for. Absent on older servers, which count exactly:
                 treat a missing value as `false`.
+            exactTotalAvailable:
+              type: boolean
+              description: |
+                `true` when `totalItems` is a quick count that may not be exact and every
+                item can be counted on request: send the listing's first request again (its
+                own filters, without `cursor` and `page`), with `include=exactTotal` and
+                `limit=1`. That can take a few seconds, so show the
+                page first. Its answer can still have `totalCapped` set, for example while
+                a source is syncing. `false` while Exact Totals in All Records is off in Labs
+                (`ENABLE_KH_EXACT_TOTALS`, the default). Absent on older servers: treat a
+                missing value as `false`.
             totalPages:
               type: integer
               nullable: true
@@ -25279,6 +25291,7 @@ components:
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
             - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+            - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000; `totalCapped` still marks a total that may not be exact, as while a long count runs or a source is syncing (PostgreSQL only; default: false)
             - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
           example:
             ENABLE_BETA_CONNECTORS: false
@@ -26226,6 +26239,7 @@ components:
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
+            ENABLE_KH_EXACT_TOTALS,
             KNOWLEDGE_GRAPH_RECORD_QUERY, ENABLE_KNOWLEDGE_GRAPH_VIEW.
             ENABLE_BETA_CONNECTORS is hidden and never listed here.
           example: "ENABLE_MCP"
@@ -42194,7 +42208,9 @@ paths:
           description: >-
             The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
             whether it allows `client_credentials`, changed after this request read it (another
-            edit saved first). Nothing was saved. Reload the app and save again.
+            edit saved first). Also returned when the request adds `client_credentials` and the
+            service account the app acts as changed meanwhile. Nothing was saved. Reload the app
+            and save again.
           content:
             application/json:
               schema:
@@ -48467,9 +48483,12 @@ paths:
         application visible to nobody, since no person can sign in as a
         service account.
 
-        Only the application's creator, who must also be an administrator, may
-        call this. An administrator gets `404` for an application someone else
-        created.
+        Only an administrator may call this. Choosing a service account works
+        for any application of the organization that an administrator can
+        open, whether or not the caller created it. Passing `null`
+        works only on an application the caller
+        created (`404` otherwise). An application of another organization is
+        `404`.
       operationId: setOAuthAppTokenIdentity
       security:
         - bearerAuth: []
@@ -48544,7 +48563,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: No such application created by the caller, or no such service account in this organisation
+          description: No such application in this organisation, or no such service account in it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            Whether the application allows `client_credentials` changed after this request read
+            it (another edit saved first). Nothing was saved. Reload the application and save again.
           content:
             application/json:
               schema:
@@ -60736,6 +60763,9 @@ paths:
         - `counts` — adds a `counts` summary broken down by node type
         - `breadcrumbs` — adds the breadcrumb trail (empty at root level)
         - `permissions` — adds the caller's permission flags
+        - `exactTotal` — counts every item, where `pagination.exactTotalAvailable`
+          says that is possible, instead of answering a quick count. If that takes too
+          long or a source is syncing, `pagination.totalCapped` is still `true`
 
         **A connected app with a limit**
 
@@ -61011,7 +61041,7 @@ paths:
             An unknown value is answered `400` ("Invalid include value(s): ...").
             Maximum 100 items.
 
-            Valid values: `breadcrumbs`, `counts`, `availableFilters`, `permissions`
+            Valid values: `breadcrumbs`, `counts`, `availableFilters`, `permissions`, `exactTotal`
           schema:
             type: string
           example: availableFilters,counts
@@ -61593,7 +61623,7 @@ paths:
             An unknown value is answered `400` ("Invalid include value(s): ...").
             Maximum 100 items.
 
-            Valid values: `breadcrumbs`, `counts`, `availableFilters`, `permissions`
+            Valid values: `breadcrumbs`, `counts`, `availableFilters`, `permissions`, `exactTotal`
           schema:
             type: string
           example: "breadcrumbs,availableFilters"
@@ -99569,6 +99599,7 @@ paths:
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
         - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+        - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000; `totalCapped` still marks a total that may not be exact, as while a long count runs or a source is syncing (PostgreSQL only; default: false)
         - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.

@@ -58,10 +58,10 @@ def ensure_index(conn: Connection, qname: str, ddl: str) -> None:
         raise RuntimeError(f"index {qname} is not valid after the build")
 
 
-def ensure_partitioned_index(conn: Connection, table: str, name: str, cols: str, *, unique: bool = False, where: str = "", blocking: bool = False, using: str = "") -> None:
+def ensure_partitioned_index(conn: Connection, table: str, name: str, cols: str, *, unique: bool = False, where: str = "", blocking: bool = False, using: str = "", include: str = "") -> None:
     """Index a partitioned table without blocking writers: ``ON ONLY`` the parent, a concurrent build
     per leaf, then ATTACH. Handles nested trees (an intermediate partitioned table gets its own
-    ``ON ONLY`` index). ``where`` makes the index partial (a literal predicate written in the revision). ``blocking`` builds each leaf with a
+    ``ON ONLY`` index). ``where`` makes the index partial (a literal predicate written in the revision), ``include`` names the columns kept beside its key. ``blocking`` builds each leaf with a
     plain CREATE INDEX instead (writers wait for the build): for a revision of an upgrade that runs as one transaction, where a concurrent build is refused.
     ``using`` names the access method (``gin``); default btree. Idempotent: a valid index of that name is left alone without a statement on the
     table (``CREATE INDEX IF NOT EXISTS`` takes the table's lock before it finds the name, and in a revision that lock lasts to the commit)."""
@@ -70,7 +70,8 @@ def ensure_partitioned_index(conn: Connection, table: str, name: str, cols: str,
     _ident(using or "btree")
     if _index_valid(conn, f"{schema}.{name}"):
         return
-    _build(conn, table, schema, name, cols, "UNIQUE " if unique else "", f" WHERE {where}" if where else "", blocking=blocking, using=f"USING {using} " if using else "")
+    tail = (f" INCLUDE ({include})" if include else "") + (f" WHERE {where}" if where else "")
+    _build(conn, table, schema, name, cols, "UNIQUE " if unique else "", tail, blocking=blocking, using=f"USING {using} " if using else "")
 
 
 def _build(conn: Connection, table: str, schema: str, idx: str, cols: str, u: str, w: str = "", *, blocking: bool = False, using: str = "") -> None:
@@ -105,6 +106,15 @@ def _build(conn: Connection, table: str, schema: str, idx: str, cols: str, u: st
         elif _index_valid(conn, f"{schema}.{idx}") is False or not (
                 conn.exec_driver_sql("SELECT pg_relation_size(%s::regclass) = 0", (table,)).scalar() and _retry(conn, lambda: _plain_if_empty(conn, table, plain))):
             ensure_index(conn, f"{schema}.{idx}", f"CREATE {u}INDEX CONCURRENTLY {idx} ON {table} {using}({cols}){w}")
+
+
+def set_distinct(conn: Connection, table: str, ratios: dict[str, float | None]) -> None:
+    """Tell the planner the share of different values that columns of a partitioned table hold (``n_distinct``, below 0: a ratio of the rows; None takes it back), on every level of
+    it: a partitioned level's own statistics are the inherited ones. Read by the next ANALYZE of those columns."""
+    for rel, leaf in conn.exec_driver_sql("SELECT relid::regclass::text, isleaf FROM pg_partition_tree(%s::regclass)", (_ident(table),)).all():
+        option = "n_distinct" if leaf else "n_distinct_inherited"
+        conn.exec_driver_sql(f"ALTER TABLE {rel} " + ", ".join(
+            f"ALTER COLUMN {_ident(c)} " + (f"RESET ({option})" if r is None else f"SET ({option} = {float(r)})") for c, r in ratios.items()))
 
 
 def _plain_if_empty(conn: Connection, table: str, plain: str) -> bool:

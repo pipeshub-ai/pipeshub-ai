@@ -2950,6 +2950,15 @@
           "noManualWork": "Se acabó invitar y quitar usuarios a mano"
         }
       },
+      "webhooks": {
+        "heading": "Los webhooks están disponibles en Enterprise Edition",
+        "message": "Envíe los eventos del espacio de trabajo a sus propios sistemas en cuanto ocurren.",
+        "benefits": {
+          "endpoints": "Envíe eventos a cualquier endpoint HTTPS",
+          "events": "Elija qué eventos recibe cada webhook",
+          "delivery": "Cargas firmadas, con reintentos y registro de entregas"
+        }
+      },
       "auditLogs": {
         "heading": "Los registros de auditoría están disponibles en Enterprise Edition",
         "message": "Vea quién hizo qué en su espacio de trabajo y cuándo.",
@@ -3103,6 +3112,10 @@
           "scim": {
             "name": "Aprovisionamiento SCIM",
             "description": "Automatice el aprovisionamiento y desaprovisionamiento de usuarios desde Okta o Microsoft Entra ID."
+          },
+          "webhooks": {
+            "name": "Webhooks",
+            "description": "Envíe los eventos del espacio de trabajo a sus propios sistemas en cuanto ocurren."
           },
           "collaborativeChat": {
             "name": "Chat colaborativo",
@@ -3272,6 +3285,7 @@
         "saveDisabledInvalid": "Corrige los errores de validación antes de guardar.",
         "tabAdvanced": "Advanced",
         "creatorOnlyNotice": "Solo quien creó esta aplicación puede cambiarla. Aún puede suspenderla o eliminarla en Avanzado.",
+        "creatorOnlyNoticeAccount": "Solo quien creó esta aplicación puede editarla. Aún puede elegir su cuenta de servicio, y suspenderla o eliminarla en Avanzado.",
         "aboutHeading": "About",
         "aboutHelper": "Usa este ID de cliente en tus flujos de OAuth.",
         "copyClientIdAria": "Copiar ID de cliente",
@@ -3343,6 +3357,7 @@
         "identityAdminOnly": "Solo un administrador puede asignar una cuenta de servicio a esta aplicación. Pídaselo a uno.",
         "identityBindAction": "Usar esta cuenta",
         "identityBindRevokes": "Esto revoca los tokens que la aplicación ya emitió. Todo lo que los use necesitará uno nuevo.",
+        "identityBindHolder": "A partir de entonces, quien tenga el secreto del cliente de esta aplicación actuará como la cuenta que elija.",
         "identityBound": "La aplicación ahora actúa como esa cuenta de servicio.",
         "identityBindFailed": "No se pudo cambiar la cuenta de servicio. Inténtelo de nuevo en un momento."
       },
@@ -3926,6 +3941,7 @@
         "users": "Usuarios",
         "groups": "Grupos",
         "scim": "SCIM",
+        "webhooks": "Webhooks",
         "auditLogs": "Registros de auditoría",
         "usage": "Uso y facturación",
         "teams": "Equipos",

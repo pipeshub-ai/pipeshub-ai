@@ -2887,6 +2887,15 @@
           "noManualWork": "Kein manuelles Einladen und Entfernen von Benutzern mehr"
         }
       },
+      "webhooks": {
+        "heading": "Webhooks sind in der Enterprise Edition verfügbar",
+        "message": "Senden Sie Ereignisse aus Ihrem Arbeitsbereich in Echtzeit an Ihre eigenen Systeme.",
+        "benefits": {
+          "endpoints": "Ereignisse an jeden HTTPS-Endpunkt senden",
+          "events": "Für jeden Webhook festlegen, welche Ereignisse er erhält",
+          "delivery": "Signierte Payloads, mit Wiederholungen und Zustellprotokoll"
+        }
+      },
       "auditLogs": {
         "heading": "Audit-Protokolle sind in der Enterprise Edition verfügbar",
         "message": "Sehen Sie, wer in Ihrem Workspace was getan hat und wann.",
@@ -3040,6 +3049,10 @@
           "scim": {
             "name": "SCIM-Bereitstellung",
             "description": "Benutzer automatisch aus Okta oder Microsoft Entra ID provisionieren und deprovisionieren."
+          },
+          "webhooks": {
+            "name": "Webhooks",
+            "description": "Senden Sie Ereignisse aus Ihrem Arbeitsbereich in Echtzeit an Ihre eigenen Systeme."
           },
           "collaborativeChat": {
             "name": "Gemeinsamer Chat",
@@ -3209,6 +3222,7 @@
         "saveDisabledInvalid": "Bitte beheben Sie die Validierungsfehler vor dem Speichern.",
         "tabAdvanced": "Erweitert",
         "creatorOnlyNotice": "Nur die Person, die diese App erstellt hat, kann sie ändern. Unter „Erweitert“ können Sie sie weiterhin sperren oder löschen.",
+        "creatorOnlyNoticeAccount": "Nur die Person, die diese App erstellt hat, kann sie bearbeiten. Sie können weiterhin ihr Dienstkonto wählen und sie unter „Erweitert“ sperren oder löschen.",
         "aboutHeading": "Info",
         "aboutHelper": "Verwenden Sie diese Client-ID in Ihren OAuth-Abläufen.",
         "copyClientIdAria": "Client-ID kopieren",
@@ -3280,6 +3294,7 @@
         "identityAdminOnly": "Nur ein Administrator kann dieser Anwendung ein Dienstkonto zuweisen. Bitten Sie einen darum.",
         "identityBindAction": "Dieses Konto verwenden",
         "identityBindRevokes": "Dies widerruft die bereits ausgestellten Tokens der Anwendung. Alles, was sie verwendet, benötigt ein neues.",
+        "identityBindHolder": "Von da an handelt jede Person, die das Client-Geheimnis dieser Anwendung besitzt, als das gewählte Konto.",
         "identityBound": "Die Anwendung handelt jetzt im Namen dieses Dienstkontos.",
         "identityBindFailed": "Das Dienstkonto konnte nicht geändert werden. Versuchen Sie es gleich noch einmal."
       },
@@ -3869,6 +3884,7 @@
         "users": "Benutzer",
         "groups": "Gruppen",
         "scim": "SCIM",
+        "webhooks": "Webhooks",
         "auditLogs": "Audit-Logs",
         "usage": "Nutzung & Abrechnung",
         "teams": "Teams",

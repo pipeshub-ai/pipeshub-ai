@@ -11,12 +11,15 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import random
+import re
 from typing import TYPE_CHECKING
 
 import pytest
 
+from app.core.db import Tx
 from app.services.graph_db.postgres import entity_access
 from app.services.graph_db.postgres.permissions import _CTX_RANK, _DETAIL_RANK
+from tests.support import plan_gate
 
 from .test_access import w as w
 from .test_entity_access import done, entity_world, ref
@@ -181,6 +184,36 @@ async def test_a_record_that_needs_its_own_grant_takes_its_role_from_its_own_gra
     batch = await w.p._q(lambda tx: w.p._roles_on(tx, w.org, "u", "records", ids, _CTX_RANK), None)
     assert batch == await w.p._q(lambda tx: _per_record(w, tx, "u", ids, _CTX_RANK), None)
     assert {k: v[0] for k, v in batch.items()} == {"open": "OWNER", "pag": "READER", "res": "READER"}
+
+
+async def test_a_role_read_looks_a_shared_grant_up_by_the_record_asked_about(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An organisation and a team can share millions of records. Whatever the planner expects (here, that loops and whole tables cost too much), the grant of either is
+    looked up by the record asked about. As plain joins, the plan read every record the two share, once per record asked about."""
+    await w.nodes("users", {"_key": "u", "userId": "uid-u"})
+    await w.nodes("organizations", {"_key": "o1"})
+    await w.nodes("teams", {"_key": "t0"})
+    await w.nodes("apps", {"_key": "a1", "type": "CONNECTOR"})
+    await w.nodes("records", *({"_key": k, "connectorId": "a1", "recordName": k} for k in ("r1", "r2")))
+    await w.edge("belongsTo", ("users", "u"), ("organizations", "o1"), entityType="ORGANIZATION")
+    await w.edge("permission", ("users", "u"), ("teams", "t0"), type="USER", role="READER")
+    await w.edge("permission", ("organizations", "o1"), ("records", "r1"), type="ORG", role="READER")
+    await w.edge("permission", ("teams", "t0"), ("records", "r2"), type="TEAM", role="WRITER")
+    plans: list[str] = []
+    real = Tx.fetch
+
+    async def fetch(self: Tx, sql: str, *args: object) -> list:
+        if "pipeshub:graph.node_roles" in sql:
+            await self._con.execute("SET LOCAL enable_nestloop = off; SET LOCAL enable_seqscan = off")
+            plans.append(await self._con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))
+        return await real(self, sql, *args)
+    monkeypatch.setattr(Tx, "fetch", fetch)
+    ids = ["r1", "r2"]
+    one = await w.p._q(lambda tx: _per_record(w, tx, "u", ids, _CTX_RANK), None)
+    assert one == await w.p._q(lambda tx: w.p._roles_on(tx, w.org, "u", "records", ids, _CTX_RANK), None) and {i: r[0] for i, r in one.items() if r} == {"r1": "READER", "r2": "WRITER"}
+    assert len(plans) == 3          # one per record, and one for both
+    for plan in plans:
+        shared = [n for n in plan_gate.scans(plan, "edges") if re.search(r"from_coll = '(organizations|teams)'", f"{plan_gate.bounds(n)} {n.get('Filter')}")]
+        assert len(shared) == 2 and all(plan_gate.keyed(n, r"\bto_id = ") for n in shared), [plan_gate.bounds(n) for n in shared]
 
 
 class _ChangesAfterEachStatement:

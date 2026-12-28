@@ -3035,6 +3035,15 @@
           "noManualWork": "Žádné ruční zvaní a odebírání uživatelů"
         }
       },
+      "webhooks": {
+        "heading": "Webhooky jsou k dispozici v edici Enterprise",
+        "message": "Posílejte události z pracovního prostoru do vlastních systémů hned, jak nastanou.",
+        "benefits": {
+          "endpoints": "Události na libovolný koncový bod HTTPS",
+          "events": "U každého webhooku vyberete, které události dostává",
+          "delivery": "Podepsaná data, opakované pokusy a záznam doručení"
+        }
+      },
       "auditLogs": {
         "heading": "Protokoly auditu jsou k dispozici v edici Enterprise",
         "message": "Podívejte se, kdo co ve vašem pracovním prostoru udělal a kdy.",
@@ -3188,6 +3197,10 @@
           "scim": {
             "name": "Zřizování SCIM",
             "description": "Automatické zřizování a rušení uživatelů z Okta nebo Microsoft Entra ID."
+          },
+          "webhooks": {
+            "name": "Webhooky",
+            "description": "Posílejte události z pracovního prostoru do vlastních systémů hned, jak nastanou."
           },
           "collaborativeChat": {
             "name": "Společný chat",
@@ -3357,6 +3370,7 @@
         "saveDisabledInvalid": "Před uložením opravte chyby validace.",
         "tabAdvanced": "Pokročilé",
         "creatorOnlyNotice": "Tuto aplikaci může změnit jen ten, kdo ji vytvořil. V části Pokročilé ji můžete pozastavit nebo smazat.",
+        "creatorOnlyNoticeAccount": "Tuto aplikaci může upravit jen ten, kdo ji vytvořil. Stále můžete vybrat její servisní účet a v části Pokročilé ji pozastavit nebo smazat.",
         "aboutHeading": "O aplikaci",
         "aboutHelper": "Toto Client ID použijte ve svých OAuth tocích.",
         "copyClientIdAria": "Kopírovat Client ID",
@@ -3428,6 +3442,7 @@
         "identityAdminOnly": "Servisní účet může této aplikaci přiřadit pouze správce. Požádejte o to některého z nich.",
         "identityBindAction": "Použít tento účet",
         "identityBindRevokes": "Tím se zneplatní tokeny, které aplikace již vydala. Vše, co je používá, bude potřebovat nový.",
+        "identityBindHolder": "Od té chvíle kdokoli, kdo má tajný klíč klienta této aplikace, vystupuje jako vybraný účet.",
         "identityBound": "Aplikace nyní jedná jménem tohoto servisního účtu.",
         "identityBindFailed": "Servisní účet se nepodařilo změnit. Zkuste to prosím za chvíli znovu."
       },
@@ -4119,6 +4134,7 @@
         "users": "Uživatelé",
         "groups": "Skupiny",
         "scim": "SCIM",
+        "webhooks": "Webhooky",
         "auditLogs": "Protokoly auditu",
         "usage": "Využití a fakturace",
         "teams": "Týmy",
