@@ -745,7 +745,10 @@ async def test_names_are_compared_ahead_of_indexing_and_a_caller_that_gives_up_l
 
     import httpx
 
-    from app.config.constants.ai_models import EMBEDDING_PRIORITY_HEADER, EMBEDDING_PRIORITY_QUERY
+    from app.config.constants.ai_models import (
+        EMBEDDING_PRIORITY_HEADER,
+        EMBEDDING_PRIORITY_QUERY,
+    )
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
     from app.utils.embedding_server_client import EmbeddingServerEmbeddings
     from app.utils.query_instruction import instruct_query
