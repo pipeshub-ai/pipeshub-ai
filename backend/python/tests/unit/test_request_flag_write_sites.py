@@ -258,7 +258,7 @@ ALLOWED: dict[tuple[str, str, str, str, str], tuple[int, str]] = {
         1,
         'a connector that cannot run is owed nothing',
     ),
-    ('connectors/services/event_service.py', 'pendingResync', '_handle_delete', 'clear', 'blind'): (
+    ('connectors/services/event_service.py', 'pendingResync', '_stop_work_on', 'clear', 'blind'): (
         1,
         'the connector is being deleted',
     ),

@@ -18,5 +18,6 @@ describe('defaultNotificationExtension', () => {
     expect(result.current.extraAction(n)).toBeNull();
     renderHook(() => defaultNotificationExtension.useSocketEffects({ isHydrated: true, isAuthenticated: true, accessToken: 't' }));
     expect(defaultNotificationExtension.onSocketConnect()).toBeUndefined();
+    expect(defaultNotificationExtension.onForceLogout('This account is disabled')).toBeUndefined();
   });
 });

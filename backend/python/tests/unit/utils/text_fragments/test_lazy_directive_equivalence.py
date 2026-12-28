@@ -62,7 +62,7 @@ def _eager_segment(block: str) -> SegmentedBlock | None:
             units.extend(_eager_units_of_token(token, token_start))
     if not units:
         return None
-    return SegmentedBlock(text=block, units=tuple(units), alnum_count=sum(1 for ch in block if ch.isalnum()))
+    return SegmentedBlock(text=block, units=tuple(units))
 
 
 def _eager_directive(snippet: str, source_format: SourceFormat | None) -> TextDirective | None:
@@ -108,6 +108,9 @@ _CASES = [
     "été café ​zero­soft naïve\n\nZürich … München",
     "x" * 5 + " " + "_" * 3 + " snake_case_word __init__ a-b-c",
     "first ... second … third\r\nfourth fifth",
+    "Long block (one line), ends with enough words: " + "each stage logs its own report; " * 12 + "and ends here!",
+    "x" * 100 + " one two " + "middle words of the block " * 12 + "last " + "y" * 100,
+    "東京は大きな都市です。 lead words " + "日本語のテキスト and more " * 20 + "終わりの言葉です。",
 ]
 
 

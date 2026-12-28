@@ -798,7 +798,7 @@ class TestSelectedNodes:
 
 
 class TestTotalsUnderPeople:
-    async def _list(self, person: str | None, total: int) -> str:
+    async def _list(self, person: str | None, total: int, page: int = 1) -> str:
         state = _kg_state(person)
         with patch(
             "app.connectors.sources.localKB.handlers.knowledge_hub_service.KnowledgeHubService.get_nodes",
@@ -807,7 +807,7 @@ class TestTotalsUnderPeople:
                 for node_id in (DOM_REC, ROB_REC)
             ])),
         ):
-            ok, text = await KnowledgeGraph(state=state).list_files()
+            ok, text = await KnowledgeGraph(state=state).list_files(page=page)
         assert ok, text
         return text
 
@@ -820,8 +820,9 @@ class TestTotalsUnderPeople:
         text = await self._list(None, total=40)
         assert "38 more items" in text
 
-    async def test_list_files_on_the_last_page_offers_no_more(self) -> None:
-        text = await self._list(DOMINIC, total=2)
+    @pytest.mark.parametrize(("total", "page"), [(2, 1), (22, 2)])
+    async def test_list_files_on_the_last_page_offers_no_more(self, total: int, page: int) -> None:
+        text = await self._list(DOMINIC, total=total, page=page)
         assert "Later pages" not in text and "more items" not in text
 
     def _view(self, *, rows_filtered: bool, rows: list[str]) -> NavigationView:

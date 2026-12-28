@@ -40,7 +40,16 @@ CASES = [
     ("SELECT set_config('jit', 'off', true), set_config('statement_timeout', $1, true)", None, False, False, None, "untagged", True),
     ("SET LOCAL statement_timeout = 9000", None, False, False, None, "untagged", True),
     ("SELECT set_config($1, $2, true)", REBIND, False, False, None, "untagged", False),
+    ("/* pipeshub:kg.seek_on */ SELECT set_config('enable_sort', 'off', true)", None, False, False, None, "kg.seek_on", False),
+    ("SET LOCAL enable_sort TO DEFAULT", None, False, False, None, "untagged", False),
+    ("SELECT pg_advisory_xact_lock($1)", None, False, False, None, "untagged", False),
+    ("SELECT 'savepoint', offset_ FROM graph.nodes /* advisory */ WHERE setting = $1", None, False, True, None, "untagged", False),
 ]
+# what may leave something in the transaction, so no other unit goes on in it (app.core.db.lane)
+LEAVES = {"SELECT set_config('app.org_id', $1, true)", "SELECT set_config('role', 'x', true)", "SAVEPOINT s", "SET LOCAL enable_sort TO DEFAULT",
+          "/* pipeshub:kg.seek_on */ SELECT set_config('enable_sort', 'off', true)", "SELECT pg_advisory_xact_lock($1)",
+          "/* pipeshub:p.t */ SELECT set_config('statement_timeout', '10s', true)", "SET LOCAL statement_timeout = 9000", "SELECT set_config($1, $2, true)",
+          "SELECT set_config('jit', 'off', true), set_config('statement_timeout', $1, true)"}
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +63,7 @@ def _empty_text_memo() -> Iterator[None]:
 @pytest.mark.parametrize(("sql", "refusal", "graph_dml", "on_graph", "writes", "site", "may_set_limit"), CASES)
 def test_the_kept_answer_is_the_judged_one(sql: str, refusal: str | None, graph_dml: bool, on_graph: bool, writes: bool | None, site: str,
                                               may_set_limit: bool) -> None:
-    want = uow._Text(refusal, graph_dml, on_graph, writes, site, may_set_limit)
+    want = uow._Text(refusal, graph_dml, on_graph, writes, site, sql in LEAVES, may_set_limit)
     assert uow._judge(sql) == want
     assert uow._text(sql) == want
     assert uow._text(sql) == want      # from the memo

@@ -164,6 +164,23 @@ describe('StorageController shared-content handover', () => {
     }) as never)
   })
 
+  // A connector's rows are walked and removed through the driver.
+  beforeEach(() => {
+    const key = (row: Row, by: string[]) => by.map((k) => String(row[k] ?? '')).join('\u0000')
+    sinon.stub(DocumentModel.collection, 'find').callsFake(((filter: Filter, options: Row) => {
+      const by = Object.keys(options.sort)
+      const found = rows
+        .filter((r) => matches(r, filter))
+        .sort((a, b) => (key(a, by) < key(b, by) ? -1 : 1))
+      return { toArray: async () => found.slice(0, options.limit) }
+    }) as never)
+    sinon.stub(DocumentModel.collection, 'deleteMany').callsFake(((filter: Filter) => {
+      const before = rows.length
+      rows = rows.filter((r) => !matches(r, filter))
+      return Promise.resolve({ deletedCount: before - rows.length })
+    }) as never)
+  })
+
   afterEach(() => sinon.restore())
 
   describe('relocateVirtualRecords', () => {
@@ -369,7 +386,7 @@ describe('StorageController shared-content handover', () => {
       expect(body.next).to.equal(null)
     })
 
-    it('pages by document id', async () => {
+    it('pages through them: every one once, and no next on the last', async () => {
       for (const v of ['v1', 'v2', 'v3']) {
         doc({ documentName: `record_${v}`, documentPath: `${base()}/records/conn-a/${v}` })
       }
@@ -381,6 +398,13 @@ describe('StorageController shared-content handover', () => {
       expect(first.next).to.be.a('string')
       expect([...first.virtualRecordIds, ...second.virtualRecordIds].sort()).to.deep.equal(['v1', 'v2', 'v3'])
       expect(second.next).to.equal(null)
+    })
+
+    it("refuses an older release's cursor, a document id: the listing starts again instead of missing documents", async () => {
+      const next = sinon.stub()
+      const query = { after: String(new mongoose.Types.ObjectId()) }
+      await controller.listConnectorVirtualRecords(request({ params: { connectorId: 'conn-a' }, query }), makeRes(), next)
+      expect(next.firstCall.args[0].statusCode).to.equal(400)
     })
   })
 
@@ -423,7 +447,20 @@ describe('StorageController shared-content handover', () => {
       })
     })
 
-    it('without a folder lists everything the connector owns, and pages by document id', async () => {
+    it('pages a folder by document id', async () => {
+      const ids = ['k1', 'k2', 'k3'].map((key) =>
+        String(doc({ documentName: key, documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-1', key) })._id))
+      const path = 'PipesHub/KnowledgeBase/push/kb-1'
+
+      const first = await list('kb-1', { path, limit: 2 })
+      const second = await list('kb-1', { path, limit: 2, after: first.next })
+
+      expect(first.next).to.equal(ids[1])
+      expect([...first.documents, ...second.documents].map((d: Row) => d.documentId)).to.deep.equal(ids)
+      expect(second.next).to.equal(null)
+    })
+
+    it('without a folder lists everything the connector owns, page by page', async () => {
       for (const key of ['k1', 'k2', 'k3']) {
         doc({ documentName: key, documentPath: pushFolder('kb-1'), customMetadata: pushTags('kb-1', key) })
       }
@@ -433,7 +470,6 @@ describe('StorageController shared-content handover', () => {
       const second = await list('kb-1', { limit: 3, after: first.next })
 
       expect(first.documents).to.have.length(3)
-      expect(first.next).to.equal(first.documents[2].documentId)
       const names = [...first.documents, ...second.documents].map((d: Row) => d.documentName).sort()
       expect(names).to.deep.equal(['k1', 'k2', 'k3', 'k4'])
       expect(second.next).to.equal(null)

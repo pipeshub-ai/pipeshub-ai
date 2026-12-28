@@ -518,6 +518,8 @@ def listing_statements() -> list[str]:
     # a turn's dates hold records only: a group or a folder is listed whatever its own dates
     dated = {**filters, "created_at": {"gte": 1, "lte": 2, KH_DATES_RECORDS_ONLY: True}, "updated_at": {"lte": 2, KH_DATES_RECORDS_ONLY: True}}
     out += [kgl.scan_sql(kgl.filters_sql(dated, kgl.Params([None, None, None])), "$4")]
+    for boundary in (None, {"nullRank": 0, "sortKey": 5, "id": "x"}):
+        out += [kgl.status_page_sql(p, "app", "$4", boundary, "r.sk IS NOT NULL", a, held_twice=a is None) for a in (None, kgl.class_admit("w", p, viewer))]
     out += [kgl.scan_sql(where, "$4"), kgl.undecided_sql(where, "$4"), kgl.count_sql(where, "$4", "$5", "$6", "$7"), kgl.count_sql(where, "$4", "$5", "$6", "$7", by_sk=True), kgl.arrows_sql(kgl.class_admit("c", p, viewer))]
     # a browse: a node's children by its own ranges, and by the keys of its linked children and chain-tops ($5)
     for links in (None, "$5"):
@@ -528,15 +530,40 @@ def listing_statements() -> list[str]:
                 branches = kgl.after(field_, "ASC", direction, {"nullRank": 0, "sortKey": "a" if field_ == "name" else 5, "id": "x"}, p)
                 out.append(kgl.page_sql(field_, "ASC", direction, where, branches, None, kgl.browse_scopes(links)))
         out += [kgl.children_sql(where, links), kgl.children_held_sql(where, links), kgl.browse_undecided_sql(where, "$6", "$7", links),
-                kgl.browse_count_sql(where, "$6", "$7", "$8", "$9", "$10", links),
+                kgl.browse_count_sql(where, "$6", "$7", "$8", "$9", "$10", links), kgl.browse_count_sql(where, "$6", "$7", "$8", "$9", "$10", links, left="$11"),
+                kgl.children_held_sql(kgl.filters_sql({"only_containers": True}, kgl.Params([None, None, None]), browse=True, stamped=True), links),
                 kgl.browse_once_sql("name", "ASC", "next", where, None, links, ("$6", "$7", "$8"), ("$9", "$10", "$11", "$12", "$13", "$14")),
-                kgl.browse_classes_sql(where, links), kgl.browse_undecided_probe_sql(where, "$6", links, "$7" if links else None)]
+                kgl.browse_classes_sql(where, links), kgl.browse_undecided_probe_sql(where, "$6", links, "$7" if links else None), kgl.browse_among_sql(where, links, "$6"), kgl.browse_record_among_sql(where, links),
+                *(kgl.browse_lit_sql(kgl.filters_sql({"only_containers": True}, kgl.Params([None, None, None]), browse=True, stamped=True), "$6", "$7", "$8", "$9", "$10", links, by_sk=by_sk,
+                                     left="$11", stale="$12", most="$13") for by_sk in (True, False))]
+    out.append(kgl.browse_dense_sql(where))
     q = kgl.Params([None, None, None])
     out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.HELD_TWICE, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2)),
             kgl.name_sample_sql("a b", kgl.Params([None, None, None])),
-            kgl.name_proof_sql("a b", kgl.Params([None, None, None]))]
+            kgl.matches_sql(kgl.filters_sql(filters, q) + f" AND {kgl.class_admit('r', q, viewer, raw=True)}", "$4")]
     # what a group hiding its children hides, decided by each row's own ancestors (the hidden-row rule composed into these)
-    out += [kgl.HIDDEN_OF, kgl.HIDES, kgl.AUTHOR_ROWS]
+    out += [kgl.HIDDEN_OF, kgl.HIDES, kgl.AUTHOR_ROWS, kgl.WAYS_UP, kgl.SHOWN]
+    p = kgl.Params([None, None, None])
+    out += [kgl.probe_sql("name", "ASC", "next", None, kgl.filters_sql(filters, p).removeprefix(" AND ")), *(sql for sql, _ in kgl.narrow_sqls(filters, "name"))]
+    # what lies below a start, by the stored paths, and the totals counted apart from the page
+    opens, tops = {**viewer, "by_sk": True, "left": ["c"]}, {1: b"\0" * 8, 2: b"\0" * 16}
+    for field_, how in (("updatedAt", "order"), ("createdAt", "sorted"), ("name", "read")):
+        for boundary in (None, {"nullRank": 0, "sortKey": "a" if field_ == "name" else 5, "id": "x"}):
+            p = kgl.Params([None, None, None])
+            near = kgl.near_in_order(p, opens, tops, filters) if how == "order" else kgl.near_below(p, opens, tops, 1, filters, ["d"], how)
+            out += [kgl.near_page_sql(p, field_, "DESC", "next", boundary, near, kgl.filters_sql(filters, p).removeprefix(" AND "), kgl.class_admit("w", p, viewer)), kgl.near_count_sql(near)]
+            if how == "order":
+                out += [kgl.near_probe_sql(p, "next", boundary, near), kgl.probe_sql("name", "ASC", "next", None, near.cond)]
+    for read in (False, True):
+        p = kgl.Params([None, None, None])
+        mark = kgl.filters_sql(filters, p).removeprefix(" AND ")
+        out += [kgl.near_tally_sql(p, opens, ([b""], [1], [b"\1"]), kgl.near_filters(p, filters, ["d"]), mark, read=read), kgl.status_tally_sql(p, opens, "app", "$4", None, mark, read=read)]
+    for states in (None, ("app", ["COMPLETED"])):
+        out += [kgl.exact_sql(p, opens, where, ranges, states, reads=reads) for ranges, reads in ((None, False), (None, True), ([(b"", b"\1", 1)], False))]
+        out.append(kgl.near_count_sql(kgl.near_below(p, opens, tops, 1, filters, None, "read", states)))
+    out += [f"SELECT r.sk FROM kg.records r WHERE r.org_id = $1{kgl.filters_sql({**filters, kgl.STATUS_KEPT: True}, p)}", kgl.STATUS_IDS, kgl.near_stops_sql(p, opens, tops)]
+    out += [kgl.near_cut_sql(p, opens, tops, where), kgl.near_stops_sql(p, opens, tops, kgl.before_sql(p, [{"path": b"", "sk": 1}]))]
+    out += [kgl.scope_below_sql(p, tops), kgl.near_apart_sql(p, opens, [2], "", None), kgl.opened_sql("$4", "$5", by_sk=True), kgl.opened_sql("$4", "$5", by_sk=False)]
     return out
 
 

@@ -83,6 +83,8 @@ class Linking:
     verifier_called: bool
     names: dict[str, str]
     """Entity id to the name shown for it."""
+    spelled_from: frozenset[str] = frozenset()
+    """The records whose spellings ``names`` were chosen from."""
 
 
 async def readable_names(graph: IGraphDBProvider, org_id: str, candidates: list[Candidate]) -> dict[str, str]:
@@ -219,6 +221,7 @@ class EntityLinker:
             timed_out=found.timed_out,
             verifier_called=bool(to_check) and self._verifier is not None,
             names=names,
+            spelled_from=frozenset(str(row["_key"]) for c in every for row in c.records if row.get("_key")),
         )
 
 

@@ -46,6 +46,7 @@ from app.services.graph_db.postgres.kg.reader import (
     RECORDS_BYTE_ORDER,
     load_sks,
     records_after,
+    seeks,
 )
 from app.services.graph_db.postgres.kg.writers import KgWriter
 from app.services.permissions import classes
@@ -401,6 +402,17 @@ STAMP_GROUPS = """/* pipeshub:kg.stamp_app_page */ SELECT n.id FROM graph.nodes 
     AND ($3::text IS NULL OR n.id > $3) ORDER BY n.id LIMIT $4"""
 
 
+# May a row of the connector $2 (its sk) have a parent, a child, a group or a member outside it? By another connector when the projection noted one (``cross_app``, sticky); by a row of
+# no connector when one of the first $3 + 1 of them has any, or there are more than $3. Each child is a seek of its own index by the row as a range of one value.
+LINKED_OUT = """/* pipeshub:kg.stamp_linked_out */ SELECT EXISTS (SELECT 1 FROM kg.projection_state s WHERE s.org_id = $1 AND s.app_sk = $2 AND s.cross_app)
+    OR (SELECT count(*) > $3 OR coalesce(bool_or(r.parent_sk IS NOT NULL OR r.group_sk IS NOT NULL
+          OR EXISTS (SELECT 1 FROM kg.records c WHERE c.org_id = $1 AND c.parent_sk >= r.sk AND c.parent_sk <= r.sk)
+          OR EXISTS (SELECT 1 FROM kg.records c WHERE c.org_id = $1 AND c.group_sk >= r.sk AND c.group_sk <= r.sk)
+          OR EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.parent_sk >= r.sk AND l.parent_sk <= r.sk)), false)
+        FROM (SELECT r.sk, r.parent_sk, r.group_sk FROM kg.records r WHERE r.org_id = $1 AND r.app_sk IS NULL ORDER BY r.app_sk, r.sk LIMIT $3 + 1) r)"""
+APPLESS_SCAN = 10_000
+
+
 def _after(cursor: str | None) -> tuple[str | None, str | None]:
     if cursor is None:
         return None, None
@@ -431,15 +443,18 @@ async def stamp_app(tx: Tx, org: str, app_id: str, after: str | None, limit: int
     keys = set(rows)
     if not dry:      # a record kg holds no row for is not given one of nothing but stamps: its own projection writes the row
         keys = await held_keys(tx, org, keys)
-        # A parent in another connector gained this page's child, which kg may not have held when that connector was stamped: its ``leaf`` is restamped now, under its lock (NeedLocks asks for it).
-        keys |= {k for k, a in (await held_apps(tx, org, await parents_of(tx, org, keys))).items() if a != app_id}
-        # And the mirror: what hangs below this page in another connector, stamped before its parent had a row, has no path (the whole subtree below it, down to a fixpoint).
-        below = {k for k, a in (await held_apps(tx, org, await children_of(tx, org, keys))).items() if a != app_id}
-        frontier = below
-        while frontier:
-            frontier = set(await held_apps(tx, org, await children_of(tx, org, frontier))) - below - keys
-            below |= frontier
-        keys |= below
+        async with seeks(tx):
+            linked = await tx.fetchval(LINKED_OUT, org, app_sks[app_id], APPLESS_SCAN)
+        if linked:      # asked first: a page with a group of a million members reads each of them here, and in nearly every connector none leads out of it
+            # A parent in another connector gained this page's child, which kg may not have held when that connector was stamped: its ``leaf`` is restamped now, under its lock (NeedLocks asks for it).
+            keys |= {k for k, a in (await held_apps(tx, org, await parents_of(tx, org, keys))).items() if a != app_id}
+            # And the mirror: what hangs below this page in another connector, stamped before its parent had a row, has no path (the whole subtree below it, down to a fixpoint).
+            below = {k for k, a in (await held_apps(tx, org, await children_of(tx, org, keys))).items() if a != app_id}
+            frontier = below
+            while frontier:
+                frontier = set(await held_apps(tx, org, await children_of(tx, org, frontier))) - below - keys
+                below |= frontier
+            keys |= below
     if not dry:      # every connector whose rows this page rewrites, not only its own
         bump(org, {a for a in (await held_apps(tx, org, keys)).values() if a})
     await stamp_keys(tx, org, keys, st, app_sks=app_sks, facts=facts, dry=dry, locked=locked)
