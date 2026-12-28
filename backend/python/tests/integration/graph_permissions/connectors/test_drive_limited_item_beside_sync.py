@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable
 import google_behaviour_fakes as fakes
 import pytest
 
-from app.config.constants.arangodb import AppStatus
+from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     ReindexSuperseded,
     unless_synced_since,
@@ -110,6 +110,10 @@ async def test_an_item_that_turned_limited_inherits_nothing_at_once(
     assert [w for w in await sim.wrong() if w.startswith("EXTRA")] == []
 
 
+async def _refused_write(self: GoogleDriveTeamConnector, *_a: object, **_k: object) -> None:
+    await self.drive_delta_sync_point.update_sync_point("earlier", {"write": 1}, unless_synced=True)
+
+
 async def test_a_write_refused_before_its_access_is_read_changes_nothing_about_that(
     sim: Sim, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -117,11 +121,8 @@ async def test_a_write_refused_before_its_access_is_read_changes_nothing_about_t
     _unreported(sim, lambda: sim.world.limit("x"))
     _the_list(sim, OWN, "nobody can read")
 
-    async def refused(self: GoogleDriveTeamConnector, *_a: object, **_k: object) -> None:
-        await self.drive_delta_sync_point.update_sync_point("earlier", {"write": 1}, unless_synced=True)
-
     with monkeypatch.context() as patched:
-        patched.setattr(GoogleDriveTeamConnector, "_read_item_access", refused)
+        patched.setattr(GoogleDriveTeamConnector, "_read_item_access", _refused_write)
         assert await _reindex_beside_a_sync(sim, monkeypatch, "x")
     assert not await sim.opens(CAROL, "x")
 
@@ -156,6 +157,27 @@ async def test_a_limited_my_drive_item_whose_list_fails_loses_what_a_folder_abov
     sim.http.fail("GET", "/drive/v3/files/x/permissions", 500, "backendError")
     await _reindex_beside_a_sync(sim, monkeypatch, "x")
     assert not await sim.opens(CAROL, "x") and await sim.opens(CAROL, "top")
+
+
+async def test_a_limited_my_drive_item_keeps_a_share_of_its_own_when_only_a_write_was_refused(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The folder above it is shared the same way, which says nothing against the item's own share."""
+    world, anyone = sim.world, {"type": "anyone", "role": "reader", "allowFileDiscovery": True}
+    world.folder("top", "Top", parent=world.users[ALICE].root_id, owner=ALICE, perms=[anyone])
+    world.add_item("x", "x.txt", parent="top", owner=ALICE, perms=[dict(anyone)])
+    await sim.sync()
+    record = await sim.record("x")
+
+    async def inherits() -> bool:
+        return await sim.processor.inheritance_when_unreadable(CollectionNames.RECORDS.value, record.id)
+
+    assert await sim.opens(CAROL, "x") and await inherits()
+    _unreported(sim, lambda: world.limit("x"))
+    with monkeypatch.context() as patched:
+        patched.setattr(GoogleDriveTeamConnector, "_read_item_access", _refused_write)
+        assert await _reindex_beside_a_sync(sim, monkeypatch, "x")
+    assert await sim.opens(CAROL, "x") and not await inherits()
 
 
 async def test_a_folder_opened_again_and_then_limited_for_good_cuts_members_out(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
