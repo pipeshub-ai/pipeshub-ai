@@ -362,8 +362,9 @@ the auth middleware bound.
   A segment made only of letters, digits and `._:-` is shown, so a single-word name, a dotted name, a number or a name
   split across segments still appears.
 - Node: a 401 for a credential the request submitted (a sign-in code, a password, a CAPTCHA, an identity-provider token) that
-  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`; the request's own session or
-  token refused stays `auth_expired`. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
+  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`, and so is a session token that
+  does not verify (a wrong signature, or not a token), also in `socket.auth.rejected`; any other refusal of the request's own
+  session or token stays `auth_expired`. The client is told no more than before. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
 - Node: a 401 `auth_expired` for a request that sent neither `Authorization`, `x-session-token` nor the SAML sign-in
   handoff cookie (an anonymous caller, such as the probe an MCP client sends before it starts OAuth) writes its
   `http.request.error` at INFO, with the same class. A token, session or handoff cookie that was sent and refused stays
