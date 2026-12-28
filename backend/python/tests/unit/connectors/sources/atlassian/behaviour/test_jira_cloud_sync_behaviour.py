@@ -113,9 +113,13 @@ class IssueSearch:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
+        key = body["jql"].split('project = "')[1].split('"')[0]
+        if body.get("fields") == ID_FIELDS:
+            # As Jira does: the ids of all the project's issues, whatever page of changes is queued.
+            return json_response({"issues": [{"id": i} for i, found in self.issues_by_id.items()
+                                             if found["fields"]["project"]["key"] == key], "isLast": True})
         self.bodies.append(body)
         self.tokens.append(bearer(request))
-        key = body["jql"].split('project = "')[1].split('"')[0]
         if "id in (" in body["jql"]:
             # As Jira does: only the named issues, as last queued for the project, without using up its pages.
             ids = {i.strip() for i in body["jql"].split("id in (")[1].split(")")[0].split(",")}
@@ -2882,6 +2886,7 @@ class TestProjectsThatLeftTheSync:
             "id": "story-2", "external_record_id": "2", "external_record_group_id": "10001",
             "parent_external_record_id": "1", "parent_record_type": RecordType.TICKET,
         })
+        search.issues_by_id["2"] = issue(2, "2024-05-01T10:00:00.000+0000", project="OPS")
 
         api.on("GET", f"{JIRA}/project/search", OPS_ONLY)
         api.on("GET", f"{JIRA}/project/10000", json_response({"errorMessages": ["No project could be found"]}, status=404))
@@ -3838,7 +3843,7 @@ class TestAFullSyncKeepsWhatItCouldNotWrite:
         assert not any("1" in json.loads(point.get("issues_to_retry") or "[]")
                        for point in checkpoints.sync_points.values()), "it leaves the retry list once written"
 
-    async def test_a_sync_that_is_not_a_full_sync_scans_nothing(self, api, site_db, checkpoints, search) -> None:
+    async def test_a_sync_that_is_not_a_full_sync_keeps_nothing(self, api, site_db, checkpoints, search) -> None:
         connector, _ = await self._synced(api, site_db, checkpoints, search)
         search.add("ENG", None, {"issues": [commented(1, "2024-05-02T10:00:00.000+0000", []),
                                             issue(2, "2024-05-01T10:00:00.000+0000")]})
@@ -3847,7 +3852,8 @@ class TestAFullSyncKeepsWhatItCouldNotWrite:
         scan = site_db.get_records_in_record_group
 
         async def spy(connector_id: str, group_id: str, *args: object, **kwargs: object) -> list[Any]:
-            scanned.append(group_id)
+            if kwargs.get("visibility") == "ALL":  # what is kept is read with the trash
+                scanned.append(group_id)
             return await scan(connector_id, group_id, *args, **kwargs)
         site_db.get_records_in_record_group = spy
 
