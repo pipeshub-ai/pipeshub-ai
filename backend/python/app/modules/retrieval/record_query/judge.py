@@ -46,6 +46,8 @@ JUDGE_DEADLINE_SECONDS = 5.0
 _LATE_CALLS: set[asyncio.Task] = set()
 # The most a call may take from when it is sent: not every provider client has a timeout of its own (Ollama's has none).
 LATE_CALL_CEILING_SECONDS = DEFAULT_LLM_TIMEOUT_S
+# How many may run on at once: past it, a deadline or a cancel ends the call too, and its usage goes unreported.
+MAX_LATE_CALLS = 32
 MAX_JUDGED = 10
 PASSAGES_PER_CANDIDATE = 3
 # About 300 tokens a candidate, so ten stay near 3,000 input tokens.
@@ -238,8 +240,14 @@ async def judge(
     a missing model, a timeout or an error is an outcome that did not run."""
     candidates = _budget(conditions, candidates[:MAX_JUDGED])
     started = time.monotonic()
+    # The wait runs in this task: a deadline or a cancel raises its count the moment it is asked for.
+    waiter = asyncio.current_task()
+    cancels_before = waiter.cancelling()
 
     async def call(model: BaseChatModel) -> BaseMessage | None:
+        # Asked to stop before this task's first step: nothing is sent yet. Nothing below yields before the send.
+        if waiter.cancelling() > cancels_before:
+            return None
         # The tool's result names only the candidates the judge keeps, so the label learns every one it read here.
         note_shown(records=[c.record_id for c in candidates])
         with llm_usage_source(USAGE_SOURCE), model_call_scope("record_judge", CallKind.INSIDE_TOOL):
@@ -277,8 +285,13 @@ async def judge(
         try:
             return await asyncio.shield(task)
         finally:
-            if not task.done():  # past the deadline, or the caller was cancelled: kept until it ends
-                _LATE_CALLS.add(task)
+            if not task.done():  # past the deadline, or the caller was cancelled
+                if len(_LATE_CALLS) < MAX_LATE_CALLS:
+                    _LATE_CALLS.add(task)  # kept until it ends
+                else:
+                    task.cancel()
+                    logger.warning("record query %s judge: late call cancelled, %d already running",
+                                   correlation_id, len(_LATE_CALLS))
 
     try:
         # The model lookup is inside the deadline too.

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any
 
 import pytest
@@ -285,6 +286,60 @@ async def test_a_call_that_never_answers_is_cancelled_at_the_ceiling_and_release
     assert await until(lambda: not judge._LATE_CALLS)
     assert late.done() and isinstance(late.exception(), TimeoutError)
     assert not usage and "end" not in ended.seen
+
+
+@pytest.mark.parametrize("cancelled", [False, True], ids=["deadline", "caller_cancelled"])
+async def test_no_call_is_sent_when_the_wait_ends_before_the_call_tasks_first_step(cancelled: bool) -> None:
+    """The task that sends the call exists, but has not run: nothing is sent yet."""
+    model, usage = _Model(_reply()), []
+
+    async def llm() -> _Model:
+        if cancelled:
+            asyncio.get_running_loop().call_soon(caller.cancel)  # queued ahead of the call task's first step
+        else:
+            time.sleep(0.1)  # the deadline passes while the loop cannot run its timer
+            await asyncio.sleep(0)  # the timer is now queued behind this step, ahead of the call task's first
+        return model
+
+    caller = asyncio.ensure_future(judge.judge(
+        llm, CONDITIONS, _cands(1), deadline_seconds=30 if cancelled else 0.05, on_llm_usage=usage.append,
+    ))
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+    else:
+        assert (await caller).error == "TimeoutError"
+    assert await until(lambda: not judge._LATE_CALLS)
+    assert not model.calls and not usage
+
+
+async def test_at_the_cap_on_late_calls_the_deadline_cancels_the_call(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(judge, "MAX_LATE_CALLS", 1)
+    monkeypatch.setattr(judge, "_LATE_CALLS", set())
+    release, cancelled, usage = asyncio.Event(), [], []
+
+    class _Gated(_Model):
+        async def ainvoke(self, messages: list[Any], config: Any = None) -> AIMessage:  # noqa: ANN401
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.append(self.reply)
+                raise
+            return AIMessage(content=self.reply)
+
+    for name in ("kept", "dropped"):
+        outcome = await judge.judge(
+            _getter(_Gated(name)), CONDITIONS, _cands(1), deadline_seconds=0.05, on_llm_usage=usage.append,
+        )
+        assert outcome.error == "TimeoutError"
+    assert await until(lambda: bool(cancelled))
+    assert cancelled == ["dropped"] and len(judge._LATE_CALLS) == 1
+    assert sum("late call cancelled" in r.getMessage() for r in caplog.records) == 1
+    release.set()
+    assert await until(lambda: not judge._LATE_CALLS)
+    assert [reply.content for reply in usage] == ["kept"]
 
 
 async def test_the_call_is_labelled_as_the_judge_under_the_identity_the_turn_bound() -> None:
