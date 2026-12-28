@@ -36,6 +36,7 @@ from app.agents.actions.knowledge_graph.views import (
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.models.entities import shown_web_url
 from app.models.source_dates import RecordDates
+from app.modules.agents.privacy.ledger import note_named, note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.linking.candidates import alias_family
@@ -210,6 +211,11 @@ async def _first_page_counts(
     )
     if not family:
         return "", total
+    for node in family:
+        if node.get("recordIds"):
+            note_named(state, records=node["recordIds"])
+        else:
+            note_unnamed(state)
     together = None
     if total is not None:
         counts = await asyncio.gather(*(
