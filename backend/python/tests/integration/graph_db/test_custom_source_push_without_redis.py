@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
 
-DB = 12
+DB = int(os.environ.get("REDIS_IT_DB", "12"))  # emptied by each test: two runs at a time need one each
 # As the class defines them: the fixture of the source replaces both.
 FACTORY = MessagingFactory.__dict__["create_producer"]
 PRODUCER_CONFIG = MessagingUtils.__dict__["create_producer_config_from_service"]
@@ -223,7 +223,7 @@ async def test_a_removal_is_gone_from_the_lists_on_a_redis_of_their_own_while_th
         while hooks.get_accessible_records_invalidator()._settling:  # noqa: ASYNC110
             await asyncio.sleep(0.1)
     assert await wired.reads() == {"search": True, "link": True, "listing": True}
-    saved = [key async for key in wired.redis.scan_iter("*:cusr:*")]
+    saved = [key async for key in wired.redis.scan_iter(f"*:cusr:*:{pushed.world.conn}")]
     # Only this class answers a search from saved lists: a class that builds on it, and the other stores, read it live.
     assert bool(saved) == (type(pushed.provider) is Neo4jProvider), saved
 
@@ -233,14 +233,14 @@ async def test_a_removal_is_gone_from_the_lists_on_a_redis_of_their_own_while_th
     # One that is there whatever the store: it has to go as well.
     await pushed.provider.accessible_records_cache.get_or_compute_user_connector(
         pushed.world.org, pushed.world.conn, "another", of_another_search)
-    assert [key async for key in wired.redis.scan_iter("*:cusr:*")]
+    assert [key async for key in wired.redis.scan_iter(f"*:cusr:*:{pushed.world.conn}")]
     await wired.line.leave("silent")
     started = time.monotonic()
 
     await remove(pushed)
 
     answered = time.monotonic() - started
-    assert [key async for key in wired.redis.scan_iter("*:cusr:*")] == []
+    assert [key async for key in wired.redis.scan_iter(f"*:cusr:*:{pushed.world.conn}")] == []
     assert not any((await wired.reads()).values()), "read after the removal was answered"
     logger.warning("MEASURED own cache %s: removal %.1f s", remove.__name__, answered)
     assert answered < LIMITS["serverSeconds"]
