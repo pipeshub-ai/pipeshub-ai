@@ -6,6 +6,7 @@ Environment: NEO4J_IT_URI, ARANGO_IT_URL, PG_CORE_URL, as for the writer's tests
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import time
 from types import SimpleNamespace
@@ -43,15 +44,15 @@ CONTENT = {"newRecord", "updateRecord"}
 
 
 class Broker:
-    """Takes everything at once; with ``silent``, new content is never answered."""
+    """Takes everything at once; while ``silent``, new content is answered only once ``speaks`` is set."""
 
     def __init__(self, s: Source) -> None:  # noqa: F811
-        self.taken, self.silent = [], False
+        self.taken, self.silent, self.speaks = [], False, asyncio.Event()
         s.processor.messaging_producer.send_messages.side_effect = self.send
 
     async def send(self, _topic: str, messages: list) -> list[bool]:
         if self.silent and any(message["eventType"] in CONTENT for _, message in messages):
-            await asyncio.sleep(3600)
+            await self.speaks.wait()
         self.taken += [(message["eventType"], message["payload"]) for _, message in messages]
         return [True] * len(messages)
 
@@ -123,8 +124,13 @@ async def test_an_event_that_comes_after_the_item_or_its_source_went_indexes_not
 
 
 async def _within(source: Source, work: Callable[[], Awaitable[Any]]) -> Any:  # noqa: ANN401
-    with for_org(source.org, job="custom-source-test"):
-        return await work()
+    """``work`` for the source's organization, in a context of its own as every request has."""
+
+    async def bound() -> Any:  # noqa: ANN401
+        with for_org(source.org, job="custom-source-test"):
+            return await work()
+
+    return await asyncio.create_task(bound(), context=contextvars.Context())
 
 
 async def test_pushes_that_wait_for_the_broker_hold_up_no_removal(
@@ -132,6 +138,7 @@ async def test_pushes_that_wait_for_the_broker_hold_up_no_removal(
 ) -> None:
     """As many pushes as a process has turns for all organizations; then a removal in one more, and in one of theirs."""
     monkeypatch.setattr(s.writer, "_turns", writer.Turns(writer._PG_CONNECTIONS))
+    monkeypatch.setattr(writer, "_AFTER_SECONDS", 200.0)  # the pushes wait until the broker speaks, however slow the host
     others = [Source(s.provider) for _ in range(writer._PG_CONNECTIONS)]
     waiting = []
 
@@ -141,7 +148,8 @@ async def test_pushes_that_wait_for_the_broker_hold_up_no_removal(
 
     async def removed(source: Source) -> float:
         started = time.monotonic()
-        [outcome] = await s.writer.delete(source.ctx, [DeleteTarget("item", "gone", 2)])
+        async with asyncio.timeout(5):
+            [outcome] = await s.writer.delete(source.ctx, [DeleteTarget("item", "gone", 2)])
         took = time.monotonic() - started
         assert outcome.error is None and await source.record("gone") is None
         return took
@@ -163,11 +171,11 @@ async def test_pushes_that_wait_for_the_broker_hold_up_no_removal(
         for source in (s, others[0]):
             took = await _within(source, lambda source=source: removed(source))
             assert not any(push.done() for push in waiting), "the pushes were to be waiting still"
-            assert took < 5, f"the removal waited {took:.1f} s"
+            print(f"MEASURED removal beside {len(waiting)} waiting pushes: {took:.2f} s")
+        broker.speaks.set()
         await asyncio.gather(*waiting)
     finally:
-        for task in waiting:
-            task.cancel()
+        broker.speaks.set()
         await asyncio.gather(*waiting, return_exceptions=True)
         for other in others:
             await _within(other, other.clean)
