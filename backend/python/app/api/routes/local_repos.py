@@ -18,6 +18,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+import weakref
 from typing import Any, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -195,7 +196,8 @@ STUCK_AFTER_MS = 120_000
 FAILED_FILES_SHOWN = 50
 # Registrations of one user queue here, in order, and then take store.registration_lock, which holds across processes: the repository count is
 # checked, then spent, and a registration under way is not removed.
-_user_register_locks: dict[tuple[str, str], asyncio.Lock] = {}
+# Weak: a queue goes when its last holder or waiter has, so none outlives the event loop it was waited on, and users do not pile up.
+_user_register_locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 class _Turn:
@@ -204,14 +206,24 @@ class _Turn:
     def __init__(self, repo: store.Repo) -> None:
         self.repo, self.deadline, self.removed = repo, time.monotonic() + store.REGISTRATION_LOCK_WAIT_SECONDS, False
 
+    async def run(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        """A store call of this turn. A repository lock it needs is waited for, as a writer waits, only as long as the turn's own wait has left: the
+        user's other registrations wait behind this one."""
+        return await store.finish_in_thread(store.waiting_until, self.deadline, fn, *args, **kwargs)
+
     async def remove(self, fn: Callable[..., bool], *args: Any) -> None:  # noqa: ANN401
         """Run ``fn``, a removal of the repository. Its lock is waited for only as long as the turn's own wait has left: the user's other
         registrations wait behind this one."""
-        while (done := await store.finish_in_thread(store.remove_if_free, self.repo, fn, *args)) is None:
+
+        def removal(*given: Any) -> bool:  # noqa: ANN401
+            out = fn(*given)
+            self.removed = self.removed or out  # noted in the thread that did it: a cancelled registration never sees the answer
+            return out
+
+        while await store.finish_in_thread(store.remove_if_free, self.repo, removal, *args) is None:
             if time.monotonic() >= self.deadline:
                 raise store.StoreError("repository_busy")
             await asyncio.sleep(0.05)
-        self.removed = self.removed or done[0]
 
 
 @contextlib.asynccontextmanager
@@ -632,7 +644,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         if visible is not None and meta.get("connectorId") not in visible:  # removed, or registered again, while this call waited for the locks
             await refuse_new_source_with_connection_limit(request)
         if repo.exists():
-            await _guarded(repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
+            await _guarded(store.waiting_until, turn.deadline, repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
         graph = await get_graph_provider(request)
         try:
             leftover = await asyncio.to_thread(repo.leftover)  # the folder a removal that failed after taking its marker left
@@ -663,7 +675,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
                                                          "message": f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first."})
         if created:
-            await store.finish_in_thread(repo.save_meta, name=name, connectorId=None)
+            await turn.run(repo.save_meta, name=name, connectorId=None)
             made = await create_connector_instance(_as_json_request(request, {
                 K.CONNECTOR_TYPE: LOCAL_REPO_CONNECTOR_NAME, K.INSTANCE_NAME: instance_name, K.SCOPE: "personal",
                 K.CONFIG: {"auth": {}, "sync": {"selectedStrategy": "SCHEDULED", "customValues": {REPO_KEY: repo_key}}},
@@ -682,7 +694,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
             await toggle_connector_instance(meta["connectorId"], _as_json_request(request, {"type": "sync"}), graph)
         if not created and meta.get("name") != name and body and body.name:
             # The repository first: one registered again under the key meanwhile refuses it, and then the connector is not renamed either.
-            if not await store.finish_in_thread(repo.update_meta, only_connector_id=meta["connectorId"], name=name):
+            if not await turn.run(repo.update_meta, only_connector_id=meta["connectorId"], name=name):
                 raise HTTPException(status_code=404, detail="Repository not found")
             try:
                 await update_connector_instance_name(meta["connectorId"], _as_json_request(request, {"instanceName": instance_name}), graph)
