@@ -415,6 +415,10 @@ async def _node_batch(tx: Tx, org: str, connector_id: str, coll: str, after: str
     return last, removed
 
 
+class _PartlyDeletedError(RuntimeError):
+    """A delete in batches stopped part way."""
+
+
 class _AppHeldError(RuntimeError):
     """The connector's row could not be locked in time: another transaction holds it, and the labels of the batch were not looked at."""
 
@@ -443,14 +447,14 @@ async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, c
         WHERE org_id = $1 AND coll = $2 AND doc->>'connectorId' = $3 AND starts_with(doc->>'kind', 'label:') ORDER BY id""", org, _HANDLES, connector_id))
     targets: dict[str, set[str]] = {}
     failures: list[Exception] = []
-    again: list[tuple[str, list[str], str]] = []
+    again: list[tuple[str, list[str], str, Exception]] = []      # what is still to remove, and what its last try failed with
 
     async def remove(coll: str, keys: list[str], stash_id: str) -> None:
         try:
             await run(lambda tx: _label_batch(tx, org, connector_id, coll, keys, stash_id))
         except Exception as e:
             failures.append(e)
-            again.append((coll, keys, stash_id))
+            again.append((coll, keys, stash_id, e))
     for row in rows:
         coll = row["kind"].removeprefix("label:")
         if coll not in TAXONOMY_EDGE_COLLECTIONS and coll not in extra_record_describing_nodes():      # stashed by a build that knows the collection
@@ -464,9 +468,9 @@ async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, c
             if len(failures) < _LABEL_FAILURES:
                 await remove(coll, keys[i:i + _LABELS], row["id"])
     while again and len(failures) < _LABEL_FAILURES:
-        await remove(*again.pop(0))
+        await remove(*again.pop(0)[:3])
     if again:
-        if held := next((e for e in failures if isinstance(e, _AppHeldError)), None):
+        if held := next((e for *_, e in again if isinstance(e, _AppHeldError)), None):
             raise held
         error_class.log_failure(logger, "graph.provider.step_failed", failures[-1], include_error_text=False, op="delete_connector_instance", step="unlinked_labels",
                                 connector_id=connector_id, failures=len(failures))
@@ -502,7 +506,7 @@ def _delete_unit(q: Callable[..., Awaitable[Any]], org: str, connector_id: str) 
 
 async def _delete_in_batches(q: Callable[..., Awaitable[Any]], org: str, connector_id: str, logger: logging.Logger) -> dict[str, Any]:
     """``delete_connector_instance`` without a caller's transaction; ``q(fn, None, write=True)`` runs ``fn`` in a transaction of its own.
-    A failure after the grants are gone answers ``partial``: the connector is still there, closed to its users, and a call finishes it."""
+    A failure raises ``_PartlyDeletedError``, which the caller answers as ``partial``: the connector is still there, closed to its users, and a call finishes it."""
     q = _delete_unit(q, org, connector_id)
 
     async def run(fn: Callable[[Tx], Awaitable[Any]]) -> Any:      # noqa: ANN401
@@ -544,7 +548,7 @@ async def _delete_in_batches(q: Callable[..., Awaitable[Any]], org: str, connect
         await _remove_stashed_labels(run, org, connector_id, logger)
         done = await run(lambda tx: _finish_connector(tx, org, connector_id))
     except Exception as e:
-        return {"success": False, "partial": True, "error": f"Failed to delete connector instance: {e}"}
+        raise _PartlyDeletedError("the delete stopped part way") from e
     if done is None:      # another call finished it between this call's last batch and its own last unit
         return {"success": False, "error": f"Connector instance {connector_id} not found"}
     labels = done["labels"]
@@ -951,10 +955,12 @@ class DeleteMixin(PgBase):
         try:
             if transaction is None:
                 result = await _delete_in_batches(self._q, org, connector_id, self.logger)
-                if result.get("partial"):
-                    self.logger.error("Connector instance %s is only partly deleted: %s", connector_id, result["error"])
             else:
                 result = await self._q(lambda tx: _delete_connector_atomically(tx, org, connector_id, savepoint=True), transaction, write=True)
+        except _PartlyDeletedError as e:
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="delete_connector_instance", connector_id=connector_id, partial=True)
+            return {"success": False, "partial": True, "error": f"Failed to delete connector instance: {e.__cause__}"}
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_connector_instance", connector_id=connector_id)
