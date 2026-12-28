@@ -321,6 +321,30 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         });
       });
 
+      it('a copy keeps that a question came with what its thread says, on what stands in for a row too', async () => {
+        const w = world();
+        const bob = fx.newId();
+        const marked = (row: NewMessage, over: object) => ({ ...row, ...over }) as NewMessage;
+        await w.as(async () => {
+          const s = await open(w, {}, undefined, labelled);
+          await repo.appendMessages(s, w.org, [
+            marked(q('mine'), { carriedThread: true }),
+            a('one'),
+            marked(q('his'), { carriedThread: true, senderId: bob }),
+            marked(a('two'), { senderId: bob }),
+            q('once more'),
+          ]);
+          const source = (await repo.findHarnessSession(s, w.org))!.session;
+          const last = (await messagesOf(w, s)).at(-1)!;
+          const branch = await onStore(() => createCompareBranch(source as never, { _id: last._id, seq: last.seq! }, w.user, w.org, null, repo));
+          const fork = await forkOf(w, s, w.user);
+          for (const copy of [fork, await forkOf(w, fork, w.user), branch.conversation._id]) {
+            const rows = (await repo.listMessages(copy, { orgId: w.org, withLabels: true })).map((r) => r.dto);
+            expect(rows.filter((m) => m.carriedThread).map((m) => m.messageType)).to.deep.equal(['user_query', 'user_query']);
+          }
+        });
+      });
+
       it("erasing a person also reaches their words in someone else's fork, and only theirs", async () => {
         const w = world();
         const former = fx.newId();

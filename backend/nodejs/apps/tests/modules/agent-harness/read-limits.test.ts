@@ -289,7 +289,8 @@ describe('C24: a longer request bound for upload routes only', () => {
 
   it('C24 any other route still answers 408 at the ordinary bound', async function () {
     this.timeout(HANG_MS + 5_000);
-    const server = boundedServer(listener(app()), LIMITS);
+    // The long bound is out of reach here, so a 408 can only come from the ordinary one.
+    const server = boundedServer(listener(app()), { ...LIMITS, longRequestTimeoutMs: 100 * HANG_MS });
     const port = await listen(server);
     try {
       // The same slow body as the upload above, which the long bound lets through: refused, so the ordinary one held.

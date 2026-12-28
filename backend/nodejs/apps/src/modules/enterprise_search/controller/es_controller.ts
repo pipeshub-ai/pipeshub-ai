@@ -139,6 +139,7 @@ import {
   validateAndEscapeSearch,
   withoutSharedWith,
   withoutErrorStacks,
+  withDisplayTitle,
   withoutErasureMarker,
   savePartialConversation,
   aliveDuring,
@@ -7808,9 +7809,13 @@ const deleteAgentConversationOf = async (
       message: 'Conversation deleted successfully',
       conversation:
         conversation &&
-        conversationExtensions().views.viewRunFailures(
-          withoutErasureMarker(withoutErrorStacks(conversation)),
-          userId,
+        withDisplayTitle(
+          conversationExtensions().views.viewRunFailures(
+            withoutErasureMarker(withoutErrorStacks(conversation)),
+            userId,
+          ),
+          conversation,
+          String(userId),
         ),
     });
   } catch (error: any) {
