@@ -76,12 +76,16 @@ class TestRedactUrlForRequestLog:
     def test_any_other_url_reads_as_redact_url_shows_it(self, url: str) -> None:
         assert redact_url_for_request_log(url) == redact_url(url)
 
-    @pytest.mark.parametrize("piece", ["@", "%40", "%25", "'", "a@", "a@b.c", ".", "a@b.c/", "%", "%2F", "a%2F", "a@b.c%2F"])
+    @pytest.mark.parametrize("piece", ["@", "%40", "%25", "'", "a@", "a@b.c", ".", "a@b.c/", "a@'", "%", "%2F", "a%2F", "a@b.c%2F"])
     def test_a_long_odd_path_takes_linear_time(self, piece: str) -> None:
-        url = f"{H}/x@y.z/" + piece * (200_000 // len(piece))
-        with thread_cpu() as used:
-            redact_url_for_request_log(url)
-        assert used.seconds < 2.0
+        def read(length: int) -> float:
+            url = f"{H}/x@y.z/" + piece * (length // len(piece))
+            with thread_cpu() as used:
+                redact_url_for_request_log(url)
+            return used.seconds
+
+        # Four times the length: about 4 times the work, 16 times if it were quadratic. Slow or traced runs scale both.
+        assert read(200_000) < 8 * read(50_000) + 0.05
 
 
 class TestRedactUrlsInText:
