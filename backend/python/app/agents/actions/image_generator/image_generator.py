@@ -40,7 +40,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
-from app.modules.agents.context.told_files import told_files_in
+from app.modules.agents.context.told_files import own_files_only, told_files_in
 from app.modules.agents.privacy.ledger import CallKind, model_call_scope
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import upload_bytes_artifact
@@ -679,6 +679,7 @@ class ImageGenerator:
                             connector_name=Connectors.IMAGE_GENERATION,
                             source_tool="image_generator.generate_image",
                             run_id=(self.chat_state or {}).get("run_id"),
+                            told=own_files_only(self.chat_state or {}),
                         )
                 except Exception:
                     logger.exception(

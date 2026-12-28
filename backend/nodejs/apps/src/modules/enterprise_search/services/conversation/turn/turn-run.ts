@@ -3,6 +3,10 @@ import type { Tx } from '../../../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../../../libs/utils/replica-set';
 import { IMessage, StoredId } from '../../../types/conversation.interfaces';
 import type { SourcesGiven } from '../../../../agent-harness/domain/sources-given';
+import {
+  joinLabels,
+  type TurnLabel,
+} from '../../../../agent-harness/domain/turn-labels';
 import { runIdOfRow } from '../privacy/label';
 import { fencedWrite } from './fenced-write';
 import { LeaseHandle, RunHold } from './run-lease';
@@ -37,6 +41,8 @@ export interface TurnRun {
   readonly earlierResults?: true;
   /** What the earlier answers the turn's model was given used (`sourcesGivenBy`); the answer it writes keeps it. */
   readonly sourcesGiven?: SourcesGiven;
+  /** The turn's question repeats words whose sources nobody names (`withUnnamedWords`): its answer's label is unknown. */
+  readonly unnamedWords?: true;
   /** The agents the turn's rows are kept to the users of (`IMessage.agentUsersOnly`); stamped on every row it writes. */
   readonly agentUsersOnly?: readonly string[];
 }
@@ -67,12 +73,24 @@ export const stampTurnRow = (message: IMessage, run?: TurnRun): IMessage => {
       message.messageType !== 'tool_call' && {
         sourcesGiven: run.sourcesGiven,
       }),
+    ...(run.unnamedWords === true &&
+      message.messageType !== 'tool_call' && {
+        label: joinLabels([message.label ?? null, null]),
+      }),
     ...(run.agentUsersOnly !== undefined &&
       run.agentUsersOnly.length > 0 && {
         agentUsersOnly: [...run.agentUsersOnly],
       }),
   };
 };
+
+/** What the AI backend is told of a first turn whose question repeats words nobody names, with no history beside it. */
+export const unnamedWordsGiven = (
+  run: Pick<TurnRun, 'unnamedWords' | 'sourcesGiven'>,
+): { historyLabel?: TurnLabel; sourcesGiven?: SourcesGiven } =>
+  run.unnamedWords === true
+    ? { historyLabel: joinLabels([null]), sourcesGiven: run.sourcesGiven }
+    : {};
 
 /** The run id a send names (`body.runId`), which the request passes on to the AI backend when it holds no lease. */
 export const sentRunId = (body: unknown): { runId?: string } => {

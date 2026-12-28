@@ -407,17 +407,19 @@ def _ids_given(state: Mapping[str, Any], field: str) -> list[str]:
 def _earlier_turns(state: Mapping[str, Any]) -> frozenset[str] | None:
     """The records everything the chat's earlier turns read came from: by the session of a durable run, else by what the
     history was sent with (what its answers used, or without that its label). A turn can repeat what an earlier one
-    read, so what is not known there is not known here (`None`)."""
+    read, so what is not known there is not known here (`None`); nor does it matter that no turn was sent, since the
+    question can carry what they said."""
     used = _answers_used(state)
     session = state.get(_SESSION_ALL_KEY)
     if callable(session):
         return union_sources(used, session())
-    if not state.get("previous_conversations"):
-        return used
     given = state.get("sources_given")
     if isinstance(given, dict):
         return used if given.get("complete") is True and isinstance(given.get("recordIds"), list) else None
-    label = label_from_wire(state.get("history_label"))
+    wire = state.get("history_label")
+    if wire is None and not state.get("previous_conversations"):
+        return used
+    label = label_from_wire(wire)
     if label is None or not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
         return None
     return used | {s.record_id for s in label.sources}

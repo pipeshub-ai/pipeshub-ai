@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
@@ -29,7 +30,7 @@ from app.utils.user_lookup import get_caller_user
 from .models import Actor
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Sequence
+    from collections.abc import Container, Iterator, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +42,14 @@ __all__ = [
     "SHARED_VERSION",
     "AccessPolicy",
     "AccessDeniedError",
+    "ArtifactLookupError",
+    "ArtifactUnfinishedError",
     "ArtifactNotFoundError",
     "ArtifactNotVisibleError",
     "is_direct_share",
+    "finishing",
+    "looking_up",
+    "of_actors_org",
     "reader_edge",
 ]
 
@@ -112,6 +118,46 @@ class ArtifactNotVisibleError(ArtifactNotFoundError, AccessDeniedError):
     an `AccessDeniedError` for the callers that refuse on either."""
 
 
+class ArtifactLookupError(PermissionVerificationUnavailableError):
+    """The chat's files could not be read, so which one a name stands for is not known."""
+
+    @property
+    def cause_type(self) -> str:
+        """The class of the failed read's error: its text is the store's and is not for a log."""
+        return type(self.__cause__ or self).__name__
+
+
+@contextmanager
+def looking_up() -> Iterator[None]:
+    """A read of the store that fails in here says so (`ArtifactLookupError`), never that nothing is there. An answer
+    given in here (not there, not theirs) stays that answer."""
+    try:
+        yield
+    except (ArtifactLookupError, ArtifactNotFoundError, AccessDeniedError):
+        raise
+    except Exception as exc:
+        raise ArtifactLookupError("the chat's files could not be read") from exc
+
+
+class ArtifactUnfinishedError(Exception):
+    """The write is stored, and a read that was to finish it failed: the same save again finishes it. No
+    `ArtifactLookupError`: whoever handles that one may say that nothing was written."""
+
+
+@contextmanager
+def finishing() -> Iterator[None]:
+    """What follows a write: a read that fails in here (`ArtifactLookupError`) does not say that nothing was written."""
+    try:
+        yield
+    except ArtifactLookupError as exc:
+        raise ArtifactUnfinishedError("written, but not finished: a read failed") from exc
+
+
+def of_actors_org(actor: Actor, record: Mapping[str, Any]) -> bool:
+    """Whether `record` is of `actor`'s organization; one that names no organization is of nobody's."""
+    return bool(actor.org_id) and record.get("orgId") == actor.org_id
+
+
 class AccessPolicy:
     """Org + permission-edge checks, backend-agnostic via
     `IGraphDBProvider.get_edge`/`get_user_by_user_id` — works unchanged on
@@ -129,7 +175,10 @@ class AccessPolicy:
         user record itself cannot be resolved — this should never happen
         for an authenticated request, but failing closed is the only safe
         default."""
-        user_doc = await get_caller_user(self._graph_provider, actor.user_id, org_id=actor.org_id)
+        with looking_up():
+            user_doc = await get_caller_user(
+                self._graph_provider, actor.user_id, raise_on_error=True, org_id=actor.org_id,
+            )
         if not user_doc:
             raise ArtifactNotFoundError(f"User not found for userId: {actor.user_id}")
         user_key = user_doc.get("_key") or user_doc.get("id")
@@ -223,15 +272,31 @@ class AccessPolicy:
         return record
 
     async def _record(self, actor: Actor, artifact_id: str, *, include_deleted: bool = False) -> dict:
-        record = await self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value)
+        with looking_up():
+            record = await self._graph_provider.get_document(
+                artifact_id, CollectionNames.RECORDS.value, raise_on_error=True,
+            )
         if not record:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        if record.get("orgId") != actor.org_id:
+        if not of_actors_org(actor, record):
             # Same message as "not found" — never leak cross-org existence.
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         if not include_deleted and not is_live_record(record):
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         return record
+
+    async def _edge_of(self, user_key: str, artifact_id: str) -> dict[str, Any] | None:
+        """The user's PERMISSION edge on the artifact. A failed read is not "no edge": the caller says it couldn't be
+        checked, never that access is gone."""
+        with looking_up():
+            return await self._graph_provider.get_edge(
+                from_id=user_key,
+                from_collection=CollectionNames.USERS.value,
+                to_id=artifact_id,
+                to_collection=CollectionNames.RECORDS.value,
+                collection=CollectionNames.PERMISSION.value,
+                raise_on_error=True,
+            )
 
     async def owned_by(self, actor: Actor, artifact_ids: Sequence[str]) -> set[str]:
         """Those of `artifact_ids` `actor` holds the OWNER edge on; none when the actor cannot be resolved."""
@@ -245,15 +310,8 @@ class AccessPolicy:
 
         async def edge_to(artifact_id: str) -> dict[str, Any] | None:
             async with gate:
-                return await self._graph_provider.get_edge(
-                    from_id=user_key,
-                    from_collection=CollectionNames.USERS.value,
-                    to_id=artifact_id,
-                    to_collection=CollectionNames.RECORDS.value,
-                    collection=CollectionNames.PERMISSION.value,
-                    # An outage is not "someone else's": a copy made on that answer would keep its rules for good.
-                    raise_on_error=True,
-                )
+                # An outage is not "someone else's": a copy made on that answer would keep its rules for good.
+                return await self._edge_of(user_key, artifact_id)
 
         edges = await asyncio.gather(*(edge_to(aid) for aid in artifact_ids))
         return {aid for aid, edge in zip(artifact_ids, edges, strict=True) if edge and edge.get("role") == "OWNER"}
@@ -262,21 +320,15 @@ class AccessPolicy:
         """The versions of `artifact_id` `actor` may not be given for what they were made from."""
         from .source_access import withheld_versions
 
-        return (await withheld_versions(self._graph_provider, actor, [artifact_id])).get(artifact_id, frozenset())
+        with looking_up():
+            withheld = await withheld_versions(self._graph_provider, actor, [artifact_id])
+        return withheld.get(artifact_id, frozenset())
 
     async def _grants_by_edge(self, actor: Actor, artifact_id: str) -> bool:
         """Whether `actor`'s own PERMISSION edge lets them read every version: the
         OWNER edge, or any edge where graph edges grant chat content."""
         user_key = await self.resolve_user_key(actor)
-        edge = await self._graph_provider.get_edge(
-            from_id=user_key,
-            from_collection=CollectionNames.USERS.value,
-            to_id=artifact_id,
-            to_collection=CollectionNames.RECORDS.value,
-            collection=CollectionNames.PERMISSION.value,
-            # A failed read is not "no edge": the caller says it couldn't be checked, never that access is gone.
-            raise_on_error=True,
-        )
+        edge = await self._edge_of(user_key, artifact_id)
         access = self._chat_access or get_chat_content_access()
         if edge and edge.get("role") != "OWNER":
             return access.graph_grants_chat_content and await self._still_open(actor, user_key, artifact_id, edge)
@@ -286,9 +338,10 @@ class AccessPolicy:
         """Whether a reader's edge grants now: a direct share does, a chat's while the reader may open the chat."""
         if is_direct_share(edge):
             return True
-        found = await closed_chat_files(self._graph_provider, user_key, actor.org_id, [artifact_id])
+        with looking_up():
+            found = await closed_chat_files(self._graph_provider, user_key, actor.org_id, [artifact_id])
         if found.undecided:
-            raise PermissionVerificationUnavailableError()
+            raise ArtifactLookupError("whether the chat is open could not be read")
         return not found.closed
 
     async def _authorize(
@@ -302,15 +355,7 @@ class AccessPolicy:
         record = await self._record(actor, artifact_id, include_deleted=include_deleted)
 
         user_key = await self.resolve_user_key(actor)
-        edge = await self._graph_provider.get_edge(
-            from_id=user_key,
-            from_collection=CollectionNames.USERS.value,
-            to_id=artifact_id,
-            to_collection=CollectionNames.RECORDS.value,
-            collection=CollectionNames.PERMISSION.value,
-            # A failed read is not "no edge": the caller says it couldn't be checked, never that access is gone.
-            raise_on_error=True,
-        )
+        edge = await self._edge_of(user_key, artifact_id)
         access = self._chat_access or get_chat_content_access()
         if not require_owner and edge and edge.get("role") != "OWNER" and not access.graph_grants_chat_content:
             edge = None  # only the creator's edge grants; `access` decides every other reader
@@ -325,16 +370,18 @@ class AccessPolicy:
                     "conversation_id": actor.conversation_id,
                     "acl_version": actor.acl_version,
                 }
-                allowed = await access.can_read_chat_content(
-                    self._graph_provider, **lookup, version=version or _current_version(record),
-                )
+                with looking_up():
+                    allowed = await access.can_read_chat_content(
+                        self._graph_provider, **lookup, version=version or _current_version(record),
+                    )
                 if withheld is None:
                     withheld = await self._withheld(actor, artifact_id)
                 if allowed and (version or _current_version(record)) not in withheld:
                     return record, version
                 if newest and version is None:
                     # The current version is not theirs: the newest one that is.
-                    readable = await access.readable_chat_versions(self._graph_provider, **lookup)
+                    with looking_up():
+                        readable = await access.readable_chat_versions(self._graph_provider, **lookup)
                     readable = [v for v in readable if v not in withheld]
                     if readable:
                         return record, readable[-1]

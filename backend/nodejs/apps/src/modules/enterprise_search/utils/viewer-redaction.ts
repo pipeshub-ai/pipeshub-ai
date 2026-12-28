@@ -34,6 +34,8 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { copiedWithChat } from '../../../libs/repositories/conversation/chat-files';
+import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
@@ -2627,6 +2629,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const brought = new Set<string>();
   // The same as `turnDeps`, without what another person's question that opened the turn picked and referred to; its files count.
   const againDeps: TurnDeps[] = [noDeps()];
+  // The turns whose question was stored with what its Slack thread says: nothing names what those words came from.
+  const threadTurns = new Set<number>();
   let turn = 0;
   const addTo = (
     into: TurnDeps[],
@@ -2647,6 +2651,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       againDeps[turn] = noDeps();
     }
     if (m.messageType === 'user_query') {
+      if (typeof m.content === 'string' && opensWithThreadText(m.content))
+        threadTurns.add(turn);
       const all = usedBy(m);
       const named = usedBy({
         ...m,
@@ -2668,6 +2674,23 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     turnOf.push(turn);
   }
+  const notKnownOwn =
+    threadTurns.size === 0
+      ? new Map<M, never>()
+      : await copiedQuestions(
+          messages.filter(
+            (m, i) =>
+              m.messageType === 'user_query' && threadTurns.has(turnOf[i] ?? 0),
+          ),
+          viewer,
+          opts.sessionId,
+          known.deadline ?? Date.now() + (timeoutMs ?? TURN_READ_TIMEOUT_MS),
+        );
+  const copiedThreadTurns = new Map<number, 'copied' | 'unread'>();
+  messages.forEach((m, i) => {
+    const why = notKnownOwn.get(m);
+    if (why !== undefined) copiedThreadTurns.set(turnOf[i] ?? 0, why);
+  });
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;
     const byLabel = readAsServiceAgent(m);
@@ -2730,6 +2753,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     // names still count.
     const agentRead = readForAsker(m);
     const own = usedBy(m, agentRead);
+    if (copiedThreadTurns.has(t) || (threadTurns.has(t) && ofAnother(m)))
+      own.unknown = own.unnamed = true;
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     // A picked source counts for another person's answer also when it is deleted, in an agent's chat too.
@@ -2835,7 +2860,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const answerVerdict: Array<HiddenMarker | null> = messages.map((m, i) => {
     if (!isAnswer(m)) return null;
     const t = turnOf[i] ?? 0;
-    const v = verdictOf(m, t);
+    const judged = verdictOf(m, t);
+    // Trying again changes nothing of a copy that doesn't say whose words it holds.
+    const v =
+      judged === ANSWER_UNCONFIRMED && copiedThreadTurns.get(t) === 'copied'
+        ? ANSWER_UNNAMED
+        : judged;
     // A deletion is told only when nothing is left unchecked, and rows of this turn were not read.
     if (v === ANSWER_DELETED && unreadTurn(t)) return ANSWER_LOST;
     if (v !== null) return v;
@@ -4088,6 +4118,88 @@ export const askerOf = (
     ].find((by) => by !== undefined && by !== viewerId) ?? viewerId
   );
 };
+
+/**
+ * Of `questions` in a list `viewer` reads, those that may be another person's words. Any copied in from another chat is
+ * `copied`, whomever its own note names: that of a copy's copy can name whoever made it. A row from before copies were
+ * marked says it only in its chat's note (`copiedWithChat`), which is read once for all of a chat's rows. `unread`: that
+ * could not be read, or the row is not a stored one.
+ */
+async function copiedQuestions<M extends ViewerMessage>(
+  questions: M[],
+  viewer: Viewer,
+  chatId: string | undefined,
+  deadline: number,
+): Promise<Map<M, 'copied' | 'unread'>> {
+  const out = new Map<M, 'copied' | 'unread'>();
+  const asked: Array<{ m: M; id: string; sessionId?: string; seq?: number }> =
+    [];
+  for (const m of questions) {
+    const id = idOfValue(m._id);
+    if (
+      (m as { copied?: unknown }).copied === true ||
+      askerOf(m, viewer.userId, viewer.userId) !== viewer.userId
+    )
+      out.set(m, 'copied');
+    else if (id === undefined) out.set(m, 'unread');
+    else
+      asked.push({
+        m,
+        id,
+        sessionId:
+          idOfValue((m as { sessionId?: unknown }).sessionId) ?? chatId,
+        seq: seqOf(m),
+      });
+  }
+  if (asked.length === 0) return out;
+  try {
+    // A page's rows don't say which chat they are of.
+    const placeless = asked.filter(
+      ({ sessionId, seq }) => sessionId === undefined || seq === undefined,
+    );
+    const places =
+      placeless.length === 0
+        ? undefined
+        : await askBefore(deadline, () =>
+            storedPlacesOf(viewer.orgId)(placeless.map(({ id }) => id)),
+          );
+    const placed = asked.map(({ m, id, sessionId, seq }) => ({
+      m,
+      at:
+        sessionId !== undefined && seq !== undefined
+          ? { sessionId, seq }
+          : places?.get(id),
+    }));
+    const notes = new Map(
+      await Promise.all(
+        [...new Set(placed.flatMap(({ at }) => at?.sessionId ?? []))].map(
+          async (id) => {
+            const chat = await askBefore(deadline, () =>
+              getConversationRepository().findById(id),
+            );
+            const note: unknown = chat?.metadata;
+            return [
+              id,
+              chat === null || idOfValue(chat.orgId) !== viewer.orgId
+                ? undefined
+                : ((note instanceof Map
+                    ? Object.fromEntries(note)
+                    : (note ?? {})) as Record<string, unknown>),
+            ] as const;
+          },
+        ),
+      ),
+    );
+    for (const { m, at } of placed) {
+      const note = at && notes.get(at.sessionId);
+      if (at === undefined || note === undefined) out.set(m, 'unread');
+      else if (copiedWithChat(note, at.seq)) out.set(m, 'copied');
+    }
+  } catch {
+    for (const { m } of asked) out.set(m, 'unread');
+  }
+  return out;
+}
 
 /** `rows` for another person than the chat's owner, those that name nobody naming the owner, whose they are. */
 const namingOwner = <M extends ViewerMessage>(

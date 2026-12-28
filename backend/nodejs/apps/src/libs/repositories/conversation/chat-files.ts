@@ -449,7 +449,7 @@ export function carryingRow(
 }
 
 /** Whether the chat's row `seq` was copied into it from another chat. */
-function copiedWithChat(
+export function copiedWithChat(
   metadata: Record<string, unknown>,
   seq: number,
 ): boolean {
