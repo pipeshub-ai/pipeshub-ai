@@ -393,17 +393,31 @@ describe('the reader check: who may see an answer', () => {
           answer('From the thread.', { threadText }, { complete: false, incomplete: ['harness_label_incomplete'] }),
           answer('From the thread.', { threadText }, null),
         ]
-        for (const row of rows) {
-          const carol = await viewOf(CAROL, row, false)
-          expect(carol.verdict).to.include({ verdict: 'hidden', reason: 'label_incomplete' })
-          expect(JSON.stringify(carol.row)).to.not.include('From the thread.')
-          const dana = await viewOf(DANA, row, false)
-          expect(dana.row.content).to.equal('From the thread.')
-        }
-        // With no label at all, the labels' own way of judging leaves it to the per-record view as well.
-        const old = await viewOf(CAROL, rows[2]!, true)
-        expect(old.verdict?.verdict).to.equal('hidden')
+        for (const row of rows)
+          for (const strict of [false, true]) {
+            const carol = await viewOf(CAROL, row, strict)
+            expect(carol.verdict).to.include({ verdict: 'hidden', reason: 'label_incomplete' })
+            expect(JSON.stringify(carol.row)).to.not.include('From the thread.')
+            const dana = await viewOf(DANA, row, strict)
+            expect(dana.row.content).to.equal('From the thread.')
+            // Nor is it given to another person's model.
+            const w = world([row])
+            w.deps.strictLabels = async () => strict
+            const given = await includableRows(reader(CAROL), session, [row], { deps: w.deps })
+            expect(JSON.stringify(given)).to.not.include('From the thread.')
+          }
       })
+
+    it('an answer given from a thread that who asked shared is shown to whom they shared it with', async () => {
+      const made = answer('From the thread.', { threadText: 'own' }, {})
+      const shared = { ...made, consent: { by: DANA, at: T1, ver: made.labelVer, scope: 'everyone' } }
+      configureVisibility({ sharedText: world([]).deps.sharedText })
+      for (const strict of [false, true]) {
+        const carol = await viewOf(CAROL, shared, strict)
+        expect(carol.verdict).to.include({ verdict: 'consented' })
+        expect(carol.row).to.include({ content: 'From the thread.', sharedWithYou: true })
+      }
+    })
 
     it('while what a row came with cannot be read, only who asked is shown it', async () => {
       const row = answer('R says revenue grew.', { cited: [R] }, {})

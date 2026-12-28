@@ -2530,16 +2530,17 @@ class Judge {
         : 'parent';
     }
     const { label, state, short } = versionAt(row, ver, own);
-    // An answer given from a thread, or after one, stays with who asked where its label is not what decides: the
-    // per-record view knows records only.
-    if (
-      !isAsker &&
-      own &&
-      row.threadText !== undefined &&
-      (state === 'legacy' ||
-        (this.opts.perRecordOthers === true && this.opts.forModel !== true))
-    )
-      return row.threadText === 'unread' ? 'unchecked' : 'label_incomplete';
+    // An answer given from a thread, or after one, stays with who asked, whatever its label says and whoever's model
+    // reads it. A share of it is asked about apart (`covered`).
+    if (!isAsker && own && row.threadText !== undefined) {
+      if (row.threadText !== 'unread') return 'label_incomplete';
+      // Its label was not read either: said where the label is not what decides.
+      if (
+        state === 'legacy' ||
+        (this.opts.perRecordOthers === true && this.opts.forModel !== true)
+      )
+        return 'unchecked';
+    }
     // With group chats off, another person's answer reads as before group chats: by the per-record view (the records
     // it cited and read), never by what its label says it used or built on. What a turn's model is given keeps the label.
     if (
