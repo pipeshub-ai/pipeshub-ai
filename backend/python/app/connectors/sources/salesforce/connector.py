@@ -8,7 +8,7 @@ import re
 import base64
 
 from logging import Logger
-from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, DefaultDict, Dict, List, Optional, Set, Tuple, Type, TypeAlias, TypeVar
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, DefaultDict, Iterable, Dict, Mapping, List, Optional, Set, Tuple, Type, TypeAlias, TypeVar
 from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import uuid4
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
@@ -17,7 +17,7 @@ from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.html_markdown import html_to_markdown, html_to_markdown_async
 from app.utils.logging_fields import log_event
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -100,13 +100,25 @@ from app.connectors.sources.salesforce.sync_notices import (
     SyncProblems,
     fields_left_out,
     fields_needed,
+    object_cut,
     object_unread,
     object_waits,
     stopped_sync_notice,
     stops_the_run,
     unreadable_list,
 )
-from app.connectors.sources.salesforce.soql_fields import DROPPABLE, readable_select
+from app.connectors.core.attributes.kit import AttributeKit, DefinitionsUnreadable, read_definitions
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
+from app.connectors.sources.salesforce import custom_fields as salesforce_attributes
+from app.connectors.sources.salesforce.declaration import SALESFORCE_DECLARATION
+from app.connectors.sources.salesforce.soql_fields import (
+    DROPPABLE,
+    fields_within,
+    id_batches,
+    query_bytes,
+    readable_select,
+    with_fields,
+)
 from app.connectors.sources.salesforce.steps import (
     ACCOUNT_SOQL,
     CASE_SOQL,
@@ -151,6 +163,9 @@ from app.models.blocks import (
     GroupType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models import entities
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.definition import Cardinality
 from app.models.work_state import StateCategory, state_category_of
 from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.connectors.utils.value_mapper import map_status
@@ -298,7 +313,22 @@ class ChatterElement(BaseModel):
 # Salesforce API row shapes
 # ---------------------------------------------------------------------------
 
-class SalesforceOpportunity(BaseModel):
+class _CustomFieldsRow(BaseModel):
+    """A row whose custom field (``__c``) values are kept apart: None when the query selected none of them."""
+
+    sf_custom_fields: dict[str, Any] | None = Field(default=None, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_custom_fields(cls, data: Any) -> Any:  # noqa: ANN401
+        if isinstance(data, dict):
+            custom = {k: v for k, v in data.items() if isinstance(k, str) and k.endswith(salesforce_attributes.CUSTOM_SUFFIX)}
+            if custom:
+                return {**data, "sf_custom_fields": custom}
+        return data
+
+
+class SalesforceOpportunity(_CustomFieldsRow):
     """A row from the Salesforce Opportunity object."""
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
@@ -339,7 +369,7 @@ class SalesforceProduct(BaseModel):
     LastModifiedDate: Optional[str] = None
 
 
-class SalesforceCase(BaseModel):
+class SalesforceCase(_CustomFieldsRow):
     """A row from the Salesforce Case object."""
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
@@ -362,7 +392,7 @@ class SalesforceCase(BaseModel):
     latest_comment_epoch: Optional[int] = Field(None, alias="_latest_comment_epoch")
 
 
-class SalesforceTask(BaseModel):
+class SalesforceTask(_CustomFieldsRow):
     """A row from the Salesforce Task object."""
 
     model_config = ConfigDict(extra="ignore")
@@ -887,6 +917,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._failed_objects: set[str] = set()
         # Each object's describe answer for this sync (None: unreadable), to select only readable fields.
         self._describes: dict[str, tuple[int, dict[str, Any]]] = {}
+        # Custom fields kept as record attributes this sync (``_load_attribute_fields``): the fetched ones by
+        # qualified name, every definition, the multi-select picklists, and whether values are read at all.
+        self._attribute_fields: dict[str, Any] = {}
+        self._attribute_definitions: tuple[Any, ...] = ()
+        self._attribute_multi: frozenset[str] = frozenset()
+        self._attribute_fields_read = False
+        # The objects whose describe lists no custom field the catalog keeps: their rows carry no values at all.
+        self._attribute_bare: frozenset[str] = frozenset()
         # Set when a paged query ended with "more" but no URL to continue, so what it read is a cut.
         self._soql_cut = False
         # This run's user listing, for the authenticator's link; None until the user sync builds one.
@@ -1095,6 +1133,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             and stored.get("recordName") == record.record_name
             and stored.get("externalParentId") == record.parent_external_record_id
             and not stored.get("isDeleted")
+            # Values the record does not hold yet (a run that could not read them stored it without).
+            # A cleared map is stored as no field (``encode_map``), so absent reads as empty.
+            and (record.source_attributes is None
+                 or (entities.parse_source_attributes(stored.get("sourceAttributes")) or {}) == record.source_attributes)
         )
 
     async def init(self) -> bool:
@@ -2602,22 +2644,42 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self._read_everything = False
             return False
         self._step = (what, self._problems.skipped_records)
+        self._soql_cut = False
         async with self._object_step(what):
             await body()
-            return not self._step_skipped_rows()
+            if self._soql_cut:
+                log_event(self.logger, "salesforce.query.cut", level=logging.WARNING,
+                          step="salesforce_object", sobject=what)
+                self._problems.note(object_cut(what))
+                self._read_everything = False
+            return self._step_left_unread() is None
         return False  # the step failed: _object_step reported it
 
     def _step_skipped_rows(self) -> bool:
         return self._problems.skipped_records != self._step[1]
 
-    async def _save_step_checkpoint(self, key: str, value: dict[str, Any]) -> None:
-        """A record step's checkpoint, kept where it is when the step skipped a row it read:
-        moving past that row would leave it unread until it changes again (and, for a task,
-        its files with it). The next sync reads the row again."""
+    def _step_left_unread(self) -> str | None:
+        """Why the running step did not read every row it was asked for in full, or None. Such a step keeps its
+        checkpoint (``_save_step_checkpoint``), settles no owed parents, and its object's keys are not read for
+        coverage: one query stopped short (``_soql_cut``: Salesforce said more rows follow but gave no URL to
+        them), a row could not be written, or rows were stored without the custom field values records now keep."""
         if self._step_skipped_rows():
+            return "row_skipped"
+        if self._soql_cut:
+            return "query_cut"
+        if self._values_owed(self._step[0]):
+            return "values_unread"
+        return None
+
+    async def _save_step_checkpoint(self, key: str, value: dict[str, Any]) -> None:
+        """A record step's checkpoint, kept where it is while the step left something unread
+        (``_step_left_unread``): moving past it would leave those rows unread until they change again
+        (and, for a task, its files with them). The next sync reads them again."""
+        cause = self._step_left_unread()
+        if cause is not None:
             log_event(
                 self.logger, "salesforce.checkpoint.kept", level=logging.WARNING,
-                sobject=self._step[0], sync_point=key,
+                sobject=self._step[0], sync_point=key, cause=cause,
             )
             return
         await self.records_sync_point.update_sync_point(key, value)
@@ -2698,16 +2760,153 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             return DeletionStart.LATER
         return DeletionStart.FROM_NOW if self._full_run_parents is not None else DeletionStart.RECONCILE
 
-    async def _readable_soql(self, api_version: str, sobject: str, soql: str) -> str:
-        """``soql`` without the fields the connected user cannot read on ``sobject`` (soql_fields.py).
-        An object whose describe cannot be read keeps its query: the query then says what is wrong.
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return SALESFORCE_DECLARATION
 
-        Every query that reads a record's fields comes through here (the sync, the content
-        stream, the reindex freshness check), so a record is never stored under one field list
-        and read back under another. A sync starts with fresh describes; between syncs one is
-        kept for _DESCRIBE_TTL_MS. A describe that cannot be read is asked again next time and,
-        meanwhile, the last one read stands in: a record admitted under a reduced field list is
-        read back under it even while describe is down."""
+    def _attribute_kit(self) -> AttributeKit:
+        return salesforce_attributes.attribute_kit_for(
+            self.connector_id,
+            self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
+        )
+
+    async def _load_attribute_fields(self, api_version: str) -> None:
+        """Register the custom fields of every object in ``custom_fields.SOBJECTS`` in the attribute catalog, from the
+        describe answers the record steps read anyway: one store write per sync. Once records store attribute values
+        (``entities.SOURCE_ATTRIBUTES_WRITE``), the record steps also select the fetched ones. Only a fresh describe of
+        every object is a complete list: with any one missing nothing is saved, since a partial list would drop the
+        other objects' fields from the catalog. A failure leaves the sync without attributes, never failed."""
+        self._attribute_fields = {}
+        self._attribute_definitions = ()
+        self._attribute_multi = frozenset()
+        self._attribute_fields_read = False
+        self._attribute_bare = frozenset()
+        items: list[Any] = []
+        for sobject in salesforce_attributes.SOBJECTS:
+            described = await self._describe(api_version, sobject, fresh_only=True)
+            if described is None:
+                log_event(self.logger, "salesforce.attributes.not_registered", level=logging.WARNING,
+                          connector_id=self.connector_id, sobject=sobject, reason="describe_unread")
+                return
+            try:
+                described_items = salesforce_attributes.describe_items(sobject, described)
+            except ValueError:
+                log_event(self.logger, "salesforce.attributes.not_registered", level=logging.WARNING,
+                          connector_id=self.connector_id, sobject=sobject, reason="describe_malformed")
+                return
+            items.extend(described_items)
+        try:
+            # Inside the guard: a describe the map cannot read fails registration, never the sync, and never counts
+            # its object as bare, which would clear the values its records hold.
+            bare = {sobject for sobject in salesforce_attributes.SOBJECTS if not any(
+                isinstance(f, dict) and f.get(salesforce_attributes.SOBJECT_KEY) == sobject
+                and salesforce_attributes.SOURCE.field_spec(f) for f in items)}
+            # Only once records store values: a key the query budget leaves out loses ``indexed`` before the first
+            # record write replaces each map without it.
+            found = await self._attribute_kit().register(
+                self.config_service, self.data_entities_processor.org_id, read_definitions([items]),
+                fetch_within=self._fetched_within_query_limit if entities.SOURCE_ATTRIBUTES_WRITE else None,
+            )
+        except DefinitionsUnreadable:
+            log_event(self.logger, "salesforce.attributes.not_registered", level=logging.WARNING,
+                      connector_id=self.connector_id, reason="describe_malformed")
+            return
+        except Exception as e:
+            error_class.log_failure(self.logger, "salesforce.attributes.not_registered", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return
+        fetched = dict(found.fetched)
+        log_event(self.logger, "salesforce.attributes.registered", connector_id=self.connector_id,
+                  definitions=len(found.definitions), left_out=found.left_out, restricted=found.restricted,
+                  fetched=len(fetched) if entities.SOURCE_ATTRIBUTES_WRITE else 0,
+                  fetched_cut=found.cut)
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return
+        if found.values_deferred:
+            # A key the query budget dropped still reads indexed: this run reads no values, so the record steps keep
+            # their cursors and owed parents, and coverage demotes every stored key.
+            log_event(self.logger, "salesforce.attributes.values_deferred", level=logging.WARNING,
+                      connector_id=self.connector_id, fetched_cut=found.cut)
+            return
+        self._attribute_fields = fetched
+        self._attribute_bare = frozenset(bare)
+        self._attribute_definitions = found.definitions
+        self._attribute_multi = frozenset(
+            fid for fid, d in fetched.items() if d.cardinality is Cardinality.MANY
+        )
+        self._attribute_fields_read = True
+
+    @staticmethod
+    def _fetched_within_query_limit(fetched: Mapping[str, Any]) -> dict[str, Any]:
+        """The fetched fields each object's record query can carry within the URI limit (``soql_fields``), in the
+        kit's order. One left out is read like a field past the fetched window: no value, and ``building``."""
+        kept: dict[str, Any] = {}
+        for sobject in salesforce_attributes.SOBJECTS:
+            for name in fields_within(salesforce_attributes.selected_fields(fetched, sobject)):
+                fid = salesforce_attributes.qualified_name(sobject, name)
+                kept[fid] = fetched[fid]
+        return kept
+
+    def _with_attribute_fields(self, sobject: str, soql: str) -> str:
+        """A record step's query with the fetched custom fields of ``sobject`` added: each comes from the same
+        describe that kept the query to readable fields, so none can make Salesforce refuse it."""
+        if not self._attribute_fields_read:
+            return soql
+        return with_fields(soql, salesforce_attributes.selected_fields(self._attribute_fields, sobject))
+
+    def _custom_attributes(self, sobject: str, custom: dict[str, Any] | None) -> dict[str, Any] | None:
+        """A record's custom field values by catalog key; empty clears what it holds. None, which keeps what it
+        holds, when this sync reads no values or the row's query selected no custom field (the reindex check, or
+        fields left out by the fetched window or the query budget). An object whose describe lists no custom field
+        clears: what its records hold is for fields since removed, and no later write would select one."""
+        if not self._attribute_fields_read:
+            return None
+        values = salesforce_attributes.row_values(sobject, custom, self._attribute_multi) if custom is not None else None
+        if values is None:
+            return {} if sobject in self._attribute_bare else None
+        return self._attribute_kit().values(values, self._attribute_fields)
+
+    async def _record_attribute_coverage(self, *, complete: bool, read: Iterable[str]) -> None:
+        """The fetched keys are indexed once a full run read every deal, case and task with them; until then, and
+        for every key past the fetched ones, they are building. Only the keys of an object whose step ran to the end
+        count as read, so a failed step never keeps an earlier ``indexed`` for its keys. A run that read no values
+        while records store them (describe, registration or a key's demotion failed) demotes every stored key."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return
+        kit = self._attribute_kit()
+        org_id = self.data_entities_processor.org_id
+        if not self._attribute_fields_read:
+            try:
+                stored = await GenerationalCatalogStore(self.config_service).load_scope(org_id, self.connector_id)
+            except Exception as e:
+                error_class.log_failure(self.logger, "salesforce.attributes.coverage_unread", e, level=logging.WARNING,
+                                        include_error_text=False, connector_id=self.connector_id)
+                return
+            await kit.record_coverage(self.config_service, org_id, stored, (), complete=False, log=self.logger)
+            return
+        objects = set(read)
+        await kit.record_coverage(
+            self.config_service, org_id, self._attribute_definitions,
+            [d for fid, d in self._attribute_fields.items() if fid.split(".", 1)[0] in objects],
+            complete=complete, log=self.logger,
+        )
+
+    async def _finish_attribute_coverage(self, *, complete: bool, read: Iterable[str]) -> None:
+        """Coverage at the end of a run, also one that raised: a key keeps ``indexed`` only for an object whose step
+        ran to the end, and the others drop to ``building``. Never raises, so the run's own error is the one seen."""
+        try:
+            await self._record_attribute_coverage(complete=complete, read=read)
+        except Exception as e:
+            error_class.log_failure(self.logger, "salesforce.attributes.coverage_failed", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+
+    def _values_owed(self, sobject: str) -> bool:
+        """Whether ``sobject``'s rows are stored this run without the custom field values records now keep."""
+        return (entities.SOURCE_ATTRIBUTES_WRITE and not self._attribute_fields_read
+                and sobject in salesforce_attributes.SOBJECTS)
+
+    async def _describe(self, api_version: str, sobject: str, *, fresh_only: bool = False) -> dict[str, Any] | None:
+        """``sobject``'s describe answer for this sync, read once and shared by every caller (see ``_readable_soql``).
+        ``fresh_only``: None rather than the last answer standing in for one that could not be read now."""
         cached = self._describes.get(sobject)
         if cached is None or get_epoch_timestamp_in_ms() - cached[0] > _DESCRIBE_TTL_MS:
             described: dict[str, Any] | None = None
@@ -2728,9 +2927,23 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if described is not None:
                 cached = (get_epoch_timestamp_in_ms(), described)
                 self._describes[sobject] = cached
-        if cached is None:
+        if cached is None or (fresh_only and cached[0] == 0):
+            return None
+        return cached[1]
+
+    async def _readable_soql(self, api_version: str, sobject: str, soql: str) -> str:
+        """``soql`` without the fields the connected user cannot read on ``sobject`` (soql_fields.py).
+        An object whose describe cannot be read keeps its query: the query then says what is wrong.
+
+        Every query that reads a record's fields comes through here (the sync, the content
+        stream, the reindex freshness check), so a record is never stored under one field list
+        and read back under another. A sync starts with fresh describes; between syncs one is
+        kept for _DESCRIBE_TTL_MS. A describe that cannot be read is asked again next time and,
+        meanwhile, the last one read stands in: a record admitted under a reduced field list is
+        read back under it even while describe is down."""
+        described = await self._describe(api_version, sobject)
+        if described is None:
             return soql
-        described = cached[1]
         kept, dropped, needed = readable_select(soql, described, DROPPABLE.get(sobject, frozenset()))
         if needed:
             log_event(
@@ -2770,6 +2983,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             # Every step's checkpoint is this moment less an overlap: a record saved while a
             # step reads carries an earlier stamp than the step's end (sync_window.py).
             run_started_ms = get_epoch_timestamp_in_ms()
+            # Set before the work so the cleanup below sees this run's state, never an earlier run's: once the
+            # attribute fields are loaded a record step may write, so coverage is published however the run ends.
+            coverage_due = False
+            coverage_complete = False
+            attribute_steps_ok: dict[str, bool] = {}
             try:
                 self.logger.info("Starting Salesforce full sync.")
 
@@ -2820,6 +3038,16 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     or not deals_point.get("lastSyncTimestamp")
                 )
                 self._full_run_parents = set() if full_run else None
+                # Deals, cases and tasks each page from their own checkpoint, so only a run with none of them (or a
+                # full sync, which clears them) reads every record with its custom fields.
+                cases_point = await self.records_sync_point.read_sync_point(CASES_SYNC_POINT_KEY) or {}
+                tasks_point = await self.records_sync_point.read_sync_point(TASKS_SYNC_POINT_KEY) or {}
+                # From the checkpoints alone: a full sync whose checkpoint reset failed still pages from them.
+                reads_every_record = not any(
+                    point.get("lastSyncTimestamp") for point in (deals_point, cases_point, tasks_point)
+                )
+                await self._load_attribute_fields(api_version)
+                coverage_due = True
                 # Deals, cases and tasks whose record group changed this run: their files move too.
                 self._moved_parents = set()
 
@@ -2962,7 +3190,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     self.logger.info("Syncing Opportunities (deals) (incremental)...")
                     opportunities_sync_point = await self.records_sync_point.read_sync_point(DEALS_SYNC_POINT_KEY)
                     opportunities_last_ts_ms = opportunities_sync_point.get("lastSyncTimestamp")
-                    base_opportunities_soql = await self._readable_soql(api_version, "Opportunity", OPPORTUNITY_SOQL)
+                    base_opportunities_soql = self._with_attribute_fields(
+                        "Opportunity", await self._readable_soql(api_version, "Opportunity", OPPORTUNITY_SOQL),
+                    )
                     _opp_extra_where: list[str] = _date_bound_conditions(
                         "CreatedDate", opp_case_created_after_ms, opp_case_created_before_ms
                     )
@@ -2986,7 +3216,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         DEALS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                await self._run_step("Opportunity", OPPORTUNITY_SOQL, _opportunities)
+                attribute_steps_ok["Opportunity"] = await self._run_step("Opportunity", OPPORTUNITY_SOQL, _opportunities)
 
                 # Step 8.5: Sync soldIn edges (Product -> Deal) from OpportunityLineItems
                 async def _line_items() -> None:
@@ -3036,7 +3266,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     self.logger.info("Syncing Cases (incremental)...")
                     cases_sync_point = await self.records_sync_point.read_sync_point(CASES_SYNC_POINT_KEY)
                     cases_last_ts_ms = cases_sync_point.get("lastSyncTimestamp")
-                    base_cases_soql = await self._readable_soql(api_version, "Case", CASE_SOQL)
+                    base_cases_soql = self._with_attribute_fields(
+                        "Case", await self._readable_soql(api_version, "Case", CASE_SOQL),
+                    )
                     _case_extra_where: list[str] = _date_bound_conditions(
                         "CreatedDate", opp_case_created_after_ms, opp_case_created_before_ms
                     )
@@ -3057,7 +3289,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         CASES_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                await self._run_step("Case", CASE_SOQL, _cases)
+                attribute_steps_ok["Case"] = await self._run_step("Case", CASE_SOQL, _cases)
 
                 # Collect parent IDs that became eligible for the first time in this cycle.
                 # Used by the task and file sync steps to backfill pre-existing children whose
@@ -3096,7 +3328,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     self.logger.debug(f"Ensured task record group for tasks with no account id.")
 
                     self.logger.info("Syncing Tasks (incremental)...")
-                    base_tasks_soql = await self._readable_soql(api_version, "Task", TASK_SOQL)
+                    base_tasks_soql = self._with_attribute_fields(
+                        "Task", await self._readable_soql(api_version, "Task", TASK_SOQL),
+                    )
                     tasks_sync_point = await self.records_sync_point.read_sync_point(TASKS_SYNC_POINT_KEY)
                     tasks_last_ts_ms = tasks_sync_point.get("lastSyncTimestamp")
                     await self._sync_tasks(
@@ -3115,7 +3349,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         TASKS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                if await self._run_step("Task", TASK_SOQL, _tasks):
+                attribute_steps_ok["Task"] = await self._run_step("Task", TASK_SOQL, _tasks)
+                if attribute_steps_ok["Task"]:
                     await self._settle_owed("Task")
 
                 # Step 11: Sync Files
@@ -3176,6 +3411,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 self.logger.info("Syncing permissions edges...")
                 await self._sync_permissions_edges(api_version=api_version)
 
+                # A date filter reads only part of the records, so such a run never completes a values chunk.
+                coverage_complete = bool(
+                    reads_every_record and all(attribute_steps_ok.values()) and self._read_everything
+                    and not self._failed_steps
+                    and not any((opp_case_created_after_ms, opp_case_created_before_ms,
+                                 opp_case_updated_after_ms, opp_case_updated_before_ms))
+                )
+
                 if self._failed_steps:
                     # Records it wrote have their access; the run still read only part of Salesforce.
                     raise IncompleteSyncError(
@@ -3186,6 +3429,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             # The runner logs a failed run once (sync_run.end).
             finally:
                 self._full_run_parents = None
+                if coverage_due:
+                    await self._finish_attribute_coverage(
+                        complete=coverage_complete,
+                        read={sobject for sobject, ok in attribute_steps_ok.items() if ok},
+                    )
 
     async def get_updated_record_ids(
             self,
@@ -3803,6 +4051,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             is_closed=opp.IsClosed,
             created_date=str(opp.CreatedDate) if opp.CreatedDate else None,
             close_date=str(opp.CloseDate) if opp.CloseDate else None,
+            source_attributes=self._custom_attributes("Opportunity", opp.sf_custom_fields),
             source_created_at=_parse_salesforce_timestamp(opp.CreatedDate),
             source_updated_at=last_modified_epoch,
             inherit_permissions=False,
@@ -3874,6 +4123,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             reporter_email=reporter.get("Email"),
             creator_name=created_by.get("Name"),
             creator_email=created_by.get("Email"),
+            source_attributes=self._custom_attributes("Case", case_row.sf_custom_fields),
             source_created_at=_parse_salesforce_timestamp(case_row.CreatedDate),
             source_updated_at=_parse_salesforce_timestamp(case_row.LastModifiedDate),
             inherit_permissions=False,
@@ -3964,6 +4214,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             creator_name=created_by.get("Name"),
             creator_email=created_by.get("Email"),
             due_date=_parse_salesforce_timestamp(task_row.ActivityDate),
+            source_attributes=self._custom_attributes("Task", task_row.sf_custom_fields),
             source_created_at=_parse_salesforce_timestamp(task_row.CreatedDate),
             source_updated_at=_parse_salesforce_timestamp(task_row.LastModifiedDate),
             preview_renderable=False,
@@ -4480,20 +4731,16 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self.logger.debug("Tasks pass 1: %d unique", pass1_count)
             return
 
-        parent_ids = list(newly_synced_parent_ids)
-        _BATCH = 500
-        queries: List[str] = []
-        for i in range(0, len(parent_ids), _BATCH):
-            safe_ids = _sanitize_soql_ids_batch(
-                parent_ids[i : i + _BATCH], self.logger, "task backfill",
-            )
-            if not safe_ids:
-                continue
-            ids_clause = "','".join(safe_ids)
-            queries.append(
-                f"{base_tasks_soql} WHERE WhatId IN ('{ids_clause}') "
-                f"ORDER BY LastModifiedDate ASC"
-            )
+        safe_ids = _sanitize_soql_ids_batch(list(newly_synced_parent_ids), self.logger, "task backfill")
+
+        def _backfill_query(ids_clause: str) -> str:
+            return f"{base_tasks_soql} WHERE WhatId IN ('{ids_clause}') ORDER BY LastModifiedDate ASC"
+
+        # The task query carries the custom fields too, so a fixed count of ids could push it past the URI limit.
+        queries: List[str] = [
+            _backfill_query("','".join(batch))
+            for batch in id_batches(query_bytes(_backfill_query("")), safe_ids, 500)
+        ]
 
         supplemental_count = 0
         for q in queries:

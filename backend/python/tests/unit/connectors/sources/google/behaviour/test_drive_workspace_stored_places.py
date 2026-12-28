@@ -13,6 +13,7 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     ws,
 )
 
+from app.config.constants.arangodb import DeleteSource
 from app.models.entities import User
 
 EVE = "eve@example.com"
@@ -56,6 +57,21 @@ async def _keeps_its_place_when_eve_is_synced(ws: Workspace) -> None:
 async def test_a_member_who_answers_keeps_it(ws: Workspace) -> None:
     await _stored(ws, {BOB: "reader"})
     await _keeps_its_place_when_eve_is_synced(ws)
+
+
+async def test_an_item_that_waits_for_its_folder_comes_back_from_the_trash(ws: Workspace) -> None:
+    """The sync removed it meanwhile, and Drive has it."""
+    await _stored(ws, {ALICE: "organizer", BOB: "reader"})
+    record = ws.records.records["f"]
+    record.is_deleted, record.delete_source, record.inherit_permissions = True, DeleteSource.CONNECTOR, False
+    await ws.connector._owe_place("f", "sd-1", [])
+    ws.records.new_record_batches.clear()
+
+    await ws.sync()
+
+    assert ["f"] in ws.records.new_record_batches and not ws.records.records["f"].is_deleted
+    assert _place(ws) == ("dir", True)
+    assert await ws.connector._owed_places() == ({}, set())
 
 
 async def test_a_member_group_that_is_not_listed_any_more(ws: Workspace) -> None:

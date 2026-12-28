@@ -1084,6 +1084,15 @@ const redactPageForViewer = async <M extends object>(
       return id === undefined ? [] : [[id, m.parts] as const];
     }),
   );
+  settled.places = new Map(
+    stored.flatMap((row) => {
+      const { _id, seq } = row as { _id?: unknown; seq?: unknown };
+      const id = idOfValue(_id);
+      return id === undefined || typeof seq !== 'number'
+        ? []
+        : [[id, { sessionId: conversation._id, seq }] as const];
+    }),
+  );
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),

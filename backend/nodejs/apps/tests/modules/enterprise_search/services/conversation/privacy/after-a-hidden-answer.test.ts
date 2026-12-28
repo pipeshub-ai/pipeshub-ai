@@ -17,6 +17,7 @@ import { senderHistoryCheck } from '../../../../../../src/modules/enterprise_sea
 import { configureHeldSources, sourcesGivenBy, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../../../controller/chat-test-harness';
+import { answersWithoutLabels } from '../../../helpers/unlabelled-store';
 
 /**
  * Another person's answer that comes after one hidden from the reader. Its run may have been given the hidden answer, so
@@ -161,6 +162,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           return (q.order === 'desc' ? upTo.reverse() : upTo).slice(0, q.limit ?? 999).map((dto) => ({ dto: structuredClone(dto) }));
         },
         listMessageLabels: async () => new Map(),
+        listLabelledAnswers: answersWithoutLabels,
         listRedactedRecordIds: async () => [],
         sourcesReadOf: async () => new Map(),
       } as never);

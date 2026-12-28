@@ -394,6 +394,15 @@ def _record_events_topic(count: int) -> str:
     return Topic.RECORD_EVENTS_PRIORITY.value if small else Topic.RECORD_EVENTS.value
 
 
+#: Set by a connector whose re-index is not to take a single grant away once a sync has run (:meth:`_removal_transaction`).
+removals_refused_after_a_sync: contextvars.ContextVar[bool] = contextvars.ContextVar("removals_refused_after_a_sync", default=False)
+
+
+def current_reindex_stamp() -> SyncStamp | None:
+    """The stamp the writes of the re-index running here are bound to (:func:`unless_synced_since`); None outside one."""
+    return _REINDEX_STAMP.get()
+
+
 @contextlib.asynccontextmanager
 async def unless_synced_since(graph_provider: IGraphDBProvider, connector_id: str) -> AsyncIterator[SyncStamp]:
     """Inside this block, every connector write (:meth:`DataSourceEntitiesProcessor._sync_transaction`) commits only while no
@@ -1322,6 +1331,11 @@ class DataSourceEntitiesProcessor:
                 if stamp is not None:
                     await stamp.check(tx_store)
         await self._run_link_work(link_work, trigger="delete")
+
+    def _removal_transaction(self) -> contextlib.AbstractAsyncContextManager[TransactionStore]:
+        """The transaction that takes one grant away. An older removal only leaves fewer readers, so it is applied after a
+        sync too, unless the connector asks otherwise (``removals_refused_after_a_sync``)."""
+        return self._delete_transaction() if removals_refused_after_a_sync.get() else self.data_store_provider.transaction()
 
     async def _run_link_work(self, work: LinkWork, *, trigger: str) -> None:
         """The link work a committed transaction owes: handed to the enclosing collector (a slice runs it once it
@@ -8175,7 +8189,7 @@ class DataSourceEntitiesProcessor:
         source-account setting cannot be read, the user's and the Person's go first (``SourceAccountModeUnread``)."""
         if await self.skips_permission_writes(connector_id):
             return
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._removal_transaction() as tx_store:
             user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
             person = await tx_store.get_person_by_email(email, self.org_id, raise_on_error=True)
             graph, unread = await self._account_graph_for_removal(connector_id)
@@ -8208,7 +8222,7 @@ class DataSourceEntitiesProcessor:
             raise unread
         if graph is None:
             return
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._removal_transaction() as tx_store:
             held = [key for collection, key in await self._grant_holders(tx_store, record_id) if collection == ACCOUNTS]
             edges = [
                 _grant_edge(ACCOUNTS, account.get("_key") or account.get("id"), record_id)
@@ -9870,7 +9884,7 @@ class DataSourceEntitiesProcessor:
         has no edge; a failed read of it raises, so nothing is left unremoved."""
         if await self.skips_permission_writes(connector_id):
             return
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._removal_transaction() as tx_store:
             group = await tx_store.get_user_group_by_external_id(connector_id, group_external_id, raise_on_error=True)
             if group is None:
                 return
@@ -9900,7 +9914,7 @@ class DataSourceEntitiesProcessor:
                 stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
             connector_id = (stored or {}).get("connectorId")
         await self.limit_if_licence_lapsed([connector_id])
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._removal_transaction() as tx_store:
             # A user who could not be read is not a user who is not there: returning
             # here on a failed read would leave the permission in place unreported.
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)

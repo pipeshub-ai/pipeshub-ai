@@ -231,6 +231,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
     f"{PYTHON}/tests/unit/connectors/attributes/github_world.py",
     f"{PYTHON}/tests/unit/connectors/attributes/notion_world.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/salesforce_world.py",
     f"{PYTHON}/tests/unit/connectors/attributes/zendesk_world.py",
     f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
     f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",

@@ -1419,7 +1419,7 @@ class TestForeignSharedDrive:
         async def read(key: str) -> dict | None:
             return state.get(key)
 
-        async def update(key: str, value: dict) -> None:
+        async def update(key: str, value: dict, *, unless_synced: bool = False) -> None:
             state[key] = value
 
         connector.drive_delta_sync_point.read_sync_point = AsyncMock(side_effect=read)
@@ -2026,7 +2026,7 @@ class TestForeignSharedDrive:
         connector.data_entities_processor.stop_inheriting_permissions = AsyncMock(side_effect=lambda *_: order.append("stop"))
         real_update = connector.drive_delta_sync_point.update_sync_point.side_effect
 
-        async def update(key: str, value: dict) -> None:
+        async def update(key: str, value: dict, *, unless_synced: bool = False) -> None:
             order.append(key)
             await real_update(key, value)
 
@@ -3046,7 +3046,9 @@ class TestForeignSharedDrive:
         connector._shared_drives_listed, connector._synced_drive_ids = True, {"own-drive"}
         connector.synced_users = [self._user("manager@example.com")]
         connector._drive_members_by_role = AsyncMock(return_value=(["manager@example.com"], []))
-        connector._process_drive_item = AsyncMock(side_effect=lambda metadata, *_a, **_k: metadata["id"])
+        connector._process_drive_item = AsyncMock(
+            side_effect=lambda metadata, *_a, **_k: MagicMock(item=metadata["id"], is_new=False)
+        )
         connector._handle_record_updates = AsyncMock()
         records = [MagicMock(id=f"rec-{i}", external_record_id=i, parent_external_record_id=None) for i in ids]
         records.append(MagicMock(id="rec-in", external_record_id="in", parent_external_record_id="folder-F"))
@@ -3070,7 +3072,7 @@ class TestForeignSharedDrive:
 
     @staticmethod
     def _written(connector) -> list[str]:
-        return [c.args[0] for c in connector._handle_record_updates.await_args_list]
+        return [c.args[0].item for c in connector._handle_record_updates.await_args_list]
 
     async def test_stored_root_items_the_root_does_not_have_stop_inheriting_and_are_placed_once(self, connector) -> None:
         state, source = self._root_check(connector, ["b", "a", "kept"], listed=[
