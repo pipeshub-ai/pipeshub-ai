@@ -2,7 +2,7 @@
 
 - restrictions the listing carried are used as they are, unless a list may be cut short;
 - the stored records of a listing page are read in one query, ids it did not cover one by one;
-- a page with no image attachment that could be inlined reads no body and no comments;
+- a page with no image attachment that could be inlined reads no comments, and its body only for its links;
 - the bodies of a listing page's items with images are read in one call, any it misses one by one;
 - a page is saved while the next is read, one save at a time, in listing order, and a failed
   save stops the listing.
@@ -135,7 +135,7 @@ class TestStoredRecordsOfAListingPage:
 
 
 class TestNoImageNoBodyRead:
-    async def test_a_page_without_images_reads_no_body_or_comments(self) -> None:
+    async def test_a_page_without_images_reads_no_comments_and_its_body_only_for_links(self) -> None:
         c = _mk_connector()
         _setup_sync_content(c)
         attachments = [{"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf"}]
@@ -151,7 +151,8 @@ class TestNoImageNoBodyRead:
 
         await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
 
-        ds.get_page_content_v2.assert_not_awaited()
+        # A new page's body is read once, for the records it names (the batch read is not set up here).
+        ds.get_page_content_v2.assert_awaited_once()
         ds.get_page_footer_comments.assert_not_awaited()
         ds.get_page_inline_comments.assert_not_awaited()
         saved = c.data_entities_processor.on_new_records.call_args[0][0]

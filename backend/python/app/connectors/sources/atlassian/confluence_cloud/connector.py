@@ -127,6 +127,7 @@ from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
 from app.connectors.sources.atlassian.confluence_cloud.declaration import (
     confluence_declaration,
 )
+from app.connectors.sources.atlassian.confluence_cloud.page_links import page_mentions
 from app.connectors.sources.atlassian.core.adf_markdown import media_reference
 from app.connectors.sources.atlassian.core.apps import ConfluenceApp
 from app.connectors.sources.atlassian.core.auth_fields import (
@@ -191,6 +192,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    RelatedExternalRecord,
     User,
     WebpageRecord,
 )
@@ -395,18 +397,19 @@ V2_ID_FILTER_MAX = 250
 class ListedBodies:
     """The ADF bodies of one listing page's items, read in one v2 call the first time any of them is needed.
 
-    Only items whose inline attachment list holds an image can need their body, so only those are read, and only
-    from the first one asked for onwards: items already passed (unchanged, skipped) are not read. An item the
-    batch read did not return is not in ``bodies``; its caller reads it on its own as before.
+    Only items whose inline attachment list holds an image, and those in ``link_ids`` (whose links are read again),
+    can need their body, so only those are read, and only from the first one asked for onwards: items already passed
+    (unchanged, skipped) are not read. An item the batch read did not return is not in ``bodies``; its caller reads it
+    on its own as before.
     """
 
-    def __init__(self, items: list[dict[str, Any]]) -> None:
+    def __init__(self, items: list[dict[str, Any]], link_ids: set[str] | frozenset[str] = frozenset()) -> None:
         self._order: list[str] = []
         for item in items:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             listed = ((item.get("children") or {}).get("attachment") or {}).get("results") or []
-            if any(
+            if str(item["id"]) in link_ids or any(
                 isinstance(a, dict)
                 and str(a.get("mediaType") or (a.get("extensions") or {}).get("mediaType") or (a.get("metadata") or {}).get("mediaType") or "").startswith("image/")
                 for a in listed
@@ -2606,7 +2609,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 # find the record it saved, not be taken for new.
                 await page_writes.drain()
                 stored = await self._stored_records_of(items_data, with_attachments=True)
-                listed_bodies = ListedBodies(items_data)
+                listed_bodies = ListedBodies(items_data, link_ids={
+                    str(item["id"]) for item in items_data
+                    if isinstance(item, dict) and item.get("id") and self._links_may_be_unread(item, stored.get(str(item["id"])))
+                })
                 for item_data in items_data:
                     try:
                         item_id = item_data.get("id")
@@ -2650,6 +2656,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             continue
 
                         webpage_record = webpage_record_update.record
+                        if self._reads_page_links(webpage_record, existing_record):
+                            webpage_record.related_external_records = await self._page_links(
+                                datasource, content_type, str(item_id), listed_bodies,
+                            )
                         listed_space = (item_data.get("space") or {}).get("id")
                         fields = await self._content_reader().fields_for(
                             datasource, content_type, str(item_id),
@@ -2759,26 +2769,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                 image_candidates = {i for i, m in attachment_mime_types.items() if m.startswith("image/")} - oversized_image_ids
                                 # The body and comments are read only to find inlined images: no candidate image, no reads.
                                 if image_candidates:
-                                    found, adf_value = await listed_bodies.body_of(datasource, content_type, item_id, self.logger)
-                                    if not found:
-                                        if content_type == "page":
-                                            page_adf_response = await datasource.get_page_content_v2(
-                                                page_id=item_id,
-                                                body_format="atlas_doc_format"
-                                            )
-                                        else:  # blogpost
-                                            page_adf_response = await datasource.get_blogpost_content_v2(
-                                                blogpost_id=item_id,
-                                                body_format="atlas_doc_format"
-                                            )
-
-                                        if not page_adf_response or page_adf_response.status != HttpStatusCode.SUCCESS.value:
-                                            raise Exception(f"Failed to fetch ADF content: status={page_adf_response.status if page_adf_response else 'None'}")
-
-                                        page_adf_data = page_adf_response.json()
-                                        body = page_adf_data.get("body", {})
-                                        adf_body = body.get("atlas_doc_format", {})
-                                        adf_value = adf_body.get("value")
+                                    adf_value = await self._listed_body(datasource, content_type, item_id, listed_bodies)
 
                                     if adf_value:
                                         adf_content = json.loads(adf_value) if isinstance(adf_value, str) else adf_value
@@ -4759,6 +4750,58 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             reader = source_metadata().confluence_metadata(self.logger)
             self._content_metadata = reader
         return reader
+
+    @staticmethod
+    def _links_may_be_unread(item: dict[str, Any], existing: Record | None) -> bool:
+        """Whether a listed item's links may be read on this sync, from the listing alone: it decides only which bodies
+        a listing page reads together. ``_reads_page_links`` decides, on the transformed record."""
+        if existing is None or existing.link_refs_digest is None:
+            return True
+        version = item.get("version")
+        number = version.get("number") if isinstance(version, dict) else None
+        number = number or ((item.get("history") or {}).get("lastUpdated") or {}).get("number")
+        stored = existing.external_revision_id
+        return not number or not stored or stored.split(":", 1)[0] != str(number)
+
+    @staticmethod
+    def _reads_page_links(record: Record, existing: Record | None) -> bool:
+        """A page's links are read when its body may name something it did not before: a new page, a new revision, or
+        one whose links were never read (synced before pages held links). Otherwise they stay as stored."""
+        return (
+            existing is None
+            or existing.link_refs_digest is None
+            or record.external_revision_id != existing.external_revision_id
+        )
+
+    async def _listed_body(
+        self, datasource: ConfluenceDataSource, content_type: str, item_id: str, listed_bodies: ListedBodies,
+    ) -> Any:  # noqa: ANN401 - the ADF value as the API returns it
+        """The ADF body of a listed page or blog post: from the listing page's batch read, else read on its own.
+        Raises when it cannot be read."""
+        found, adf_value = await listed_bodies.body_of(datasource, content_type, item_id, self.logger)
+        if found:
+            return adf_value
+        if content_type == "page":
+            response = await datasource.get_page_content_v2(page_id=item_id, body_format="atlas_doc_format")
+        else:
+            response = await datasource.get_blogpost_content_v2(blogpost_id=item_id, body_format="atlas_doc_format")
+        if not response or response.status != HttpStatusCode.SUCCESS.value:
+            raise Exception(f"Failed to fetch ADF content: status={response.status if response else 'None'}")
+        return ((response.json().get("body") or {}).get("atlas_doc_format") or {}).get("value")
+
+    async def _page_links(
+        self, datasource: ConfluenceDataSource, content_type: str, item_id: str, listed_bodies: ListedBodies,
+    ) -> list[RelatedExternalRecord] | None:
+        """The records a page's body names, or None when the body could not be read: a failed read keeps the stored
+        links rather than replacing them with none."""
+        try:
+            adf_value = await self._listed_body(datasource, content_type, item_id, listed_bodies)
+        except Exception as e:
+            self.logger.warning(
+                "confluence.page_links.unread", extra={"content_type": content_type, "external_record_id": item_id, "error_class": type(e).__name__},
+            )
+            return None
+        return page_mentions(adf_value)
 
     async def _process_webpage_with_update(
         self,
