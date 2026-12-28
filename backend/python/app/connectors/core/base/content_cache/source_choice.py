@@ -468,6 +468,8 @@ class ObservedRates:
 # ---- owed-calls ledger -------------------------------------------------------------------------------------
 
 LEDGER_ROOT = "/services/connectors/github/owed"
+#: Every connector type that keeps a ledger.
+LEDGER_TYPES = ("github", "gitlab")
 
 
 def ledger_root(connector_type: str = "github") -> str:
@@ -494,6 +496,19 @@ def segment(value: str) -> str:
         raise ValueError("empty ledger key segment")
     out = quote(value, safe="")
     return out.replace(".", "%2E") if set(out) == {"."} else out
+
+
+async def owed_keys_of_connector(kv: KeyValueConfig, connector_id: str) -> list[str]:
+    """What a connector left in the ledgers. They are filed by connector type and account, so nothing under its own
+    directory names them, and its delete has to look here."""
+    keys = []
+    for connector_type in LEDGER_TYPES:
+        root = f"{ledger_root(connector_type)}/"
+        keys += [
+            key for key in await kv.list_keys_in_directory(root)
+            if key.startswith(root) and key[len(root):].split("/")[2:3] == [segment(connector_id)]
+        ]
+    return keys
 
 
 def ledger_directory(account: str, connector_type: str = "github") -> str:

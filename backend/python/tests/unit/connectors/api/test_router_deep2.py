@@ -1478,24 +1478,39 @@ class TestDeleteConnectorInstanceDeep:
         assert calls[2].endswith(".delete") and len(calls) == 3
         graph_provider.batch_upsert_nodes.assert_not_called()
 
-    async def test_a_failed_delete_publish_leaves_the_connector_out_of_deleting(self) -> None:
-        from app.config.constants.arangodb import CollectionNames
-        from app.connectors.api.router import delete_connector_instance
-
+    @staticmethod
+    def _delete_request() -> tuple[MagicMock, AsyncMock]:
         req = _make_request(is_admin=True)
         instance = _make_instance(scope="team", created_by="u1", extra={"isActive": True})
-        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(
-            return_value=instance
-        )
+        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(return_value=instance)
         graph_provider = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
         graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
+        return req, graph_provider
 
-        async def send(topic: str, message: dict, **_: str) -> None:
-            if message["eventType"].endswith(".delete"):
-                raise RuntimeError("broker down")
+    async def test_a_delete_whose_events_cannot_be_sent_is_still_accepted(self) -> None:
+        """It is recorded: the storage-release loop starts it."""
+        from app.connectors.api.router import delete_connector_instance
 
-        req.app.container.messaging_producer.send_message = AsyncMock(side_effect=send)
+        req, graph_provider = self._delete_request()
+        req.app.container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("broker down"))
+        with patch(_BETA_PATCH, new_callable=AsyncMock), \
+             patch("app.connectors.api.router._validate_connector_deletion_permissions"):
+            result = await delete_connector_instance("c1", req, graph_provider=graph_provider)
+
+        assert result.status_code == 202
+        req.app.container.config_service.return_value.create_config_if_absent.assert_awaited_once()
+        graph_provider.update_node_fields_if_match.assert_not_awaited()
+
+    async def test_a_delete_that_was_not_recorded_leaves_the_connector_out_of_deleting(self) -> None:
+        from app.config.constants.arangodb import CollectionNames
+        from app.connectors.api.router import delete_connector_instance
+
+        req, graph_provider = self._delete_request()
+        graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": None})
+        down = ConnectionError("settings store down")
+        # The write fails, then the store takes the key: nothing is stored, and nothing can arrive later.
+        req.app.container.config_service.return_value.create_config_if_absent = AsyncMock(side_effect=[down, True])
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch("app.connectors.api.router._validate_connector_deletion_permissions"), \
@@ -1504,8 +1519,8 @@ class TestDeleteConnectorInstanceDeep:
                 await delete_connector_instance("c1", req, graph_provider=graph_provider)
 
         assert exc_info.value.status_code == 500
-        statuses = [c.args[1]["c1"]["status"] for c in graph_provider.update_nodes_if.await_args_list]
-        assert statuses == ["DELETING"]
+        assert exc_info.value.__cause__.__cause__ is down
+        req.app.container.messaging_producer.send_message.assert_not_awaited()
         # Only the DELETING mark this request wrote is cleared, not a newer one.
         graph_provider.update_node_fields_if_match.assert_awaited_once_with(
             "c1",
@@ -1514,34 +1529,29 @@ class TestDeleteConnectorInstanceDeep:
             {"status": "DELETING", "updatedAtTimestamp": 1000},
         )
 
-    async def test_a_failed_delete_cleanup_keeps_the_publish_error(self) -> None:
+    @pytest.mark.parametrize(("answers", "certain"), [([ConnectionError("down")] * 2, True), ([ConnectionError("down"), True], False)],
+                             ids=["nobody can say that it is not recorded", "its mark cannot be cleared"])
+    async def test_a_delete_that_may_still_happen_is_accepted(self, answers: list, certain: bool) -> None:
+        """Answered with an error, the connector could disappear later all the same. But its owner is told that it is being
+        removed, and the removal is counted, only while its mark is certain."""
         from app.connectors.api.router import delete_connector_instance
 
-        req = _make_request(is_admin=True)
-        instance = _make_instance(scope="team", created_by="u1", extra={"isActive": True})
-        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(
-            return_value=instance
-        )
-        graph_provider = AsyncMock()
-        graph_provider.check_connector_in_use = AsyncMock(return_value=[])
-        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
+        req, graph_provider = self._delete_request()
+        req.app.state.connector_registry.get_connector_instance_for_deletion.return_value["createdBy"] = "owner"
+        notice = req.app.container.connector_notification_service.return_value.publish_notification = AsyncMock()
         graph_provider.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("db down"))
-
-        async def send(topic: str, message: dict, **_: str) -> None:
-            if message["eventType"].endswith(".delete"):
-                raise RuntimeError("broker down")
-
-        req.app.container.messaging_producer.send_message = AsyncMock(side_effect=send)
+        req.app.container.config_service.return_value.create_config_if_absent = AsyncMock(side_effect=answers)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch("app.connectors.api.router._validate_connector_deletion_permissions"), \
-             patch(_TIMESTAMP_PATCH, return_value=1000), \
-             patch("app.connectors.services.connector_delete_request.get_epoch_timestamp_in_ms", return_value=1000):
-            with pytest.raises(HTTPException) as exc_info:
-                await delete_connector_instance("c1", req, graph_provider=graph_provider)
+             patch("app.connectors.api.router.platform_events.emit") as counted, \
+             patch("app.connectors.api.router._validate_connector_deletion_permissions"):
+            result = await delete_connector_instance("c1", req, graph_provider=graph_provider)
 
-        assert exc_info.value.status_code == 500
-        assert str(exc_info.value.__cause__) == "broker down"
+        assert result.status_code == 202
+        # It is not turned off: if it is not deleted, nobody would turn it on again.
+        assert [c.kwargs["topic"] for c in req.app.container.messaging_producer.send_message.await_args_list] == ["sync-events"]
+        assert [c.kwargs["recipient_user_ids"] for c in notice.await_args_list] == ([["owner"]] if certain else [])
+        assert [c.args[0] for c in counted.call_args_list] == (["connector.removed"] if certain else [])
 
     async def test_a_request_that_loses_the_mark_answers_409_and_sends_nothing(self) -> None:
         from app.connectors.api.router import delete_connector_instance

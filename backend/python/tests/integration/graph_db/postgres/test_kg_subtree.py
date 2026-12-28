@@ -21,7 +21,8 @@ from .pg_support import new_org
 from .test_kg_backfill import run_in
 from .test_kg_derivation import ctx, edge, prov
 from .test_kg_fences import marks
-from .test_kg_projection import add_edge, delete_edge
+from .test_kg_projection import add_edge, delete_edge, update_node
+from .test_kg_projection_races import drop_only
 from .test_kg_read import _decide, _switch, flip
 from .test_kg_stamps import dry_diffs
 
@@ -158,23 +159,30 @@ async def settled(p, pg_db, org: str, ids: list[str], want: dict[str, set[str]])
     await parity(p, pg_db, org, ids, want)
 
 
-@pytest.mark.parametrize("change", ["share", "gone"])
+@pytest.mark.parametrize("change", ["share", "gone", "back"])
 async def test_a_group_change_over_a_subtree_too_large_for_the_unit_is_walked_by_a_job_in_bounded_batches_never_a_whole_connector_restamp(pg_db, small, bounded, change) -> None:
     """``share``: grp is granted G, which nothing granted, so every class below G changes and u1 (in grp) may read it all. ``gone``: u2, who holds the only grant on G, is deleted,
-    so everything that grant reached is restamped. Either way the drain unit, its statements held to 2 s, finds only a
+    so everything that grant reached is restamped. ``back``: u2, whose grant on G stayed while u2's node was gone, comes back, and it is again. In each case the drain unit, its
+    statements held to 2 s, finds only a
     bounded part of the reach, hides the connector and queues one subtree job (no whole-connector restamp, no rows job of the whole reach). The job walks down page by page and row
     by row, and after every batch the reader answers what the walk does. (Before, the unit found the whole reach and marked every row of it in that one unit.)"""
     p, org = prov(pg_db), new_org()
-    ids = await world(p, pg_db, org, u2_reads=change == "gone")
+    ids = await world(p, pg_db, org, u2_reads=change != "share")
     everything = set(ids)
-    await parity(p, pg_db, org, ids, {"u1": set(), "u2": everything if change == "gone" else set()})
-    want = {"u1": set() if change == "gone" else everything, "u2": set()}
+    await parity(p, pg_db, org, ids, {"u1": set(), "u2": set() if change == "share" else everything})
+    want = {"u1": everything if change == "share" else set(), "u2": everything if change == "back" else set()}
     if change == "share":
         await share(p, org)
-    else:
+    elif change == "gone":
         with ctx(org):
             assert await p.delete_nodes(["u2"], "users")
         want.pop("u2")
+    else:
+        await drop_only("users", "u2")(p, org)
+        await drain_org(pg_db, org)
+        await batches(p, pg_db, org, ids, {"u1": set()}, "w0")
+        await settled(p, pg_db, org, ids, {"u1": set()})
+        await update_node(p, org, "users", "u2", orgId=org, email="u2@example.com")
     assert (await drain_org(pg_db, org)).rows > 0
     queued = await jobs(pg_db, org)
     assert [(j.kind, j.reason) for j in queued] == [("app", restamp.SUBTREE)]
@@ -200,7 +208,7 @@ async def test_a_membership_of_a_user_granted_a_large_subtree_restamps_nothing(p
     await share(p, org)      # and the membership is there: what grp is granted, u2 reads through it as u1 does
     await delete_edge(p, org, ("users", "u2"), ("recordGroups", "G"), "permission", type="USER")
     await drain_org(pg_db, org)
-    await parity(p, pg_db, org, ids, {"u1": set(ids), "u2": set(ids)})
+    await settled(p, pg_db, org, ids, {"u1": set(ids), "u2": set(ids)})
 
 
 async def test_a_subtree_job_interrupted_at_any_batch_goes_on_from_its_last_batch(pg_db, small, monkeypatch) -> None:

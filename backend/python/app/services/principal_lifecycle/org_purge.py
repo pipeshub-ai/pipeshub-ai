@@ -78,7 +78,8 @@ class OrgPurgeDeps:
     graph: IGraphDBProvider
     config_service: ConfigurationService
     kb_service: Any
-    release_storage: Callable[[str], Awaitable[bool]]
+    # Whether a knowledge base's files are gone; None while storage still deletes them.
+    release_storage: Callable[[str], Awaitable[bool | None]]
     registry: Any
     vector_db: Any
     entity_store: Any
@@ -281,7 +282,8 @@ async def _counts(deps: OrgPurgeDeps, org_id: str) -> dict[str, int]:
     }
 
 
-async def _delete_kbs(deps: OrgPurgeDeps, org_id: str, kbs: list[dict[str, Any]]) -> None:
+async def _delete_kbs(deps: OrgPurgeDeps, org_id: str, kbs: list[dict[str, Any]], now: int) -> dict[str, Any] | None:
+    """None when the pass may go on; ``busy`` while storage still deletes the files of one, which is no failure."""
     for kb in kbs:
         kb_id = _id(kb)
         if not kb_id:
@@ -290,8 +292,12 @@ async def _delete_kbs(deps: OrgPurgeDeps, org_id: str, kbs: list[dict[str, Any]]
             deleted = await deps.kb_service.finish_delete(org_id, kb_id)
             if not deleted.get("success"):
                 raise RuntimeError(f"knowledge base {kb_id} not deleted: {deleted.get('reason')}")
-        if not await deps.release_storage(kb_id):
+        released = await deps.release_storage(kb_id)
+        if released is None:
+            return {"state": "busy", "at": now, "reason": "storage"}
+        if not released:
             raise RuntimeError(f"storage of knowledge base {kb_id} not released")
+    return None
 
 
 def org_keyed_directories() -> tuple[str, ...]:
@@ -420,7 +426,8 @@ async def purge_org(
             log.info("Org purge of %s waits for %d connector delete(s)", org_id, len(connectors))
             return {"state": "busy", "at": now, "reason": "connectors", "pending": len(connectors)}
 
-        await _delete_kbs(deps, org_id, kbs)
+        if (waiting := await _delete_kbs(deps, org_id, kbs, now)) is not None:
+            return waiting
         # Latest point it can be seen: the graph step below removes the records themselves.
         if (waiting := await _indexing_gate(deps, org_id, now)) is not None:
             return waiting

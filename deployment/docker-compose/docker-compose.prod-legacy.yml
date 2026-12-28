@@ -560,10 +560,12 @@ services:
         hard: 65536
     container_name: etcd
     restart: always
+    # Without compaction etcd keeps every old version of a key, deleted secrets too, until its file is full.
     command: >
       etcd
       --name etcd-node
       --data-dir /etcd-data
+      --auto-compaction-retention 1h
       --listen-client-urls http://0.0.0.0:2379
       --advertise-client-urls http://etcd:2379
       --listen-peer-urls http://0.0.0.0:2380
