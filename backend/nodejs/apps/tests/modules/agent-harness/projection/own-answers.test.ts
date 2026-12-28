@@ -884,6 +884,47 @@ describe("a run still going, in its asker's views, once a source it rests on is 
       });
     }
 
+    it('a card is answered while a journal that could not be read is read again, and nothing known names a source: what comes after it goes', async () => {
+      const written = new ActivityJournal('run-1', 'ses-1', 'org-1');
+      reads(written, 'c-1', []);
+      events = written.events;
+      let read: 'ok' | 'down' | 'slow' = 'ok';
+      const rule = new OwnRunViews(
+        { get: async () => runs[0]! },
+        () => async () => verdicts(shown),
+        {
+          readJournal: async (of, after) => {
+            if (of.runId !== 'run-2') return readRun(of.orgId, of.runId, after, 1000);
+            if (read === 'down') throw new Error('down');
+            if (read === 'slow') await new Promise((resolve) => setTimeout(resolve, 1000));
+            return [];
+          },
+          check: () => check,
+        },
+      );
+      const { handle, sent } = await watch(null, { ownRuns: rule });
+      const adds = (of: (journal: ActivityJournal) => void) => {
+        const more = new ActivityJournal('run-1', 'ses-1', 'org-1');
+        of(more);
+        events = [...events, ...more.events].map((e, at) => ({ ...e, seq: at + 1 }));
+        changed();
+      };
+      read = 'down';
+      adds((of) => of.add('child.spawned', { childRunId: 'run-2', invocationId: 't2.0' }, 'node'));
+      await settled(1000);
+      read = 'slow';
+      await settled(4500);
+      adds((of) => {
+        of.add('interaction.resolved', { interactionId: 'ix.approve.t1.0', decision: 'denied', by: 'p_user', channel: 'web' }, 'node');
+        of.add('task.created', { taskId: 't-9', title: 'LATE-title', status: 'pending' });
+      });
+      await settled(20_000);
+      expect(sent.join('')).to.include('LATE-title');
+      expect(asked).to.deep.equal([]);
+      handle.close();
+      expect(clock.countTimers()).to.equal(0);
+    });
+
     describe('what comes while it is open waits for the check as the words in the chat do', () => {
       /** Watched with a live command, whose output comes by `says`. */
       const withCommand = async () => {

@@ -299,7 +299,10 @@ const SAYS: ReadonlySet<string> = new Set([
   'interaction.requested',
 ]);
 
-/** Those of `SAYS` that hold no word of the answer, as a progress state: the words after them still get their own check. */
+/**
+ * Those of `SAYS` that come between a result and the answer. They can hold a model's words too (a goal, a plan's titles,
+ * output), so the first one waits for a check as words do; the answer's own words after it still get theirs.
+ */
 const isProgress = ({ type, data }: JournalEvent): boolean =>
   type === 'task.updated' ||
   type === 'child.spawned' ||

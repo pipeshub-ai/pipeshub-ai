@@ -383,8 +383,8 @@ export class LiveSources implements SourceAccess {
    * rejects. A `held` read is made again as a whole instead (`doubt`).
    */
   unread(read: () => Promise<void>): void {
-    if (this.readRest !== undefined || this.closed || this.held) return;
-    if (this.silenced || this.hasEnded) return;
+    if (this.closed || this.held || this.silenced || this.hasEnded) return;
+    if (this.readRest !== undefined && this.isUnsure) return;
     this.readRest = bindOrgContext(bindKnowledgeLimit(read));
     this.isUnsure = true;
     this.coveredTo = -1;
@@ -398,7 +398,13 @@ export class LiveSources implements SourceAccess {
     read: () => Promise<void>,
     ids: readonly string[],
   ): Promise<OwnSources> {
-    await read();
+    try {
+      await read();
+    } catch (error) {
+      // Another check's read may have succeeded since this one began.
+      this.readRest ??= read;
+      throw error;
+    }
     this.readRest = undefined;
     return ids.length === 0
       ? { open: new Set(), denied: new Set() }
@@ -675,8 +681,10 @@ export class LiveSources implements SourceAccess {
           else if (whole && turn >= this.missed) {
             this.answeredAll = Math.max(this.answeredAll, turn);
             this.misses = 0;
-            // What came while it was out is asked about before anything goes on.
-            this.isUnsure &&= came !== this.came;
+            // What came while it was out is asked or read about before anything goes on, unless it names nothing.
+            this.isUnsure &&=
+              this.readRest !== undefined ||
+              (came !== this.came && this.all().length > 0);
           }
           settle(found);
           if (!this.isUnsure) this.goOn();

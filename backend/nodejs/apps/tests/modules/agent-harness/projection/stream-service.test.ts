@@ -1927,6 +1927,26 @@ describe('agent-harness projection: RunStreamService', () => {
         expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
       });
 
+      for (const own of [[], ['rec-own']]) {
+        for (const down of ['once', '5 s'] as const) {
+          it(`${down}, and its tool named no source (${own.length === 0 ? 'nothing else is known' : 'the rest is open'}): the words come once it can be`, async () => {
+            const { world, sink } = await spawning(own);
+            const at = world.visible.findIndex((e) => e.runId === 'run-child');
+            const outcome = world.journal.events.find((e) => e.type === 'tool.outcome')!;
+            world.visible[at] = { ...outcome, streamId: 'run-child', runId: 'run-child', seq: 1 };
+            let reads = 0;
+            if (down === 'once') sinon.stub(world.unreadable, 'has').callsFake((runId) => runId === 'run-child' && (reads += 1) === 1);
+            else world.unreadable.add('run-child');
+            world.commit(READ);
+            await later(down === 'once' ? 100 : 5000);
+            world.unreadable.clear();
+            await speaks(world);
+            await later(20_000);
+            expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
+          });
+        }
+      }
+
       it('the end of the run does not wait for it: the saved answer comes as the chat shows it', async () => {
         const { world, sink, handle } = await spawning(['rec-own']);
         world.unreadable.add('run-child');
@@ -1939,6 +1959,23 @@ describe('agent-harness projection: RunStreamService', () => {
         expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
       });
     });
+
+    for (const isClosed of [false, true]) {
+      it(`work handed to a sub-agent right after a result waits for its own check: ${isClosed ? 'closed since, it is not told' : 'open, it is'}`, async () => {
+        const world = reading();
+        const at = world.journal.events.findIndex((e) => e.seq === READ + 1);
+        world.journal.events[at] = { ...world.journal.events[at]!, type: 'child.spawned', writer: 'node', data: { childRunId: 'run-child', invocationId: 't1.0', taskId: 'MARK-task', grantDigest: `sha256:${'a'.repeat(64)}` } };
+        const { sink } = open(world);
+        world.commit(READ);
+        await later(1200);
+        if (isClosed) closed = ['rec-read'];
+        const asked = world.openNow.callCount;
+        world.commit(READ + 1);
+        await later(100);
+        expect(world.openNow.callCount - asked).to.equal(1);
+        expect(sink.body.includes('run-child')).to.equal(!isClosed);
+      });
+    }
 
     for (const [type, data] of [
       ['task.updated', { taskId: 't-1', status: 'in_progress' }],

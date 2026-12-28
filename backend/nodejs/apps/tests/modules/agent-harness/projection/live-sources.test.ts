@@ -504,6 +504,44 @@ describe('agent-harness projection: what the asker of a running answer can open 
       });
     });
 
+    describe('something it rests on could not be read (`unread`)', () => {
+      it('once it is, and names nothing, a pause with nothing to ask about ends', async () => {
+        let reads = 0;
+        sources.unread(async () => {
+          if ((reads += 1) < 3) throw new Error('down');
+          sources.brought(false);
+        });
+        await clock.tickAsync(100);
+        expect(sources.isPaused).to.equal(true);
+        let went = false;
+        void sources.passes()!.then(() => (went = true));
+        await clock.tickAsync(20_000);
+        expect([sources.isPaused, went, reads, check.callCount]).to.deep.equal([false, true, 3, 0]);
+      });
+
+      it('of two reads out together one succeeds, then the other fails: it is read again before anything goes on', async () => {
+        const settles: Array<{ done: () => void; fail: (error: Error) => void }> = [];
+        const read = sinon.stub().callsFake(() => new Promise<void>((done, fail) => settles.push({ done, fail })));
+        read.onFirstCall().rejects(new Error('down'));
+        sources.watch(['rec-1']);
+        sources.unread(read);
+        await clock.tickAsync(5000);
+        void sources.refresh([], { afresh: true });
+        expect(settles).to.have.length(2);
+        settles[0]!.done();
+        await clock.tickAsync(0);
+        settles[1]!.fail(new Error('down'));
+        await clock.tickAsync(0);
+        expect(sources.isPaused).to.equal(true);
+        read.rejects(new Error('down'));
+        await clock.tickAsync(30_000);
+        expect([sources.isPaused, read.callCount > 3]).to.deep.equal([true, true]);
+        read.resolves();
+        await clock.tickAsync(35_000);
+        expect(sources.isPaused).to.equal(false);
+      });
+    });
+
     it('nothing known: nothing is asked, nobody waits, no timer runs', () => {
       sources.brought();
       expect(sources.ready()).to.equal(undefined);
