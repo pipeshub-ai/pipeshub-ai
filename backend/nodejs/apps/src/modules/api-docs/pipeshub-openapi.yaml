@@ -47538,6 +47538,12 @@ paths:
                     properties:
                       percentOff: { type: number }
                       endsAt: { type: string, format: date-time }
+        '400':
+          description: "`reasonCode` `no_address`: `FRONTEND_PUBLIC_URL` is not set, so nothing can be bought yet."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           $ref: '#/components/responses/LicenseUnauthorized'
         '403':
