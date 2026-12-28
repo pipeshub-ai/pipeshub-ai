@@ -866,6 +866,39 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect(answers[2]!.foreignTurn, 'it stands in its place').to.equal(true);
         });
       }
+
+      for (const when of ['before', 'after'] as const)
+        it(`a shared copy that leaves out an answer, made ${when} its record is removed: what was given its text stays with whoever made the copy`, async () => {
+          const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), carol = fx.newId();
+          const chat = await chatWith(org, ann, undefined, {}, [
+            ...turnOf(bob, 'wren', { ...reads(READ), ...(await citing(org, bob)) }), ...turnOf(ann, 'rook', older), ...turnOf(ann, 'dove', lists),
+          ]);
+          await shareWith(org, ann, carol, chat);
+          const agree = async (copy: ToldChat, open: string[], whole: string, state: string): Promise<void> => {
+            expect(among(await shownTo(org, ann, chat, open)).join(' '), `${state}, the chat, its owner`).to.equal(whole);
+            expect(among(await shownTo(org, ann, copy, open)).join(' '), `${state}, the copy, its owner`).to.equal('rook dove');
+            for (const [where, of] of [['the chat', chat], ['the copy', copy]] as const)
+              expect(among(await shownTo(org, carol, of, [OWN])).join(' '), `${state}, ${where}, a reader`).to.equal('');
+          };
+          if (when === 'after') await remove(org, ann);
+          const copy = await copied(org, ann, chat);
+          await shareWith(org, ann, carol, copy);
+          if (when === 'before') {
+            await agree(copy, [OWN, READ], 'wren rook dove', 'there');
+            await remove(org, ann);
+          }
+          await agree(copy, [OWN], 'rook dove', 'removed');
+        });
+
+      it('a shared copy that leaves nothing out is read as the chat is', async () => {
+        const kind = 'was given the text of older ones';
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const copy = await copied(org, bob, await sharedChat(org, bob, ann, kind));
+        await shareWith(org, bob, ann, copy);
+        const rows = await inOrg(org, () => repo.listMessages(copy.chatId, { orgId: org }), bob);
+        expect(rows[3]!.dto.sourcesGiven).to.include({ olderText: true });
+        expect(await seen(org, bob, ann, copy)).to.deep.equal(KINDS[kind]!.there);
+      });
     });
 
     it('a copy made once that record is removed holds no tool result of it', async () => {

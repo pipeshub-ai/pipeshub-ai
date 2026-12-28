@@ -5505,7 +5505,7 @@ export const isEmptied = (row: object): boolean => {
  * of a step and no source. One that names its run may have more of it kept with that run, and one with a label is judged
  * by that. A copy no longer names its run, so one that keeps any text counts.
  */
-const gaveNothing = (m: ViewerMessage): boolean => {
+export const gaveNothing = (m: ViewerMessage): boolean => {
   return (
     (m.messageType === 'error' ||
       (m.messageType === 'bot_response' &&
