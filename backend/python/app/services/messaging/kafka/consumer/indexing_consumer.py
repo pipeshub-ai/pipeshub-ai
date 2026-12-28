@@ -3809,6 +3809,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             topic=message.topic,
             # A record always has the broker's timestamp; a stand-in for one may not.
             published_at_ms=getattr(message, "timestamp", None),
+            not_before=parsed_message.payload.get("_retry_not_before"),
         )
         timeline.note(**late_fields(parsed_message))
 

@@ -4983,6 +4983,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             broker="redis",
             topic=stream_name,
             published_at_ms=broker_events.stream_entry_ms(message_id),
+            not_before=parsed_message.payload.get("_retry_not_before"),
         )
         timeline.note(**late_fields(parsed_message))
 
