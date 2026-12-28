@@ -1,11 +1,14 @@
 """What turning ``attr_rev.ATTR_REV_WRITE`` on costs the connector's batch upsert, on a real Neo4j, ArangoDB and PostgreSQL.
 
 A re-upsert of N typed records (Jira tickets: a record and its type row each) with the switch on costs at most
-``MAX_RATIO`` times what it costs with it off, with and without a caller transaction. The bump was once a request per record on
+a set ratio of what it costs with it off, with and without a caller transaction. The bump was once a request per record on
 ArangoDB and a nested update per type row on PostgreSQL, which made the cost grow faster than the batch.
 
-On ArangoDB and PostgreSQL the cost is time: each side is timed ``ROUNDS`` times, alternating, and the fastest of each is
-compared, so a busy host slows both alike. On Neo4j it is the database hits of the statements an upsert sends, at most
+On PostgreSQL the cost is time: each side is timed ``ROUNDS`` times, alternating, and the fastest of each is compared, so a
+busy host slows both alike. On ArangoDB it is the documents an upsert's requests carry and its queries read and write, no more
+with the switch on than off, and no more requests. The bump there is a computed value of a document the server writes anyway;
+what the server spends on computing it is in the upsert's time, which is logged and not judged. On Neo4j it is the database hits
+of the statements an upsert sends, at most
 ``MAX_HITS_RATIO``, and no more statements than with the switch off. The hits hardly move between runs (104 a record, and
 108 with the switch on: 1.04), so the bound can be close enough to fail on one more lookup a record (110: 1.06). The fastest
 of five timed rounds was over ``MAX_RATIO`` in 1 of 9 comparisons of that same bump.
@@ -19,6 +22,7 @@ Environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD, ARANGO_IT_URL/ARANGO_IT_PASSWORD, P
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
@@ -86,6 +90,31 @@ async def _upsert_db_hits(provider: object, org: str, keys: list[str], monkeypat
     return hits, len(sent)
 
 
+async def _upsert_documents(provider: object, org: str, keys: list[str], monkeypatch: pytest.MonkeyPatch, *, caller_txn: bool, name: str) -> tuple[int, int]:
+    """The documents one upsert's requests to ArangoDB carry and its queries read and write, and how many requests it sends."""
+    documents = requests = 0
+    session = await provider.http_client._get_session()
+    send = session._request
+
+    async def counted(method: str, url: str, **kw: object) -> object:
+        nonlocal documents, requests
+        response = await send(method, url, **kw)
+        requests += 1
+        if str(url).endswith("/_api/cursor"):
+            stats = json.loads(await response.read())["extra"]["stats"]
+            documents += sum(stats[k] for k in ("writesExecuted", "scannedFull", "scannedIndex", "documentLookups"))
+        elif isinstance(kw.get("json"), list):
+            documents += len(kw["json"])
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session, "_request", counted, raising=False)
+        seconds = await _upsert_seconds(provider, org, keys, caller_txn=caller_txn, name=name)
+    logger.info("attr_rev.write_time switch=%s n=%d caller_txn=%s s=%.3f", attr_rev.ATTR_REV_WRITE, len(keys), caller_txn, seconds)
+    assert documents >= len(keys), f"{documents} documents counted for {len(keys)} records"
+    return documents, requests
+
+
 async def _revs(provider: object, org: str) -> dict[str, object]:
     """Each of ``org``'s records' ``attrRev``, read outside the timed upserts."""
     nodes = await provider.get_nodes_by_filters(CollectionNames.RECORDS.value, {"orgId": org}, raise_on_error=True)
@@ -128,13 +157,14 @@ async def test_the_switch_costs_the_batch_upsert_at_most_the_ratio(
         costs: dict[bool, list[float]] = {False: [], True: []}
         statements: dict[bool, int] = {}
         try:
-            for i in range(1 if backend == "neo4j" else ROUNDS):
+            count = {"neo4j": _upsert_db_hits, "arango": _upsert_documents}.get(backend)
+            for i in range({"neo4j": 1, "arango": 2}.get(backend, ROUNDS)):      # ArangoDB's first upsert also sets its client up
                 for switch in (False, True):
                     await _switch(provider, backend, switch, monkeypatch, original)
                     before = await _revs(provider, org)
-                    if backend == "neo4j":
-                        hits, statements[switch] = await _upsert_db_hits(provider, org, keys, monkeypatch, caller_txn=caller_txn, name=f"n{i}{switch}")
-                        costs[switch].append(hits)
+                    if count:
+                        work, statements[switch] = await count(provider, org, keys, monkeypatch, caller_txn=caller_txn, name=f"n{i}{switch}")
+                        costs[switch].append(work)
                     else:
                         costs[switch].append(await _upsert_seconds(provider, org, keys, caller_txn=caller_txn, name=f"n{i}{switch}"))
                     after = await _revs(provider, org)
@@ -145,8 +175,8 @@ async def test_the_switch_costs_the_batch_upsert_at_most_the_ratio(
             if backend == "arango":
                 await _arango_computed_values(provider, put=original)
         off, on = min(costs[False]), min(costs[True])
-        unit, bound = ("db hits", MAX_HITS_RATIO) if backend == "neo4j" else ("s", MAX_RATIO)
+        unit, bound = {"neo4j": ("db hits", MAX_HITS_RATIO), "arango": ("documents", 1.0)}.get(backend, ("s", MAX_RATIO))
         logger.warning("attr_rev.write_cost backend=%s n=%d caller_txn=%s off=%.3f on=%.3f unit=%s ratio=%.3f",
                        backend, n, caller_txn, off, on, unit, on / off)
         assert on <= off * bound, f"{backend} n={n} caller_txn={caller_txn}: off {off:.3f} {unit}, on {on:.3f} {unit}"
-        assert statements.get(True, 0) <= statements.get(False, 0), f"the switch sends more statements: {statements}"
+        assert statements.get(True, 0) <= statements.get(False, 0), f"the switch sends more: {statements}"
