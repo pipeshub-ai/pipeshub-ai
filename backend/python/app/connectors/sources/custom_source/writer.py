@@ -1390,7 +1390,7 @@ class Writer:
             opens = row.id not in state.fresh and (
                 writes.access is not None or (row.container, row.parent) != (new.container, new.parent)
             )
-            state.tell.opened |= opens
+            state.tell.opened |= opens and not writes.remove
             if work.entity == "item":
                 new = await self._old_text_of(state, row, new, writes, opens=opens)
             await state.tx.save_ingest_rows(state.ctx.org_id, [new])
