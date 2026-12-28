@@ -37,6 +37,7 @@ from app.agent_loop_lib.tools.builtin.data.skills import (
     SkillManageTool,
 )
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
+from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE
 from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
 from app.agents.agent_loop.skills.graph_store import (
     GraphSkillStore,
@@ -47,7 +48,7 @@ from app.agents.agent_loop.skills.labelled_manager import (
     LabelledSkillManager,
 )
 from app.agents.agent_loop.skills.provenance import (
-    SHOWN_SKILL_LABELS_STATE,
+    SHOWN_SKILLS_STATE,
     RunSkillProvenance,
     content_label,
     join_wire,
@@ -123,8 +124,13 @@ class _Labels:
         return self.label
 
 
+def _shown(*labels: dict[str, Any]) -> dict[str, Any]:
+    """The state of a run whose prompt was fixed text, that was shown skills with these labels."""
+    return {SHOWN_SKILLS_STATE: {(f"s{n}", None): label for n, label in enumerate(labels)}, PROMPT_PARTS_STATE: {"identity"}}
+
+
 def _provenance(label: dict[str, Any] | None, session: str = "conv-1") -> RunSkillProvenance:
-    provenance = RunSkillProvenance("run-w", session, {SHOWN_SKILL_LABELS_STATE: []})
+    provenance = RunSkillProvenance("run-w", session, _shown())
     provenance.bind(_Labels(label))  # type: ignore[arg-type]
     return provenance
 
@@ -164,7 +170,7 @@ async def test_a_skill_a_run_writes_carries_the_runs_label_and_conversation() ->
 
 async def test_a_run_without_a_ledger_writes_unknown() -> None:
     graph = FakeGraphProvider()
-    tool = SkillManageTool(_manager(graph, RunSkillProvenance("run-w", "conv-1", {SHOWN_SKILL_LABELS_STATE: []})))
+    tool = SkillManageTool(_manager(graph, RunSkillProvenance("run-w", "conv-1", _shown())))
     assert (await tool.execute(action="create", name="q3", description="Use it", body="Steps.")).success
     assert _label_of(graph, "q3") == {"complete": False, "sources": []}
 
@@ -426,7 +432,7 @@ async def test_the_run_that_learns_stamps_what_its_ledger_had_read(marks: bool) 
     graph = FakeGraphProvider()
     world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
     ledger = GrantingLedger(SessionSourceLedger())
-    provenance = RunSkillProvenance(RUN, SESSION, {SHOWN_SKILL_LABELS_STATE: []})
+    provenance = RunSkillProvenance(RUN, SESSION, _shown())
     provenance.bind(ledger)
     manage = SkillManageTool(_manager(graph, provenance))
 
@@ -453,9 +459,9 @@ async def test_the_run_that_learns_stamps_what_its_ledger_had_read(marks: bool) 
 
 
 @pytest.mark.parametrize(("state", "named", "whole"), [
-    ({SHOWN_SKILL_LABELS_STATE: []}, [], True),
-    ({SHOWN_SKILL_LABELS_STATE: [PRIVATE]}, ["rec-1"], True),
-    ({SHOWN_SKILL_LABELS_STATE: [{"complete": False, "sources": []}]}, [], False),
+    (_shown(), [], True),
+    (_shown(PRIVATE), ["rec-1"], True),
+    (_shown({"complete": False, "sources": []}), [], False),
     ({}, [], False),
 ], ids=["nothing", "a skill with sources", "one not known", "it does not say"])
 async def test_the_run_that_learns_stamps_the_descriptions_it_was_shown(

@@ -84,7 +84,7 @@ from app.agents.agent_loop.skills.manager_factory import build_runtime_skill_man
 from app.utils.env_flags import PIPESHUB_ENABLE_SKILLS, env_flag
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, MutableMapping
+    from collections.abc import Awaitable, Callable, Collection, MutableMapping
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
     from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
@@ -181,7 +181,7 @@ def skills_enabled() -> bool:
 
 async def build_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
-    *, provenance: "Callable[[], SkillProvenance] | None" = None, pinned: "Collection[str]" = (),
+    *, provenance: "Callable[[], Awaitable[SkillProvenance]] | None" = None, pinned: "Collection[str]" = (),
 ) -> SkillManager | None:
     """Composition (store/index/tracker/governor assembly, builtin-pack
     seeding) lives in `manager_factory.py`'s `build_runtime_skill_manager`,

@@ -15,8 +15,8 @@ counts as a person's own, which the asker can't open. A read that gives the
 skill's body or a file of it, more than its name and description, says so when
 the asker can't open it (`note_closed_skill`): a run of an agent loads the skills
 assigned to it whoever may open them. Writes pass straight through, but for a
-patch, whose answer tells whether the body holds a text. What the shown texts were
-written from is kept in the request's state (`SHOWN_SKILL_LABELS_STATE`), for the
+patch, whose answer tells whether the body holds a text. The shown skills'
+texts are kept in the request's state (`SHOWN_SKILLS_STATE`), for the sources of the
 skills the run saves: a description can end up in one. `catalog_size()` counts
 the catalog for a log line without telling the ledger, since no model is given it.
 """
@@ -28,9 +28,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 from app.agent_loop_lib.modules.providers.skills.base import SkillInUseError
 from app.agents.agent_loop.skills.provenance import (
-    SHOWN_SKILL_LABELS_STATE,
-    UNKNOWN_LABEL,
-    is_source_free,
+    NOT_READ,
+    SHOWN_SKILLS_STATE,
 )
 from app.modules.agents.privacy.ledger import (
     SkillOrigin,
@@ -70,16 +69,16 @@ class SkillOrigins:
     def __init__(self) -> None:
         self._of: dict[str, SkillOrigin] = {}
         self._closed: set[str] = set()
-        self._labels: dict[str, list[dict[str, Any] | None]] = {}
+        self._texts: dict[str, list[str | None]] = {}
 
     def record(
-        self, name: str, origin: SkillOrigin, *, opens: bool = False, label: dict[str, Any] | None = UNKNOWN_LABEL,
+        self, name: str, origin: SkillOrigin, *, opens: bool = False, text: str | None = None,
     ) -> None:
-        """`opens`: the asker can open that document by themself; not known counts as no. `label`: what its text was
-        written from (`content_label`); not said counts as not known."""
-        labels = self._labels.setdefault(name, [])
-        if label not in labels:
-            labels.append(label)
+        """`opens`: the asker can open that document by themself; not known counts as no. `text`: the document's
+        stored text; one that isn't given is not known."""
+        texts = self._texts.setdefault(name, [])
+        if text not in texts:
+            texts.append(text)
         held = self._of.get(name)
         if held is None or _RESTRICTS[origin] > _RESTRICTS[held]:
             self._of[name] = origin
@@ -89,13 +88,13 @@ class SkillOrigins:
     def of(self, name: str) -> SkillOrigin:
         return self._of.get(name, SkillOrigin.PERSON)
 
-    def labels(self, name: str) -> list[dict[str, Any] | None]:
-        """The labels of every document read under the name; a name never read is not known."""
-        return self._labels.get(name, [UNKNOWN_LABEL])
+    def texts(self, name: str) -> list[str | None]:
+        """The text of every document read under the name; None, for a name never read too, is not known."""
+        return self._texts.get(name, [None])
 
     def names(self) -> list[str]:
         """Every skill read so far."""
-        return list(self._labels)
+        return list(self._texts)
 
     def closed(self, name: str) -> bool:
         return name in self._closed or name not in self._of
@@ -107,25 +106,25 @@ class LedgerSkillManager:
         state: MutableMapping[str, Any] | None = None,
     ) -> None:
         """`agent_key`: the run's agent, which a skill assigned to it belongs to; None when the run
-        has no saved agent. `state`: the request's, which keeps the labels of what it was shown."""
+        has no saved agent. `state`: the request's, which keeps the skills it was shown."""
         self._manager = manager
         self._origins = origins
         self._agent_key = agent_key
         # There from the start: a request without the list doesn't say what it was shown.
-        self._shown_labels: list[dict[str, Any]] = ({} if state is None else state).setdefault(SHOWN_SKILL_LABELS_STATE, [])
+        self._shown_texts: dict[tuple[str, str | None], Any] = ({} if state is None else state).setdefault(SHOWN_SKILLS_STATE, {})
 
     def __getattr__(self, item: str) -> Any:  # noqa: ANN401 - transparent delegation
         return getattr(self._manager, item)
 
     def _shown(self, names: Iterable[str]) -> None:
         names = list(names)
-        self._keep_labels(names)
+        self._keep_texts(names)
         note_skills(((name, self._origins.of(name)) for name in names), agent_key=self._agent_key)
 
-    def _keep_labels(self, names: Iterable[str]) -> None:
-        for label in (label for name in names for label in self._origins.labels(name)):
-            if label is not None and not is_source_free(label) and label not in self._shown_labels:
-                self._shown_labels.append(label)
+    def _keep_texts(self, names: Iterable[str]) -> None:
+        for name in names:
+            for text in self._origins.texts(name):
+                self._shown_texts.setdefault((name, text), NOT_READ)
 
     async def count_listed(self) -> None:
         """An earlier attempt or turn listed the skills, and the model still holds the list: it may name some that the
@@ -135,7 +134,7 @@ class LedgerSkillManager:
         except Exception as exc:
             log_failure(logger, "skills.listing_unreadable", exc, include_error_text=False)
             listed = [""]  # no skill's name: not known
-        self._keep_labels(listed)
+        self._keep_texts(listed)
 
     def _given(self, name: str) -> None:
         """The run was handed the skill's body or a file of it, not only its name and description."""
@@ -206,7 +205,7 @@ class LedgerSkillManager:
     async def learn_from_execution(self, *args: Any, **kwargs: Any) -> list[SkillCandidate]:  # noqa: ANN401
         # The learning's own model call is given the person's whole catalog, also where the run saw its agent's skills
         # alone. Its answer is no part of this run's.
-        self._keep_labels(self._origins.names())
+        self._keep_texts(self._origins.names())
         return await self._manager.learn_from_execution(*args, **kwargs)
 
     async def patch(self, name: str, old_string: str, new_string: str, **kwargs: Any) -> bool:  # noqa: ANN401

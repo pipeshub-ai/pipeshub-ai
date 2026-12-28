@@ -8,36 +8,45 @@ into the loading run. Labels only rise: a write joins the label the skill had wi
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from app.agent_loop_lib.modules.providers.skills.base import (
     SkillProvenance,
     SkillSource,
 )
+from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillMetadata
+    from app.agent_loop_lib.modules.providers.skills.validator import SkillValidator
     from harness_core.security.labels import LabelsContext
 
 __all__ = [
-    "SHOWN_SKILL_LABELS_STATE",
+    "NOT_READ",
+    "SHOWN_SKILLS_STATE",
     "UNKNOWN_LABEL",
     "RequestSkillProvenance",
     "RunSkillProvenance",
     "content_label",
     "is_source_free",
     "join_wire",
+    "stored_label",
 ]
 
 logger = logging.getLogger(__name__)
 
-# The request's ``tool_state`` list of the labels of every skill text the model was shown, its name and description in
-# the prompt's catalog included (``LedgerSkillManager``). Those that add nothing are left out.
-SHOWN_SKILL_LABELS_STATE = "shown_skill_labels"
+# The request's ``tool_state``: the name and stored text of every skill the model was shown something of, its line in the
+# prompt's catalog included (``LedgerSkillManager``), with the text's label once a save has read it. A text is parsed
+# only then: most requests save no skill. None for a text nobody has: not known.
+SHOWN_SKILLS_STATE = "shown_skills"
+
+# In place of the label of a text no save has read yet.
+NOT_READ: Final = object()
 
 UNKNOWN_LABEL: dict[str, Any] = {"complete": False, "sources": []}
 
@@ -84,17 +93,40 @@ def _statement(labels: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return {UNNAMED_READS_KEY: False} if all(answer is False for answer in said) else {}
 
 
-def _shown_labels(state: Mapping[str, Any]) -> list[dict[str, Any] | None]:
-    """The labels of what the request's prompt and skill tools showed beside its reads. A request that doesn't say what
-    it was shown is not known; nor is where the words came from that a project or a saved agent put in its prompt."""
-    from app.modules.agents.qna.chat_state import is_custom_agent_system_prompt
+def stored_label(name: Any, text: Any, validator: SkillValidator | None = None) -> dict[str, Any] | None:  # noqa: ANN401
+    """The label of a stored skill's text (`content_label`), which the listing's own columns don't hold."""
+    try:
+        stored = parse_skill_md(text, expected_name=name, validator=validator)
+    except Exception:
+        # Unparseable stored content cannot show it holds nothing a run wrote, whoever created the skill.
+        return dict(UNKNOWN_LABEL)
+    return content_label(stored.metadata)
 
-    shown = list(state.get(SHOWN_SKILL_LABELS_STATE, [UNKNOWN_LABEL]))
-    # The assistant's own configuration is fixed text, and so are the organization's `custom_instructions`.
-    own_prompt = not state.get("is_placeholder_agent") and is_custom_agent_system_prompt(state.get("system_prompt"))
-    if own_prompt or any(str(state.get(key) or "").strip() for key in ("instructions", "project_instructions")):
-        shown.append(UNKNOWN_LABEL)
-    return shown
+
+async def _shown_label(state: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The label of what the request's prompt and skill tools showed beside its reads. A request that doesn't say what
+    it was shown is not known, nor is one whose prompt had a part that isn't known to bring no source."""
+    from app.agents.agent_loop.section_order import (
+        PROMPT_PARTS_STATE,
+        SOURCE_FREE_PARTS,
+    )
+
+    shown: dict[tuple[str, str | None], Any] | None = state.get(SHOWN_SKILLS_STATE)
+    parts = state.get(PROMPT_PARTS_STATE)
+    known = shown is not None and bool(parts) and SOURCE_FREE_PARTS.issuperset(parts)
+    # Hundreds of texts with long lists of sources take seconds, which the other requests don't wait for.
+    read, label = await asyncio.to_thread(_read_texts, dict(shown or {}), None if known else UNKNOWN_LABEL)
+    if shown is not None:
+        shown.update(read)
+    return label
+
+
+def _read_texts(
+    shown: dict[tuple[str, str | None], Any], own: dict[str, Any] | None,
+) -> tuple[dict[tuple[str, str | None], Any], dict[str, Any] | None]:
+    """The label of each text, those no save has read yet read now, and their join with ``own``."""
+    read = {text: stored_label(*text) if label is NOT_READ else label for text, label in shown.items()}
+    return read, join_wire([own, *read.values()])
 
 
 def is_source_free(label: dict[str, Any] | None) -> bool:
@@ -118,13 +150,13 @@ class RunSkillProvenance:
     def bind(self, labels: LabelsContext) -> None:
         self._labels = labels
 
-    def __call__(self) -> SkillProvenance:
+    async def __call__(self) -> SkillProvenance:
         label = self._labels.context_label(self._run_id) if self._labels is not None else None
         if label is not None and label.get("complete") is not True:
             # What it names beside "not known" is for the files a child run makes.
             label = {**label, "sources": []}
         if label is not None:
-            label = join_wire([label, *_shown_labels(self._state)])
+            label = join_wire([label, await _shown_label(self._state)])
         return SkillProvenance(label=label, session_id=self._session_id)
 
 
@@ -136,7 +168,7 @@ class RequestSkillProvenance:
     def __init__(self, tool_state: Mapping[str, Any]) -> None:
         self._state = tool_state
 
-    def __call__(self) -> SkillProvenance:
+    async def __call__(self) -> SkillProvenance:
         from app.agents.agent_loop.artifact_provenance import (
             named_sources,
             request_sources,
@@ -144,9 +176,9 @@ class RequestSkillProvenance:
         from app.harness.labels import UNNAMED_READS_KEY
 
         try:
+            shown = await _shown_label(self._state)
             records = request_sources(self._state)
             named = named_sources(self._state) if records is None else records
-            shown = _shown_labels(self._state)
         except Exception as exc:
             log_failure(logger, "skills.sources_unreadable", exc, include_error_text=False)
             return SkillProvenance()
@@ -154,5 +186,5 @@ class RequestSkillProvenance:
         # The join bounds the list.
         return SkillProvenance(label=join_wire([
             {"complete": records is not None, "sources": sources, UNNAMED_READS_KEY: records is None},
-            *shown,
+            shown,
         ]))

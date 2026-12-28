@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -80,7 +81,7 @@ async def _saved_by_a_run(graph, read: tuple[str, ...] | None) -> None:
     label = None if read is None else {
         "complete": True, "sources": [{"kind": "indexed", "recordId": r} for r in read], "unnamedReads": False,
     }
-    store = GraphSkillStore(graph, "org-1", "user-a-key", provenance=lambda: SkillProvenance(label=label), run_writes=True)
+    store = GraphSkillStore(graph, "org-1", "user-a-key", provenance=AsyncMock(return_value=SkillProvenance(label=label)), run_writes=True)
     skill = await store.get_skill("triage")
     assert skill is not None
     await store.update_skill("triage", render_skill_md(skill))
@@ -173,7 +174,7 @@ class TestExpand:
         req = _request("user-a", "org-1", graph)
         await create_skill(req, TRIAGE)
         stamp = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}], "unnamedReads": False}
-        await GraphSkillStore(graph, "org-1", "user-a-key", provenance=lambda: SkillProvenance(label=stamp)).create_skill(
+        await GraphSkillStore(graph, "org-1", "user-a-key", provenance=AsyncMock(return_value=SkillProvenance(label=stamp))).create_skill(
             "seen", "---\nname: seen\ndescription: What the run was shown\n---\n\nSteps.\n",
         )
         state: dict = {"all_tool_results": [], "known_record_ids": set()}

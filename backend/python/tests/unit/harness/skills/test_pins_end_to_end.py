@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -114,7 +115,7 @@ async def test_ad4_a_legacy_pin_still_resolves_to_the_version_it_named(world: Wo
 
 async def test_an_engine_is_given_a_skill_that_says_it_has_sources_and_not_which(world: World) -> None:
     label = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}], "unnamedReads": False}
-    by_a_run = GraphSkillStore(world.graph, ORG, "user-1", provenance=lambda: SkillProvenance(label=label))  # type: ignore[arg-type]
+    by_a_run = GraphSkillStore(world.graph, ORG, "user-1", provenance=AsyncMock(return_value=SkillProvenance(label=label)))  # type: ignore[arg-type]
     _ = await by_a_run.update_skill("deploy", SKILL_MD.format(marker="learned"))
     pin = await world.admit()
     assert b"rec-1" in (await world.source.files(ORG, SkillRef("deploy")) or {})["SKILL.md"]

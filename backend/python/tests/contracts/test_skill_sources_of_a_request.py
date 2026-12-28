@@ -6,6 +6,7 @@ from __future__ import annotations
 import inspect
 import json
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -119,7 +120,7 @@ async def test_a_persons_skill_adds_nothing(skills: FakeGraphProvider) -> None:
 
 async def test_a_skill_saved_without_its_sources_is_not_known_to_be_whole(skills: FakeGraphProvider, monkeypatch: pytest.MonkeyPatch) -> None:
     with monkeypatch.context() as before:
-        before.setattr(GraphSkillStore, "_write_provenance", lambda _self: None)
+        before.setattr(GraphSkillStore, "_write_provenance", AsyncMock(return_value=None))
         _ = await _run(SAVE, reads=True)
     assert (await _run(LOAD))["complete"] is False
 
@@ -159,7 +160,7 @@ async def test_a_description_whose_sources_are_not_known_counts_beside_what_the_
     skills: FakeGraphProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with monkeypatch.context() as before:
-        before.setattr(GraphSkillStore, "_write_provenance", lambda _self: None)
+        before.setattr(GraphSkillStore, "_write_provenance", AsyncMock(return_value=None))
         _ = await _run(SAVE)
     _ = await _run(_second(SAVE), reads=True)
     read = await _run(_second(LOAD))
@@ -179,8 +180,8 @@ async def test_a_run_given_a_projects_instructions_saves_a_skill_whose_sources_a
     assert (read["recordIds"], read["complete"]) == ([], False)
 
 
-@pytest.mark.parametrize("listed", [True, False])
-async def test_a_follow_up_counts_the_skills_an_earlier_turn_listed(skills: FakeGraphProvider, listed: bool) -> None:
+@pytest.mark.parametrize(("called", "listed"), [("skills_list", True), ("load_skill", False)])
+async def test_a_follow_up_counts_the_skills_an_earlier_turn_listed(skills: FakeGraphProvider, called: str, listed: bool) -> None:
     """The catalog leaves a disabled skill out; the list the chat holds from its earlier turn doesn't."""
     _ = await _run(SAVE, reads=True)
     text = skills._col("agentSkills")[f"{gs.ORG_ID}_refund-help"]["content"]
@@ -188,7 +189,7 @@ async def test_a_follow_up_counts_the_skills_an_earlier_turn_listed(skills: Fake
     earlier = [
         {"role": "user_query", "content": "Which skills are off?"},
         {"role": "bot_response", "content": "One.", "tool_results": [
-            {"tool_name": "skills_list" if listed else "skill_search", "tool_id": "t1", "status": "success", "result": "30 days"}]},
+            {"tool_name": called, "tool_id": "t1", "status": "success", "result": "30 days"}]},
     ]
     _ = await _run(_second(SAVE), previousConversations=earlier, sourcesGiven={"recordIds": [], "complete": True})
     read = await _run(_second(LOAD))
