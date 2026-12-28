@@ -1990,8 +1990,8 @@ class NextcloudDataSource:
             object_type: Usually 'files', but can be other types like 'announcements'.
         Ref: 'POST for creating a comment'
         """
-        # Endpoint: .../comments/OBJECTTYPE/OBJECTID
-        url = f"{self.base_url}/remote.php/comments/{object_type}/{object_id}"
+        # Endpoint: .../dav/comments/OBJECTTYPE/OBJECTID
+        url = f"{self.base_url}/remote.php/dav/comments/{object_type}/{object_id}"
 
         # Nextcloud Comments POST typically accepts a JSON body with the message
         body = {
@@ -2023,7 +2023,7 @@ class NextcloudDataSource:
         List all comments for a specific object.
         Ref: 'PROPFIND to list comments'
         """
-        url = f"{self.base_url}/remote.php/comments/{object_type}/{object_id}"
+        url = f"{self.base_url}/remote.php/dav/comments/{object_type}/{object_id}"
 
         # We request standard comment properties
         body = f"""<?xml version="1.0"?>
@@ -2066,17 +2066,17 @@ class NextcloudDataSource:
             datetime_limit: Date string (e.g. '2016-01-18 22:10:30').
         Ref: 'REPORT request' and 'report.xml example'
         """
-        url = f"{self.base_url}/remote.php/comments/{object_type}/{object_id}"
+        url = f"{self.base_url}/remote.php/dav/comments/{object_type}/{object_id}"
 
-        # Construct the Report XML based on the documentation example
+        # Nextcloud's comments plugin answers only a REPORT whose root is oc:filter-comments.
         datetime_xml = f"<oc:datetime>{escape(datetime_limit)}</oc:datetime>" if datetime_limit else ""
 
         body = f"""<?xml version="1.0" encoding="utf-8" ?>
-        <d:report {self.COMMENTS_NAMESPACES}>
+        <oc:filter-comments {self.COMMENTS_NAMESPACES}>
             <oc:limit>{limit}</oc:limit>
             <oc:offset>{offset}</oc:offset>
             {datetime_xml}
-        </d:report>
+        </oc:filter-comments>
         """
 
         _headers = headers or {}
@@ -2104,8 +2104,8 @@ class NextcloudDataSource:
         Update an existing comment.
         Ref: 'PROPPATCH to update the comment' (on CommentID endpoint)
         """
-        # Endpoint: .../comments/OBJECTTYPE/OBJECTID/COMMENTID
-        url = f"{self.base_url}/remote.php/comments/{object_type}/{object_id}/{comment_id}"
+        # Endpoint: .../dav/comments/OBJECTTYPE/OBJECTID/COMMENTID
+        url = f"{self.base_url}/remote.php/dav/comments/{object_type}/{object_id}/{comment_id}"
 
         body = f"""<?xml version="1.0"?>
         <d:propertyupdate {self.COMMENTS_NAMESPACES}>
@@ -2141,7 +2141,7 @@ class NextcloudDataSource:
         Delete a comment.
         Ref: 'DELETE to delete it'
         """
-        url = f"{self.base_url}/remote.php/comments/{object_type}/{object_id}/{comment_id}"
+        url = f"{self.base_url}/remote.php/dav/comments/{object_type}/{object_id}/{comment_id}"
 
         req = HTTPRequest(
             method='DELETE',
@@ -2166,7 +2166,7 @@ class NextcloudDataSource:
             read_marker_time: ISO8601 timestamp (e.g., '2016-01-20T14:01:24+00:00').
         Ref: 'PROPPATCH to update the read mark'
         """
-        url = f"{self.base_url}/remote.php/comments/{object_type}/{object_id}"
+        url = f"{self.base_url}/remote.php/dav/comments/{object_type}/{object_id}"
 
         body = f"""<?xml version="1.0"?>
         <d:propertyupdate {self.COMMENTS_NAMESPACES}>
