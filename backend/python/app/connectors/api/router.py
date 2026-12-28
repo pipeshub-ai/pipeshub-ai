@@ -1029,7 +1029,8 @@ async def _resolve_record_content_response(
 
     if convert_to == MimeTypes.PDF.value:
         # Before fetching, so a failed fetch cannot hide why there is no preview.
-        _refuse_epub_pdf_preview(get_pdf_conversion_info(record)[2])
+        if not (_is_pushed(record) and get_mime_type_from_record(record) == MimeTypes.PDF.value):
+            _refuse_epub_pdf_preview(get_pdf_conversion_info(record)[2])
         _refuse_pushed_pdf_preview(record)
 
     if record.record_type == RecordType.ARTIFACT or record.connector_name in (

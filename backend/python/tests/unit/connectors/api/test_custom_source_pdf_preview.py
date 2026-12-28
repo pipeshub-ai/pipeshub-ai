@@ -136,3 +136,18 @@ async def test_a_built_in_connector_s_document_is_still_converted(
         await _open(_record("x.doc", MimeTypes.DOC.value, Connectors.GOOGLE_DRIVE), "application/pdf", monkeypatch)
 
     office.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("mime", "served"), [("application/pdf", True), ("application/epub+zip", False)])
+async def test_a_stored_pdf_with_an_epub_title_is_served_as_it_is(
+    mime: str, served: bool, office: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = _record("book.epub", mime)
+
+    if served:
+        assert (await _open(record, "application/pdf", monkeypatch)).body == BYTES
+    else:
+        with pytest.raises(HTTPException) as refused:
+            await _open(record, "application/pdf", monkeypatch)
+        assert refused.value.status_code == 422
+    office.assert_not_called()
