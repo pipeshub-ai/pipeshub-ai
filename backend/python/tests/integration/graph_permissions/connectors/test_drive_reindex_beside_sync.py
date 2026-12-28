@@ -303,7 +303,7 @@ async def test_a_group_that_lost_a_file_nobody_can_list_loses_it(shared: Sim) ->
     # Alice keeps a share of her own, so there is still someone who can read the file for the re-index.
     world.files["f"].perms[:] = [_reader(ALICE)]
     await _refused_reindex(sim)
-    assert await _owed(sim) == ["f:"]
+    assert [entry.rpartition(":")[0] for entry in await _owed(sim)] == ["f:"]
     await sim.sync()
     await sim.sync()
     assert CAROL not in await _who(sim) and not await _owed(sim)

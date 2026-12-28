@@ -1462,14 +1462,18 @@ class GoogleDriveWorkspacePermissionsMixin:
         nobody can read is not written. That run may not have met the file, and no feed may report it again: the next run
         asks Drive anew who can open it. A plain check: who can't be asked stays. None is owed for another file, whose
         list a sync reads when it changes (a member who has left a group must not cost the group its grant there), nor
-        when a sync has stored the file's list since the asking began."""
+        when a sync has stored the file's list since the asking began. Its entry differs from the one before it, which it
+        replaces: a check answered meanwhile must not take it off the list too.
+
+        shortcut: one that can't be listed waits on this connector for its next round or write, and a restart loses it."""
         asked, stored = self._notes.holders_asked, self._list_stored_by_sync(file_id)
         if file_id not in asked or (stored is not None and stored is not asked[file_id]):
             return
+        entry = self._checks_to_list[file_id] = f"{file_id}::{secrets.token_hex(4)}"
         try:
-            await self._change_owed_checks(owed={f"{file_id}:"}, unless_synced=False)
+            await self._change_owed_checks(owed={entry}, unless_synced=False)
         except Exception as e:
-            self.logger.warning(f"No check could be noted for item {file_id} of a re-index ({type(e).__name__})")
+            self.logger.warning(f"The check owed for item {file_id} of a re-index is not listed yet ({type(e).__name__})")
 
     @retry_on_deadlock()
     async def _change_owed_checks(
@@ -1482,14 +1486,24 @@ class GoogleDriveWorkspacePermissionsMixin:
             answered = None
         async with self._holder_recheck_lock:
             if owed or answered:
+                refused = dict(self._checks_to_list)
+
+                def others(stored: dict) -> set[str]:
+                    """The list without the earlier checks of these files that leave out nobody: the new one asks the same."""
+                    items = (str(x).partition(":") for x in stored.get("items") or [])
+                    return {f"{f}:{rest}" for f, _, rest in items if f not in refused or rest == ":moved" or rest[:1] not in ("", ":")}
+
                 point = await self.drive_delta_sync_point.rewrite_sync_point(
                     HOLDER_RECHECK_SYNC_POINT_KEY,
                     lambda stored: {
-                        "items": sorted({*map(str, stored.get("items") or []), *(owed or ())} - (answered or set())),
+                        "items": sorted({*others(stored), *refused.values(), *(owed or ())} - (answered or set())),
                         "keepOnFullSync": True,
                     },
                     unless_synced=unless_synced,
                 )
+                for file_id, entry in refused.items():
+                    if self._checks_to_list.get(file_id) == entry:
+                        del self._checks_to_list[file_id]
             else:
                 point = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
             self._owed_after_move = {str(x) for x in point.get("items") or [] if str(x).endswith(":moved")}
@@ -1517,11 +1531,12 @@ class GoogleDriveWorkspacePermissionsMixin:
             return
         items = [str(x) for x in ((await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}).get("items") or [])]
         answered: set[str] = set()
-        for entry in items:
+        for entry in dict.fromkeys([*items, *self._checks_to_list.values()]):
             file_id, _, rest = entry.partition(":")
-            reader_email, _, changed_drive = rest.partition(":")
+            reader_email, _, kind = rest.partition(":")
+            changed_drive = kind == "moved"
             # A list read in this run and not stored names people Drive cannot be asked about: they stay, and so does the entry.
-            not_stored = bool(changed_drive) and file_id in self._notes.sharing_not_stored
+            not_stored = changed_drive and file_id in self._notes.sharing_not_stored
             try:
                 record = await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=file_id

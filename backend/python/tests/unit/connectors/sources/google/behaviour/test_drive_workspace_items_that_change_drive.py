@@ -1074,7 +1074,7 @@ async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check_of_a_move(
             ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == ALICE)
         with pytest.raises(ReindexSuperseded):
             await connector._drop_grants_of_people_who_cannot_open(record, connector._holder_sources)
-    assert refuse.await_count and _owed(ws) == (["f:"] if refused == "the list" else [])
+    assert refuse.await_count and [e.rpartition(":")[0] for e in _owed(ws)] == (["f:"] if refused == "the list" else [])
 
 
 @pytest.mark.parametrize("list_failed", [True, False], ids=["its list could not be read", "a write was refused"])
@@ -1172,4 +1172,70 @@ async def test_a_refused_reindex_tells_two_syncs_with_equal_notes_apart(
     monkeypatch.setattr(connector, "_check_and_fetch_updated_record", refused)
     with pytest.raises(ReindexSuperseded):
         await connector.reindex_records([ws.records.records["f"]])
-    assert _owed(ws) == (["f:"] if owes else [])
+    assert [e.rpartition(":")[0] for e in _owed(ws)] == (["f:"] if owes else [])
+
+
+async def _f_refused(ws: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """A re-index asks who opens f, and its write is refused."""
+    async def refused(*_: object) -> None:
+        ws.connector._notes.holders_asked["f"] = None
+        raise ReindexSuperseded("a sync ran")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ws.connector, "_check_and_fetch_updated_record", refused)
+        with pytest.raises(ReindexSuperseded):
+            await ws.connector.reindex_records([ws.records.records["f"]])
+
+
+async def test_a_check_owed_while_an_equal_one_is_answered_stays_owed(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    ws.connector._sync_notes = _ItemNotes(access_written=True)
+    await _f_refused(ws, monkeypatch)
+    ask = ws.connector._drop_grants_of_people_who_cannot_open
+
+    async def shared_no_longer_once_asked(*args: object, **kwargs: object) -> None:
+        await ask(*args, **kwargs)
+        ws.world.files["f"].perms[:] = []
+        await _f_refused(ws, monkeypatch)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ws.connector, "_drop_grants_of_people_who_cannot_open", shared_no_longer_once_asked)
+        await ws.connector._recheck_parked_holders()
+    assert CAROL in _people(ws, "f") and len(_owed(ws)) == 1
+    await ws.connector._recheck_parked_holders()
+    assert CAROL not in _people(ws, "f") and not _owed(ws)
+
+
+async def test_a_file_refused_again_and_again_is_asked_about_once(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    ws.connector._sync_notes = _ItemNotes(access_written=True)
+    others = {f"f:{ALICE}", f"f:{ALICE}:moved", "f::moved", "ff:", "ff::0a1b2c3d"}
+    await ws.connector._change_owed_checks(owed={*others, "f:"})
+    for _ in range(3):
+        await _f_refused(ws, monkeypatch)
+    assert others < set(_owed(ws)) and len(_owed(ws)) == len(others) + 1
+
+
+@pytest.mark.parametrize("then", ["the next round asks", "another write lists it"])
+async def test_a_check_that_could_not_be_listed_is_asked_all_the_same(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, then: str,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    connector = ws.connector
+    connector._sync_notes = _ItemNotes(access_written=True)
+    ws.world.files["f"].perms[:] = []
+    with monkeypatch.context() as failing:
+        failing.setattr(connector.drive_delta_sync_point, "rewrite_sync_point", AsyncMock(side_effect=RuntimeError("no answer")))
+        await _f_refused(ws, monkeypatch)
+    assert not _owed(ws)
+    if then == "another write lists it":
+        await connector._change_owed_checks(owed={"other:"})
+        assert len(_owed(ws)) == 2 and not connector._checks_to_list
+    await connector._recheck_parked_holders()
+    assert CAROL not in _people(ws, "f") and not _owed(ws) and not connector._checks_to_list

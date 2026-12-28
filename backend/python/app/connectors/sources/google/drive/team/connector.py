@@ -671,6 +671,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
+        # The check a refused re-index owes per file, until the list has it (`_owe_check_of_refused_write`).
+        self._checks_to_list: dict[str, str] = {}
         self._sync_notes = _ItemNotes()
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
         self._holder_recheck_lock = asyncio.Lock()
