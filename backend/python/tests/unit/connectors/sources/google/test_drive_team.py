@@ -623,6 +623,18 @@ class TestFetchPermissions:
         assert await connector._keep_failed_items("k", {f"f{i}" for i in range(501)}) is False
         connector.drive_delta_sync_point.delete_sync_point.assert_awaited_once_with("k")
 
+    def test_files_that_wait_in_the_trash_leave_failed_ones_their_room(self, connector) -> None:
+        failed = connector._track_failed_items()
+        for i in range(MAX_FAILED_ITEMS):
+            connector._wait_in_trash(f"w{i}", "the members of a group", in_drive=True)
+        assert len(failed) == MAX_FAILED_ITEMS // 2 and connector._sync_ledger.item_failures == 0
+        failed.update(f"f{i}" for i in range(MAX_FAILED_ITEMS // 2))
+        assert len(failed) == MAX_FAILED_ITEMS and not connector._too_many_failed(failed)
+
+    async def test_with_every_group_read_nothing_is_asked_for_a_returning_file(self, connector) -> None:
+        connector._stale_groups, connector.data_entities_processor = set(), object()  # any read would raise
+        assert await connector._stale_group_over(MagicMock(), [MagicMock()]) is False
+
     async def test_empty_list_for_a_member_of_a_limited_folder_gives_their_own_fallback(self, connector) -> None:
         connector.drive_data_source.permissions_list = AsyncMock(return_value={"permissions": []})
 

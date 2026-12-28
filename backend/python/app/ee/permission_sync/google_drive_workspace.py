@@ -1937,9 +1937,9 @@ class GoogleDriveWorkspacePermissionsMixin:
         """Read each item `_owe_place` listed as somebody who is shown its folder, and file it there. It leaves the list
         when it is filed or gone, or when somebody was asked and nobody is shown it. With nobody to ask it stays, also in
         later runs: what bounds the list is that its drive is listed again in full."""
-        if await self._copies_no_source_access():
-            return  # nothing would be written
         owed, whole = await self._owed_places()
+        if not (owed or whole) or await self._copies_no_source_access():
+            return  # nothing to do, or nothing would be written
         listed: set[str] = set()
         for drive_id in sorted(whole):
             try:
@@ -1960,7 +1960,7 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         for start in range(0, len(items), OWED_PLACES_AT_A_TIME):
             await asyncio.gather(*(place(file_id) for file_id in items[start:start + OWED_PLACES_AT_A_TIME]))
-        if await self._copies_no_source_access():
+        if items and await self._copies_no_source_access():
             done -= set(items)  # the licence ended meanwhile, so what they were given may not be written
         if done or listed:
             async with self._places_owed_lock:  # what was listed meanwhile, or listed anew, stays

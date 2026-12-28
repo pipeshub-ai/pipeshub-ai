@@ -1024,9 +1024,39 @@ async def test_files_that_wait_hold_nothing_else_up(sim: Sim, monkeypatch: pytes
         assert not any([await sim.opens(person, x) for person in PEOPLE for x in waiting])
     sim.http.clear_faults()
     await sim.sync()
-    assert any([await sim.opens(ALICE, x) for x in waiting]) and not any([await sim.opens(BOB, x) for x in waiting])
+    back = [x for x in waiting if await sim.opens(ALICE, x)]
+    assert back and await sim.wrong(back) == []
+    past = [x for x in waiting if x not in back]
+    assert past and not any([await sim.opens(person, x) for person in PEOPLE for x in past]), "only a full sync"
     await sim.full_resync()
     assert await sim.wrong() == []
+
+
+@pytest.mark.parametrize("change", ["in Drive's trash", "deleted", "in another folder", "in another drive", "in My Drive"])
+async def test_what_happens_to_a_file_while_it_waits_is_what_counts(sim: Sim, change: str) -> None:
+    """Its kept id is read as Drive has the file then, not as it was when it began to wait."""
+    await _removed_with_a_group_unread(sim, ["x"])
+    world = sim.world
+    world.add_drive("sd-other", "Other drive", {ADMIN: "organizer", CAROL: "reader"})
+    world.folder("plain", "Plain", parent=OWN)
+    await sim.sync()
+    assert not any([await sim.opens(person, "x") for person in PEOPLE])
+    if change == "in Drive's trash":
+        world.trash("x")
+    elif change == "deleted":
+        world.delete("x")
+    elif change == "in another folder":
+        world.move("x", "plain")
+    else:
+        there = ("sd-other", "sd-other") if change == "in another drive" else ("root-bob", None)
+        _to_another_place(sim, "x", *there)
+    await sim.sync()  # the group cannot be read yet
+    assert [x for x in await sim.wrong(["x"]) if x.startswith("EXTRA")] == []
+    sim.http.clear_faults()
+    await sim.sync()
+    assert [x for x in await sim.wrong(["x"]) if x.startswith("EXTRA")] == []
+    await sim.full_resync()
+    assert await sim.wrong(["x"]) == []
 
 
 async def test_a_new_process_brings_nothing_back_before_it_has_read_the_groups(sim: Sim) -> None:
