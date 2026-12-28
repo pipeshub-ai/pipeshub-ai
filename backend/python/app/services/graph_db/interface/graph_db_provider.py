@@ -3326,7 +3326,9 @@ class IGraphDBProvider(ABC):
         access edges are then the ones their source gives them now. A record that is stored keeps every edge. A child that
         inherited from a missing one inherits again once it is written again, as after any delete.
 
-        An edge another writer has written meanwhile stays, or the call fails as a write conflict. On ArangoDB the record is looked for
+        An edge another writer has written meanwhile stays, or the call fails as a write conflict. One exception, on PostgreSQL: an edge
+        first inserted between this call's lock and its delete can go without a conflict, and its reader can be missing until the next
+        full sync; nobody gains access. On ArangoDB the record is looked for
         in the transaction's snapshot: one stored since then makes the caller's own write of that record conflict, which undoes this
         too. That is why it belongs in the creating transaction. Returns how many went; a store whose edges cannot
         outlive their nodes (Neo4j) has none.

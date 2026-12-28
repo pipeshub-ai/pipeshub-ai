@@ -123,6 +123,19 @@ async def world(graph: Any) -> AsyncIterator[Again]:  # noqa: ANN401
         await gw.remove(graph, w)
 
 
+@asynccontextmanager
+async def transactions(graph: Any, cols: list[str], count: int) -> AsyncIterator[list[str]]:  # noqa: ANN401
+    """Transactions of a case. Those it has not taken off the list by ending them are undone, so ``world`` never cleans up against their locks."""
+    still_open: list[str] = []
+    try:
+        for _ in range(count):
+            txn = await graph.begin_transaction(read=cols, write=cols)
+            still_open.append(txn)
+        yield still_open
+    finally:
+        await asyncio.gather(*(graph.rollback_transaction(txn) for txn in still_open), return_exceptions=True)
+
+
 async def only_the_listed_person_opens_it(graph: Any, drop: Callable[[list[str]], Awaitable[object]], kind: str, source: str, path: str) -> None:  # noqa: ANN401
     """``drop`` deletes records and leaves their edges where the store can keep an edge without its nodes."""
     async with world(graph) as a:
@@ -131,10 +144,11 @@ async def only_the_listed_person_opens_it(graph: Any, drop: Callable[[list[str]]
             await graph.batch_create_edges([edge], coll)
             await drop([key])
         else:      # the edge is written while the record is being deleted, and committed after it is gone
-            txn = await graph.begin_transaction(read=[], write=[coll, "apps", "organizations", R, RG, "teams"])
-            await graph.batch_create_edges([edge], coll, txn)
-            assert (await graph.delete_records_recursive([key], a.w.conn))["success"]
-            await graph.commit_transaction(txn)
+            async with transactions(graph, [coll, "apps", "organizations", R, RG, "teams"], 1) as still_open:
+                await graph.batch_create_edges([edge], coll, still_open[0])
+                assert (await graph.delete_records_recursive([key], a.w.conn))["success"]
+                await graph.commit_transaction(still_open[0])
+                still_open.clear()
         assert await graph.get_document(key, R) is None
         if path == "new_records":
             await a.processor.on_new_records([(a.record(key), a.listed(a.now))])
@@ -285,28 +299,32 @@ async def a_grant_written_meanwhile_stays(graph: Any, drop: Callable[[list[str]]
         await graph.batch_create_edges([edge], coll)
         await drop([key])
         cols = [coll, INHERITS, "belongsTo", R, "files", "isOfType", "apps", "organizations"]
-        clears, other = await graph.begin_transaction(read=cols, write=cols), await graph.begin_transaction(read=cols, write=cols)
-        assert await graph.get_document(key, R, clears) is None
-        await graph.batch_upsert_records([a.record(key)], other)
-        await graph.batch_create_edges([edge], coll, other)
-        if waits is None:
-            await graph.commit_transaction(other)
-        clear = asyncio.create_task(graph.delete_access_edges_of_missing_records([key], transaction=clears))
-        try:
-            if waits is not None:
-                async with asyncio.timeout(30):
-                    while not clear.done() and not await waits():      # noqa: ASYNC110 -- only the database knows when it waits
-                        await asyncio.sleep(0.02)
-                assert not clear.done()
+        async with transactions(graph, cols, 2) as still_open:
+            clears, other = still_open
+            assert await graph.get_document(key, R, clears) is None
+            await graph.batch_upsert_records([a.record(key)], other)
+            await graph.batch_create_edges([edge], coll, other)
+            if waits is None:
                 await graph.commit_transaction(other)
-            [ended] = await asyncio.wait_for(asyncio.gather(clear, return_exceptions=True), 30)
-        finally:
-            clear.cancel()
-        if isinstance(ended, Exception):
-            assert graph.is_write_conflict(ended), ended
-            await graph.rollback_transaction(clears)
-        else:
-            await graph.commit_transaction(clears)
+                still_open.remove(other)
+            clear = asyncio.create_task(graph.delete_access_edges_of_missing_records([key], transaction=clears))
+            try:
+                if waits is not None:
+                    async with asyncio.timeout(30):
+                        while not clear.done() and not await waits():      # noqa: ASYNC110 -- only the database knows when it waits
+                            await asyncio.sleep(0.02)
+                    assert not clear.done()
+                    await graph.commit_transaction(other)
+                    still_open.remove(other)
+                [ended] = await asyncio.wait_for(asyncio.gather(clear, return_exceptions=True), 30)
+            finally:
+                clear.cancel()
+                await asyncio.gather(clear, return_exceptions=True)
+            if isinstance(ended, Exception):
+                assert graph.is_write_conflict(ended), ended
+            else:
+                await graph.commit_transaction(clears)
+                still_open.remove(clears)
         assert await a.opens(a.before, key) == {key}
 
 
