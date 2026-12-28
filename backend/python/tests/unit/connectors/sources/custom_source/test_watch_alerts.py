@@ -212,6 +212,25 @@ async def test_a_source_that_takes_its_share_is_cut_and_said_so_and_lowers_nothi
     assert watch.metrics_snapshot()[watch.NOT_INDEXED_AGE] == [[[], 72 * 3600.0]]
 
 
+async def test_a_run_that_is_cut_off_keeps_what_it_has_read() -> None:
+    """A higher value counts at once; one the run did not get to is served as before."""
+    store = _Store()
+    task = CustomSourceWatchTask(rows=store)
+    store.waiting = [_record(30)]
+    await _run(task, store)
+
+    async def fails(org: str) -> None:
+        if org == "org-b":
+            raise asyncio.CancelledError
+
+    store.change_log_head = fails
+    for hours, shown in ((99, 99), (1, 99)):
+        store.waiting = [_record(hours)]
+        with pytest.raises(asyncio.CancelledError):
+            await _run(task, store)
+        assert watch.metrics_snapshot()[watch.NOT_INDEXED_AGE] == [[[], shown * 3600.0]]
+
+
 async def test_a_run_that_is_cut_off_says_it_did_not_finish(caplog: pytest.LogCaptureFixture) -> None:
     store = _Store()
 
