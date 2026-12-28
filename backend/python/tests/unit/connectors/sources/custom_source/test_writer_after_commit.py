@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -10,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.connectors.sources.custom_source import writer
+from tests.support.loop_clock import virtual_loop_time
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -34,16 +34,23 @@ class Told:
             self.ended.append(name)
         return run
 
+    @staticmethod
+    def now() -> float:
+        return asyncio.get_running_loop().time()
+
     async def tell(self, request: writer._Request) -> float:
         tell = writer._Tell()
         tell.events, tell.moved, tell.owed = [(object(), "newRecord")], {"i": "v"}, [("i", "i", {})]
-        started = time.monotonic()
+        started = self.now()
         await self.writer._tell("o1", "s1", tell, {}, writer._After(request))
-        return time.monotonic() - started
+        return self.now() - started
 
 
 @pytest.fixture
-def told(monkeypatch: pytest.MonkeyPatch) -> Told:
+async def told(monkeypatch: pytest.MonkeyPatch) -> Told:
+    # What waits here waits on the loop: its clock moves by those waits alone, and the code under test reads it too.
+    virtual_loop_time(monkeypatch)
+    monkeypatch.setattr(writer, "time", SimpleNamespace(monotonic=asyncio.get_running_loop().time))
     monkeypatch.setattr(writer, "_AFTER_SECONDS", 0.6)
     monkeypatch.setattr(writer, "_CACHE_SECONDS", 0.2)
     return Told()
@@ -83,16 +90,16 @@ async def test_a_drop_of_cached_access_is_waited_for_shortly_and_never_cut_off(t
 
 async def test_the_time_of_the_answer_ends_the_wait_earlier(told: Told) -> None:
     told.slow["content"] = 30
-    assert await told.tell(writer._Request(answer_by=time.monotonic() + 0.1)) < 0.4
+    assert await told.tell(writer._Request(answer_by=told.now() + 0.1)) < 0.4
 
 
 async def test_a_push_waits_for_open_drops_until_the_time_of_its_answer(told: Told, caplog: pytest.LogCaptureFixture) -> None:
     told.slow["access"] = 0.5
-    context, request = SimpleNamespace(connector_id="s1"), writer._Request(answer_by=time.monotonic() + 5)
+    context, request = SimpleNamespace(connector_id="s1"), writer._Request(answer_by=told.now() + 5)
     await told.tell(request)
     await told.writer._dropped(context, request)
     assert told.ended.count("access") == 1
-    request = writer._Request(answer_by=time.monotonic() + 0.3)
+    request = writer._Request(answer_by=told.now() + 0.3)
     await told.tell(request)
     await told.writer._dropped(context, request)
     assert told.ended.count("access") == 1

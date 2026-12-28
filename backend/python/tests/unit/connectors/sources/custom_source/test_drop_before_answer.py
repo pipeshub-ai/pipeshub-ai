@@ -19,17 +19,18 @@ import pytest
 
 from app.connectors.sources.custom_source import writer
 from app.connectors.sources.custom_source.model import DeleteTarget, IngestContext
+from app.services.cache import accessible_records_cache
 from app.services.cache import invalidation_hooks as hooks
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from app.services.permissions.epochs import RedisEpochCounters
+from tests.support.loop_clock import virtual_loop_time
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 CONTEXT = IngestContext("o1", "s1", "u", "c", "r", frozenset())
-SCALE = 0.1  # of a real second
-SHARED, OWN = 20 * SCALE, 8 * SCALE  # until a silent server is given up: 5 s and 2 s a try, each tried four times
-LIMIT = 38 * SCALE
+SHARED, OWN = 20, 8  # seconds until a silent server is given up: 5 s and 2 s a try, each tried four times
+LIMIT = 38
 
 
 class Counters:
@@ -115,9 +116,11 @@ class Told:
 
 @pytest.fixture
 async def told(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Awaitable[Told]]]:
-    # The limits on the waits for the caches, on the scale of this file.
-    monkeypatch.setattr(writer, "_CACHE_SECONDS", 3 * SCALE, raising=False)
-    monkeypatch.setattr(writer, "_DROP_SECONDS", 10 * SCALE, raising=False)
+    # What waits here waits on the loop: its clock moves by those waits alone, and the code under test reads it too.
+    virtual_loop_time(monkeypatch)
+    clock = SimpleNamespace(monotonic=asyncio.get_running_loop().time, time=time.time)
+    for module in (writer, accessible_records_cache):
+        monkeypatch.setattr(module, "time", clock)
     before = asyncio.all_tasks()
 
     async def of(shared: Counters, own: Counters) -> Told:
@@ -140,15 +143,16 @@ async def test_a_removal_is_answered_when_no_search_reads_the_old_map(
     if away == "silent":
         made = await told(Counters(SHARED, silent=True), Counters(OWN, silent=True))
     else:
-        made = await told(Counters(1.5 * SCALE, silent=False), Counters(1.5 * SCALE, silent=False))
-    started = time.monotonic()
+        made = await told(Counters(1.5, silent=False), Counters(1.5, silent=False))
+    loop = asyncio.get_running_loop()
+    started = loop.time()
 
     outcomes = await made.writer.delete(CONTEXT, [DeleteTarget("item", f"d{n}", 2) for n in range(count)])
 
-    took = time.monotonic() - started
+    took = loop.time() - started
     assert [o.error for o in outcomes] == [None] * count
-    assert await made.reads() is None, f"answered after {took / SCALE:.0f} s, and a search still reads the old map"
-    assert took < LIMIT, f"answered after {took / SCALE:.0f} s"
+    assert await made.reads() is None, f"answered after {took:.0f} s, and a search still reads the old map"
+    assert took < LIMIT, f"answered after {took:.0f} s"
 
 
 @pytest.mark.parametrize("source", ["s1", "s2"], ids=["same source", "another source"])
@@ -182,7 +186,7 @@ async def test_the_turn_is_free_while_the_caches_are_dropped(told: Callable[...,
     await saved.wait()
     saved.clear()
     second = asyncio.create_task(made.writer.delete(CONTEXT, [DeleteTarget("item", "two", 2)]))
-    await asyncio.wait_for(saved.wait(), 2 * SCALE)
+    await asyncio.wait_for(saved.wait(), 2)
     assert not first.done()
     await asyncio.gather(first, second)
     assert await made.reads() is None
