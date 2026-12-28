@@ -46,8 +46,10 @@ def test_somebody_given_access_finds_it_within_seconds(world: World, give: Any, 
         time.sleep(QUIET_SECONDS)
     crm.share(thing, only=("omar",))
     world.push.sharing(thing)
-    world.answers.compare()  # at once, and Dana's search is now answered from what was saved without it
-    assert not _shows(world, note)
+    world.answers.compare()  # at once
+    if not world.install.standin:
+        time.sleep(LIMIT_SECONDS)  # the refresh for the removal may still be on its way, and would empty what the next search saves
+    assert not _shows(world, note)  # from here on Dana's search is answered from what was saved without it
     before = thing.shared
     crm.share(thing, only=("dana", "omar"))
     result = give(world, thing, before)[0]
@@ -55,5 +57,9 @@ def test_somebody_given_access_finds_it_within_seconds(world: World, give: Any, 
     assert "error" not in result, result
     while not (shown := _shows(world, note)) and time.monotonic() - given < LIMIT_SECONDS:
         time.sleep(0.5)
-    assert shown, f"Dana was given access {time.monotonic() - given:.0f} s ago, and search still does not show it"
-    world.answers.compare()  # and nobody else got anything by it
+    waited = time.monotonic() - given
+    assert shown, f"Dana was given access {waited:.0f} s ago, and search still does not show it"
+    print(f"found after {waited:.1f} s")
+    crm.share(thing, only=("omar",))  # and taken away again right after: nothing at the first look
+    world.push.sharing(thing)
+    world.answers.compare()
