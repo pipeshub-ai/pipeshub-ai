@@ -59,14 +59,14 @@ class PgHarness(contract.Harness):
         async def spy(tx: Any, op: str, sql: str, *args: Any, internal: bool = False) -> Any:  # noqa: ANN401
             nonlocal total, sent
             if "pipeshub:ingest." in sql:
-                savepoint = tx._con.transaction()
-                await savepoint.start()
+                await tx._con.execute("SAVEPOINT examined")  # the unit began its transaction itself: asyncpg cannot nest in it
                 try:
                     # A table this small may be read whole once it has statistics, whatever its indexes. Ask which index serves.
                     await tx._con.execute("SET LOCAL enable_seqscan = off")
                     plan = await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
                 finally:
-                    await savepoint.rollback()
+                    await tx._con.execute("ROLLBACK TO SAVEPOINT examined")
+                    await tx._con.execute("RELEASE SAVEPOINT examined")
                 total += _scanned(json.loads(plan)[0]["Plan"])
                 sent += 1
             return await real(tx, op, sql, *args, internal=internal)
