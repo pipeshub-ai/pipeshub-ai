@@ -8,6 +8,7 @@ import * as configUtil from '../../../../src/modules/configuration_manager/utils
 import {
   fillDefaultChatModel,
   pickDefaultChatModel,
+  recordAnsweringModel,
   requireChatModel,
 } from '../../../../src/modules/enterprise_search/utils/default-chat-model'
 import {
@@ -296,6 +297,25 @@ describe('enterprise_search/utils/default-chat-model', () => {
       sinon.stub(configUtil, 'readStoredAiModelsConfig').rejects(new Error('kv down'))
       expect(await call()).to.equal(undefined)
     })
+  })
+
+  describe('recordAnsweringModel', () => {
+    for (const [when, store] of [
+      ['the settings cannot be read', {} as KeyValueStoreService],
+      ['the build has no models store', undefined],
+    ] as const) {
+      it(`answers the agent chat with the name as sent when ${when}`, async () => {
+        const read = sinon.stub(configUtil, 'readStoredAiModelsConfig').rejects(new Error('kv down'))
+        const handler = sinon.stub().resolves()
+        const req = { body: { query: 'hi', modelKey: 'gone' } } as Request
+
+        await recordAnsweringModel(store)(handler)(req, {} as Response, () => undefined)
+
+        sinon.assert.calledOnceWithExactly(handler, req, sinon.match.any, sinon.match.func)
+        expect(req.body).to.deep.equal({ query: 'hi', modelKey: 'gone' })
+        expect(read.called).to.equal(store !== undefined)
+      })
+    }
   })
 })
 
