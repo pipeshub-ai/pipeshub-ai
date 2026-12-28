@@ -893,21 +893,34 @@ def test_an_approvals_deadline_passes_only_once_its_run_waits_for_a_person(monke
     assert ended.moved() == []
 
 
-def test_a_run_that_never_ends_fails_its_row_instead_of_the_whole_lane() -> None:
-    """Node keeps the stream of a waiting run open with comment lines, so no single read ever times out."""
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("filler", [b": keep-alive\n\n", b".", b""], ids=["comment lines", "a line without an end", "silence"])
+def test_a_run_that_never_ends_fails_its_row_instead_of_the_whole_lane(filler: bytes, chunked: bool) -> None:
+    """Node keeps the stream of a waiting run open with comment lines, so no single read ever times out. The limit also ends a read that
+    waits for a byte or for the end of a line."""
     import driver as e2e_driver
     import lane
 
+    done = threading.Event()
+
     class Waiting(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def send(self, data: bytes) -> None:
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+
         def do_GET(self) -> None:
+            self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            self.wfile.write(b'id: j:2.1/0.0.0\ndata: {"type": "TEXT_MESSAGE_START"}\n\n')
+            self.send(b'id: j:2.1/0.0.0\ndata: {"type": "TEXT_MESSAGE_START"}\n\n')
             with contextlib.suppress(OSError):      # the client has left
-                while True:
-                    self.wfile.write(b": keep-alive\n\n")
-                    time.sleep(0.01)
+                while not done.wait(0.01):
+                    if filler:
+                        self.send(filler)
 
         def log_message(self, *_args: object) -> None: ...
 
@@ -917,8 +930,9 @@ def test_a_run_that_never_ends_fails_its_row_instead_of_the_whole_lane() -> None
     try:
         api = lane.Api(f"http://127.0.0.1:{server.server_port}", "a@example.com", "p")
         api._token = "t"
-        stream = api.stream("GET", "/s", limit=0.2)
+        stream = api.stream("GET", "/s", limit=0.5, timeout=20)
     finally:
+        done.set()
         server.shutdown()
         server.server_close()
     assert stream.overdue and [f.type for f in stream.frames] == ["TEXT_MESSAGE_START"]

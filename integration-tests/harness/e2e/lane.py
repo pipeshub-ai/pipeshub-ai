@@ -7,11 +7,14 @@ journal reader in the app container (``journal_read.js``) and Node's log. Standa
 
 from __future__ import annotations
 
+import contextlib
+import http.client
 import json
-import math
 import os
 import shlex
+import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -124,15 +127,33 @@ class Stream:
         return next((f.id for f in reversed(self.frames) if f.id), None)
 
 
-def read_sse(response: Any, stop: Callable[[Frame], bool] | None = None, *,  # noqa: ANN401
-             until: float = math.inf) -> Iterator[Frame]:
-    """The frames of the response, until ``stop`` says so; ``TimeoutError`` once ``time.monotonic()`` passes ``until``."""
+@contextlib.contextmanager
+def cut_after(response: Any, seconds: float) -> Iterator[threading.Event]:  # noqa: ANN401
+    """Shuts the response's connection down once ``seconds`` have passed, which ends a read that waits for a byte or for the
+    end of a line; the event says it did. A socket timeout starts again with every byte."""
+    cut = threading.Event()
+    with socket.socket(fileno=os.dup(response.fileno())) as connection:
+        def shut() -> None:
+            cut.set()
+            with contextlib.suppress(OSError):      # the server closed it first
+                connection.shutdown(socket.SHUT_RDWR)
+
+        timer = threading.Timer(max(seconds, 0), shut)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield cut
+        finally:
+            timer.cancel()
+            timer.join()
+
+
+def read_sse(response: Any, stop: Callable[[Frame], bool] | None = None) -> Iterator[Frame]:  # noqa: ANN401
+    """The frames of the response, until ``stop`` says so."""
     event: str | None = None
     frame_id: str | None = None
     data: list[str] = []
     for raw in response:
-        if time.monotonic() > until:
-            raise TimeoutError
         line = raw.decode().rstrip("\r\n")
         if line.startswith("id:"):
             frame_id = line[3:].strip()
@@ -213,25 +234,27 @@ class Api(Http):
             req.add_header(name, value)
         out = Stream(status=0)
         until = time.monotonic() + limit
+        cut = threading.Event()
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
+            with urllib.request.urlopen(req, timeout=min(timeout, limit)) as response, \
+                    cut_after(response, until - time.monotonic()) as cut:
                 out.status = response.status
                 if "text/event-stream" not in response.headers.get("Content-Type", ""):
                     out.error = f"not a stream: {response.read()[:300]!r}"
                     return out
-                for frame in read_sse(response, stop, until=until):
+                for frame in read_sse(response, stop):
                     out.frames.append(frame)
                     if stop is not None and stop(frame):
                         out.dropped = True
                         break
         except urllib.error.HTTPError as error:
             out.status, out.error = error.code, error.read().decode(errors="replace")[:500]
-        except (TimeoutError, OSError) as error:
+        except (OSError, http.client.HTTPException) as error:
             out.error = f"{type(error).__name__}: {error}"
-            if time.monotonic() > until:
-                out.overdue = True
-                last = out.frames[-1] if out.frames else None
-                out.error = f"still open after {limit:.0f} s, last frame {(last.name or last.type) if last else None}"
+        if cut.is_set() and not out.dropped:
+            out.overdue = True
+            last = out.frames[-1] if out.frames else None
+            out.error = f"still open after {limit:.0f} s, last frame {(last.name or last.type) if last else None}"
         return out
 
 
