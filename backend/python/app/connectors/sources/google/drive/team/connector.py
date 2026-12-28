@@ -2729,6 +2729,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         A check still owed for the item leaves the list now, not at the end of the run: a later run would ask, and
         drop the people the list names who can't be asked."""
         read = {file_id for file_id in file_ids if file_id in self._sharing_not_stored}
+        if read and await self._copies_no_source_access():
+            return  # the write left the stored grants as they are
         for file_id in read:
             self._asked_in[file_id] = self._sharing_not_stored.pop(file_id)
             self._sharing_read.add(file_id)

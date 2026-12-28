@@ -1551,9 +1551,9 @@ class GoogleDriveWorkspacePermissionsMixin:
         their own. A person's own grant stays, with its role, only when they open the item. Someone who cannot be asked
         (outside the synced users, or refused by Google) confirms nothing. ``reader`` just read the
         item. A check that fails for another reason raises, so the item is checked again. So does an item nobody opens
-        while someone was refused or a group's people are unknown: that is no "it is gone". Before it raises, only the
-        own grants of the people Drive clearly said cannot open it go: their answer needs nobody else's. Everything
-        else stays as stored, groups included.
+        while someone was refused or a group's people are unknown: that is no "it is gone". Before it raises, only
+        own grants go: those of the people Drive clearly said cannot open it, and, once someone opens the item, of
+        those Google refused. No other answer can change that. Everything else stays as stored, groups included.
 
         shortcut: one files.get per person and item, HOLDER_CHECKS at a time, and a client kept per person for the run;
         batch them per person if a large group on many such items makes this full sync too slow."""
@@ -1592,9 +1592,9 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         states: dict[str, str] = {}
 
-        async def drop_not_found() -> None:
+        async def drop_answered(*answers: str) -> None:
             for holder in holders:
-                if states.get((holder.email or "").lower()) == "not_found":
+                if states.get((holder.email or "").lower()) in answers:
                     await processor.delete_permission_from_record(
                         record_id=record.id, user_email=holder.email, connector_id=record.connector_id
                     )
@@ -1606,10 +1606,11 @@ class GoogleDriveWorkspacePermissionsMixin:
             states.update((e, a) for e, a in zip(batch, answers, strict=True) if isinstance(a, str))
             # The others are asked all the same: one who never answers must not keep the grants of those after them.
             failure = failure or next((a for a in answers if isinstance(a, BaseException)), None)
-        if failure:
-            await drop_not_found()
-            raise failure
         opened |= {e for e, state in states.items() if state in ("open", "trashed")}
+        if failure:
+            # Once someone opens the item, no missing answer can keep the grant of a person who was refused.
+            await drop_answered("not_found", *(("refused",) if opened or reader else ()))
+            raise failure
         if not opened and not reader:
             unknown = [
                 g for g, members in people.items()
@@ -1620,7 +1621,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     raise _RemovalUndecided(f"Nobody asked said whether {record.record_name} is still there")
                 self._raise_if_cut_listing_left_out(record, everyone, None)
             except _RemovalUndecided:
-                await drop_not_found()
+                await drop_answered("not_found")
                 raise
 
         kept_groups = {g for g, members in people.items() if members and members <= opened}
@@ -2223,6 +2224,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                     # Before its new place is stored: a run that stops between the two then finds it moved again, and
                     # never the grants of the place it left on an item that looks settled in the new one.
                     await self.data_entities_processor.replace_record_grants(existing_record, new_permissions)
+                    if await self._copies_no_source_access():  # not written: the new place alone would settle it
+                        await self._park_holder_recheck(file_id, None, changed_drive=True)
                 if existing_record:
                     is_updated = True
 

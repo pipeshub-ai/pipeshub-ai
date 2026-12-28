@@ -514,7 +514,7 @@ async def _moved_with_a_check_owed(ws: Workspace, perms: list) -> None:  # noqa:
 
 
 def _owed(ws: Workspace) -> list[str]:  # noqa: F811
-    return ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["items"]
+    return (ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY) or {}).get("items") or []
 
 
 @pytest.mark.parametrize("later", ["its sharing is read", "nobody can read its sharing"])
@@ -825,3 +825,113 @@ async def test_a_group_the_list_no_longer_names_goes_by_the_next_sync_when_that_
         await _full_sync(ws)  # no check is owed for it: the next full sync asks
     assert ENG not in _people(ws, item) and {BOB, DANA} <= _people(ws, item)
     assert not moved or not _owed(ws)
+
+
+@pytest.mark.parametrize("held", ["their own grant", "a group"])
+async def test_who_google_refuses_goes_at_once_while_another_answer_is_missing(drives: Workspace, held: str) -> None:
+    """Carol is refused, Dave's answer fails. A group waits until everybody in it has answered."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    perms = [reader(CAROL), reader(DAVE)] if held == "their own grant" else [
+        reader(CAROL), {"type": "group", "role": "reader", "emailAddress": TEAM}]
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=perms)
+    await ws.sync()
+    ws.world.files["f"].perms[:] = []
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(DAVE)])
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=lambda r: r.identity == CAROL)
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    for run in ("sync", "full sync", "sync"):
+        await _run(ws, run)
+        assert CAROL not in _people(ws, "f") and _owed(ws)
+        assert DAVE in _people(ws, "f") if held == "their own grant" else _groups(ws, "f")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert DAVE in _people(ws, "f") and CAROL not in _people(ws, "f") and not _groups(ws, "f") and not _owed(ws)
+
+
+async def test_who_google_refuses_stays_while_nobody_is_known_to_open_the_item(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    await _moved_with_a_check_owed(ws, [])
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=lambda r: r.identity == CAROL)
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity != CAROL)
+    before = _people(ws, "f")
+    with pytest.raises(Exception):  # noqa: B017
+        await ws.connector._settle_stored_grants(ws.records.records["f"])
+    assert _people(ws, "f") == before and CAROL in before
+
+
+@pytest.mark.parametrize("item", ["stored before", "new to the store"])
+async def test_a_list_whose_grants_are_not_written_settles_no_check(drives: Workspace, monkeypatch: pytest.MonkeyPatch, item: str) -> None:
+    """Grants stop being written between the read of the list and its write."""
+    ws = drives  # noqa: F811
+    await _moved_with_a_check_owed(ws, [reader(PARTNER)])
+    name = "on_updated_record_permissions" if item == "stored before" else "on_new_records"
+    skips: list[bool] = []
+
+    async def skipped(what: object, *_: object) -> object:
+        skips.append(True)
+        return [record for record, _ in what] if item == "new to the store" else None
+
+    monkeypatch.setattr(ws.records, "skips_permission_writes", AsyncMock(side_effect=lambda _connector: bool(skips)))
+    if item == "new to the store":
+        connector = await ws.connector_()
+        connector._sharing_not_stored["f"] = "sd-2"
+        monkeypatch.setattr(ws.records, name, skipped)
+        await connector._store_new_records([(ws.records.records["f"], [])])
+        assert "f" not in connector._sharing_read
+    else:
+        monkeypatch.setattr(ws.records, name, skipped)
+        await ws.sync()
+        assert "f" not in ws.connector._sharing_read
+    assert skips and _owed(ws)
+
+
+@pytest.mark.parametrize("later", ["nobody can read the list", "somebody can"])
+async def test_a_move_whose_list_is_not_written_is_settled_later(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, later: str,
+) -> None:
+    """Grants stop being written right before the first write of the new list."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    ws.world.drives["sd-2"]["members"][ALICE] = "organizer"
+    ws.world.files["f"].perms[:] = [reader(PARTNER)]  # before the move, so Carol's own feed says nothing of it
+    _to(ws, "f", "sd-2", "sd-2")
+    skips: list[bool] = []
+
+    async def skipped(*_: object, **__: object) -> None:
+        skips.append(True)
+
+    with monkeypatch.context() as unlicensed:
+        unlicensed.setattr(ws.records, "skips_permission_writes", AsyncMock(side_effect=lambda _connector: bool(skips)))
+        for name in ("replace_record_grants", "on_updated_record_permissions"):
+            unlicensed.setattr(ws.records, name, skipped)
+        await ws.sync()
+        assert skips and ws.records.records["f"].external_record_group_id == "sd-2" and _owed(ws)
+    if later == "nobody can read the list":
+        ws.world.drives["sd-2"]["members"][ALICE] = "reader"
+    await _full_sync(ws)
+    assert CAROL not in _people(ws, "f") and not _owed(ws)
+    assert (PARTNER in _people(ws, "f")) == (later == "somebody can")
+
+
+async def test_the_people_of_a_run_are_synced_one_after_another(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What is noted in a run about an item (its list was read, and is stored) is noted per item, not per reader."""
+    ws = drives  # noqa: F811
+    connector = type(await ws.connector_())
+    sync_one, running, most = connector._run_sync_with_yield, [], []
+
+    async def counted(self: object, user: object) -> None:
+        running.append(user)
+        most.append(len(running))
+        try:
+            await sync_one(self, user)
+        finally:
+            running.remove(user)
+
+    monkeypatch.setattr(connector, "_run_sync_with_yield", counted)
+    await ws.sync()
+    assert len(most) == 3 and max(most) == 1
