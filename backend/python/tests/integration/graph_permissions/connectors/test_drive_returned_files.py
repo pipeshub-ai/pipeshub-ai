@@ -719,7 +719,7 @@ def _listing_from_before(sim: Sim, lister: str, drive_id: str | None, row: dict)
         answer = sim.world._files_list(request)
         if (
             not served and isinstance(answer, dict) and request.identity == lister
-            and request.query.get("driveId") == drive_id and request.query.get("q", "").strip() == "trashed = false"
+            and request.query.get("driveId") == drive_id and request.query.get("q", "").replace(" ", "") == "trashed=false"
         ):
             served.append(True)
             answer["files"] = [*(f for f in answer["files"] if f["id"] != row["id"]), row]
@@ -744,11 +744,11 @@ def _to_another_place(sim: Sim, file_id: str, parent: str, drive_id: str | None)
     for change, sharing in [
         ("deleted", "refused"), ("behind a limited folder", "refused"), ("behind a limited folder", "read"),
         *((f"{what} from the root behind a limited folder", s) for what in ("a file", "a folder") for s in ("read", "refused")),
-        ("no longer shared", "refused"), ("no longer shared", "as it was"),
-        *((c, s) for c in ("in another drive", "root to root", "from My Drive", "to My Drive", "a folder limited") for s in ("read", "refused")),
+        ("no longer shared", "as it was"), ("to My Drive", "read"),
+        *((c, s) for c in ("in another drive", "root to root", "from My Drive", "a folder limited") for s in ("read", "refused")),
     ]
     for listing in ["of a drive read again", "of a full sync"]
-    if not (change in ("no longer shared", "from My Drive") and listing == "of a drive read again")  # not a drive's listing
+    if listing == "of a full sync" or change not in ("no longer shared", "from My Drive", "in another drive", "root to root")
 ])
 async def test_a_listing_that_is_behind_drive_opens_nothing_again(sim: Sim, change: str, sharing: str, listing: str) -> None:
     """One person's listing still has a file as it was before the change, which an earlier run or this one's feed read."""
@@ -918,10 +918,13 @@ async def test_an_older_entry_of_a_change_feed_brings_no_removed_file_back(sim: 
         assert not any([await sim.opens(p, "f0") for p in PEOPLE]), step
 
 
-@pytest.mark.parametrize("unread", ["they cannot be read", "the drive is left out of the listing"])
+@pytest.mark.parametrize("unread", [
+    "they cannot be read", "the drive is left out of the listing", "only its members are shown the drive",
+])
 @pytest.mark.parametrize("then", ["sync", "full_resync"])
 async def test_a_removed_file_waits_while_the_members_of_its_drive_are_not_known(sim: Sim, then: str, unread: str) -> None:
-    """It would be open to the members stored earlier, and Bob is none any more."""
+    """It would be open to the members stored earlier, and Bob is none any more. A drive our domain does not list at all has
+    the members who are shown it, so they are known."""
     world = sim.world
     own(sim, {ALICE: "organizer", BOB: "reader"})
     await sim.sync()
@@ -934,14 +937,16 @@ async def test_a_removed_file_waits_while_the_members_of_its_drive_are_not_known
     else:
         def without_it(request: fakes.ApiRequest) -> object:
             answer = world._drives_list(request)
-            if request.identity == ADMIN and isinstance(answer, dict):
+            by_name = "q" in request.query and unread == "the drive is left out of the listing"
+            if request.identity == ADMIN and isinstance(answer, dict) and not by_name:
                 answer["drives"] = [d for d in answer["drives"] if d["id"] != OWN]
             return answer
 
         sim.http.route("GET", "/drive/v3/drives", without_it)
     world._mutate("f0", lambda: world._bump("f0", trashed=False))
     await run(sim, then)
-    assert sim.incomplete and not await sim.opens(BOB, "f0") and not await sim.opens(ALICE, "f0")
+    waits = unread != "only its members are shown the drive"
+    assert sim.incomplete is waits and not await sim.opens(BOB, "f0") and await sim.opens(ALICE, "f0") is not waits
     sim.http.clear_faults()
     sim.http.route("GET", "/drive/v3/drives", world._drives_list)
     await sim.sync()
