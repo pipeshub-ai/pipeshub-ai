@@ -17,6 +17,7 @@ from app.config.custom_source_stores import CustomSourcesNotSupported
 from app.connectors.sources.custom_source.doors import has_source
 from app.connectors.sources.custom_source.push_addresses import AddressAnswer
 from app.core.org_context import for_org
+from app.services.graph_db.arango.arango_http_client import ArangoQueryError
 from app.services.graph_db.common import push_door
 from tests.integration.graph_db.conftest import RELEASED_STORES
 from tests.integration.graph_db.test_close_push_doors import world  # noqa: F401
@@ -124,6 +125,38 @@ async def test_joining_two_nodes(d: Doored, as_released: Callable[[], None], sou
         assert await seen(d) == before
         return
     assert (await join)["mergedStubKeys"] == [d.people["cat"][0]]
+    assert await d.user("cat") is None
+    assert (await d.user("bob"))["email"] == "stub@x.io"
+
+
+@ONLY
+@pytest.mark.parametrize("answer", ["fails", "is empty"])
+async def test_joining_waits_until_the_question_for_a_source_is_answered(
+    d: Doored, as_released: Callable[[], None], monkeypatch: pytest.MonkeyPatch, answer: str,  # noqa: F811
+) -> None:
+    await _stub(d, "cat")
+    await d.set_source(ingestMode=None)
+    before = await seen(d)
+    as_released()
+    client, asked = d.provider.http_client, []
+    read = client.execute_aql
+
+    async def unreadable(query: str, *args: Any, **kwargs: Any) -> list[Any]:
+        if 'ingestMode == "push"' not in query:
+            return await read(query, *args, **kwargs)
+        asked.append(query)
+        if answer == "fails":
+            raise ArangoQueryError("Query failed", 503, "store down")
+        return []
+
+    with monkeypatch.context() as m:
+        m.setattr(client, "execute_aql", unreadable)
+        with pytest.raises(ArangoQueryError if answer == "fails" else CustomSourcesNotSupported):
+            await d.provider.apply_verified_user_email(d.uid("bob"), d.org, "stub@x.io")
+    assert len(asked) == 1
+    assert await seen(d) == before
+    again = await d.provider.apply_verified_user_email(d.uid("bob"), d.org, "stub@x.io")
+    assert again["mergedStubKeys"] == [d.people["cat"][0]]
     assert await d.user("cat") is None
     assert (await d.user("bob"))["email"] == "stub@x.io"
 
