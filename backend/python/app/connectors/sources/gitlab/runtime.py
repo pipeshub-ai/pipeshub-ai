@@ -44,6 +44,7 @@ from app.sources.client.gitlab.gitlab import (
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_skipped_part
+from app.utils.request_deadline import deadline_after, person_waits, source_answered
 
 from .constants import (
     GITLAB_CLOUD_URL,
@@ -51,6 +52,7 @@ from .constants import (
     _GITLAB_EXECUTOR_MAX_WORKERS,
     _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS,
     _GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
+    _GITLAB_PERSON_RATE_LIMIT_MAX_WAIT_SECONDS,
     _GITLAB_RATE_LIMIT_DEFAULT_WAIT_SECONDS,
     _GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS,
     _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS,
@@ -136,6 +138,8 @@ class _RateLimitWaits:
     def __init__(self, runtime: "RuntimeHelper", label: str, cap: float | None = None) -> None:
         self.rt = runtime
         self.label = label
+        if person_waits() is not None:
+            cap = min(cap if cap is not None else math.inf, _GITLAB_PERSON_RATE_LIMIT_MAX_WAIT_SECONDS)
         self.cap = cap if cap is not None else (
             _GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS if get_run_sync_id() is not None
             else _GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS
@@ -532,6 +536,9 @@ class RuntimeHelper:
             if cause:
                 raise CallsStopped(cause)
             budget = min(budget, policy.timeout)
+        waits = person_waits()
+        if waits is not None:
+            budget = min(budget, waits)
         label = op_label or getattr(op, "__name__", "<gitlab op>")
 
         if inspect.iscoroutinefunction(op):
@@ -545,7 +552,9 @@ class RuntimeHelper:
                 if cause:
                     raise CallsStopped(cause)
                 clear_rate_limit_signal()
-                outcome = op()
+                # Read by the client's ``send``: the thread cannot be cancelled, so it stops asking by itself.
+                with deadline_after(waits):
+                    outcome = op()
                 if inspect.isawaitable(outcome):
                     raise RuntimeError(
                         "GitLab sync op returned a coroutine; use _ds_call_async instead."
@@ -560,7 +569,10 @@ class RuntimeHelper:
             coro = loop.run_in_executor(self._executor, contextvars.copy_context().run, _invoke_sync_op)
 
         try:
-            return await asyncio.wait_for(coro, timeout=budget)
+            response = await asyncio.wait_for(coro, timeout=budget)
+            if getattr(response, "success", None) is True:
+                source_answered()
+            return response
         except asyncio.TimeoutError:
             self.logger.warning(
                 "GitLab op %s exceeded %.0fs wall-clock budget; abandoning the "
@@ -614,7 +626,7 @@ class RuntimeHelper:
                 if isinstance(response, GitLabResponse) and response.retry_after is None:
                     response = response.model_copy(update={"retry_after": asked})
                 break
-        if flag_rate_limit:
+        if flag_rate_limit and person_waits() is None:
             self.c.run_state.rate_limited = True
         return response
 
@@ -736,7 +748,9 @@ class RuntimeHelper:
             clear_rate_limit_signal()
             for _ in range(n):
                 try:
-                    out.append(next(it))
+                    with deadline_after(person_waits()):
+                        out.append(next(it))
+                    source_answered()
                 except StopIteration:
                     return out, True, None, take_rate_limit_signal()
                 except Exception as e:
@@ -748,25 +762,28 @@ class RuntimeHelper:
         while True:
             # On the event loop, outside the batch's wall-clock budget: a hold is not GitLab being slow.
             await waits.hold()
+            left = person_waits()
+            budget = _GITLAB_PAGE_BATCH_TIMEOUT_SECONDS if left is None else min(_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS, left)
             try:
                 batch, done, err, signal = await asyncio.wait_for(
                     loop.run_in_executor(
                         self._executor, contextvars.copy_context().run, _drain, paged_iter, progress_every
                     ),
-                    timeout=_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
+                    timeout=budget,
                 )
             except asyncio.TimeoutError:
                 self.logger.warning(
                     "%s: page batch exceeded %.0fs wall-clock budget after %s items; "
                     "abandoning the worker thread. Increase the budget or narrow sync_filters.",
                     progress_label,
-                    _GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
+                    budget,
                     len(items),
                 )
                 return GitLabResponse(
                     success=False,
                     data=items,
-                    error=f"GitLab page batch timed out after {_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS:.0f}s",
+                    error=f"GitLab page batch timed out after {budget:.0f}s",
+                    status_code=None if left is None else HttpStatusCode.GATEWAY_TIMEOUT.value,
                 )
 
             items.extend(batch)
@@ -784,7 +801,7 @@ class RuntimeHelper:
                 continue
             if err is not None:
                 log_skipped_part(self.logger, err, "%s: error after %s items: %s", progress_label, len(items), err)
-                if getattr(err, "response_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value:
+                if getattr(err, "response_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value and person_waits() is None:
                     self.c.run_state.rate_limited = True
                 return GitLabResponse(success=False, data=items, error=str(err))
             if done:

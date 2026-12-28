@@ -405,6 +405,7 @@ from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
+from app.utils.request_deadline import PersonWaiting
 from app.utils.retry import retry_async
 from app.utils.spool import SpoolFull, SpoolHandle
 from app.utils.streaming import create_stream_record_response, start_streaming_response
@@ -9674,6 +9675,9 @@ async def get_connector_instance_filters(
 
 # Saved values one filter options call may look up (``ids``).
 MAX_FILTER_LABEL_IDS = 100
+# How long a filter list waits for a source that does not answer, before it says so. Only GitHub and GitLab, whose
+# calls retry for minutes, read it (``person_waits``).
+FILTER_OPTIONS_WAIT_SECONDS = 15.0
 
 
 @router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
@@ -9804,19 +9808,21 @@ async def get_filter_field_options(
         # Get or initialize connector from container
         # get connector from container, if not found, initialize it
         connector = _get_connector_from_container(container, connector_id)
+        waiting = PersonWaiting(FILTER_OPTIONS_WAIT_SECONDS)
         if not connector:
             # Connector not in container, try to initialize it
-            connector = await _ensure_connector_initialized(
-                container=container,
-                connector_id=connector_id,
-                connector_type=connector_type,
-                connector_registry=connector_registry,
-                graph_provider=graph_provider,
-                user_id=user_context["user_id"],
-                org_id=user_context["org_id"],
-                is_admin=user_context["is_admin"],
-                logger=logger
-            )
+            with waiting:
+                connector = await _ensure_connector_initialized(
+                    container=container,
+                    connector_id=connector_id,
+                    connector_type=connector_type,
+                    connector_registry=connector_registry,
+                    graph_provider=graph_provider,
+                    user_id=user_context["user_id"],
+                    org_id=user_context["org_id"],
+                    is_admin=user_context["is_admin"],
+                    logger=logger
+                )
 
             # If still None, it means Gmail/Drive which don't support filter options via this endpoint
             if not connector:
@@ -9848,13 +9854,14 @@ async def get_filter_field_options(
             if wanted:
                 response = await _filter_option_labels(connector, filter_key, wanted, limit)
             else:
-                response = await connector.get_filter_options(
-                    filter_key=filter_key,
-                    page=page,
-                    limit=limit,
-                    search=search,
-                    cursor=cursor,
-                )
+                with waiting:
+                    response = await connector.get_filter_options(
+                        filter_key=filter_key,
+                        page=page,
+                        limit=limit,
+                        search=search,
+                        cursor=cursor,
+                    )
         except HTTPException:
             raise
         except Exception as e:

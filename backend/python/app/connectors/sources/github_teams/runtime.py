@@ -17,6 +17,7 @@ blocking-call machinery here — just the plumbing every call shares:
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import time
 from collections import deque
@@ -38,6 +39,7 @@ from app.utils import error_class
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import classify_error
+from app.utils.request_deadline import person_waits, source_answered
 
 from .common.utils import listing_payload
 from .constants import (
@@ -411,10 +413,16 @@ class RuntimeHelper:
         returned so the caller's fallback logic takes over.
         """
         budget = timeout if timeout is not None else _GITHUB_OP_DEFAULT_TIMEOUT_SECONDS
+        waits = person_waits()
+        if waits is not None:
+            budget = min(budget, waits)
         label = op_label or getattr(op, "__name__", "<github op>")
 
         try:
-            return await asyncio.wait_for(op(), timeout=budget)
+            response = await asyncio.wait_for(op(), timeout=budget)
+            if response.success:
+                source_answered()
+            return response
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
@@ -504,7 +512,8 @@ class RuntimeHelper:
         The OAuth token is refreshed at most once; a rate limit that resets
         soon is waited out, and transient statuses get up to
         ``_GITHUB_MAX_RETRIES`` attempts with jittered exponential backoff. The
-        timeout budget applies per attempt, not to the retry chain as a whole.
+        timeout budget applies per attempt, not to the retry chain as a whole;
+        while a person waits, the time they give covers the whole chain.
         """
         label = getattr(method, "__name__", "<github op>")
 
@@ -535,6 +544,9 @@ class RuntimeHelper:
             elif self._is_rate_limited(response):
                 limited += 1
                 wait = self._rate_limit_wait_seconds(response, limited)
+                waits = person_waits()
+                if waits is not None and wait is not None and wait >= waits:
+                    return response
                 reason = response.api_message or response.exception_type
                 resets_at = self._resets_at(response)
                 # Returned as a 429, not waited out: a sync aborts with its
@@ -630,6 +642,12 @@ class RuntimeHelper:
                 _purge(now)
                 if len(self._search_call_times) >= GITHUB_SEARCH_WINDOW_BUDGET:
                     wait_for = GITHUB_SEARCH_WINDOW_SECONDS - (now - self._search_call_times[0])
+                    waits = person_waits()
+                    if waits is not None and wait_for >= waits:
+                        return GitHubResponse(
+                            success=False, error="GitHub search budget spent",
+                            status_code=HttpStatusCode.TOO_MANY_REQUESTS.value, retry_after_seconds=math.ceil(wait_for),
+                        )
                     if wait_for > 0:
                         await asyncio.sleep(wait_for)
                     _purge(time.monotonic())
