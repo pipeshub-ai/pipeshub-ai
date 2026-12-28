@@ -1080,7 +1080,7 @@ class EntityEventService(BaseEventService):
                 # same id keeps what they had.
                 if user_id and payload.get("reason") != "suspend":
                     closing_failed = await self._close_custom_sources(org_id, user_id)
-            await self._pass_on(payload, existing_user_id)
+            await self._pass_on(payload, existing_user_id, org_id)
             for failed in (skills_failed, closing_failed):
                 if failed is not None:
                     raise failed
@@ -1180,12 +1180,12 @@ class EntityEventService(BaseEventService):
             return e
         return None
 
-    async def _pass_on(self, payload: dict, user_key: str) -> None:
+    async def _pass_on(self, payload: dict, user_key: str, org_id: str) -> None:
         """What a deleted user owns passes to the heir. Each step can run again, and a failure raises so the event is
         redelivered."""
         if payload.get("reason") != "delete" or not payload.get("userId"):
             return
-        org_id, user_id = payload["orgId"], payload["userId"]
+        user_id = payload["userId"]
         heir = _heir_of(payload)
         if heir:
             heir_doc = await self.graph_provider.get_user_by_user_id(heir, org_id=org_id, raise_on_error=True) or {}

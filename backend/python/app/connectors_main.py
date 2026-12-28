@@ -1698,7 +1698,7 @@ async def start_custom_source_writer(app: FastAPI, data_store: GraphDataStore, c
                 logger.info("Custom sources take pushes: the writer was built")
                 return
 
-    app.state.custom_source_writer_retry = asyncio.create_task(again())
+    app.state.custom_source_writer_retry = spawn_detached(again(), name="custom_source_writer_retry")
 
 
 async def _build_custom_source_writer(
@@ -1732,6 +1732,9 @@ async def _build_custom_source_writer(
             processor, content, drop_access, asker(config_service), open_people=functools.partial(open_soon, data_store, config_service),
         )
         app.state.custom_source_processor = processor
+    except asyncio.CancelledError:  # the service stops: nobody else knows this processor yet
+        await _close_custom_source_producer(processor, logger)
+        raise
     except Exception as e:
         logger.error(f"Custom sources take no pushes: the writer could not be built: {error_text(e)}")
         await _close_custom_source_producer(processor, logger)

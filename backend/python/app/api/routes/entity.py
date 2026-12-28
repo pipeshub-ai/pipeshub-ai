@@ -25,7 +25,7 @@ from app.api.routes.control_plane_directory import directory_events
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes, TokenScopes
-from app.config.custom_source_stores import CustomSourcesNotSupported
+from app.config.custom_source_stores import NOT_ON_THIS_STORE, CustomSourcesNotSupported
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.core.org_context import (
     MissingOrgContext,
@@ -1170,7 +1170,7 @@ async def update_user_email(
     except HTTPException:
         raise
     except CustomSourcesNotSupported as e:
-        raise HTTPException(status_code=409, detail=f"{e} Delete the custom source, then open the link again.") from e
+        raise HTTPException(status_code=409, detail=f"{NOT_ON_THIS_STORE} Delete the custom source, then open the link again.") from e
     except GraphUserEmailConflictError as e:
         logger.warning(
             "Graph email conflict for userId %s: %s",
@@ -1209,8 +1209,8 @@ async def close_push_doors_route(request: Request, body: PushDoorCloseRequest) -
         closed, refusal = 0, None
         try:
             closed = await request.app.state.graph_provider.close_push_doors(org_id, body.userIds)
-        except CustomSourcesNotSupported as e:
-            refusal = str(e)     # the verdicts saved before go all the same
+        except CustomSourcesNotSupported:
+            refusal = NOT_ON_THIS_STORE     # the verdicts saved before go all the same
         epochs = get_permission_epochs()
         if epochs is None:
             raise RuntimeError("the permission epochs are not ready")

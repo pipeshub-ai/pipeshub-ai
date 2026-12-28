@@ -1227,6 +1227,32 @@ async def test_a_writer_that_cannot_be_built_does_not_stop_the_service(starting:
     await connectors_main.stop_custom_source_writer(starting.app, logger)
 
 
+async def test_a_stop_during_a_build_closes_its_producer(starting: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connectors_main, "_WRITER_PAUSES", (0,))
+    made: list[Processor] = []
+    building = asyncio.Event()
+
+    class Counted(Processor):
+        def __init__(self, *args: object) -> None:
+            super().__init__(*args)
+            made.append(self)
+
+    async def ensure_schema() -> None:
+        if len(made) == 1:
+            raise RuntimeError("no collection")
+        building.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(connectors_main, "get_data_entities_processor_cls", lambda: Counted)
+    starting.rows.ensure_schema = ensure_schema
+
+    await connectors_main.start_custom_source_writer(starting.app, starting.store, MagicMock(), MagicMock())
+    await asyncio.wait_for(building.wait(), 10)
+    await connectors_main.stop_custom_source_writer(starting.app, MagicMock())
+
+    assert [p.messaging_producer.cleanup.await_count for p in made] == [1, 1]
+
+
 async def test_a_writer_is_built_once_what_it_needs_answers_again(
     starting: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
