@@ -19,6 +19,7 @@ import pytest
 
 from app.config.constants.arangodb import Connectors
 from app.core.org_context import OrgContext, bind
+from app.schema.arango.documents import record_schema
 from app.services.graph_db.postgres import entity_access, record_status
 from app.services.graph_db.postgres.kg.reader import seeks
 from tests.integration.graph_db import people_lookup_support as cases
@@ -267,6 +268,20 @@ async def test_groups_that_share_records_leave_none_out(monkeypatch: pytest.Monk
         await fill_record_status(db, org)
         got = await graph.get_recent_record_keys(org, connector_ids=["app"], limit=10, within=[{"apps": [], "groups": ["g1", "g2"], "records": []}])
         assert [k.id for k in got] == ["d", "c", "b", "a"]
+
+
+@pytest.mark.parametrize("filled", [True, False], ids=["table", "documents"])
+async def test_a_record_that_keeps_an_indexed_copy_is_listed_whatever_its_status(filled: bool) -> None:
+    """Every status the schema lets a stored record have, the retired one of old records too, read each of the three ways."""
+    statuses = record_schema["rule"]["properties"]["indexingStatus"]["enum"]
+    async with connect_postgres(logging.getLogger("recent-status-pg")) as (graph, db, org):
+        await graph.batch_upsert_nodes([
+            {"_key": s, "orgId": org, "connectorId": "app", "indexingStatus": s, "hasIndexedCopy": True, "updatedAtTimestamp": 1_000 + i} for i, s in enumerate(statuses)], "records")
+        if filled:
+            await fill_record_status(db, org)
+        paged = await graph.get_recent_record_keys(org, connector_ids=["app"], limit=50)
+        named = await graph.get_recent_record_keys(org, connector_ids=["app"], limit=50, within=[{"apps": [], "groups": [], "records": statuses}])
+    assert [k.id for k in paged] == [k.id for k in named] == statuses[::-1]
 
 
 def _reads(plan: dict[str, Any]) -> list[dict[str, Any]]:

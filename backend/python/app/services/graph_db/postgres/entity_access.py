@@ -14,7 +14,6 @@ from app.config.constants.arangodb import (
     AccessLimit,
     CollectionNames,
     Connectors,
-    ProgressStatus,
 )
 from app.core.org_context import OrgMismatch, current_org_id
 from app.models.entities import EntityType
@@ -24,6 +23,7 @@ from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     upload_times_undated,
 )
+from app.schema.arango.documents import record_schema
 from app.services.graph_db.common.app_opens import is_app_level
 from app.services.graph_db.common.app_visibility import sql_app_served
 from app.services.graph_db.common.record_query_rows import CandidateKey
@@ -347,7 +347,7 @@ _RECENT_MEMBERS_SQL = """/* pipeshub:graph.recent_record_keys_members */ SELECT 
 _RECENT_START = (2**63 - 1, "")      # before every row
 _RECENT_WINDOW_MAX = 4000      # the most rows one statement looks up
 _RECENT_NAMED_MAX = 10_000      # a selection of at most as many records is read by their keys
-_STATUSES = [s.value for s in ProgressStatus]
+_STATUSES = record_schema["rule"]["properties"]["indexingStatus"]["enum"]      # all a stored record may have, the retired one of old records too
 
 
 class EntityAccessMixin(PgBase):
