@@ -1402,7 +1402,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             file_id, _, rest = entry.partition(":")
             reader_email, _, changed_drive = rest.partition(":")
             # A list read in this run and not stored names people Drive cannot be asked about: they stay, and so does the entry.
-            not_stored = bool(changed_drive) and file_id in self._sharing_not_stored
+            not_stored = bool(changed_drive) and file_id in self._notes.sharing_not_stored
             try:
                 record = await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=file_id
@@ -1411,7 +1411,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     await self._drop_grants_of_people_who_cannot_open(
                         record, self._holder_sources, skip_email=None if not_stored else reader_email or None
                     )
-                elif record is not None and file_id not in self._sharing_read:  # its grants are the list read
+                elif record is not None and file_id not in self._notes.sharing_read:  # its grants are the list read
                     await self._settle_stored_grants(record)
                 if not not_stored:
                     answered.add(entry)
@@ -2161,13 +2161,13 @@ class GoogleDriveWorkspacePermissionsMixin:
                     # was asked earlier in this run, while it was still there.
                     changes_drive = (moved_between_drives and not stored_in_no_drive) or (
                         # A grantee stored it, in no drive: it joins this one now, or its folder is not known here.
-                        stored_in_no_drive and self._asked_in.get(file_id, "") != item_drive_id
+                        stored_in_no_drive and self._notes.asked_in.get(file_id, "") != item_drive_id
                         and (moved_between_drives or (item_drive_id and file_record.external_record_group_id == item_drive_id))
                     )
-                    if self._asked_in.get(file_id, item_drive_id) != item_drive_id:
-                        self._sharing_read.discard(file_id)  # a list read in this run was of the place it left
-                    if self._sharing_not_stored.get(file_id, item_drive_id) != item_drive_id:
-                        del self._sharing_not_stored[file_id]  # the same of one still to be stored
+                    if self._notes.asked_in.get(file_id, item_drive_id) != item_drive_id:
+                        self._notes.sharing_read.discard(file_id)  # a list read in this run was of the place it left
+                    if self._notes.sharing_not_stored.get(file_id, item_drive_id) != item_drive_id:
+                        del self._notes.sharing_not_stored[file_id]  # the same of one still to be stored
                     if changes_drive or (
                         not item_drive_id and not owner_emails & await self._synced_user_emails() and unasked
                     ):
@@ -2177,7 +2177,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                         # so one undecided answer does not hold the reader's feed.
                         try:
                             # Someone read its list in this run, stored or not: who can't be asked may be on it.
-                            list_read = file_id in self._sharing_read or file_id in self._sharing_not_stored
+                            list_read = file_id in self._notes.sharing_read or file_id in self._notes.sharing_not_stored
                             if changes_drive or (not list_read and await self._settles_stored_grants()):
                                 await self._settle_stored_grants(existing_record, reader=user_email)
                                 self.data_entities_processor.note_records_grants_read(
@@ -2193,7 +2193,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                             )
                             await self._park_holder_recheck(file_id, user_email, changed_drive=changes_drive)
                         self._holders_checked.add(existing_record.id)
-                        self._asked_in[file_id] = item_drive_id
+                        self._notes.asked_in[file_id] = item_drive_id
                     # Written as a metadata update, never as a new record: in a full sync the first write of
                     # a new record replaces its stored grants with the list given, and this user's single
                     # grant is not the file's list. A reader reaching the file first removed everyone else.
@@ -2201,7 +2201,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     metadata_changed = True
             else:
                 permissions_changed = True
-                self._sharing_not_stored[file_id] = item_drive_id
+                self._notes.sharing_not_stored[file_id] = item_drive_id
                 file_record.inherit_permissions = item_inherits_parent(
                     saw_permission_details=bool(getattr(new_permissions, "saw_permission_details", False)),
                     inherited_permissions_disabled=limited_access,

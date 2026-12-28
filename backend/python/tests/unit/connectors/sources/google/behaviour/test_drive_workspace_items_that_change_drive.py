@@ -274,7 +274,7 @@ async def test_a_move_in_the_run_that_read_the_item_before_is_asked_about_again(
         there = request.query.get("driveId") == "sd-2" if to == "another shared drive" else (
             request.identity == BOB and not request.query.get("driveId"))
         if there and not moved:
-            moved.append("f" in (ws.connector._sharing_read if ws.connector else ()))
+            moved.append("f" in (ws.connector._notes.sharing_read if ws.connector else ()))
             _to(ws, "f", *(("sd-2", "sd-2") if to == "another shared drive" else ("private", None)), perms=[])
             ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
         return ws.world._files_list(request)
@@ -370,7 +370,7 @@ async def test_a_check_owed_stands_when_the_sharing_was_read_before_the_move(dri
     moved = []
 
     def as_it_moves(request: ApiRequest) -> object:
-        if request.identity == ALICE and "f" in ws.connector._sharing_read and not moved:
+        if request.identity == ALICE and "f" in ws.connector._notes.sharing_read and not moved:
             moved.append(True)
             _to(ws, "f", new_drive, new_drive, perms=[reader(ALICE)])
             ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
@@ -414,7 +414,7 @@ async def test_a_check_owed_stands_for_an_item_that_left_and_came_back_within_a_
     steps = []
 
     def as_it_moves(request: ApiRequest) -> object:
-        if request.identity == ALICE and not steps and "f" in ws.connector._sharing_read:
+        if request.identity == ALICE and not steps and "f" in ws.connector._notes.sharing_read:
             steps.append("left")
             _to(ws, "f", "sd-2", "sd-2")
             ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
@@ -451,7 +451,7 @@ async def test_a_check_owed_goes_when_the_sharing_is_read_in_both_places_within_
     moved = []
 
     def as_it_moves(request: ApiRequest) -> object:
-        if request.identity == BOB and not moved and "f" in ws.connector._sharing_read:
+        if request.identity == BOB and not moved and "f" in ws.connector._notes.sharing_read:
             moved.append(True)
             _to(ws, "f", *(("sd-3", "sd-3") if to == "a shared drive" else ("private", None)), perms=[reader(PARTNER)])
         return ws.world._files_list(request)
@@ -462,6 +462,58 @@ async def test_a_check_owed_goes_when_the_sharing_is_read_in_both_places_within_
     assert moved and PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
     await ws.sync()
     assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+
+
+async def test_a_reindex_beside_a_sync_does_not_make_an_old_list_count_for_the_new_place(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """f's list is read in this sync, f moves, a re-index begins, and nobody can read the list where f is now."""
+    ws = drives  # noqa: F811
+    ws.world.add_drive("sd-3", "Three", {BOB: "reader"})
+    ws.world.folder("home", "Home", parent="root-alice", owner=ALICE)
+    ws.world.add_item("f", "f.txt", parent="home", owner=ALICE, perms=[reader(CAROL)])
+    await ws.sync()
+    connector, moved, reindexed = type(ws.connector), [], []
+    folder_is_unknown = connector._folder_is_unknown
+
+    def as_it_moves(request: ApiRequest) -> object:
+        if request.identity == BOB and not moved and "f" in ws.connector._notes.sharing_read:
+            moved.append(True)
+            _to(ws, "f", "sd-3", "sd-3", perms=[])
+        return ws.world._files_list(request)
+
+    async def reindex_first(self: object, metadata: dict, *args: object) -> bool:
+        if metadata["id"] == "f" and moved and not reindexed:
+            reindexed.append(True)
+            await asyncio.create_task(self.reindex_records([]))
+        return await folder_is_unknown(self, metadata, *args)
+
+    ws.http.route("GET", "/drive/v3/files", as_it_moves)
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+    monkeypatch.setattr(connector, "_folder_is_unknown", reindex_first)
+    await _full_sync(ws)
+    assert reindexed and ws.records.records["f"].external_record_group_id == "sd-3"
+    assert CAROL in _people(ws, "f") and _owed(ws)
+    ws.http.clear_faults()
+    await ws.sync()
+    assert CAROL not in _people(ws, "f") and not _owed(ws)
+
+
+async def test_a_reindex_keeps_its_own_notes_of_what_it_reads(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    await ws.sync()
+    notes = ws.connector._notes
+    notes.sharing_not_stored["f"] = "sd-2"
+    seen = []
+
+    async def look(_org_id: str, _record: Record) -> None:
+        seen.append((ws.connector._notes, ws.connector._notes.access_written, dict(ws.connector._notes.sharing_not_stored)))
+
+    ws.connector._check_and_fetch_updated_record = look
+    with contextlib.suppress(NotImplementedError):  # the publishing of what did not change
+        await ws.connector.reindex_records([Mock(id="r")])
+    assert seen and seen[0][0] is not notes and seen[0][1:] == (True, {})
+    assert ws.connector._notes is notes and notes.sharing_not_stored == {"f": "sd-2"}
 
 
 async def test_checks_owed_at_the_same_time_are_all_kept(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -597,7 +649,7 @@ async def test_another_reader_meets_the_item_while_its_list_waits_to_be_stored(
     with monkeypatch.context() as meeting:
         meeting.setattr(ws.records, "on_updated_record_permissions", met_first)
         await ws.sync()
-    assert met and ("f" in ws.connector._sharing_read) != moves and CAROL not in _people(ws, "f")
+    assert met and ("f" in ws.connector._notes.sharing_read) != moves and CAROL not in _people(ws, "f")
     ws.http.clear_faults()
     for _ in range(3):
         await ws.sync()
@@ -614,7 +666,7 @@ async def test_the_list_of_a_new_item_counts_only_when_the_item_was_saved(
     if not saved:  # rejected by the store: the call returns, without it
         monkeypatch.setattr(ws.records, "on_new_records", AsyncMock(return_value=[]))
     await ws.sync()
-    assert ("f" in ws.connector._sharing_read) == saved
+    assert ("f" in ws.connector._notes.sharing_read) == saved
 
 
 async def test_of_the_records_handed_over_those_the_store_answers_for_count_by_their_drive_id(
@@ -625,11 +677,11 @@ async def test_of_the_records_handed_over_those_the_store_answers_for_count_by_t
         ws.world.add_item(item, f"{item}.txt", parent="sd-1", drive_id="sd-1")
     await ws.sync()
     connector, stored = ws.connector, ws.records.records["f"]  # already stored, as it is: the store answers with it too
-    connector._sharing_read, connector._sharing_not_stored = set(), {"f": "sd-1", "rejected": "sd-1"}
+    connector._notes.sharing_read, connector._notes.sharing_not_stored = set(), {"f": "sd-1", "rejected": "sd-1"}
     monkeypatch.setattr(ws.records, "on_new_records", AsyncMock(return_value=[stored]))
     await connector._store_new_records([(stored.model_copy(), []), (ws.records.records["rejected"], [])])
-    assert connector._sharing_read == {"f"} and connector._sharing_not_stored == {"rejected": "sd-1"}
-    assert connector._asked_in["f"] == "sd-1"
+    assert connector._notes.sharing_read == {"f"} and connector._notes.sharing_not_stored == {"rejected": "sd-1"}
+    assert connector._notes.asked_in["f"] == "sd-1"
 
 
 @pytest.mark.parametrize("was", ["in a My Drive", "in a shared drive", "in no drive"])
@@ -753,7 +805,7 @@ async def test_a_check_owed_leaves_the_list_as_soon_as_the_new_list_is_stored(
             with contextlib.suppress(asyncio.CancelledError):
                 await ws.sync()
             if how == "taking it off fails":
-                ws.connector._sharing_not_stored["f"] = "sd-2"
+                ws.connector._notes.sharing_not_stored["f"] = "sd-2"
                 await ws.connector._note_sharing_stored({"f"})  # nor does it fail the item
         assert bool(_owed(ws)) == (how == "taking it off fails")
     assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
@@ -878,14 +930,14 @@ async def test_a_list_whose_grants_are_not_written_settles_no_check(drives: Work
     monkeypatch.setattr(ws.records, "skips_permission_writes", AsyncMock(side_effect=lambda _connector: bool(skips)))
     if item == "new to the store":
         connector = await ws.connector_()
-        connector._sharing_not_stored["f"] = "sd-2"
+        connector._notes.sharing_not_stored["f"] = "sd-2"
         monkeypatch.setattr(ws.records, name, skipped)
         await connector._store_new_records([(ws.records.records["f"], [])])
-        assert "f" not in connector._sharing_read
+        assert "f" not in connector._notes.sharing_read
     else:
         monkeypatch.setattr(ws.records, name, skipped)
         await ws.sync()
-        assert "f" not in ws.connector._sharing_read
+        assert "f" not in ws.connector._notes.sharing_read
     assert skips and _owed(ws)
 
 
@@ -893,6 +945,7 @@ async def test_a_list_whose_grants_are_not_written_settles_no_check(drives: Work
 @pytest.mark.parametrize("later", ["nobody can read the list", "somebody can"])
 @pytest.mark.parametrize("at", [
     "the list of a moved item", "the answers about a moved item", "a moved item not read yet",
+    "a moved item not read yet, a re-index beside the sync",
     "the list of an item with a check owed", "the answers of a check owed",
 ])
 async def test_a_move_is_settled_only_by_what_is_written(
@@ -919,12 +972,14 @@ async def test_a_move_is_settled_only_by_what_is_written(
     async def stops_before_it_is_read(self: object, metadata: dict, *args: object) -> bool:
         if metadata["id"] == "f":
             skips.append(True)
+            if "re-index" in at:
+                await asyncio.create_task(self.reindex_records([]))
         return await folder_is_unknown(self, metadata, *args)
 
     if stops:
         with monkeypatch.context() as unlicensed:
             unlicensed.setattr(ws.records, "skips_permission_writes", AsyncMock(side_effect=lambda _connector: bool(skips)))
-            if at == "a moved item not read yet":
+            if "not read yet" in at:
                 unlicensed.setattr(connector, "_folder_is_unknown", stops_before_it_is_read)
             for name in ("replace_record_grants", "on_updated_record_permissions"):
                 unlicensed.setattr(ws.records, name, skipped)

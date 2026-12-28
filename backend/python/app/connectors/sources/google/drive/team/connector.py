@@ -320,6 +320,25 @@ class _SyncWithdrawals:
 _withdrawals: ContextVar[_SyncWithdrawals | None] = ContextVar("drive_sync_withdrawals", default=None)
 
 
+@dataclass
+class _ItemNotes:
+    """What a sync, or a re-index, notes about the items it reads. Each has its own: a re-index can run beside a sync on
+    the same connector, and neither may take the other's list, or place, for its own."""
+
+    # Whether access was written when it began: it can stop being written in the middle.
+    access_written: bool = False
+    # Files whose sharing list it read and stored: their stored grants are that list, not to be settled by asking.
+    sharing_read: set[str] = field(default_factory=set)
+    # Files whose list it read and has not stored yet, with the shared drive they were in (None: a My Drive).
+    sharing_not_stored: dict[str, str | None] = field(default_factory=dict)
+    # The shared drive (None: a My Drive) a file was in when its sharing was read, or its holders were asked.
+    asked_in: dict[str, str | None] = field(default_factory=dict)
+
+
+# The notes of the re-index this runs in; a sync's are on the connector (`_notes`).
+_reindex_notes: ContextVar[_ItemNotes | None] = ContextVar("drive_reindex_notes", default=None)
+
+
 def _random_record_id() -> str:
     """Where a full sync starts asking about the stored files: record ids are random UUIDs."""
     return str(uuid.uuid4())
@@ -633,18 +652,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
-        # Files whose sharing list someone read this run, once it is stored: their grants are that list, not to be
-        # settled by asking. Until then it waits in the second, with the shared drive the file was in (None in a My Drive).
-        self._sharing_read: set[str] = set()
-        self._sharing_not_stored: dict[str, str | None] = {}
-        # Those, and the files whose holders were asked, with the shared drive they were in then (None in a My Drive).
-        self._asked_in: dict[str, str | None] = {}
+        self._sync_notes = _ItemNotes()
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
         self._holder_recheck_lock = asyncio.Lock()
         # The checks owed for items that changed drives, as stored; None until the list is read in this run.
         self._owed_after_move: set[str] | None = None
-        # Whether access was written when this run, or re-index, began: it can stop being written in the middle.
-        self._licensed_at_start = False
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
@@ -975,11 +987,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._run_started_at = get_epoch_timestamp_in_ms()
         self._refreshed_folders = set()
         self._holders_checked = set()
-        self._sharing_read = set()
-        self._sharing_not_stored = {}
+        self._sync_notes = _ItemNotes(access_written=not await self._copies_no_source_access())
         self._owed_after_move = None
-        self._licensed_at_start = not await self._copies_no_source_access()
-        self._asked_in = {}
         self._holder_sources = {}
         self._listed_to_end = set()
         self._asked_files = {}
@@ -2727,16 +2736,20 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # One left out (rejected, or in the trash) is not stored.
         await self._note_sharing_stored({record.external_record_id for record in saved or []})
 
+    @property
+    def _notes(self) -> _ItemNotes:
+        return _reindex_notes.get() or self._sync_notes
+
     async def _note_sharing_stored(self, file_ids: set[str]) -> None:
         """The one place a sharing list read in this run starts to count: one never stored, for any reason, does not.
         A check still owed for the item leaves the list now, not at the end of the run: a later run would ask, and
         drop the people the list names who can't be asked."""
-        read = {file_id for file_id in file_ids if file_id in self._sharing_not_stored}
+        read = {file_id for file_id in file_ids if file_id in self._notes.sharing_not_stored}
         if read and await self._copies_no_source_access():
             return  # the write left the stored grants as they are
         for file_id in read:
-            self._asked_in[file_id] = self._sharing_not_stored.pop(file_id)
-            self._sharing_read.add(file_id)
+            self._notes.asked_in[file_id] = self._notes.sharing_not_stored.pop(file_id)
+            self._notes.sharing_read.add(file_id)
         try:
             if read and (settled := await self._checks_owed_after_move(read)):
                 await self._change_owed_checks(answered=settled)
@@ -4717,7 +4730,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 folder_unknown=folder_unknown,
             )
             if (
-                existing_record is not None and self._licensed_at_start and await self._copies_no_source_access()
+                existing_record is not None and self._notes.access_written and await self._copies_no_source_access()
                 and (joins_its_drive or await self._moved_between_drives(metadata, existing_record))
             ):
                 # Its new place is stored, its new access may not be: the place alone would make the move look settled.
@@ -7655,11 +7668,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
+        notes = _reindex_notes.set(_ItemNotes())
         try:
+            self._notes.access_written = not await self._copies_no_source_access()
             # Folder sharing may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
             self._owed_after_move = None
-            self._licensed_at_start = not await self._copies_no_source_access()
             self._grant_emails_this_run = {}
             if not records:
                 self.logger.debug("No records to reindex")
@@ -7720,6 +7734,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
             raise
+        finally:
+            _reindex_notes.reset(notes)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record
