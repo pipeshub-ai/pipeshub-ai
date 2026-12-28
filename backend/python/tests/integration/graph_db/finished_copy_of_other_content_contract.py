@@ -16,6 +16,7 @@ import asyncio
 import base64
 import contextlib
 import contextvars
+import copy
 import hashlib
 import logging
 import os
@@ -97,6 +98,9 @@ BEFORE = {"search": [EARLIER], "full text": [EARLIER], "grep": [EARLIER]}
 AFTER = {"search": [NEW], "full text": [NEW], "grep": [NEW]}
 NOWHERE: dict[str, list[str]] = {"search": [], "full text": [], "grep": []}
 OFF_STATUS = ProgressStatus.AUTO_INDEX_OFF.value
+#: What the start of a run writes on its record. The run writes these before it asks whether another record holds the copy, so
+#: they change on a delivery that is handed back too. They are left out of the comparison; every other field must stay as it was.
+STARTED = ("indexingStatus", "parsingStatus", "processingStartedAt", "contentRev", "updatedAtTimestamp")
 
 
 #: How the file's run on the new content ends. The first five leave the stored copy of the earlier content in place.
@@ -1240,10 +1244,14 @@ NOTHING_TO_INDEX = b"[a]: http://example.com\n"
 
 @KEEP
 @pytest.mark.parametrize("run", ["own-message", "reindex", "force-reindex", "emptied", "emptied-with-block-list"])
-async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(world: World, two_readers: str, run: str, keep: bool) -> None:
+async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(
+    world: World, two_readers: str, run: str, keep: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The second file has looked at the first one's finished copy and holds its guard, and has not named it yet. The first file is saved with
-    new content, and its run chooses the id while it is still the only holder. Then the second file names the copy; then the first is stored.
-    Both runs are the product's; only their order is held. With a stored block list the first file keeps its id also where old copies are kept."""
+    new content, and its run asks who holds the copy. It gets no answer while the guard is held, so its message is handed back before anything
+    is parsed, written or counted. Then the second file names the copy, and the message handled again gives the first file a copy of its own.
+    Both runs are the product's; only their order is held."""
+    monkeypatch.setenv("INDEXING_RECORD_LEASE_WAIT_SECONDS", "1")
     runs = Runs(world, keep=keep)
     events, emptied = runs.handler.event_processor, run.startswith("emptied")
     if run == "emptied-with-block-list":
@@ -1254,7 +1262,7 @@ async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(worl
     await world.write("first", md5Checksum=earlier)
     world.copies[held]["md5_hash"] = earlier
     await world.write("waiting", md5Checksum=earlier, indexingStatus=QUEUED)
-    looked, names_it, chosen = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    looked, names_it = asyncio.Event(), asyncio.Event()
     copy_edges = events._copy_twin_edges
 
     async def copied(twin: Any, doc: dict[str, Any]) -> None:  # noqa: ANN401
@@ -1268,10 +1276,14 @@ async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(worl
     joining = asyncio.create_task(runs.own_message("waiting"), context=contextvars.copy_context())
     await asyncio.wait_for(looked.wait(), 30)
 
-    async def the_second_names_the_copy() -> None:
-        chosen.set()
-        names_it.set()
-        await joining
+    parsed = AsyncMock()
+
+    async def stored_now() -> tuple[Any, ...]:
+        """The row of the first file without what the start of a run writes, its copy, and the points."""
+        row = {k: v for k, v in (await world.stored("first")).items() if k not in STARTED}
+        flt = await world.vectors.filter_collection(must={"orgId": world.org})
+        points = (await world.vectors.scroll(collection_name=world.collection, scroll_filter=flt, limit=100)).points
+        return row, copy.deepcopy(world.copies), sorted((str(point.id), repr(point.payload)) for point in points)
 
     async def first_runs() -> None:
         await (runs.own_message("first") if run == "own-message" else runs.reindexed("first", force=run == "force-reindex"))
@@ -1279,17 +1291,23 @@ async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(worl
     runs.content = NOTHING_TO_INDEX if emptied else NEW_TEXT
     await runs.sync_saves("first", events._hash_for_dedup(runs.content, "FILE", "text/plain"))
     await world.write("first", indexingStatus=ProgressStatus.NOT_STARTED.value)
-    runs.moments["parse"] = the_second_names_the_copy
+    runs.moments["parse"] = parsed
+    before = await stored_now()
     try:
         await asyncio.wait_for(first_runs(), 60)
+        after = await stored_now()
+        parsed.assert_not_awaited()
     finally:
         names_it.set()
         await asyncio.wait_for(joining, 60)
-    assert chosen.is_set(), "the first file was parsed while the second one was attaching"
+    assert _names(runs.raised) == ["VirtualRecordBusy"], "the message is handed back while the second file is attaching"
+    assert isinstance(runs.raised[0], RequeueWithoutAttempt), "and no attempt is counted"
+    assert after == before, "nothing of the first file is changed"
     assert (await world.stored("waiting"))["virtualRecordId"] == held, "the second file took the copy"
     points = (await world.holds(held))[1]
-    if runs.raised:
-        await first_runs()  # the message that was handed back
+    await first_runs()  # the message that was handed back
+    parsed.assert_awaited_once()
+    assert len(runs.raised) == 1, f"it is taken this time: {_names(runs.raised)}"
     got = await _read_both(world, two_readers)
     assert got == (NOWHERE if emptied else AFTER, BEFORE), f"{got}; {points} points after the first delivery; {_names(runs.raised)}"
     first = await world.stored("first")
