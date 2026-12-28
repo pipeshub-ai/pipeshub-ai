@@ -4,12 +4,15 @@ with that text: the push that replaces it removes it, and no job of the earlier 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from app import edition_services
 from app.config.constants.arangodb import CollectionNames as C
 from app.config.constants.arangodb import Connectors, EntityOrigin, ProgressStatus
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
@@ -161,6 +164,60 @@ async def test_a_replaced_text_takes_what_was_read_out_of_it_along(read: Pushed)
     assert await told(read) == set(), "the new text is indexed, but not yet read"
     await (await Job.reads(read)).all()
     assert await told(read) == ALL
+
+
+async def test_an_edition_is_told_of_replaced_texts_in_their_transaction(p: Pushed, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """What it does belongs to the push: when it fails, the earlier text is still the item's."""
+    calls, fails, edition = [], [], edition_services.custom_source_edition()
+
+    async def told_of(tx: Any, org_id: str, record_ids: Any) -> None:  # noqa: ANN401
+        stored = await tx.get_record_by_key(p.id("doc"), raise_on_error=True)
+        calls.append((org_id, set(record_ids), stored["externalRevisionId"]))
+        if fails:
+            raise RuntimeError("not removed")
+
+    monkeypatch.setattr(
+        edition_services, "custom_source_edition", lambda: dataclasses.replace(edition, on_text_replaced=told_of))
+    await p.item(2, container="box", access=access(2, "ann", "bob"))
+    await p.item(3, "first text", container="box", access=access(3, "ann", "bob"))
+    assert calls == [], "no text was replaced"
+    first = (await p.record())["externalRevisionId"]
+    fails.append(1)
+    with contextlib.suppress(RuntimeError, AssertionError):
+        await p.item(4, "second text", container="box", access=access(4, "ann", "bob"))
+    assert calls and (await p.record())["externalRevisionId"] == first
+    fails.clear()
+    calls.clear()
+    await p.item(4, "second text", container="box", access=access(4, "ann", "bob"))
+    second = (await p.record())["externalRevisionId"]
+    assert second != first
+    assert calls == [(p.world.org, {p.id("doc")}, second)], "told once, after the new text is stored in the same transaction"
+    calls.clear()
+    await p.item(5, "second text", container="box", access=access(5, "ann", "bob"))
+    assert calls == [], "the same text again replaces nothing"
+
+
+@pytest.mark.parametrize("content", [{"text": "second text"}, {"none": "removed"}], ids=["text", "none"])
+@pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted-and-restored"])
+async def test_an_edition_is_told_however_the_text_goes(
+    p: Pushed, monkeypatch: pytest.MonkeyPatch, deleted: bool, content: dict,  # noqa: F811
+) -> None:
+    calls, edition = [], edition_services.custom_source_edition()
+
+    async def told_of(_tx: object, org_id: str, record_ids: Any) -> None:  # noqa: ANN401
+        calls.append((org_id, set(record_ids)))
+
+    monkeypatch.setattr(
+        edition_services, "custom_source_edition", lambda: dataclasses.replace(edition, on_text_replaced=told_of))
+    await p.item(1, "a new item", id="new", container="box", access=access(1, "ann"))
+    assert calls == [], "a new item replaces nothing"
+    back = {}
+    if deleted:
+        await p.send("/delete", deletes=[{"entity": "item", "id": "doc", "version": 2}])
+        back = {"restoreOf": 2}
+    await p.send("/items", items=[{"id": "doc", "version": 3, "title": "doc", "container": "box", "access": access(3, "ann", "bob"),
+                                   "content": content, **back}])
+    assert calls == [(p.world.org, {p.id("doc")})]
 
 
 async def test_other_changes_leave_it(read: Pushed) -> None:
@@ -356,13 +413,13 @@ async def test_a_text_that_comes_back_is_read_again(
 
 async def test_a_finished_item_gives_a_waiting_one_nothing(read: Pushed) -> None:
     """Both hold the same virtual record; one was given another text since."""
-    ids = [read.id("doc"), read.id("twin")]
+    ids, shared = [read.id("doc"), read.id("twin")], f"v-shared-{read.world.conn}"
     await read.provider.batch_update_nodes(
-        [{"_key": i, "id": i, "virtualRecordId": "v-shared", "contentRev": "same"} for i in ids], C.RECORDS.value)
+        [{"_key": i, "id": i, "virtualRecordId": shared, "contentRev": "same"} for i in ids], C.RECORDS.value)
     await read.item(2, "second text", container="box", access=access(2, "ann"))
     assert await DuplicateReconciler(
         graph_provider=read.provider, sink=None, sync_vector_membership=AsyncMock(), logger=logger,
-    ).reconcile(read.id("twin"), "v-shared")
+    ).reconcile(read.id("twin"), shared)
     assert await told(read) == set()
     # The page limit asks whether the index is of the bytes it read: nothing says so here.
     record = await read.record()

@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.services.storage_release import (
+    DELETE_BEGUN,
+    record_pending_storage_release,
+)
 from app.connectors.sources.custom_source import removal
 from app.services.graph_db.ingest_rows import DetailsRow, SessionRow
 from app.services.graph_db.push_rows import WaitingRow, push_rows_for
@@ -287,6 +291,50 @@ async def the_task_clears_the_intent_only_when_nothing_is_left(w: World) -> None
     assert (h.org, failed) in w.clients
 
 
+async def a_delete_that_was_interrupted_is_finished_whatever_the_status_says(w: World) -> None:
+    h = w.h
+    source, sibling = await w.source(), await w.source()
+    before, files = await w.left(h.org, sibling), {f for f in w.files if f[1] == sibling}
+    whole = await w.left(h.org, source)
+    await w.record(h.org, source)
+    await record_pending_storage_release(w.config, org_id=h.org, connector_id=source, state=DELETE_BEGUN)
+    task, at = removal.SourceRemovalTask(w.removal), NOW
+
+    async def status(value: str) -> None:
+        with h.scope(h.org):
+            await h.provider.batch_upsert_nodes([{"id": source, "status": value}], collection=APPS)
+
+    async def there() -> bool:
+        with h.scope(h.org):
+            return await h.provider.get_document(source, APPS, raise_on_error=True) is not None
+
+    async def the_task_waits(at: int) -> int:
+        await status("IDLE")
+        assert (await task.run_batch(_context(w, at))).skipped == 1
+        [intent] = await w.pending()
+        assert await w.left(h.org, source) == whole
+        assert (h.org, source) in w.clients
+        await status("DELETING")
+        return intent["nextAttemptAt"]
+
+    at = await the_task_waits(at)       # a run that stopped before the first row
+    with h.scope(h.org):
+        first = asyncio.create_task(h.provider.delete_connector_instance(connector_id=source, org_id=h.org))
+        await asyncio.sleep(0.02)
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+    if await there():                   # and one that stopped in the middle, unless the store was faster
+        at = await the_task_waits(at)
+        await w.app_delete(h.org, source)
+
+    assert (await task.run_batch(_context(w, at))).deleted == 1
+    assert not await w.pending()
+    assert await w.left(h.org, source) == NOTHING
+    assert await w.left(h.org, sibling) == before
+    assert w.files == files
+    assert w.clients == {(h.org, sibling)}
+
+
 def _context(w: World, now: int) -> object:
     return SimpleNamespace(
         raw_config_service=w.config, graph_provider=w.h.provider, now_ms=now, dry_run=False,
@@ -381,5 +429,6 @@ CASES = (
     a_large_source_is_finished_over_several_runs,
     erasing_an_org_touches_nothing_of_another,
     the_task_clears_the_intent_only_when_nothing_is_left,
+    a_delete_that_was_interrupted_is_finished_whatever_the_status_says,
     only_a_custom_source_owes_a_removal,
 )

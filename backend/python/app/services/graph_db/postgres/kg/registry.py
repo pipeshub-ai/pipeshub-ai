@@ -150,7 +150,6 @@ WRITERS: dict[str, tuple[str, str]] = {
     # people.py, organizations.py: a person's grants and memberships become the user's; the edges from records to the people and organisations they name,
     # and the owning org of an external organisation, are not held
     "migrate_person_to_user": (PROJECTED, ""),
-    "backfill_role_carriers": (NO_PROJECTION, "a connector's role carriers and backfill claim: not a projected field (kg.proj_doc)"),
     "batch_create_entity_relations": (NO_PROJECTION, _NAMED),
     "delete_record_entity_relations": (NO_PROJECTION, _NAMED),
     "replace_record_entity_relations": (NO_PROJECTION, _NAMED),

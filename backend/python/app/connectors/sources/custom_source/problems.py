@@ -22,7 +22,7 @@ ENTRY_MESSAGES: dict[str, str] = {
     "invalid_entry": "The entry is not valid.",
     "duplicate_id": "The same id is listed more than once in this request.",
     "version_out_of_range": "The version is out of range.",
-    "item_deleted": "This was deleted with the same or a newer version.",
+    "item_deleted": "This was deleted. To bring it back, send it with restoreOf.",
     "stale_version": "A newer version is already stored.",
     "stale_access_version": "A newer access version is already stored.",
     "version_conflict": "This version is stored with other values. Send a higher version.",

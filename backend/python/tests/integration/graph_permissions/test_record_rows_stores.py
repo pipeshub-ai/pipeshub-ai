@@ -17,10 +17,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 async def test_rows_on_store_neo4j(neo4j_provider: object) -> None:
     layer = neo4j_layer(neo4j_provider, _neo4j_settings())
     prepare_layer(layer, org_app_links=True)
-    await store_conformance(neo4j_provider, layer, SEEDS)
+    stats = await store_conformance(neo4j_provider, layer, SEEDS)
+    assert stats["checked"] > 0, stats
 
 
 async def test_rows_on_store_arango(arango_provider: object, arango_settings: dict) -> None:
     layer = arango_layer(arango_provider, arango_settings)
     prepare_layer(layer, org_app_links=True)
-    await store_conformance(arango_provider, layer, SEEDS)
+    stats = await store_conformance(arango_provider, layer, SEEDS)
+    assert stats["checked"] > 0, stats

@@ -130,7 +130,6 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 # Bounded because this runs inline in the sync consumer loop: a longer wait
 # stalls every other connector's events behind one delete.
 
-
 # A custom source's name in an event, and as ``_stored_type`` answers it.
 _PUSH_CONNECTOR_NAME = SOURCE_TYPE.replace(" ", "").lower()
 
@@ -1072,8 +1071,8 @@ class EventService:
         # Scoped here: a caller outside process_event must not keep it on its task (the consumer loop).
         with log_fields(connector_type=_stored_type(connector_doc) or None):
             # A push source has nothing to sync, whoever asks: a resync button, a schedule, a resume. Ahead of the
-            # full-sync prep. The event's name too, for a read that answered nothing.
-            if _PUSH_CONNECTOR_NAME in (connector_name, _stored_type(connector_doc)):
+            # full-sync prep. The event's name only for a read that answered nothing.
+            if (_stored_type(connector_doc) or connector_name) == _PUSH_CONNECTOR_NAME:
                 self.logger.info(f"Skipping sync for {connector_id}: content is pushed into it, not synced")
                 await self._drop_queued_intent(connector_id, connector_doc)
                 return True, False

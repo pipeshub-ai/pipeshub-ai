@@ -47,6 +47,7 @@ from app.events import events as events_module
 from app.events.events import EventProcessor
 from app.events.processor import Processor
 from app.models.entities import FileRecord, RecordType
+from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.indexing import keep_old_copy
 from app.modules.indexing import run as run_module
 from app.modules.indexing.record_republish import forced_reindex_event
@@ -84,7 +85,7 @@ from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.vector_db import make_collection_registry
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -284,11 +285,13 @@ class World:
         self.src[self.ids[who]] = content
         self.rev[who] = f"r-{uuid.uuid4().hex[:8]}"
 
-    async def save(self, who: str, how: str = "on_new_records") -> None:
+    async def save(self, who: str, how: str = "on_new_records", *, readers: Sequence[str] = ()) -> None:
+        """``readers``: the files whose user the source lists as a reader of ``who``."""
         saver = self.orgs[self.owner_org[who]]
+        grants = [Permission(email=f"{self.user[r]}@example.com", type=PermissionType.OWNER, entity_type=EntityType.USER) for r in readers]
         with for_org(self.owner_org[who], job="save"):
             if how == "on_new_records":
-                await saver.on_new_records([(self.record(who), [])])
+                await saver.on_new_records([(self.record(who), grants)])
             else:
                 await saver.on_record_content_update(self.record(who))
 
@@ -356,6 +359,26 @@ class World:
         assert {h["metadata"].get("recordId") for h in hits} == {record_id}, f"{who} searches: {found}"
         assert fetched.get("ok"), fetched
         return {"search": _marks(hits), "stored blocks": _marks(stored), "chat fetch": _marks(fetched)}
+
+    async def let_read(self, reader: str, who: str) -> None:
+        """The user of the file ``reader`` may read the file ``who`` too."""
+        now, key = get_epoch_timestamp_in_ms(), f"key-{self.user[reader]}"
+        edge = {"from_id": key, "from_collection": CollectionNames.USERS.value, "createdAtTimestamp": now, "updatedAtTimestamp": now}
+        with for_org(self.owner_org[who], job="setup"):
+            await self.graph.batch_create_edges([{**edge, "to_id": self.conn[who], "to_collection": APPS, "syncState": "COMPLETED",
+                                                  "lastSyncUpdate": now}], CollectionNames.USER_APP_RELATION.value)
+            await self.graph.batch_create_edges([{**edge, "to_id": self.ids[who], "to_collection": RECORDS, "role": "READER",
+                                                  "type": "USER"}], CollectionNames.PERMISSION.value)
+
+    async def opens(self, reader: str, who: str) -> bool:
+        """Whether the user of the file ``reader`` gets the file ``who`` in a chat."""
+        org = self.owner_org[who]
+        retrieval._user_cache.clear()
+        retrieval.narrow_access_memo.clear()
+        with for_org(org, job="read"):
+            tool = fetch_full_record.create_fetch_full_record_tool({}, org_id=org, graph_provider=self.graph, blob_store=self.blob,
+                                                                   user_id=self.user[reader])
+            return bool((await tool.ainvoke({"record_ids": [self.ids[who]]})).get("ok"))
 
     async def assert_serves(self, who: str, mark: str, *, status: ProgressStatus = ProgressStatus.COMPLETED) -> None:
         # the status first: a text comparison says nothing about a run that did not end as the case expects
@@ -768,17 +791,21 @@ async def test_a_file_restored_after_the_other_moved_off_the_copy_serves_its_own
     """With the old copy kept, its retirement counts live holders only, so it runs while this file is in the trash."""
     world = make_world()
     await _twins(world, "a", "b")
+    await world.let_read("a", "b")
+    assert await world.opens("a", "b"), "the user of the other file reads this one before it goes to the trash"
     with for_org(world.org, job="trash"):
         await world.orgs[world.org].on_records_soft_deleted([world.ids["b"]], world.conn["b"], delete_source=DeleteSource.CONNECTOR)
     await world.drain()
     world.change("a")
     await world.save("a")
     await world.drain()
-    await world.save("b")  # the source has it again
+    await world.save("b", readers=["b"])  # the source has it again, and says who reads it: the write that restores a file sets its grants
     await world.drain()
     assert not (await world.node("b")).get("isDeleted")
     await world.assert_serves("b", "firstversion")
     await world.assert_serves("a", "secondversion")
+    assert await world.opens("b", "b")
+    assert not await world.opens("a", "b"), "the source no longer names that user as a reader"
 
 
 async def test_a_holder_the_run_would_not_expect_still_keeps_the_copy(make_world) -> None:

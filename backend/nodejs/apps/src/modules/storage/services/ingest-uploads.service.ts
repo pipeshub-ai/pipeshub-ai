@@ -188,7 +188,10 @@ export function fitsType(
   head: Buffer,
 ): boolean {
   if (head.length === 0) return true;
-  const signature = SIGNATURES[extension];
+  // Only the table's own names: the extension comes from a request.
+  const signature = Object.hasOwn(SIGNATURES, extension)
+    ? SIGNATURES[extension]
+    : undefined;
   if (signature !== undefined) return signature(head);
   // Text holds no NUL byte, except as UTF-16 or UTF-32 with its mark.
   if (mimeType.startsWith('text/'))

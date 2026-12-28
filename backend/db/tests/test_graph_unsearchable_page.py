@@ -1,4 +1,4 @@
-"""graph_0053: a connector's records that search cannot find, its partial index and its vetted read (a custom source's list of problems)."""
+"""graph_0056: a connector's records that search cannot find, its partial index and its vetted read (a custom source's list of problems)."""
 import psycopg
 import pytest
 
@@ -70,7 +70,7 @@ def test_the_function_refuses_a_status_its_index_does_not_hold(db, status):
 def test_a_development_downgrade_takes_both_away_and_an_upgrade_brings_them_back(db):
     cluster, name = _migrated(db)
     url = cluster.url(name, "pipeshub_migrate")
-    r = run_migrate(url, "downgrade", "graph_0051", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    r = run_migrate(url, "downgrade", "graph_0055", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert c.execute("SELECT to_regprocedure(%s) IS NULL AND to_regclass('graph.nodes_record_unsearchable') IS NULL",

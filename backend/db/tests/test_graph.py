@@ -248,7 +248,7 @@ HOT = {
     "blocks_by_name": ("blocks", "n.doc->>'connectorId' = %s AND n.doc->>'nameFolded' = %s", "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "code_files_by_path": ("codeFiles", "n.doc->>'filePath' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "records_by_status_page": ("records", "n.doc->>'connectorId' = %s AND n.doc->>'indexingStatus' = %s",
-                               "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),                             # graph_0053
+                               "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),                             # graph_0056
     "mails_by_thread": ("mails", "n.doc->>'threadId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
 }
 

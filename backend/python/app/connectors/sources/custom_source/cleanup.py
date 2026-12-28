@@ -81,8 +81,8 @@ class CustomSourceCleanupTask:
         if self._parts is None:
             store = GraphDataStore(ctx.logger, ctx.graph_provider)
             rows = ingest_rows_for(ctx.graph_provider)
-            storage = UploadStorage(ctx.config_service, ctx.logger)
-            self._parts = (Content(store, rows, storage, ctx.config_service), rows, store)
+            storage = UploadStorage(ctx.raw_config_service, ctx.logger)
+            self._parts = (Content(store, rows, storage, ctx.raw_config_service), rows, store)
         return self._parts
 
     async def _sender(self, ctx: JanitorContext) -> Writer:
@@ -97,7 +97,7 @@ class CustomSourceCleanupTask:
             async def drop_access(org_id: str, connector_id: str) -> None:
                 await notify_connector_permissions_changed(connector_id, org_id)
 
-            self._writer = Writer(processor, content, drop_access, asker(ctx.config_service))
+            self._writer = Writer(processor, content, drop_access, asker(ctx.raw_config_service))
         return self._writer
 
     async def run_batch(self, ctx: JanitorContext) -> BatchResult:
@@ -129,7 +129,7 @@ class CustomSourceCleanupTask:
         if ctx.dry_run:
             return {"processed": 0}, None
         try:
-            found, next_key = await doors_for(self._built(ctx)[2], ctx.config_service).settle_page(org, after)
+            found, next_key = await doors_for(self._built(ctx)[2], ctx.raw_config_service).settle_page(org, after)
         except Exception:
             ctx.logger.warning("%s: the doors of an org are left for later", self.name, exc_info=True)
             return {"processed": 0, "failed": 1}, None

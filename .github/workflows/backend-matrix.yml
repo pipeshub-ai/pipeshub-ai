@@ -512,49 +512,85 @@ jobs:
           # One job per shard of the discovered real-graph files; scripts/test_graph_shards.py checks every shard is here for both stores.
           - suite: graph
             backend: neo4j
-            shard: 1/4
+            shard: 1/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
-            shard: 2/4
+            shard: 2/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
-            shard: 3/4
+            shard: 3/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
-            shard: 4/4
+            shard: 4/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: neo4j-graph-it redis-messaging-it qdrant-vector-it
+            select: neo4j
+          - suite: graph
+            backend: neo4j
+            shard: 5/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: neo4j-graph-it redis-messaging-it qdrant-vector-it
+            select: neo4j
+          - suite: graph
+            backend: neo4j
+            shard: 6/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: neo4j-graph-it redis-messaging-it qdrant-vector-it
+            select: neo4j
+          - suite: graph
+            backend: neo4j
+            shard: 7/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: arangodb
-            shard: 1/4
+            shard: 1/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
-            shard: 2/4
+            shard: 2/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
-            shard: 3/4
+            shard: 3/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
-            shard: 4/4
+            shard: 4/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: arango-graph-it redis-messaging-it qdrant-vector-it
+            select: arango
+          - suite: graph
+            backend: arangodb
+            shard: 5/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: arango-graph-it redis-messaging-it qdrant-vector-it
+            select: arango
+          - suite: graph
+            backend: arangodb
+            shard: 6/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: arango-graph-it redis-messaging-it qdrant-vector-it
+            select: arango
+          - suite: graph
+            backend: arangodb
+            shard: 7/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango

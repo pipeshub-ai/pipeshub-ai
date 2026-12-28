@@ -476,7 +476,6 @@ from app.services.graph_db.neo4j.neo4j_client import (
     Neo4jClient,
     is_constraint_failure,
     is_write_conflict,
-    lost_to_a_delete,
 )
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
 from app.services.graph_db.neo4j.permission_stamps import Neo4jStampGraph

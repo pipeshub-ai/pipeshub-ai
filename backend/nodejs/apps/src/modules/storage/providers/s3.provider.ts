@@ -36,7 +36,7 @@ import {
   MultipartUploadError,
   PresignedUrlError,
 } from '../../../libs/errors/storage.errors';
-import { vendorFailure } from './vendor-failure';
+import { storageCause, vendorFailure } from './vendor-failure';
 import { Logger } from '../../../libs/services/logger.service';
 import { encodeRFC5987 } from '../utils/utils';
 import {
@@ -1423,7 +1423,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
       'Could not test the store before signing upload links; it is asked again shortly',
       {
         bucket: this.bucketName,
-        ...(error !== undefined && vendorFailure(error)),
+        ...(error !== undefined && storageCause(error)),
       },
     );
     return 'unknown';

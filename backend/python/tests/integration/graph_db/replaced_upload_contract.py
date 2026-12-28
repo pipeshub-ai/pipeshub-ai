@@ -409,10 +409,16 @@ async def _once_the_save_has_read_the_row(world: World, other: Any) -> AsyncIter
             await asyncio.wait(others, timeout=2)
         return found
 
-    with patch.object(provider, "get_record_by_external_id", reading):
-        yield others
+    try:
+        with patch.object(provider, "get_record_by_external_id", reading):
+            yield others
+    finally:  # the other writer is over before the world is cleaned up
+        if others:
+            _, pending = await asyncio.wait(others, timeout=60)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
     assert others, "the save did not read the stored row in its transaction"
-    await asyncio.wait(others, timeout=60)
 
 
 async def a_file_held_back_while_it_is_saved_stays_so_or_the_other_writer_is_told(world: World) -> None:
