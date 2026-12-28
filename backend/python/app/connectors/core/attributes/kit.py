@@ -195,9 +195,16 @@ class AttributeKit:
     async def register(self, config: ConfigurationService, org_id: str, fields: Iterable[Mapping[str, Any]],
                        **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
-        it. A read or a save that fails raises: read as empty, the scope would place every key again."""
+        it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved. A read or
+        a write that fails raises: read as empty, the scope would place every key again."""
         store = GenerationalCatalogStore(config)
         found = self.definitions(fields, stored_chunks=await store.stored_chunks(org_id, self.connector_id), **bounds)
+        placed = {d.key for d in found.definitions if d.values_chunk > FIRST_CHUNK and d.key not in found.carried}
+        if placed:
+            # Before the placement is saved: once saved, the next pass reads these keys as carried and would keep an
+            # ``indexed`` they earned in another chunk, should this sync stop before it records coverage.
+            await CoverageStore(config).update(org_id, self.connector_id, lambda current: {
+                key: BUILDING if key in placed and state == INDEXED else state for key, state in current.items()})
         await store.save_scope(org_id, self.connector_id, found.definitions)
         log_event(logger, "attributes.adapter.registered", level=logging.DEBUG, connector_id=self.connector_id,
                   definitions=len(found.definitions), left_out=found.left_out, refused=found.refused,

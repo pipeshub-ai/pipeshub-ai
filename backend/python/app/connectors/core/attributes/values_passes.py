@@ -9,8 +9,9 @@ for, after the sync's own writes, so a record's first values never wait for them
 - the source can stop the passes (``PassStopped``): its quota is running low, or it throttled a call. A stopped pass is
   unfinished and is never retried here, so background reads never spend the quota the sync itself needs;
 - a stop or a lost lease cancels the sync's task, and with it the passes: ``CancelledError`` is never caught here;
-- a failed source call or write is logged once, with ids only, and ends this run's passes; the next sync reads again,
-  and a record already written is skipped by ``merge_chunk``'s older-read rule;
+- a failed source call or write is logged once, with ids only, and ends this run's passes. Nothing retries it across
+  syncs: a later sync reads the chunk again only for the records it writes chunk 1 for (those that changed, or every
+  one on a full sync), and a record already written is skipped by ``merge_chunk``'s older-read rule;
 - a chunk's keys become ``indexed`` only when its pass finished over the records of a complete sync (one that read
   every record), and only the keys that pass asked the source for. A pass that did not finish promotes nothing, so an
   outage is never read as "no values".
@@ -88,6 +89,11 @@ class PassBudget:
         """Make no call after this one: the page in hand is still written."""
         self._stop = signal
 
+    @property
+    def stopped(self) -> str | None:
+        """The signal the source stopped the passes with, if it did."""
+        return self._stop
+
 
 #: The pages of one chunk, given the chunk, the definitions it reads and the budget its calls are charged to.
 PageFetcher = Callable[[int, Sequence[AttributeDefinition], PassBudget], FetchPage]
@@ -141,6 +147,9 @@ async def run_values_passes(
         try:
             await run_chunk_pass(graph, chunk, [d.key for d in defs], fetcher(chunk, defs, budget),
                                  connector_id=connector_id)
+            if budget.stopped is not None:
+                # A stop on the chunk's last page: no call followed to raise it, and the chunk is not finished.
+                raise PassStopped(budget.stopped)
         except PassBudgetSpent:
             log_event(logger, "values_pass.budget_spent", level=logging.WARNING, connector_id=connector_id,
                       chunk=chunk, api_calls=budget.calls, points=budget.spent)

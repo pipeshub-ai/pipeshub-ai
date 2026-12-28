@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
@@ -410,8 +411,7 @@ async def test_a_values_pass_page_asks_jira_for_its_chunks_fields_of_the_issues_
     connector, later, budget, fetch = await _values_page(list(connector._values_pass_ids), None)
     field_id = later[0].key.rsplit("/", 1)[1]
     connector.data_source.bulk_fetch_issues.side_effect = [_bulk(200, [
-        _issue("10001", **{field_id: 3}), _issue("10003"),
-        {"id": "10002", "fields": {}},  # no version to stamp: not written
+        _issue("10001", **{field_id: 3}), _issue("10003"), _issue("10002"),
     ])]
     reads, cursor = await fetch(None)
     assert cursor is None
@@ -419,8 +419,17 @@ async def test_a_values_pass_page_asks_jira_for_its_chunks_fields_of_the_issues_
     assert kwargs["issueIdsOrKeys"] == ["10001", "10002", "10003"]
     assert set(kwargs["fields"]) == {d.key.rsplit("/", 1)[1] for d in later} | {"updated"}
     assert [(r.record_id, dict(r.values), r.read_at) for r in reads] == [
-        ("rec-10001", {later[0].key: 3}, READ_AT), ("rec-10003", {}, READ_AT)]
+        ("rec-10001", {later[0].key: 3}, READ_AT), ("rec-10003", {}, READ_AT), ("rec-10002", {}, READ_AT)]
     assert (budget.calls, budget.spent) == (1, 4), "one point a call and one an issue returned"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_stored_issue_answered_without_a_version_leaves_the_chunk_unfinished() -> None:
+    # Dropped, it would let the page end the chunk, and the chunk's keys would read indexed for an issue never stamped.
+    _, _, _, fetch = await _values_page([10001, 10002], _bulk(200, [_issue("10001"), {"id": "10002", "fields": {}}]))
+    with pytest.raises(ValuesPageUnreadable):
+        await fetch(None)
 
 
 @pytest.mark.asyncio
@@ -506,6 +515,35 @@ async def test_a_throttled_values_page_stops_the_passes_and_is_never_retried(
     assert connector.data_source.bulk_fetch_issues.await_count == 1
     sleep.assert_not_awaited()
     assert budget.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_values_page_is_one_http_call_whatever_jira_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A retry inside one budget check would make calls the budget never counted.
+    monkeypatch.setattr(jira_module.asyncio, "sleep", AsyncMock())
+    connector, _, budget, fetch = await _values_page([10001], _bulk(502), _bulk(502), _bulk(200, [_issue("10001")]))
+    with pytest.raises(JiraReadError):
+        await fetch(None)
+    assert connector.data_source.bulk_fetch_issues.await_count == 1
+    assert budget.calls == 1
+    connector, _, budget, fetch = await _values_page([10001], httpx.ConnectError("reset"), _bulk(200, [_issue("10001")]))
+    with pytest.raises(httpx.ConnectError):
+        await fetch(None)
+    assert connector.data_source.bulk_fetch_issues.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_quota_running_low_with_ids_unanswered_returns_what_it_read_and_asks_no_more() -> None:
+    low = {"X-RateLimit-NearLimit": "true"}
+    connector, _, budget, fetch = await _values_page(
+        [10001, 10002], _bulk(200, [_issue("10001")], errors=[{"id": "10002", "errorMessage": "retry"}], headers=low),
+        _bulk(200, [_issue("10002")]))
+    reads, _ = await fetch(None)
+    assert [r.record_id for r in reads] == ["rec-10001"], "the issue already paid for is written"
+    assert connector.data_source.bulk_fetch_issues.await_count == 1
+    assert budget.stopped == "quota_low", "the chunk stays unfinished"
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -295,6 +296,19 @@ async def test_a_quota_running_low_writes_the_page_in_hand_then_stops_before_the
 
 
 @pytest.mark.asyncio
+async def test_a_quota_running_low_on_a_chunks_last_page_leaves_it_unfinished() -> None:
+    # No call follows the last page to see the stop: the runner must, or the chunk would finish and promote.
+    config, kit, graph = _Config(), _kit(), _world(100)
+    found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
+    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+                                      _fetcher(records=100, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
+    assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], 2, "quota_low", 0)
+    assert json.loads(graph.nodes["r99"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
+
+
+@pytest.mark.asyncio
 async def test_a_coverage_store_outage_after_the_pass_is_logged_and_promotes_nothing(
         caplog: pytest.LogCaptureFixture) -> None:
     config, kit = _Config(), _kit()
@@ -365,6 +379,26 @@ async def test_a_key_placed_in_a_later_chunk_by_this_pass_does_not_keep_the_inde
     await kit.record_coverage(config, ORG, again.definitions, again.fetched.values(), complete=True, log=LOG,
                               carried=again.carried)
     assert (await cov.CoverageStore(config).load(ORG, CONNECTOR))[last] == cov.BUILDING
+
+
+@pytest.mark.asyncio
+async def test_a_sync_stopped_after_the_placement_is_saved_never_lets_a_moved_key_keep_its_old_indexed() -> None:
+    config, kit = InMemoryConfigService(), _kit()
+    fields = _site(CHUNK_SIZE)
+    # A scope saved before chunks were stored, every key indexed in chunk 1.
+    legacy = [replace(d, values_chunk=0) for d in kit.definitions(fields).definitions]
+    await GenerationalCatalogStore(config).save_scope(ORG, CONNECTOR, legacy)  # type: ignore[arg-type]
+    await cov.CoverageStore(config).update(ORG, CONNECTOR,  # type: ignore[arg-type]
+                                           lambda _: dict.fromkeys((d.key for d in legacy), cov.INDEXED))
+    last = f"{CONNECTOR}/{1_000 + CHUNK_SIZE - 1}"
+    # A field added ahead places the old window's last key in chunk 2; the sync stops before it records coverage.
+    moved = await kit.register(config, ORG, [_field(1), *fields])  # type: ignore[arg-type]
+    assert next(d for d in moved.definitions if d.key == last).values_chunk == 2
+    again = await kit.register(config, ORG, [_field(1), *fields])  # type: ignore[arg-type]
+    assert last in again.carried
+    await kit.record_coverage(config, ORG, again.definitions, again.fetched.values(),  # type: ignore[arg-type]
+                              complete=True, log=LOG, carried=again.carried)
+    assert (await cov.CoverageStore(config).load(ORG, CONNECTOR))[last] == cov.BUILDING  # type: ignore[arg-type]
 
 
 def test_the_lifecycle_lines_carry_ids_and_counts_only(caplog: pytest.LogCaptureFixture) -> None:

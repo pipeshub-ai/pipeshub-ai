@@ -283,8 +283,9 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   over the records the sync wrote chunk 1 for, within a budget of rate-limit points (`MAX_VALUE_PASS_POINTS`, charged
   as the source bills: Jira takes one point a call and one an issue returned). The source stops the passes when its
   quota runs low or it refuses a call (`PassStopped`), and a background call is never retried, so the passes never
-  spend the quota the sync needs. A stop or a lost lease cancels it with the sync; a failure is logged once and the
-  next sync reads again. A chunk's keys move from `building` to `indexed` only when its pass finished over a complete
+  spend the quota the sync needs. A stop or a lost lease cancels it with the sync; a failure is logged once and is
+  not retried across syncs: a later sync reads the chunk again only for the records it writes chunk 1 for (those that
+  changed, or every one on a full sync). A chunk's keys move from `building` to `indexed` only when its pass finished over a complete
   sync's records, every id it asked for answered or documented gone, and a later sync's chunk-1 pass leaves them
   `indexed`. Jira Cloud is the first connector that runs them; it reads each page with bulkfetch, whose answer
   accounts for every id asked.

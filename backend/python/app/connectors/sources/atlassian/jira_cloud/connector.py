@@ -5043,7 +5043,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         one Jira could not return ("a retriable error or payload constraint") is in ``issueErrors``; one that "isn't
         found or that the user doesn't have permission to view" is in neither, its documented sign of being gone. So
         the page is done only when no id is left in ``issueErrors``, and a page that still has some after
-        ``VALUES_PASS_REASKS`` raises, leaving the chunk unfinished.
+        ``VALUES_PASS_REASKS`` raises, leaving the chunk unfinished. An issue stored here that Jira answers without
+        ``updated`` raises too: its values could not be stamped, so the chunk cannot finish. When the quota runs low
+        the ids left are not asked again: what was read is written and the stop leaves the chunk unfinished. Each
+        page is one HTTP call, never retried, so the budget counts every call made.
         https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-bulkfetch-post
         """
         by_field = {source_field_id(d): d for d in definitions}
@@ -5054,7 +5057,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             budget.before_call(1 + len(asked))
             response = await self._call_with_retry(
                 lambda ds: ds.bulk_fetch_issues(issueIdsOrKeys=asked, fields=fields),
-                ctx="reading a values pass page", retry_throttled=False,
+                ctx="reading a values pass page", max_attempts=1, retry_throttled=False,
             )
             if response.status in THROTTLED_STATUSES:
                 budget.charge(1)
@@ -5088,18 +5091,22 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 return [], None
             read, unanswered = await ask([str(i) for i in page])
             for _ in range(VALUES_PASS_REASKS):
-                if not unanswered:
+                if not unanswered or budget.stopped:
                     break
                 again, unanswered = await ask(sorted(unanswered, key=int))
                 read.update(again)
-            if unanswered:
+            if unanswered and not budget.stopped:
                 raise ValuesPageUnreadable(f"values pass page: {len(unanswered)} issue(s) unanswered")
             stored = await graph.get_records_by_connector_external_ids(self.connector_id, list(read))
             reads = []
             for external_id, issue_fields in read.items():
-                record, read_at = stored.get(external_id), self._parse_jira_timestamp(issue_fields.get("updated"))
-                if record is not None and read_at:
-                    reads.append(ChunkRead(record.id, issue_attributes(issue_fields, by_field), read_at))
+                record = stored.get(external_id)
+                if record is None:
+                    continue
+                read_at = self._parse_jira_timestamp(issue_fields.get("updated"))
+                if not read_at:
+                    raise ValuesPageUnreadable("values pass page: an issue came back without its version")
+                reads.append(ChunkRead(record.id, issue_attributes(issue_fields, by_field), read_at))
             return reads, following
 
         return fetch
