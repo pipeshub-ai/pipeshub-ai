@@ -543,11 +543,19 @@ async def test_a_reindexed_row_that_changed_writes_its_version_and_claims(
     assert [r.record_id for r in write.await_args.args[3]] == [fresh.id]
 
 
+async def _synced_catalog(config: InMemoryConfigService) -> None:
+    """The catalog a sync on another instance saved."""
+    sync, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    sync.config_service = config
+    await sync._load_property_definitions()
+
+
 async def test_a_fresh_instances_reindex_of_a_changed_row_writes_its_claims(
         writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """A reindex can run on an instance that never synced. Without the definitions the row saves its new version and
     no claims, so its values read as unknown until a later sync."""
-    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    connector, config = _connector([])
+    await _synced_catalog(config)
     stored, fresh = _reindexing(connector, monkeypatch)
     await connector.reindex_records([stored])
     assert connector._property_defs_read
@@ -556,30 +564,161 @@ async def test_a_fresh_instances_reindex_of_a_changed_row_writes_its_claims(
     assert [r.record_id for r in write.await_args.args[3]] == [fresh.id]
 
 
-async def test_a_reindex_whose_definitions_read_fails_writes_no_claims(
+async def test_a_reindex_reads_the_stored_catalog_and_never_saves_one(
         writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """As in the walk: the row stores only the version read, so its values read as unknown, never stale."""
-    connector, _ = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
-    stored, fresh = _reindexing(connector, monkeypatch)
+    """A reindex of one page must not save the connector's catalog: a definitions read it made before a sync saved a
+    newer schema would replace that schema. It reads what the last sync saved and reads no definitions from Notion."""
+    connector, config = _connector([_search_answer(world.DATA_SOURCES[:1])])
+    await _synced_catalog(config)
+    saved = AsyncMock()
+    monkeypatch.setattr(GenerationalCatalogStore, "save_scope", saved)
+    stored, _fresh = _reindexing(connector, monkeypatch)
     await connector.reindex_records([stored])
-    assert connector._get_fresh_datasource.return_value.search.await_count == 1, "the definitions were read"
-    assert not connector._property_defs_read
-    assert fresh.source_version == CAPPED and fresh.source_attributes == {}
-    connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
+    connector._get_fresh_datasource.return_value.search.assert_not_awaited()
+    saved.assert_not_awaited()
+    assert {d.key for d in connector._property_defs.definitions} == {
+        d.key for d in _kit().definitions(world.DEFINITIONS).definitions}
 
 
-@pytest.mark.parametrize("status", [401, 500])
-async def test_a_reindex_whose_definitions_search_is_refused_goes_on_without_them(
-        writing: None, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
-    """A reindex has no token refresh: a 401 on the definitions reads as unread, like a 500, and the records go on
-    as they did before the definitions were read here, instead of failing the whole reindex."""
-    connector, _ = _connector([SimpleNamespace(success=False, status_code=status, error="refused", data=None)])
+@pytest.mark.parametrize("catalog", ["none_saved", "unreadable"])
+async def test_a_reindex_without_a_readable_stored_catalog_writes_no_claims(
+        writing: None, monkeypatch: pytest.MonkeyPatch, catalog: str) -> None:
+    """As in the walk: the row stores only the version read, so its values read as unknown, never stale."""
+    connector, config = _connector([])
+    if catalog == "unreadable":
+        await _synced_catalog(config)
+        monkeypatch.setattr(GenerationalCatalogStore, "load_scope", AsyncMock(side_effect=RuntimeError("store down")))
     stored, fresh = _reindexing(connector, monkeypatch)
     await connector.reindex_records([stored])
     assert not connector._property_defs_read
     connector_module.save_synced_records.assert_awaited_once()
     assert fresh.source_version == CAPPED and fresh.source_attributes == {}
     connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
+
+
+def _stale_values(row: dict[str, Any]) -> dict[str, Any]:
+    """``row``'s values with one of them as an earlier read of the row left it."""
+    values = dict(_values(row))
+    values[next(iter(values))] = "stale"
+    return values
+
+
+def _unchanged_reindex(connector: NotionConnector, monkeypatch: pytest.MonkeyPatch, page: dict[str, Any],
+                       graph: _ClaimGraph, node: Callable[[WebpageRecord], dict[str, Any]]) -> WebpageRecord:
+    """A stored row Notion has not edited since (its last_edited_time is the stored one), its node, and a reindex."""
+    stored = _row_record(page, revision="2026-01-01T00:00:00.000Z")
+    stored.source_version = CAPPED
+    _reindexing(connector, monkeypatch)
+    connector._transform_to_webpage_record = AsyncMock(
+        return_value=_row_record(page, revision="2026-01-01T00:00:00.000Z"))
+    connector._get_fresh_datasource.return_value.retrieve_page = AsyncMock(return_value=SimpleNamespace(
+        success=True, error=None, data=SimpleNamespace(status=200, json=lambda: page)))
+    graph.nodes[stored.id] = node(stored)
+    _route_claims_to(connector, graph)
+    return stored
+
+
+async def test_a_reindex_writes_the_values_a_row_saved_without_them_still_owes(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reindex that saved a changed row while the catalog was unreadable stored its new version and no claims. The
+    next reindex finds the row unchanged; if it only queued it again, the values would read as unknown for good."""
+    connector, config = _connector([])
+    await _synced_catalog(config)
+    row = world.ROWS[0]
+    graph = _ClaimGraph({})
+    stored = _unchanged_reindex(connector, monkeypatch, row, graph, lambda r: {
+        **_claimed_node(r, _stale_values(row), version=EDITED), SOURCE_VERSION: CAPPED})
+    assert not chunk_is_current(graph.nodes[stored.id], 1)
+    await connector.reindex_records([stored])
+    node = graph.nodes[stored.id]
+    assert chunk_is_current(node, 1)
+    assert node[SOURCE_ATTRIBUTES] == encode_map(_values(row))
+    connector_module.save_synced_records.assert_not_awaited()
+    connector.data_entities_processor.reindex_existing_records.assert_awaited_once_with([stored])
+
+
+async def test_a_reindex_refreshes_a_value_changed_within_the_minute_of_the_last_read(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Notion rounds last_edited_time down to the minute, so a property changed in the minute of the last read leaves
+    the row reading as unchanged. The values just read replace the stored ones at the stored version."""
+    connector, config = _connector([])
+    await _synced_catalog(config)
+    row = world.ROWS[0]
+    graph = _ClaimGraph({})
+    stored = _unchanged_reindex(connector, monkeypatch, row, graph, lambda r: _claimed_node(r, _stale_values(row)))
+    await connector.reindex_records([stored])
+    node = graph.nodes[stored.id]
+    assert chunk_is_current(node, 1) and node[SOURCE_ATTRIBUTES] == encode_map(_values(row))
+
+
+async def test_a_reindex_leaves_an_unchanged_row_whose_stored_membership_is_another(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row moved between data sources without a new last_edited_time keeps its old parent until a sync saves it.
+    Values of the new data source written now would read as current on a record the graph files under the old one."""
+    connector, config = _connector([])
+    await _synced_catalog(config)
+    row = world.ROWS[0]
+    graph = _ClaimGraph({})
+    stored = _unchanged_reindex(connector, monkeypatch, row, graph, lambda r: _claimed_node(r, {"old": "value"}))
+    stored.parent_external_record_id = "another-data-source"
+    await connector.reindex_records([stored])
+    assert graph.nodes[stored.id][SOURCE_ATTRIBUTES] == encode_map({"old": "value"})
+
+
+async def test_a_page_moved_out_of_its_data_source_is_cleared_while_the_definitions_are_unread(writing: None) -> None:
+    """A clear needs no definitions. Skipped while they are unread, the former row keeps values current that it
+    no longer has, when its upsert writes the version its claims were stamped at."""
+    connector, _ = _connector([])
+    row = world.ROWS[0]
+    graph = _ClaimGraph({})
+    as_row = _row_record(row)
+    graph.nodes[as_row.id] = _claimed_node(as_row, _values(row))
+    moved_page = {**row, "parent": {"type": "workspace", "workspace": True}}
+    moved = _row_record(moved_page)
+    moved.id = as_row.id
+    still_row = _row_record(world.ROWS[1])
+    graph.nodes[still_row.id] = _claimed_node(still_row, _values(world.ROWS[1]))
+    assert not connector._property_defs_read
+    connector._set_row_values(moved, moved_page)
+    connector._set_row_values(still_row, world.ROWS[1])
+    _route_claims_to(connector, graph)
+    assert await connector._write_row_values([moved, still_row])
+    assert SOURCE_ATTRIBUTES not in graph.nodes[as_row.id] and chunk_is_current(graph.nodes[as_row.id], 1)
+    assert graph.nodes[still_row.id][SOURCE_ATTRIBUTES] == encode_map(_values(world.ROWS[1])), \
+        "a row's unread values are not written as none"
+
+
+async def test_a_failed_claim_write_answers_false(writing: None) -> None:
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    connector.data_entities_processor.data_store_provider.write_claim_chunk.side_effect = RuntimeError("down")
+    record = _row_record(world.ROWS[0])
+    connector._set_row_values(record, world.ROWS[0])
+    assert not await connector._write_row_values([record])
+
+
+async def test_a_walk_batch_whose_claims_were_not_written_holds_the_checkpoint(writing: None) -> None:
+    """Its rows are saved at a new version without claims, so their values read as unknown. An unedited row is read
+    again only from behind the checkpoint: moved past it, the values would stay unknown until the row is edited."""
+    from tests.unit.connectors.sources.test_notion_connector_sync_reconcile import (
+        _connector_with,
+        _page,
+        _search,
+    )
+
+    ds = MagicMock()
+    ds.search = AsyncMock(return_value=_search([_page("a", "2026-01-02T10:00:00.000Z"),
+                                                _page("b", "2026-01-01T10:00:00.000Z")]))
+    conn = _connector_with(ds)
+    conn._save_content_records = AsyncMock(return_value=False)
+    await conn._sync_objects_by_type("page")
+    conn.pages_sync_point.update_sync_point.assert_awaited_once()
+    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"last_sync_time": "2026-01-01T10:00:00.000Z"}
+
+    conn = _connector_with(ds)
+    conn._save_content_records = AsyncMock(return_value=True)
+    await conn._sync_objects_by_type("page")
+    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"last_sync_time": "2026-01-02T10:00:00.000Z"}
 
 
 async def test_a_reindex_keeps_the_definitions_a_sync_already_read(

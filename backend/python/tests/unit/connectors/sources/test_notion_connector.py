@@ -946,7 +946,7 @@ class TestNotionReindexKnowsTheBots:
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
         seen: list[set] = []
 
-        async def fetch(_record: object) -> None:
+        async def fetch(_record: object, *_: object) -> None:
             seen.append(set(connector._bot_user_ids))  # what the page's authorship would be judged by
 
         connector._check_and_fetch_updated_record = AsyncMock(side_effect=fetch)
