@@ -35,6 +35,7 @@ async def server() -> AsyncIterator[tuple[str, list[str]]]:
 def _plain_session(**kwargs: object) -> aiohttp.ClientSession:
     kwargs.pop("allow_private", None)
     kwargs.pop("operator_hosts", None)
+    kwargs.pop("operator_proxy", None)
     return aiohttp.ClientSession(**kwargs)
 
 
