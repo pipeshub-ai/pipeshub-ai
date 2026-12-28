@@ -119,6 +119,11 @@ async def test_eight_repositories_sync_at_once_each_with_its_own_bytes_and_nothi
     rig = await make_rig(tmp_path, {n: tree(120, prefix=f"r{n}f") for n in range(1, 9)})
     try:
         repos = rig.repos()[0]
+        # The cache is this account's before the eight start, as it is after any earlier sync. The very first claim runs a check
+        # that turns away whoever asks meanwhile (they use REST that once); the connector syncs one repository at a time.
+        settled = await repos.git._lease(repos.git.key_of(1))
+        assert settled is not None
+        settled.release()
         peak = [0]
         admit = repos.git.ledger.admit
 

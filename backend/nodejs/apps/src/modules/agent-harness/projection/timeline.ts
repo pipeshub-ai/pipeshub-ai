@@ -1,3 +1,4 @@
+import { typedQuestion } from '../../../libs/utils/thread-text';
 import { notApprovableOf } from '../domain/not-approvable';
 import type { NotApprovableReason } from '../contracts/generated/core/enums';
 import {
@@ -1160,7 +1161,7 @@ export class TimelineBuilder {
       }
       case 'x.pipeshub.goal.presented': {
         const goal = str(data['description']);
-        if (goal !== undefined) this.timeline.goal = goal;
+        if (goal !== undefined) this.timeline.goal = typedQuestion(goal);
         return;
       }
       case 'x.pipeshub.message.presented': {

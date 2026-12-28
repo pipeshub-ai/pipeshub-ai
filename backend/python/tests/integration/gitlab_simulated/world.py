@@ -34,6 +34,7 @@ from app.connectors.core.base.connector.stream_purpose import streaming_for_inde
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.source_accounts import graph_mode_key
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.gitlab import deleted_work_items as deletions
@@ -476,6 +477,11 @@ class World:
         connector.repos.dates.budget = virtual_call_budget()
         self.connector = connector
         return connector
+
+    async def keep_accounts_in_graph(self) -> None:
+        """Before the first sync: a grant that names a GitLab account is stored on the account's own node, not on its user."""
+        await self.start()
+        await self.config_service.set_config(graph_mode_key(self.connector_id), {"enabled": True})
 
     # ------------------------------------------------------------------ running
 

@@ -30,6 +30,7 @@ import contextlib
 import copy
 import datetime as dt
 import logging
+import random
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -51,6 +52,7 @@ from app.models.entities import (
     DealRecord,
     FileRecord,
     MailRecord,
+    MessageRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
@@ -63,7 +65,11 @@ from app.models.work_state import state_category_of
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
 from app.modules.retrieval.record_query import extensions, paging
-from app.modules.retrieval.record_query.engine import NO_PERSON_ID, run_record_query
+from app.modules.retrieval.record_query.engine import (
+    NO_PERSON_ID,
+    prune_walk,
+    run_record_query,
+)
 from app.modules.retrieval.record_query.evaluate import state_category
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
@@ -78,9 +84,11 @@ from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
     LINKED_PER_ROW,
+    WALK_PARENTS_PER_RECORD,
     CandidateKey,
     WalkEdge,
 )
+from app.services.graph_db.conditions import NOT_NULL, Cond
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils import clock
 from tests.integration.real_graph import (
@@ -1402,9 +1410,9 @@ async def test_iteration_ids_and_a_missing_value_query_alike_on_every_backend(se
     assert by_key["w1"]["ticket"]["iterationIds"] == ["cycle-s2", "cycle-s1"]
     assert by_key["w3"]["ticket"]["iterationIds"] is None
     assert by_key["w1"]["externalRecordId"] == g.rid("w1")
-    # w3 stores no ids and p1 is no ticket: unknown, as for every list field, never a miss.
-    assert await keys({"field": "iteration_id", "in": ["CYCLE-S1"]}, unknown={"iteration_id": 2}) == ["w1"]
-    assert await keys({"field": "iteration_id", "in": ["cycle-none"]}, unknown={"iteration_id": 2}) == []
+    # w3 stores no ids: unknown, as for every list field, never a miss. p1 is a project, for which none are kept.
+    assert await keys({"field": "iteration_id", "in": ["CYCLE-S1"]}, unknown={"iteration_id": 1}) == ["w1"]
+    assert await keys({"field": "iteration_id", "in": ["cycle-none"]}, unknown={"iteration_id": 1}) == []
     assert await keys({"field": "record_type", "in": ["issue"]}, {"field": "iteration_id", "missing": True}) == [
         "w4", "w3", "w2"]
     assert await keys({"field": "record_type", "in": ["issue"]},
@@ -2006,6 +2014,22 @@ async def test_the_walk_reaches_attachments_and_the_engine_drops_what_ann_cannot
     assert walked == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P"), ("Pca", "Pc")])
 
 
+async def test_a_walk_that_pushes_the_attachment_relation_alone_skips_children_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    g = seeded
+    await _seed_page_tree(g)
+    pushed = Pushdown(walk={"ids": [_drive_id(g, "P")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(CONTENT_RECORD_TYPES), "containment": ["ATTACHMENT"]})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    walked = sorted((e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk)
+    # The child page Pc, and the file attached below it, are reached only over PARENT_CHILD.
+    assert walked == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P")])
+
+
 async def _walk_rows(g: Graph, root: str) -> list[tuple[str, str]]:
     """The store's own walk statement from ``root``, one level, as the (child, parent) rows it returns."""
     from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
@@ -2042,6 +2066,116 @@ async def test_a_record_under_both_relations_is_one_walk_row_on_every_backend(se
     assert await _relations_between(g, "P", "Pa1") == ["ATTACHMENT", "PARENT_CHILD"]
     # Neo4j's level read and ArangoDB's parents read each return Pa1 once, not once per relation.
     assert await _walk_rows(g, "P") == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P")])
+
+
+def _held_alone(below: dict[str, set[str]], roots: tuple[str, ...], levels: int) -> dict[str, int]:
+    """The reference: what each of ``roots`` alone contains, ``levels`` down, together, each record at its lowest level."""
+    out: dict[str, int] = {}
+    for root in roots:
+        seen, frontier = {root}, {root}
+        for level in range(1, levels + 1):
+            frontier = set().union(*(below[r] for r in frontier)) - seen
+            seen |= frontier
+            out |= {r: min(level, out.get(r, level)) for r in frontier}
+    return out
+
+
+async def _walk_of(g: Graph, roots: tuple[str, ...], depth: int, cap: int) -> tuple[set[tuple[str, str]], bool]:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    pushed = Pushdown(walk={"ids": [_drive_id(g, r) for r in roots], "link_relations": [], "depth": depth,
+                            "record_types": sorted(CONTENT_RECORD_TYPES), "max_nodes": cap})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    return {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}, found.walk_capped
+
+
+@pytest.mark.parametrize("seed", range(6))
+async def test_a_walk_from_several_roots_over_both_relations_is_whole_or_says_it_was_cut_on_every_backend(
+    seeded: Graph, seed: int,
+) -> None:
+    """Generated trees (even seeds) and graphs with several parents and cycles (odd): each record a child, an attachment
+    or both. A record met twice, by two roots or over two relations, never costs another one its place unsaid."""
+    g, rng = seeded, random.Random(seed)
+    names = [f"G{i}" for i in range(12)]
+    pairs = {(names[rng.randrange(max(0, i - 4), i)], name) for i, name in enumerate(names) if i}
+    if seed % 2:
+        pairs |= {tuple(rng.sample(names, 2)) for _ in range(6)}
+    contains = [(p, c, rel) for p, c in sorted(pairs)
+                for rel in rng.choice([("PARENT_CHILD",), ("ATTACHMENT",), ("PARENT_CHILD", "ATTACHMENT")])]
+    below = {n: {c for p, c in pairs if p == n} for n in names}
+    await _seed_contained(g, dict.fromkeys(names, ("page", True)), contains)
+    for size in (2, 4):
+        roots = tuple(rng.sample(names, size))
+        for depth in (1, 3):
+            want = _held_alone(below, roots, depth)
+            holds = len(_held_alone(below, roots, depth + 1).keys() - set(roots))
+            for cap in {1, 2, 4, 7, max(size, holds), 100}:
+                walked, capped = await _walk_of(g, roots, depth, cap)
+                got = prune_walk(roots, [WalkEdge(c, p, "") for c, p in walked], frozenset(names), depth).levels
+                why = (roots, depth, cap, contains)
+                assert all(c in below[p] for c, p in walked) and len({c for c, _ in walked} - set(roots)) <= cap, why
+                assert got.keys() <= want.keys() and (capped or got == want), why
+                # A cap that just holds a tree one level down is not called cut for the records met twice.
+                assert not capped or cap < holds or (cap < 100 and (seed % 2 or depth > 1)), why
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_named_pages_count_their_attachments_as_each_does_alone_and_archived_ones_never_on_every_backend(
+    seeded: Graph,
+) -> None:
+    from app.modules.retrieval.record_query import policy
+
+    g = seeded
+    await _seed_page_tree(g)
+    R = C.RECORDS.value
+    link = {"from_collection": R, "to_collection": R, "createdAtTimestamp": 1, "relationshipType": "LINKED_TO"}
+    await g.graph.batch_create_edges([{**link, "from_id": _drive_id(g, "Pca"), "to_id": _drive_id(g, n)}
+                                      for n in ("Pa1", "Pa2", "Ph")], C.RECORD_LINKS.value)
+    archived = [_drive_id(g, n) for n in ("Pc", "Pa1")]
+    assert len(await g.graph.update_nodes_if(
+        R, {i: {"contentState": "archived"} for i in archived}, [Cond("recordName", NOT_NULL)])) == 2
+
+    async def below(*parents: str, **query: Any) -> Any:  # noqa: ANN401
+        return await _inside_where(g, [{"field": "parent", "in": [_drive_id(g, p) for p in parents]}], query=query)
+
+    counted = {"describe": ["content_state"]}
+    # Ph is closed to ann: as a parent it names nothing, and below P it is not counted.
+    for parents, want in ((("P",), {"Pa1", "Pa2", "Pc"}), (("Pc",), {"Pca"}),
+                          (("Pc", "Ph", "P"), {"Pa1", "Pa2", "Pc", "Pca"})):
+        every, result = await below(*parents, **counted)
+        assert (every, result.total, result.approximate) == (want, len(want), False), parents
+        shown, result = await below(*parents)
+        left_out = want & {"Pc", "Pa1"}
+        # Pc is archived: it is not counted, and what it holds still is.
+        assert (shown, result.total, result.archived_not_counted) == (want - left_out, len(want - left_out), len(left_out))
+
+    # Each pointer counts what the question it gives answers with: Pa2 alone, and with content_state named the others too.
+    for query, sub_items, linked in (({}, 1, 1), (counted, 3, 2)):
+        ids, result = await _inside_where(g, [{"linked_to": {"ids": [_drive_id(g, "P")]}}], query=query)
+        assert ids == set()
+        assert policy.LINKED_ZERO_GUARD.format(record_id=_drive_id(g, "P"), n=sub_items) in result.notes
+        _, result = await _inside_where(g, [{"inside": {"id": _drive_id(g, "Pca")}}], query=query)
+        assert policy.INSIDE_ZERO_GUARD.format(record_id=_drive_id(g, "Pca"), n=linked) in result.notes
+        ids, _ = await _inside_where(g, [{"linked_to": {"ids": [_drive_id(g, "Pca")]}}], query=query)
+        assert len(ids) == linked
+
+
+@pytest.mark.parametrize("others", [WALK_PARENTS_PER_RECORD - 1, WALK_PARENTS_PER_RECORD])
+async def test_a_record_with_more_parents_than_a_store_reads_is_found_or_the_walk_says_it_was_cut_on_every_backend(
+    seeded: Graph, others: int,
+) -> None:
+    """Each parent over both relations, which is one parent. Neo4j walks down and reads no parents."""
+    g = seeded
+    outside = [f"N{i}" for i in range(others)]
+    root = "Z"
+    await _seed_contained(g, dict.fromkeys([*outside, root, "X"], ("page", True)),
+                          [(p, "X", relation) for p in (*outside, root) for relation in ("PARENT_CHILD", "ATTACHMENT")])
+    walked, capped = await _walk_of(g, (root,), 1, 100)
+    assert capped is (others == WALK_PARENTS_PER_RECORD and not isinstance(g.graph, Neo4jProvider))
+    assert walked == {("X", root)} or (capped and not walked)
 
 
 # Every file under its carrier over both relations, and Qd under Q and under Qc: a diamond.
@@ -2625,21 +2759,25 @@ async def _seed_line(g: Graph) -> None:
                              ticket=_ticket("OPEN", f"Status {i}", "HIGH", labels=["line"]))
         for i, m in enumerate(months)
     }
-    await g.graph.batch_upsert_records([_record(g, name, spec) for name, spec in specs.items()])
+    await _add_to_jira(g, [_record(g, name, spec) for name, spec in specs.items()], {n for n, spec in specs.items() if spec.readable})
+
+
+async def _add_to_jira(g: Graph, added: list[Record], readable: set[str]) -> None:
+    """Records in the "jira" group, those named in ``readable`` open to ann."""
+    await g.graph.batch_upsert_records(added)
 
     def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
         return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
                 "createdAtTimestamp": 1, **attrs}
 
     records, groups, group = C.RECORDS.value, C.RECORD_GROUPS.value, g.gid("jira")
-    held = [edge(g.rid(name), records, group, groups) for name in specs]
+    held = [edge(r.id, records, group, groups) for r in added]
     await g.graph.batch_create_edges(
-        [edge(group, groups, g.rid(name), records, relationshipType="PARENT_CHILD") for name in specs], C.NODE_RELATIONS.value)
+        [edge(group, groups, r.id, records, relationshipType="PARENT_CHILD") for r in added], C.NODE_RELATIONS.value)
     await g.graph.batch_create_edges(held, C.BELONGS_TO.value)
     await g.graph.batch_create_edges(held, C.INHERIT_PERMISSIONS.value)
     await g.graph.batch_create_edges([
-        edge(g.nid("ann"), C.USERS.value, g.rid(name), records, type="USER", role="READER")
-        for name, spec in specs.items() if spec.readable
+        edge(g.nid("ann"), C.USERS.value, g.rid(name), records, type="USER", role="READER") for name in sorted(readable)
     ], C.PERMISSION.value)
 
 
@@ -2655,11 +2793,10 @@ async def test_the_latest_months_and_the_groups_not_shown_on_every_backend(seede
         return await run_record_query(g.graph, _context(g), query, window=7, deadline_seconds=120)
 
     months = [f"{2024 + n // 12}-{n % 12 + 1:02d}" for n in range(24)]
-    # The statuses rule out the other tickets, which were stored before labels were: the condition on the label alone
-    # cannot judge those.
-    line_only: dict[str, Any] = {"field": "labels", "in": ["line"]}
-    where = [line_only, {"field": "source_status", "in": [f"Status {i}" for i in range(29)]}]
+    where = [{"field": "labels", "in": ["line"]}]
     line = await run({"month": "created"}, latest=True)
+    # We keep no labels of files and deals, so nothing about them is open and the number of groups is exact.
+    assert (line.unknown, line.never_carried) == ({}, {"labels": 5})
     assert [(grp.key, grp.count) for grp in line.groups] == [(m, 1) for m in months[4:]]
     assert (line.total, line.other.count, line.other_groups, line.other_groups_at_least) == (27, 6, 4, False)
     assert [(grp.label, grp.count) for grp in line.unassigned] == [("(no created)", 1)]
@@ -2671,13 +2808,76 @@ async def test_the_latest_months_and_the_groups_not_shown_on_every_backend(seede
     by_status = await run({"field": "source_status"})
     assert (len(by_status.groups), by_status.other_groups, by_status.other_groups_at_least) == (20, 7, False)
 
-    where = [line_only]
-    unjudged = await run({"field": "source_status"})
-    assert set(unjudged.unknown) == {"labels"}
-    assert (unjudged.total, unjudged.other_groups, unjudged.other_groups_at_least) == (27, 7, True)
-
     # Among the other records are files that classification has not finished: each may yet name an organisation.
     by_organisation = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "group_by": {"organization": True}, "limit": 0,
     }), people_and_companies=True)
     assert (by_organisation.other_groups, by_organisation.other_groups_at_least) == (0, True)
+
+
+# ---------------------------------------------------------------- every match is told, and those not judged are counted once
+
+
+async def test_a_grouping_tells_the_matches_that_are_no_tickets_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+
+    async def run(context: EntityAccessContext, **query: Any) -> Any:  # noqa: ANN401
+        return await run_record_query(
+            g.graph, context, RecordQuery.model_validate({"limit": 0, **query}), window=2, deadline_seconds=120)
+
+    def told(result: Any) -> dict[str, int]:  # noqa: ANN401
+        assert sum(grp.count for grp in [*result.groups, *result.unassigned]) == result.total
+        return {grp.label: grp.count for grp in result.unassigned}
+
+    # We keep no state category of the four files, the deal's outcome is not read as one; t3 is a ticket without a status.
+    by_category = await run(_context(g), group_by={"field": "state_category"})
+    assert (by_category.total, told(by_category)) == (9, {
+        "no state category: status '(no status)'": 1, "(no state_category kept)": 4,
+        "unknown (state_category not stored or not read)": 1})
+    # Four tickets and a project: w1 alone is filed under a component, and we keep none of the project.
+    by_component = await run(_work_context(g), group_by={"field": "component"})
+    assert (by_component.total, told(by_component)) == (5, {"(no component)": 3, "(no component kept)": 1})
+
+    # We keep neither list for a project: outside the condition, and nothing about it is open.
+    neither = [{"any_of": [{"field": "component", "in": ["none-such"]}, {"field": "release", "in": ["none-such"]}]}]
+    result = await run(_work_context(g), where=neither)
+    assert (result.total, result.unknown, result.unjudged) == (0, {}, 0)
+    assert result.never_carried == {"component": 1, "release": 1}
+
+
+async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+
+    def of(name: str) -> dict[str, Any]:
+        return {"id": g.rid(name), "org_id": g.org, "external_record_id": g.rid(name), "record_name": name, "origin": OriginTypes.CONNECTOR,
+                "connector_name": JIRA, "connector_id": g.app(JIRA), "version": 1, "source_created_at": 1, "source_updated_at": 1,
+                "extraction_status": ProgressStatus.COMPLETED.value, "indexing_status": ProgressStatus.COMPLETED.value,
+                "record_group_id": g.gid("jira")}
+
+    await _add_to_jira(g, [
+        TicketRecord(**of("task"), record_type=RecordType.TASK, status="DONE", labels=["line"], state_category="done"),
+        TicketRecord(**of("other"), record_type=RecordType.TICKET, status="OPEN", labels=["else"], state_category="open"),
+        MailRecord(**of("mail"), record_type=RecordType.MAIL, label_ids=["line"]),
+        PullRequestRecord(**of("pull"), record_type=RecordType.PULL_REQUEST, status="OPEN", labels=["line"], state_category="open"),
+        CommentRecord(**of("comment"), record_type=RecordType.COMMENT, author_source_id="a", resolution_status="resolved"),
+        WebpageRecord(**of("page"), record_type=RecordType.CONFLUENCE_PAGE),
+        MessageRecord(**of("message"), record_type=RecordType.MESSAGE),
+    ], {"task", "other", "mail", "pull", "comment", "page", "message"})
+
+    async def told(*where: dict[str, Any]) -> tuple[Any, ...]:
+        r = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": list(where), "limit": 0}),
+                                   window=4, deadline_seconds=120)
+        return r.total, r.unknown, r.unjudged, r.never_carried
+
+    labelled, done = {"field": "labels", "in": ["line"]}, {"field": "state_category", "in": ["done"]}
+    # We keep no labels of the files, the page, the message, the comment and the deal; those of the mail and of the pull
+    # request are not read. The negation takes in the tickets alone, four of which have an empty list.
+    assert await told(labelled) == (1, {"labels": 2}, 2, {"labels": 8})
+    assert await told({"not": labelled}) == (5, {"labels": 2}, 2, {"labels": 8})
+    # The deal, the comment and a ticket without a status may have a state that is not known.
+    assert await told(done) == (1, {"state_category": 3}, 3, {"state_category": 7})
+    # The store prunes by a condition at the top and by none inside an any_of: it drops no record told in these counts.
+    for cond in (labelled, done):
+        assert await told(cond) == await told({"any_of": [cond, cond]})
+    files = {"field": "record_type", "in": ["FILE", "CONFLUENCE_PAGE"]}
+    assert await told(labelled, files) == (0, {}, 0, {"labels": 5})

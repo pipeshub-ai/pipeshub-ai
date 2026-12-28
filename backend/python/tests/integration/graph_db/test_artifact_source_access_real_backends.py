@@ -104,3 +104,15 @@ async def test_a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_n
 
 async def test_a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world: cases.SourceWorld) -> None:
     await cases.a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world, partial(_owner_read_fails, world))
+
+
+async def test_of_several_files_of_a_name_the_one_written_to_last_is_taken(world: cases.SourceWorld) -> None:
+    await cases.of_several_files_of_a_name_the_one_written_to_last_is_taken(world)
+
+
+async def test_a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world: cases.SourceWorld) -> None:
+    await cases.a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world)
+
+
+async def test_a_file_is_found_by_name_with_one_read_a_hundred(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.a_file_is_found_by_name_with_one_read_a_hundred(world, monkeypatch)

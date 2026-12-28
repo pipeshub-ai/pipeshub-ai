@@ -1297,7 +1297,7 @@ class TestJiraCloudSyncOrder:
             JiraConnector, data_source=MagicMock(), config_service=MagicMock(),
             _authenticated_jira_email="admin@corp.com", _authenticated_jira_account_id="acc-admin",
             _deactivated_account_ids=set(), _shown_inactive_ids=set(), _user_listing=None,
-            _user_read_unfinished=False, _listed_account_ids={"acc-1"},
+            _user_read_unfinished=False, _app_roles_forbidden=False, _listed_account_ids={"acc-1"},
         )
         conn.scope = ConnectorScope.TEAM.value
         conn.drop_authenticator_link_if_listed = step("drop")

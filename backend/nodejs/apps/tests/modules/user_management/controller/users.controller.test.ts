@@ -4247,7 +4247,17 @@ describe('UserController', () => {
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
-      expect(error.message).to.equal('Invalid emails are found');
+      expect(error.message).to.equal('Invalid emails are found: number 1 in the list');
+    });
+
+    it('says which entries to correct, the first ten, without naming an address', async () => {
+      req.body = { emails: ['valid@test.com', ...Array.from({ length: 12 }, (_, i) => `wrong${i}`)] };
+
+      await controller.addManyUsers(req, res, next);
+
+      expect(next.firstCall.args[0].message).to.equal(
+        'Invalid emails are found: number 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 2 more in the list',
+      );
     });
 
   });
@@ -4994,6 +5004,7 @@ describe('UserController', () => {
 
   describe('addManyUsers - restored accounts flow', () => {
     it('should handle mix of new and restored users', async () => {
+      sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       req.body = {
         emails: ['existing@test.com', 'deleted@test.com', 'new@test.com'],
         groupIds: ['group1'],
@@ -5011,8 +5022,8 @@ describe('UserController', () => {
       const deletedUser = { _id: 'du1', email: 'deleted@test.com', isDeleted: true };
 
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([existingUser, deletedUser] as any)
-        .onSecondCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
+        .resolves([existingUser, deletedUser] as any)
+        .onThirdCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
 
       sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(Users, 'create').resolves([{
@@ -5027,12 +5038,11 @@ describe('UserController', () => {
 
       await controller.addManyUsers(req, res, next);
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true;
-        for (const call of mockMailService.sendMail.getCalls()) {
-          expect(call.args[0].deliverAsync).to.equal(true);
-          expect(JSON.stringify(call.args[0].templateData)).to.not.include('token=');
-        }
+      expect(next.firstCall?.args[0]).to.equal(undefined);
+      expect(res.status.calledWith(200)).to.be.true;
+      for (const call of mockMailService.sendMail.getCalls()) {
+        expect(call.args[0].deliverAsync).to.equal(true);
+        expect(JSON.stringify(call.args[0].templateData)).to.not.include('token=');
       }
     });
 
@@ -5042,8 +5052,8 @@ describe('UserController', () => {
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
       const deletedUser = { _id: 'du1', email: 'deleted@test.com', isDeleted: true };
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([deletedUser] as any)
-        .onSecondCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
+        .resolves([deletedUser] as any)
+        .onThirdCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
       const order: string[] = [];
       const record = sinon.stub(UserActivities, 'insertMany').callsFake((async () => {
         order.push('restore recorded');
@@ -5078,8 +5088,8 @@ describe('UserController', () => {
         { _id: 'du2', email: 'other@test.com', isDeleted: true },
       ];
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves(removed as any)
-        .onSecondCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
+        .resolves(removed as any)
+        .onThirdCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(Users, 'create').resolves([] as any);
@@ -5131,8 +5141,8 @@ describe('UserController', () => {
           _id: n, email: `${n}@test.com`, isDeleted: true, purge: { heirUserId: heir, handedOverProjects: [n], restoredAt: 7 },
         }));
         sinon.stub(Users, 'find')
-          .onFirstCall().resolves(removed as any)
-          .onSecondCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
+          .resolves(removed as any)
+          .onThirdCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
         sinon.stub(UserActivities, 'insertMany').resolves([] as any);
         sinon.stub(Users, 'updateMany').resolves({} as any);
         sinon.stub(Users, 'create').resolves([] as any);
@@ -5647,8 +5657,8 @@ describe('UserController', () => {
       };
 
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([deletedUser, pendingUser] as any)
-        .onSecondCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
+        .resolves([deletedUser, pendingUser] as any)
+        .onThirdCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
 
       const updateManyStub = sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(Users, 'create').resolves([] as any);
@@ -5696,13 +5706,13 @@ describe('UserController', () => {
 
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org', shortName: 'TO' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: deletedId,
           email: 'deleted@test.com',
           isDeleted: true,
           hasLoggedIn: false,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: deletedId,
           email: 'deleted@test.com',
           isDeleted: false,
@@ -8266,12 +8276,12 @@ describe('UserController', () => {
 
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: '' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: new mongoose.Types.ObjectId(),
           email: 'restored@test.com',
           isDeleted: true,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: new mongoose.Types.ObjectId(),
           email: 'restored@test.com',
           isDeleted: false,
@@ -8291,11 +8301,7 @@ describe('UserController', () => {
       await controller.addManyUsers(req, res, next);
 
       expect(mockMailService.sendMail.firstCall.args[0].templateData.rejoin).to.equal(true);
-      if (!next.called) {
-        expect(res.status.calledWith(502)).to.be.true;
-        const response = res.json.firstCall.args[0];
-        expect(response.message).to.include('Error sending mail');
-      }
+      expect(next.firstCall.args[0]).to.include({ statusCode: 502 });
     });
 
     it('should return the specific error code when mail fails for restored users with password disabled', async () => {
@@ -8309,12 +8315,12 @@ describe('UserController', () => {
 
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: 'C' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: new mongoose.Types.ObjectId(),
           email: 'restored@test.com',
           isDeleted: true,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: new mongoose.Types.ObjectId(),
           email: 'restored@test.com',
           isDeleted: false,
@@ -8333,11 +8339,8 @@ describe('UserController', () => {
 
       await controller.addManyUsers(req, res, next);
 
-      if (!next.called) {
-        expect(res.status.calledWith(503)).to.be.true;
-        const response = res.json.firstCall.args[0];
-        expect(response.message).to.include('Error sending mail');
-      }
+      expect(mockMailService.sendMail.calledOnce).to.equal(true);
+      expect(next.firstCall.args[0]).to.include({ statusCode: 503 });
     });
 
     it('should skip restored user without email', async () => {
@@ -8352,12 +8355,12 @@ describe('UserController', () => {
       const validId = new mongoose.Types.ObjectId();
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: validId,
           email: 'valid@test.com',
           isDeleted: true,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: validId,
           email: undefined, // Missing email for restored user
           isDeleted: false,
@@ -8370,9 +8373,8 @@ describe('UserController', () => {
       await controller.addManyUsers(req, res, next);
 
       // Should not throw, should skip the user without email
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true;
-      }
+      expect(next.firstCall?.args[0]).to.equal(undefined);
+      expect(res.status.calledWith(200)).to.be.true;
     });
   });
 
@@ -8517,12 +8519,12 @@ describe('UserController', () => {
 
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: new mongoose.Types.ObjectId(),
           email: 'restored@test.com',
           isDeleted: true,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: null, // Missing _id
           email: 'restored@test.com',
           isDeleted: false,
@@ -8562,12 +8564,12 @@ describe('UserController', () => {
       const userId = new mongoose.Types.ObjectId();
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: userId,
           email: 'restored@test.com',
           isDeleted: true,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: userId,
           email: 'restored@test.com',
           isDeleted: false,
@@ -8979,7 +8981,7 @@ describe('UserController', () => {
       expect(await threadCpuMsAsync(() => controller.addManyUsers(req, res, next))).to.be.lessThan(1000);
 
       expect(next.calledOnce).to.be.true;
-      expect(next.firstCall.args[0].message).to.equal('Invalid emails are found');
+      expect(next.firstCall.args[0].message).to.equal('Invalid emails are found: number 1 in the list');
     });
   });
 

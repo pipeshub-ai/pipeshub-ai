@@ -201,6 +201,7 @@ from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
     response_language,
 )
+from app.services.graph_db.common.grant_locks import LOCK_COLLECTIONS
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENGINE_PROFILE_FIELD,
@@ -411,6 +412,8 @@ class ChatQuery(BaseModel):
     historyLabel: dict[str, Any] | None = None
     # The records the answers in it used (`recordIds`) and whether they are all named (`complete`); absent, not known.
     sourcesGiven: dict[str, Any] | None = None
+    # The turn is given none of the chat's earlier turns, though it has some: nor is it told of their files (`told_files`).
+    thisRunFilesOnly: bool = False
     # What the asker brought with this question: the ids of what they named with @ and of the files they attached.
     askerSources: list[str] | None = None
     quickMode: bool = False
@@ -1539,7 +1542,7 @@ async def clone_agent_template(request: Request, template_id: str) -> JSONRespon
         cloned_template_id = None
         transaction_id = await graph_provider.begin_transaction(
             read=[CollectionNames.AGENT_TEMPLATES.value],
-            write=[CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value],
+            write=[CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value, *LOCK_COLLECTIONS],
         )
         try:
             cloned_template_id = await graph_provider.clone_agent_template(template_id, transaction=transaction_id)
@@ -2206,8 +2209,8 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
     definition, discarding unpublished changes, and then published as the next version. History only grows, and
     runs that recorded a later version still name what they ran.
 
-    The draft is written first and published only once written, from the draft as it reads back, so the live
-    version never moves ahead of the draft and a later save cannot bring discarded edits back. A failure part-way
+    The draft is written first and the chosen version published only once it is written, so the live version
+    never moves ahead of the draft and a later save cannot bring discarded edits back. A failure part-way
     leaves the live version as it was; the rollback rewrites whole sections, so trying again finishes it."""
     try:
         services, user_context = await _agent_access(request, agent_id, edit=True)
@@ -2234,11 +2237,13 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
                 status_code=500,
                 detail="The rollback did not finish and the live version is unchanged. Try again.",
             ) from e
-        rewritten = await get_agent_or_503(graph, agent_id, org_key)
-        if not rewritten:
+        if not await get_agent_or_503(graph, agent_id, org_key):
             raise AgentNotFoundError(agent_id)
+        # The version chosen, not the draft read back: another editor's save landing in between stays their
+        # unpublished draft instead of being published in this caller's name.
+        chosen = {k: v for k, v in definition.items() if k != REPLACED_SKILLS_FIELD}
         published, created = await store.publish(
-            org_key, agent_id, rewritten,
+            org_key, agent_id, chosen,
             published_by=user_context["userId"], note=note,
             source=VersionSource.ROLLBACK, rolled_back_from=version,
         )
@@ -2615,7 +2620,9 @@ async def get_agent_run_definition(
             mcp_enabled=mcp_enabled,
             web_search_provider=_parse_web_search(agent.get("webSearch")),
         )
-        definition = definition.model_copy(update={"owner": owner})
+        definition = definition.model_copy(
+            update={"owner": owner, "owner_published": owner is not None and pinned.published_by == owner}
+        )
         definition = await with_offered_skills(
             definition, graph_provider, org_key, viewers, enabled=await _skills_on(config_service),
             replaced=agent.get(REPLACED_SKILLS_FIELD) or (),
@@ -3163,6 +3170,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
                 CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                 CollectionNames.TOOLSET_HAS_TOOL.value,
                 CollectionNames.PERMISSION.value,
+                *LOCK_COLLECTIONS,
             ],
         )
 
@@ -4188,6 +4196,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "previous_conversations": previous_conversations,
                     "historyLabel": chat_query.historyLabel,
                     "sourcesGiven": chat_query.sourcesGiven,
+                    "thisRunFilesOnly": chat_query.thisRunFilesOnly,
                     "askerSources": chat_query.askerSources,
                     "quickMode": chat_query.quickMode,
                     "chatMode": chat_query.chatMode,

@@ -27,6 +27,8 @@ export interface LicenseNotice {
     keyDate: string;
     keyEnded: boolean;
   } | null;
+  /** Set when the last key and its grace have ended and none has replaced it: paid features are off. */
+  ended: { keyDate: string } | null;
   permissionSync: boolean;
   notForProduction: boolean;
   connectors: {

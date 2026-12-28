@@ -1,0 +1,65 @@
+name: Stop closed PR checks
+
+# Stops the checks nobody needs once a pull request is closed.
+# - Closed without a merge: every check that has not finished.
+# - Merged: only the ones still waiting for an approval. The rest run to the end, because unit-test and
+#   others do not run on a push to main: after an early merge they are the first sign that main broke.
+# Only what started while the pull request was open counts, not a re-run after the close. Nothing is cancelled if
+# the pull request was reopened, or if another one from the same branch is open or was merged in that time: a run
+# does not say which pull request it belongs to.
+# A fork's token cannot cancel runs, so its checks are left alone.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  stop:
+    name: Stop checks of the closed pull request
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Cancel the runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CREATED_AT: ${{ github.event.pull_request.created_at }}
+          CLOSED_AT: ${{ github.event.pull_request.closed_at }}
+          MERGED: ${{ github.event.pull_request.merged }}
+        run: |
+          set -euo pipefail
+          in_use="$(gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/pulls" -f state=all -F per_page=100 \
+            -f head="${GITHUB_REPOSITORY_OWNER}:${BRANCH}" --jq '.[] | select(.state == "open"
+              or ((.merged_at // "") >= env.CREATED_AT and ((.number | tostring) != env.PR_NUMBER or env.MERGED != "true")))
+              | .number')"
+          if [ -n "$in_use" ]; then
+            echo "The branch has another or a reopened pull request; its checks are left alone."
+            exit 0
+          fi
+          unneeded='select(.head_repository.full_name == env.GITHUB_REPOSITORY and (.id | tostring) != env.GITHUB_RUN_ID
+            and .created_at >= env.CREATED_AT and .run_started_at <= env.CLOSED_AT
+            and (.status == "waiting" or (env.MERGED != "true" and .status != "completed"))) | .id'
+          # Every run is listed before the first cancel, so a failed listing cancels nothing.
+          ids="$(gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/actions/runs" -f branch="$BRANCH" \
+            -f event=pull_request -f created="${CREATED_AT}..${CLOSED_AT}" -F per_page=100 --jq ".workflow_runs[] | ${unneeded}")"
+          for id in $ids; do
+            # Asked again right before the cancel: an approval or a re-run may have started it since. GitHub cannot
+            # cancel on a condition, so one given in the moment between is still lost; the run can be started again.
+            if ! still="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}" --jq "$unneeded")"; then
+              echo "::warning::Run ${id} could not be read, so it was not cancelled."
+            elif [ -z "$still" ]; then
+              echo "Run ${id} finished or was started since the listing; it is left alone."
+            elif gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/cancel" > /dev/null; then
+              echo "Cancelled run ${id}"
+            else
+              echo "::notice::Run ${id} was not cancelled; it may have just finished."
+            fi
+          done

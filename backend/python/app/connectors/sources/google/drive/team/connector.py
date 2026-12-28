@@ -3917,7 +3917,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         )
         # Everyone who may open it, listed or not: a cut user listing leaves some of them out of the people asked. The
         # members of another organization's drive too: the holders are read through eight folders at most.
-        may_open = {(u.email or "").lower() for u in holders} | await self._foreign_drive_members(record.external_record_group_id)
+        named = {(u.email or "").lower() for u in holders}
+        may_open = named | await self._foreign_drive_members(record.external_record_group_id)
         holder_emails = may_open & await self._synced_user_emails()
         audiences: list[str] = []
         for group in groups:
@@ -3934,6 +3935,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 )
                 return True
             holder_emails |= members
+            named |= members
             may_open |= self._group_people.get(group.source_user_group_id) or set()
 
         by_email = {u.email.lower(): u for u in self.synced_users if u.email}
@@ -3943,16 +3945,20 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 return True
         # Everyone in an audience has the same access, so a few of them answer for all: "not found" for one of them
         # says its share is gone. Picked at random, so no fixed few decide every time; never kept only because the
-        # audience is large, which would keep its grant for good.
+        # audience is large, which would keep its grant for good. A drive's stored member no grant names is asked again
+        # when nobody else is left to ask: refused by their own settings, they say nothing about the audience.
         synced = await self._synced_user_emails()
         unanswered: list[str] = []
         for group_id in dict.fromkeys(audiences):
             # The people it always holds first; then those it holds by Google's answer (another domain a share
             # with this one reaches), when they run out.
             asked: list[AppUser] = []
-            for people in self._audience_people(group_id):
-                pool = [others[e] for e in people if e in synced and e in others and e not in holder_emails]
-                asked += secrets.SystemRandom().sample(pool, min(AUDIENCE_PROBES - len(asked), len(pool)))
+            for already in (holder_emails, named):
+                if asked:
+                    break
+                for people in self._audience_people(group_id):
+                    pool = [others[e] for e in people if e in synced and e in others and e not in already]
+                    asked += secrets.SystemRandom().sample(pool, min(AUDIENCE_PROBES - len(asked), len(pool)))
             refused = False
             for other in asked:
                 answer = await self._audience_member_can_open(record, other, owner_sources)
@@ -7300,7 +7306,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         impersonation fallback loop) can tell a real impersonation apart from a
         failed one and correctly try the next candidate.
         """
-        self.logger.debug(f"Using user impersonation for user: {user_email}")
+        self.logger.debug("Using user impersonation")
         user_drive_client = await GoogleClient.build_from_services(
             service_name="drive",
             logger=self.logger,
@@ -7310,7 +7316,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             user_email=user_email,  # Impersonate this user
             connector_instance_id=self.connector_id
         )
-        self.logger.debug(f"User-specific client created for {user_email}")
+        self.logger.debug("User-specific client created")
         return user_drive_client.get_client()
 
     async def _get_drive_service_for_user(self, user_email: Optional[str] = None) -> object:
@@ -7395,7 +7401,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if not is_delegation_error(e):
                     raise
                 self.logger.warning(
-                    f"Domain-wide delegation not authorized for {email}; trying next impersonation candidate"
+                    "Domain-wide delegation not authorized for this user; trying next impersonation candidate",
+                    extra={"target_user_id": user.user_id},
                 )
                 continue
 
@@ -7467,7 +7474,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 lambda service: self._get_file_metadata_from_drive(file_id, service),
             )
             if resolved_email:
-                self.logger.debug(f"Streaming Drive file {file_id} as {resolved_email}")
+                self.logger.debug(f"Streaming Drive file {file_id} as an impersonated user")
             if (
                 self.drive_data_source
                 and drive_service is self.drive_data_source.client

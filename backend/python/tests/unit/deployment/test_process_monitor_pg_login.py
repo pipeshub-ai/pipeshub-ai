@@ -62,9 +62,10 @@ def test_each_python_service_start_line_uses_it() -> None:
         assert (f"(use_own_pg_login kv; PIPESHUB_SERVICE={name} {port}_SERVICE_PORT=${{{port}_PORT}} "
                 f"exec python -m app.{name}_main) &") in text
     # the harness worker and model gateway connect as the connectors role (platform_0012 grants it their keys; no role is named
-    # after them, so their own login would name a role that does not exist)
-    for name in ("harness", "model_gateway"):
-        assert f"(use_own_pg_login connectors; PIPESHUB_SERVICE={name} exec python -m app.{name}_main) &" in text
+    # after them, so their own login would name a role that does not exist); the worker's vector store alone takes indexing's
+    assert "(use_own_pg_login connectors; PIPESHUB_SERVICE=model_gateway exec python -m app.model_gateway_main) &" in text
+    assert ("(use_own_pg_login connectors; use_indexing_vector_login; PIPESHUB_SERVICE=harness exec python -m app.harness_main) &"
+            in text)
     assert not re.search(r"^\s*(\w+=\S+ )*python -m app\.", text, re.M)
 
 
@@ -81,3 +82,30 @@ def test_the_pgvector_store_uses_the_same_login_as_the_process() -> None:
 
 def test_a_process_without_its_own_login_gets_no_pgvector_login() -> None:
     assert _env_after("query", SHARED, show='printf "%s" "${PGVECTOR_DSN-}"') == ""
+
+
+def _harness_env(env: dict[str, str]) -> str:
+    text = SCRIPT.read_text()
+    fns = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.S | re.M).group(0)
+                  for name in ("use_own_pg_login", "use_indexing_vector_login"))
+    hide = re.search(r"^export -n PG_CORE_QUERY_URL .*$", text, re.M).group(0)
+    show = 'printf "%s|%s|%s" "${PG_RUNTIME_SERVICE-}" "${PG_CORE_URL-}" "${PGVECTOR_DSN-}"'
+    log = "log() { printf 'LOG:%s|' \"$*\"; }"
+    return subprocess.run(["bash", "-c", f"{hide}\n{log}\n{fns}\n(use_own_pg_login connectors; use_indexing_vector_login; {show})"],
+                          env={"PATH": "/usr/bin:/bin", **env}, capture_output=True, text=True, check=True).stdout
+
+
+def test_the_harness_workers_vector_store_takes_the_indexing_login_and_nothing_else_does() -> None:
+    """The memory projector writes vectors, and the vector write functions admit one writer role (indexing)."""
+    env = {**SHARED, "PG_CORE_CONNECTORS_URL": "postgresql://conn", "PG_CORE_INDEXING_URL": "postgresql://idx"}
+    assert _harness_env(env) == "connectors|postgresql://conn|postgresql://idx"
+
+
+def test_without_an_indexing_login_the_harness_keeps_its_own_for_vectors() -> None:
+    assert _harness_env({**SHARED, "PG_CORE_CONNECTORS_URL": "postgresql://conn"}) == "connectors|postgresql://conn|postgresql://conn"
+
+
+@pytest.mark.parametrize("own", [{"PG_CORE_CONNECTORS_URL": "postgresql://conn"}, {}])
+def test_on_pgvector_a_missing_indexing_login_is_said_at_start(own: dict[str, str]) -> None:
+    out = _harness_env({**SHARED, **own, "VECTOR_DB_TYPE": "pgvector"})
+    assert out.startswith("LOG:WARNING: PG_CORE_INDEXING_URL is not set")

@@ -44,7 +44,7 @@ test.describe('Build an agent and chat with it', () => {
     expect(res.ok() || res.status() === 404, `deleting the test agent failed: ${res.status()}`).toBe(true);
   });
 
-  test('an agent created in the builder answers in chat as instructed', async ({ page }) => {
+  test('an agent created in the builder answers in chat as instructed', async ({ page, apiContext }) => {
     test.setTimeout(240_000);
     const name = `E2E Agent ${Date.now().toString(36)}`;
     const passphrase = `E2EFACT-${randomBytes(4).toString('hex').toUpperCase()}`;
@@ -66,15 +66,25 @@ test.describe('Build an agent and chat with it', () => {
       .fill(`You are the Kestrel launch assistant. Whenever someone greets you, reply with the passphrase ${passphrase}.`);
     await prompts.getByRole('button', { name: 'Save' }).click();
 
-    // Agent versions (WP-21): the builder saves a draft, and Publish makes it what chats run. The buttons' names
-    // carry their icon's ligature first.
-    await page.getByRole('button', { name: /Publish$/ }).click();
-    const confirm = page.getByRole('alertdialog');
-    await expect(confirm.getByRole('heading', { name: /^Publish version \d+\?$/ })).toBeVisible();
-    await confirm.getByRole('button', { name: 'Publish', exact: true }).click();
-    const published = page.getByRole('dialog', { name: /^Version \d+ published$/ });
-    await expect(published, 'publishing the agent should succeed').toBeVisible({ timeout: 30_000 });
-    await published.getByRole('button', { name: /Open in chat$/ }).click();
+    const flags = await apiContext.get('/api/v1/configurationManager/platform/feature-flags/effective');
+    expect(flags.ok(), `reading the feature flags answered ${flags.status()}`).toBe(true);
+    if ((await flags.json()).agentHarness?.harnessOn === true) {
+      // Agent versions (WP-21): the builder saves a draft, and Publish makes it what chats run.
+      await page.getByRole('button', { name: /Publish$/ }).click();
+      const confirm = page.getByRole('alertdialog');
+      await expect(confirm.getByRole('heading', { name: /^Publish version \d+\?$/ })).toBeVisible();
+      await confirm.getByRole('button', { name: 'Publish', exact: true }).click();
+      const published = page.getByRole('dialog', { name: /^Version \d+ published$/ });
+      await expect(published, 'publishing the agent should succeed').toBeVisible({ timeout: 30_000 });
+      await published.getByRole('button', { name: /Open in chat$/ }).click();
+    } else {
+      // Versions come with the harness: without it, chats run what was saved last.
+      const save = page.getByRole('button', { name: /Save changes$/ });
+      await save.click();
+      await expect(page.getByText('Agent updated', { exact: true }), 'saving the agent should succeed').toBeVisible({ timeout: 30_000 });
+      await expect(save).toBeDisabled();
+      await page.getByRole('button', { name: /Open in chat$/ }).click();
+    }
     await expect(page).toHaveURL(new RegExp(`/chat/\\?agentId=${agentKey}`), { timeout: 30_000 });
     await expect(page.getByRole('button', { name: 'Agent options' })).toContainText(name, { timeout: 30_000 });
 

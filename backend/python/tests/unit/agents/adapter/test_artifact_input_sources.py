@@ -293,6 +293,20 @@ def test_a_turn_after_one_of_unknown_sources_makes_a_file_of_unknown_sources(
     assert request_sources(context) == (frozenset() if known else None)
 
 
+@pytest.mark.parametrize(
+    ("told", "known"),
+    [
+        ({"sources_given": {"recordIds": ["rec-A"], "complete": False}}, None),
+        ({"sources_given": {"recordIds": ["rec-A"], "complete": True}}, {"rec-A"}),
+        ({"history_label": {"complete": False, "sources": []}}, None),
+        ({"history_label": {"complete": True, "sources": []}}, set()),
+        ({}, set()),
+    ],
+)
+def test_what_a_turn_was_given_counts_where_no_earlier_turn_was_sent(world: _World, told: dict[str, Any], known: set[str] | None) -> None:
+    assert request_sources(world.turn(previous_conversations=[], **told)) == known
+
+
 async def test_a_report_of_an_earlier_answer_opens_and_closes_with_what_that_answer_used(world: _World) -> None:
     """No tool is called for "make a report of that": the answer it repeats says where it came from."""
     context = world.turn(

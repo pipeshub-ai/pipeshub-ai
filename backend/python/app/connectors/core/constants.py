@@ -155,6 +155,8 @@ class ConnectorStateKeys:
     USER_LINK_STARTED_AT = "userLinkStartedAtTimestamp"
     LAST_SYNC_OUTCOME = "lastSyncOutcome"
     LAST_SYNC_SUMMARY = "lastSyncSummary"
+    # In the summary of a run that found a source nobody has sent anything to yet: its first sync is not over.
+    NOTHING_SENT_YET = "nothingSentYet"
     # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
