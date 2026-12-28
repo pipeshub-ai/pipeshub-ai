@@ -19,6 +19,7 @@ export interface UserData {
   firstName?: string;
   lastName?: string;
   designation?: string;
+  personalInstructions?: string;
   email?: string;
   hasLoggedIn: boolean;
   isDeleted: boolean;
@@ -80,6 +81,16 @@ export const ProfileApi = {
       ...(payload.designation !== undefined ? { designation: payload.designation } : {}),
       ...(payload.role !== undefined ? { isAdmin: payload.role === 'admin' } : {}),
     });
+  },
+
+  /** PATCH /api/v1/users/{userId}/personal-instructions: the caller's own; an empty text removes them. Answers the saved text. */
+  async updatePersonalInstructions(userId: string, personalInstructions: string): Promise<string> {
+    const { data } = await apiClient.patch<{ personalInstructions: string }>(
+      `${USERS_URL}/${userId}/personal-instructions`,
+      { personalInstructions },
+      { suppressErrorToast: true },
+    );
+    return data.personalInstructions ?? '';
   },
 
   /** GET /api/v1/users/dp — download current user's avatar (resolved from JWT) */

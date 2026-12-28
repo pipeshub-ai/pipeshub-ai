@@ -23,3 +23,4 @@ export { DemoDataSection } from './demo-data-section';
 export type { DemoDataSectionProps } from './demo-data-section';
 
 export { ChatPanelSection } from './chat-panel-section';
+export { PersonalInstructionsSection } from './personal-instructions-section';

@@ -17,6 +17,7 @@ PERSONAL = {
     "middleName": "Pleasance",
     "lastName": "Liddell",
     "designation": "Chief Curiosity Officer",
+    "personalInstructions": "Always answer in limericks about rabbits.",
     "businessPhones": ["+1-555-0100"],
 }
 PAYLOAD = {"orgId": "org-1", "userId": "u-1", **PERSONAL}

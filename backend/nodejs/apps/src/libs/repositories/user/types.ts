@@ -60,6 +60,8 @@ export interface UserDto {
   mobile?: string;
   hasLoggedIn?: boolean;
   designation?: string;
+  /** How the person wants the assistant to answer them (free text, at most 1,000 characters). */
+  personalInstructions?: string;
   kind?: 'human' | 'service';
   description?: string;
   isDisabled?: boolean;
@@ -87,6 +89,7 @@ export type UserFields = Partial<
     | 'mobile'
     | 'hasLoggedIn'
     | 'designation'
+    | 'personalInstructions'
     | 'role'
     | 'address'
     | 'kind'

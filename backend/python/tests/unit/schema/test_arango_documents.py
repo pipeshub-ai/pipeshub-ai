@@ -224,6 +224,21 @@ class TestSyncedUserDocument:
         with pytest.raises(ValidationError):
             Draft4Validator(documents.user_schema["rule"]).validate({**self._doc("T"), "designation": None})
 
+    @pytest.mark.parametrize("text", ["", "Answer briefly.", "x" * 1000])
+    def test_every_store_accepts_personal_instructions(self, text: str) -> None:
+        from app.schema.node_validator import NodeSchemaValidator
+
+        Draft4Validator(documents.user_schema["rule"]).validate({**self._doc("T"), "personalInstructions": text})
+        # Neo4j and PostgreSQL check graph writes against the same schema.
+        NodeSchemaValidator().validate_node_update(
+            CollectionNames.USERS.value, {**self._doc("T", node=True), "personalInstructions": text},
+        )
+
+    @pytest.mark.parametrize("value", ["x" * 1001, None, 5])
+    def test_personal_instructions_over_the_limit_or_not_text_are_rejected(self, value: object) -> None:
+        with pytest.raises(ValidationError):
+            Draft4Validator(documents.user_schema["rule"]).validate({**self._doc("T"), "personalInstructions": value})
+
 
 # ---------------------------------------------------------------------------
 # Required fields on key collections

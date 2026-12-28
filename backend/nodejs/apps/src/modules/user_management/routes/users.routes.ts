@@ -249,6 +249,16 @@ const updateUserDesignationValidationSchema = z.object({
   headers: z.object({}),
 });
 
+const updateUserPersonalInstructionsValidationSchema = z.object({
+  // An empty text removes them.
+  body: z
+    .object({ personalInstructions: z.string().trim().max(1000) })
+    .strict(),
+  query: z.object({}),
+  params: UserIdUrlParams,
+  headers: z.object({}),
+});
+
 const updateUserEmailValidationSchema = z.object({
   body: updateEmailBody,
   query: z.object({}),
@@ -870,6 +880,28 @@ export function createUserRouter(container: Container) {
       try {
         const userController = container.get<UserController>('UserController');
         await userController.updateDesignation(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // A person's own instructions for the assistant; nobody else's, admins included.
+  router.patch(
+    '/:id/personal-instructions',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.USER_WRITE),
+    ValidationMiddleware.validate(
+      updateUserPersonalInstructionsValidationSchema,
+    ),
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const userController = container.get<UserController>('UserController');
+        await userController.updatePersonalInstructions(req, res, next);
       } catch (error) {
         next(error);
       }

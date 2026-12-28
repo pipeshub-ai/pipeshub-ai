@@ -124,6 +124,11 @@ export const users: CollectionMapping = {
       readAbsentAs: true,
     },
     { col: 'designation', path: 'designation', type: 'text' },
+    {
+      col: 'personal_instructions',
+      path: 'personalInstructions',
+      type: 'text',
+    },
     { col: 'kind', path: 'kind', type: 'text', readAbsentAs: 'human' },
     { col: 'description', path: 'description', type: 'text' },
     {
