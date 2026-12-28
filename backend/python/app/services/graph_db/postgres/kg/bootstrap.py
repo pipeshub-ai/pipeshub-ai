@@ -33,11 +33,11 @@ STAMP_PAGES = 20             # stamping pages (2,000 records each) per connector
 BATCHES = 20                 # copy batches per connector and pass: a larger connector is copied over several passes, and the other orgs get their turn in between
 CONNECTORS_AT_ONCE = 4       # connectors of an org whose turns run at the same time, each in units of its own under its own lock: one's stamping runs beside another's copy
 
-# The connectors of the org that are not enforced at this code's epoch with a verified copy.
+# The connectors of the org that are not enforced at this code's epoch with a verified copy, but for one that is being deleted.
 CANDIDATES = """/* pipeshub:kg.bootstrap_candidates */ SELECT a.id FROM graph.nodes a
     LEFT JOIN kg.node_keys k ON k.org_id = a.org_id AND k.coll = 1 AND k.id = a.id
     LEFT JOIN kg.projection_state s ON s.org_id = k.org_id AND s.app_sk = k.sk
-    WHERE a.org_id = $1 AND a.coll = 'apps'
+    WHERE a.org_id = $1 AND a.coll = 'apps' AND a.doc->>'status' IS DISTINCT FROM 'DELETING'
       AND NOT (coalesce(s.mode, 'legacy') = 'enforce' AND s.code_epoch = $2 AND s.verified_at IS NOT NULL)
     ORDER BY a.id"""
 

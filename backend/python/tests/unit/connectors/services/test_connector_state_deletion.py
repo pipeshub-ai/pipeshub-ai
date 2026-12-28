@@ -5,6 +5,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
+from app.connectors.core.base.content_cache.source_choice import (
+    LEDGER_TYPES,
+    ledger_key,
+)
+from app.connectors.core.base.content_cache.types import RepoKey
 from app.connectors.services.storage_release import delete_connector_credentials
 from app.connectors.sources.slack.individual.connector import SlackIndividualConnector
 from app.connectors.sources.slack.team.connector import SlackConnector
@@ -42,6 +49,17 @@ async def test_slack_pending_threads_go_with_the_connector() -> None:
     assert await delete_connector_credentials(MagicMock(), config, "c1") is True
     # A connector whose id only starts with the deleted one's keeps its keys.
     assert config.kv == other
+
+
+@pytest.mark.parametrize("connector_type", LEDGER_TYPES)
+async def test_the_calls_a_git_connector_still_owes_go_with_it(connector_type: str) -> None:
+    """Filed by connector type and account, so its own directory does not name them."""
+    def owed(connector_id: str, account: str = "acme/bot") -> str:
+        return ledger_key(account, RepoKey("o1", connector_id, "group/repo"), connector_type)
+
+    config = Config(dict.fromkeys([owed("c1"), owed("c1", "another"), owed("c10")], {"snapshot": 3, "persisted": True}))
+    assert await delete_connector_credentials(MagicMock(), config, "c1") is True
+    assert list(config.kv) == [owed("c10")]
 
 
 async def test_a_pending_thread_key_the_store_keeps_is_reported() -> None:

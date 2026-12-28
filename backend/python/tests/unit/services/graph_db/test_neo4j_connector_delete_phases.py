@@ -309,17 +309,25 @@ MEMORY_CODES = [
 ]
 
 
-def _memory_bound_provider(fits: int, code: str = MEMORY_CODES[0], heavy: str | None = None) -> tuple[Neo4jProvider, list[int], set[str]]:
-    """A server that refuses a delete of more than ``fits`` nodes, or of any that includes ``heavy``."""
+def _memory_bound_provider(
+    fits: int, code: str = MEMORY_CODES[0], heavy: str | None = None, links: float = 0,
+) -> tuple[Neo4jProvider, list[int], set[str]]:
+    """A server that refuses a delete of more than ``fits`` nodes, or of any that includes ``heavy`` while it has ``links``."""
     p = Neo4jProvider.__new__(Neo4jProvider)
     p.logger = MagicMock()
     sizes: list[int] = []
     gone: set[str] = set()
 
     async def execute(_query: str, *, parameters: dict, txn_id: str | None = None) -> list[dict]:
+        nonlocal links
         keys = parameters["keys"]
+        if "links" in parameters:
+            assert keys == [heavy], "only a node that does not fit alone loses its links first"
+            cut = min(links, parameters["links"])
+            links -= cut
+            return [{"deleted": cut}]
         sizes.append(len(keys))
-        if len(keys) > fits or heavy in keys:
+        if len(keys) > fits or (heavy in keys and links):
             raise Neo4jError._hydrate_neo4j(code=code, message="memory limit reached")
         gone.update(keys)
         return [{"deleted_count": len(keys)}]
@@ -350,22 +358,37 @@ async def test_a_batch_refused_for_memory_is_split_until_it_fits(code: str) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_single_node_refused_for_memory_fails_its_batch_and_everything_else_goes() -> None:
-    """A retry would meet the same node first again, so what shares its batch must not wait for it."""
-    p, sizes, gone = _memory_bound_provider(fits=4, heavy="r0")
+async def test_a_single_node_refused_for_memory_loses_its_links_first() -> None:
+    """A group with 60,000 members: no batch size makes its delete fit. Before, every attempt ended at that node."""
+    p, sizes, gone = _memory_bound_provider(fits=4, heavy="r0", links=60_000)
     keys = [f"r{i}" for i in range(8)]
 
-    assert await p._delete_nodes_by_keys("txn", keys, "records", 4, retry_conflicts=True) == (7, 1)
-    assert sizes == [4, 2, 1, 1, 2, 4] and gone == set(keys) - {"r0"}
+    assert await p._delete_nodes_by_keys("txn", keys, "groups", 4, retry_conflicts=True) == (8, 0)
+    assert sizes == [4, 2, 1, 1, 1, 2, 4] and gone == set(keys)
+    p.logger.error.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_a_server_with_no_memory_at_all_is_not_asked_for_every_node() -> None:
+async def test_a_single_node_still_refused_is_the_only_one_of_its_batch_that_stays(no_wait) -> None:
+    p, sizes, gone = _memory_bound_provider(fits=4, heavy="r0", links=float("inf"))
+    p._unlink = AsyncMock()
+    keys = [f"r{i}" for i in range(8)]
+
+    assert await p._delete_nodes_by_keys("txn", keys, "records", 4, retry_conflicts=True) == (7, 1)
+    p._unlink.assert_awaited_once()
+    assert sizes == [4, 2, *[1] * (CASCADE_ATTEMPTS + 1), 1, 2, 4] and gone == set(keys) - {"r0"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("links_refused", [False, True], ids=["the nodes are refused", "their links are refused too"])
+async def test_a_server_with_no_memory_left_is_waited_for_once_and_not_asked_for_every_node(no_wait, links_refused: bool) -> None:
     p, sizes, gone = _memory_bound_provider(fits=0)
+    p._unlink = AsyncMock(side_effect=Neo4jError._hydrate_neo4j(code=MEMORY_CODES[0], message="limit") if links_refused else None)
     keys = [f"r{i}" for i in range(500)]
 
     assert await p._delete_nodes_by_keys("txn", keys, "records", retry_conflicts=True) == (0, 1)
-    assert gone == set() and sizes.count(1) == 10 and len(sizes) < 40
+    assert no_wait.await_count == CASCADE_ATTEMPTS - 1 and len(sizes) < 50 and not gone
+    assert 10 <= p._unlink.await_count < 10 + CASCADE_ATTEMPTS
 
 
 @pytest.mark.asyncio
