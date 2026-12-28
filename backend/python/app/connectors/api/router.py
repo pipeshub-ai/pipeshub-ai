@@ -10570,6 +10570,13 @@ async def _build_and_store_connector(
         if is_custom_source(connector_doc):
             # There is no outside system whose connection this proved, so nothing is recorded: a reader who may not
             # change the source opens its stored content too.
+            if for_file_read:
+                try:      # what closed the source meanwhile found nothing in memory to drop
+                    _refuse_file_read(await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value), caller_org_id)
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        await dispose_connector(connector)
+                    raise
             container.connectors_map[connector_id] = connector
             return connector
         # The connection test passed: any revoked credentials were replaced, so they no longer hide its records. Recorded
