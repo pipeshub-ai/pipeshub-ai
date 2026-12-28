@@ -708,9 +708,16 @@ class LocalStorageAdapter implements StorageServiceInterface {
    * a link that stays inside the mount could still carry a write into another organisation's folder. Null when a
    * folder is missing and `create` is false.
    */
-  private async uploadPath(storageKey: string, create: boolean): Promise<string | null> {
+  private async uploadPath(
+    storageKey: string,
+    create: boolean,
+  ): Promise<string | null> {
     const segments = storageKey.split('/');
-    if (segments.some((s) => s === '' || s === '.' || s === '..' || /[\\\0]/.test(s))) {
+    if (
+      segments.some(
+        (s) => s === '' || s === '.' || s === '..' || /[\\\0]/.test(s),
+      )
+    ) {
       throw new StorageValidationError('Invalid document path');
     }
     await this.ensureReady();
@@ -746,9 +753,11 @@ class LocalStorageAdapter implements StorageServiceInterface {
     );
     try {
       const target = await this.uploadPath(storageKey, true);
-      if (target === null) throw new StorageNotFoundError('Local folder not found');
+      if (target === null)
+        throw new StorageNotFoundError('Local folder not found');
       const disk = await fs.statfs(path.dirname(target));
-      if (disk.bavail * disk.bsize - limits.size < limits.minFreeBytes) return 'no_space';
+      if (disk.bavail * disk.bsize - limits.size < limits.minFreeBytes)
+        return 'no_space';
       staged = path.join(path.dirname(target), `.${randomUUID()}.tmp`);
       const hash = createHash('sha256');
       let written = 0;
@@ -775,9 +784,12 @@ class LocalStorageAdapter implements StorageServiceInterface {
     } catch (error) {
       if (Date.now() >= limits.notAfter) return 'expired';
       if (error instanceof StorageError) throw error;
-      throw new StorageUploadError('Failed to write an upload to local storage', {
-        ...vendorFailure(error),
-      });
+      throw new StorageUploadError(
+        'Failed to write an upload to local storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
     } finally {
       clearTimeout(expiry);
       if (staged !== undefined) await fs.rm(staged, { force: true });
@@ -785,12 +797,17 @@ class LocalStorageAdapter implements StorageServiceInterface {
   }
 
   /** The file at a key, opened without following a symlink; null when there is none. */
-  private async openUpload(storageKey: string): Promise<{ handle: FileHandle; size: number } | null> {
+  private async openUpload(
+    storageKey: string,
+  ): Promise<{ handle: FileHandle; size: number } | null> {
     const target = await this.uploadPath(storageKey, false);
     if (target === null) return null;
     let handle: FileHandle;
     try {
-      handle = await fs.open(target, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      handle = await fs.open(
+        target,
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW,
+      );
     } catch (error) {
       if ((error as { code?: string }).code === 'ENOENT') return null;
       throw readFailure('Failed to read an uploaded file', error);
@@ -807,17 +824,29 @@ class LocalStorageAdapter implements StorageServiceInterface {
     return file?.size ?? null;
   }
 
-  async inspectUpload(storageKey: string, headBytes: number, maxBytes: number): Promise<UploadContent | null> {
+  async inspectUpload(
+    storageKey: string,
+    headBytes: number,
+    maxBytes: number,
+  ): Promise<UploadContent | null> {
     const file = await this.openUpload(storageKey);
     if (file === null) return null;
     try {
-      return await readContent(file.handle.createReadStream({ autoClose: false }), headBytes, maxBytes);
+      return await readContent(
+        file.handle.createReadStream({ autoClose: false }),
+        headBytes,
+        maxBytes,
+      );
     } finally {
       await file.handle.close();
     }
   }
 
-  async promoteUpload(sourceKey: string, destinationKey: string, _contentType: string): Promise<string> {
+  async promoteUpload(
+    sourceKey: string,
+    destinationKey: string,
+    _contentType: string,
+  ): Promise<string> {
     try {
       const from = await this.uploadPath(sourceKey, false);
       const to = await this.uploadPath(destinationKey, true);
@@ -847,7 +876,10 @@ class LocalStorageAdapter implements StorageServiceInterface {
         await fs.rm(path.join(folder, name), { force: true });
       }
     }
-    await this.removeEmptyFoldersAbove(target, await fs.realpath(this.mountPath));
+    await this.removeEmptyFoldersAbove(
+      target,
+      await fs.realpath(this.mountPath),
+    );
   }
 
   async writeObject(storageKey: string, data: Buffer): Promise<void> {
