@@ -75,7 +75,7 @@ class Engine2(BaseModel):
         Literal['engine_profile_untrusted', 'engine_image_missing'] | None,
         Field(
             alias='reasonCode',
-            description="Why this engine fails the images check, so a client need not infer it from the picker (which leaves out an ACP engine whose image is missing). engine_profile_untrusted: its profile is signed by no key this deployment trusts (the broker's enginesUntrusted), whether or not its image is there, since trust comes first. engine_image_missing: its profile is trusted and the server has no image for it (enginesUnavailable). Present only on the images check, while the engine's state there is action_needed and not waiting on engine_sandbox; absent otherwise, and from a Node older than it.",
+            description="Why this engine fails the images check, so a client need not infer it from the picker (which leaves out an ACP engine whose image is missing). engine_profile_untrusted: its profile is signed by no key this deployment trusts (the broker's enginesUntrusted), whether or not its image is there, since trust comes first. engine_image_missing: the broker reports the engine unrunnable here (enginesUnavailable) and not for its profile's signature: its image is neither on the server nor pullable, or is not the image the release pins a digest for, or (an ACP engine) no profile for it is installed. Present only on the images check, while the engine's state there is action_needed and not waiting on engine_sandbox; absent otherwise, and from a Node older than it.",
         ),
     ] = None
 

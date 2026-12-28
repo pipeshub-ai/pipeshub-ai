@@ -1771,6 +1771,15 @@ run_install --doctor
 contains "a checkout pinning another version than the app runs gets no build command" "$(doctor_lines)" \
 " – ACP engine images not built by this installer: acp-goose → the checkout pins other images than the app runs for acp-goose: check out the release the app runs, then build them (see $GUIDE#acp-engines-on-a-source-build)"
 lacks "and no command" "$OUT" "engine-build.sh acp-goose"
+checkout_list="$ROOT/backend/python/harness_engines/allowlist.json"
+cp "$checkout_list" "$STATE/checkout-allowlist.json"
+printf '{"engines": null}' >"$checkout_list"
+run_install --doctor
+eq "a checkout allowlist of another shape: the doctor still exits 0" "$RC" "0"
+contains "and still gives the readiness, with the guide line" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → the checkout pins other images than the app runs for acp-goose"
+contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
+mv "$STATE/checkout-allowlist.json" "$checkout_list"
 pin_goose 1.0.0
 RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="registry.example/pxh/")
 run_install --doctor

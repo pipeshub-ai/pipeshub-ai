@@ -3745,26 +3745,32 @@ try:
     ready_engines = ", ".join(clean(kind) for kind in setup["readyEngines"])
 except (ValueError, KeyError, TypeError):
     sys.exit(5)
+# An allowlist of another shape (engines null, not a list, entries that are not objects) reads as no list at all.
+def engines_of(data):
+    engines = data.get("engines") if isinstance(data, dict) else None
+    return [e for e in engines if isinstance(e, dict)] if isinstance(engines, list) else None
 def pins_of(engines):
     pins = {}
     for entry in engines:
-        if isinstance(entry, dict):
-            pins.setdefault(entry.get("kind"), []).append(json.dumps(entry, sort_keys=True, separators=(",", ":")))
+        pins.setdefault(entry.get("kind"), []).append(json.dumps(entry, sort_keys=True, separators=(",", ":")))
     return pins
 versions, run_images, run_pins = {}, {}, {}
 try:
     with open(allowlist) as handle:
-        engines = json.load(handle).get("engines", [])
+        engines = engines_of(json.load(handle)) or []
     for entry in engines:
         versions.setdefault(entry.get("kind"), entry.get("version"))
         run_images.setdefault(entry.get("kind"), entry.get("image"))
     run_pins = pins_of(engines)
-except (OSError, ValueError, AttributeError):
+except (OSError, ValueError):
     pass
-try:
-    checkout_pins = pins_of(json.loads(checkout).get("engines", [])) if checkout != "-" else None
-except (ValueError, AttributeError):
-    checkout_pins = None
+checkout_pins = None
+if checkout != "-":
+    try:
+        found = engines_of(json.loads(checkout))
+    except ValueError:
+        found = None
+    checkout_pins = None if found is None else pins_of(found)
 views = {e.get("kind"): e for e in (answer.get("engines") or []) if isinstance(e, dict)}
 def fix(check):
     found = check.get("fix") or {}
