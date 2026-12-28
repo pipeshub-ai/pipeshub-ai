@@ -740,6 +740,8 @@ On EKS, for a release that `deploy.sh` or `install.sh` installed, use `FLAGS=(--
 later). The scripts also set values that are in no file, and `values-eks.yaml` alone would undo
 `values-eks-single-az.yaml`, which keeps the load balancer internal. The two `qdrant.image` values then stay stored:
 clear them after the last step with `--set qdrant.image.tag=null --set qdrant.image.digest=null` on the next upgrade.
+If you kept the app stopped with `replicaCount=0`, that stays stored as well: set `replicaCount` to your usual number in
+that upgrade, and check that the app pods start.
 
 Otherwise use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
 so settings this chart added are missing (Helm 3.14+ has `--reset-then-reuse-values`, which keeps them). After the

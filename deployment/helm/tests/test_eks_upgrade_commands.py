@@ -191,6 +191,23 @@ class EksUpgrades(unittest.TestCase):
                               check=False, env={**self.env, "NAMESPACE": NAMESPACE, "PIPESHUB_HOST": HOST})
         return done, seen.read_text(encoding="utf-8").split("\0")[:-1]
 
+    def upgrade_args(self, code: str) -> list[str]:
+        """The arguments a documented block gives to helm, without running it."""
+        done = subprocess.run(["bash", "-c", "helm() { printf '%s\\0' \"$@\"; }\n" + code], capture_output=True, text=True,
+                              timeout=60, check=True, env={**self.env, "NAMESPACE": NAMESPACE, "PIPESHUB_HOST": HOST})
+        return done.stdout.split("\0")[:-1]
+
+    @staticmethod
+    def named(args: list[str]) -> dict[str, str]:
+        """What --set and --set-string name, as paths of `flat`, with the value given."""
+        found = {}
+        for flag, given in zip(args, args[1:]):
+            if flag in ("--set", "--set-string"):
+                key, value = given.split("=", 1)
+                key = re.sub(r"\[(\d+)\]", r".\1", key)
+                found["/" + "/".join(p.replace("\\.", ".") for p in re.split(r"(?<!\\)\.", key))] = value
+        return found
+
     INSTALLS = {
         "new cluster": (CHART / PRESET,),
         "existing cluster": (CHART / PRESET, CHART / SINGLE_AZ),
@@ -198,7 +215,8 @@ class EksUpgrades(unittest.TestCase):
 
     def test_the_guides_upgrades_change_only_what_they_name(self) -> None:
         commands = upgrades(GUIDE)
-        self.assertGreaterEqual(len(commands), 2, "at least the connector host and the new version")
+        for key in ("/ingress/hosts/1/host", "/config/connectorPublicBackend", "/image/tag", "/config/sandboxDockerImage"):
+            self.assertTrue(any(key in self.named(self.upgrade_args(code)) for code in commands), key)
         for install, presets in self.INSTALLS.items():
             for own in ((), (self.tmp / "own.yaml",)):
                 extra = {} if own else {"inbound-cidrs": "203.0.113.0/24"}
@@ -210,12 +228,11 @@ class EksUpgrades(unittest.TestCase):
                         after = flat(json.loads(done.stdout)["config"])
                         changed = {k for k in before.keys() | after.keys()
                                    if before.get(k, "absent") != after.get(k, "absent")}
-                        named = set()
-                        for flag, value in zip(args, args[1:]):
-                            if flag in ("--set", "--set-string"):
-                                key = re.sub(r"\[(\d+)\]", r".\1", value.split("=", 1)[0])
-                                named.add("/" + "/".join(p.replace("\\.", ".") for p in re.split(r"(?<!\\)\.", key)))
-                        self.assertEqual(changed - named, set())
+                        named = self.named(args)
+                        self.assertEqual(changed - named.keys(), set())
+                        self.assertTrue(named)
+                        for key, value in named.items():
+                            self.assertEqual(str(after.get(key)), value, key)
                         scheme = self.ingress(json.loads(done.stdout))["metadata"]["annotations"][ALB + "scheme"]
                         self.assertEqual(scheme, "internal" if "existing" in install else "internet-facing")
         self.assertEqual(self.api.writes, [])
@@ -238,6 +255,9 @@ class EksUpgrades(unittest.TestCase):
             with self.subTest(kept=kept):
                 self.installed(*self.INSTALLS["existing cluster"], **kept)
                 self.assert_refused(self.OLD)
+        # The same groups in another order are not a choice either.
+        self.installed(*self.INSTALLS["existing cluster"], **{"security-groups": "sg-1\\,sg-2"})
+        self.assert_refused(self.OLD + self.annotate(security_groups="sg-2\\, sg-1"))
         # Ranges have no effect beside the security groups the internal load balancer already had.
         self.assert_refused(self.OLD + self.annotate(inbound_cidrs="203.0.113.0/24"))
 
@@ -254,14 +274,19 @@ class EksUpgrades(unittest.TestCase):
         nginx = {**internal, "metadata": {**internal["metadata"], "annotations": {
             k: v for k, v in internal["metadata"]["annotations"].items() if not k.startswith(ALB)}},
             "spec": {**internal["spec"], "ingressClassName": "nginx"}}
-        for name, live, chosen in (("ranges", internal, {"inbound_cidrs": "203.0.113.0/24"}),
-                                   ("everyone", internal, {"inbound_cidrs": "0.0.0.0/0"}),
-                                   ("security groups", internal, {"security_groups": "sg-1"}),
-                                   ("already public", public, {}), ("no Ingress yet", None, {}),
-                                   ("another controller", nginx, {})):
+        cases = (
+            ("ranges", internal, {"inbound_cidrs": "203.0.113.0/24"}, ""),
+            ("everyone", internal, {"inbound_cidrs": "0.0.0.0/0"}, ""),
+            ("security groups", internal, {"security_groups": "sg-1"}, ""),
+            ("already public", public, {}, ""),
+            ("no Ingress yet", None, {}, ""),
+            ("from another controller", nginx, {}, ""),
+            ("with another controller", nginx, {}, " --set ingress.className=nginx"),
+        )
+        for name, live, chosen, args in cases:
             with self.subTest(name):
                 self.api.ingress = live
-                done, _ = self.upgrade(self.OLD + self.annotate(**chosen))
+                done, _ = self.upgrade(self.OLD + self.annotate(**chosen) + args)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn("internet-facing", json.dumps(self.ingress(json.loads(done.stdout))))
 

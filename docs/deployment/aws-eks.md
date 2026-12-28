@@ -624,7 +624,9 @@ During onboarding, on the Storage step, choose S3. Enter `$BUCKET` and `$AWS_REG
 
 ## 9. Connector OAuth
 
-Only the dashboard is public by default. Add a second host on port 8088 only if a connector needs an OAuth callback or a webhook. Set `config.connectorPublicBackend` to that public URL and list both hosts, because `--set` on a list replaces the whole list:
+Only the dashboard is public by default. Add a second host on port 8088 only if a connector needs an OAuth callback or a webhook. Set `config.connectorPublicBackend` to that public URL and list both hosts, because `--set` on a list replaces the whole list.
+
+Both hosts share one load balancer. If it is internal, a provider on the internet cannot deliver webhooks to the second host. An OAuth callback works there for users who can open the dashboard, because their browser makes the request.
 
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
@@ -743,7 +745,7 @@ Then check what runs: `kubectl get deployment pipeshub-ai -n "$NAMESPACE" -o jso
 
 The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps every value the release was installed with: the public URL, the ingress hosts, the load balancer's scheme, address ranges, security groups, certificate and TLS policy, the storage classes, node placement, the image repository and the existing Secret. It also takes the new defaults of the chart's `values.yaml`, which plain `--reuse-values` drops.
 
-Do not add `-f values-eks.yaml` to it, here or in any other `helm upgrade` of an installed release. A file given again wins over the stored values, so everything that `values-eks-single-az.yaml`, `PIPESHUB_EXTRA_VALUES` or `install.sh` had changed goes back to the preset, and an internal load balancer becomes internet-facing. The chart refuses that last change unless the upgrade also sets new address ranges or security groups. The check reads the cluster, so it does not run under `helm template` or in most GitOps tools. To take a newer version of the presets themselves, run `deploy.sh` or `install.sh` again with the options and `PIPESHUB_EXTRA_VALUES` of the install.
+Do not add `-f values-eks.yaml` to it, here or in any other `helm upgrade` of an installed release. A file given again wins over the stored values, so everything that `values-eks-single-az.yaml`, `PIPESHUB_EXTRA_VALUES` or `install.sh` had changed goes back to the preset, and an internal load balancer becomes internet-facing. The chart refuses that last change unless the upgrade also sets new address ranges or security groups. The check reads the cluster, so it does not run under `helm template` or in most GitOps tools. To take a newer version of the presets themselves, run `deploy.sh` or `install.sh` again with the options and `PIPESHUB_EXTRA_VALUES` of the install. The scripts set only the dashboard host: if you added a connector host by hand, run the command of step 9 again afterwards.
 
 A release installed with the two [released-image settings](#quick-install-one-command) keeps them through this command. When the new
 image's `ai.pipeshub.capabilities` label lists the capabilities, replace both by adding to the command
@@ -763,7 +765,7 @@ The app runs two pods. Each requests about 6 CPU (2 for the app, 4 for the sandb
 
 ### Check that an internal load balancer is still internal
 
-Earlier versions of this guide passed `-f values-eks.yaml` in the commands of steps 9 and 11. On an install whose load balancer was internal, which is what `--existing-cluster` (`PIPESHUB_TOPOLOGY=single-az`) makes, those commands changed it to internet-facing, also when the upgrade then timed out waiting for the pods. Installs that were internet-facing from the start did not change in this way. If you ran one of those commands on an internal install, check it:
+Earlier versions of this guide passed `-f values-eks.yaml` in the commands of steps 9 and 11. On an install whose load balancer was internal, which is what `--existing-cluster` (`PIPESHUB_TOPOLOGY=single-az`) makes, those commands changed it to internet-facing, also when the upgrade then timed out waiting for the pods. Installs that were internet-facing from the start did not change in this way. If you ran one of those commands on an internal install, check it. `pipeshub` is the default namespace and `pipeshub-ai` the default Ingress name; `kubectl get ingress -A` lists yours if you chose others:
 
 ```bash
 kubectl get ingress -n pipeshub pipeshub-ai \
