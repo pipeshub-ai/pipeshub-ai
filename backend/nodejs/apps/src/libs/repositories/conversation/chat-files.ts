@@ -384,8 +384,8 @@ export function questionAfterEdit(
  * counts only in a chat where no message attaches the file: a copy may keep just the citation. The chat a file was made in
  * counts while it is, or was, the file owner's. A hand-over filled in later is not looked at.
  *
- * `attached`: those its owner attached to this very chat. A row copied into it does not say who put its files there, nor
- * does a note filled in later, so neither counts for this.
+ * `attached`: those its owner attached to this very chat, as a note made then or the row's own writer says. A row that
+ * names nobody, one copied into the chat and a note filled in later do not say who put a file there, so none counts.
  */
 export function chatsHolding(
   files: readonly ChatFileRef[],
@@ -419,7 +419,8 @@ export function chatsHolding(
           (r) =>
             !r.cited &&
             (r.noted === true ||
-              (r.assumed !== true &&
+              (r.author != null &&
+                r.assumed !== true &&
                 r.copied !== true &&
                 !copiedWithChat(metadata, r.seq))),
         )

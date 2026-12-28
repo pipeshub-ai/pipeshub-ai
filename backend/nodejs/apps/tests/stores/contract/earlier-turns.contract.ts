@@ -1288,7 +1288,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         let org: string, ann: string, bob: string, cem: string;
         beforeEach(() => ([org, ann, bob, cem] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()]));
         const threads = [['with nothing of a thread', {}], ['with a question asked in a thread', { content: LINES }]] as const;
-        const attaching = (over: object = {}): NewMessage => ({ ...question('with a file'), attachments: [{ recordId: OWN, recordName: 'f' }], ...over }) as unknown as NewMessage;
+        const attaching = (over: object = {}): NewMessage => ({ ...question('with a file'), authorUserId: ann, attachments: [{ recordId: OWN, recordName: 'f' }], ...over }) as unknown as NewMessage;
+        const nobody = { authorUserId: undefined };
         const add = (chatId: string, rows: NewMessage[]) => inOrg(org, () => repo.appendMessages(chatId, org, rows), ann);
         /** Whether each of the two chats, one of them with a thread's text, opens Ann's file, made in chat `madeIn`, to Cem once `rows` are in it. */
         const openIn = async (rows: () => Promise<NewMessage[]>, { madeIn = fx.newId(), then = (chatId: string) => Promise.resolve(chatId) }: { madeIn?: string | null | 'here'; then?: (chatId: string) => Promise<string> } = {}): Promise<boolean[]> => {
@@ -1315,7 +1316,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
 
         it('one its maker attached there is open, wherever it was made', async () => {
           expect(await openIn(async () => [attaching()])).to.deep.equal([true, true]);
-          expect(await openIn(async () => [attaching({ authorUserId: ann })])).to.deep.equal([true, true]);
+          // As the durable harness stores it: a note on a question that names nobody.
+          expect(await openIn(async () => [attaching({ ...nobody, filesPutBy: [{ recordId: OWN, userId: ann }] })])).to.deep.equal([true, true]);
           expect(await openIn(async () => [attaching()], { madeIn: 'here' })).to.deep.equal([true, true]);
         });
 
@@ -1338,15 +1340,35 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             return made;
           };
           const answer = plainTurn('after')[1]!;
-          for (const by of [{}, { authorUserId: ann }, { authorUserId: bob }])
+          for (const by of [{}, nobody, { authorUserId: bob }])
             expect((await openIn(async () => [attaching(by), answer], { then: copy }))[1], JSON.stringify(by)).to.equal(false);
-          expect((await openIn(async () => [attaching({ authorUserId: ann }), answer], { then: copy }))[0], 'with nothing of a thread').to.equal(true);
+          expect((await openIn(async () => [attaching(), answer], { then: copy }))[0], 'with nothing of a thread').to.equal(true);
           expect(await openIn(async () => [answer], { then: async (chatId) => { const made = await copy(chatId); await add(made, [attaching()]); return made; } })).to.deep.equal([true, true]);
         });
 
-        it("a note filled in later does not say that its maker attached it", async () => {
+        it('a note filled in later, and a question that names nobody, do not say that its maker attached it', async () => {
           expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: ann, assumed: true }] })])).to.deep.equal([true, false]);
-          expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: ann }] })])).to.deep.equal([true, true]);
+          expect(await openIn(async () => [attaching(nobody)])).to.deep.equal([true, false]);
+        });
+
+        it('nor does it in a chat whose hand-over was filled in later', async () => {
+          for (const [by, there] of [[nobody, false], [{ authorUserId: ann }, true]] as const) {
+            const out: boolean[] = [];
+            for (const [, asked] of threads) {
+              const chatId = await inOrg(org, async () => {
+                const { _id } = await repo.openSession(
+                  { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', metadata: { handedOver: [{ from: bob, seq: 1, filled: true }] } } as never,
+                  attaching({ ...by, ...asked }),
+                );
+                return _id;
+              }, ann);
+              await share(chatId);
+              const { readable } = await inOrg(org, () => filesReadableThroughChats(realGuards(), org, { readerId: cem, teamIds: [], files: [{ recordId: OWN, ownerId: ann, conversationId: fx.newId() }] }), cem);
+              out.push(readable.includes(OWN));
+              await unshare(chatId);
+            }
+            expect(out, JSON.stringify(by)).to.deep.equal([true, there]);
+          }
         });
 
         it('in a chat handed over since, what its maker attached while it was theirs is open, and what the next owner attached is not', async () => {
@@ -1354,10 +1376,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             await inOrg(org, async () => expect(await repo.transferOwners(org, [chatId], ann, bob)).to.deep.equal([chatId]), bob);
             return chatId;
           };
-          for (const by of [{}, { authorUserId: ann }, { filesPutBy: [{ recordId: OWN, userId: ann }] }])
+          for (const by of [{}, { ...nobody, filesPutBy: [{ recordId: OWN, userId: ann }] }])
             expect(await openIn(async () => [attaching(by)], { then: toBob }), JSON.stringify(by)).to.deep.equal([true, true]);
+          expect(await openIn(async () => [attaching(nobody)], { then: toBob }), 'nobody named').to.deep.equal([true, false]);
           expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: bob }] })], { then: toBob }), 'noted for the next owner').to.deep.equal([false, false]);
-          for (const by of [{}, { authorUserId: bob }]) {
+          for (const by of [nobody, { authorUserId: bob }]) {
             const nextOwners = async (chatId: string) => (await add(await toBob(chatId), [attaching(by)]), chatId);
             expect(await openIn(async () => [], { then: nextOwners }), 'attached by the next owner').to.deep.equal([false, false]);
             expect(await openIn(async () => [], { madeIn: 'here', then: nextOwners }), 'made there before').to.deep.equal([true, false]);
