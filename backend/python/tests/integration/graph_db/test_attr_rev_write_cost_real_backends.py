@@ -141,6 +141,7 @@ async def _postgres_work(provider: object, org: str, keys: list[str], monkeypatc
     """The tuples one upsert's statements read and write, run again in one transaction that is rolled back, and how many
     statements it sends."""
     from app.core.db.uow import Tx
+    from app.services.graph_db.postgres.kg import flush
 
     sent: list[tuple[str, str, tuple]] = []
     run = Tx._run
@@ -151,6 +152,9 @@ async def _postgres_work(provider: object, org: str, keys: list[str], monkeypatc
         return await run(self, op, sql, *args, internal=internal)
 
     with monkeypatch.context() as patch:
+        # A unit that writes the graph wakes the projection worker with a NOTIFY, at most one per process in this time: whether the
+        # upsert sends it depends on how long ago the last one was, not on the switch. With no gap each upsert sends it.
+        patch.setattr(flush, "WAKE_GAP_S", 0.0)
         patch.setattr(Tx, "_run", recorded)
         await _upsert(provider, org, keys, caller_txn=caller_txn, name=name)
     assert sent, "the upsert sent no statement"
