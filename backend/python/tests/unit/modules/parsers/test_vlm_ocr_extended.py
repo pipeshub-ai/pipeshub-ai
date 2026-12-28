@@ -266,7 +266,7 @@ class TestCallLLMForMarkdown:
         }
 
     @pytest.mark.asyncio
-    async def test_openai_compatible_ocr_sends_no_temperature_to_a_model_that_refuses_it(self):
+    async def test_openai_compatible_ocr_sends_no_temperature_to_a_model_that_refuses_it(self) -> None:
         logger = logging.getLogger("test")
         strategy = VLMOCRStrategy(logger, MagicMock())
         strategy.llm_config = {
