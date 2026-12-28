@@ -498,6 +498,48 @@ class TestLinksOwedAreReadAgain:
         assert list(written.values()) == [["099999", "100000", "100001"][: bound or 3]]
         assert c._links_reads == {}
 
+    @pytest.mark.parametrize(("outcome", "kept"), [
+        ("links-saved", []),
+        ("empty-document-saved", []),
+        ("gone-or-left-out", []),
+        ("save-fails", ["100001"]),
+        ("body-read-fails", ["100001"]),
+        ("no-document-value", ["100001"]),
+        ("listing-fails", ["100001"]),
+        ("restrictions-unread", ["100001"]),
+    ])
+    async def test_an_id_leaves_the_list_only_once_its_links_are_saved_or_it_is_gone(
+        self, outcome: str, kept: list[str],
+    ) -> None:
+        c = _mk_connector()
+        body = _doc() if outcome == "empty-document-saved" else _doc(_para(_text(f"see {ISSUE_URL}")))
+        unread_body = outcome in ("body-read-fails", "no-document-value")
+        ds = _ds_with_bodies({} if unread_body else {"100001": body})
+        items = [] if outcome == "gone-or-left-out" else [_sync_page_data_with_attachments([])]
+        _sync_with(c, ds, items, {"100001": _stored("1:c1" + LINKS_UNREAD_SUFFIX)})
+        if outcome == "body-read-fails":
+            ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
+        if outcome == "no-document-value":
+            ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(200, {"id": "100001", "body": {}}))
+        if outcome == "save-fails":
+            c.data_entities_processor.on_new_records = AsyncMock(side_effect=RuntimeError("write failed"))
+            c.data_entities_processor.on_record_content_update = AsyncMock(side_effect=RuntimeError("write failed"))
+        if outcome == "listing-fails":
+            ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(503, {}))
+        if outcome == "restrictions-unread":
+            c._fetch_page_permissions = AsyncMock(return_value=None)
+        written = _owed_store(c, {"CONFLUENCE_PAGE/": ["100001"]})
+        c._sync_space_parts = AsyncMock()
+        space = MagicMock(short_name="S1", external_group_id="sp1")
+        space.name = "Space 1"
+
+        await c._sync_space_content(space)
+
+        assert ds.get_pages_v1.await_args.kwargs["within_ids"] == ["100001"]
+        # Nothing written means the stored list, which holds the id, stays.
+        assert written.get(next(iter(written), ""), ["100001"]) == kept
+        assert c._links_reads == {}
+
     async def test_the_list_is_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("app.connectors.sources.atlassian.confluence_cloud.connector.LINKS_OWED_MAX", 2)
         c = _mk_connector()
