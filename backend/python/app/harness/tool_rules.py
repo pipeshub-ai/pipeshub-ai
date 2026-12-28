@@ -2,9 +2,9 @@
 
 Today's loop asks with its own card and parks the turn; a durable run asks through its kernel's
 approval interaction instead (needs_input, resumed by the person's answer). Which calls ask, run or
-are refused is main's decision (`tool_approvals.decide`: the instance's or the person's rule, else
-the tool's kind); this layer only narrows the run's own policy with it, so the stricter of the two
-wins. The gate itself still runs in the tool executor and, told by ``KERNEL_ASKS``, refuses only
+are refused is main's decision (`tool_approvals.decide`: the instance's, the person's or an extra
+layer's rule, else the tool's kind); this layer only narrows the run's own policy with it, so the
+stricter of the two wins. The gate itself still runs in the tool executor and, told by ``KERNEL_ASKS``, refuses only
 what is blocked.
 """
 
@@ -59,7 +59,7 @@ class ToolRulesPolicy:
     # (a write asks first) for that tool and destination, never an admin's own Ask or Block.
     grants: ConversationGrants | None = None
     destination: Callable[[ToolCall, ToolEffect], AskDestination | None] | None = None
-    # Paths whose rule is a person's or an instance's own setting, not the tool kind's default.
+    # Paths whose rule is a person's, an instance's or an extra layer's setting, not the tool kind's default.
     _explicit: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
@@ -67,13 +67,22 @@ class ToolRulesPolicy:
 
     async def refresh(self) -> None:
         await refresh_policy(self.base)
-        # An Ask is read again at every decision: the card's "Don't ask again" saves the person's rule mid-run.
-        for path in [p for p, (rule, _) in self._rules.items() if rule == "ask"]:
+        # An Ask is read again at every decision: the card's "Don't ask again" saves the person's rule mid-run. Every
+        # other tool of that server is decided again from the same read: the executor's gate reads it too and takes the
+        # kernel's calls as approved, so a tool cached here at Allow that now asks would run unasked.
+        asks = {p for p, (rule, _) in self._rules.items() if rule == "ask"}
+        cache = self.context.tool_state.get(_RULES_CACHE, {})
+        reread: set[tuple[str, str]] = set()
+        for path in asks:
             target = _target(self.context, path)
             if target is not None:
-                self.context.tool_state.get(_RULES_CACHE, {}).pop((target.source, target.instance_id), None)
-            del self._rules[path]
-            self._explicit.discard(path)
+                reread.add((target.source, target.instance_id))
+                cache.pop((target.source, target.instance_id), None)
+        for path in list(self._rules):
+            target = _target(self.context, path)
+            if path in asks or (target is not None and (target.source, target.instance_id) in reread):
+                del self._rules[path]
+                self._explicit.discard(path)
         for name in self.registry.names():
             path = self.registry.path_for_name(name)
             target = _target(self.context, path) if path else None
@@ -90,9 +99,10 @@ class ToolRulesPolicy:
             # interaction reaches the person who started the run (the chat, or a schedule's actor in the inbox) and the
             # approvals queue whoever else may decide. Only today's loop, with no card for such a run, reads Ask as Block.
             own = rules.rules.tools.get(target.tool_name)
-            verdict = decide(own=own, kind=target.kind, source=target.source, watched=True)
+            held = rules.layer.tools.get(target.tool_name)
+            verdict = decide(own=own, layer=held, kind=target.kind, source=target.source, watched=True)
             self._rules[path] = (verdict.rule, _blocked_message(verdict.reason, target) if verdict.rule == "block" else "")
-            if own is not None:
+            if own is not None or held is not None:
                 self._explicit.add(path)
 
     def _rule(self, call: ToolCall) -> tuple[str, str]:
@@ -123,7 +133,8 @@ class ToolRulesPolicy:
         return stricter(self.base(call, effect), self._own(call, effect))
 
     def lifts_default(self, call: ToolCall, effect: ToolEffect) -> bool:
-        """The person's or the instance's own Allow of this tool (D-ALLOW-1), not the tool kind's default."""
+        """The person's, the instance's or an extra layer's own Allow of this tool, where it is the rule that
+        wins (D-ALLOW-1), not the tool kind's default."""
         path = self.registry.path_for_name(call.name)
         return bool(path) and path in self._explicit and self._rule(call)[0] == "allow"
 

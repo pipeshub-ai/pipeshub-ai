@@ -30,6 +30,9 @@ vi.mock('@/config', async (importOriginal) => ({
   EnterpriseFeatureNotice: (await import('@/app/components/ui/enterprise-badge')).EnterpriseFeatureNotice,
   McpAgentApprovalsNotice: (await import('@/app/(main)/agents/agent-builder/components/mcp-agent-approvals-notice'))
     .McpAgentApprovalsNotice,
+  // These screens as they are with no rules beyond a person's own.
+  McpOrgToolRulesSection: null,
+  useMcpToolRuleCaps: () => null,
 }));
 vi.mock('../api', () => ({ McpServersApi: mcpApi }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));

@@ -5772,6 +5772,7 @@
         },
         "saved": "Tool approvals saved",
         "saveError": "Couldn't save the tool approvals",
+        "saveWaitForRules": "The rules for these tools are still loading. Try again in a moment.",
         "kindSource": {
           "name": "Grouped by its name: the server doesn't say what this tool does.",
           "none": "The server doesn't say what this tool does, so it's treated as changing data."

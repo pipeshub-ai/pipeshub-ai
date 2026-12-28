@@ -6,6 +6,16 @@ import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-bu
 import type { McpMyServerEntry } from '../../../types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+// The organization server's rules section a build configures; null is this build's (the tab's own markup).
+const slot = vi.hoisted(() => ({
+  section: null as null | ((props: { instanceId: string; tools: { name: string }[] | null }) => React.ReactNode),
+}));
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/config')>()),
+  get McpOrgToolRulesSection() {
+    return slot.section;
+  },
+}));
 
 import { McpToolsApprovalsTab, type McpToolsLoad } from '../mcp-tools-approvals-tab';
 
@@ -47,6 +57,42 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  slot.section = null;
+});
+
+describe("McpToolsApprovalsTab, an organization server's rules (no editor of the person's own)", () => {
+  const ready: McpToolsLoad = { status: 'ready', tools: [{ name: 'create_issue', description: 'Files an issue' }] };
+
+  it('lists the tools when the build configures no section', () => {
+    renderTab({ state: 'ready', load: ready });
+
+    expect(screen.getByTestId('mcp-tool-list')).toBeTruthy();
+    expect(screen.queryByTestId('org-rules-section')).toBeNull();
+  });
+
+  it('renders the configured section in their place, with the server and its tools', () => {
+    const seen: unknown[] = [];
+    slot.section = (props) => {
+      seen.push(props);
+      return <div data-testid="org-rules-section" />;
+    };
+    renderTab({ state: 'ready', load: ready });
+
+    expect(screen.getByTestId('org-rules-section')).toBeTruthy();
+    expect(screen.queryByTestId('mcp-tool-list')).toBeNull();
+    expect(seen.at(-1)).toEqual({ instanceId: 'inst-1', tools: [expect.objectContaining({ name: 'create_issue' })] });
+  });
+
+  it('gives the section no tools while the list is not known', () => {
+    const seen: unknown[] = [];
+    slot.section = (props) => {
+      seen.push(props);
+      return null;
+    };
+    renderTab();
+
+    expect(seen.at(-1)).toEqual({ instanceId: 'inst-1', tools: null });
+  });
 });
 
 describe('McpToolsApprovalsTab, a server set to No authentication that asks for a sign-in', () => {
