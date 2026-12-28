@@ -35,9 +35,9 @@ INDEXES: tuple[tuple[str, tuple[str, ...], bool, str], ...] = (
     (PEOPLE, ("orgId", "pushAddress"), True, "person_push_address"),
 )
 
-_PERSON = f"""MERGE(KEEP(u, "_key", "userId", "email", "pushOpenFor", "pushCheck", "pushOwnerAccount", "pushOwnerLife", "pushAddresses"), {{
+_PERSON = """MERGE(KEEP(u, "_key", "userId", "email", "pushOpenFor", "pushCheck", "pushOwnerAccount", "pushOwnerLife", "pushAddresses"), {
     leftover: (u.pushOwnerAccount == null OR u.pushOwnerAccount == "") AND LENGTH(
-        FOR g IN {CollectionNames.PERMISSION.value} FILTER g._from == u._id AND g.pushAddress != null LIMIT 1 RETURN 1) > 0}})"""
+        FOR g IN <<permission>> FILTER g._from == u._id AND g.pushAddress != null LIMIT 1 RETURN 1) > 0})""".replace("<<permission>>", CollectionNames.PERMISSION.value)
 
 
 def _row(org_id: str, d: Mapping) -> WaitingRow:

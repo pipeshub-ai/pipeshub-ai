@@ -29,6 +29,7 @@ from app.services.graph_db.ingest_rows import (
     SessionRow,
     UploadRow,
 )
+from app.services.graph_db.neo4j.statements import fill, known_label
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -158,7 +159,7 @@ class Neo4jIngestRows:
     ) -> list[dict[str, Any]]:
         """Up to ``$limit`` rows read in the order of one index. Hinted: the unique id index also answers these, and a
         planner that takes it reads every row of the label."""
-        match = f"MATCH (n:{label})"
+        match = fill("MATCH (n:<<label>>)", label=known_label(label))
         by = f" ORDER BY {', '.join(f'n.{f}' for f in fields)}" if order else ""
         rest = f"WHERE {where} RETURN properties(n) AS p{by} LIMIT $limit"
         hint = f"USING INDEX SEEK n:{label}({', '.join(fields)})"
@@ -183,12 +184,12 @@ class Neo4jIngestRows:
             if not missing:
                 break
             found = await self._run(
-                f"""UNWIND $rows AS r
-                MERGE (n:{LEDGER} {{id: r.id}}) ON CREATE SET n = r
+                fill("""UNWIND $rows AS r
+                MERGE (n:<<ledger>> {id: r.id}) ON CREATE SET n = r
                 WITH n, r WHERE n.orgId = r.orgId AND n.connectorId = r.connectorId
-                {_LOCK}
+                <<lock>>
                 WITH n, r WHERE n.orgId = r.orgId AND n.connectorId = r.connectorId
-                RETURN properties(n) AS p""",
+                RETURN properties(n) AS p""", ledger=known_label(LEDGER), lock=_LOCK),
                 tx, rows=missing,
             )
             rows |= {r["p"]["id"]: _ledger_row(r["p"]) for r in found}
@@ -197,7 +198,7 @@ class Neo4jIngestRows:
     async def read_rows(self, tx: str, org_id: str, connector_id: str, ids: Sequence[str]) -> dict[str, LedgerRow]:
         self._in_tx(tx, org_id, connector_id)
         found = await self._run(
-            f"MATCH (n:{LEDGER}) WHERE n.id IN $ids AND {_owned('n')} RETURN properties(n) AS p",
+            fill("MATCH (n:<<ledger>>) WHERE n.id IN $ids AND <<owned>> RETURN properties(n) AS p", ledger=known_label(LEDGER), owned=_owned('n')),
             tx, ids=list(ids), org=org_id, connector=connector_id,
         )
         return {r["p"]["id"]: _ledger_row(r["p"]) for r in found}
@@ -207,7 +208,7 @@ class Neo4jIngestRows:
         removed = 0
         for label in (DETAILS, LEDGER):
             found = await self._run(
-                f"MATCH (n:{label}) WHERE n.id IN $ids AND {_owned('n')} DELETE n RETURN count(*) AS c",
+                fill("MATCH (n:<<label>>) WHERE n.id IN $ids AND <<owned>> DELETE n RETURN count(*) AS c", label=known_label(label), owned=_owned('n')),
                 tx, ids=list(ids), org=org_id, connector=connector_id,
             )
             removed = found[0]["c"] if found else 0
@@ -216,9 +217,9 @@ class Neo4jIngestRows:
     async def mark_unresolved(self, tx: str, org_id: str, connector_id: str, ids: Sequence[str], reason: str) -> int:
         self._in_tx(tx, org_id, connector_id)
         found = await self._run(
-            f"""MATCH (n:{LEDGER}) WHERE n.id IN $ids AND {_owned('n')}
+            fill("""MATCH (n:<<ledger>>) WHERE n.id IN $ids AND <<owned>>
             SET n.accessState = 'unresolved', n.lastError = $reason,
-                n.hasProblem = CASE WHEN n.state IN ['live', 'undefined'] THEN true END RETURN count(n) AS c""",
+                n.hasProblem = CASE WHEN n.state IN ['live', 'undefined'] THEN true END RETURN count(n) AS c""", ledger=known_label(LEDGER), owned=_owned('n')),
             tx, ids=sorted(ids), org=org_id, connector=connector_id, reason=reason,
         )
         return found[0]["c"] if found else 0
@@ -232,9 +233,9 @@ class Neo4jIngestRows:
     async def _replace(self, tx: str, org_id: str, label: str, rows: list[dict[str, Any]]) -> None:
         by_id = {r["id"]: r for r in rows}
         saved = await self._run(
-            f"""UNWIND $rows AS r
-            MATCH (n:{label} {{id: r.id}}) WHERE {_OF_ORG} AND coalesce(n.connectorId, '') = r.connectorId
-            SET n = r RETURN count(n) AS c""",
+            fill("""UNWIND $rows AS r
+            MATCH (n:<<label>> {id: r.id}) WHERE <<of_org>> AND coalesce(n.connectorId, '') = r.connectorId
+            SET n = r RETURN count(n) AS c""", label=known_label(label), of_org=_OF_ORG),
             tx, rows=[by_id[i] for i in sorted(by_id)], org=org_id,
         )
         if (saved[0]["c"] if saved else 0) != len(by_id):
@@ -243,7 +244,7 @@ class Neo4jIngestRows:
     async def _upsert(self, tx: str, org_id: str, label: str, rows: list[dict[str, Any]]) -> None:
         by_id = {r["id"]: r for r in rows}
         await self._run(
-            f"UNWIND $rows AS r MERGE (n:{label} {{id: r.id}}) ON CREATE SET n = r",
+            fill("UNWIND $rows AS r MERGE (n:<<label>> {id: r.id}) ON CREATE SET n = r", label=known_label(label)),
             tx, rows=[by_id[i] for i in sorted(by_id)],
         )
         # A row another org or source holds is not replaced, and says so.
@@ -338,7 +339,7 @@ class Neo4jIngestRows:
         self._in_tx(tx, org_id, connector_id)
         if unknown := set(deltas) - set(DELTAS):
             raise ValueError(f"not a counter of a source: {sorted(unknown)}")
-        match = f"MATCH (n:{APP} {{id: $connector}}) WHERE n.orgId = $org"
+        match = fill("MATCH (n:<<app>> {id: $connector}) WHERE n.orgId = $org", app=known_label(APP))
         found = await self._run(
             f"{match} {_LOCK} SET n.ingestSeq = coalesce(n.ingestSeq, 0) + 1 RETURN properties(n) AS p",
             tx, org=org_id, connector=connector_id,
@@ -384,7 +385,7 @@ class Neo4jIngestRows:
     async def read_details(self, tx: str, org_id: str, connector_id: str, ids: Sequence[str]) -> dict[str, DetailsRow]:
         self._in_tx(tx, org_id, connector_id)
         found = await self._run(
-            f"MATCH (n:{DETAILS}) WHERE n.id IN $ids AND {_owned('n')} RETURN properties(n) AS p",
+            fill("MATCH (n:<<details>>) WHERE n.id IN $ids AND <<owned>> RETURN properties(n) AS p", details=known_label(DETAILS), owned=_owned('n')),
             tx, ids=list(ids), org=org_id, connector=connector_id,
         )
         return {r["p"]["id"]: _row(DetailsRow, r["p"]) for r in found}
@@ -402,7 +403,7 @@ class Neo4jIngestRows:
         if any(r.org_id != org_id or not r.connector_id for r in rows):
             raise ValueError("a row of another org, or of no source")
         await self._run(
-            f"UNWIND $rows AS r CREATE (n:{UPLOADS}) SET n = r",
+            fill("UNWIND $rows AS r CREATE (n:<<uploads>>) SET n = r", uploads=known_label(UPLOADS)),
             tx, rows=[
                 _props(r, r.upload_id) | {
                     "dueUpload": None if r.state == "kept" else r.updated_at,
@@ -418,7 +419,7 @@ class Neo4jIngestRows:
     ) -> dict[str, UploadRow]:
         self._in_tx(tx, org_id, connector_id)
         found = await self._run(
-            f"MATCH (n:{UPLOADS}) WHERE n.id IN $ids AND {_owned('n')} RETURN properties(n) AS p",
+            fill("MATCH (n:<<uploads>>) WHERE n.id IN $ids AND <<owned>> RETURN properties(n) AS p", uploads=known_label(UPLOADS), owned=_owned('n')),
             tx, ids=list(upload_ids), org=org_id, connector=connector_id,
         )
         return {r["p"]["id"]: _row(UploadRow, r["p"]) for r in found}
@@ -438,9 +439,9 @@ class Neo4jIngestRows:
         self._in_tx(tx, org_id, connector_id)
         # Locked, then judged: one that stopped being ``removing`` meanwhile stays.
         found = await self._run(
-            f"""MATCH (n:{UPLOADS}) WHERE n.id IN $ids AND {_owned('n')}
-            {_LOCK}
-            WITH n WHERE n.state = 'removing' DELETE n RETURN count(*) AS c""",
+            fill("""MATCH (n:<<uploads>>) WHERE n.id IN $ids AND <<owned>>
+            <<lock>>
+            WITH n WHERE n.state = 'removing' DELETE n RETURN count(*) AS c""", uploads=known_label(UPLOADS), owned=_owned('n'), lock=_LOCK),
             tx, ids=list(upload_ids), org=org_id, connector=connector_id,
         )
         return found[0]["c"] if found else 0
@@ -451,7 +452,7 @@ class Neo4jIngestRows:
         of_source = "" if connector_id is None else "n.connectorId = $connector AND "
         fields = ("orgId", *source, "openUpload")
         index = "ingestuploads_open" if connector_id is None else "ingestuploads_source_open"
-        match = f"MATCH (n:{UPLOADS})"
+        match = fill("MATCH (n:<<uploads>>)", uploads=known_label(UPLOADS))
         rest = f"WHERE n.orgId = $org AND {of_source}n.openUpload = true RETURN count(n) AS c, sum(coalesce(n.size, 0)) AS s"
         hint = f"USING INDEX SEEK n:{UPLOADS}({', '.join(fields)})"
         found = await self.provider._execute_hinted(
@@ -477,13 +478,13 @@ class Neo4jIngestRows:
             raise ValueError(f"not a field a move sets: {sorted(unknown)}")
         changes = {_camel(k): v for k, v in fields.items()} | {"state": to}
         moved = await self._run(
-            f"""MATCH (n:{UPLOADS} {{id: $id}}) WHERE {_owned('n')}
-            {_LOCK}
+            fill("""MATCH (n:<<uploads>> {id: $id}) WHERE <<owned>>
+            <<lock>>
             WITH n WHERE n.state = $expect
             SET n += $changes
             SET n.dueUpload = CASE WHEN n.state = 'kept' THEN null ELSE n.updatedAt END,
                 n.openUpload = CASE WHEN n.state IN ['waiting', 'ready'] THEN true ELSE null END
-            RETURN count(n) AS c""",
+            RETURN count(n) AS c""", uploads=known_label(UPLOADS), owned=_owned('n'), lock=_LOCK),
             tx, id=upload_id, org=org_id, connector=connector_id, expect=expect, changes=changes,
         )
         return bool(moved and moved[0]["c"])
@@ -493,10 +494,10 @@ class Neo4jIngestRows:
     async def lock_session(self, tx: str, org_id: str, connector_id: str) -> SessionRow | None:
         self._in_tx(tx, org_id, connector_id)
         found = await self._run(
-            f"""MATCH (n:{SESSIONS}) WHERE n.orgId = $org AND n.connectorId = $connector AND n.state = 'open'
-            {_LOCK}
+            fill("""MATCH (n:<<sessions>>) WHERE n.orgId = $org AND n.connectorId = $connector AND n.state = 'open'
+            <<lock>>
             WITH n WHERE n.state = 'open'
-            RETURN properties(n) AS p ORDER BY n.id LIMIT 1""",
+            RETURN properties(n) AS p ORDER BY n.id LIMIT 1""", sessions=known_label(SESSIONS), lock=_LOCK),
             tx, org=org_id, connector=connector_id,
         )
         return _row(SessionRow, found[0]["p"]) if found else None
@@ -517,10 +518,10 @@ class Neo4jIngestRows:
     async def delete_sessions(self, tx: str, org_id: str, session_ids: Sequence[str], now_ms: int) -> int:
         self._in_tx(tx, org_id)
         found = await self._run(
-            f"""MATCH (n:{SESSIONS}) WHERE n.id IN $ids AND {_OF_ORG}
-            {_LOCK}
+            fill("""MATCH (n:<<sessions>>) WHERE n.id IN $ids AND <<of_org>>
+            <<lock>>
             WITH n WHERE n.state <> 'open' AND n.expiresAt <= $now
-            DELETE n RETURN count(*) AS c""",
+            DELETE n RETURN count(*) AS c""", sessions=known_label(SESSIONS), of_org=_OF_ORG, lock=_LOCK),
             tx, ids=list(session_ids), org=org_id, now=now_ms,
         )
         return found[0]["c"] if found else 0
@@ -543,7 +544,7 @@ class Neo4jIngestRows:
         def branch(field: str, extra: str) -> tuple[str, str]:
             # By the whole index key: only then is it read in order and left at the limit.
             ordered = "" if limit is None else f" ORDER BY n.orgId, n.connectorId, n.{field}, n.id LIMIT $limit"
-            head = f"MATCH (n:{LEDGER})"
+            head = fill("MATCH (n:<<ledger>>)", ledger=known_label(LEDGER))
             where = (
                 f"WHERE n.orgId = $org AND n.connectorId = $connector AND n.{field} = up.externalId AND n.id > $after "
                 f"AND {extra} AND n.state IN ['live', 'deleting'] AND NOT n.id IN $seen RETURN n{ordered}"
@@ -560,10 +561,10 @@ class Neo4jIngestRows:
             branch("parent", f"n.entity = up.entity AND {linked}"),
         )
         hinted, plain = (
-            f"""MATCH (up:{LEDGER}) WHERE up.id IN $ids AND {_owned('up')}
-            CALL (up) {{ {" UNION ".join(f"CALL (up) {{ {b[i]} }} RETURN n" for b in branches)} }}
+            fill("""MATCH (up:<<ledger>>) WHERE up.id IN $ids AND <<owned>>
+            CALL (up) { <<branches>> }
             WITH DISTINCT n
-            RETURN properties(n) AS p ORDER BY n.id{"" if limit is None else " LIMIT $limit"}"""
+            RETURN properties(n) AS p ORDER BY n.id<<page>>""", ledger=known_label(LEDGER), owned=_owned('up'), branches=" UNION ".join(fill("CALL (up) { <<branch>> } RETURN n", branch=b[i]) for b in branches), page="" if limit is None else " LIMIT $limit")
             for i in (0, 1)
         )
         return await self.provider._execute_hinted(
@@ -600,11 +601,11 @@ class Neo4jIngestRows:
 
     async def ancestors(self, tx: str, org_id: str, connector_id: str, id: str, cap: int) -> list[LedgerRow]:  # noqa: A002
         self._in_tx(tx, org_id, connector_id)
-        head = f"MATCH (low:{LEDGER}) WHERE low.id IN $ids AND {_owned('low')}" + """
+        head = fill("MATCH (low:<<ledger>>) WHERE low.id IN $ids AND <<owned>>", ledger=known_label(LEDGER), owned=_owned('low')) + """
             WITH low, CASE WHEN low.pendingContainer IS NULL AND low.pendingParent IS NULL
                            THEN low.parent ELSE low.pendingParent END AS above
             WHERE above IS NOT NULL
-            """ + f"MATCH (n:{LEDGER})"
+            """ + fill("MATCH (n:<<ledger>>)", ledger=known_label(LEDGER))
         where = """WHERE n.orgId = $org AND n.connectorId = $connector AND n.externalId = above AND n.entity = low.entity
             RETURN properties(n) AS p ORDER BY n.id LIMIT $limit"""
         hint = f"USING INDEX SEEK n:{LEDGER}(orgId, connectorId, externalId)"
@@ -630,8 +631,8 @@ class Neo4jIngestRows:
             if removed >= limit:
                 break
             found = await self._run(
-                f"""MATCH (n:{label}) WHERE n.orgId = $org AND n.connectorId = $connector
-                WITH n LIMIT $limit DELETE n RETURN count(*) AS c""",
+                fill("""MATCH (n:<<label>>) WHERE n.orgId = $org AND n.connectorId = $connector
+                WITH n LIMIT $limit DELETE n RETURN count(*) AS c""", label=known_label(label)),
                 org=org_id, connector=connector_id, limit=limit - removed,
             )
             removed += found[0]["c"] if found else 0

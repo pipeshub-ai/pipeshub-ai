@@ -8,6 +8,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import collection_to_label
 from app.services.graph_db.ingest_rows import ExplicitTransactionsRequired
 from app.services.graph_db.neo4j.ingest_rows import _check, _index
+from app.services.graph_db.neo4j.statements import fill, known_label
 from app.services.graph_db.push_rows import HeldGrant, PersonNode, WaitingRow
 
 if TYPE_CHECKING:
@@ -74,14 +75,14 @@ class Neo4jPushRows:
              "readyFor": r.entry_id if r.ready else None}
             for r in {r.id: r for r in rows}.values()), key=lambda d: d["id"])
         await self._run(
-            f"""UNWIND $rows AS r MERGE (n:{WAITING} {{id: r.id}}) ON CREATE SET n = r
-            WITH n, r WHERE n.orgId = r.orgId AND n.connectorId = r.connectorId SET n = r""", tx, rows=docs)
+            fill("""UNWIND $rows AS r MERGE (n:<<waiting>> {id: r.id}) ON CREATE SET n = r
+            WITH n, r WHERE n.orgId = r.orgId AND n.connectorId = r.connectorId SET n = r""", waiting=known_label(WAITING)), tx, rows=docs)
 
     async def read_waiting(self, tx: str, org_id: str, connector_id: str, entry_ids: Sequence[str]) -> list[WaitingRow]:
         self._in_tx(tx, org_id, connector_id)
         found = await self._run(
-            f"""MATCH (n:{WAITING}) WHERE n.orgId = $org AND n.connectorId = $connector AND n.entryId IN $ids
-            RETURN properties(n) AS p ORDER BY n.entryId, n.address""",
+            fill("""MATCH (n:<<waiting>>) WHERE n.orgId = $org AND n.connectorId = $connector AND n.entryId IN $ids
+            RETURN properties(n) AS p ORDER BY n.entryId, n.address""", waiting=known_label(WAITING)),
             tx, org=org_id, connector=connector_id, ids=list(entry_ids))
         return [_row(org_id, r["p"]) for r in found]
 
@@ -90,9 +91,9 @@ class Neo4jPushRows:
     ) -> int:
         self._in_tx(tx, org_id, connector_id)
         gone = await self._run(
-            f"""MATCH (n:{WAITING}) WHERE n.orgId = $org AND n.connectorId = $connector AND n.entryId IN $ids
+            fill("""MATCH (n:<<waiting>>) WHERE n.orgId = $org AND n.connectorId = $connector AND n.entryId IN $ids
               AND ($addresses IS NULL OR n.address IN $addresses)
-            DELETE n RETURN count(*) AS n""",
+            DELETE n RETURN count(*) AS n""", waiting=known_label(WAITING)),
             tx, org=org_id, connector=connector_id, ids=list(entry_ids),
             addresses=None if addresses is None else list(addresses))
         return gone[0]["n"]
@@ -100,82 +101,82 @@ class Neo4jPushRows:
     async def waiting_addresses(self, org_id: str, after: str, limit: int) -> list[str]:
         _check(org_id)
         found = await self._run(
-            f"""MATCH (n:{WAITING}) WHERE n.orgId = $org AND n.waitsFor > $after
-            RETURN DISTINCT n.waitsFor AS address ORDER BY address LIMIT $limit""", org=org_id, after=after, limit=limit)
+            fill("""MATCH (n:<<waiting>>) WHERE n.orgId = $org AND n.waitsFor > $after
+            RETURN DISTINCT n.waitsFor AS address ORDER BY address LIMIT $limit""", waiting=known_label(WAITING)), org=org_id, after=after, limit=limit)
         return [r["address"] for r in found]
 
     async def page_waiting(self, org_id: str, address: str, after: str, limit: int) -> list[WaitingRow]:
         _check(org_id)
         found = await self._run(
-            f"""MATCH (n:{WAITING}) WHERE n.orgId = $org AND n.waitsFor = $address AND n.entryId > $after
-            RETURN properties(n) AS p ORDER BY n.entryId LIMIT $limit""",
+            fill("""MATCH (n:<<waiting>>) WHERE n.orgId = $org AND n.waitsFor = $address AND n.entryId > $after
+            RETURN properties(n) AS p ORDER BY n.entryId LIMIT $limit""", waiting=known_label(WAITING)),
             org=org_id, address=address, after=after, limit=limit)
         return [_row(org_id, r["p"]) for r in found]
 
     async def page_held(self, org_id: str, connector_id: str, after: str, limit: int) -> list[str]:
         _check(org_id, connector_id)
         found = await self._run(
-            f"""MATCH (n:{WAITING}) WHERE n.orgId = $org AND n.connectorId = $connector AND n.waitsFor > $after
-            RETURN DISTINCT n.waitsFor AS address ORDER BY address LIMIT $limit""",
+            fill("""MATCH (n:<<waiting>>) WHERE n.orgId = $org AND n.connectorId = $connector AND n.waitsFor > $after
+            RETURN DISTINCT n.waitsFor AS address ORDER BY address LIMIT $limit""", waiting=known_label(WAITING)),
             org=org_id, connector=connector_id, after=after, limit=limit)
         return [r["address"] for r in found]
 
     async def holds(self, org_id: str, connector_id: str, address: str) -> bool:
         _check(org_id, connector_id)
         return bool(await self._run(
-            f"""MATCH (n:{WAITING}) WHERE n.orgId = $org AND n.connectorId = $connector AND n.waitsFor = $address
-            RETURN n.id LIMIT 1""", org=org_id, connector=connector_id, address=address))
+            fill("""MATCH (n:<<waiting>>) WHERE n.orgId = $org AND n.connectorId = $connector AND n.waitsFor = $address
+            RETURN n.id LIMIT 1""", waiting=known_label(WAITING)), org=org_id, connector=connector_id, address=address))
 
     async def count_ready(self, org_id: str, connector_id: str) -> int:
         _check(org_id, connector_id)
         found = await self._run(
-            f"""MATCH (n:{WAITING}) WHERE n.orgId = $org AND n.connectorId = $connector AND n.readyFor IS NOT NULL
-            RETURN count(DISTINCT n.readyFor) AS n""", org=org_id, connector=connector_id)
+            fill("""MATCH (n:<<waiting>>) WHERE n.orgId = $org AND n.connectorId = $connector AND n.readyFor IS NOT NULL
+            RETURN count(DISTINCT n.readyFor) AS n""", waiting=known_label(WAITING)), org=org_id, connector=connector_id)
         return found[0]["n"]
 
     async def page_ready(self, org_id: str, connector_id: str, after: str, limit: int) -> list[tuple[str, Entity]]:
         _check(org_id, connector_id)
         found = await self._run(
-            f"""MATCH (n:{WAITING}) WHERE n.orgId = $org AND n.connectorId = $connector AND n.readyFor > $after
-            RETURN DISTINCT n.readyFor AS id, n.entity AS entity ORDER BY id LIMIT $limit""",
+            fill("""MATCH (n:<<waiting>>) WHERE n.orgId = $org AND n.connectorId = $connector AND n.readyFor > $after
+            RETURN DISTINCT n.readyFor AS id, n.entity AS entity ORDER BY id LIMIT $limit""", waiting=known_label(WAITING)),
             org=org_id, connector=connector_id, after=after, limit=limit)
         return [(r["id"], r["entity"]) for r in found]
 
     async def persons(self, org_id: str, account_ids: Sequence[str], tx: str | None = None) -> list[PersonNode]:
         _check(org_id)
         found = await self._run(
-            f"MATCH (u:{USER}) WHERE u.userId IN $ids AND u.orgId = $org RETURN {_PERSON_FIELDS} ORDER BY u.id",
+            fill("MATCH (u:<<user>>) WHERE u.userId IN $ids AND u.orgId = $org RETURN <<person_fields>> ORDER BY u.id", user=known_label(USER), person_fields=_PERSON_FIELDS),
             tx, org=org_id, ids=[a for a in account_ids if a])
         return [_person(r["p"]) for r in found]
 
     async def page_unsettled(self, org_id: str, after: str, limit: int) -> list[PersonNode]:
         _check(org_id)
         found = await self._run(
-            f"""MATCH (u:{USER}) WHERE u.orgId = $org AND u.id > $after AND coalesce(u.userId, '') <> ''
+            fill("""MATCH (u:<<user>>) WHERE u.orgId = $org AND u.id > $after AND coalesce(u.userId, '') <> ''
               AND (coalesce(u.pushOpenFor, '') <> u.userId OR coalesce(u.pushCheck, '') <> ''
                 OR any(a IN coalesce(u.pushAddresses, []) WHERE a <> toLower(coalesce(u.email, ''))))
-            RETURN {_PERSON_FIELDS} ORDER BY u.id LIMIT $limit""", org=org_id, after=after, limit=limit)
+            RETURN <<person_fields>> ORDER BY u.id LIMIT $limit""", user=known_label(USER), person_fields=_PERSON_FIELDS), org=org_id, after=after, limit=limit)
         return [_person(r["p"]) for r in found]
 
     async def page_open(self, org_id: str, after: str, limit: int) -> list[PersonNode]:
         _check(org_id)
         found = await self._run(
-            f"""MATCH (u:{USER}) WHERE u.orgId = $org AND u.id > $after AND coalesce(u.userId, '') <> '' AND u.pushOpenFor = u.userId
-            RETURN {_PERSON_FIELDS} ORDER BY u.id LIMIT $limit""", org=org_id, after=after, limit=limit)
+            fill("""MATCH (u:<<user>>) WHERE u.orgId = $org AND u.id > $after AND coalesce(u.userId, '') <> '' AND u.pushOpenFor = u.userId
+            RETURN <<person_fields>> ORDER BY u.id LIMIT $limit""", user=known_label(USER), person_fields=_PERSON_FIELDS), org=org_id, after=after, limit=limit)
         return [_person(r["p"]) for r in found]
 
     async def holders_of(self, org_id: str, addresses: Sequence[str]) -> list[PersonNode]:
         _check(org_id)
         found = await self._run(
-            f"""MATCH (u:{USER}) WHERE u.orgId = $org AND any(a IN coalesce(u.pushAddresses, []) WHERE a IN $addresses)
-            RETURN {_PERSON_FIELDS} ORDER BY u.id""", org=org_id, addresses=list(addresses))
+            fill("""MATCH (u:<<user>>) WHERE u.orgId = $org AND any(a IN coalesce(u.pushAddresses, []) WHERE a IN $addresses)
+            RETURN <<person_fields>> ORDER BY u.id""", user=known_label(USER), person_fields=_PERSON_FIELDS), org=org_id, addresses=list(addresses))
         return [_person(r["p"]) for r in found]
 
     async def page_pens(self, org_id: str, after: str, limit: int) -> list[tuple[str, str]]:
         _check(org_id)
         found = await self._run(
-            f"""MATCH (p:{PERSON}) WHERE p.orgId = $org AND p.pushAddress IS NOT NULL AND p.email IS NULL AND p.id > $after
-            RETURN p.id AS id, p.pushAddress AS address ORDER BY id LIMIT $limit""", org=org_id, after=after, limit=limit)
+            fill("""MATCH (p:<<person>>) WHERE p.orgId = $org AND p.pushAddress IS NOT NULL AND p.email IS NULL AND p.id > $after
+            RETURN p.id AS id, p.pushAddress AS address ORDER BY id LIMIT $limit""", person=known_label(PERSON)), org=org_id, after=after, limit=limit)
         return [(r["id"], r["address"]) for r in found]
 
     async def page_grants(
@@ -184,11 +185,11 @@ class Neo4jPushRows:
     ) -> list[HeldGrant]:
         _check(org_id)
         found = await self._run(
-            f"""MATCH (h:{collection_to_label(collection)} {{id: $id}})-[r:PERMISSION]->(t)
+            fill("""MATCH (h:<<holder>> {id: $id})-[r:PERMISSION]->(t)
             WHERE h.orgId = $org AND t.orgId = $org AND r.pushAddress IS NOT NULL AND t.id > $after
               AND ($address IS NULL OR r.pushAddress = $address) AND ($entries IS NULL OR t.id IN $entries)
             RETURN labels(t) AS labels, t.id AS id, t.connectorId AS connector, r.pushAddress AS address
-            ORDER BY id LIMIT $limit""",
+            ORDER BY id LIMIT $limit""", holder=known_label(collection_to_label(collection))),
             tx, id=node_id, org=org_id, after=after, address=address,
             entries=None if entry_ids is None else list(entry_ids), limit=limit)
         return [
