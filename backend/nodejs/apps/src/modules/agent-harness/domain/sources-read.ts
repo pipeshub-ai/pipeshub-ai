@@ -187,8 +187,10 @@ class Collector {
 
   /** Records whose ids alone were used, for a count. */
   count(ids: Iterable<string>): void {
-    for (const id of ids) this.counted.add(id);
-    if (!this.agentReads && this.counted.size > 0) this.asAgent = false;
+    for (const id of ids) {
+      this.counted.add(id);
+      if (!this.agentReads) this.asAgent = false;
+    }
   }
 
   unknown(): void {

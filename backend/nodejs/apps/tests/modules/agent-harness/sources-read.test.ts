@@ -202,6 +202,16 @@ describe('sourcesRead: what a durable run read', () => {
         const read = sourcesReadOfRun([asAgent], 'r', [child]);
         expect(read).to.deep.equal({ recordIds: ['a', 'm'], complete: true, asAgent: true, told: ['m'] });
         expect([...(readAsAgent(parseSourcesRead(read)) ?? [])]).to.deep.equal(['a']);
+        // Nor when the agent only counted a record.
+        const counted = recorded('r', { knownRecordIds: ['a'], skillLabels: [{ skill: 'harness/counted', label: { complete: true, sources: [{ kind: 'indexed', recordId: 'a' }], unnamedReads: false } }], asAgent: true });
+        const ofAgent = { recordIds: ['a', 'm'], complete: true, asAgent: true, told: ['m'], counted: ['a'] };
+        expect(sourcesReadOfRun([counted], 'r', [child])).to.deep.equal(ofAgent);
+        expect(sourcesReadOfRun([given(label('m'))], 'r', [sourcesReadOfRun([counted], 'r')])).to.deep.equal(ofAgent);
+        // Counted as the person, a record is no agent's.
+        for (const [first, second] of [[true, false], [false, true]]) {
+          const parts = [first, second].map((agent, i) => ({ recordIds: [`c${i}`], complete: true, counted: [`c${i}`], ...(agent && { asAgent: true }) }));
+          expect(sourcesReadOfRun([], 'r', parts)).to.deep.equal({ recordIds: ['c0', 'c1'], complete: true, counted: ['c0', 'c1'] });
+        }
         // One the run read as the agent too is the agent's.
         expect(sourcesReadOfRun([given(label('a')), asAgent], 'r', [child])).to.deep.equal(read);
         // A sub-agent that read as the person still counts for them.

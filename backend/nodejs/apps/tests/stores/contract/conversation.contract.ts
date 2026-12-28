@@ -4520,6 +4520,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(left).to.deep.equal([]);
       });
 
+      it('finds an answer once by several deleted records it names, and by any one of them it read', async () => {
+        const org = fx.newId();
+        const s = await open(org, fx.newId());
+        const named = (over: object) => ({ sourcesRead: { recordIds: ['a', 'b', 'c'], complete: true, ...over }, sourcesGiven: { recordIds: [], complete: true } }) as unknown as Partial<NewMessage>;
+        const [read, partly] = await repo.appendMessages(s._id, org, [
+          botMsg('read all', named({})), botMsg('counted two', named({ counted: ['a', 'b'] })), botMsg('counted all', named({ counted: ['a', 'b', 'c'] })),
+        ]);
+        expect([...(await repo.rowsNamingRecords(org, ['a', 'b', 'c', 'x'])).rowIds].sort()).to.deep.equal([read!._id, partly!._id].sort());
+        expect((await repo.rowsNamingRecords(org, ['a', 'b', 'x'])).rowIds).to.deep.equal([read!._id]);
+        expect((await repo.rowsNamingRecords(org, ['x'])).rowIds).to.deep.equal([]);
+      });
+
       it('an answer that only counted the record stays though a later turn of the chat read it', async () => {
         const org = fx.newId();
         const s = await open(org, fx.newId());

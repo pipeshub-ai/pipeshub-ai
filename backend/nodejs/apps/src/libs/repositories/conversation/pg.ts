@@ -5261,6 +5261,7 @@ export class PgConversationRepository
           }
         }
         const sessions = new Set(citing);
+        // Each row once, however many of the records it names: its lists can be long.
         const { rows: readers } = await k.query<{
           id: string;
           session_id: string;
@@ -5269,9 +5270,11 @@ export class PgConversationRepository
         }>(
           `/* pipeshub:conversation.rows_naming_records_reading */ SELECT m.id, m.session_id,
             m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given
-          FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
-            ON m.org_id = $1 AND m.harness ? 'sourcesRead'
-           AND (m.harness->'sourcesRead'->'recordIds') @> jsonb_build_array(x.id)`,
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.id IN (
+            SELECT r.id FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages r
+              ON r.org_id = $1 AND r.harness ? 'sourcesRead'
+             AND (r.harness->'sourcesRead'->'recordIds') @> jsonb_build_array(x.id))`,
           [orgId, [...recordIds]],
         );
         const gone = new Set(recordIds);
