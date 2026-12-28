@@ -117,6 +117,22 @@ async def read_by_ids(ids: array, read_chunk: Callable[[list[int]], Awaitable[Re
         start += sent
 
 
+async def read_by_ids_or_pages(
+    ids_of: Callable[[int, int], Awaitable[Sequence[int]]], partitions: int, degree: int,
+    read_chunk: Callable[[list[int]], Awaitable[Read]], size: int, take: Callable[[Read], None],
+    read_in_pages: Callable[[], Awaitable[None]],
+) -> None:
+    """A parent's children by their ids, or in pages when its ids cannot be read: ``degree`` was read before the ids, so a parent that has
+    grown, or a partition the store still refuses at that bound, ends ``collect_ids`` in ``StatementTooLarge``. No child has been handed on
+    by then, so the pages are read whole; after the first chunk, a failure is the walk's (children were delivered)."""
+    try:
+        ids = await collect_ids(ids_of, partitions, degree)
+    except StatementTooLarge:
+        await read_in_pages()
+        return
+    await read_by_ids(ids, read_chunk, size, take)
+
+
 def _chunks(items: Sequence[str], size: int) -> Iterable[Sequence[str]]:
     for start in range(0, len(items), size):
         yield items[start : start + size]

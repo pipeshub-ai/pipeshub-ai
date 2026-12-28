@@ -18,6 +18,8 @@ from app.services.graph_db.common.inheritance_walk import (
     WalkBounds,
     collect_ids,
     read_by_ids,
+    read_by_ids_or_pages,
+    read_pages,
     walk_inheritance,
 )
 
@@ -487,3 +489,49 @@ async def test_a_walk_that_raises_does_not_leave_what_it_found_in_its_closures()
         assert all(m() is None for m in marks), "the closures of a failed walk still hold what it found"
     finally:
         gc.enable()
+
+
+async def test_a_parent_that_grew_after_its_degree_was_read_is_read_in_pages_when_its_ids_are_refused() -> None:
+    """The degree is the bound of the partitions' doubling; ten children where one was counted, and a store that refuses more than three
+    ids a statement, end the ids read before any child was handed on: the pages read the whole parent."""
+    g = Graph({(f"c{i:02d}", "root") for i in range(10)}, {f"c{i:02d}" for i in range(10)})
+    kids = g.children_of(["root"])
+
+    async def ids_of(k: int, j: int) -> list[int]:
+        ids = [i for i in range(len(kids)) if i % k == j]
+        if len(ids) > 3:
+            raise StatementTooLarge
+        return ids
+
+    async def by_ids(parent: str, degree: int, take: Callable[[Read], None]) -> None:
+        async def read_chunk(chunk: list[int]) -> Read:
+            return g.read_of([kids[i] for i in chunk])
+
+        async def in_pages() -> None:
+            await read_pages(lambda after, size: g.read_children([parent], after, size), 3, take)
+
+        await read_by_ids_or_pages(ids_of, 1, 1 if degree == 10 else degree, read_chunk, 3, take, in_pages)
+
+    got = await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=1, bounds=WalkBounds(frontier_chunk=5, child_page=3), read_parent=by_ids)
+    assert sorted(p[0] for p in got) == kids
+    assert [rows for kind, rows in g.statements if kind == "children"] == [3, 3, 3, 1]  # the pages
+
+
+async def test_a_failure_after_the_first_chunk_is_not_read_again_in_pages() -> None:
+    g = Graph({(f"c{i:02d}", "root") for i in range(10)}, {f"c{i:02d}" for i in range(10)})
+    kids = g.children_of(["root"])
+    delivered: list[Read] = []
+
+    async def ids_of(k: int, j: int) -> list[int]:
+        return list(range(len(kids)))
+
+    async def read_chunk(chunk: list[int]) -> Read:
+        if delivered:
+            raise TimeoutError
+        return g.read_of([kids[i] for i in chunk])
+
+    async def in_pages() -> None:
+        raise AssertionError("children were delivered: the parent must not be read again")
+
+    with pytest.raises(TimeoutError):
+        await read_by_ids_or_pages(ids_of, 1, 10, read_chunk, 3, delivered.append, in_pages)

@@ -43,6 +43,7 @@ from app.services.graph_db.interface.graph_db_provider import ACCESS_WALK_MAX_DE
 from app.services.graph_db.neo4j import neo4j_provider as np
 from app.utils import logging_fields
 from tests.integration.graph_db.test_connector_search_access import ORG, neo4j_provider  # noqa: F401 - fixture
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -1052,8 +1053,29 @@ async def test_a_server_that_does_not_know_id_reads_the_pages_instead_once_and_r
     assert len(phase1(sent.statements)) == 1, "the parents after the first did not try the ids read again"
     assert not phase2(sent.statements) and len(sent.children(paged=True)) > 4
     assert remembered is False
-    assert len([r for r in caplog.records if FAILED in r.getMessage()]) == 1
+    logged_line(caplog.records, logging.WARNING, FAILED)  # exactly one, at WARNING
     assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR") and "db.query.failed" in r.getMessage()]
+
+
+async def test_a_parent_whose_ids_the_store_always_refuses_is_read_in_pages(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
+    """The ids statement is refused at every number of partitions up to the parent's degree: nothing was delivered, so the pages read the
+    whole parent (and the ids read stays on for the next one)."""
+    w = flat_world(60)
+    await load(neo4j_provider, w)
+
+    async def refuse_the_ids(query: str, parameters: dict[str, Any]) -> None:
+        if IDS_AS.search(query):
+            raise refused()
+
+    try:
+        with Plan(neo4j_provider, None, PAGED, ids=True), Hook(neo4j_provider, before=refuse_the_ids) as hook:
+            got = await neo4j_provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True)
+            on = neo4j_provider._walk_ids_read
+        assert got == w.expected() and len(got) == 60
+        assert not phase2(hook.statements) and [s for s in hook.statements if np._CYPHER_WALK_CHILD_PAGE in s[0]]
+        assert on is True
+    finally:
+        await clean(neo4j_provider, w)
 
 
 @pytest.mark.parametrize(("failure", "where"), [
@@ -1207,7 +1229,8 @@ async def test_a_paged_walk_logs_no_warning_under_the_applications_log_levels(ne
     w = flat_world(60)
     await load(neo4j_provider, w)
     notices = logging.getLogger("neo4j.notifications")
-    before = notices.level
+    # _apply_levels sets the root, app, service, opensearch and notification loggers: put every level back
+    levels = {lg: lg.level for lg in [logging.getLogger(), *(v for v in logging.root.manager.loggerDict.values() if isinstance(v, logging.Logger))]}
     try:
         notices.setLevel(logging.NOTSET)
         with caplog.at_level(logging.WARNING):
@@ -1221,5 +1244,6 @@ async def test_a_paged_walk_logs_no_warning_under_the_applications_log_levels(ne
         assert got == w.expected()
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING], [r.getMessage()[:200] for r in caplog.records]
     finally:
-        notices.setLevel(before)
+        for lg, level in levels.items():
+            lg.setLevel(level)
         await clean(neo4j_provider, w)

@@ -62,8 +62,7 @@ from app.services.graph_db.common.inheritance_walk import (
     Read,
     StatementTooLarge,
     WalkBounds,
-    collect_ids,
-    read_by_ids,
+    read_by_ids_or_pages,
     read_pages,
     walk_inheritance,
 )
@@ -11661,20 +11660,24 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     return rows[0]["ids"] if rows else []
 
                 async def read_parent(parent: str, degree: int, take: Callable[[Read], None]) -> None:
-                    """A parent with more children than a statement holds: its ids, then its children by id; the pages only on a server without ``id()``."""
+                    """A parent with more children than a statement holds: its ids, then its children by id; the pages on a server without ``id()`` or when its ids are refused."""
+                    page = bounds.paged_page or bounds.child_page
+
+                    async def in_pages() -> None:
+                        await read_pages(lambda after, size: read_children([parent], after, size), page, take)
+
                     if self._walk_ids_read:
                         try:
                             cap = await self._transaction_cap()
                             parts = max(1, -(-degree * self._ENUMERATION_ID_BYTES // cap)) if cap else 1
-                            ids = await collect_ids(lambda k, j: ids_of(parent, k, j), parts, degree)
+                            await read_by_ids_or_pages(lambda k, j: ids_of(parent, k, j), parts, degree,
+                                                       lambda chunk: read(by_id, {"pid": parent, "nids": chunk}), bounds.child_page, take, in_pages)
+                            return
                         except _IdsUnavailable:
                             self._walk_ids_read = False  # this client's server: the next paged parent goes straight to pages
                             if log_once("graph.walk.ids_unavailable"):
                                 log_event(self.logger, "graph.walk.ids_unavailable", level=logging.WARNING)
-                        else:
-                            await read_by_ids(ids, lambda chunk: read(by_id, {"pid": parent, "nids": chunk}), bounds.child_page, take)
-                            return
-                    await read_pages(lambda after, size: read_children([parent], after, size), bounds.paged_page or bounds.child_page, take)
+                    await in_pages()
 
                 found = await walk_inheritance(seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH, bounds=bounds,
                                                read_parent=read_parent)
