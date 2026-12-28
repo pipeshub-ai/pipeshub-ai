@@ -27,6 +27,7 @@ async def test_the_metadata_save_says_whether_the_content_follows(connector: typ
 
     this = SimpleNamespace(
         data_entities_processor=processor, logger=MagicMock(), connector_id="c", _store_with_retry=_now,
+        _note_sharing_stored=AsyncMock(),
     )
     update = SimpleNamespace(
         record=MagicMock(), is_new=False, is_updated=True, is_deleted=False, metadata_changed=True,
