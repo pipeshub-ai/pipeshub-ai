@@ -2803,6 +2803,15 @@
           "noManualWork": "No more manual user invites and removals"
         }
       },
+      "webhooks": {
+        "heading": "Webhooks are available in Enterprise Edition",
+        "message": "Send workspace events to your own systems as they happen.",
+        "benefits": {
+          "endpoints": "Send events to any HTTPS endpoint",
+          "events": "Choose which events each webhook receives",
+          "delivery": "Signed payloads, with retries and a delivery log"
+        }
+      },
       "auditLogs": {
         "heading": "Audit logs are available in Enterprise Edition",
         "message": "See who did what in your workspace, and when.",
@@ -2956,6 +2965,10 @@
           "scim": {
             "name": "SCIM provisioning",
             "description": "Automate user provisioning and deprovisioning from Okta or Microsoft Entra ID."
+          },
+          "webhooks": {
+            "name": "Webhooks",
+            "description": "Send workspace events to your own systems as they happen."
           },
           "collaborativeChat": {
             "name": "Collaborative chat",
@@ -3879,6 +3892,7 @@
         "users": "Users",
         "groups": "Groups",
         "scim": "SCIM",
+        "webhooks": "Webhooks",
         "auditLogs": "Audit logs",
         "usage": "Usage & billing",
         "teams": "Teams",
