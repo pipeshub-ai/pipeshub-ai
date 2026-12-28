@@ -992,6 +992,58 @@ async def test_a_removed_file_waits_while_a_group_that_opens_it_cannot_be_read(s
     assert await sim.opens(CAROL, "x") is grouped and not await sim.opens(BOB, "x")
 
 
+async def _removed_with_a_group_unread(sim: Sim, files: list[str]) -> None:
+    """Files the sync removed are back in Drive, in a folder a group opens. Bob left the group, which is not read now."""
+    world, team = sim.world, "team@example.com"
+    world.add_group(team, [BOB, CAROL])
+    own(sim, {ALICE: "organizer"})
+    world.folder("dir", "Folder", parent=OWN, perms=[{"id": "p-team", "type": "group", "role": "reader", "emailAddress": team}])
+    for file_id in files:
+        world.add_item(file_id, f"{file_id}.txt", parent="dir")
+    await sim.sync()
+    assert await sim.wrong() == []
+    for file_id in files:
+        world.trash(file_id)
+    await sim.sync()
+    world.groups[team]["members"].remove(BOB)
+    for file_id in files:
+        world._mutate(file_id, lambda file_id=file_id: world._bump(file_id, trashed=False))
+    sim.http.fail("GET", f"/admin/directory/v1/groups/{team}/members", 503, "backendError")
+
+
+async def test_files_that_wait_hold_nothing_else_up(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    """More files wait than a drive's list of ids has room for: what else changes in the drive is applied in each run."""
+    monkeypatch.setattr(team_connector, "MAX_FAILED_ITEMS", 2)
+    waiting = ["x0", "x1", "x2", "x3"]
+    await _removed_with_a_group_unread(sim, waiting)
+    for gone, new in (("f0", "n0"), ("f1", "n1")):
+        sim.world.delete(gone)
+        sim.world.add_item(new, f"{new}.txt", parent=OWN)
+        await sim.sync()
+        assert await sim.opens(ALICE, new) and not await sim.opens(ALICE, gone)
+        assert not any([await sim.opens(person, x) for person in PEOPLE for x in waiting])
+    sim.http.clear_faults()
+    await sim.sync()
+    assert any([await sim.opens(ALICE, x) for x in waiting]) and not any([await sim.opens(BOB, x) for x in waiting])
+    await sim.full_resync()
+    assert await sim.wrong() == []
+
+
+async def test_a_new_process_brings_nothing_back_before_it_has_read_the_groups(sim: Sim) -> None:
+    await _removed_with_a_group_unread(sim, ["x"])
+    sim.http.fail("GET", "/admin/directory/v1/groups", 503, "backendError")
+    await sim.restart()
+    with pytest.raises(Exception, match="backendError"):
+        await sim.sync()
+    assert not any([await sim.opens(person, "x") for person in PEOPLE])
+    with sim.bound():
+        reindexed = await sim.provider.get_records_by_status(sim.org, sim.connector_id, [], limit=100)
+    assert reindexed and "x" not in {r.external_record_id for r in reindexed}, "a reindex takes no removed file"
+    sim.http.clear_faults()
+    await sim.sync()
+    assert await sim.wrong() == []
+
+
 async def _named_by_a_row_from_before(sim: Sim, asked: str) -> None:
     """A listing still has the file our trash holds; Drive is asked for it by id."""
     world = sim.world

@@ -2094,6 +2094,19 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             found.append(metadata)
         return found
 
+    def _wait_in_trash(self, file_id: str, unread: str, *, in_drive: bool) -> None:
+        """Leave an item in our trash and have the next run read it again by id. That alone is no failure: the feed and
+        the clean-up move on. In a shared drive these take half the room for ids, so the drive is never listed again in
+        full for them; the ones past it come back with a full sync."""
+        waiting = _failed_items.get()
+        if waiting is None:
+            raise _ItemReadFailed(f"{unread} could not be read, and no list keeps the item to read again")
+        if in_drive and len(waiting) >= MAX_FAILED_ITEMS // 2:
+            self.logger.warning(f"Item {file_id} stays in the trash until a full sync can read {unread}: too many wait")
+            return
+        waiting.add(file_id)
+        self.logger.warning(f"Item {file_id} stays in the trash until a run can read {unread}")
+
     def _too_many_failed(self, failed: set[str]) -> bool:
         if failed:
             self.logger.warning(f"{len(failed)} item(s) could not be read; they are read again on the next runs")
@@ -4549,8 +4562,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     raise_on_failure=raise_on_failure,
                 )
             if in_connector_trash(existing_record) and metadata.get("driveId") in self._stale_drives:
-                # It inherits the drive, whose stored members may be out by now. Failed, it is read again by id.
-                raise _ItemReadFailed(f"it waits in the trash until the members of shared drive {metadata['driveId']} can be read")
+                # It inherits the drive, whose stored members may be out by now.
+                self._wait_in_trash(file_id, f"the members of shared drive {metadata['driveId']}", in_drive=is_shared_drive)
+                self._sync_ledger.fail_item(file_id)
+                return None
 
             told_its_folder = bool(metadata.get("parents"))
             if parents := await self._parents_as_drive_manager(metadata, user_email, existing_record):
@@ -4755,7 +4770,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             if in_connector_trash(existing_record):
                 if await self._stale_group_over(file_record, new_permissions):
-                    raise _ItemReadFailed("it waits in the trash until the members of a group that opens it can be read")
+                    self._wait_in_trash(file_id, "the members of a group that opens it", in_drive=is_shared_drive)
+                    return None
                 file_record.rewrite_permissions = True  # not the grants it had when it went
                 is_new, is_updated = True, False
 
