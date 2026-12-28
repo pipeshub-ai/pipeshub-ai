@@ -5,6 +5,10 @@ import { loadConfigurationManagerConfig } from '../config/config';
 import { flagSafeValue } from '../../../libs/secrets/secretKeys';
 import { PLATFORM_FEATURE_FLAGS } from '../constants/constants';
 import { getPlatformSettingsFromStore } from './util';
+import {
+  FAIL_FAST_CACHE_TIMEOUT_MS,
+  withTimeout,
+} from '../../../libs/services/cache/fail-fast-cache';
 
 const logger = Logger.getInstance({ service: 'LabsFlag' });
 
@@ -40,8 +44,10 @@ export async function isLabsFlagOn(key: string): Promise<boolean> {
   try {
     const source = resolveSource();
     if (!source) return flagSafeValue(key) === true;
-    const { featureFlags } = await getPlatformSettingsFromStore(
-      await source.store(),
+    // A hung store answers the safe value after a short wait instead of holding the request.
+    const { featureFlags } = await withTimeout(
+      getPlatformSettingsFromStore(await source.store()),
+      FAIL_FAST_CACHE_TIMEOUT_MS,
     );
     return (
       featureFlags[key] ??

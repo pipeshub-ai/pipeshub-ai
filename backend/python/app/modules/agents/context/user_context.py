@@ -11,7 +11,10 @@ from app.modules.agents.qna.chat_state import ChatState
 def _user_role(user_info: dict) -> str:
     """The job title from the person's profile (``designation``), or ''."""
     role = user_info.get("designation")
-    return role.strip() if isinstance(role, str) else ""
+    if not isinstance(role, str):
+        return ""
+    # Free text from the profile: one line, short, so it cannot open sections of its own in the prompt.
+    return " ".join(role.split())[:200]
 
 
 def _format_user_context(state: ChatState, *, with_email: bool = True) -> str:
