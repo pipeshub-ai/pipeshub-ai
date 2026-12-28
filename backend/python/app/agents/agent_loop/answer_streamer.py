@@ -31,7 +31,7 @@ authoritative `complete` event, so numbered citations appear live as the
 answer streams in. That resolution re-runs over the whole accumulated answer,
 so it is rate-limited (`PIPESHUB_ANSWER_DELTA_INTERVAL_MS`, default 250 ms)
 rather than run per token, and forced once more at `AGENT_COMPLETE`; raw text
-still streams per token on its own channel. The citation state (`ref_to_url`,
+streams as it comes on its own channel. The citation state (`ref_to_url`,
 `final_results`, `web_records`) is snapshotted once per turn at
 `TEXT_MESSAGE_START` — stable within a turn since no tools execute between
 the model call's first token and its completion.
@@ -133,6 +133,8 @@ class TerminalAnswerStreamer:
         self.cut_off_answer = ""
         self._emit_interval = answer_delta_min_interval()
         self._last_emit = 0.0
+        # What this turn's last live refresh sent; None before its first.
+        self._sent_citations: list[dict[str, Any]] | None = None
         self._withheld = False
         # A text-only reply a POST_MODEL hook sent back for another try stays
         # on screen after the next turn resets `_buffer`; clear it then.
@@ -218,6 +220,7 @@ class TerminalAnswerStreamer:
             self._buffer = ""
         self._model_call_reasoning_start = len(self.reasoning_turns)
         self._last_emit = 0.0
+        self._sent_citations = None
         self._withheld = False
         self._web_records = self._collector.web_records
         ref_mapper = self._collector.citation_ref_mapper
@@ -257,8 +260,12 @@ class TerminalAnswerStreamer:
             private_stream_text(self._context, self._buffer, final=True), self._collector,
             ref_to_url=self._ref_to_url, web_records=self._web_records, quote_memo=self._quote_memo,
         )
+        # The client keeps what it has: every cited passage in full with each refresh was most of an answer's stream.
+        # Not after a discard, as it drops the refreshes that came before that one.
+        same_citations = not discarded and citations == self._sent_citations
+        self._sent_citations = citations
         for evt in self._context.formatter.answer_delta(
-            self._context, chunk=chunk, accumulated=normalized, citations=citations,
+            self._context, chunk=chunk, accumulated=normalized, citations=citations, same_citations=same_citations,
             confidence=confidence, raw_length=len(self._buffer), discarded=discarded,
         ):
             await self._event_sink.write(evt)
@@ -303,6 +310,7 @@ class TerminalAnswerStreamer:
             return
         self._buffer = ""
         self._stale_on_screen = False
+        self._sent_citations = []
         for evt in self._context.formatter.answer_delta(
             self._context, chunk="", accumulated="", citations=[], raw_length=0,
         ):

@@ -87,6 +87,17 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
   })
 
+  it('a record its run only counted is judged as one it read, and the next answer keeps that it was only counted', async () => {
+    const counts = { sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true, counted: ['rec-2'] }, sourcesGiven: NONE, citations: [cite('rec-1')] }
+    expect(await verdict(CAROL, settled('rec-1'), counts)).to.deep.equal(LOST)
+    expect(await verdict(CAROL, settled('rec-1', 'rec-2'), counts)).to.equal(undefined)
+    const given = (...rows: Row[]) => sourcesGivenBy(viewerOf(DANA, ORG), rows, rows)
+    expect((await given(ask(1), answer(2, counts))).counted).to.deep.equal(['rec-2'])
+    // Another answer used it, or a question brought it.
+    expect(await given(ask(1), answer(2, counts), ask(3), answer(4, { citations: [cite('rec-2')], sourcesRead: NONE, sourcesGiven: NONE }))).to.not.have.property('counted')
+    expect(await given({ ...ask(1), attachments: [{ recordId: 'rec-2' }] }, answer(2, counts))).to.not.have.property('counted')
+  })
+
   // In a private chat of Dana's, copied from one she shared with Carol: the rows name nobody but by their note.
   const inCopy = (partAuthorId: unknown, over: Record<string, unknown> = {}) => ({
     copied: true, requestedBy: undefined, metadata: { partAuthorId }, citations: [cite('rec-1')],
@@ -108,6 +119,16 @@ describe('an answer is judged by the sources of the answers it was given', () =>
   it("a copy that keeps no list of what its run was given goes by what it read, as the answer it was made from does", async () => {
     expect(await inHerCopy(settled('rec-1', 'rec-2'), inCopy(CAROL, { sourcesGiven: undefined }))).to.equal(undefined)
     expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, { sourcesGiven: undefined }))).to.deep.equal(LOST)
+  })
+
+  it("a copy of an answer whose question keeps what its Slack thread said is not known, whatever it lists", async () => {
+    const asked = { ...ask(1), content: 'Slack thread context:\nBob: 40.\n\nCurrent slack message/query: which?', copied: true, authorUserId: undefined }
+    for (const over of [{}, { sourcesGiven: undefined }]) {
+      const rows = await redactMessagesFor(
+        appConfig, viewerOf(DANA, ORG), [asked, answer(2, inCopy(CAROL, over))], () => DANA, { known: settled('rec-1', 'rec-2'), whole: true },
+      )
+      expect((rows[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNNAMED)
+    }
   })
 
   describe('an answer after a copied one that is not shown', () => {
@@ -201,6 +222,19 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(UNNAMED)
     expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
+    const told = async (known: Readable) => (await view(CAROL, known, ask(1), answer(2, over)))[1]!.content
+    expect(await told(settled('rec-1'))).to.equal("Not everyone in this chat can see this answer, because its sources aren't known.")
+    expect(await told(settled())).to.contain("it used a source you don't have access to")
+  })
+
+  it("one's own card beside such an answer of someone else's stays hidden for the same reason, and does not say that only its asker sees it", async () => {
+    const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
+    const card = { ...answer(2, { content: 'search_mail' }), messageType: 'tool_call' }
+    const seen = async (who: string) => (await view(who, settled('rec-1'), ask(1), card, answer(3, { ...over, requestedBy: CAROL }))) as unknown as Array<{ content: string; answerHidden?: unknown }>
+    const danas = await seen(DANA)
+    expect(danas[2]!.answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1]!.answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1]!.content).to.equal("This step is hidden because the sources of an answer in the same turn aren't known.")
   })
 
   it('more than could be kept: its asker reads it while the earlier answers of the chat show; nobody else does', async () => {

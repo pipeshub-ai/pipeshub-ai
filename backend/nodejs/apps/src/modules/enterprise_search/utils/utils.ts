@@ -18,7 +18,7 @@ import {
 } from '../../agent-harness/domain/session-audience';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
-  messageActor,
+  askerOnPage,
   newReadable,
   redactConversationFor,
   redactMessagesFor,
@@ -163,6 +163,10 @@ import {
 } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
+import {
+  carriesThreadText,
+  typedQuestion,
+} from '../../../libs/utils/thread-text';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
 import {
@@ -676,6 +680,11 @@ export const getMessages = async (
     limit?: number;
     populateCitations?: boolean;
     sort?: 1 | -1;
+    /** How many rows there are to page through, if the caller counted them: the window is read from its nearer end. */
+    total?: number;
+    /** Only rows after this place (`seq`), or up to it. A row keeps its place while others write; a count moves. */
+    afterSeq?: number;
+    maxSeq?: number;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
     /** See `ConversationRepository.listMessages`. */
@@ -686,6 +695,19 @@ export const getMessages = async (
   },
   tx?: Tx | null,
 ): Promise<any[]> => {
+  // The store walks to a window's place, and a conversation opens with its newest page.
+  const { total, ...window } = options;
+  const { skip = 0, limit, sort } = window;
+  const newer =
+    total === undefined || limit === undefined ? -1 : total - skip - limit;
+  if (sort !== -1 && newer >= 0 && newer < skip) {
+    const rows = await getMessages(
+      sessionId,
+      { ...window, skip: newer, sort: -1 },
+      tx,
+    );
+    return rows.reverse();
+  }
   const rows = await getConversationRepository().listMessages(
     String(sessionId),
     {
@@ -694,6 +716,8 @@ export const getMessages = async (
       limit: options.limit,
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
+      afterSeq: options.afterSeq,
+      maxSeq: options.maxSeq,
       withLabels: options.withLabels,
       withSenders: options.withSenders,
       neverHandedOver: options.neverHandedOver,
@@ -785,7 +809,8 @@ export const redactRunConversationFor = async (
 ): Promise<Record<string, unknown>> => {
   const owner = String(conversation.initiator);
   const messages = (conversation.messages ?? []) as ViewerMessage[];
-  const ownerOf = (m: ViewerMessage): string => messageActor(m, owner);
+  // Whose a row is as a fetch takes it: a copied answer is whoever's asked for it, not the copy's owner's.
+  const ownerOf = (m: ViewerMessage): string => askerOnPage(m, owner);
   const { userId, orgId } = viewer;
   // As a fetch judges them: the reader check over the per-record view, so another person's answer after one hidden from
   // the watcher is hidden too, and their failed run says only that it failed.
@@ -1603,7 +1628,12 @@ const historyTurn = (
       ? [...toolResultsFromParts(parts), ...askResults]
       : [];
   return {
-    content: removed ? '' : msg.content,
+    // A question stored with what its Slack thread said is given as it was typed.
+    content: removed
+      ? ''
+      : msg.messageType === 'user_query' && carriesThreadText(msg.content)
+        ? typedQuestion(msg.content)
+        : msg.content,
     role: msg.messageType,
     // Whose turn it is when not the owner's (SS2): history read for another
     // actor stubs it.

@@ -10,7 +10,20 @@ describe('textRanges', () => {
     expect(textRanges(root, [[4, 8]]).map(text)).toEqual(['o bi']);
     expect(textRanges(root, [[0, 2], [10, 17]]).map(text)).toEqual(['He', 'worldne']);
     expect(textRanges(root, [[15, 19]]).map(text)).toEqual(['next']);
+    // A piece whose text has gone since is no piece; one that still has some is what is left of it.
+    expect(textRanges(root, [[10, 17], [19, 25], [30, 40]]).map(text)).toEqual(['worldne']);
+    expect(textRanges(root, [[17, 25]]).map(text)).toEqual(['xt']);
     expect(textRanges(root, [])).toEqual([]);
+  });
+
+  it('gives each piece of any division of the text', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<p>One <i>two</i><b></b> three</p><ul><li>four</li><li><code>fi</code>ve six</li></ul>seven';
+    const all = root.textContent!;
+    for (let size = 1; size <= all.length; size += 1) {
+      const spans = Array.from({ length: Math.ceil(all.length / size) }, (_, i) => [i * size, Math.min(all.length, (i + 1) * size)] as const);
+      expect(textRanges(root, spans).map(String)).toEqual(spans.map(([start, end]) => all.slice(start, end)));
+    }
   });
 });
 
@@ -129,6 +142,37 @@ describe('useStreamFade', () => {
     draw(['Hello big day']);
     frame();
     expect(fading('stream-fresh-1')).toEqual([' big', ' day']);
+  });
+
+  it('fades the last words of an answer that has just ended', () => {
+    const draw = mountAnswer();
+    draw(['Intro.']);
+    draw(['Intro. The end.']);
+    draw(['Intro. The end.'], false);
+    frame();
+    expect(fading('stream-fresh-1')).toEqual([' The end.']);
+    frame(400);
+    expect(highlights.size).toBe(0);
+  });
+
+  it('clears the fade after a frame that could not be drawn, and goes on with the next words', () => {
+    const draw = mountAnswer();
+    draw(['Intro.']);
+    draw(['Intro. New']);
+    frame();
+    expect(highlights.size).toBe(1);
+    vi.stubGlobal('Highlight', class {
+      constructor() {
+        throw new DOMException('The offset is larger than the node.', 'IndexSizeError');
+      }
+    });
+    expect(() => frame(100)).toThrow();
+    vi.stubGlobal('Highlight', FakeHighlight);
+    frame(300);
+    expect(highlights.size).toBe(0);
+    draw(['Intro. New words']);
+    frame();
+    expect(fading('stream-fresh-1')).toEqual([' words']);
   });
 
   it('drops what still fades from the stream before when a new one starts', () => {

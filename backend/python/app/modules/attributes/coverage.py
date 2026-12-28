@@ -196,11 +196,9 @@ class CoverageStore:
         so; a key that was not (new, or back after a pass without it) is ``building`` until a pass finishes its chunk,
         even when the other keys of that chunk are indexed. Keys no longer in ``definitions`` are dropped.
 
-        ``indexed`` is carried per key, not per chunk, because chunk places are by position: removing a key moves the
-        keys after it, so a chunk's other keys being indexed says nothing about a key that just entered it. Carrying it
-        per key is enough while two things hold: the document holds exactly the keys the connector fetches (at most
-        ``CHUNK_SIZE``, so all in chunk 1), and only chunk 1 is read. A connector that reads more chunks needs the
-        chunk placement stored first, so an indexed key cannot move to a chunk whose values its records never had."""
+        ``indexed`` is carried per key, not per chunk: a key that just took a free place in a chunk whose other keys
+        are indexed was never read with it. A key's chunk is stored on its definition (``values_chunk``, kept by the
+        connector kit's definitions pass), so an indexed key never moves to a chunk whose values its records never had."""
         ordered = list(definitions)
 
         def change(doc: _Doc) -> _Doc:

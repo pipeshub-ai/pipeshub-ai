@@ -60,6 +60,7 @@ from app.connectors.core.sync_routing import (
 )
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
+    in_connector_trash,
     is_live_record,
 )
 from app.services.notification.types import NotificationSeverity, NotificationType
@@ -1610,7 +1611,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             stored = {
                 r.external_record_id: r
                 for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
-                if r.external_record_id and not r.is_placeholder
+                if r.external_record_id and not r.is_placeholder and not in_connector_trash(r)
             }
             confirmed, decided = await self._take_back_lost_grants(connection, user, granted, live, stored)
             complete = complete and decided
@@ -1641,7 +1642,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if object_type == "page":
                 await self._recheck_page_comments(live, self._read_page_ids(stored))
 
-            ungranted = [stored[e] for e in live if e in stored and e not in granted]
+            # One a person deleted here is left as it is: brought back, it is granted and indexed by the next sync.
+            ungranted = [stored[e] for e in live if e in stored and e not in granted and is_live_record(stored[e])]
             first_read = await self._index_again_for_first_reader(ungranted, grant)
             for record in ungranted:
                 if record.id not in first_read:
@@ -1686,6 +1688,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         return confirmed, decided
 
     async def _queue_waiting(self, record_type: RecordType, records: list[Record]) -> None:
+        records = [r for r in records if is_live_record(r)]
         if records:
             await self.data_entities_processor.queue_waiting_records(
                 records, self.connector_id, indexing_off=not self._indexing_wanted(record_type), refusals=_READ_REFUSALS)
@@ -1785,7 +1788,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 r.external_record_id: r for r in await self.data_entities_processor.get_records_by_record_type(
                     self.connector_id, record_type
                 )
-                if r.external_record_id and not r.is_placeholder
+                if r.external_record_id and not r.is_placeholder and not in_connector_trash(r)
             }
             if object_type == "data_source":
                 data_source_ids = set(stored)
@@ -3602,10 +3605,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             existing = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, record.external_record_id,
             )
-            if carry_stored_version(record, existing) and existing.id:
+            restored = in_connector_trash(existing)      # the save below brings it back and sends its event
+            if (carry_stored_version(record, existing) or restored) and existing.id:
                 saved_as_changed.add(existing.id)
             routed.append(synced(record, permissions, existing))
-            if existing is not None and existing.record_type in GRANTED_TYPES and not existing.is_placeholder:
+            if existing is not None and existing.record_type in GRANTED_TYPES and not existing.is_placeholder \
+                    and (restored or is_live_record(existing)):
                 stored.append(existing)
         if connection is not None:
             await self._index_again_for_first_reader(stored, user_grant(connection), saved_as_changed=saved_as_changed)
@@ -3692,7 +3697,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         mark = self._row_mark(obj_data, object_type)
         existing = await self.data_entities_processor.get_record_by_external_id(self.connector_id, obj_id)
-        known = existing is not None and not getattr(existing, "is_placeholder", False)
+        # One restored in Notion is read whole, unchanged or not: its files are in our trash with it.
+        known = (
+            existing is not None and not getattr(existing, "is_placeholder", False) and not in_connector_trash(existing)
+        )
         same_edit = known and _edit_part(existing.external_revision_id) == _edit_part(record.external_revision_id)
         if mark is None and known and self._per_user:
             # Another reader is told this page is a row. Dropping the mark here would have it indexed every sync.

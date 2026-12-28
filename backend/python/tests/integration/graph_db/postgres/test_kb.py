@@ -21,6 +21,7 @@ from app.core import org_context
 from app.core.org_context import MissingOrgContext, OrgContext, bind
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import KB_LIST_FOLDERS_CAP
+from app.services.graph_db.postgres import kb as kb_module
 from app.services.graph_db.postgres.kb import KbMixin
 
 from .test_access import APP, World
@@ -556,7 +557,9 @@ async def test_a_failed_validation_is_a_500_and_the_next_one_answers(w: World, m
     assert (await w.p._validate_upload_context("kb1", "uid-wr", w.org))["valid"]
 
 
-async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_roots(w: World) -> None:
+@pytest.mark.parametrize("page", [1000, 2])      # two: every read of more than two records takes several pages
+async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_roots(w: World, monkeypatch: pytest.MonkeyPatch, page: int) -> None:
+    monkeypatch.setattr(kb_module, "_UPLOADS_PAGE", page)
     d1, d2, d3 = ("a" * 24, "b" * 24, "c" * 24)
     await kb(w)
     await folder(w, "top")
@@ -573,9 +576,20 @@ async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_ro
     assert await g("kb1", under_record_ids=[]) == []                      # no roots is no records, not all of them
     assert await g("kb1", among=[]) == []
     assert await g("kb1", among=[d3, "x"]) == [d3] and await g("kb1", under_record_ids=["top"], among=[d3]) == []
+    assert sorted(await g("kb1", among=[d1, d2, d3, d1.upper(), "d" * 24])) == [d1, d2, d3]      # not another origin's, nor another connector's
     assert await g("kb1", under_record_ids=["other"]) == [] and await g("kb2") == ["d" * 24]
     with other_org():
         assert await g("kb1") == []
+
+
+async def test_an_upload_is_found_behind_more_records_of_its_id_than_one_read_hands_back(w: World) -> None:
+    """Its file is deleted when no record of it is found."""
+    shared, single, none = "a" * 24, "b" * 24, "c" * 24
+    await kb(w)
+    rec = {"recordName": "r", "connectorId": "kb1", "origin": "CONNECTOR", "externalRecordId": shared}
+    await w.nodes("records", *({**rec, "_key": f"r{i:03d}"} for i in range(kb_module._NAMED_MOST + 20)), {**rec, "_key": "up", "origin": UPLOAD},
+                  {**rec, "_key": "one", "origin": UPLOAD, "externalRecordId": single}, {**rec, "_key": "unasked", "origin": UPLOAD, "externalRecordId": "d" * 24})
+    assert sorted(await w.p.get_uploaded_document_ids("kb1", among=[shared, single, none])) == [shared, single]
 
 
 # ---- no org ---------------------------------------------------------------------------------------------------------------------------------

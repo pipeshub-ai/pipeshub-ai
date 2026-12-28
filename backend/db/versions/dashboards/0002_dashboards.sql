@@ -47,7 +47,7 @@ CREATE TABLE dashboards.dashboard_versions (
 CREATE TABLE dashboards.dashboard_shares (
   org_id text NOT NULL,
   dashboard_id dashboards.oid24 NOT NULL,
-  principal_type text NOT NULL CHECK (principal_type IN ('user')),
+  principal_type text NOT NULL,                     -- no list of kinds here: another kind of reader needs no revision
   principal_id text NOT NULL CHECK (principal_type <> 'user' OR principal_id ~ '^[0-9a-f]{24}$'),
   shared_by dashboards.oid24,
   shared_at timestamptz NOT NULL,

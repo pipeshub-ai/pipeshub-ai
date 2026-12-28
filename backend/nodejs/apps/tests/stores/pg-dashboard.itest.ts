@@ -268,6 +268,33 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       }
     });
 
+    it('another kind of reader can be stored without a new revision; an account is still named by its id', async () => {
+      const [orgId, userId] = [newId(), newId()];
+      const made = await inOrg(orgId, () =>
+        new PgDashboardRepository().create({
+          owner: { orgId, userId },
+          definition: definition('x'),
+        }),
+      );
+      if (typeof made === 'string') throw new Error(made);
+      const add = (type: string, id: string): Promise<string> =>
+        stack.admin((c) =>
+          c
+            .query(
+              `INSERT INTO dashboards.dashboard_shares (org_id, dashboard_id, principal_type, principal_id, shared_at, pos)
+                 VALUES ($1, $2, $3, $4, now(), 1)`,
+              [orgId, made._id, type, id],
+            )
+            .then(
+              () => 'stored',
+              (e: { code?: string }) => String(e.code),
+            ),
+        );
+      expect(await add('circle', 'any-form:1')).to.equal('stored');
+      expect(await add('user', 'any-form:1')).to.equal('23514');
+      expect(await add('user', newId())).to.equal('stored');
+    });
+
     it('a unit of work of another organisation cannot be asked for this one', async () => {
       const [mine, other, userId] = [newId(), newId(), newId()];
       const real = new PgDashboardRepository();

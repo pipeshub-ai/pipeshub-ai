@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar
+from unittest.mock import MagicMock
 
 import asyncpg
 import pytest
@@ -289,10 +290,10 @@ class _GoesSilent:
         self.units = 0
 
     def transaction(self, **_: object) -> _GoesSilent:
-        self.units += 1
         return self
 
     def _begin(self) -> None:
+        self.units += 1
         if self.units > 1:
             raise TimeoutError
 
@@ -326,7 +327,7 @@ class _GoesSilent:
 @pytest.mark.parametrize(("write", "idempotent", "opts"), [
     (False, True, {}),
     (True, True, {}),
-    (True, False, {"settings": {"app.x": "1"}, "lineage": True}),  # its own set_config statements answered: not statements of the unit
+    (True, False, {"settings": {"jit": "off"}, "lineage": True}),  # its own set_config statements answered: not statements of the unit
 ])
 async def test_a_unit_whose_first_statement_gets_no_reply_after_begin_runs_once_more(write: bool, idempotent: bool, opts: dict) -> None:
     """BEGIN answered, so the silence is the path, not the pooler's queue: one re-run on a new connection. Its BEGIN gets no reply
@@ -848,6 +849,87 @@ def test_statements_that_change_the_units_identity_are_refused_at_runtime() -> N
                 "UPDATE users SET role = $1 WHERE id = $2", "UPDATE t SET a = 1, role = 'x'",
                 "INSERT INTO u (id, role) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET role = excluded.role"):
         assert not refused(sql), sql
+
+
+@pytest.mark.parametrize("sql", [
+    # the name is not written in plain letters
+    "SELECT set_config($1, $2, true)", "SELECT set_config('app' || '.org_id', 'x', true)", "SELECT set_config('app' '.org_id', 'x', true)",
+    "SELECT set_config('jit'::text, 'off', true)", "SELECT set_config(E'jit', 'off', true)", "SELECT set_config(U&'j\\0069t', 'off', true)",
+    "SELECT set_config/**/('jit', 'off', true)", "SELECT set_config(/**/'jit', 'off', true)", "SELECT \"set_config\"('jit', 'off', true)",
+    "SELECT U&\"set\\005fconfig\"('jit', 'off', true)", "SELECT set_config(k, 'x', true) FROM unnest($1::text[]) k",
+    "SELECT set_config(setting_name => 'jit', new_value => 'off', is_local => true)", "SELECT set_config('jit', 'off', true), set_config($1, $2, true)",
+    "SET LOCAL \"app\".\"org_id\" = 'x'", "SET LOCAL \"app.org_id\" = 'x'", "SET/**/LOCAL/**/U&\"app\\002eorg_id\" = 'x'", "SET \"jit\" TO off", "SET LOCAL app .org_id = 'x'",
+    "SET\"app.org_id\"='x'", "SET\"app\".\"org_id\"='x'", "SET\"role\"='x'", "SET LOCAL\"jit\"=off", "SET LOCAL app.\"org_id\"='x'",
+    # the unit's own
+    "SELECT set_config('app.org_id', 'x', true)", "SELECT set_config('APP.Org_Lineage', 'x', true)", "SELECT set_config('Role', 'x', true)",
+    "SELECT set_config('session_authorization', 'x', true)", "SELECT set_config('app.anything', 'x', false)", "SET LOCAL app.org_id TO DEFAULT", "SET ROLE NONE",
+    "SET SESSION AUTHORIZATION DEFAULT", "SET LOCAL role = 'x'", "SET LOCAL standard_conforming_strings = off", "SET TIME ZONE 'UTC'",
+    # it would outlast the unit
+    "SELECT set_config('jit', 'off', false)", "SELECT set_config('jit', $1, $2)", "SELECT set_config('jit', 'off', 'f')", "SELECT set_config('jit', 'off', not true)",
+    "SELECT set_config('jit', 'off', /* true) */ false)", "SELECT set_config('jit', ', true)', false)", "SELECT set_config('jit', least($1, true), false), set_config('jit', 'off', true)",
+    "SELECT set_config('jit', 'off', true), set_config('jit', coalesce($1, 'off'), 1 = 1)", "SET jit = off", "SET SESSION jit = off", "SET\njit TO DEFAULT",
+    # stricter than needed, on purpose: a name that contains one of the words is renamed, a text passed as a parameter
+    "SELECT 1 AS data$set_config", "SELECT 1 AS pg_settings$metadata", "SELECT 'pg_settings'",
+    # statements that change a setting without naming it, or run a text
+    "RESET ALL", "RESET/**/app.org_id", "reset -- x\n role", "RESET ROLE", "RESET SESSION AUTHORIZATION", "DISCARD ALL", "DISCARD PLANS",
+    "DO $$BEGIN END$$", "DO/**/$x$BEGIN END$x$", "DO LANGUAGE plpgsql 'BEGIN END'", "do $$BEGIN EXECUTE 'SET LOCAL app' || '.org_id = 1'; END$$",
+    "UPDATE pg_settings SET setting = 'x' WHERE name = 'jit'", "UPDATE ONLY pg_catalog.\"pg_settings\" SET setting = 'x'",
+    "WITH u AS (UPDATE/**/pg_settings SET setting = 'x' RETURNING 1) SELECT 1", "CREATE TEMP VIEW v AS SELECT 1",
+    "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET jit = off AS 'SELECT 1'", "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql AS ''",
+    "ALTER ROLE x SET jit = off", "ALTER DATABASE d SET jit = off", "ALTER SYSTEM SET jit = off", "CALL p()", "LOAD 'x'", "COPY t FROM PROGRAM 'x'",
+    "DECLARE c CURSOR FOR SELECT 1", "SELECT query_to_xml('SELECT ' || $1, true, true, '')", "SELECT * FROM ts_stat($1)", "SELECT * FROM pg_catalog.ts_stat($1)",
+    "SELECT * FROM \"ts_stat\"($1)", "SELECT query_to_xml_and_xmlschema($1, true, true, '')", "SELECT 1 FROM t WHERE toolset_config = 1 AND set_config($1, $2, true) = ''",
+    "SELECT ts_rewrite('a'::tsquery, $1)",
+    # behind something that looks like a string, a comment or a name to one reader and not to the other
+    "SELECT 1; RESET ALL", "SELECT '/*'; RESET ALL; SELECT '*/'", "SELECT \"a'b\"; RESET ALL; SELECT 'x'", "SELECT E'\\''; RESET ALL; SELECT 'x'",
+    "SELECT 1 -- x\r; RESET ALL", "SELECT 1 AS a$$; RESET ALL; SELECT 2 AS b$$", "/* /* */ ' */ RESET ALL -- '", "SELECT '--'; RESET ALL",
+    "SELECT '/*', set_config/**/('app.org_id', 'x', true), '*/'", "SELECT $a1$ ' $a1$; RESET ALL; SELECT ' '", "SELECT $é$ ' $é$; RESET ALL; SELECT ' '",
+    "SELECT E'x'\n'\\'';RESET ALL;SELECT 'x'", "SELECT E'x' \t-- it's\r\n -- '\n '\\'';RESET ALL;SELECT 'x'", "SELECT e'x'\n'y'\r'\\'';RESET ALL;SELECT 'x'",
+    "SELECT E'x' '\\'; RESET ALL; SELECT ''", "SELECT E'x' /* \n */ '\\'; RESET ALL; SELECT ''", "SELECT 'x'\n'\\'; RESET ALL; SELECT ''",
+])
+async def test_a_unit_refuses_to_change_a_setting_except_by_its_plain_name(sql: str) -> None:
+    con = MagicMock()
+    tx = Tx(con, _db(), klass="query", idempotent=False, request_id="r")
+    for op in (tx.execute, tx.fetch, tx.fetchrow, tx.fetchval, tx.fetch_custom_plan):
+        with pytest.raises(UowUsageError):
+            await op(sql)
+    with pytest.raises(UowUsageError):
+        await tx.executemany(sql, [])
+    with pytest.raises(UowUsageError):
+        async with tx.savepoint("s", prelude=sql):
+            pass
+    assert not con.mock_calls and not tx.failed
+
+
+@pytest.mark.parametrize("sql", [
+    "/* pipeshub:a.b */ SELECT set_config('jit', 'off', true), set_config ( 'work_mem' , $1, true)", "SET LOCAL jit = off", "set local work_mem to '8MB'",
+    "SELECT set_config('statement_timeout', least($1::bigint, coalesce(nullif((extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::bigint, 0), $1))::text, true)",
+    "SELECT set_config('jit', 'off', TRUE )", "SELECT set_config('application_name', 'worker''s job', true)", "SELECT set_config('pipeshub.deletion_scope', $1, true)", "SET LOCAL auto_explain.log_format = json",
+    "SELECT 'RESET ALL; DO x' AS s, \"reset\" FROM t -- RESET ALL", "SELECT $q$; RESET ALL; $q$", "SELECT E'it\\'s; RESET ALL'", "SELECT E'it'\n'\\'s; RESET ALL'", "SELECT a.reset, a.do FROM a",
+    "INSERT INTO t (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET \"role\" = $2", "INSERT INTO t (id) VALUES ($1) ON CONFLICT DO NOTHING",
+    "WITH x AS (DELETE FROM t RETURNING 1) SELECT count(*) FROM x", "(SELECT 1) UNION (SELECT 2)", "(SELECT 1)", "EXPLAIN (FORMAT JSON) SELECT 1", "ANALYZE graph.nodes",
+    # names that only contain one of the words
+    "SELECT documents_status, my_pg_settings, \"slots_status\", ts_statistics, toolset_config, toolset_config_missing FROM x", "SELECT menu&\"flags\" FROM x",
+    "INSERT INTO t (id) VALUES ($1) ON CONFLICT ON CONSTRAINT webhook_endpoints_state_check DO NOTHING", "SELECT compare_and_set_config($1), reset_config, do_x FROM t",
+    "LOCK TABLE t IN SHARE MODE", "CREATE TEMP TABLE t (a int) ON COMMIT DROP", "MERGE INTO t USING s ON true WHEN MATCHED THEN DO NOTHING", "VALUES (1)", "SELECT 1;", "",
+])
+def test_a_unit_runs_every_other_statement(sql: str) -> None:
+    Tx._check_usage(sql)
+
+
+def test_a_refused_name_is_named_in_the_message() -> None:
+    with pytest.raises(UowUsageError, match="pg_settings, .* may not stand in a statement"):
+        Tx._check_usage("SELECT 'pg_settings'")
+
+
+@pytest.mark.parametrize("name", ["app.org_id", "app.org_lineage", "APP.x", "role", "Session_Authorization", "jit'", "a b", "", "standard_conforming_strings"])
+@pytest.mark.parametrize("write", [False, True])
+async def test_a_unit_does_not_start_under_its_own_settings(name: str, write: bool) -> None:
+    db = _db()
+    db._pool = SimpleNamespace(acquire=MagicMock(side_effect=AssertionError("no connection is taken for it")))
+    db._home_loop = asyncio.get_running_loop()
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(UowUsageError, match="may not start"):
+        await db.run(lambda tx: tx.fetchval("SELECT 1"), write=write, settings={name: "x"})
 
 
 @pytest.mark.parametrize("sql", ["BEGIN", "commit", "ROLLBACK", "END", "abort", "SAVEPOINT s", "RELEASE s", "ROLLBACK TO SAVEPOINT s",
@@ -1593,6 +1675,18 @@ async def test_a_pool_refused_for_its_configuration_or_timing_out_raises_the_err
     with pytest.raises(type(refusal)) as raised:
         await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t", reply_s=15)
     assert raised.value is refusal
+
+
+async def test_a_cached_statement_does_not_expire_on_a_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """asyncpg would time each one with ``call_later``, which keeps the context, and so the memory, of the request that prepared it."""
+    from unittest.mock import AsyncMock
+
+    from app.core.db import pool as pool_mod
+
+    driver = AsyncMock()
+    monkeypatch.setattr(pool_mod.asyncpg, "create_pool", driver)
+    await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=100, application_name="t", reply_s=1)
+    assert driver.await_args.kwargs["max_cached_statement_lifetime"] == 0
 
 
 def test_a_side_pool_refused_while_the_server_starts_is_retried_by_run(monkeypatch: pytest.MonkeyPatch) -> None:

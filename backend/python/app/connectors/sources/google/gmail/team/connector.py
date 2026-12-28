@@ -1275,7 +1275,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             return user_gmail_data_source
 
         except Exception as e:
-            self.logger.debug(f"Error creating Gmail client for user {user_email}: {e}")
+            self.logger.debug(f"Error creating Gmail client for a user: {e}")
             raise
 
     async def _get_gmail_client_for_user(self, user_email: Optional[str] = None) -> GoogleGmailDataSource:
@@ -1330,7 +1330,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 if not is_delegation_error(e):
                     raise
                 self.logger.warning(
-                    f"Domain-wide delegation not authorized for {email}; trying next impersonation candidate"
+                    "Domain-wide delegation not authorized for this user; trying next impersonation candidate",
+                    extra={"target_user_id": user.user_id},
                 )
                 continue
 
@@ -2065,7 +2066,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             )
             drive_service = drive_client.get_client()
             self.logger.debug(
-                f"Using delegated Drive access as {user_email or 'the admin'} for {drive_file_id}"
+                f"Using delegated Drive access as {'the mailbox user' if user_email else 'the admin'} for {drive_file_id}"
             )
 
             drive_data_source = GoogleDriveDataSource(

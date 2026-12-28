@@ -23,6 +23,7 @@ from app.connectors.core.base.connector.connector_service import (
     DEFAULT_CONNECTOR_NOTIFICATION_LINK,
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
+from app.connectors.core.sync.sync_progress import parse_json_field
 from app.core.org_jobs import for_each_org
 from app.services.notification.types import (
     NotificationOrigin,
@@ -109,6 +110,9 @@ async def _mark_ready(
     outcome = app.get(ConnectorStateKeys.LAST_SYNC_OUTCOME)
     settled_partial = outcome == SyncRunOutcome.PARTIAL.value and not app.get(ConnectorStateKeys.PENDING_FULL_SYNC)
     if outcome != SyncRunOutcome.SUCCEEDED.value and not settled_partial:
+        return False
+    # A client pushes this source's files and has pushed none: still being set up, and nothing to announce.
+    if (parse_json_field(app.get(ConnectorStateKeys.LAST_SYNC_SUMMARY)) or {}).get(ConnectorStateKeys.NOTHING_SENT_YET):
         return False
     pending = await graph_provider.count_connector_records_by_status(connector_id, _NOT_YET_INDEXED)
     if sum(pending.values()):

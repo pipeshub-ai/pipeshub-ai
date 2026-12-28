@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../libs/utils/quoted-selection';
 import { RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
 import { ownersFailures } from '../../../../libs/repositories/conversation/chat-files';
@@ -200,9 +201,18 @@ export interface ConversationDetailExtension {
   /**
    * The detail's rows as the reader check shows them (`shown`), beside the same rows as they were handed to it
    * (`before`, in the same order): an extension gives back what the check's per-record view cleared and the reader may
-   * read. The default keeps `shown`.
+   * read. The default keeps `shown`. `detail`: what they go out in, with the rows as `stored`; an extension may set its
+   * `rev` back, so that the client's next read of changes brings a row the check could not settle once more.
    */
-  afterReaderCheck<M extends object>(before: readonly M[], shown: M[]): M[];
+  afterReaderCheck<M extends object>(
+    before: readonly M[],
+    shown: M[],
+    detail?: {
+      req: AuthenticatedUserRequest;
+      response: { rev?: number };
+      stored: readonly object[];
+    },
+  ): M[];
   /**
    * More conditions on the detail's rows, for its count and pages: rows the caller is given none of are left out of
    * both, so its pages and totals are what the caller reads. Left out, none.
@@ -600,8 +610,24 @@ const defaults = (): ConversationExtensions => ({
 
 let current: ConversationExtensions | undefined;
 
+/** `next` in place of the defaults, whose titles are shown by the one rule (`shownTitle`). */
+const extended = (
+  next: Partial<ConversationExtensions> = {},
+): ConversationExtensions => {
+  const all = { ...defaults(), ...next };
+  const { views } = all;
+  return {
+    ...all,
+    views: {
+      ...views,
+      displayTitle: (title, conversation, viewerId) =>
+        views.displayTitle(shownTitle(title), conversation, viewerId),
+    },
+  };
+};
+
 export function conversationExtensions(): ConversationExtensions {
-  current ??= defaults();
+  current ??= extended();
   return current;
 }
 
@@ -621,7 +647,7 @@ export function extensionRelays(eventName: string): boolean {
 export function useConversationExtensions(
   next: Partial<ConversationExtensions> | undefined,
 ): void {
-  current = next === undefined ? defaults() : { ...defaults(), ...next };
+  current = extended(next);
 }
 
 /** For a message list. */

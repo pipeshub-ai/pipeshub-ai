@@ -16,6 +16,7 @@ import type {
   AnswerQuestionRef,
   ConversationRepository,
 } from '../../../libs/repositories/conversation';
+import { carriesThreadText } from '../../../libs/utils/thread-text';
 import { answerDrewOnNothing, audienceShared } from '../domain/memory-answers';
 import { storedQuestion } from '../domain/commands';
 import type { HarnessRun } from '../domain/execution';
@@ -90,6 +91,8 @@ export class AnswerMemoryMarker {
     if (
       question === undefined ||
       typeof asked?.input?.query !== 'string' ||
+      // Its message keeps the typed words alone; the answer was given those of the thread too.
+      carriesThreadText(asked.input.query) ||
       storedQuestion(asked.input.query, asked.input.command) !==
         question.content ||
       question.removed ||

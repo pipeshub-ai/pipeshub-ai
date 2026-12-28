@@ -969,6 +969,33 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(ids).to.include(fresh.license.licenseId);
     });
 
+    it('passes on a seat charge that is not paid, or that none is, but only a link that is safe to open', async () => {
+      const current = signed();
+      await installed(current);
+      const reply = subscriptionAnswer(current);
+      for (const [paymentUrl, safe] of [
+        ['https://invoice.stripe.com/i/1', true],
+        ['javascript:alert(1)', false],
+        ['http://invoice.stripe.com/i/1', false],
+      ] as const) {
+        const unpaidSeats = { seats: 30, paymentUrl };
+        replies['GET /v1/subscription'] = {
+          ...reply,
+          body: { ...(reply.body as object), unpaidSeats },
+        };
+        const answer = await getRoute('subscription');
+        expect(answer.json.subscription.unpaidSeats).to.deep.equal(
+          safe ? unpaidSeats : undefined,
+        );
+      }
+      replies['GET /v1/subscription'] = {
+        ...reply,
+        body: { ...(reply.body as object), unpaidSeats: null },
+      };
+      const { json } = await getRoute('subscription');
+      expect(json.subscription.unpaidSeats).to.equal(null);
+    });
+
     it('says revoked, and installs nothing, when the billing service answers 410', async () => {
       await installed(signed());
       replies['GET /v1/subscription'] = refusal(410, 'LICENSE_REVOKED');

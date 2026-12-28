@@ -148,12 +148,14 @@ export class OAuthAppController {
       const { serviceAccountId } = req.body as {
         serviceAccountId: string | null
       }
+      const isAdmin = await callerIsAdmin(userId, orgId);
 
       const app = await this.oauthAppService.setTokenIdentity(
         appId,
         orgId,
         userId,
         serviceAccountId,
+        isAdmin,
       )
       auditAppChange('update', appId, 'token_identity');
 

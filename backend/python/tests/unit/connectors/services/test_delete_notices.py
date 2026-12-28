@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
 from app.connectors.services import storage_release
 from app.connectors.services.delete_notices import (
     DONE_AFTER_MS,
@@ -52,7 +53,7 @@ def _release_steps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _helper(completed: bool) -> Any:  # noqa: ANN401
-    return SimpleNamespace(release_connector_storage=AsyncMock(return_value=SimpleNamespace(completed=completed)))
+    return SimpleNamespace(release_connector_storage=AsyncMock(return_value=StorageReleaseResult(completed=completed)))
 
 
 async def _recorded(age_ms: int, **fields: Any) -> Config:  # noqa: ANN401
@@ -112,13 +113,13 @@ async def test_an_intent_without_the_connectors_details_sends_nothing(notices: D
 
 
 async def test_a_reverted_delete_tells_whoever_asked(notices: DeleteNotices, sent: list) -> None:
-    await notices.reverted(ORG, {**APP, "orgId": ORG}, USER)
+    await notices.reverted(ORG, {**APP, "orgId": ORG}, USER, dedupe_key="this put-back")
     await notices.reverted(ORG, APP, None)  # nobody to tell
 
     [notice] = sent
     assert (notice["orgId"], notice["type"], notice["severity"]) == (ORG, "CONNECTOR_WARNING", "error")
     assert notice["recipientUserIds"] == [USER]
-    assert notice["title"] == "Team Drive could not be removed"
+    assert (notice["title"], notice["dedupeKey"]) == ("Team Drive could not be removed", "this put-back")
 
 
 async def test_the_reconciler_counts_a_failed_finish_toward_the_stuck_notice(notices: DeleteNotices, sent: list) -> None:
