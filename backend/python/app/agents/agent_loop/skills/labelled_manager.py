@@ -110,19 +110,21 @@ class LabelledSkillManager:
         return skill
 
     async def load_resource(self, name: str, path: str) -> str | bytes:
-        # The resource is read from the same content the skill's own read returns, pinned or current.
-        await self._note(await self._manager.activate_skill(name))
         try:
-            return await self._manager.load_resource(name, path)
+            content = await self._manager.load_resource(name, path)
         except SkillResourcesUnavailable as exc:
             raise _unreadable(name, exc) from exc
+        # After the file: an edit in between only adds to the label, so this one covers the file that was read.
+        await self._note(await self._manager.activate_skill(name))
+        return content
 
     async def get_resources(self, name: str) -> dict[str, str | bytes]:
-        await self._note(await self._manager.activate_skill(name))
         try:
-            return await self._manager.get_resources(name)
+            contents = await self._manager.get_resources(name)
         except SkillResourcesUnavailable as exc:
             raise _unreadable(name, exc) from exc
+        await self._note(await self._manager.activate_skill(name))
+        return contents
 
 
 class RequestSkillManager(LabelledSkillManager):

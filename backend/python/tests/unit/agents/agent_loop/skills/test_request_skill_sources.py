@@ -415,3 +415,42 @@ async def test_what_the_learning_after_a_run_is_shown_counts_for_its_candidates(
     [queued] = await manager.get_pending_candidates()
     assert queued.label is not None
     assert [s["recordId"] for s in queued.label["sources"]] == ["rec-1"]
+
+
+class _Edited(_Manager):
+    """A run saves the skill again right after the first read of it, whichever that is."""
+
+    def __init__(self, store: GraphSkillStore, graph: FakeGraphProvider) -> None:
+        super().__init__(store)
+        self._edit: GraphSkillStore | None = _run_store(graph, _state("rec-2"))
+
+    async def _edited(self) -> None:
+        if (store := self._edit) is not None:
+            self._edit = None
+            await store.update_skill(NAME, BY_HAND.replace("kind", "brief"), {"a.md": "after"})
+
+    async def activate_skill(self, name: str, _session_id: str | None = None) -> Any:  # noqa: ANN401
+        skill = await super().activate_skill(name)
+        await self._edited()
+        return skill
+
+    async def load_resource(self, name: str, path: str) -> str:
+        content = await self._store.get_resource(name, path)
+        await self._edited()
+        assert isinstance(content, str)
+        return content
+
+    async def get_resources(self, name: str) -> dict[str, str | bytes]:
+        contents = await self._store.get_resources(name)
+        await self._edited()
+        return contents
+
+
+@pytest.mark.parametrize("read", ["one", "all"])
+async def test_a_file_never_comes_without_the_sources_of_its_version(read: str) -> None:
+    state, graph = _state(), FakeGraphProvider()
+    store = GraphSkillStore(graph, ORG, "u1")
+    await store.create_skill(NAME, BY_HAND, resources={"a.md": "before"})
+    manager = RequestSkillManager(_Edited(store, graph), state, HELD)
+    given = await manager.load_resource(NAME, "a.md") if read == "one" else (await manager.get_resources(NAME))["a.md"]
+    assert given == "before" or answer_sources_read(state)["recordIds"] == ["rec-2"]
