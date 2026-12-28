@@ -465,7 +465,9 @@ def test_cli_off_refuses_when_transformers_offline_is_on_without_hf_hub_offline(
     monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
     monkeypatch.setattr(dm, "fetch", lambda: (_ for _ in ()).throw(AssertionError("fetched")))
     assert dm.main([]) == 1
-    assert "TRANSFORMERS_OFFLINE is on" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "HF_HUB_OFFLINE" in err
+    assert "TRANSFORMERS_OFFLINE is on" in err
 
 
 def test_cli_verify_exit_codes(fake_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
