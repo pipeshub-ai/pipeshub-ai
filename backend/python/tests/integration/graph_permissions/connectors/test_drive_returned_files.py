@@ -905,7 +905,7 @@ async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_fi
         await in_batches(sorted(users, key=lambda u: u.email != BOB))
 
     monkeypatch.setattr(sim.connector, "_process_users_in_batches", bob_first)
-    world.limit("mid")
+    world._mutate("mid", lambda: world._bump("mid", inheritedPermissionsDisabled=True))
     world.rename("dir", "renamed")
     for path in ("/drive/v3/files/dir", "/drive/v3/changes"):
         sim.http.fail("GET", path, 503, "backendError", when=lambda req: world._caller(req) in (ADMIN, ALICE))
