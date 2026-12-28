@@ -476,7 +476,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         const read = repo.listLabelledAnswers.bind(repo);
         let removed = 0;
         sinon.stub(repo, 'listLabelledAnswers').callsFake(async (...of) => {
-          removed += await repo.deleteMessages([chat.lastAnswer], org, undefined, chat.chatId);
+          const count = await repo.deleteMessages([chat.lastAnswer], org, undefined, chat.chatId);
+          removed += count;
           return read(...of);
         });
         const during = await shownBy(org, ann, chat, [OWN]);
@@ -497,19 +498,27 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           if (!versions) await fx.withoutVersions(chat.chatId);
           let removed = 0;
           sinon.stub(repo, 'listMessageLabels').callsFake(async (...of) => {
-            if (of[1].includes(chat.lastAnswer)) removed += await repo.deleteMessages([chat.lastAnswer], org, undefined, chat.chatId);
+            // Two look-ups may run at once: the first to end removes it, and neither finds it.
+            const count = of[1].includes(chat.lastAnswer) ? await repo.deleteMessages([chat.lastAnswer], org, undefined, chat.chatId) : 0;
+            removed += count;
             return read(...of);
           });
+          const labels = sinon.spy(repo, 'listLabelledAnswers');
           const rows = await framedTo(org, user, chat, [OWN]);
+          const labelReads = labels.callCount;
           sinon.restore();
-          return { rows, removed, next: await framedTo(org, user, chat, [OWN]) };
+          return { rows, removed, labelReads, next: await framedTo(org, user, chat, [OWN]) };
         };
-        const { rows, removed, next } = await framedWhileRemoved(ann, ann);
-        expect(removed).to.equal(1);
+        const { rows, removed, labelReads, next } = await framedWhileRemoved(ann, ann);
+        expect(removed, 'its place was looked up').to.equal(1);
+        expect(labelReads, 'with no place, no label is read for it').to.equal(0);
         expect(rows.map((row) => row.answerHidden?.reason), 'that time').to.deep.equal(['access_check_unavailable']);
         expect(JSON.stringify(rows)).to.not.include('answered');
         expect(next, 'the next time').to.deep.equal([]);
-        expect(among((await framedWhileRemoved(bob)).rows), 'its asker').to.deep.equal(['wren']);
+        // His own answer may need no look-up, so it may still be stored.
+        const own = await framedWhileRemoved(bob);
+        expect(among(own.rows), 'its asker').to.deep.equal(['wren']);
+        expect(among(own.next), 'its asker, the next time').to.deep.equal(own.removed === 0 ? ['wren'] : []);
       });
 
     // Its asker lets others read an answer as it is, of which they can't open the source.
@@ -528,20 +537,24 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           });
           const direct = { records: [READ], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] };
           const [asked, answered] = turnOf(bob, 'wren', { ...answer, parts: [{ type: 'text', content: 'wren answered' }], provenance: { v: 5, direct, parents: [], complete: true, tagset: 1, pub: false } });
-          const chat = await chatWith(org, bob, undefined, {}, [asked!, answered!]);
+          const kept = agents && { agentUsersOnly: [...agents] };
+          const chat = await chatWith(org, bob, undefined, {}, [{ ...asked!, ...kept } as NewMessage, { ...answered!, ...kept } as NewMessage]);
+          // Where the store keeps whose users alone a row is for, anyone else is not told it is there.
+          const stored = (await inOrg(org, () => repo.listMessageLabels(org, [chat.lastAnswer]), bob)).get(chat.lastAnswer);
+          const isKept = stored?.agentUsersOnly !== undefined;
           await inOrg(org, () => repo.setSharing({ kind: 'chat' }, chat.chatId, { isShared: true, sharedWith: [eve, dan].map((userId) => ({ userId, accessLevel: 'read' as const })), orgId: org }), bob);
           const shownIn = async (user: string, open: string[] = []) => (await shownTo(org, user, chat, open)).map((row) => row.answerHidden?.reason ?? row.content);
           const whole = ['wren answered'];
-          expect(await shownIn(eve), 'can not open its source').to.not.deep.equal(whole);
+          expect(await shownIn(eve), 'can not open its source').to.deep.equal(['no_access']);
           expect(await shownIn(eve, [READ]), 'can').to.deep.equal(whole);
+          expect(await shownIn(dan, [READ]), 'can, but not use the agent').to.deep.equal(isKept ? [] : whole);
           const { labelVer } = (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), bob)).at(-1)!.dto as { labelVer: string };
           const consent = { by: bob, at: new Date(), ver: labelVer, scope: 'everyone' as const, ...(agents && { agents: [...agents] }) };
           await inOrg(org, () => repo.setAnswerConsent({ orgId: org, sessionId: chat.chatId, messageId: chat.lastAnswer }, { labelVer, expected: null, consent, covers: 'everyone' }), bob);
           expect(await shownIn(eve), 'shared').to.deep.equal(whole);
-          const toDan = expect(await shownIn(dan), 'shared, but can not use the agent').to;
-          if (agents) toDan.not.deep.equal(whole);
-          else toDan.deep.equal(whole);
+          expect(await shownIn(dan), 'shared, but can not use the agent').to.deep.equal(isKept ? [] : agents ? ['no_access'] : whole);
           expect(await shownIn(bob, [READ]), 'its asker').to.deep.equal(whole);
+          expect(await shownIn(bob), 'its asker, who can not open its source').to.deep.equal(names === 'its source beside its list' ? ['no_longer_accessible'] : whole);
         });
 
     it('one stored before its version was goes by its label as any other', async () => {
