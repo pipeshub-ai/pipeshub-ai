@@ -334,12 +334,20 @@ async def test_b1i_an_inline_chat_run_gets_its_packet_through_node_s_gate_and_re
 async def test_b1i_recall_memories_leaves_out_a_passage_the_request_holds(
     stack: Stack, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The assembler hands the kernel's request observer to recall: the run's input holds the passage word for word.
+    # Control: the same query on a run whose request does not hold the passage serves it, in a successful search.
+    port, _ = await stack.ask(monkeypatch, _recall("badge number 4471"), Reply(text="Noted."))
+    (served,) = [m for m in port.calls[1].messages if isinstance(m, ToolMessage)]
+    assert not served.is_error and RECALLED in str(served.content)
+    # The assembler hands the kernel's request observer to recall: the run's input holds the passage word for word,
+    # so the search succeeds and serves only what the request does not hold.
     port, _ = await stack.ask(
         monkeypatch, _recall("badge number 4471"), Reply(text="Noted."), input_text=RECALLED
     )
-    results = [str(m.content) for m in port.calls[1].messages if isinstance(m, ToolMessage)]
-    assert results and not any(RECALLED in text for text in results)
+    (result,) = [m for m in port.calls[1].messages if isinstance(m, ToolMessage)]
+    text = str(result.content)
+    assert not result.is_error
+    assert RECALLED not in text, "the request holds it: not memory"
+    assert SEEDED in text, "the search still ran and served what the request does not hold"
 
 
 async def test_b1i_recall_memories_on_an_inline_chat_run_serves_an_answer_node_allows_as_the_assistant_s(

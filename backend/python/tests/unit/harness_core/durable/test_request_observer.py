@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.harness_core.context.kernel_support import answered, compiler, looked_up
 from tests.unit.harness_core.context.test_request_too_large import Window, _size
 from tests.unit.harness_core.durable.support import scripted
@@ -62,4 +62,5 @@ async def test_an_observer_that_raises_does_not_fail_the_run(
     with caplog.at_level(logging.WARNING):
         assert (await world.run(kernel)).status == "completed"
     line = logged_line(caplog.records, logging.WARNING, "model.request_observer_failed")
-    assert line.harness["errorType"] == "RuntimeError" and "observer bug" not in line.getMessage()
+    assert line.harness["errorType"] == "RuntimeError"
+    assert_text_free(caplog.records, "observer bug")
