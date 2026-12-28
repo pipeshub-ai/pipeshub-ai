@@ -1412,7 +1412,7 @@ async def create_agent_template(request: Request) -> JSONResponse:
         body = _parse_request_body(await request.body())
         _validate_required_fields(body, ["name", "description", "systemPrompt"], ("startMessage",))
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         time = get_epoch_timestamp_in_ms()
         template_key = str(uuid.uuid4())
         bind_request_log_fields(request, template_id=template_key)
@@ -1483,7 +1483,7 @@ async def get_agent_templates(request: Request) -> JSONResponse:
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         templates = await await_or_503(services["graph_provider"].get_all_agent_templates(user_doc["_key"], raise_on_error=True))
 
         return JSONResponse(
@@ -1507,7 +1507,7 @@ async def get_agent_template(request: Request, template_id: str) -> JSONResponse
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
 
         if not template:
@@ -1534,7 +1534,7 @@ async def clone_agent_template(request: Request, template_id: str) -> JSONRespon
         services = await get_services(request)
         user_context = _get_user_context(request)
         graph_provider = services["graph_provider"]
-        user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"], org_id=user_context["orgId"])
+        user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"], org_id=bound_org_id())
 
         # The provider copies any template by key, so the caller's access is checked here.
         if not await get_template_or_503(graph_provider, template_id, user_doc["_key"]):
@@ -1600,7 +1600,7 @@ async def delete_agent_template(request: Request, template_id: str) -> JSONRespo
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
         if not template:
             raise AgentTemplateNotFoundError(template_id)
@@ -1630,7 +1630,7 @@ async def update_agent_template(request: Request, template_id: str) -> JSONRespo
         user_context = _get_user_context(request)
 
         body = _parse_request_body(await request.body())
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         if "memory" in body and body["memory"] is None:
             body["memory"] = {"type": []}
 
