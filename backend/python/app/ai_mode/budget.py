@@ -47,6 +47,9 @@ class EndpointBudget:
     # Thinking one call may do before its answer, in tokens, and only when the asker chose a reasoning effort. On top
     # of max_output_tokens, so the answer keeps its own room. None: the chosen effort's budget.
     thinking_tokens: int | None = None
+    # The most seconds the extent seam's judges may take together, from its start, before the evidence is placed; past
+    # it the turn keeps the whole-read decision its own rules made. None: the seam is off.
+    extent_deadline_s: float | None = None
 
     def lowered_to(self, other: EndpointBudget) -> EndpointBudget:
         """The stricter of the two for every field; a probe can lower a budget, never raise it."""
@@ -63,6 +66,7 @@ class EndpointBudget:
             full_fetch_tokens=_min(self.full_fetch_tokens, other.full_fetch_tokens, other.evidence_tokens),
             rerank_timeout_s=_min(self.rerank_timeout_s, other.rerank_timeout_s),
             thinking_tokens=_min(self.thinking_tokens, other.thinking_tokens),
+            extent_deadline_s=_min(self.extent_deadline_s, other.extent_deadline_s),
         )
         # Lowering the cap alone would leave the low mark above it, and compaction would then fire on every turn.
         return replace(merged, history_low_tokens=_min(merged.history_low_tokens, merged.history_tokens))
@@ -89,15 +93,16 @@ STARTING_BUDGETS: Final[dict[str, EndpointBudget]] = {
         # The model's first word takes about 7.8 s p95 on a dedicated box at one request and the search's other stages
         # under 0.5 s; the rerank gets at most 2.5 s, so a busy host keeps its reranked order at the cost of the 10 s.
         rerank_timeout_s=2.5,
+        extent_deadline_s=1.5,
     ),
     "gpu_small": EndpointBudget(
         max_prompt_tokens=16_000, evidence_tokens=6_000, history_tokens=4_000, max_output_tokens=1_000,
         call_timeout_s=120.0, history_low_tokens=1_500, first_stage_k=50, fetch_tokens=3_000, full_fetch_tokens=3_000,
-        thinking_tokens=1_024,
+        thinking_tokens=1_024, extent_deadline_s=1.0,
     ),
     "gpu_large": EndpointBudget(
         max_prompt_tokens=None, evidence_tokens=None, history_tokens=None, max_output_tokens=2_000,
-        call_timeout_s=None, first_stage_k=100,
+        call_timeout_s=None, first_stage_k=100, extent_deadline_s=1.0,
     ),
 }
 

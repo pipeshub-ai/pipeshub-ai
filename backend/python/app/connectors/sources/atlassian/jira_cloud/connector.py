@@ -1,12 +1,14 @@
 """Jira Cloud Connector Implementation"""
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import random
 import re
+from array import array
 from collections import Counter, defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape as html_escape
@@ -43,6 +45,15 @@ from app.connectors.core.attributes.kit import (
     NotAList,
     NotObjects,
     read_definitions,
+    source_field_id,
+)
+from app.connectors.core.attributes.values_passes import (
+    FetchPage,
+    PassBudget,
+    PassBudgetSpent,
+    PassStopped,
+    later_chunks,
+    run_values_passes,
 )
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -106,6 +117,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts, unread_parts
 from app.connectors.core.sync.sync_progress import report_throttled
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.adf_markdown import adf_to_markdown
@@ -156,6 +168,7 @@ from app.connectors.sources.atlassian.jira.work_periods import (
 )
 from app.connectors.utils.record_ids import new_record_id
 from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.core.org_context import spawn_in_request
 from app.ee.permission_sync.jira_cloud import (
     ATLASSIAN_ADDONS_PROJECT_ROLE,
     JiraCloudPermissionsMixin,
@@ -212,7 +225,7 @@ from app.models.entities import (
     SourcePerson,
     TicketRecord,
 )
-from app.models.permission import EntityType, Permission
+from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
@@ -244,10 +257,20 @@ TOKEN_URL = "https://auth.atlassian.com/oauth/token"
 
 # Pagination/constants
 DEFAULT_MAX_RESULTS: int = 50
-# Jira's /search/jql caps a page at 100 issues; using the max halves pagination round-trips
-# (and rate-limit pressure) vs the 50 default. Only for issue search — project search stays at
-# 50 (projects are few and light).
+# /search/jql returns at most 5000 issues a page and "may return fewer items per page where a large number of fields
+# are requested" (100 in practice once fields other than id or key are asked for); asking for 100 halves the
+# round-trips (and rate-limit pressure) of the 50 default. Only for issue search: project search stays at 50.
 ISSUE_PAGE_SIZE: int = 100
+# Issues a values pass page asks bulkfetch for: its documented cap when more than 100 fields are named, which a later
+# chunk (up to 500 fields) always does.
+VALUES_PASS_PAGE_SIZE: int = 100
+# A values pass page whose issueErrors name some of its ids asks again once, for those ids alone.
+VALUES_PASS_REASKS: int = 1
+# The background values passes stop once the hourly quota left falls below this share of it, leaving the rest to the
+# sync. Jira sets X-RateLimit-NearLimit below 20%, so this stops a little before that.
+VALUES_PASS_QUOTA_SAFETY_SHARE: float = 0.25
+# Rate-limit policies that are the hourly points quota (the burst policy, "jira-burst-based", is per second).
+QUOTA_POLICY_SUFFIX: str = "-app-quota"
 BATCH_PROCESSING_SIZE: int = 100
 USER_PAGE_SIZE: int = 50
 GROUP_MEMBER_PAGE_SIZE: int = 50
@@ -300,6 +323,8 @@ METADATA_FETCH_CONCURRENCY: int = 5
 # Gateway and availability errors are transient; Atlassian asks for a 503 to be handled like
 # a rate limit (it may carry Retry-After). A 500 is not retried: it is usually deterministic.
 RETRYABLE_SERVER_STATUSES: frozenset[int] = frozenset({502, 503, 504})
+# A rate limit, or an availability answer Atlassian asks to be handled as one.
+THROTTLED_STATUSES: frozenset[int] = frozenset({429, 503})
 # A page of issues that keeps timing out is asked for again in halves, down to this size.
 MIN_ISSUE_PAGE_SIZE: int = 10
 # An incremental sync re-reads this much before its cursor. Jira's issue search is
@@ -382,6 +407,56 @@ def _is_unanswered_user_lookup(status: int, *, bulk_forbidden: bool) -> bool:
     if status in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value):
         return not bulk_forbidden
     return is_inconclusive_status(status)
+
+
+class ValuesPageUnreadable(Exception):
+    """A values pass page Jira answered without a full issue list: the chunk is unfinished, never read as empty."""
+
+
+def _header(headers: Mapping[str, str], name: str) -> str | None:
+    wanted = name.lower()
+    return next((str(v) for k, v in headers.items() if str(k).lower() == wanted), None)
+
+
+def _rate_limit_items(value: str | None) -> dict[str, dict[str, str]]:
+    """``"global-app-quota";r=11000;t=600,"jira-burst-based";r=90;t=1`` → ``{policy: {param: value}}``."""
+    out: dict[str, dict[str, str]] = {}
+    for item in (value or "").split(","):
+        name, *params = (part.strip() for part in item.split(";"))
+        if name:
+            out[name.strip('"')] = dict(p.split("=", 1) for p in params if "=" in p)
+    return out
+
+
+def throttle_reason(headers: object) -> str:
+    """``quota`` when a refusal's ``RateLimit-Reason`` is an hourly quota (``jira-quota-global-based``,
+    ``jira-quota-tenant-based``), which "denies all requests until the next hourly reset"; ``throttled`` otherwise."""
+    reason = _header(headers, "RateLimit-Reason") if isinstance(headers, Mapping) else None
+    return "quota" if (reason or "").strip().startswith("jira-quota-") else "throttled"
+
+
+def quota_running_low(headers: object) -> bool:
+    """Whether a Jira answer says the hourly points quota is below ``VALUES_PASS_QUOTA_SAFETY_SHARE``: either
+    ``X-RateLimit-NearLimit: true`` ("less than 20% of capacity remains"; not used for the per-second limit), or a quota
+    policy's remaining ``r`` under the share of its ``q`` in ``RateLimit``/``RateLimit-Policy`` or their informational
+    ``Beta-`` forms. ``X-RateLimit-Remaining``/``-Limit`` are not read here: the docs define them as the per-second
+    request rate on a normal answer. https://developer.atlassian.com/cloud/jira/platform/rate-limiting/"""
+    if not isinstance(headers, Mapping):
+        return False
+    if (_header(headers, "X-RateLimit-NearLimit") or "").strip().lower() == "true":
+        return True
+    for prefix in ("", "Beta-"):
+        totals = _rate_limit_items(_header(headers, f"{prefix}RateLimit-Policy"))
+        for policy, params in _rate_limit_items(_header(headers, f"{prefix}RateLimit")).items():
+            if not policy.endswith(QUOTA_POLICY_SUFFIX) or "r" not in params:
+                continue
+            try:
+                remaining, total = float(params["r"]), float(totals.get(policy, {})["q"])
+            except (KeyError, ValueError):
+                continue
+            if total > 0 and remaining < VALUES_PASS_QUOTA_SAFETY_SHARE * total:
+                return True
+    return False
 
 
 class _ParentLevel(NamedTuple):
@@ -614,6 +689,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Keys of the projects whose scheme grants an application role the unread role list
         # could not map: their access list may be partial this sync.
         self._projects_naming_unread_roles: set[str] = set()
+        # Per project, the connected account's grant that stands in for a refused role list.
+        self._refused_role_grants: dict[str, Permission] = {}
         # The role list security levels apply: the one read this sync, or the last one kept (``roles_for_levels``).
         self._level_roles: dict[str, list[dict[str, Any]]] = {}
         # Members of each group (by id and name) and role (``<key>_<role id>``, ``<key>_projectLead``) read in full by the
@@ -727,9 +804,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._attribute_fields: dict[str, AttributeDefinition] = {}
         # Every custom field registered this sync, including those past the fetched window (their coverage).
         self._attribute_definitions: tuple[AttributeDefinition, ...] = ()
+        # The keys whose values chunk the stored catalog gave them (``DefinitionsPass.carried``).
+        self._attribute_chunks_carried: frozenset[str] = frozenset()
         self._attribute_fields_read = False
         # A chunk-1 claim write failed this sync: its keys are not indexed yet (``_record_attribute_coverage``).
         self._claims_unwritten = False
+        # Jira ids of the issues whose chunk 1 this sync wrote, while later chunks exist: the records their values
+        # passes read (8 bytes an issue). The passes themselves run in ``_values_passes`` beside the sync's tail.
+        self._values_pass_ids: array = array("q")
+        self._values_passes: asyncio.Task | None = None
         self._scheme_members: dict[str, tuple[bool, dict[str, list[dict[str, Any]]]]] = {}
         # Project key -> its Browse holders that name people per issue; absent when unread.
         self._browse_issue_holders: dict[str, list[dict[str, Any]]] = {}
@@ -1258,6 +1341,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     "The next sync reads it again"
                 )
             self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
+            if self._app_roles_forbidden:
+                note_unread_parts()  # access that depends on the refused list may be out of date: not a plain success
             licensed_users = await self._keep_licensed_users(jira_users, self._app_roles_mapping)
             unlicensed_ids = self._unlicensed_ids(jira_users, licensed_users)
             jira_users = licensed_users
@@ -1323,7 +1408,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
-            await self._record_attribute_coverage(projects, sync_stats)
+            complete = await self._record_attribute_coverage(projects, sync_stats)
+            self._start_values_passes(complete=complete)
             await self._update_issues_sync_checkpoint(sync_stats, len(projects))
             await self._handle_issue_deletions(
                 last_sync_time,
@@ -1346,6 +1432,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 | (sync_stats.get("leveled_reread_project_ids") or set()),
             )
             await self._people_to_reread_handed_on(sync_stats, swept=swept)
+            await self._join_values_passes()
 
             # 9. Outcome: notify when any project failed issue sync (include keys)
             failed_keys = sync_stats.get("failed_project_keys") or []
@@ -1393,7 +1480,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 raise incomplete
 
             self.logger.info(
-                f"✅ Jira sync completed. Total: {sync_stats['total_synced']} issues "
+                f"✅ Jira sync {'finished in part' if unread_parts() else 'completed'}. Total: {sync_stats['total_synced']} issues "
                 f"(New: {sync_stats['new_count']}, Updated: {sync_stats['updated_count']})"
             )
 
@@ -1416,6 +1503,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         else:
             note_token_accepted(self)
         finally:
+            await self._stop_values_passes()
             self._app_roles_mapping = None
             self._synced_project_keys = None
 
@@ -1842,12 +1930,17 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self, projects: list[tuple[RecordGroup, list[Permission]]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
         """Leave out the projects whose access list may be partial this sync and that already
-        have stored access, so their stored list is kept. The rest are saved as read."""
+        have stored access, so their stored list is kept. The rest are saved as read, and so is one
+        held back only by a refused role list (403), together with its stored groups."""
         kept: list[tuple[RecordGroup, list[Permission]]] = []
         for group, permissions in projects:
             if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
                 "record_group", str(group.external_group_id)
             ):
+                # A user list not read in full can miss a person who still has access, so it keeps the whole list.
+                if self._app_roles_forbidden and self._directory_read_complete():
+                    kept.append((group, await self._with_stored_groups(group, permissions)))
+                    continue
                 self.logger.warning(
                     "Keeping the stored access of project %s: its access list may be incomplete this sync",
                     group.short_name,
@@ -1855,6 +1948,46 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 continue
             kept.append((group, permissions))
         return kept
+
+    async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
+        """What was read of a project's access, plus every group already stored on it.
+
+        An application role only ever grants groups, so after a refused role list any stored group may
+        come from it and is kept. People, project roles and everyone else were read, removals included.
+        """
+        external_id = str(group.external_group_id)
+        processor = self.data_entities_processor
+        collection = CollectionNames.RECORD_GROUPS.value
+        try:
+            stored = await processor.get_record_group_by_external_id(self.connector_id, external_id)
+            groups = await processor.get_groups_with_permission_to_node(stored.id, collection, raise_on_error=True)
+            users = await processor.get_users_with_permission_to_node(stored.id, collection, raise_on_error=True)
+        except Exception as e:
+            raise StoredAccessReadError(f"Could not read the stored access of project {external_id}: {e}") from e
+        # The connected account's fallback grant is for a project with nothing stored. Here it keeps the grant it had,
+        # also when Jira now hides its email: its stored link still holds the address.
+        fallback = self._refused_role_grants.get(group.short_name)
+        permissions = [p for p in permissions if p is not fallback]
+        own_id = self._authenticated_jira_account_id
+        own_emails = {(u.email or "").lower() for u in self._stored_app_users if own_id and u.source_user_id == own_id}
+        own_emails = (own_emails | {(self._authenticated_jira_email or "").lower()}) - {""}
+        own_stored = next((u.email for u in users if (u.email or "").lower() in own_emails), None)
+        if own_stored and not any(
+            p.entity_type == EntityType.USER and (p.email or "").lower() in own_emails for p in permissions
+        ):
+            permissions.append(Permission(
+                entity_type=EntityType.USER, email=own_stored, external_id=own_id, type=PermissionType.READ,
+            ))
+        read = {p.external_id for p in permissions if p.entity_type == EntityType.GROUP}
+        unread = [g.source_user_group_id for g in groups if g.source_user_group_id not in read]
+        if unread:
+            self.kept_unread_access = True
+            self.logger.info("Keeping %d stored group(s) of project %s that this sync could not confirm",
+                             len(unread), group.short_name)
+        return permissions + [
+            Permission(entity_type=EntityType.GROUP, external_id=group_id, type=PermissionType.READ)
+            for group_id in unread
+        ]
 
     async def _update_issues_sync_checkpoint(self, stats: dict[str, int], project_count: int) -> None:
         """
@@ -2528,14 +2661,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     # Bookkeeping a full sync reads at its end; a link pass must leave it as it found it.
     _SYNC_STATE = (
         "_kept_unread_access", "kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
-        "_group_bulk_forbidden", "_app_roles_unread", "_projects_naming_unread_roles", "_app_roles_mapping",
+        "_group_bulk_forbidden", "_app_roles_unread", "_projects_naming_unread_roles", "_refused_role_grants",
+        "_app_roles_mapping",
         "_licensed_account_ids", "_app_roles_read",
     )
     user_link_steps = ("_link_users_groups_and_roles",)
     # What a read of the application roles sets: a confirming read is adopted only when it agrees.
     _ROLE_READ_STATE = (
         "_app_roles_mapping", "_app_roles_forbidden", "_app_roles_unread", "_app_roles_read",
-        "_projects_naming_unread_roles",
+        "_projects_naming_unread_roles", "_refused_role_grants",
     )
 
 
@@ -3008,6 +3142,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._app_roles_unread = False
         self._app_roles_read = False
         self._projects_naming_unread_roles = set()
+        self._refused_role_grants = {}
 
         try:
             response = await self._call_with_retry(
@@ -3018,18 +3153,21 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 if response.status == HttpStatusCode.FORBIDDEN.value:
                     self._app_roles_forbidden = True
                     self.logger.warning(
-                        "⚠️ Application roles API returned 403 — configuring user is not a Jira admin. "
-                        "Projects whose permission scheme uses applicationRole holders will "
-                        "grant the configuring user direct access instead."
+                        "⚠️ Jira refused the application role list (403): the connected account needs the "
+                        "Administer Jira global permission. Projects that grant access through an application "
+                        "role keep their stored groups; one with nothing stored is saved with the grants that "
+                        "were read and, when its email is known, the connected account"
                     )
                     await self.notify(
                         type=NotificationType.CONNECTOR_WARNING,
                         severity=NotificationSeverity.WARNING,
                         title=self._notification_title("is missing the admin permission for application roles"),
                         message=(
-                            "The connector's Jira account doesn't have Jira admin access, "
-                            "so some users may not see all the Jira issues they can access "
-                            "in Jira. Ask a Jira admin to grant it."
+                            "Jira refused to share its list of application roles, so the sync can finish only in "
+                            "part. Projects that depend on that list stay open to every group that could open "
+                            "them, even a group since taken off the project in Jira. A project synced for the first time may be "
+                            "open to fewer people than in Jira. Ask a Jira admin to give the connector's Jira "
+                            "account the \"Administer Jira\" global permission; the next sync then updates access."
                         ),
                         payload={
                             "redirect_link": None
@@ -3953,6 +4091,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._parent_level_failures = set()
         self._sprints_seen.clear()
         self._claims_unwritten = False
+        self._values_pass_ids = array("q")
 
         self.progress.set_units("project", 0, len(projects))
         for project, _ in projects:
@@ -4832,6 +4971,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         attributes for this run, never failed."""
         self._attribute_fields = {}
         self._attribute_definitions = ()
+        self._attribute_chunks_carried = frozenset()
         self._attribute_fields_read = False
         try:
             response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
@@ -4868,6 +5008,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         fetched = list(found.fetched.values())
         self._attribute_fields = dict(found.fetched)
         self._attribute_definitions = found.definitions
+        self._attribute_chunks_carried = found.carried
         self._attribute_fields_read = True
         self.logger.info("Jira custom fields: %d registered, %d asked for with every issue",
                          len(definitions), len(fetched))
@@ -4899,22 +5040,153 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             for r in tickets:
                 self._settle_after_dependents.pop(r.external_record_id, None)
                 self._issues_to_retry.add(r.external_record_id)
+        elif later_chunks(self._attribute_definitions):
+            self._values_pass_ids.extend(int(r.external_record_id) for r in tickets if r.external_record_id.isdigit())
 
-    async def _record_attribute_coverage(self, projects: list, sync_stats: dict[str, Any]) -> None:
+    async def _record_attribute_coverage(self, projects: list, sync_stats: dict[str, Any]) -> bool:
         """Chunk 1's keys are indexed once one sync read every project's issues in full with the values asked for and wrote
-        every one of their chunk-1 claims; until then they are building, as every key past chunk 1 is."""
+        every one of their chunk-1 claims; until then they are building, as every key past chunk 1 is until its values
+        pass finishes. Answers whether this sync was such a complete read, which the values passes also need."""
         if not self._writes_claims():
-            return
+            return False
         project_ids = {str(group.external_group_id) for group, _ in projects}
         full = {str(p) for p in sync_stats.get("full_sync_project_ids") or ()}
         # A pass with issue build failures or a partial search returns normally, and a new project's still counts
         # as full: its project is incomplete, so its skipped issues' claims were never read.
         complete = bool(project_ids and project_ids <= full and not sync_stats.get("failed_project_keys")
-                        and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten)
+                        and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten
+                        and not self._skipped_project_keys)
         await self._attribute_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id,
             self._attribute_definitions, self._attribute_fields.values(), complete=complete, log=self.logger,
+            carried=self._attribute_chunks_carried,
         )
+        return complete
+
+    def _start_values_passes(self, *, complete: bool) -> None:
+        """Read the later values chunks of the issues this sync wrote chunk 1 for, in a task beside the rest of the
+        sync: their first values are already written, so nothing waits for these. The task is the sync's: a stop or a
+        lost lease cancels the sync and ``_stop_values_passes`` cancels it with it."""
+        ids, self._values_pass_ids = self._values_pass_ids, array("q")
+        if not ids or not self._writes_claims() or not later_chunks(self._attribute_definitions):
+            return
+        self._values_passes = spawn_in_request(run_values_passes(
+            self.data_entities_processor.data_store_provider, self.config_service,
+            self.data_entities_processor.org_id, self.connector_id, self._attribute_definitions,
+            lambda chunk, defs, budget: self._values_page_fetcher(ids, defs, budget),
+            complete=complete, log=self.logger, site=getattr(self, "site_url", None) or None,
+        ), name="jira-values-passes")
+
+    async def _join_values_passes(self) -> None:
+        task, self._values_passes = self._values_passes, None
+        if task is not None:
+            # The passes log and swallow their own failures; anything else is a bug that must not fail the sync.
+            with contextlib.suppress(Exception):
+                await task
+
+    async def _stop_values_passes(self) -> None:
+        task, self._values_passes = self._values_passes, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def _values_page_fetcher(
+        self, ids: array, definitions: Sequence["AttributeDefinition"], budget: PassBudget,
+    ) -> FetchPage:
+        """One page of a values pass: up to ``VALUES_PASS_PAGE_SIZE`` of ``ids``, asked for only ``definitions``' fields
+        and ``updated``, the version the values were read at (as chunk 1's). The cursor is the next place in ``ids``.
+
+        The page is read with bulkfetch, not search: its answer accounts for every id asked. An issue is in ``issues``;
+        one Jira could not return ("a retriable error or payload constraint") is in ``issueErrors``; one that "isn't
+        found or that the user doesn't have permission to view" is in neither, its documented sign of being gone. So
+        the page is done only when no id is left in ``issueErrors``. An id still there after ``VALUES_PASS_REASKS``
+        (or when the quota ran low or the budget ran out first), and an issue stored here that Jira answers without
+        ``updated`` (its values could not be stamped), are left unread: the page's other reads are still written and
+        ``PassBudget.leave_unread`` keeps the chunk unfinished. So is an issue whose ``updated`` is newer than the
+        version the sync stored: the sync has not read its access at that version. Each page is one HTTP call, never
+        retried, so the budget counts every call made. Records are found and written through the data store.
+        https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-bulkfetch-post
+        """
+        by_field = {source_field_id(d): d for d in definitions}
+        fields = [*by_field, "updated"]
+
+        async def ask(asked: list[str]) -> tuple[dict[str, dict[str, Any]], set[str]]:
+            budget.before_call(1 + len(asked))
+            budget.attempt()
+            response = await self._call_with_retry(
+                lambda ds: ds.bulk_fetch_issues(issueIdsOrKeys=asked, fields=fields),
+                ctx="reading a values pass page", max_attempts=1, retry_throttled=False,
+            )
+            if response.status in THROTTLED_STATUSES:
+                budget.charge(1)
+                raise PassStopped(throttle_reason(getattr(response, "headers", None)))
+            if response.status != HttpStatusCode.OK.value:
+                budget.charge(1)
+                raise JiraReadError(response.status, f"values pass page: HTTP {response.status}")
+            body = self._safe_json_parse(response, "values pass page")
+            issues = body.get("issues") if isinstance(body, dict) else None
+            errors = body.get("issueErrors", []) if isinstance(body, dict) else None
+            if not isinstance(issues, list) or not isinstance(errors, list):
+                budget.charge(1)
+                raise ValuesPageUnreadable("values pass page: no issue list")
+            budget.charge(1 + len(issues))
+            if quota_running_low(getattr(response, "headers", None)):
+                budget.stop("quota_low")
+            wanted = set(asked)
+            read = {str(i["id"]): i.get("fields") or {} for i in issues
+                    if isinstance(i, dict) and str(i.get("id")) in wanted}
+            unanswered = {str(e.get("id")) for e in errors if isinstance(e, dict)} & wanted
+            if any(not isinstance(e, dict) or str(e.get("id")) not in wanted for e in errors):
+                raise ValuesPageUnreadable("values pass page: an issue error names no asked id")
+            return read, unanswered
+
+        async def fetch(cursor: str | None) -> tuple[list[ChunkRead], str | None]:
+            start = int(cursor or 0)
+            page = ids[start:start + VALUES_PASS_PAGE_SIZE]
+            nxt = start + len(page)
+            following = str(nxt) if nxt < len(ids) else None
+            if not page:
+                return [], None
+            read, unanswered = await ask([str(i) for i in page])
+            for _ in range(VALUES_PASS_REASKS):
+                if not unanswered or budget.stopped:
+                    break
+                try:
+                    again, unanswered = await ask(sorted(unanswered, key=int))
+                except PassBudgetSpent:
+                    break
+                except PassStopped as e:
+                    # Raised before the stop reached the budget (a refused call): set it, so no page follows.
+                    budget.stop(e.signal)
+                    break
+                except Exception as e:
+                    # The first answer's reads are still written; the ids asked again stay unread.
+                    error_class.log_failure(self.logger, "values_pass.reask_failed", e, level=logging.WARNING,
+                                            include_error_text=False, connector_id=self.connector_id,
+                                            issues=len(unanswered))
+                    break
+                read.update(again)
+            stored = await self.data_entities_processor.get_records_by_external_ids(
+                self.connector_id, list(read), RecordVisibility.LIVE)
+            reads = []
+            unread = len(unanswered)
+            for external_id, issue_fields in read.items():
+                record = stored.get(external_id)
+                if record is None:
+                    continue
+                read_at = self._parse_jira_timestamp(issue_fields.get("updated"))
+                held = getattr(record, "source_version", None) or getattr(record, "source_updated_at", None)
+                if not read_at or (held and read_at > held):
+                    # Changed since the sync read it: its grants may have changed too, so its newer values wait for
+                    # the next sync to read the issue (and its access) first.
+                    unread += 1
+                    continue
+                reads.append(ChunkRead(record.id, issue_attributes(issue_fields, by_field), read_at))
+            if unread:
+                budget.leave_unread(unread)
+            return reads, following
+
+        return fetch
 
     def _attribute_kit(self) -> AttributeKit:
         return jira_attributes.attribute_kit_for(
@@ -6785,13 +7057,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         call: Callable[[JiraDataSource], Awaitable[Any]],
         ctx: str,
         max_attempts: int = 4,
+        *,
+        retry_throttled: bool = True,
     ) -> Any:
         """Invoke a read-only Jira datasource call, retrying transient transport errors AND HTTP
         429 (honoring Retry-After via :meth:`_rate_limit_delay`). ``call`` receives a fresh
         datasource and returns the response coroutine; it MUST be an idempotent read — a GET, or
         a read-only POST such as ``bulkfetch`` — so replay is safe. Returns the final response
         (which may still be non-OK — e.g. a 429 that survived all attempts, for the caller to
-        handle); raises only when every attempt hit a transport error.
+        handle); raises only when every attempt hit a transport error. With ``retry_throttled`` false a 429 or 503
+        is returned at once: a background read must not wait out, or add to, a quota the sync needs.
         """
         last_exc: Exception | None = None
         for attempt in range(max_attempts):
@@ -6821,7 +7096,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             retryable = (
                 response.status == HttpStatusCode.TOO_MANY_REQUESTS.value
                 or response.status in RETRYABLE_SERVER_STATUSES
-            )
+            ) and (retry_throttled or response.status not in THROTTLED_STATUSES)
             if retryable and attempt < max_attempts - 1:
                 delay = self._rate_limit_delay(response, attempt)
                 self.logger.warning(

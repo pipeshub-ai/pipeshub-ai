@@ -157,6 +157,23 @@ def test_every_arango_statement_that_removes_a_record_group_or_app_logs_it() -> 
     assert unlogged_removers(PROVIDER.read_text(encoding="utf-8")) == []
 
 
+def _ends_at_its_row(statement: str) -> bool:
+    """Whether nothing follows the row's fragment: the fragment is a LET, and ArangoDB refuses a statement that ends with one."""
+    _before, row, after = statement.rpartition("_aql_log_removed(")
+    return bool(row) and not re.search(r"\bRETURN\b", after)
+
+
+def test_every_arango_statement_with_a_row_goes_on_after_it() -> None:
+    with_row = [(name, s) for name, found in _statements(PROVIDER.read_text(encoding="utf-8")).items() for s in found if "_aql_log_removed(" in s]
+    assert with_row
+    assert [name for name, s in with_row if _ends_at_its_row(s)] == []
+
+
+@pytest.mark.parametrize(("tail", "refused"), [("", True), (" RETURN 1", False)])
+def test_a_planted_statement_that_ends_at_its_row_is_caught(tail: str, refused: bool) -> None:
+    assert _ends_at_its_row("FOR a IN apps REMOVE a IN apps {_aql_log_removed(APPS)}" + tail) is refused
+
+
 def test_every_listed_function_still_removes_something() -> None:
     functions = _functions(PROVIDER.read_text(encoding="utf-8"))
     stale = [name for name in NOT_LOGGED if name not in functions or not _REMOVE.search(functions[name])]

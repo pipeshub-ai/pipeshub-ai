@@ -1,3 +1,5 @@
+import { THREAD_OPENING, typedQuestion } from './thread-text';
+
 // Keep equal to frontend/app/(main)/chat/utils/quoted-selection.ts
 export const QUOTED_SELECTION_HEADER = 'Quoted excerpt:\n"""\n';
 export const QUOTED_SELECTION_FOOTER = '\n"""\n\n';
@@ -12,11 +14,15 @@ const endsWithMark = (text: string): boolean =>
  * with it), so the first mark is not where the excerpt ends; a question that types the mark loses its start instead,
  * never the reverse. A quote that never closes has no words of its own, nor has a message that ends with the mark: a
  * message is stored trimmed, which takes the blank line after it. `quoted` is false for a message with no quote.
+ * What a Slack thread says before a question of the bot's (`typedQuestion`) is left out alike.
  */
 export const splitQuotedSelection = (
   text: string,
 ): { quoted: boolean; question: string } => {
   const raw = typeof text === 'string' ? text : '';
+  const typed = typedQuestion(raw);
+  if (typed !== raw)
+    return { quoted: true, question: splitQuotedSelection(typed).question };
   if (!raw.startsWith(QUOTED_SELECTION_HEADER)) {
     return { quoted: false, question: raw };
   }
@@ -43,3 +49,21 @@ export const conversationTitleFromQuery = (query: string): string => {
   const title = question.replace(/\s+/g, ' ').trim().slice(0, 100);
   return quoted && title === '' ? UNTITLED_CHAT : title;
 };
+
+/** What the title of a copy opens with, before that of its original. */
+export const FORK_TITLE_PREFIX = 'Fork of ';
+
+/**
+ * A stored title taken from a question sent with what its Slack thread says, or a copy's named after such a chat, as a
+ * pattern both document stores read too: what a list searches and sorts by is what it shows.
+ */
+export const THREAD_TITLE = `^(${FORK_TITLE_PREFIX})*${THREAD_OPENING}`;
+const IS_THREAD_TITLE = new RegExp(THREAD_TITLE);
+
+/** A stored title as it is shown, to anyone: a thread's words are not the person's, so such a chat reads as untitled. */
+export const shownTitle = <T extends string | null | undefined>(
+  title: T,
+): T | string =>
+  typeof title === 'string' && IS_THREAD_TITLE.test(title)
+    ? UNTITLED_CHAT
+    : title;

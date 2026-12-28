@@ -13,6 +13,7 @@ import pytest
 from app.config import file_types
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import Filter, FilterType, MultiselectOperator
+from app.connectors.core.sync.first_sync_watch import check_first_syncs
 from app.connectors.sources.local_folder import connector as folder_mod
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
@@ -85,6 +86,73 @@ async def test_a_pushed_repo_becomes_one_named_repository_owned_by_the_pusher(en
     assert str(env.base) not in " ".join(str(r.weburl) for r in recs.values()) + " ".join(str(g.web_url) for g in env.graph.groups)
     # nor the client's repository key, which a search result would otherwise carry in the file's address
     assert env.repo.key not in " ".join(str(r.weburl) for r in recs.values()) + " ".join(str(g.web_url) for g in env.graph.groups)
+
+
+@pytest.mark.parametrize("snapshots", ["0", "1"])
+@pytest.mark.parametrize("files", [{"a.py": "x = 1\n"}, {".env": "TOKEN=1\n"}], ids=["indexed", "all left out"])
+async def test_only_a_sync_before_the_first_push_says_nothing_was_sent_yet(env, monkeypatch, snapshots, files):
+    """Files that were pushed and all left out count as sent, so the first sync ends with a notice."""
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", snapshots)
+    await env.c.run_sync()
+    assert env.c.last_sync_summary == {"nothingSentYet": True}
+
+    env.c.last_sync_summary = None  # as the runner does before each run
+    push(env.repo, **files)
+    await env.c.run_sync()
+    assert env.c.last_sync_summary is None
+
+
+async def test_a_commit_between_the_pin_and_the_lease_counts_as_sent(env, monkeypatch):
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    take = env.c._take_lease
+
+    async def commit_first():
+        push(env.repo, **{"a.py": "x = 1\n"})
+        await take()
+
+    monkeypatch.setattr(env.c, "_take_lease", commit_first)
+    await env.c.run_sync()
+    assert env.c.last_sync_summary is None
+
+
+async def test_a_push_right_after_registration_is_announced_once_and_only_when_it_is_indexed(env):
+    """The readiness check falls between the empty sync that registration starts and the sync of the push."""
+    app = {"_key": "c1", "name": "shop", "isActive": True, "status": "IDLE", "createdBy": "u1", "awaitingFirstSync": True}
+    counts: dict[str, int] = {}
+
+    async def update(_id, _collection, fields, expected):
+        if any(app.get(k) != v for k, v in expected.items()):
+            return False
+        app.update(fields)
+        return True
+
+    gp, notices = AsyncMock(), AsyncMock()
+    gp.get_all_orgs.return_value = [{"_key": "org-1"}]
+    gp.get_org_apps.side_effect = lambda _org: [dict(app)]
+    gp.count_connector_records_by_status.side_effect = lambda _id, statuses: {k: v for k, v in counts.items() if k in statuses}
+    gp.update_node_fields_if_match.side_effect = update
+
+    async def sync():  # as the runner does around a run
+        env.c.last_sync_summary = None
+        await env.c.run_sync()
+        app.update(lastSyncOutcome="succeeded", lastSyncSummary=json.dumps(env.c.last_sync_summary))
+
+    async def check():
+        return await check_first_syncs(gp, notices, logging.getLogger("test"))
+
+    await sync()
+    push(env.repo, **{"a.py": "x = 1\n"})
+    assert await check() == []
+    assert app["awaitingFirstSync"] is True and not app.get("readyAtTimestamp")
+
+    await sync()
+    counts["QUEUED"] = 1
+    assert await check() == []
+    counts.clear()
+    counts["COMPLETED"] = 1
+    assert await check() == ["c1"] and await check() == []
+    notices.publish_notification.assert_awaited_once()
+    assert notices.publish_notification.await_args.kwargs["message"] == "1 items from shop are now searchable."
 
 
 async def test_a_second_user_with_the_same_key_gets_an_empty_repository_and_cannot_reach_the_first(env):
