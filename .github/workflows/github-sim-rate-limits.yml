@@ -39,7 +39,7 @@ env:
   GIT_HTTP_LOW_SPEED_LIMIT: '100000'
   GIT_HTTP_LOW_SPEED_TIME: '60'
   # The connectors-simulator commit with the GitHub simulator's rate-limit model and these scenarios.
-  CONNSIM_GITHUB_REF: 6bfbaa0c04e2df1f96c9edbd3d3e504040727007
+  CONNSIM_GITHUB_REF: a68c28e60dc453900fc9bcdef95276d01cfd9f45
   NEO4J_IT_URI: bolt://localhost:7689
   NEO4J_IT_PASSWORD: ghsimpass
   ARANGO_IT_URL: http://localhost:8531

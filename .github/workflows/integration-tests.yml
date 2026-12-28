@@ -439,8 +439,9 @@ jobs:
       # (https://pipeshub-it.my.salesforce.com) and has the app trust its CA (sim-tls/make-certs.sh). It must stay off
       # shard 3, where the SharePoint simulator's front sets the app's SSL_CERT_FILE too. CONNSIM_SALESFORCE_REF is a
       # connectors-simulator commit with connsim/sources/salesforce and the behaviours a live org showed
-      # (wall clock, Chatter edits, SOQL faults; connectors-simulator #22).
-      CONNSIM_SALESFORCE_REF: c40c2911a800b46d87a47283c7197fe8c18e7ac2
+      # (wall clock, Chatter edits, SOQL faults; connectors-simulator #22), custom fields with field-level security and
+      # ContentDocument.SharingPrivacy.
+      CONNSIM_SALESFORCE_REF: a68c28e60dc453900fc9bcdef95276d01cfd9f45
       SALESFORCE_SIM_IMAGE: pipeshub/connectors-simulator:salesforce-it
       NEEDS_SALESFORCE_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'salesforce')) && 'true' || 'false' }}
       # The servicenow_sim suite runs against the ServiceNow simulator on shard 4. It needs no secrets: the
@@ -477,7 +478,7 @@ jobs:
       # the stack; it must stay off shard 3, where the SharePoint simulator's front sets the app's SSL_CERT_FILE too.
       # CONNSIM_GITLAB_REF is a connectors-simulator commit with the milestones, iterations, merge request diffs,
       # GraphQL deleted-item reads and project statistics the connector asks for.
-      CONNSIM_GITLAB_REF: 3f47b81ca38fd62bfcfc637197f224c39d7bbefc
+      CONNSIM_GITLAB_REF: a68c28e60dc453900fc9bcdef95276d01cfd9f45
       GITLAB_SIM_IMAGE: pipeshub/connectors-simulator:gitlab-it
       NEEDS_GITLAB_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'gitlab_sim')) && 'true' || 'false' }}
       # The github_teams_sim suite runs against the GitHub simulator on shard 5. The GitHub Teams and GitHub connectors
@@ -485,8 +486,9 @@ jobs:
       # a TLS front and has the app trust its CA (sim-tls/make-certs.sh). Every call to those names from that stack goes
       # to the simulator, so the live github and github_teams suites (dispatch only) never share a stack with it; nor does
       # sharepoint_sim (shard 3), whose front's CA bundle takes the same place in the app container.
-      # CONNSIM_GITHUB_REF is connectors-simulator's main with connsim/sources/github and the milestones the connector lists.
-      CONNSIM_GITHUB_REF: f8b63a78e0f94689a8e7fb4a49a52b04f0b23349
+      # CONNSIM_GITHUB_REF is connectors-simulator's main with connsim/sources/github, the milestones the connector lists and
+      # storage addresses that name the repository a file was uploaded in, as GitHub's do.
+      CONNSIM_GITHUB_REF: a68c28e60dc453900fc9bcdef95276d01cfd9f45
       GITHUB_SIM_IMAGE: pipeshub/connectors-simulator:github-it
       NEEDS_GITHUB_SIM: ${{ (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'github_teams_sim')) && 'true' || 'false' }}
       # The zoom_sim suite runs against the Zoom simulator on shard 6. It needs no secret and no dataset: each test loads

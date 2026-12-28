@@ -32,6 +32,7 @@ from app.utils.error_class import log_skipped_part
 
 from .constants import HTTP_NOT_FOUND
 from .repo_scope import REPO_MISSING
+from .upload_repair import UploadRepair
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -57,6 +58,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
         self._gone_by_name: list[str] = []
         # What could not be completed this sync (read by the connector to fail it).
         self.failures: list[str] = []
+        self._uploads = UploadRepair(connector)
 
     # ------------------------------------------------------------------
     # Entry point
@@ -73,6 +75,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
         if not c.data_source:
             raise Exception("GitHub data source not initialized")
 
+        self._uploads = UploadRepair(c)
         self._org_permission_accumulator = {}
         self._org_record_group_meta = {}
         self._dirty_org_ids = set()
@@ -134,6 +137,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             c.progress.advance_units("repository")
 
         c.run_state.raise_if_rejected()
+        await self._uploads.read_texts_again(repos)
         if self._unlistable_repos:
             c.run_state.note(
                 f"Not synced, because GitHub lists who can read a private repository only to accounts with push "
@@ -160,6 +164,8 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
 
         Returns False when any part of it did not complete.
         """
+        # First: a repository whose readers cannot be listed is skipped below, and a record may be restored.
+        ok = await self._uploads.check_files(repo)
         c = self.c
         owner_login = repo.owner.login
         repo_name = repo.name
@@ -182,7 +188,6 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             await self._flush_org_record_groups()
         await self._create_record_group_hierarchy(repo, permissions)
 
-        ok = True
         for step_name, step in (
             # Issues and PRs page from their own endpoints: the /issues listing
             # returns PR stubs too, but those lack head refs and reviewers, and

@@ -136,6 +136,7 @@ from app.modules.indexing.rate_limit_deferral import (
     provider_refusal_wait,
     rate_limit_retry_after,
     set_aside_updates,
+    source_settling,
 )
 from app.modules.indexing.record_diagnostics import WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
@@ -283,6 +284,8 @@ from app.utils.user_errors import (
     rate_limited_gave_up,
     rate_limited_will_retry,
     retry_reason,
+    source_settling_gave_up,
+    source_settling_will_retry,
     to_user_reason,
     too_large_refusal,
     unsupported_file_type,
@@ -2021,8 +2024,11 @@ class RecordEventHandler(BaseEventService):
         retry_after = rate_limit_retry_after(exc)
         if retry_after is None:
             return False
-        handled = await self._defer_for_rate_limit(retry_after, record_id=record_id, record=record, source=source)
-        if handled == "queued" and connector_pause_requested(exc):
+        waits_for = source_settling(exc)
+        handled = await self._defer_for_rate_limit(
+            retry_after, record_id=record_id, record=record, source=source, waits_for=waits_for,
+        )
+        if handled == "queued" and waits_for is None and connector_pause_requested(exc):
             self._connector_pauses.pause(record["connectorId"], retry_after, get_epoch_timestamp_in_ms())
         return handled is not None
 
@@ -2034,12 +2040,17 @@ class RecordEventHandler(BaseEventService):
         record: dict,
         source: str | None,
         quiet: bool = False,
+        waits_for: str | None = None,
     ) -> str | None:
         """Leave the record QUEUED for ``retry_after`` seconds ("queued"), or FAILED once it has
         waited too long ("failed"). None when it could not be put back in line.
 
         ``quiet``: the wait is a known pause of the record's connector, so its lines
         are DEBUG; the pause itself is logged once by ``ConnectorPauseGate``.
+        ``waits_for``: the source is settling, not rate-limiting (``source_settling``). The
+        record says so in the source's words, is counted as ``source_settling``, and its day
+        counts from its own first wait: other records of its connector being indexed do not
+        start it again.
         """
         max_total = messaging_env.rate_limit_defer_max_seconds
         # The stranded sweep is what sends a deferred record again; with it off
@@ -2055,7 +2066,9 @@ class RecordEventHandler(BaseEventService):
         now = get_epoch_timestamp_in_ms()
         plan = plan_deferral(record, retry_after, now_ms=now, max_total_seconds=max_total)
         graph = self.event_processor.graph_provider
-        if plan.give_up and await self._connector_indexed_since(record["connectorId"], plan.since_ms):
+        if plan.give_up and waits_for is None and await self._connector_indexed_since(
+            record["connectorId"], plan.since_ms
+        ):
             # The source has been serving this connector all along; the record
             # is behind the connector's own backlog, not refused.
             self.logger.info(
@@ -2068,7 +2081,10 @@ class RecordEventHandler(BaseEventService):
             )
         try:
             if plan.give_up:
-                reason = rate_limited_gave_up(source, plan.not_before_ms, now, max_total / 3600)
+                reason = (
+                    source_settling_gave_up(waits_for, max_total / 3600) if waits_for is not None
+                    else rate_limited_gave_up(source, plan.not_before_ms, now, max_total / 3600)
+                )
                 if await self.__update_document_status(
                     record_id=record_id,
                     indexing_status=ProgressStatus.FAILED.value,
@@ -2077,14 +2093,17 @@ class RecordEventHandler(BaseEventService):
                 ) is None:
                     return None
                 self.logger.warning(
-                    "Record %s failed: its source has rate-limited it since %s and "
-                    "would not serve it before %s",
-                    record_id, plan.since_ms, plan.not_before_ms,
+                    "Record %s failed: its source has %s since %s and would not serve it before %s",
+                    record_id, "been settling" if waits_for is not None else "rate-limited it",
+                    plan.since_ms, plan.not_before_ms,
                 )
                 await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
                 return "failed"
 
-            reason = rate_limited_will_retry(source, plan.not_before_ms, now)
+            reason = (
+                source_settling_will_retry(waits_for, plan.not_before_ms, now) if waits_for is not None
+                else rate_limited_will_retry(source, plan.not_before_ms, now)
+            )
             if not await run_copy.write_while_held(
                 graph, record_id, deferral_updates(plan, reason=reason, record=record, now_ms=now),
                 {"indexingStatus": record.get("indexingStatus")},  # switched off meanwhile, it must not wait for its turn again
@@ -2100,11 +2119,13 @@ class RecordEventHandler(BaseEventService):
             return None
         self.logger.log(
             logging.DEBUG if quiet else logging.INFO,
-            "Record %s is rate-limited by its source for %.0fs; it waits QUEUED "
-            "and is sent again after %s",
-            record_id, retry_after, plan.not_before_ms,
+            "Record %s waits %.0fs for its source (%s); it waits QUEUED and is sent again after %s",
+            record_id, retry_after, "settling" if waits_for is not None else "rate limit", plan.not_before_ms,
         )
-        note(outcome="skipped", reason="rate_limited", end_level=logging.DEBUG if quiet else None)
+        note(
+            outcome="skipped", reason="source_settling" if waits_for is not None else "rate_limited",
+            end_level=logging.DEBUG if quiet else None,
+        )
         return "queued"
 
     async def _set_aside(self, record_id: str, record: dict, payload: dict) -> bool:

@@ -1347,6 +1347,7 @@ async def load_connector_filters(
     logger: Logger | None = None,
     *,
     strict: bool = False,
+    required: bool = False,
 ) -> tuple[FilterCollection, FilterCollection]:
     """
     Load sync and indexing filters from config service.
@@ -1359,10 +1360,15 @@ async def load_connector_filters(
         strict: Read with ``read_saved_filters``: settings that cannot be read raise
             FilterSettingsUnavailableError instead of reading as no filters, so a
             sync that calls this stops rather than syncing what the filters exclude.
+        required: The same for the settings as a whole only: the store did not answer,
+            or the connector has no saved config at all. A config without filters
+            reads as none, and a single filter that does not parse is skipped, both
+            as without it. A config marked disabled is still read.
 
     Returns:
         Tuple of (sync_filters, indexing_filters)
-        Returns empty collections if config not found or on error, unless ``strict``.
+        Returns empty collections if config not found or on error, unless ``strict``
+        or ``required``.
 
     Expected config structure:
         {
@@ -1396,19 +1402,25 @@ async def load_connector_filters(
 
     # Fetch config from service
     try:
-        config = await config_service.get_config(config_path)
+        # By default a store that does not answer and a key that is not set read the same.
+        config = await (config_service.get_config(config_path, use_cache=False, raise_on_error=True) if required
+                        else config_service.get_config(config_path))
     except SecretUnavailable:
         raise
     except Exception as e:
+        if required:
+            raise FilterSettingsUnavailableError("The connector's saved settings could not be read") from e
         log.error(f"Failed to fetch config for {connector_id}: {e}")
         return empty_filters
 
     # Handle missing or disabled config
+    if config is None and required:
+        raise FilterSettingsUnavailableError("The connector's saved settings are missing")
     if not config:
         log.debug(f"No config found for {connector_name} {connector_id}")
         return empty_filters
 
-    if not config.get("enabled", True):
+    if not required and not config.get("enabled", True):
         log.debug(f"Connector {connector_name} {connector_id} is disabled")
         return empty_filters
 

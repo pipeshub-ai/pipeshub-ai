@@ -35,6 +35,14 @@ ACCESS_KEPT = (
 )
 
 
+FIELD_RIGHTS_UNREAD = (
+    "Salesforce did not let the connected user read which fields are hidden from whom. So every field that can be "
+    "hidden was left out of products, deals, cases and tasks, such as amounts, descriptions and case subjects. "
+    "Give the connected user the View Setup and Configuration permission; the next sync adds the fields everyone "
+    "may see."
+)
+
+
 @dataclass(frozen=True)
 class Notice:
     type: NotificationType
@@ -135,6 +143,13 @@ def fields_left_out(sobject: str, fields: list[str]) -> str:
     )
 
 
+def fields_withheld(sobject: str, fields: list[str]) -> str:
+    return (
+        f"Salesforce hides these {sobject} fields from some people who can read {sobject} records, so they were left "
+        f"out for everyone: {', '.join(sorted(fields))}. A field comes back once each of these people may see it."
+    )
+
+
 def fields_needed(sobject: str, fields: list[str]) -> str:
     return (
         f"The connected Salesforce user cannot read these {sobject} fields, which the connector needs "
@@ -143,7 +158,17 @@ def fields_needed(sobject: str, fields: list[str]) -> str:
     )
 
 
+FROZEN_USERS_UNREAD = (
+    "Salesforce did not say which of its users are frozen. Until it does, nobody new gets access. People who had access "
+    "keep following what Salesforce lets them read, also those frozen since that list was last read. If this comes "
+    "again, the connected user lacks the Manage Users permission."
+)
+
+
 def unreadable_list(what: str) -> str:
+    """``what``: as ``SalesforceEligibility`` names its lists."""
+    if what == "frozen users":
+        return FROZEN_USERS_UNREAD
     return f"The list of Salesforce {what} could not be read, so the access that depends on it was left as it was."
 
 

@@ -71,9 +71,20 @@ async def test_an_id_lookup_that_fails_removes_nothing_and_fails_the_sync() -> N
 
 
 async def test_a_project_synced_before_the_path_was_remembered_is_found_by_its_group_name() -> None:
-    c = _connector([{"externalGroupId": "7", "name": "acme/web"}])
+    c = _connector([{"externalGroupId": "7", "groupName": "acme/web"}])
     await RemovedProjects(c).moved_or_remove("acme/web")
     c.data_entities_processor.on_record_group_deleted.assert_awaited_once_with("7", c.connector_id)
+    async with c.data_store_provider.transaction() as tx_store:
+        # The field the stores hold a group's name in (``RecordGroup.to_arango_base_record_group``).
+        assert tx_store.get_nodes_by_filters.await_args.kwargs["filters"]["groupName"] == "acme/web"
+
+
+async def test_the_entry_of_the_project_that_took_over_the_address_is_not_deleted() -> None:
+    c = _connector([{"externalGroupId": "7", "groupName": "acme/web"}, {"externalGroupId": "7-work-items", "groupName": "Work items"}])
+    c.record_sync_point.read_sync_point = AsyncMock(return_value={"project_id": 8})
+    await RemovedProjects(c).remove_deselected({8}, {})
+    c.data_entities_processor.on_record_group_deleted.assert_awaited_once_with("7", c.connector_id)
+    assert not [key for key in (call.args[0] for call in c.record_sync_point.delete_sync_point.await_args_list) if "project-ref" in key]
 
 
 async def test_an_unknown_project_removes_nothing() -> None:
