@@ -1530,6 +1530,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const [removed, restored] = [await person(org), await person(org)];
       const at = (await users.markDeleted(org, removed._id))!.deletedAt!;
       const then = (await users.markDeleted(org, restored._id))!.deletedAt!;
+      await closeFor(org, [restored._id]);
       await users.restoreByEmails(org, [restored.email]);
       const other = await fx.newOrg();
       await users.setPurgeState(org, removed._id, at, { heirUserId: 'h', handedOverProjects: ['p'] });
@@ -1569,6 +1570,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.setPurgeState(other, old._id, null, null)).to.equal(false);
       expect(await hold(old._id, null)).to.deep.include({ heirUserId: 'h' });
 
+      await closeFor(org, [old._id]);
       await users.restoreByEmails(org, [old.email]);
       expect(await hold(old._id, null)).to.equal(null);
       expect(await hold(dated._id, at)).to.not.equal(null);
