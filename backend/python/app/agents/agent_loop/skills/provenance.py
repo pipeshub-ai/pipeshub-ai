@@ -92,12 +92,14 @@ def is_source_free(label: dict[str, Any] | None) -> bool:
 
 
 class RunSkillProvenance:
-    """What a durable run's skill writes are stamped with: the run's label as its source ledger stands at the write,
-    and its conversation. Bound to the ledger once the runtime has one; a run without one writes unknown."""
+    """What a durable run's skill writes are stamped with: the run's label as its source ledger stands at the write
+    with the sources of the skill texts it was shown (no event of the ledger holds the prompt's catalog), and its
+    conversation. Bound to the ledger once the runtime has one; a run without one writes unknown."""
 
-    def __init__(self, run_id: str, session_id: str | None) -> None:
+    def __init__(self, run_id: str, session_id: str | None, tool_state: Mapping[str, Any]) -> None:
         self._run_id = run_id
         self._session_id = session_id or None
+        self._state = tool_state
         self._labels: LabelsContext | None = None
 
     def bind(self, labels: LabelsContext) -> None:
@@ -108,7 +110,9 @@ class RunSkillProvenance:
         if label is not None and label.get("complete") is not True:
             # What it names beside "not known" is for the files a child run makes.
             label = {**label, "sources": []}
-        return SkillProvenance(label=dict(label) if label is not None else None, session_id=self._session_id)
+        if label is not None:
+            label = join_wire([label, *self._state.get(SHOWN_SKILL_LABELS_STATE, [UNKNOWN_LABEL])])
+        return SkillProvenance(label=label, session_id=self._session_id)
 
 
 class RequestSkillProvenance:

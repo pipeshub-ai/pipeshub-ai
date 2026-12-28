@@ -47,6 +47,7 @@ from app.agents.agent_loop.skills.labelled_manager import (
     LabelledSkillManager,
 )
 from app.agents.agent_loop.skills.provenance import (
+    SHOWN_SKILL_LABELS_STATE,
     RunSkillProvenance,
     content_label,
     join_wire,
@@ -123,7 +124,7 @@ class _Labels:
 
 
 def _provenance(label: dict[str, Any] | None, session: str = "conv-1") -> RunSkillProvenance:
-    provenance = RunSkillProvenance("run-w", session)
+    provenance = RunSkillProvenance("run-w", session, {SHOWN_SKILL_LABELS_STATE: []})
     provenance.bind(_Labels(label))  # type: ignore[arg-type]
     return provenance
 
@@ -163,7 +164,7 @@ async def test_a_skill_a_run_writes_carries_the_runs_label_and_conversation() ->
 
 async def test_a_run_without_a_ledger_writes_unknown() -> None:
     graph = FakeGraphProvider()
-    tool = SkillManageTool(_manager(graph, RunSkillProvenance("run-w", "conv-1")))
+    tool = SkillManageTool(_manager(graph, RunSkillProvenance("run-w", "conv-1", {SHOWN_SKILL_LABELS_STATE: []})))
     assert (await tool.execute(action="create", name="q3", description="Use it", body="Steps.")).success
     assert _label_of(graph, "q3") == {"complete": False, "sources": []}
 
@@ -425,7 +426,7 @@ async def test_the_run_that_learns_stamps_what_its_ledger_had_read(marks: bool) 
     graph = FakeGraphProvider()
     world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
     ledger = GrantingLedger(SessionSourceLedger())
-    provenance = RunSkillProvenance(RUN, SESSION)
+    provenance = RunSkillProvenance(RUN, SESSION, {SHOWN_SKILL_LABELS_STATE: []})
     provenance.bind(ledger)
     manage = SkillManageTool(_manager(graph, provenance))
 
@@ -449,6 +450,23 @@ async def test_the_run_that_learns_stamps_what_its_ledger_had_read(marks: bool) 
     assert done.status == "completed"
     assert _label_of(graph) == {**PRIVATE, "unnamedReads": not marks}
     assert _stored(graph)["sourceSessionIds"] == [SESSION]
+
+
+@pytest.mark.parametrize(("state", "named", "whole"), [
+    ({SHOWN_SKILL_LABELS_STATE: []}, [], True),
+    ({SHOWN_SKILL_LABELS_STATE: [PRIVATE]}, ["rec-1"], True),
+    ({SHOWN_SKILL_LABELS_STATE: [{"complete": False, "sources": []}]}, [], False),
+    ({}, [], False),
+], ids=["nothing", "a skill with sources", "one not known", "it does not say"])
+async def test_the_run_that_learns_stamps_the_descriptions_it_was_shown(
+    state: dict[str, Any], named: list[str], whole: bool
+) -> None:
+    graph = FakeGraphProvider()
+    provenance = RunSkillProvenance("run-w", "conv-1", state)
+    provenance.bind(_Labels({"complete": True, "sources": [], "unnamedReads": False}))  # type: ignore[arg-type]
+    await _manager(graph, provenance).create("deploy", HUMAN_MD.format(name="deploy"))
+    label = _label_of(graph, "deploy")
+    assert ([s["recordId"] for s in label["sources"]], label["complete"]) == (named, whole)
 
 
 # An engine mounts its pinned bundles: the mount journals the learned ones' labels before the engine runs.
