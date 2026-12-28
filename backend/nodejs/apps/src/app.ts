@@ -244,6 +244,7 @@ import {
   unreadableOutsideNamespaceWarning,
   EtcdLost,
   etcdSilentMessage,
+  withEtcdReason,
   KVStoreMigrationService,
   type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
@@ -1937,23 +1938,28 @@ export class Application {
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
     if (await migration.isCopyUnfinished())
       throw new StoreRecordRefused(
-        unfinishedCopyMessage(
-          migration,
-          recorded,
-          migrationConfig.redis.db,
-          stillLost ? printedCode(process.env) : undefined,
-          etcdCopy(process.env) === 'required'
-            ? pendingMoveCode(process.env)
-            : undefined,
+        withEtcdReason(
+          unfinishedCopyMessage(
+            migration,
+            recorded,
+            migrationConfig.redis.db,
+            stillLost ? printedCode(process.env) : undefined,
+            etcdCopy(process.env) === 'required'
+              ? pendingMoveCode(process.env)
+              : undefined,
+          ),
+          notAsked,
         ),
       );
-    if (stillLost)
-      throw emptyInstallRefusal(process.env, {
+    if (stillLost) {
+      const refusal = emptyInstallRefusal(process.env, {
         recorded,
         ...((await migration.isMigrationCompleted()) && {
           doneFlag: migration.redisNames().key(MIGRATION_FLAG_KEY),
         }),
       });
+      throw new StoreRecordRefused(withEtcdReason(refusal.message, notAsked));
+    }
     // Last, since the refusals above name a better way on. Only the flag says that another start finished the copy: the
     // mark of an unfinished one may be gone, from a Redis that failed over, while a part of the settings is there.
     if (notAsked && !(await migration.isMigrationCompleted()))
@@ -2094,8 +2100,18 @@ export class Application {
       const differences = await migration.differencesFromEtcd();
       if (differences?.length !== 0 && etcdCopy(process.env) !== 'never') {
         // a flag an earlier start set says nothing about what etcd holds now
-        if (!(await migration.isMigrationCompleted()))
-          throw etcdNotCopied(process.env);
+        if (!(await migration.isMigrationCompleted())) {
+          // a part of it is in Redis: preInitMigration says so, with what the move code then gives up
+          // (never undefined: the mark may be gone by its next look, and the start must not go on then)
+          if (await migration.isCopyUnfinished())
+            return (
+              notAsked ??
+              new EtcdLost('it could not be reached, or held nothing')
+            );
+          throw new StoreRecordRefused(
+            withEtcdReason(etcdNotCopied(process.env).message, notAsked),
+          );
+        }
         const { prefix } = migration.redisNames();
         throw differences === null
           ? etcdNotCompared(process.env, prefix)

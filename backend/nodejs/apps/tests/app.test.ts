@@ -23,6 +23,7 @@ import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { GRPCDeadlineExceededError } from 'etcd3';
 import express from 'express';
 import http from 'http';
 import { AddressInfo } from 'net';
@@ -2249,14 +2250,23 @@ describe('Application', () => {
       it('gives the code that leaves etcd where the record names etcd', async () => {
         fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
         hangs();
-        expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=');
+        expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=').and.contain('etcd could not be asked: no answer');
         expect(recorded()).to.contain('key-value=etcd');
       });
 
       it('says that a copy is unfinished where one is', async () => {
         hangs();
         sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
-        expect(await refused()).to.contain('started and not finished');
+        expect(await refused()).to.contain('started and not finished').and.contain('etcd could not be asked: no answer');
+      });
+
+      it('says why etcd could not be asked over the mark of a copy, without the password', async () => {
+        flagRead();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        Object.assign(process.env, { ETCD_HOST: 'http://user:s3cret@localhost', ETCD_PORT: '2379abc' });
+        const message = await refused();
+        expect(message).to.contain('started and not finished').and.contain('ETCD_PORT is not a port number');
+        expect(message).to.not.contain('s3cret');
       });
 
       it('says so too where the copy finds etcd silent while writing', async () => {
@@ -2270,7 +2280,14 @@ describe('Application', () => {
       it('says that the settings are still in etcd where Redis has none', async () => {
         entry = null;
         hangs();
-        expect(await refused()).to.contain('still in etcd');
+        expect(await refused()).to.contain('still in etcd').and.contain('etcd could not be asked: no answer');
+      });
+
+      // etcd was silent before the copy began, so only the flag, read at the end, shows that another start made it
+      it('starts where another start set the flag while this one found etcd silent', async () => {
+        hangs();
+        flagRead().onFirstCall().resolves(false).resolves(true);
+        expect(await refused()).to.equal('');
       });
 
       it('is not asked once the copy is done', async () => {
@@ -2436,6 +2453,8 @@ describe('Application', () => {
         // how many more values etcd gives before it goes away
         let reads: number;
         let up: boolean;
+        // whether it goes away by not answering, as opposed to failing the call
+        let silentWhenGone: boolean;
 
         beforeEach(() => {
           if (namespace) process.env.REDIS_KEY_NAMESPACE = namespace;
@@ -2445,6 +2464,7 @@ describe('Application', () => {
           etcdKeys = { '/a': '1', '/b': '2' };
           reads = Infinity;
           up = true;
+          silentWhenGone = false;
           const redis = () => ({
             get: async (k: string) => data.get(k) ?? null,
             set: async (k: string, v: string, ...options: unknown[]) => {
@@ -2479,6 +2499,7 @@ describe('Application', () => {
               get: (k: string) => ({
                 exec: async () => {
                   if (reads-- <= 0) up = false;
+                  if (!up && silentWhenGone) throw new GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED');
                   if (!up) throw new Error('etcd went away');
                   return etcdNow.get(k).exec();
                 },
@@ -2500,6 +2521,51 @@ describe('Application', () => {
           expect(data.has(`${prefix}/b`)).to.be.false;
           reads = Infinity;
         };
+
+        describe('where the record says the settings are in etcd', () => {
+          beforeEach(() => fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n'));
+
+          it('says that a part is in Redis, and that the code gives up the rest', async () => {
+            await partCopy();
+            up = false;
+            const message = await start();
+            expect(message)
+              .to.contain('was started and not finished')
+              .and.contain('may hold only a part')
+              .and.contain('give up what was not copied')
+              .and.contain('PIPESHUB_STORES_CHANGE=move-')
+              .and.not.contain('Redis was not used');
+            expect(data.get(flag)).to.equal('copying');
+
+            process.env.PIPESHUB_STORES_CHANGE = /PIPESHUB_STORES_CHANGE=(move-[\w-]+)/.exec(message)![1];
+            expect(await start()).to.equal('');
+            expect(data.get(flag)).to.equal('true');
+          });
+
+          it('says the same where etcd goes silent while the settings are being written', async () => {
+            reads = 3;
+            silentWhenGone = true;
+            expect(await start())
+              .to.contain('was started and not finished')
+              .and.contain('etcd could not be asked: etcd stopped answering at /b')
+              .and.not.contain('Redis was not used');
+            expect(data.get(`${prefix}/a`)).to.equal('1');
+          });
+
+          // a Redis that failed over may lose the mark and keep a part of the settings
+          it('does not start on the part where the mark is gone by the next look', async () => {
+            await partCopy();
+            up = false;
+            const unfinished = sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished');
+            unfinished.onFirstCall().resolves(true).resolves(false);
+            expect(await start()).to.contain('will not start');
+          });
+
+          it('still says nothing was used where no part was copied', async () => {
+            up = false;
+            expect(await start()).to.contain('Redis was not used');
+          });
+        });
 
         it('does not start while etcd stays away, and finishes the copy when it is back', async () => {
           await partCopy();

@@ -270,8 +270,9 @@ export function unfinishedCopyMessage(
     // recorded on etcd, only the move code leaves it: a flag set by hand or an empty- code does not
     ...(moveCode
       ? [
-          'If etcd is gone for good, to run on what Redis holds (new signing secrets where it has none, so everyone signs',
-          `in again), set PIPESHUB_STORES_CHANGE=${moveCode} where the app runs (Helm: extraEnv), and start.`,
+          'If etcd is gone for good, to run on what Redis holds and give up what was not copied (new signing secrets where',
+          `Redis has none, so everyone signs in again), set PIPESHUB_STORES_CHANGE=${moveCode} where the app runs (Helm:`,
+          'extraEnv), and start.',
         ]
       : emptyCode
         ? [
@@ -300,6 +301,10 @@ export function unreadableOutsideNamespaceWarning(
     `key ${key(MIGRATION_FLAG_KEY)} to true, which stops this warning.`,
   ].join('\n');
 }
+
+/** A refusal that something else decided, with why etcd could not be asked where that is known. */
+export const withEtcdReason = (refusal: string, error?: EtcdLost): string =>
+  error ? `${refusal}\netcd could not be asked: ${error.message}` : refusal;
 
 /** For a start that would otherwise go on with Redis: what only this etcd holds would then never be copied. */
 export const etcdSilentMessage = (error: EtcdLost, address: string): string =>
