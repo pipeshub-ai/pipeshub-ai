@@ -120,7 +120,7 @@ case " $* " in
   *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nexample/off:1\nexample/scaled:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
   *" config --images "*) exit 0 ;;
   *" config "*) printf 'services:\n  pipeshub-ai:\n    image: pipeshubai/pipeshub-ai:%s\n    x-note:\n      replicas: 0\n  redis:\n    image: redis:7\n  mongodb:\n    image: mongo:8\n' "${IMAGE_TAG:-latest}"
-    printf '  off:\n    deploy:\n      replicas: 0\n    image: example/off:1\n  scaled:\n    image: example/scaled:1\n    scale: 0\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
+    printf '  off:\n    deploy:\n      replicas: 0\n    image: example/off:1\n  scaled:\n    image: example/scaled:1\n    scale: 0\n  mongo-copy:\n    image: mongo:8\n    scale: 0\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
   *" logs "*) [[ -n "${PLANT:-}" ]] && cat "$PLANT"; echo "log line for ${!#}"; exit 0 ;;
   *" exec "*python3*) [[ "${HEALTHY:-0}" == 1 ]]; exit ;;
   # ORG_EXISTS=1: the app answers that the first organisation was created.
@@ -220,7 +220,7 @@ refute "nothing is started, stopped or recreated" "$(cat "$DOCKER_LOG")" " up "
 work="$TMP_ROOT/pull-fails-third"; new_install "$work"; before="$(files_of "$work")"
 HAVE="pipeshubai/pipeshub-ai:9.9.9 redis:7" PULL_FAILS=1 run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "a store image alone missing: the run fails" "$rc" 1
-check "naming it" "$out" "mongo:8"
+check "naming it, though a service scaled to 0 has the same image" "$out" "mongo:8"
 check_exact "with nothing changed" "$(files_of "$work")" "$before"
 
 echo "== Root installer on an existing install =="
