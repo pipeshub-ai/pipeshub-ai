@@ -113,17 +113,19 @@ describe('RunAdmissionService', () => {
       return { store, service };
     };
 
-    it('keeps nothing of its input for the answer fields: it holds no question, and what was sent as such is dropped', async () => {
-      const asked = { questionId: 'q-1', query: 'Q', attachments: [], filters: { apps: [] } };
-      const { store, service } = serviceWith(sinon.stub().resolves(asked));
-      const built = setHostInputBasis((input) => ({ words: input.query.length }));
-      try {
-        await service.submit({ ...request, input: { ...request.input, hostBasis: { words: 99 } } });
-        expect(store.admit.firstCall.args[0].input).to.not.have.property('hostBasis');
-      } finally {
-        setHostInputBasis(built);
-      }
-    });
+    const madeReady = { questionId: 'q-1', query: 'Q', attachments: [], filters: { apps: [] } };
+    for (const [whose, asked] of [["another person's question, made ready", madeReady], ["the actor's own question, asked as stored", undefined]] as const)
+      for (const query of ['', 'what was sent'])
+        it(`keeps nothing of its input for the answer fields, nor what was sent as such (${whose}, sent ${query ? 'with' : 'without'} words)`, async () => {
+          const { store, service } = serviceWith(sinon.stub().resolves(asked));
+          const built = setHostInputBasis((input) => ({ words: input.query.length }));
+          try {
+            await service.submit({ ...request, input: { ...request.input, query, hostBasis: { words: 99 } } });
+            expect(store.admit.firstCall.args[0].input).to.include({ query }).and.to.not.have.property('hostBasis');
+          } finally {
+            setHostInputBasis(built);
+          }
+        });
 
     it('asks its question as made ready for the actor, and searches what that says', async () => {
       const asked = { questionId: 'q-1', query: 'Q', attachments: [], filters: { apps: ['app-open'] }, dates: { createdBefore: '2025-03-31' } };

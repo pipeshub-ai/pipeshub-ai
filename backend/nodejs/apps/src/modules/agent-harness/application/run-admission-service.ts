@@ -647,7 +647,6 @@ export class RunAdmissionService {
     if (asked !== undefined && command.regenerate !== undefined) {
       const input = searchingAs(request.input, asked);
       request = { ...request, input };
-      // It names an answer and holds no question: nothing is kept of it for the answer fields.
       command.input = withoutHostBasis(structuredClone(input));
       command.regenerate.asked = asked;
     }
@@ -1376,7 +1375,10 @@ export class RunAdmissionService {
       runId: this.newId(),
       dispatchCommandId: `dispatch:${prefix}`,
       absoluteDeadlineAt: now + request.deadlineMs,
-      input: withHostBasis(structuredClone(request.input)),
+      // A regenerate names an answer and its run asks the stored question: nothing is kept of what this request holds.
+      input: (request.regenerate === undefined
+        ? withHostBasis
+        : withoutHostBasis)(structuredClone(request.input)),
       harnessMajor: rollout.harnessMajor,
       via: request.via ?? 'session',
       attribution: runAttribution({
