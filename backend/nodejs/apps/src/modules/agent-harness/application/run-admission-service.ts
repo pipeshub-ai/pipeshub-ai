@@ -14,7 +14,11 @@ import type {
   SenderHistoryCheck,
   SenderHistoryQuery,
 } from './sender-history';
-import { openedByAsker } from '../domain/sources-given';
+import {
+  openedByAsker,
+  type SourcesGiven,
+  withUnnamedWords,
+} from '../domain/sources-given';
 import type { QuestionSources } from '../ports/question-sources';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
@@ -786,8 +790,11 @@ export class RunAdmissionService {
       | 'input'
       | 'pinnedHistory'
       | 'regenerate'
+      | 'unnamedWords'
     >,
   ): Promise<HistoryChecked> {
+    const named = (given: SourcesGiven): SourcesGiven =>
+      turn.unnamedWords === true ? withUnnamedWords(given) : given;
     const check = this.senderHistory();
     if (check === undefined) return {};
     const isCommand = turn.input.sandboxCommand !== undefined;
@@ -796,7 +803,7 @@ export class RunAdmissionService {
     if (turn.sessionId === undefined) {
       if (isCommand || (turn.pinnedHistory?.length ?? 0) > 0) return {};
       if (picks === undefined)
-        return { sourcesGiven: { recordIds: [], complete: true } };
+        return { sourcesGiven: named({ recordIds: [], complete: true }) };
     }
     let history: SenderHistory | null;
     try {
@@ -831,7 +838,7 @@ export class RunAdmissionService {
     return {
       shownRuns: new Set(history.shownRuns),
       ...(!isCommand && {
-        sourcesGiven: given,
+        sourcesGiven: named(given),
         ...(through !== undefined && { sourcesGivenThrough: through }),
       }),
       // A file the turn makes closes with these, a `/run`'s too.

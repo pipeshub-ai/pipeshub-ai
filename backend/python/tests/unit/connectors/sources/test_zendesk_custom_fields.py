@@ -174,6 +174,19 @@ class TestRemovedFields:
         assert stored[_key("360004")].fails_closed
         assert found.restricted == sum(1 for d in found.definitions if d.fails_closed)
 
+    async def test_a_removed_field_keeps_no_values_chunk_and_live_keys_keep_theirs(self) -> None:
+        # The source cannot return a removed field's value, so no values pass may ask for it; the scope read that
+        # finds it removed is the same one that gives every live key its stored chunk.
+        config = InMemoryConfigService()
+        kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")
+        first = await kit.register(config, ORG, zendesk_world.TICKET_FIELDS)
+        held = {d.key: d.values_chunk for d in first.definitions}
+        assert held[_key("360004")] > 0
+        await kit.register(config, ORG, [f for f in zendesk_world.TICKET_FIELDS if f["id"] != 360004])
+        stored = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)}
+        assert stored[_key("360004")].values_chunk == 0
+        assert all(stored[k].values_chunk == c for k, c in held.items() if k != _key("360004"))
+
     async def test_a_removed_field_that_returns_is_live_again(self) -> None:
         config = InMemoryConfigService()
         kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")

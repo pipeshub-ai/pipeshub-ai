@@ -269,6 +269,10 @@ async def shutdown() -> None:
 
 # ---- the sample ------------------------------------------------------------------------------------------------------------------------------
 
+SAMPLE_LIMITS = ("/* pipeshub:kg.sample_limits */ SELECT set_config('statement_timeout', '10s', true), set_config('enable_sort', 'on', true), "
+                 "set_config('enable_incremental_sort', 'on', true), set_config('enable_seqscan', 'on', true)")
+
+
 async def compare(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> tuple[set[str], str]:
     """In the caller's snapshot: the connectors whose answers differ between kg and the walk for the ids (nodes kg decided), and what the difference is (``over`` if kg admitted something
     the walk denied, else ``under``)."""
@@ -280,8 +284,7 @@ async def compare(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> t
         return set(), "undecided"
     # the walk is slower than the reader's own limit, and its plans are its own (PROFILE turned sorts and sequential scans off for the reader's seeks).
     # 10 s stays below the client's reply bound of a query unit (core/db/config.py REPLY_SLACK_MS); a raise past it is cut as a lost connection
-    await tx.fetchval("/* pipeshub:kg.sample_limits */ SELECT set_config('statement_timeout', '10s', true), set_config('enable_sort', 'on', true), "
-                      "set_config('enable_incremental_sort', 'on', true), set_config('enable_seqscan', 'on', true)")
+    await tx.fetchval(SAMPLE_LIMITS)
     walked = {r["id"] for r in await access_sql.accessible_rows(tx, org, sorted(decided), [], access)}
     over, under = d.admit - walked, d.deny & walked
     return {d.apps[i] for i in over | under}, ("over" if over else "under" if under else "same")

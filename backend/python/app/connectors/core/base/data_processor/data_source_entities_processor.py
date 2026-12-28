@@ -154,6 +154,7 @@ from app.exceptions.graph_db_exceptions import (
 from app.models import content_state
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import (
+    ATTACHMENT_CARRIER_TYPES,
     AppMetadata,
     AppRole,
     AppUser,
@@ -1030,21 +1031,7 @@ class SavedIndexing:
 
 
 class DataSourceEntitiesProcessor:
-    ATTACHMENT_CONTAINER_TYPES = [
-        RecordType.MAIL,
-        RecordType.GROUP_MAIL,
-        RecordType.WEBPAGE,
-        RecordType.CONFLUENCE_PAGE,
-        RecordType.CONFLUENCE_BLOGPOST,
-        RecordType.SHAREPOINT_PAGE,
-        RecordType.PROJECT,
-        RecordType.LINK,
-        RecordType.TICKET,
-        RecordType.DEAL,
-        RecordType.CASE,
-        RecordType.TASK,
-        RecordType.MESSAGE,
-    ]
+    ATTACHMENT_CONTAINER_TYPES = list(ATTACHMENT_CARRIER_TYPES)
 
     # A record of these inherits from the groups it is shared into (a channel, a
     # team). Drive and Box share one user's copy, which lends no audience.
@@ -8424,10 +8411,12 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id, external_id=external_record_id, raise_on_error=raise_on_error,
             )
 
-    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_record_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
         """``get_record_by_external_id`` for many ids in one read: ``{external id: Record}`` for those that exist."""
         async with self.data_store_provider.transaction() as tx_store:
-            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids))
+            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids), visibility)
 
     async def get_typed_record_by_external_id(
         self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
@@ -9063,8 +9052,13 @@ class DataSourceEntitiesProcessor:
                      If not provided, a new transaction will be created.
 
         Returns:
-            True when every grant of the group is now the user's (or it had none); False when the
-            user is not found in this org or a grant could not be moved, so the group must be kept.
+            True when the group may go: every grant of it whose node exists is now the user's (or it had none).
+            A grant is written only after its node, so one whose node is missing outlived a deletion: it opens
+            nothing and goes with the group (a record in the trash still has its node, and one made again is
+            written with the grants its source lists then). False when the user is not found in this org or a
+            grant could not be moved, so the group must be kept.
+
+        Raises when the grants, or which of their nodes exist, could not be read: nothing is moved then.
         """
         if await self.skips_permission_writes(connector_id):
             return False
@@ -9192,6 +9186,17 @@ class DataSourceEntitiesProcessor:
                 failed_count += 1
                 continue
 
+        # A grant can outlive its node on ArangoDB, which refuses to write one into a node that is gone, and the whole batch with it:
+        # such a grant opens nothing, so it is left out and the others move. The nodes are read in the transaction that writes.
+        targets: dict[str, list[str]] = {}
+        for edge_data in new_permission_edges:
+            targets.setdefault(edge_data["to_collection"], []).append(edge_data["to_id"])
+        there = {collection: await tx_store.get_existing_keys(collection, keys) for collection, keys in targets.items()}
+        new_permission_edges = [e for e in new_permission_edges if e["to_id"] in there[e["to_collection"]]]
+        if gone := migrated_count - len(new_permission_edges):
+            migrated_count -= gone
+            self.logger.info("Permissions into missing nodes were not moved", extra={"group_id": group_id, "skipped_count": gone})
+
         # Batch create all new permission edges
         if new_permission_edges:
             await tx_store.batch_create_edges(
@@ -9219,7 +9224,7 @@ class DataSourceEntitiesProcessor:
 
         This method:
         1. Finds the group by external ID
-        2. Migrates all permissions from group to user
+        2. Migrates all permissions from group to user (one into a node that is gone goes with the group)
         3. Deletes the group
         All in a single transaction.
 

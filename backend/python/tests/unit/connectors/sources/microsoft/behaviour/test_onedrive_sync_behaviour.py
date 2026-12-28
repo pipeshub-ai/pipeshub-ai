@@ -45,6 +45,7 @@ from ms_graph_fakes import (
 )
 from msgraph import GraphServiceClient
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+from neo4j.exceptions import Neo4jError
 
 from app.config.constants.arangodb import (
     AppStatus,
@@ -56,6 +57,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
 )
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.registry.filters import FilterCollection, IndexingFilterKey
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
@@ -81,8 +83,13 @@ from app.connectors.sources.microsoft.onedrive.connector import (
 from app.connectors.sources.microsoft.sharepoint_online.container_tracker import (
     ContainerTracker,
 )
+from app.core.db import errors as db_errors
 from app.models.entities import FileRecord, RecordGroupType, RecordType, SourcePerson
 from app.models.permission import EntityType, PermissionType
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.support.harness_edition import default_harness_edition  # noqa: F401 - the fixture, used by name
 from tests.support.log_capture import assert_event_absent, logged_line
 
@@ -727,6 +734,73 @@ class TestDriveDeltaSync:
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
         assert {"deleted": "f1" not in db.records, "updated": db.records.get("f1") and db.records["f1"].external_revision_id == "v2",
                 "new": "f2" in db.records}[change]
+
+    @staticmethod
+    def _store_error(monkeypatch, connector: OneDriveConnector, backend: str, code: str) -> Exception:
+        """The error a store gives for *code*, on a connector whose store reads errors as that backend does."""
+        if backend == "neo4j":
+            provider = Neo4jProvider(MagicMock(), MagicMock())
+            provider.client = Neo4jClient(uri="bolt://localhost:7687", username="neo4j", password="pw", database="neo4j", logger=MagicMock())
+            error: Exception = Neo4jError._hydrate_neo4j(code=code, message="the statement failed")
+        elif backend == "arango":
+            provider, error = ArangoHTTPProvider(MagicMock(), MagicMock()), Exception(code)
+        else:
+            provider, error = PostgresGraphProvider.__new__(PostgresGraphProvider), getattr(db_errors, code)("busy")
+        store = GraphDataStore(MagicMock(), provider)
+        monkeypatch.setattr(connector.data_entities_processor, "data_store_provider", store, raising=False)
+        return error
+
+    @pytest.mark.parametrize(("backend", "code"), [
+        ("neo4j", "Neo.ClientError.Transaction.LockClientStopped"),
+        ("neo4j", "Neo.ClientError.Transaction.TransactionTimedOut"),
+        ("neo4j", "Neo.TransientError.Transaction.LockAcquisitionTimeout"),
+        ("neo4j", "Neo.TransientError.Transaction.DeadlockDetected"),
+        ("neo4j", "Neo.TransientError.General.DatabaseUnavailable"),
+        ("arango", "[1200] write-write conflict"),
+        ("postgres", "DeadlockDetected"),
+        ("postgres", "SerializationConflict"),
+        ("postgres", "LockTimeout"),
+    ])
+    async def test_a_rename_that_met_a_locked_row_is_read_again(self, cloud, tenant, db, checkpoints, monkeypatch, backend, code) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f1", "renamed.pdf", etag="v2")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        with monkeypatch.context() as locked:
+            error = self._store_error(locked, connector, backend, code)
+            locked.setattr(connector.data_entities_processor, "on_record_metadata_update", AsyncMock(side_effect=error))
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1") and unread_parts() == 1
+
+        await connector.run_sync()
+
+        assert db.records["f1"].record_name == "renamed.pdf"
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    @pytest.mark.parametrize(("code", "runs"), [
+        ("Neo.ClientError.Transaction.LockClientStopped", MAX_PAGE_ATTEMPTS),  # it may pass, but not for ever
+        ("Neo.ClientError.Schema.ConstraintValidationFailed", 1),  # it never will
+    ])
+    async def test_a_change_the_store_keeps_refusing_does_not_block_the_drive(
+        self, cloud, tenant, db, checkpoints, monkeypatch, code, runs
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f1", "renamed.pdf", etag="v2")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        error = self._store_error(monkeypatch, connector, "neo4j", code)
+        monkeypatch.setattr(connector.data_entities_processor, "on_record_metadata_update", AsyncMock(side_effect=error))
+
+        for _ in range(runs - 1):
+            await connector.run_sync()
+            assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        await connector.run_sync()
+
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
 
     async def test_a_change_the_store_never_takes_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
