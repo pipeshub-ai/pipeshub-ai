@@ -3,7 +3,6 @@ PostgreSQL refuses after 5 s, and after 10 s where a second write waits for the 
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import time
@@ -205,7 +204,8 @@ class Hiding:
 
     async def push(self, seconds: float = 25) -> list:
         items = [Change("item", "i0", version=1, content=Of(title="t", body=Body("none")))]
-        return await self.made.apply(CONTEXT, items, deadline=time.monotonic() + seconds)
+        # The writer's clock reads the deadline, whichever one that is here.
+        return await self.made.apply(CONTEXT, items, deadline=writer.time.monotonic() + seconds)
 
 
 @pytest.mark.parametrize("pages", [("last",), ("more", "more", "held", "last")], ids=["at once", "what got done is no waiting"])
@@ -236,13 +236,16 @@ async def test_no_time_left_to_hide_them_is_no_error(
 ) -> None:
     push = Hiding(monkeypatch, held(0.0), "last")
 
+    # The writer reads this clock too, so the push's time passes when the test says so.
+    monkeypatch.setattr(writer, "time", SimpleNamespace(time=time.time, monotonic=push.row.monotonic))
+
     async def too_late(*_: object) -> tuple:
-        await asyncio.sleep(0.3)
+        push.row.now = float("inf")
         raise old_text.TooManyOldTexts
 
     push.made._transaction = too_late
     with caplog.at_level(logging.INFO):
-        [outcome] = await push.push(seconds=0.2)
+        [outcome] = await push.push(seconds=30)
 
     assert outcome.error.retryable
     [line] = [r for r in caplog.records if "were not written" in r.getMessage()]

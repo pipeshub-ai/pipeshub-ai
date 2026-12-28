@@ -226,12 +226,10 @@ async def test_the_command_names_what_it_could_not_close_ends_with_1_and_finishe
             raise ConnectionError("the store did not answer")
 
     note = AsyncMock(return_value=True)
-    container = SimpleNamespace(data_store=AsyncMock(return_value=SimpleNamespace(graph_provider=graph)),
-                                config_service=lambda: SimpleNamespace(set_config=note))
-    monkeypatch.setattr("app.containers.connector.ConnectorAppContainer.init", lambda _name: container)
-    monkeypatch.setattr(
-        "app.connectors.core.base.data_processor.data_source_entities_processor.DataSourceEntitiesProcessor",
-        lambda *_: Refusing(graph))
+    container = SimpleNamespace(graph_provider=AsyncMock(return_value=graph), config_service=lambda: SimpleNamespace(set_config=note))
+    monkeypatch.setattr("app.edition_containers.ConnectorAppContainer.init", lambda _name: container)
+    monkeypatch.setattr(restore.edition_services, "scope_org_resources", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(restore.edition_services, "get_data_entities_processor_cls", lambda: lambda *_: Refusing(graph))
 
     assert await restore._main(["mark"]) == 1
 
@@ -259,8 +257,9 @@ async def test_the_command_names_what_it_could_not_close_ends_with_1_and_finishe
 async def test_the_command_lets_the_edition_prepare_before_it_opens(monkeypatch: pytest.MonkeyPatch) -> None:
     """The command is a process of its own: nothing the service does at its start has happened there."""
     done: list[object] = []
-    container = MagicMock(data_store=AsyncMock(return_value=MagicMock(graph_provider=AsyncMock())))
-    monkeypatch.setattr("app.containers.connector.ConnectorAppContainer.init", lambda _name: container)
+    container = MagicMock(graph_provider=AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr("app.edition_containers.ConnectorAppContainer.init", lambda _name: container)
+    monkeypatch.setattr(restore.edition_services, "scope_org_resources", AsyncMock(return_value=(None, MagicMock())))
     monkeypatch.setattr(restore, "open_source", AsyncMock(side_effect=lambda *_: done.append("opened")))
     for on_command, want in ((done.append, [container, "opened"]), (None, ["opened"])):
         done.clear()

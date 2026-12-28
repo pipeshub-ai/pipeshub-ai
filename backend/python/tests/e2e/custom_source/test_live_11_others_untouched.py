@@ -33,7 +33,9 @@ def test_other_sources_answer_as_before(world: World) -> None:
     if kinds != {"collection", "connector"}:
         pytest.fail("The org file has no baseline questions for both an existing connector and a Collection")
     before = ask_all(world)
-    assert any(hits for _status, hits in before.values()), "the baseline questions find nothing, so they prove nothing"
+    for about in world.org.baseline:
+        question = about["question"]
+        assert any(hits for (_name, asked), (_status, hits) in before.items() if asked == question), f"'{question}' finds nothing for anybody"
     assert ask_all(world) == before, "the baseline is not stable by itself"
     acme = world.crm.folder("Acme", only=("dana",))
     world.crm.entry("note", "Plan", acme)

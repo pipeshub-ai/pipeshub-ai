@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -27,7 +29,7 @@ NEW = "ingest-new"
 
 
 @pytest.fixture
-def source(bound: World) -> World:
+def source(bound: World, monkeypatch: pytest.MonkeyPatch) -> World:
     """A source as creation leaves it: no credential yet."""
     bound.graph.apps[0].pop("ingestCredentials")
 
@@ -40,6 +42,12 @@ def source(bound: World) -> World:
         return True
 
     bound.graph.update_node_fields_if_match = update_node_fields_if_match
+
+    async def get_connector_instance(*, connector_id: str, **_: object) -> dict | None:
+        return next((dict(a) for a in bound.graph.apps if a["id"] == connector_id), None)
+
+    monkeypatch.setattr(connectors_main.app.state, "connector_registry",
+                        SimpleNamespace(get_connector_instance=get_connector_instance), raising=False)
     return bound
 
 
@@ -85,6 +93,14 @@ async def test_only_an_admin_signed_in_reads_or_binds(
 ) -> None:
     assert (await send(method, CREDENTIALS + path, bearer)).status_code == status
     assert "ingestCredentials" not in source.graph.apps[0]
+
+
+async def test_a_source_that_is_being_deleted_keeps_its_credential(source: World) -> None:
+    assert (await send("PUT", f"{CREDENTIALS}/{NEW}", session("admin"))).status_code == 200
+    source.graph.apps[0]["status"] = "DELETING"
+
+    assert (await send("DELETE", f"{CREDENTIALS}/{NEW}", session("admin"))).status_code == 409
+    assert source.graph.apps[0]["ingestCredentials"] == [NEW]
 
 
 async def test_with_custom_sources_off_no_credential_is_bound(source: World) -> None:

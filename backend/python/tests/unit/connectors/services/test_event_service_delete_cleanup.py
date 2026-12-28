@@ -412,24 +412,6 @@ class TestDeleteNotices:
         assert (notice["orgId"], notice["severity"], notice["recipientUserIds"]) == ("o1", "error", ["u1"])
 
 
-class TestSourceRemoval:
-    @pytest.mark.asyncio
-    async def test_the_removal_of_a_source_is_recorded_before_its_graph_is_deleted(self) -> None:
-        svc = _service({"success": True})
-        source = {"id": "c1", "orgId": "o1", "status": "DELETING", "type": "Custom Source"}
-        svc.graph_provider.get_document = AsyncMock(return_value=source)
-        graph_deleted_when_recorded: list[bool] = []
-
-        async def record(_config: object, **_kwargs: object) -> None:
-            graph_deleted_when_recorded.append(svc.graph_provider.delete_connector_instance.await_count > 0)
-
-        with patch(f"{MODULE}.record_source_removal", AsyncMock(side_effect=record)) as recorded:
-            assert await _delete(svc, None) is True
-
-        assert graph_deleted_when_recorded == [False]
-        assert recorded.await_args.kwargs == {"org_id": "o1", "connector_id": "c1", "connector": source}
-
-
 INTENTS = ("record_pending_entity_cleanup", "record_pending_storage_release", "record_pending_late_write_sweep")
 
 

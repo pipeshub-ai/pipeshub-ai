@@ -21,12 +21,18 @@ from app.connectors.sources.custom_source.contract import (
     UploadEntry,
 )
 from app.connectors.sources.custom_source.model import Body
-from app.connectors.sources.custom_source.upload_storage import CANNOT_STORE
+from app.connectors.sources.custom_source.upload_storage import (
+    CANNOT_STORE,
+    StorageBusy,
+)
 from app.connectors.sources.custom_source.writer import RequestRefused
 from app.modules.parsers.email.msg_parser import MAIL_TO_HTML
 from tests.support.new_type_samples import make_eml
 from tests.unit.connectors.sources.custom_source.upload_fakes import (
     DAY,
+    LEASE,
+    NOW,
+    Storage,
     World,
     context,
     entry,
@@ -58,6 +64,36 @@ async def refused(call) -> str:
     return error.value.code
 
 
+async def test_the_stand_in_leaves_a_lease_to_the_attempt_that_holds_it() -> None:
+    """As the storage service: the attempt that took over keeps the copy when the one it took over from ends."""
+    now, data = [NOW], b"hello"
+    storage = Storage(lambda: now[0])
+    storage.sent["o1", "s1", "u"] = data
+    taken, go_on, takers = asyncio.Event(), asyncio.Event(), []
+
+    def ask():  # noqa: ANN202
+        return storage.finish(
+            "o1", timeout=1, connectorId="s1", uploadId="u", copyId="c", size=len(data), sha256=hashlib.sha256(data).hexdigest())
+
+    async def hold() -> None:
+        taken.set()
+        await go_on.wait()
+
+    async def be_taken_over() -> None:
+        now[0] += LEASE + 1
+        storage.during_copy = hold
+        takers.append(asyncio.create_task(ask()))
+        await taken.wait()
+
+    storage.during_copy = be_taken_over
+    with pytest.raises(StorageBusy):
+        await ask()
+    with pytest.raises(StorageBusy):
+        await ask()
+    go_on.set()
+    assert (await takers[0])["status"] == "ready"
+
+
 async def test_a_file_is_started_sent_and_checked() -> None:
     world = World()
     waiting = await uploaded(world)
@@ -73,7 +109,7 @@ async def test_a_file_is_started_sent_and_checked() -> None:
     # calling twice answers the same, without asking storage again
     calls = len(world.storage.calls)
     assert await world.content.finish(context(), [waiting.upload_id]) == [ready]
-    assert await world.content.start(context(), [entry()]) == [ready] or world.states() == ["ready"]
+    assert await world.content.start(context(), [entry()]) == [ready]
     assert len(world.storage.calls) == calls
 
 

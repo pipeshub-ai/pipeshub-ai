@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import sys
-import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -48,6 +48,18 @@ def start_load(world: World, entries: list[Entry], folder: Path, *, delete: bool
                             text=True, env={**os.environ, "PUSH_SECRET": client._secret, "PYTHONPATH": str(HERE)})
 
 
+def finish(load: subprocess.Popen[str], restart: Future[None] | None = None) -> None:
+    """The load ends well within its time, and the restart made during it did not fail."""
+    try:
+        out, _ = load.communicate(timeout=1800)
+    finally:
+        load.kill()  # nothing happens to one that has ended
+        load.wait()
+    if restart:
+        restart.result()
+    assert load.returncode == 0, out
+
+
 def test_the_same_push_twice_changes_nothing(world: World) -> None:
     acme = world.crm.folder("Acme", only=("dana",))
     world.crm.entry("note", "Plan", acme)
@@ -83,11 +95,8 @@ def test_a_service_restarts_during_a_load(world: World, tmp_path: Path) -> None:
     load = start_load(world, entries, tmp_path)
     assert load.stdout is not None
     assert load.stdout.readline().strip() == str(STEP)
-    restart = threading.Thread(target=world.install.restart)
-    restart.start()
-    lines = load.stdout.read().split()
-    restart.join()
-    assert load.wait(timeout=1800) == 0, lines
+    with ThreadPoolExecutor(1) as pool:
+        finish(load, pool.submit(world.install.restart))
     everything_is_there_once(world, entries)
 
 
@@ -104,11 +113,8 @@ def test_a_service_restarts_during_a_load_of_deletes(world: World, tmp_path: Pat
     load = start_load(world, going, tmp_path, delete=True)
     assert load.stdout is not None
     assert load.stdout.readline().strip() == str(STEP)
-    restart = threading.Thread(target=world.install.restart)
-    restart.start()
-    lines = load.stdout.read().split()
-    restart.join()
-    assert load.wait(timeout=1800) == 0, lines
+    with ThreadPoolExecutor(1) as pool:
+        finish(load, pool.submit(world.install.restart))
     states = world.source.client.status([e.id for e in entries])
     assert [s["state"] for s in states] == ["live"] * len(kept) + ["deleted"] * len(going)
     world.answers.compare(*kept[:3], *going[:STEP + 2], going[-1])

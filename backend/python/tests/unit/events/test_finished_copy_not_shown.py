@@ -84,10 +84,13 @@ async def test_the_id_of_a_twin_in_another_collection_is_not_taken(head: dict[st
 async def test_a_twin_that_finishes_while_the_record_is_put_in_line_is_asked_too() -> None:
     ep, _, _, gp = _make_event_processor()
     steps, _, sync = _record_attach(ep, gp, [[_twin(indexingStatus=ProgressStatus.IN_PROGRESS.value, processingStartedAt=2**53)]])
-    gp.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _twin() if key == "twin" else _copy())
-    _stores(ep, vr_1={"md5_hash": "of the earlier content"})
+    # Read again, the twin has finished and names the content this record has, so only its stored copy tells them apart.
+    finished = _twin(md5Checksum=ep._hash_for_dedup(b"x", "FILE", None))
+    gp.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: finished if key == "twin" else _copy())
+    read = _stores(ep, vr_1={"md5_hash": "of the earlier content"})
     with sync:
         decision = await ep._check_duplicate_by_md5(b"x", _copy())
+    read.assert_awaited()
     assert (decision.skip_indexing, decision.virtual_record_id) == (False, None), "it runs itself; it does not wait for a finished file"
     assert not [step for step in steps if step[0] in ("identity", "edges", "sync")]
 

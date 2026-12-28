@@ -344,12 +344,24 @@ async def test_a_pushed_shell_script_is_read_as_text_whatever_its_title(
     monkeypatch.setenv("USE_PARSING_SERVICE", service)
     world = _world("CUSTOM SOURCE", record_type, title, "application/x-sh", "sh")
 
-    with contextlib.suppress(Exception):  # the run ends at the parsing service
+    # With the parsing service, a title that names a document is sent there; everything else is read here as its lines.
+    sent = service == "true" and is_document_name(title)
+    with pytest.raises(_PlannedError) if sent else contextlib.nullcontext():
         await world.run(_event(
             world, "CUSTOM SOURCE", mime="application/x-sh", ext="sh", name=title, buffer=TEXT, event_type="newRecord",
         ))
 
     assert {(p.route, p.parser) for p in plans} == {(CodeFileRoute.TEXT, None)}
+    if sent:
+        assert world.ep.parsing_client.parse.await_args.kwargs.get("language") is None
+    elif is_document_name(title):
+        # Open follow-up: without the parsing service a title that names a data file is still read as Markdown.
+        world.ep.parsing_client.parse.assert_not_awaited()
+        world.processor.process_md_document.assert_called_once()
+        world.processor.process_plain_text_document.assert_not_called()
+    else:
+        world.ep.parsing_client.parse.assert_not_awaited()
+        world.processor.process_plain_text_document.assert_called_once()
     world.processor.parsers.__getitem__.return_value.parse_to_blocks_off_loop.assert_not_awaited()
 
 

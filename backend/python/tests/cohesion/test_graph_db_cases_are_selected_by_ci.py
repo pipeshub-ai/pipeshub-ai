@@ -4,6 +4,9 @@ A real-graph suite takes its store as a parameter (``neo4j``, ``arango``, ``post
 first two with ``-k``; pg-runtime.yml runs the folder ``graph_db/postgres`` and, of the suites beside it, only the files it
 names. So the PostgreSQL cases of a new suite run in no job until its file is added there, and nothing says so.
 
+The other way round, a file a step names (or matches with a glob) and selects no case of stops that whole step at its
+``assert_no_skips.py --collect``, so none of the step's cases run.
+
 The commands are read from the workflows, and pytest's own ``-m`` and ``-k`` rules decide each case, in one collection.
 """
 
@@ -25,7 +28,6 @@ from tests.cohesion.support import PYTHON_ROOT, REPO_ROOT
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 SUITE = "tests/integration/graph_db"
 # This module as the collection below loads it. ``__name__`` is ``cohesion.…`` (``tests`` has no ``__init__.py``), which a
@@ -68,7 +70,13 @@ NOT_SELECTED: dict[str, str] = {
 def _commands(run: str) -> Iterator[list[str]]:
     """Each pytest selection of a workflow step: a bash array ``name=(...)`` or the arguments of a ``pytest`` command."""
     text = re.sub(r"\\\n", " ", re.sub(r"\$\{\{.*?\}\}|\$\{?\w+\}?", "X", re.sub(r"(?m)(^|\s)#.*$", "", run)))
-    for start in re.finditer(r"\w+=\((?=\s*tests/)|\bpytest (?=.*tests/)", text):
+    # What a step adds to an array afterwards. An -m or -k taken from a variable (X here) says nothing, so it is left out.
+    added: dict[str, list[str]] = {}
+    for more in re.finditer(r"""(\w+)\+=\(((?:"[^"\n]*"|'[^'\n]*'|[^)"'\n])*)\)""", text):
+        words = shlex.split(more[2])
+        if words[1:] != ["X"]:
+            added.setdefault(more[1], []).extend(words)
+    for start in re.finditer(r"(\w+)=\((?=\s*tests/)|\bpytest (?=.*tests/)", text):
         lexer = shlex.shlex(text[start.end():], posix=True, punctuation_chars="()")
         lexer.whitespace_split = True
         if not start.group().endswith("("):
@@ -80,7 +88,7 @@ def _commands(run: str) -> Iterator[list[str]]:
             words.append(word.split("\n", 1)[0])
             if "\n" in word:
                 break
-        yield words
+        yield words + added.get(start[1], [])
 
 
 def _selection(words: list[str]) -> dict[str, Any] | None:
@@ -122,7 +130,7 @@ def selections() -> list[dict[str, Any]]:
             if name == "python-integration-offline":
                 continue
             for step in job.get("steps") or []:
-                found += [s for words in _commands(step.get("run") or "") if (s := _selection(words))]
+                found += [{**s, "step": step.get("name")} for words in _commands(step.get("run") or "") if (s := _selection(words))]
     return found
 
 
@@ -141,6 +149,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
     jobs = [(s, *(Expression.compile(s[f]) if s[f] else None for f in "mk")) for s in selections()]
     unselected = []
+    empty = {(p, s["k"]) for s, _, _ in jobs if s.get("step") for p in s["paths"] if p.startswith(f"{SUITE}/") and p.endswith(".py")}
     for item in items:
         marks, names = MarkMatcher.from_markers(item.iter_markers()), KeywordMatcher.from_item(item)
         if not any(
@@ -149,8 +158,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             for job, m, k in jobs
         ):
             unselected.append(item.nodeid)
+        file = item.nodeid.partition("::")[0]
+        empty -= {(file, job["k"]) for job, m, k in jobs if (file, job["k"]) in empty and file in job["paths"]
+                  and (m is None or m.evaluate(marks)) and (k is None or k.evaluate(names))}
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"collected": len(items), "unselected": unselected}, f)
+        json.dump({"collected": len(items), "unselected": unselected, "empty": sorted(empty)}, f)
 
 
 def _covers(entry: str, node: str) -> bool:
@@ -161,9 +173,19 @@ def _covers(entry: str, node: str) -> bool:
     return not word or word.rstrip("]") in re.split(r"[-\[\]]", case.partition("[")[2])
 
 
-@pytest.mark.timeout(600)
-def test_every_graph_db_case_is_selected_by_a_ci_job(tmp_path: Path) -> None:
-    out = tmp_path / "cases.json"
+def test_what_a_step_adds_to_a_selection_is_part_of_it() -> None:
+    step = '''sel=(
+  tests/integration/graph_db
+)
+if [ -n "$K" ]; then sel+=(-k "$K"); fi
+sel+=(-m "integration and not redis_restart")
+'''
+    assert list(_commands(step)) == [["tests/integration/graph_db", "-m", "integration and not redis_restart"]]
+
+
+@pytest.fixture(scope="module")
+def cases(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    out = tmp_path_factory.mktemp("cases") / "cases.json"
     run = subprocess.run(
         [sys.executable, "-m", "pytest", SUITE, "--collect-only", "-q", "-p", "no:cacheprovider", "-p", PLUGIN],
         cwd=PYTHON_ROOT, env={**os.environ, CASES_OUT: str(out)}, capture_output=True, text=True, check=False,
@@ -171,10 +193,24 @@ def test_every_graph_db_case_is_selected_by_a_ci_job(tmp_path: Path) -> None:
     assert run.returncode == 0, f"{SUITE} does not collect:\n{run.stdout[-3000:]}{run.stderr[-3000:]}"
     result = json.loads(out.read_text(encoding="utf-8"))
     assert result["collected"], "nothing was collected"
+    return result
+
+
+@pytest.mark.timeout(600)
+def test_a_step_selects_a_case_of_every_file_it_names(cases: dict[str, Any]) -> None:
+    assert not cases["empty"], (
+        "a CI step names these files (or its glob matches them) and its -k and -m select none of their cases, so the step fails before "
+        f"it runs any. Name a file for one store test_neo4j_... or test_arango_..., out of the glob: {cases['empty']}"
+    )
+
+
+@pytest.mark.timeout(600)
+def test_every_graph_db_case_is_selected_by_a_ci_job(cases: dict[str, Any]) -> None:
+    result = cases
     missing = [n for n in result["unselected"] if not any(_covers(e, n) for e in NOT_SELECTED)]
     assert not missing, (
         f"{len(missing)} cases run in no CI job. Add the file to a job (PostgreSQL cases: the list in pg-runtime.yml, "
-        "step 'PostgreSQL deletion log, claim write and record query suites'), or to NOT_SELECTED with the reason:\n"
+        "step 'PostgreSQL deletion log, claim write, attrRev write cost, record index and projection feed suites'), or to NOT_SELECTED with the reason:\n"
         + "\n".join(missing[:60])
     )
     stale = [e for e in NOT_SELECTED if not any(_covers(e, n) for n in result["unselected"])]

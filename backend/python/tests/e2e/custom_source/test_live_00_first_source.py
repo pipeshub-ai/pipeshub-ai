@@ -24,5 +24,7 @@ def test_people_read_the_first_source_within_30_seconds(world: World, way: str) 
     world.push.everything()
     started = time.monotonic()
     Answers(world.crm, world.org.people, index_seconds=SECONDS).finds("dana", note)
-    print(f"dana could read after {time.monotonic() - started:.1f} s")
+    took = time.monotonic() - started
+    print(f"dana could read after {took:.1f} s")
+    assert took <= SECONDS
     world.answers.compare(note)

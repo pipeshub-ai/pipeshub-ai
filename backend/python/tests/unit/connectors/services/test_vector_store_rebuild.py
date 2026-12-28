@@ -268,9 +268,8 @@ async def test_reindex_pages_and_sets_vector_db_only():
         [rec1, rec2], vector_db_only=True
     )
     # An empty one has no text to embed again.
-    assert graph.get_records_by_status.await_args.kwargs["exclude_statuses"] == [
-        ProgressStatus.IN_PROGRESS.value, ProgressStatus.EMPTY.value,
-    ]
+    for page in graph.get_records_by_status.await_args_list:
+        assert page.kwargs["exclude_statuses"] == [ProgressStatus.IN_PROGRESS.value, ProgressStatus.EMPTY.value]
     assert JOB_LOCK_KEY not in redis.store
 
 

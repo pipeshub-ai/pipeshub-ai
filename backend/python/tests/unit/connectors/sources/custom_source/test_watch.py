@@ -14,6 +14,7 @@ import app.utils.logger  # noqa: F401 - installs the record factory that stamps 
 from app.connectors.sources.custom_source import busiest, watch
 from app.core.org_context import for_org
 from app.plugins.telemetry import custom_source_series, ops_exporter
+from tests.support.log_capture import assert_not_logged
 
 ORG, SOURCE, CREDENTIAL = "64b7f0c2a1d3e4f5a6b7c8d9", "src-1", "cred-1"
 PERSONAL = ("Dana Smith", "dana@acme.com", ORG, "CLIENT-TICKET 42/7")
@@ -50,9 +51,7 @@ def _emit_all(source: str, credential: str) -> None:
 def test_no_line_holds_a_name_an_address_or_a_client_id(lines, value: str) -> None:
     _emit_all(value, value)
     assert len(lines.records) == 3
-    for record in lines.records:
-        written = _written(record)
-        assert not [p for p in PERSONAL if p in written], written
+    assert_not_logged(lines.records, *PERSONAL)
 
 
 def test_no_line_holds_the_organisation(lines) -> None:

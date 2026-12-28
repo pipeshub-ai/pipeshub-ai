@@ -112,7 +112,8 @@ def test_a_file_of_another_size_is_refused(world: World) -> None:
     data = file_of(file)
     try:
         result = world.source.client.upload(file.id, "contract.pdf", data, size=len(data) + 1)
-    except GaveUp:  # the link takes the announced size only, so storage refused the bytes
+    except GaveUp as e:  # the link takes the announced size only, so storage refused the bytes
+        assert str(e).startswith("storage did not take"), str(e)
         assert world.source.client.status([file.id])[0]["state"] == "unknown"
         return
     assert result["error"]["code"] == "size_mismatch"
@@ -127,9 +128,11 @@ def test_a_file_with_the_wrong_hash_is_never_shown_as_good(world: World) -> None
     client.give_up_after = 0
     try:
         result = client.upload(file.id, "contract.pdf", data, sha256=hashlib.sha256(b"something else").hexdigest())
-    except GaveUp:  # storage did not take it
+    except GaveUp as e:  # storage did not take it
+        assert str(e).startswith("storage did not take"), str(e)
         return
     if "error" in result:
+        assert result["error"]["code"] == "hash_mismatch", result
         return
     world.push.client.push("/items", "items", [world.push.item(file, {"contentRef": result["contentRef"]})])
     assert indexed(client, file.id) == {file.id: "FAILED"}

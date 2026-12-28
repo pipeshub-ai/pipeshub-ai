@@ -71,6 +71,8 @@ CUSTOM_SOURCE_DELETES = {
     ("custom_source/graph_writes.py", "put_item"): "delete_nodes_and_edges",
     # The stand-in for an address that waited for an account, once none of its grants is left. No content.
     ("custom_source/doors.py", "Doors.settle_pen.drop"): "delete_nodes_and_edges",
+    # The user node of a person removed for good, once none of their grants is left. No content.
+    ("custom_source/doors.py", "Doors.remove.work"): "delete_nodes_and_edges",
 }
 
 EXEMPT = {

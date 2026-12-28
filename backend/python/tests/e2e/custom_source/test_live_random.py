@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import pytest
@@ -137,6 +137,7 @@ class RandomLife:
             self.world.answers.compare(*sample)
 
 
+@pytest.mark.timeout(4 * 3600)  # longer than the longest run asked for (--random-minutes 120) and its comparisons
 def test_random_changes(install: Install, world: World, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch) -> None:
     minutes, on_standin = pytestconfig.getoption("--random-minutes"), install.standin is not None
     if not minutes and not on_standin:
@@ -156,19 +157,20 @@ def test_random_changes(install: Install, world: World, pytestconfig: pytest.Con
     life, end, count, kills = RandomLife(world), time.monotonic() + minutes * 60, 0, 0
     next_kill = time.monotonic() + 120
     try:
-        while time.monotonic() < end if minutes else count < 150:
-            count += 1
-            restart = None
-            if install.restart and (count % 40 == 0 or (minutes and time.monotonic() > next_kill)):  # a slow install kills too
-                kills, next_kill = kills + 1, time.monotonic() + 240
-                restart = threading.Thread(target=install.restart)
-                restart.start()
-            life.step()
-            if restart:
-                restart.join()
-            if count % EVERY == 0:
-                world.answers.compare(deep=count % (EVERY * 2) == 0)
-        world.answers.compare(deep=True)
+        with ThreadPoolExecutor(1) as pool:
+            while time.monotonic() < end if minutes else count < 150:
+                count += 1
+                restart = None
+                if install.restart and (count % 40 == 0 or (minutes and time.monotonic() > next_kill)):  # a slow install kills too
+                    next_kill = time.monotonic() + 240
+                    restart = pool.submit(install.restart)
+                life.step()
+                if restart:
+                    restart.result()  # raises what the command failed with
+                    kills += 1
+                if count % EVERY == 0:
+                    world.answers.compare(deep=count % (EVERY * 2) == 0)
+            world.answers.compare(deep=True)
     except Exception as e:
         e.add_note(f"seed {crm.seed}, change {count}, {kills} kills, the last ones: {life.done[-10:]}")
         raise

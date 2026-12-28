@@ -125,7 +125,7 @@ def page(count: int) -> bytes:
 async def test_slow_bodies_of_one_org_leave_another_free(served: Served, path: str) -> None:
     for _ in range(60):
         await served.raw(served.head(path, 1000) + b'{"items"')
-    await until(lambda: sum(served.places()["bodies"]) >= 4)
+    assert await until(lambda: sum(served.places()["bodies"]) >= 4), served.places()
 
     answer, took = await served.small()
 
