@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING
 from app import platform_events
 from app.core.db import notify
 from app.core.org_context import bind, spawn_detached
-from app.services.graph_db.postgres import connector_stats
+from app.services.graph_db.postgres import connector_stats, record_status
 from app.services.graph_db.postgres.kg import (
     bootstrap,
+    catchup,
     counts,
     depth,
     flush,
@@ -46,6 +47,7 @@ POLL_S = 5.0
 SAFETY_S = 60.0                                    # the longest idle rest while every listener is up: what no notification announces waits at most this
 STOP_TIMEOUT_S = 10.0                              # how long stop() lets the pass in flight end before it cancels it
 MAX_DOUBLINGS = 8                                  # RECHECK_S * 2**8 is past any sensible poll interval
+DRAIN_S = 30.0                                     # how long a pass drains one org's log before it goes on: a log that is never empty must not hold up the other orgs nor the pass's other work
 
 
 class KgWorker:
@@ -58,7 +60,7 @@ class KgWorker:
         self._orgs_changed = orgs_changed
         self.id = f"kg-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._wake = asyncio.Event()
-        self._boot_wake, self._depth_wake, self._verify_wake = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self._boot_wake, self._depth_wake, self._verify_wake, self._jobs_wake = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
         self._heard = False                                # this worker's own probe came back since the listeners (re)connected: they deliver its writers' notifications
         self._probed = False                               # this worker's own notification was sent since then
         self._listeners: list[PgListener] = []
@@ -70,6 +72,8 @@ class KgWorker:
         self._due: dict[tuple[str, str], float] = {}        # when a connector may next be taken to enforce (bootstrap)
         self._turns: dict[tuple[str, str], asyncio.Task] = {}     # the connectors' bootstrap turns in flight, which may outlast a pass (bootstrap)
         self._boot_task: asyncio.Task | None = None
+        self._restamp_task: asyncio.Task | None = None
+        self._catchup_task: asyncio.Task | None = None
         self._depth_task: asyncio.Task | None = None
         self._depth_state = depth.DueState()
         self.passes = 0                                    # loop iterations done (tests wait on it)
@@ -97,7 +101,7 @@ class KgWorker:
         self._wake_all()
 
     def _wake_all(self) -> None:
-        for wake in (self._wake, self._boot_wake, self._depth_wake, self._verify_wake):
+        for wake in (self._wake, self._boot_wake, self._depth_wake, self._verify_wake, self._jobs_wake):
             wake.set()
 
     def _listening(self) -> bool:
@@ -157,15 +161,13 @@ class KgWorker:
                 rows += await net.demote_pending(self._db, org)      # before the drain: a request row is a change the drain would take
             except Exception:
                 logger.exception("kg demotion requests failed for an org; retrying")
-            rows += await drain_or_retry(self._db, org, page=self._page, stop=self._stop)
+            rows += await drain_or_retry(self._db, org, page=self._page, stop=self._stop, seconds=DRAIN_S)
             if self._stop.is_set():
                 break                                      # shutting down: no new unit for the gauges
-            try:
-                rows += await restamp.run_jobs(self._db, org, self.id, stale_ms=self._stale, batch=self._batch, stop=self._stop)
-            except Exception:
-                logger.exception("kg restamp jobs failed for an org; retrying")
-            if self._stop.is_set():
-                break                                      # shutting down: no new unit for the gauges
+            if self._restamp_task is None:                # a started worker restamps in a loop of its own (_restamp_loop)
+                rows += await self._restamp(org)
+                if self._stop.is_set():
+                    break                                  # shutting down: no new unit for the gauges
             try:
                 rows += await counts.run(self._db, org, stop=self._stop)
             except Exception:
@@ -184,6 +186,12 @@ class KgWorker:
                 logger.exception("connector stats counts failed for an org; retrying")
             if self._stop.is_set():
                 break
+            try:
+                rows += await record_status.run(self._db, org, stop=self._stop)
+            except Exception:
+                logger.exception("reading the record statuses of an org failed; retrying")
+            if self._stop.is_set():
+                break
             if self._boot_task is None:                   # a started worker brings its connectors to enforce in a loop of its own (_bootstrap_loop)
                 try:
                     rows += await bootstrap.bring_to_enforce(self._db, org, self._due, self._stop, self._turns)
@@ -198,6 +206,14 @@ class KgWorker:
             except Exception:
                 logger.exception("kg gauges failed for an org; retrying")
         return rows
+
+    async def _restamp(self, org: str) -> int:
+        """Finish the org's claimable restamp jobs; the jobs finished."""
+        try:
+            return await restamp.run_jobs(self._db, org, self.id, stale_ms=self._stale, batch=self._batch, stop=self._stop)
+        except Exception:
+            logger.exception("kg restamp jobs failed for an org; retrying")
+            return 0
 
     async def _more(self) -> bool:
         for org in await self._orgs():
@@ -244,6 +260,34 @@ class KgWorker:
                 logger.exception("kg worker iteration failed; continuing")
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._stop.wait(), self._poll)
+
+    async def _restamp_loop(self) -> None:
+        """The restamp jobs, in a task of their own: what a job hides stays hidden until it is done, however long the log is that the pass drains meanwhile."""
+        while not self._stop.is_set():
+            self._jobs_wake.clear()
+            done = 0
+            try:
+                for org in await self._orgs():
+                    if not self._stop.is_set():
+                        done += await self._restamp(org)
+            except Exception:
+                platform_events.emit("knowledge_graph.worker.iteration_failed", stage="restamp")
+                logger.exception("kg restamp iteration failed; continuing")
+            if not done and not self._stop.is_set():
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._jobs_wake.wait(), self._idle_s(self._poll))      # a job is announced at the commit that adds it
+
+    async def _catchup_loop(self) -> None:
+        """A log past replaying is caught up with by copying its connectors again (``catchup.run``), in a task of its own: it takes as long as a copy does."""
+        while not self._stop.is_set():
+            try:
+                for org in await self._orgs():
+                    if not self._stop.is_set():
+                        await catchup.run(self._db, org, stop=self._stop)
+            except Exception:
+                platform_events.emit("knowledge_graph.worker.iteration_failed", stage="catchup")
+                logger.exception("kg catch-up iteration failed; continuing")
+            await self._pause(catchup.CHECK_S)
 
     async def _verify_loop(self) -> None:
         """The periodic verify of the enforced connectors (``net.verify_due``), in a task of its own."""
@@ -322,6 +366,10 @@ class KgWorker:
         self._boot_task.add_done_callback(self._died)
         self._depth_task = spawn_detached(self._depth_loop(), name="kg-depth")
         self._depth_task.add_done_callback(self._died)
+        self._restamp_task = spawn_detached(self._restamp_loop(), name="kg-restamp")
+        self._restamp_task.add_done_callback(self._died)
+        self._catchup_task = spawn_detached(self._catchup_loop(), name="kg-catchup")
+        self._catchup_task.add_done_callback(self._died)
 
     async def stop(self) -> None:
         self._stop.set()
@@ -333,10 +381,11 @@ class KgWorker:
                 t.cancel()
         await asyncio.gather(*(t for t in (*self._demotes, self._verify_task, self._boot_task, self._depth_task) if t is not None), return_exceptions=True)
         await net.shutdown()
-        inflight = [t for t in (self._task, *self._turns.values()) if t is not None]     # the pass, and the turns it carried over from earlier passes
+        running = (self._task, self._restamp_task, self._catchup_task, *self._turns.values())     # the pass, the jobs, the catch-up, and the turns carried over from earlier passes
+        inflight = [t for t in running if t is not None]
         if inflight:
             await asyncio.wait(inflight, timeout=STOP_TIMEOUT_S)      # a batch or a verify in flight ends by itself; past the limit it is cut
-        left = [t for t in (self._task, *self._turns.values()) if t is not None and not t.done()]
+        left = [t for t in inflight if not t.done()]
         if left:
             logger.warning("kg worker did not stop within %.0f s: cancelling its pass and turns in flight (what they had not committed is redone at the next start)", STOP_TIMEOUT_S)
             for t in left:

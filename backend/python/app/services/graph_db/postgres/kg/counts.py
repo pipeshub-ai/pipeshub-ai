@@ -72,6 +72,8 @@ DRIFT_LIMIT = 20          # keys one report names
 CLASS_ROWS = """/* pipeshub:kg.counts_class_rows */ SELECT kind, folder, sum(n)::bigint AS n FROM kg.counts
     WHERE org_id = $1 AND app_sk = $2 AND facet = 1 AND class_id = ANY($3::bigint[]) GROUP BY kind, folder"""
 
+APP_ROWS = "/* pipeshub:kg.counts_app_rows */ SELECT coalesce(sum(n), 0)::bigint FROM kg.counts WHERE org_id = $1 AND app_sk = $2 AND facet = 1"
+
 
 def serving() -> bool:
     flush.check_env()
@@ -145,6 +147,11 @@ async def class_rows(tx: Tx, org: str, app_sk: int, classes: list[int]) -> dict[
     if not await tx.fetchval(SEEDED, org, app_sk):
         return None
     return {(r["kind"], r["folder"]): r["n"] for r in await tx.fetch(CLASS_ROWS, org, app_sk, classes) if r["n"]}
+
+
+async def app_rows(tx: Tx, org: str, app_sk: int) -> int | None:
+    """How many rows of what a listing counts the connector holds, whoever may see them (what counting them one by one would read). None while its counters do not tell."""
+    return await tx.fetchval(APP_ROWS, org, app_sk) if serving() and await tx.fetchval(SEEDED, org, app_sk) else None
 
 
 async def check(db: KernelDB, org: str, app_id: str) -> list[dict] | None:

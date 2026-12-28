@@ -43,6 +43,7 @@ import { folderDepthOf, uploadPathOf } from './utils/folder-depth';
 import { uploadStreamErrorMessage } from './utils/upload-stream-error';
 import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
+import { useExactTotal, withTotal } from './hooks/use-exact-total';
 import { hasIndexingInFlight, preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
 import { useOpenCollectionInList } from './hooks/use-open-collection-in-list';
 import type {
@@ -53,6 +54,7 @@ import type {
   PageViewMode,
   AllRecordItem,
   KnowledgeHubApiResponse,
+  KnowledgeHubQueryParams,
   KnowledgeHubNode,
   RecordDetailsResponse,
   Breadcrumb,
@@ -732,6 +734,7 @@ function KnowledgeBasePageContent() {
   );
   const fetchTableDataRef = useRef<((nodeType: string, nodeId: string, retryOf?: number | null, statusOnly?: boolean) => Promise<void>) | null>(null);
   const collectionsFetchRef = useRef<AbortController | null>(null);
+  const exactTotal = useExactTotal();
 
   useEffect(() => {
     return () => {
@@ -831,7 +834,15 @@ function KnowledgeBasePageContent() {
       // An edition's extra parameters may have the listing start over; it says so once.
       const answered = interpretExtraListing({ data, bag: pickExtras(currentAllRecordsFilter.extra, extraKeysRef.current) });
       if (answered?.action === 'restart') toast.info(answered.message);
-      setAllRecordsTableData(data);
+      const pagination = exactTotal([nodeType, nodeId], params, data.pagination, (asked, signal) => (
+        nodeType && nodeId
+          ? KnowledgeHubApi.loadFolderData(nodeType as NodeType, nodeId, asked, { signal, background: true })
+          : KnowledgeHubApi.getAllRootItems(asked, { signal, background: true })
+      ), (counted) => {
+        const shown = useKnowledgeBaseStore.getState().allRecordsTableData;
+        if (shown && stillSignedIn()) setAllRecordsTableData({ ...shown, pagination: withTotal(shown.pagination, counted) });
+      });
+      setAllRecordsTableData({ ...data, pagination });
       shownAllRecordsRef.current = data.items?.length ? listing : '';
       setAllRecordsAnswered({ filter: currentAllRecordsFilter, searchQuery: currentAllRecordsSearchQuery });
       settlePreparing(preparingKey(true, nodeType, nodeId), data.preparing, () => void fetchAllRecordsTableDataRef.current?.(nodeType, nodeId, page, true, fetchGeneration));
@@ -924,6 +935,7 @@ function KnowledgeBasePageContent() {
     syncAllRecordsPaginationMeta,
     settlePreparing,
     isPreparingCurrent,
+    exactTotal,
     t,
   ]);
   fetchAllRecordsTableDataRef.current = fetchAllRecordsTableData;
@@ -1103,7 +1115,13 @@ function KnowledgeBasePageContent() {
 
         pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
 
-        setTableData(data);
+        const pagination = exactTotal([nodeType, nodeId], params, data.pagination, (asked, signal) => (
+          KnowledgeHubApi.loadFolderData(nodeType as NodeType, nodeId, asked, { signal, background: true })
+        ), (counted) => {
+          const shown = useKnowledgeBaseStore.getState().tableData;
+          if (shown && stillSignedIn()) setTableData({ ...shown, pagination: withTotal(shown.pagination, counted) });
+        }, statusOnly && data === answer);
+        setTableData({ ...data, pagination });
         shownTableRef.current = data.items?.length ? listing : '';
         // Asked again quietly while the source is being prepared, a row is still being indexed or a moved row is still named
         // (no event says when it ends).
@@ -1270,6 +1288,7 @@ function KnowledgeBasePageContent() {
       settlePreparing,
       isPreparingCurrent,
       withoutMovedOut,
+      exactTotal,
     ]
   );
   useEffect(() => {
@@ -1324,25 +1343,30 @@ function KnowledgeBasePageContent() {
       const namedCollections = params.q && !hasKnowledgeHubFlatteningFilters(currentFilter) && !currentFilter.nodeTypes?.length
         ? KnowledgeHubApi.searchNodes({ q: params.q, origins: 'COLLECTION', flattened: false, limit: 200, signal: controller.signal })
         : null;
-      const listing = KnowledgeHubApi.getNavigationNodes(
-        useFlattenedSearch
-          ? {
-              // File-level filters: search records across collections (not app nodes).
-              ...params,
-              origins: 'COLLECTION',
-            }
-          : {
-              // Default list: browse collection app nodes.
-              ...params,
-              nodeTypes: 'app',
-              origins: 'COLLECTION',
-              flattened: false,
-            },
-        { signal: controller.signal }
-      );
-      const [found, named] = await Promise.all([listing, namedCollections]);
+      const query: KnowledgeHubQueryParams = useFlattenedSearch
+        ? {
+            // File-level filters: search records across collections (not app nodes).
+            ...params,
+            origins: 'COLLECTION',
+          }
+        : {
+            // Default list: browse collection app nodes.
+            ...params,
+            nodeTypes: 'app',
+            origins: 'COLLECTION',
+            flattened: false,
+          };
+      const [found, named] = await Promise.all([KnowledgeHubApi.getNavigationNodes(query, { signal: controller.signal }), namedCollections]);
       if (controller.signal.aborted || !stillSignedIn()) return;
-      const data = named ? withCollectionsInFront(found, named.items) : found;
+      const inFront = named?.items ?? [];
+      const pagination = exactTotal('collections', query, found.pagination, (asked, signal) => (
+        KnowledgeHubApi.getNavigationNodes(asked, { signal, background: true })
+      ), (counted) => {
+        const shown = useKnowledgeBaseStore.getState().tableData;
+        const total = { ...counted, totalItems: counted.totalItems + inFront.length };
+        if (shown && stillSignedIn()) setTableData({ ...shown, pagination: withTotal(shown.pagination, total) });
+      });
+      const data = withCollectionsInFront({ ...found, pagination }, inFront);
 
       setTableData(data);
       shownTableRef.current = data.items?.length ? view : '';
@@ -1381,7 +1405,7 @@ function KnowledgeBasePageContent() {
         setIsLoadingTableData(false);
       }
     }
-  }, [setIsLoadingTableData, setTableDataError, setTableData, setSelectedNode, setCollectionsPagination, t]);
+  }, [setIsLoadingTableData, setTableDataError, setTableData, setSelectedNode, setCollectionsPagination, exactTotal, t]);
 
   useEffect(() => {
     if (isAllRecordsMode) return;
