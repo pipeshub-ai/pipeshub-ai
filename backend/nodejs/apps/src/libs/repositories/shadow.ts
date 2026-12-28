@@ -181,6 +181,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listByVirtualRecord',
   'listClientIdsActingAs',
   'listClientIdsActingAsCreator',
+  'listClientCredentialsAppsCreatedBy',
   'listClientSecrets',
   'listDirectory',
   'listEnvelopes',

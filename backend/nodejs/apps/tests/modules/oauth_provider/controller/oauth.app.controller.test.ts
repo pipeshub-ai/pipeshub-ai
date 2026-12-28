@@ -287,7 +287,7 @@ describe('OAuthAppController', () => {
       mockOAuthAppService.regenerateSecret.resolves({ clientId: 'cid', clientSecret: 's' })
       mockReq.params = { appId: 'app-1' }
       await controller.regenerateSecret(mockReq, mockRes, mockNext)
-      expect(mockOAuthAppService.regenerateSecret.firstCall.args).to.deep.equal(['app-1', 'org-1', 'user-1'])
+      expect(mockOAuthAppService.regenerateSecret.firstCall.args).to.deep.equal(['app-1', 'org-1', 'user-1', true])
     })
   })
 

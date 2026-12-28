@@ -246,6 +246,14 @@ export interface OAuthAppRepository {
     orgId: string,
     userId: string,
   ): Promise<string[]>;
+  /**
+   * The apps of `listOwned` the user created that allow `client_credentials`, bound to a service account or not: the
+   * ones whose secret they were given.
+   */
+  listClientCredentialsAppsCreatedBy(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ _id: string; clientId: string }>>;
   /** Soft-deletes and revokes the apps `listClientIdsActingAsCreator` lists; `deletedBy` is null for a system actor. */
   softDeleteActingAsCreator(
     orgId: string,

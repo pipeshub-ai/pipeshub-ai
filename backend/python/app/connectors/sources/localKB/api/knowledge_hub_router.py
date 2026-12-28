@@ -28,6 +28,13 @@ from app.api.connection_limit import (
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, is_request_admin, require_scopes
+from app.api.scope_family import (
+    CONNECTOR,
+    READ,
+    origins_for_family,
+    refuse_node_outside_family,
+    refuse_uncovered_family,
+)
 from app.config.constants.arangodb import ProgressStatus
 from app.config.constants.service import OAuthScopes
 from app.connectors.sources.localKB.api.knowledge_hub_models import (
@@ -470,6 +477,7 @@ async def _handle_get_nodes(
             await refuse_outside_connection(
                 request, request.app.state.graph_provider, org_id, user_id, parent_id,
             )
+            await refuse_node_outside_family(request.state.user, request.app.state.graph_provider, parent_id, READ)
 
         # A limited root's own cursor decides the listing as the service's
         # cursors do; what it carries is checked below like any request.
@@ -543,6 +551,20 @@ async def _handle_get_nodes(
         parsed_origins = _validate_enum_values(
             parsed_origins, _get_enum_values(OriginType), "origins"
         )
+        # kb:read admits this listing, and collections and connectors are listed together: a token
+        # without connector:read lists collections only.
+        family_origins = origins_for_family(request.state.user, READ)
+        if family_origins is not None:
+            if not parsed_origins and flattened is None:
+                # An origin filter alone would turn a browse into a search; the listing stays the one asked for.
+                flattened = bool(
+                    q or parsed_node_types or parsed_record_types or parsed_connector_ids or parsed_author_ids
+                    or parsed_modifier_ids or parsed_indexing_status or created_at or updated_at or size
+                )
+            parsed_origins = [o for o in (parsed_origins or family_origins) if o in family_origins]
+            if not parsed_origins:
+                refuse_uncovered_family(request.state.user, CONNECTOR, READ)
+            origins = ",".join(parsed_origins)  # what a cursor of this listing carries
         # connector_ids is dynamic, no enum validation needed
         parsed_indexing_status = _validate_enum_values(
             parsed_indexing_status, _get_enum_values(ProgressStatus), "indexing_status"

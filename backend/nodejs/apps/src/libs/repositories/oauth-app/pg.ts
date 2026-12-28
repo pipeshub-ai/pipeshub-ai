@@ -596,6 +596,27 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     });
   }
 
+  async listClientCredentialsAppsCreatedBy(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ _id: string; clientId: string }>> {
+    const user = oidOf(userId);
+    if (!user) return [];
+    return inOrgUnit(orgId, undefined, false, async (k) => {
+      const p = new Params();
+      const where = owned(p, k.orgId, user);
+      const { rows } = await k.query<{ id: string; client_id: string }>(
+        fill(
+          `/* pipeshub:oauth.app_client_credentials_of_creator */ SELECT id, client_id FROM oauth.apps
+             WHERE @{M0} AND 'client_credentials' = ANY(allowed_grant_types) ORDER BY created_at, id`,
+          { M0: where },
+        ),
+        p.values,
+      );
+      return rows.map((r) => ({ _id: r.id, clientId: r.client_id }));
+    });
+  }
+
   async softDeleteActingAsCreator(
     orgId: string,
     userId: string,

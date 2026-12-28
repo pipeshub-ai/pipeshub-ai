@@ -513,6 +513,7 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const elsewhere = await repo.create(mk(fx.newId(), me, { allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS] }));
 
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([actsAsMe.clientId]);
+      expect((await repo.listClientCredentialsAppsCreatedBy(org, me)).map((a) => a._id)).to.have.members([actsAsMe._id, actsAsSvc._id]);
       const before = Date.now();
       await repo.softDeleteActingAsCreator(org, me, admin);
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([]);

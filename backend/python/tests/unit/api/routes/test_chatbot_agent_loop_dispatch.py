@@ -27,6 +27,31 @@ class TestGenerateChatStreamViaAgentLoop:
         request.app.container.logger.return_value = MagicMock()
         return request
 
+    async def test_a_token_without_skill_write_is_told_apart(self):
+        from app.api.routes.chatbot import ChatQuery, _generate_chat_stream_via_agent_loop
+
+        request = self._mock_request({})
+        request.state.user.update(isOAuth=True, oauthScopes=["conversation:chat"])
+
+        async def _fake_run_chat_stream(*args, **kwargs):
+            yield "event: complete\ndata: {}\n\n"
+
+        with (
+            patch(
+                "app.api.routes.chatbot.get_llm_for_chat",
+                new=AsyncMock(return_value=(MagicMock(), {"provider": "openai"}, {})),
+            ),
+            patch("app.api.routes.chatbot.run_chat_stream", side_effect=_fake_run_chat_stream) as ran,
+        ):
+            _ = [
+                chunk
+                async for chunk in _generate_chat_stream_via_agent_loop(
+                    request, ChatQuery(query="hello"), AsyncMock(), AsyncMock(), AsyncMock(),
+                )
+            ]
+
+        assert ran.call_args.args[0]["canWriteSkills"] is False
+
     async def test_llm_init_failure_yields_run_error_without_calling_run_chat_stream(self):
         from app.api.routes.chatbot import ChatQuery, _generate_chat_stream_via_agent_loop
 
@@ -149,6 +174,7 @@ class TestGenerateChatStreamViaAgentLoop:
         assert query_dict["filters"] == {"apps": ["confluence"]}
         # Opt-in, disabled by default — see `ChatQuery.enableRecordIdShortening`.
         assert query_dict["enableRecordIdShortening"] is False
+        assert query_dict["canWriteSkills"] is True
 
         assert user_info["userId"] == "user-1"
         assert user_info["orgId"] == "org-1"

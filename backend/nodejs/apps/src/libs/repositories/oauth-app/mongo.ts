@@ -357,6 +357,20 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     return apps.map((a) => a.clientId);
   }
 
+  async listClientCredentialsAppsCreatedBy(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ _id: string; clientId: string }>> {
+    const apps = await OAuthApp.find({
+      ...ownedFilter(orgId, userId),
+      allowedGrantTypes: OAuthGrantType.CLIENT_CREDENTIALS,
+    })
+      .select('clientId')
+      .lean()
+      .exec();
+    return apps.map((a) => ({ _id: String(a._id), clientId: a.clientId }));
+  }
+
   async softDeleteActingAsCreator(
     orgId: string,
     userId: string,
