@@ -235,7 +235,7 @@ async def _custom_source_world(graph: IGraphDBProvider) -> AsyncIterator[SimpleN
                 await gw.put_item(tx, World.record(s, plain, conn=built_in), container_id=None, parent_id=None)
                 await gw.replace_access(
                     tx, gw.Node(s.org, built_in, "item", plain), AccessWrite("none", "any"),
-                    holders=[s.user("ann"), s.user("bob")], above_id=None)
+                    holders=[World.user(s, "ann"), World.user(s, "bob")], above_id=None)
 
             await s.write(work)
             names = {s.id("item", "mine"): "mine", s.id("item", "shared"): "shared", plain: "plain"}
@@ -385,7 +385,7 @@ async def check_a_service_agent_names_no_record_outside_its_sources_by_address_o
         async def work(tx: object) -> None:
             await gw.put_item(tx, record, container_id=None, parent_id=None)
             await gw.replace_access(
-                tx, gw.Node(s.org, jira, "item", ticket), AccessWrite("none", "any"), holders=[s.user("ann")],
+                tx, gw.Node(s.org, jira, "item", ticket), AccessWrite("none", "any"), holders=[World.user(s, "ann")],
                 above_id=None)
 
         try:
