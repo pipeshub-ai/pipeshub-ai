@@ -1,7 +1,7 @@
 import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping
-from typing import TYPE_CHECKING, Any, Dict, Literal, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -34,11 +34,13 @@ from app.core.org_context import (
 from app.harness.memory_graph import MAX_PAGE as CHAT_NODE_PAGE
 from app.harness.memory_graph import ChatNode, MemoryGraph
 from app.services.cache.invalidation_hooks import (
+    get_permission_epochs,
     notify_connector_sync_completed,
     notify_kb_records_changed,
     notify_principals_changed,
 )
 from app.services.graph_db.user_email_identity import GraphUserEmailConflictError
+from app.services.permissions.epochs import principal_epoch_key
 from app.services.personal_instance_erasure import (
     PersonalDataRemainsError,
     erase_personal_instances,
@@ -1179,6 +1181,39 @@ async def update_user_email(
     except Exception as e:
         logger.error(f"Error updating graph user email: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update user email")
+
+
+class PushDoorCloseRequest(BaseModel):
+    """The accounts about to be switched on again, of the token's org."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    userIds: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")]] = Field(min_length=1, max_length=500)
+
+
+@router.post(
+    "/internal/push-door/close",
+    dependencies=[Depends(require_service_token(TokenScopes.PUSH_DOOR_CLOSE))],
+)
+async def close_push_doors_route(request: Request, body: PushDoorCloseRequest) -> JSONResponse:
+    """Closes what these accounts could open in custom sources; repeating it changes nothing more.
+
+    200 only once the graph is closed and the verdicts saved before are out of use: Node keeps the accounts switched
+    off on any other answer.
+    """
+    org_id = service_token_org(request.state.user)
+    try:
+        closed = await request.app.state.graph_provider.close_push_doors(org_id, body.userIds)
+        epochs = get_permission_epochs()
+        if epochs is None:
+            raise RuntimeError("the permission epochs are not ready")
+        await epochs.bump([principal_epoch_key(org_id, user_id) for user_id in body.userIds])
+    except Exception as e:
+        log_failure(_log, "push_door.close_failed", e, include_error_text=False, org_id=org_id)
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail="The accounts could not be closed; try again",
+        ) from e
+    return JSONResponse(status_code=200, content={"closed": closed})
 
 
 class PersonalInstancesEraseRequest(BaseModel):

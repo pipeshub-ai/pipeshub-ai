@@ -12,6 +12,7 @@ or copy of the record.
 
 from collections.abc import Mapping
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.sources.localKB.push.contract import (
     PUSH_FORMAT_KEY,
     PUSH_ORIGIN_FIELD,
@@ -38,11 +39,18 @@ def record_is_push_origin(record: object) -> bool:
 
     The ``pushOrigin`` flag is second; the ``pb<N>:`` revision tag covers records
     written before the flag existed.
+    Everything in a custom source was pushed, whatever the record says of itself.
     """
     if isinstance(record, Mapping):
-        return record.get(PUSH_ORIGIN_FIELD) is True or is_pushed_revision(record.get("externalRevisionId"))
-    return getattr(record, "push_origin", False) is True or is_pushed_revision(
-        getattr(record, "external_revision_id", None)
+        return (
+            record.get("connectorName") == Connectors.CUSTOM_SOURCE.value
+            or record.get(PUSH_ORIGIN_FIELD) is True
+            or is_pushed_revision(record.get("externalRevisionId"))
+        )
+    return (
+        getattr(record, "connector_name", None) == Connectors.CUSTOM_SOURCE
+        or getattr(record, "push_origin", False) is True
+        or is_pushed_revision(getattr(record, "external_revision_id", None))
     )
 
 

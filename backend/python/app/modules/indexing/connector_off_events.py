@@ -661,13 +661,22 @@ def note_run_checksum(record_id: str | None, md5_checksum: str | None) -> None:
         holder[record_id] = md5_checksum
 
 
+def run_checksum(record_id: str) -> str | None:
+    """The checksum a copy written by this run names: only what the run took of its own bytes. The record's may be of other bytes: a sync
+    saves the one of newer content at any time. Without one the copy names none, and is not shared."""
+    return (_run_checksum.get() or {}).get(record_id)
+
+
+def failed_checksum(record_id: str, read_md5: str | None) -> str | None:
+    """The checksum of the content a failed run speaks for: of the bytes it hashed, else ``read_md5`` (a run can fail before it has any)."""
+    return (_run_checksum.get() or {}).get(record_id, read_md5)
+
+
 def stamp_run_checksum(record: Record) -> None:
-    """For the write of the stored copy: give the record this run stores the checksum of the bytes it indexed, when it hashed them.
+    """For the write of the stored copy: it names the checksum of the bytes this run indexed (``run_checksum``).
 
     The record is read from the graph after the hashing, so a save made in between leaves newer content's checksum on it."""
-    holder = _run_checksum.get()
-    if holder is not None and record.id in holder:
-        record.md5_hash = holder[record.id]
+    record.md5_hash = run_checksum(record.id)
 
 
 def indexed_checksum_fields(record_id: str) -> dict[str, str | None]:
@@ -680,6 +689,14 @@ def indexed_checksum_fields(record_id: str) -> dict[str, str | None]:
     if holder is None or record_id not in holder or store_only_active():
         return {}
     return {"md5Checksum": holder[record_id]}
+
+
+def run_revision(record_id: str) -> tuple[bool, str | None]:
+    """Whether this run noted the revision of ``record_id`` when it began, and the one it noted."""
+    run = _run_revision.get()
+    if run is None or run[0] != record_id:
+        return False, None
+    return True, run[1] if isinstance(run[1], str) and run[1] else None
 
 
 def indexed_revision_fields(record_id: str) -> dict[str, Any]:

@@ -31,7 +31,12 @@ from app.modules.indexing.entity_facets import (
     item_types_of,
 )
 from app.modules.record_index.packs import KindRule, pack_registry
-from app.modules.retrieval.person_identity import expand_person_nodes, people_of
+from app.modules.retrieval.person_identity import (
+    expand_person_nodes,
+    is_address,
+    non_members,
+    people_of,
+)
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
     candidate_filters,
@@ -1156,6 +1161,7 @@ async def search_entities_for_user(
             kept_probes = [
                 p for p in kept_probes if p.entity_type in plain or (p.entity_type, p.entity_id) in found_kinds
             ]
+        kept_probes = await _without_addresses_as_names(graph_provider, context.org_id, kept_probes)
         shown_names, naming_timed_out = await _names_from_permitted_records(
             graph_provider, context, kept_probes, deadline,
         )
@@ -1337,6 +1343,20 @@ def _record_indexing(probe: _Probe) -> dict[str, Any]:
 
 def _stored_name(probe: _Probe) -> str:
     return str(probe.hit.get("name") or probe.hit.get("canonicalName") or probe.entity_id)
+
+
+async def _without_addresses_as_names(
+    graph_provider: "IGraphDBProvider", org_id: str, probes: list[_Probe],
+) -> list[_Probe]:
+    """``probes`` without the non-members whose point is named by an e-mail address: such a person is not listed. A
+    point may have been stored that way before this rule."""
+    named_so = [p.entity_id for p in probes
+                if p.entity_type == PERSON_ENTITY_TYPE and is_address(_stored_name(p))]
+    if not named_so:
+        return probes
+    hidden = await non_members(graph_provider, org_id, named_so)
+    return [p for p in probes
+            if not (p.entity_type == PERSON_ENTITY_TYPE and p.entity_id in hidden and is_address(_stored_name(p)))]
 
 
 async def _names_from_permitted_records(

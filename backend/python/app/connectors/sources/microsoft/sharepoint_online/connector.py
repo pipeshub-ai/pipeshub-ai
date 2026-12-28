@@ -4351,7 +4351,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         elif record_update.is_updated:
             if record_update.metadata_changed:
                 self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
-                await self.data_entities_processor.on_record_metadata_update(record_update.record)
+                await self.data_entities_processor.on_record_metadata_update(
+                    record_update.record, content_follows=record_update.content_changed
+                )
             if record_update.permissions_changed:
                 await self.data_entities_processor.on_updated_record_permissions(
                     record_update.record,

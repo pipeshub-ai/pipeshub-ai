@@ -82,7 +82,7 @@ class MarkdownItParser:
         base64_urls: list[str | None] = []
         if urls_to_convert:
             base64_urls = await ImageParser.urls_to_base64(
-                urls_to_convert, allow_remote_fetch=True  # file bytes, not a pushed blocks document
+                urls_to_convert, allow_remote_fetch=(config or {}).get("allow_remote_fetch", True)
             )
             for i, image in enumerate(images):
                 if base64_urls[i]:

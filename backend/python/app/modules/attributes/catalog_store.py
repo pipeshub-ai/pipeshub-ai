@@ -136,6 +136,10 @@ def _seal_token(value: object) -> str | None:
     return token if isinstance(token, str) and token else None
 
 
+def _rows_of(definitions: Sequence[AttributeDefinition]) -> str:
+    return _digest(sorted((definition_to_row(d) for d in definitions), key=lambda r: str(r["key"])))
+
+
 def _slug(scope: str) -> str:
     return "any" if scope == keys.ANY_SOURCE else scope
 
@@ -388,13 +392,17 @@ class GenerationalCatalogStore:
 
     # ---- writes ------------------------------------------------------------------------------------------------
 
-    async def save_scope(self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> None:
+    async def save_scope(
+        self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition], *,
+        expected: Sequence[AttributeDefinition] | None = None,
+    ) -> None:
         """Store the scope as a new generation and swap the pointer to it, then seal its v1 directory; a save whose
         definitions did not change on a sealed scope writes nothing but ``collect``'s deletes of generations past their
         grace. A definition whose key is over
         ``keys.MAX_KEY_CHARS`` is left out and counted, as source data the grammar cannot hold; any other malformed key
         raises ``InvalidAttribute``. Raises ``StoreWriteFailed`` when a page is not saved and ``CatalogWriteConflict``
-        when other writers keep winning the swap or the seal's mark."""
+        when other writers keep winning the swap or the seal's mark, or when ``expected``, the scope as the caller read it,
+        is no longer what is stored."""
         kept = self._admitted(org_id, scope, definitions)
         rows = sorted((definition_to_row(d) for d in kept), key=lambda r: str(r["key"]))
         if len({r["key"] for r in rows}) != len(rows):
@@ -433,6 +441,10 @@ class GenerationalCatalogStore:
             else:
                 # The first v2 save compares with what v1 held: documents may have been projected under that shape.
                 old = [d for snapshot in v1_read.values() for d in definitions_from_rows(snapshot.value)]
+            # Against the pointer's definitions only: a first save cut off may have left some in v1 alone.
+            stored = old if pointer is not None else ()
+            if expected is not None and _rows_of(stored) != _rows_of(expected):
+                raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id} changed since it was read")
             old_floor = (pointer or {}).get("epoch_floor")
             epochs, floor = _next_epochs(old, new_shapes, None if old_floor is None else int(old_floor))
             if rolled_back:

@@ -397,6 +397,7 @@ class ArangoHTTPClient:
         self.apps_guard: RecordSchemaGuard | None = None
         # The same for the record groups schema.
         self.record_group_guard: RecordSchemaGuard | None = None
+        self.user_guard: RecordSchemaGuard | None = None
         # The collections each open stream transaction may write, so a call can tell
         # whether a write it adds would be refused there (errorNum 1652).
         self._transaction_writes: dict[str, frozenset[str]] = {}

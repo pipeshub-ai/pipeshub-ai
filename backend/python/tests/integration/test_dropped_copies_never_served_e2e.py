@@ -508,7 +508,7 @@ async def test_a_page_dropped_before_it_waits_for_a_running_twin_is_not_complete
         assert isinstance(raised, RecordLeftCopy), raised
         await w.graph.update_node(f.copy_id, RECORDS, {"indexingStatus": "QUEUED"})
         await w.graph.update_node(f.twin_id, RECORDS, {"indexingStatus": "COMPLETED"})
-        assert await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid) == 0
+        assert await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid, run_md5=(await _doc(w, f.twin_id))["md5Checksum"]) == 0
         assert written == []
         await _hidden(w, f)
 
@@ -548,7 +548,7 @@ async def test_a_dropped_page_is_not_completed_by_its_twin(world: _World) -> Non
         f = w.copies()[0]
         await _drop(w, [f.copy_id], w.k2)
         await w.graph.update_node(f.copy_id, RECORDS, {"indexingStatus": ProgressStatus.QUEUED.value})
-        promoted = await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid)
+        promoted = await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid, run_md5=(await _doc(w, f.twin_id))["md5Checksum"])
         assert promoted == 0
         assert (await _doc(w, f.copy_id))["indexingStatus"] == ProgressStatus.QUEUED.value
         await _hidden(w, f)

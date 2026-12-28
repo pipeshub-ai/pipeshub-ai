@@ -27,7 +27,7 @@ from app.core.org_context import MissingOrgContext, SystemContextNotAllowed, cur
 from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from starlette.requests import Request
 
@@ -84,10 +84,10 @@ async def _flag_requested(request: Request) -> bool:
     try:
         if int(headers.get("content-length", "0")) > _MAX_BODY_BYTES:
             return False
-        body = await request.body()
+        body = await _body_if_small(request)
     except (ValueError, RuntimeError):
         return False
-    if len(body) > _MAX_BODY_BYTES or REPLACE_UNREADABLE_FIELD.encode() not in body:
+    if body is None or len(body) > _MAX_BODY_BYTES or REPLACE_UNREADABLE_FIELD.encode() not in body:
         return False
     try:
         parsed = json.loads(body)
@@ -96,9 +96,42 @@ async def _flag_requested(request: Request) -> bool:
     return isinstance(parsed, dict) and parsed.get(REPLACE_UNREADABLE_FIELD) is True
 
 
+async def _body_if_small(request: Request) -> bytes | None:
+    """The body, or None where it is longer than the limit: a body with no declared length is read no further than
+    that. What was read is handed out again to whoever reads the request next."""
+    receive = getattr(request, "receive", None)
+    if receive is None or hasattr(request, "_body") or getattr(request, "_stream_consumed", False) is True:
+        return await request.body()  # read already, so nothing more comes off the wire
+    read: list = []
+    body = bytearray()
+    while True:
+        message = await receive()
+        read.append(message)
+        body += message.get("body", b"")
+        if message["type"] != "http.request" or not message.get("more_body", False) or len(body) > _MAX_BODY_BYTES:
+            break
+    request._receive = _again(read, receive)
+    if message["type"] != "http.request" or len(body) > _MAX_BODY_BYTES:
+        return None
+    return bytes(body)
+
+
+def _again(read: list, receive: Callable) -> Callable:
+    """``receive`` that hands out the messages already read, then the live ones."""
+    pending = list(read)
+
+    async def replay() -> Any:  # noqa: ANN401
+        return pending.pop(0) if pending else await receive()
+
+    return replay
+
+
 async def bind_grant(request: Request, user: Mapping[str, Any]) -> None:
-    """Called once per authenticated request: binds the grant for this request's task, or leaves it unset."""
-    grant = grant_for(user) if await _flag_requested(request) else None
+    """Called once per authenticated request: binds the grant for this request's task, or leaves it unset. The body
+    is looked at only for a caller who could be granted, so nobody else's is read before the route asks for it."""
+    grant = grant_for(user)
+    if grant is not None and not await _flag_requested(request):
+        grant = None
     _grant.set(grant)
 
 

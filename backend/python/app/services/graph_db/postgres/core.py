@@ -51,6 +51,7 @@ def _system_apps(collection: str) -> bool:
 # leading arguments from ``_hot``, then the filter keys and JSON values, whether a null filter also matches an absent key, the id to continue after
 # and the page size.
 _HOT_SQL = {
+    "records_by_status_page": "/* pipeshub:graph.records_by_status_page */ SELECT node_id, doc FROM graph.records_by_status_page($1, $2, $3::text[], $4::jsonb[], $5, $6, $7)",
     "blocks_by_record": "/* pipeshub:graph.blocks_by_record */ SELECT node_id, doc FROM graph.blocks_by_record($1, $2::text[], $3::jsonb[], $4, $5, $6)",
     "blocks_by_name": "/* pipeshub:graph.blocks_by_name */ SELECT node_id, doc FROM graph.blocks_by_name($1, $2, $3::text[], $4::jsonb[], $5, $6, $7)",
     "code_files_by_path": "/* pipeshub:graph.code_files_by_path */ SELECT node_id, doc FROM graph.code_files_by_path($1, $2::text[], $3::jsonb[], $4, $5, $6)",
@@ -305,15 +306,30 @@ class CoreMixin(PgBase):
             WHERE org_id = $1 AND coll = $2 AND id = $3 RETURNING (doc->>$4)::bigint""", org, collection, key, field), transaction, write=True)
         return None if r is None else int(r)
 
+    async def lock_records(self, orgs: dict[str, str], transaction: str | None = None) -> None:
+        """See :meth:`IGraphDBProvider.lock_records`. The write takes each row's lock; a record given for another org
+        than the bound one is left out, so it is neither locked nor written."""
+        org = current_org_id()
+        await self.batch_update_nodes(
+            [{"id": key, "orgId": org} for key in sorted(orgs) if orgs[key] == org],
+            CollectionNames.RECORDS.value, transaction=transaction,
+        )
+
     async def batch_update_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
-        """One statement, so a batch outside a transaction is all or nothing; a node that does not exist is left alone."""
+        """One transaction, so a batch outside a caller's is all or nothing; a node that does not exist is left alone."""
         org = current_org_id()
         items = [{"id": k, "doc": {f: v for f, v in it.items() if f not in ("id", "_key", "_id")}} for it in nodes if (k := it.get("id") or it.get("_key"))]
         for it in items:
             self._validator.validate_node_update(collection, it["doc"])
         scoped = [it["id"] for it in items if any(f in it["doc"] for f in SCOPE_FIELDS)] if collection == CollectionNames.RECORDS.value else []
 
+        # Several records are locked first, in the order a delete locks them; one UPDATE takes its row locks in plan order.
+        several = [it["id"] for it in items] if collection == CollectionNames.RECORDS.value and len(items) > 1 else []
+
         async def go(tx: Tx) -> None:
+            if several:
+                await tx.execute("""/* pipeshub:graph.batch_update_nodes_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[])
+                    ORDER BY id FOR UPDATE""", org, collection, several)
             await tx.execute("""/* pipeshub:graph.batch_update_nodes */ UPDATE graph.nodes n SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || x.doc) AS _nv WHERE _nv.value <> 'null'::jsonb)
                 FROM jsonb_to_recordset($3::jsonb) AS x(id text, doc jsonb) WHERE n.org_id = $1 AND n.coll = $2 AND n.id = x.id""", org, collection, _j(items))
             await _sync_code_file_scope(tx, org, scoped)

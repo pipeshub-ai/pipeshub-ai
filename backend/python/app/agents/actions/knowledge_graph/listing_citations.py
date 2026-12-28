@@ -114,6 +114,7 @@ async def cite_listed_records(
         record_id = doc.get("_key") or doc.get("id")
         if record_id in facts:
             listed[record_id] = {**doc, "id": record_id, LISTED_FACTS_KEY: facts[record_id]}
+            listed[record_id].pop("sourceAttributes", None)  # the run's journal keeps this copy, and no citation shows them
     urls = {rid: listing_citation_url(build_record_page_web_url(frontend_url, rid)) for rid in listed}
     listed = {rid: doc for rid, doc in listed.items() if urls[rid]}
     if not listed:
