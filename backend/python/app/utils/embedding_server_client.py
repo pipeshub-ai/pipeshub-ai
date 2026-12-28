@@ -474,6 +474,17 @@ class EmbeddingServerEmbeddings(Embeddings):
             self._precision_stale = False
         return vectors
 
+    async def aembed_documents_now(self, texts: list[str]) -> list[list[float]]:
+        """Document vectors a person waits for: encoded ahead of indexing batches, as a search query is."""
+        with embedding_call(_ANNOUNCED_PROVIDER, self.model, len(texts)):
+            return await bounded_read("embedding", await_with_retry(
+                lambda: self._query_inner.aembed_documents(texts),
+                max_retries=self.max_retries,
+                operation="aembed_documents",
+                service_name=_EMBEDDING_SERVER_SERVICE_NAME,
+                backpressure_coordinator=self._backpressure_coordinator,
+            ))
+
     async def aembed_query(self, text: str) -> list[float]:
         with embedding_call(_ANNOUNCED_PROVIDER, self.model, 1):
             return await bounded_read("embedding", await_with_retry(

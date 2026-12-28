@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import random
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,6 +34,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.vector_db.const.const import CONNECTOR_IDS_FIELD
 from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.models import (
+    FieldCondition,
     HybridSearchRequest,
     SearchResult,
     VectorDBCapabilities,
@@ -84,6 +86,15 @@ def _corpus(seed: int, records: int = 240) -> _Corpus:
 
 
 @dataclass
+class _Filter:
+    clauses: dict[str, dict[str, Any]]
+    must_not: list[FieldCondition] = field(default_factory=list)
+
+    def __getitem__(self, name: str) -> dict[str, Any]:
+        return self.clauses[name]
+
+
+@dataclass
 class _FakeStore:
     """Applies `must` and `should` as every backend does, then cuts at `limit`."""
 
@@ -91,13 +102,17 @@ class _FakeStore:
     requests: list[HybridSearchRequest] = field(default_factory=list)
 
     async def filter_collection(
-        self, must: dict[str, Any] | None = None, should: dict[str, Any] | None = None
-    ) -> dict[str, dict[str, Any]]:
-        return {"must": dict(must or {}), "should": dict(should or {})}
+        self, must: dict[str, Any] | None = None, should: dict[str, Any] | None = None, must_not: dict[str, Any] | None = None,
+    ) -> "_Filter":
+        return _Filter(
+            {"must": dict(must or {}), "should": dict(should or {})}, [FieldCondition(k, values=v) for k, v in (must_not or {}).items()],
+        )
 
     @staticmethod
-    def _matches(point: SearchResult, flt: dict[str, Any]) -> bool:
+    def _matches(point: SearchResult, flt: _Filter) -> bool:
         metadata = point.payload["metadata"]
+        if any(metadata["virtualRecordId"] in c.values for c in getattr(flt, "must_not", ()) if c.key == "virtualRecordId"):
+            return False
         must, should = flt["must"], flt["should"]
         if metadata["orgId"] != must["orgId"]:
             return False
@@ -133,6 +148,10 @@ class _Access:
     readable: set[str]
     enumerated: set[str]
     enumerate_fails: bool = False
+    # Readable, but still being indexed: search does not show them yet.
+    unindexed: frozenset[str] = frozenset()
+    # Of those, the ones queued again after a restart: their status is not IN_PROGRESS.
+    queued: frozenset[str] = frozenset()
 
 
 def _graph(access: _Access) -> AsyncMock:
@@ -145,9 +164,9 @@ def _graph(access: _Access) -> AsyncMock:
 
     async def check(
         user_key: str, org_id: str, *, node_ids: Iterable[str] = (),
-        virtual_record_ids: Iterable[str] = (), **_: object,
+        virtual_record_ids: Iterable[str] = (), indexed_only: bool = False, **_: object,
     ) -> AccessCheck:
-        readable = access.readable if org_id == ORG else set()
+        readable = access.readable | (set() if indexed_only else access.unindexed) if org_id == ORG else set()
         nodes = frozenset(n for n in node_ids if n.removeprefix("rec-") in readable)
         return AccessCheck(
             node_ids=nodes,
@@ -158,13 +177,18 @@ def _graph(access: _Access) -> AsyncMock:
     async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [{
             "_key": rid, "virtualRecordId": rid.removeprefix("rec-"), "origin": "CONNECTOR",
-            "recordName": f"{rid}.txt", "mimeType": "text/plain", "connectorName": "X",
+            "recordName": f"{rid}.txt", "mimeType": "text/plain", "connectorName": "X", "connectorId": "c",
             "webUrl": f"https://example.test/{rid}", "orgId": org_id,
         } for rid in record_ids]
 
     async def user(user_id: str, **_: object) -> dict[str, str]:
         return {"_key": user_id, "email": f"{user_id}@example.test"}
 
+    async def by_status(org_id: str, connector_id: str, status_filters: list[str], **_: object) -> list[Any]:
+        assert (org_id, status_filters) == (ORG, ["IN_PROGRESS"])
+        return [SimpleNamespace(virtual_record_id=v) for v in access.unindexed - access.queued] if connector_id == "c" else []
+
+    graph.get_records_by_status = AsyncMock(side_effect=by_status)
     graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=enumerate_)
     graph.check_access = AsyncMock(side_effect=check)
     graph.get_records_by_record_ids = AsyncMock(side_effect=records)
@@ -319,6 +343,63 @@ class TestWhenTheContainerSearchStands:
         graph.get_accessible_virtual_record_ids.assert_not_awaited()
         assert store.used_record_ids() == [False]
         assert not mod.narrow_access_memo._entries
+
+    @pytest.mark.parametrize("share", [0.3, 0.5])
+    async def test_files_still_being_indexed_do_not_move_a_user_who_reads_everything(self, share: float) -> None:
+        """They are dropped from the page like unreadable ones, but the record-id list of this user is the whole workspace."""
+        corpus = _corpus(3, records=400)
+        waiting = frozenset(random.Random(3).sample(corpus.vrids, int(400 * share)))
+        indexed = set(corpus.vrids) - waiting
+
+        reference, page, store = await _both(corpus, _Access(indexed, set(indexed), unindexed=waiting), 10)
+
+        assert store.used_record_ids() and True not in store.used_record_ids()
+        assert not mod.narrow_access_memo._entries
+        assert _shown(page) == _shown(reference)
+        assert _vrids(page) <= indexed
+
+    @pytest.mark.parametrize("queued", [0, 15])
+    async def test_files_being_indexed_that_fill_the_whole_page_do_not_hide_the_others(self, queued: int) -> None:
+        """An upload on the subject asked about: its files hold every first place, and none of them can be shown yet."""
+        corpus = _corpus(6, records=400)
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))[:60]
+        waiting = frozenset(first)
+        indexed = set(corpus.vrids) - waiting
+        access = _Access(indexed, set(indexed), unindexed=waiting, queued=frozenset(first[-queued:] if queued else ()))
+
+        reference, page, store = await _both(corpus, access, 10)
+
+        assert True not in store.used_record_ids()
+        assert _shown(page) == _shown(reference) != []
+        assert _vrids(page) <= indexed
+
+    async def test_a_narrow_user_is_moved_though_files_are_being_indexed(self) -> None:
+        corpus = _corpus(4, records=400)
+        readable, waiting = set(corpus.vrids[:20]), frozenset(corpus.vrids[20:40])
+
+        reference, page, store = await _both(corpus, _Access(readable, set(readable), unindexed=waiting), 10)
+
+        assert True in store.used_record_ids()
+        assert _shown(page) == _shown(reference)
+        assert _vrids(page) <= readable
+
+    async def test_a_failed_look_at_the_dropped_files_moves_as_before(self) -> None:
+        corpus, readable = _half_readable(5)
+        graph = _graph(_Access(readable, set(readable)))
+        check = graph.check_access.side_effect
+
+        async def only_indexed(*args: object, indexed_only: bool = False, **kwargs: object) -> AccessCheck:
+            if not indexed_only and kwargs.get("virtual_record_ids"):
+                raise PermissionVerificationUnavailableError("graph down")
+            return await check(*args, indexed_only=indexed_only, **kwargs)
+
+        graph.check_access.side_effect = only_indexed
+        store = _FakeStore(list(corpus.points))
+
+        page = await _search(_service(store, graph), 10)
+
+        assert True in store.used_record_ids()
+        assert page["searchResults"] and _vrids(page) <= readable
 
     async def test_an_exhausted_corpus_is_not_moved(self) -> None:
         """Fewer points than asked for: the record-id filter selects a subset of

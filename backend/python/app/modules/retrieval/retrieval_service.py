@@ -41,6 +41,7 @@ from app.config.constants.ai_models import (
 # from langchain_cohere import CohereEmbeddings
 from app.config.constants.arangodb import (
     CollectionNames,
+    ProgressStatus,
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
@@ -423,6 +424,10 @@ def _log_scope_path(logger: logging.Logger) -> None:
 # a user who can see a sliver of a huge record-level group would never converge,
 # and an uncapped loop turns a recall problem into a latency one as well.
 MAX_SEARCH_ATTEMPTS = 2
+# Files being indexed at once, per connector, that a search leaves out when they crowd its page.
+_MAX_LEFT_OUT_WHILE_INDEXED = 500
+# The second one leaves out what only the first could show: files queued again after a restart, with a part of their text stored.
+_MAX_SEARCHES_WITHOUT_UNINDEXED = 2
 
 # Fraction of `verify` containers assumed to be denied when sizing the first
 # fetch. Assuming all of them (1.0) makes the multiplier diverge as the verify
@@ -3791,6 +3796,35 @@ class RetrievalService:
             return False
         return surviving / raw < _NARROW_ACCESS_MIN_SURVIVAL
 
+    async def _readable_unindexed(
+        self, user_key: str | None, org_id: str, vids: set[str], connector_ids: frozenset[str] | None, scopes: Sequence[SelectionScope],
+    ) -> dict[str, str]:
+        """Those of ``vids``, dropped from a search, that the user may read once they are indexed, each with its record. Empty when
+        the check cannot answer."""
+        try:
+            readable = (await search_trace.watch_check(self.graph_provider.check_access(
+                user_key or "", org_id, virtual_record_ids=vids, connector_ids=connector_ids, scopes=scopes,
+            ), vids)).records_by_vrid
+        except PermissionVerificationUnavailableError:
+            return {}
+        search_trace.note_access_check(vids, ())  # it admits none to the page
+        return readable
+
+    async def _being_indexed_beside(self, record_ids: Collection[str], org_id: str, user_key: str | None) -> set[str]:
+        """The files being indexed in the connectors of ``record_ids``: left in, an upload's other files would take the places next."""
+        connectors = {row.get("connectorId") for row in await self.graph_provider.get_records_by_record_ids(list(record_ids), org_id) if row}
+        pages = await asyncio.gather(*(
+            self.graph_provider.get_records_by_status(org_id, c, [ProgressStatus.IN_PROGRESS.value], limit=_MAX_LEFT_OUT_WHILE_INDEXED)
+            for c in connectors if c
+        ))
+        vids = {r.virtual_record_id for page in pages for r in page if r.virtual_record_id}
+        # Another copy of the same content may be indexed already.
+        shown = (await search_trace.watch_check(
+            self.graph_provider.check_access(user_key or "", org_id, virtual_record_ids=vids, indexed_only=True), vids,
+        )).records_by_vrid
+        search_trace.note_access_check(vids, ())  # it admits none to the page
+        return vids - shown.keys()
+
     async def _search_and_adjudicate(
         self,
         queries: list[str],
@@ -3807,6 +3841,7 @@ class RetrievalService:
         user_key: str | None = None,
         scopes: Sequence[SelectionScope] = (),
         compare: bool = True,
+        searches_without_unindexed: int = _MAX_SEARCHES_WITHOUT_UNINDEXED,
     ) -> tuple[list[dict[str, Any]], dict[str, str], bool]:
         """Search under a container filter, then resolve what the user may read.
 
@@ -3905,13 +3940,14 @@ class RetrievalService:
                 )
             else:
                 search_trace.note_access_check(returned_vids, accessible)
-            surviving = sum(
-                1
-                for result in search_results
-                if result
-                and isinstance(result, dict)
-                and (result.get("metadata") or {}).get("virtualRecordId") in accessible
-            )
+
+            def hits_of(vids: Collection[str], hits: list[dict[str, Any]] = search_results) -> int:
+                return sum(
+                    1 for hit in hits
+                    if hit and isinstance(hit, dict) and (hit.get("metadata") or {}).get("virtualRecordId") in vids
+                )
+
+            surviving = hits_of(accessible)
             denied = len(returned_vids) - len(accessible)
 
             self.logger.debug(
@@ -3936,18 +3972,46 @@ class RetrievalService:
             # short is the retry's to fill; the retry reads deeper, where the
             # share falls, and must not turn that into a move that replaces
             # the page it widened.
-            if attempt == 0 and narrow_access_fallback_enabled() and self._narrow_shortfall(
-                surviving=surviving,
+            narrow = functools.partial(
+                self._narrow_shortfall,
                 raw=len(search_results),
                 fetch_limit=asked,
                 max_batch=plan.max_batch if plan.max_batch is not None else len(search_results),
-                denied=denied,
                 allow_requery=allow_requery,
-            ):
-                # The caller searches again under the record-id filter; the
-                # wider container retry would cost more and still fall short.
-                plan.narrow_shortfall = True
-                break
+            )
+            if attempt == 0 and narrow_access_fallback_enabled() and narrow(surviving=surviving, denied=denied):
+                # A file that is still being indexed is dropped as well, though the user may read it. It says nothing about
+                # their share, and the record-id list of someone who reads nearly everything can be too long to search.
+                waiting = await self._readable_unindexed(
+                    user_key, org_id, returned_vids - accessible.keys(), scope_connector_ids, scopes,
+                )
+                if narrow(surviving=surviving + hits_of(waiting), denied=denied - len(waiting)):
+                    # The caller searches again under the record-id filter; the
+                    # wider container retry would cost more and still fall short.
+                    plan.narrow_shortfall = True
+                    break
+                if waiting and searches_without_unindexed > 0:
+                    # They hold the places of files that can be shown: search again without them.
+                    plan.degraded, plan.degraded_reasons = entry_partial[0], set(entry_partial[1])
+                    try:
+                        being_indexed = await self._being_indexed_beside(waiting.values(), org_id, user_key)
+                        left_out = await self.vector_db_service.filter_collection(
+                            must_not={"virtualRecordId": sorted(being_indexed | waiting.keys())}
+                        )
+                        without = await self._search_and_adjudicate(
+                            queries, dataclasses.replace(filter, must_not=[*filter.must_not, *left_out.must_not]),
+                            limit, org_id, user_id, containers, allow_requery=allow_requery, scope_connector_ids=scope_connector_ids,
+                            record_cut=record_cut, plan=plan, user_key=user_key, scopes=scopes, compare=compare,
+                            searches_without_unindexed=searches_without_unindexed - 1,
+                        )
+                    except Exception as exc:
+                        if _is_symbol_scope_not_ready(exc):
+                            raise
+                        self.logger.warning("container_search: re-query failed, keeping attempt 1: %s", error_text(exc))
+                        break
+                    if not without[2]:
+                        return without
+                    break  # the graph went down in between: what the first search admitted stands
 
             if not self._should_requery(
                 attempt=attempt,
