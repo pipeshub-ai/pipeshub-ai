@@ -161,23 +161,15 @@ export function abandonSessionRequests(): void {
  * of it (a proxy, a deploy) and say nothing about the session.
  */
 async function endsSession(response: Response): Promise<boolean> {
-  if (![400, 401, 403, 404].includes(response.status)) return false;
-  let error: RefreshRefusal | undefined;
+  if (response.status === 401) return true;
+  if (![400, 403, 404].includes(response.status)) return false;
   try {
-    error = ((await response.json()) as { error?: RefreshRefusal } | null)?.error;
+    const body = (await response.json()) as { error?: { code?: unknown } } | null;
+    const code = body?.error?.code;
+    return typeof code === 'string' && code.startsWith('HTTP_');
   } catch {
-    // No body to read.
+    return false;
   }
-  const ends = response.status === 401 || (typeof error?.code === 'string' && error.code.startsWith('HTTP_'));
-  if (ends && error) {
-    try {
-      editionRefusalReader?.(error);
-    } catch (readerError) {
-      // The session has ended whatever the reader did: thrown on, this would read as no answer and keep it.
-      console.error('[session] the refusal reader failed', readerError);
-    }
-  }
-  return ends;
 }
 
 /** Counts refresh attempts, so a replacement token that arrives late is kept only while no later attempt has started. */
@@ -316,25 +308,18 @@ export type EditionRefreshCredential = () => Record<string, string> | null | Pro
  */
 export type EditionRefreshKeeper = (refreshToken: string) => void | Promise<void>;
 
-/** The server's own words for ending the session. */
-export type RefreshRefusal = { code?: unknown; message?: unknown; reasonCode?: unknown };
-
-let editionRefusalReader: ((refusal: RefreshRefusal) => void) | null = null;
 let editionRefreshCredential: EditionRefreshCredential | null = null;
 let editionRefreshKeeper: EditionRefreshKeeper | null = null;
 
 /**
  * Called once by an edition's auth store as it loads; null restores the default. An edition that sends a bearer
  * refresh token passes `keep`, which receives each replacement; one whose headers ask for the cookie
- * (`x-pipeshub-session: cookie`) gets the replacement as the cookie and needs none. `refused` is told what the server
- * said when it ended the session, so the reason can be shown after the sign-out.
+ * (`x-pipeshub-session: cookie`) gets the replacement as the cookie and needs none.
  */
 export function installEditionRefreshCredential(
   credential: EditionRefreshCredential | null,
   keep: EditionRefreshKeeper | null = null,
-  refused: ((refusal: RefreshRefusal) => void) | null = null,
 ): void {
-  editionRefusalReader = credential ? refused : null;
   editionRefreshCredential = credential;
   editionRefreshKeeper = credential ? keep : null;
 }

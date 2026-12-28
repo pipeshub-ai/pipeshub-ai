@@ -22,7 +22,6 @@ describe('edition refresh credential', () => {
     installEditionRefreshCredential(null);
     electron.on = false;
     vi.unstubAllGlobals();
-    vi.restoreAllMocks();
     fetchMock.mockReset();
   });
 
@@ -54,34 +53,6 @@ describe('edition refresh credential', () => {
     await requestAccessToken();
     expect(readRefreshToken).not.toHaveBeenCalled();
     expect(sent().headers.Authorization).toBe('Bearer workspace-refresh');
-  });
-
-  it('hands over what the server said when it ended the session, and nothing otherwise', async () => {
-    const refused = vi.fn();
-    const error = { code: 'HTTP_UNAUTHORIZED', message: 'Your account is on hold', reasonCode: 'ACCOUNT_REFUSED' };
-    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(503, { error })));
-    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }), null, refused);
-    await requestAccessToken();
-    expect(refused).not.toHaveBeenCalled();
-
-    fetchMock.mockResolvedValue(jsonResponse(401, { error }));
-    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
-    expect(refused).toHaveBeenCalledExactlyOnceWith(error);
-
-    fetchMock.mockResolvedValue(new Response('<html>', { status: 401 }));
-    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
-    expect(refused).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([401, 403])('is still refused on a %i when the reader of the reason throws', async (status) => {
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const failure = new Error('reader failed');
-    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(status, { error: { code: 'HTTP_FORBIDDEN' } })));
-    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }), null, () => {
-      throw failure;
-    });
-    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
-    expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), failure);
   });
 
   it('is refused without a request when the edition holds no session', async () => {
