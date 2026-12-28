@@ -409,6 +409,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
         self._ticket_values_unwritten = False
+        # Tickets still set aside (pendingTicketIds) when the last ticket run ended: their values were never read.
+        self._ticket_ids_pending = False
         self._stale_help_center_group_ids: list[str] = []
         self._current_help_center_group_ids: list[str] = []
         self._current_ticket_group_ids: list[str] = []
@@ -751,6 +753,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     def _ticket_model() -> int:
         return TICKET_VALUES_MODEL if entities.SOURCE_ATTRIBUTES_WRITE else TICKET_GRANT_MODEL
 
+    def _page_checkpoint_model(self, saved_state: dict[str, Any], *, rebuild_over_stored: bool) -> int | None:
+        """The model a mid-export checkpoint records. New pages carry the current grants, so a resumed first sync need
+        not start over. A refresh counts only once it finishes, and so does a rebuild over stored tickets: resumed as
+        current, the ones on later pages would keep what the older model stored. So does a first sync that writes
+        values: resumed as current, no single run would read every ticket, and only such a run indexes their fields."""
+        if (self._refresh_ticket_grants or rebuild_over_stored or self._tickets_unsettled
+                or (self._rebuild_ticket_edges and entities.writes_claims(self.connector_name))):
+            return saved_state.get("grantModel")
+        return self._ticket_model()
+
     def _to_app_user(self, user_data: dict[str, Any]) -> AppUser | None:
         user_id = user_data.get("id")
         email = user_data.get("email")
@@ -985,15 +997,22 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         return [t.external_record_id for t in tickets]
 
     async def _record_ticket_field_coverage(self, *, every_ticket_read: bool) -> None:
-        """Chunk 1's keys are indexed once one run read every ticket with the field list in hand and wrote every
-        claim; an incremental run reads only the tickets that changed, so it keeps what is indexed and adds nothing."""
+        """Chunk 1's keys are indexed once one run read every ticket with the field list in hand, wrote every claim
+        and left no ticket set aside; an incremental run reads only the tickets that changed, so it keeps what is
+        indexed and adds nothing. A save of that complete coverage that fails clears the stored model, so the next
+        run reads every ticket again."""
         if not (entities.writes_claims(self.connector_name) and self._ticket_fields_read):
             return
-        complete = every_ticket_read and self._ticket_sync_complete and not self._ticket_values_unwritten
-        await self._ticket_field_kit().record_coverage(
+        complete = (every_ticket_read and self._ticket_sync_complete and not self._ticket_values_unwritten
+                    and not self._ticket_ids_pending)
+        saved = await self._ticket_field_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id, self._ticket_fields.definitions,
             self._ticket_fields.fetched.values(), complete=complete, log=self.logger,
         )
+        if complete and not saved:
+            # Recorded as current, the model would ask for no other full read, and only a full read indexes these keys.
+            state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+            await self.records_sync_point.update_sync_point(SYNC_POINT_KEY, {**state, "grantModel": None})
 
     async def _fetch_custom_status_labels(self) -> dict[str, str]:
         """Map custom status id -> the label end users see, e.g. "In Progress".
@@ -1058,6 +1077,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     async def _sync_tickets(self) -> int:
         self._ticket_sync_complete = False
+        self._ticket_ids_pending = False
         synced = 0
         removed = 0
         # A reset forgot which model wrote the stored tickets, so a rebuild over them counts only
@@ -1169,15 +1189,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "lastCursor": next_cursor,
                         "resetId": reset_id,
                         "pendingTicketIds": sorted(pending_ticket_ids),
-                        # New pages carry the current grants, so a resumed first sync
-                        # need not start over. A refresh counts only once it finishes, and
-                        # so does a rebuild over stored tickets: resumed as current, the ones
-                        # on later pages would keep what the older model stored.
-                        "grantModel": (
-                            saved_state.get("grantModel")
-                            if self._refresh_ticket_grants or rebuild_over_stored
-                            or self._tickets_unsettled
-                            else self._ticket_model()
+                        "grantModel": self._page_checkpoint_model(
+                            saved_state, rebuild_over_stored=rebuild_over_stored
                         ),
                         "updatedAt": get_epoch_timestamp_in_ms(),
                     },
@@ -1268,6 +1281,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
         if self._tickets_unsettled:
             self._skip("some tickets")
+        self._ticket_ids_pending = bool(pending_ticket_ids)
         self._ticket_sync_complete = not self._tickets_unsettled
         if removed:
             self.logger.info(
@@ -3657,7 +3671,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             # Sideloads ride in the same payload; dropped, authors render as raw ids.
             await self._cache_sideloads(response.data)
             items = self._extract_list(response.data, key)
+            raw_items = response.data.get(key) if isinstance(response.data, dict) else response.data
+            if isinstance(raw_items, list) and len(items) != len(raw_items):
+                # Dropped, an entry that is not an object would read as one the source no longer lists.
+                self.logger.warning("Zendesk %s %s held an entry that is not an object", label, where)
+                return results, False
             if not items:
+                more = response.data.get("meta") if isinstance(response.data, dict) else None
+                if by_cursor and isinstance(more, dict) and more.get("has_more"):
+                    self.logger.warning("Zendesk %s %s was empty but said more pages follow", label, where)
+                    return results, False
                 break
             item_ids = tuple(
                 str(item.get("id")) for item in items if item.get("id") is not None

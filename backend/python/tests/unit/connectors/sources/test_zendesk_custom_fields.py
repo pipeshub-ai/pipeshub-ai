@@ -259,6 +259,19 @@ class TestDefinitionsPass:
         assert await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN) == ()
 
 
+    async def test_a_page_with_an_entry_that_is_not_a_field_registers_nothing(self, zendesk_connector) -> None:
+        # Dropped by the walk, the entry would read as a field the account removed.
+        _wire(zendesk_connector, [_fields_page([*zendesk_world.TICKET_FIELDS, None], None)])
+        await zendesk_connector._load_ticket_fields()
+        assert not zendesk_connector._ticket_fields_read
+        assert await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN) == ()
+
+    async def test_an_empty_page_that_says_more_follow_is_a_walk_cut_short(self, zendesk_connector) -> None:
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS[:4], "c1"), _fields_page([], "c2")])
+        await zendesk_connector._load_ticket_fields()
+        assert not zendesk_connector._ticket_fields_read
+        assert await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN) == ()
+
 async def _ticket_record(connector: Any, ticket: dict[str, Any]) -> Any:  # noqa: ANN401
     record, _ = await connector._ticket_to_record({
         "group_id": 7, "requester_id": 10, "status": "open", "created_at": "2026-01-01T00:00:00Z",
@@ -361,7 +374,41 @@ class TestCoverage:
         assert set(states.values()) == {BUILDING}
 
 
+    async def test_a_run_that_leaves_tickets_set_aside_indexes_nothing(self, zendesk_connector, claims_on) -> None:
+        # A ticket whose comments could not be read never reached its values.
+        zendesk_connector._ticket_ids_pending = True
+        states = await self._run(zendesk_connector, every=True)
+        assert set(states.values()) == {BUILDING}
+
+    async def test_a_coverage_save_that_fails_after_a_full_read_asks_for_another_full_read(
+            self, zendesk_connector, claims_on, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Recorded as current, the model would ask for no other full read, and only a full read indexes these keys.
+        sync_point = MagicMock(read_sync_point=AsyncMock(return_value={"lastEndTime": 5, "grantModel": 4}),
+                               update_sync_point=AsyncMock())
+        zendesk_connector.records_sync_point = sync_point
+        monkeypatch.setattr(AttributeKit, "record_coverage", AsyncMock(return_value=False))
+        await self._run(zendesk_connector, every=True)
+        key, state = sync_point.update_sync_point.await_args.args
+        assert key == "zendesk_incremental"
+        assert state["grantModel"] is None and state["lastEndTime"] == 5
+        sync_point.update_sync_point.reset_mock()
+        await self._run(zendesk_connector, every=False)
+        sync_point.update_sync_point.assert_not_awaited()
+
+
 class TestTicketModel:
+    @pytest.mark.parametrize(("claims", "expected"), [(False, 4), (True, None)])
+    def test_a_first_sync_that_writes_values_records_no_model_until_it_finishes(
+            self, zendesk_connector, monkeypatch: pytest.MonkeyPatch, claims: bool, expected: int | None) -> None:
+        # Resumed from a page as current, it would never read the earlier tickets again in one run, and only such a
+        # run indexes the custom fields.
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", claims)
+        zendesk_connector._rebuild_ticket_edges = True
+        zendesk_connector._refresh_ticket_grants = False
+        zendesk_connector._tickets_unsettled = False
+        assert zendesk_connector._page_checkpoint_model({}, rebuild_over_stored=False) == expected
+
     def test_tickets_are_reread_once_only_when_values_start_being_written(
             self, zendesk_connector, monkeypatch: pytest.MonkeyPatch) -> None:
         assert zendesk_connector._ticket_model() == 3
