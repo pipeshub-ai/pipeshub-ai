@@ -1,8 +1,9 @@
 """Every case of ``tests/integration/graph_db`` is selected by a CI job, or listed below with the reason it is not.
 
 A real-graph suite takes its store as a parameter (``neo4j``, ``arango``, ``postgres``). backend-matrix.yml selects the
-first two with ``-k``; pg-runtime.yml runs the folder ``graph_db/postgres`` and, of the suites beside it, only the files it
-names. So the PostgreSQL cases of a new suite run in no job until its file is added there, and nothing says so.
+first two with ``-k``; pg-runtime.yml runs the folder ``graph_db/postgres`` and, of the suites beside it, the files that
+scripts/pg_shared_graph_files.py finds and those a step names. So the PostgreSQL cases of a suite that neither has run in no job,
+and nothing says so.
 
 The other way round, a file a step names (or matches with a glob) and selects no case of stops that whole step at its
 ``assert_no_skips.py --collect``, so none of the step's cases run.
@@ -38,10 +39,11 @@ CASES_OUT = "GRAPH_DB_CASES_OUT"
 
 _OFFLINE = "needs no store: python-integration-offline in unit-test.yml runs it"
 _NO_JOB = "its PostgreSQL cases have no job yet"
+# What a step fills its list of files with: the script that finds the suites with PostgreSQL cases.
+_FINDER = REPO_ROOT / "scripts" / "pg_shared_graph_files.py"
 # "<file>" or "<file>::<function>", with "[<word of the case id>]" for some of its cases only -> why no job selects them.
 NOT_SELECTED: dict[str, str] = {
     "test_backend_env.py": _OFFLINE,
-    "test_content_state_real_backends.py[postgres]": _NO_JOB,
     "test_claim_writes_real_backends.py::test_every_classified_writer_has_a_recipe_here": _OFFLINE,
     "test_custom_source_graph_writes.py::test_a_custom_source_is_open_to_the_licence_gate": _OFFLINE,
     "test_custom_source_writer.py::test_new_content_waits_while_the_change_log_is_long_and_growing": _OFFLINE,
@@ -49,15 +51,7 @@ NOT_SELECTED: dict[str, str] = {
     "test_deletion_log_real_backends.py::test_the_logged_collections_are_the_subjects_of_the_record_index": _OFFLINE,
     "test_record_query_attributes_real_backends.py::test_postgres_refuses_the_record_query_as_a_whole": _OFFLINE,
     "test_stored_row_equality.py::test_the_scenarios_cover_the_states_the_classifier_distinguishes": _OFFLINE,
-    "test_attribute_adapter_conformance_real_backends.py[postgres]": _NO_JOB,
-    "test_file_type_requeue_real_backend.py[postgres]": _NO_JOB,
-    "test_gitlab_system_notes_requeue_real_backend.py[postgres]": _NO_JOB,
-    "test_graph_view_paging_real_backends.py[postgres]": _NO_JOB,
-    "test_graph_view_real_backends.py[postgres]": _NO_JOB,
-    "test_linear_access_real_backends.py[postgres]": _NO_JOB,
     "test_linear_label_groups_real_backends.py[postgres]": _NO_JOB,
-    "test_reindex_sync_ordering_real_backend.py[postgres]": _NO_JOB,
-    "test_resolved_values_real_backends.py[postgres]": _NO_JOB,
     "test_confluence_cloud_recreated_account_real_backends.py": "no job yet: neither its ids nor its name say neo4j",
     "test_graph_memory_limit_real_neo4j.py": "by hand, on a server started at the small memory preset",
     "test_replace_edges_to_memory_real_neo4j.py": "by hand, on a server started at the small memory preset",
@@ -69,6 +63,10 @@ NOT_SELECTED: dict[str, str] = {
 
 def _commands(run: str) -> Iterator[list[str]]:
     """Each pytest selection of a workflow step: a bash array ``name=(...)`` or the arguments of a ``pytest`` command."""
+    if found := re.search(rf"mapfile -t (\w+) < <\(python3 \S*{re.escape(_FINDER.name)}\"?\)", run):
+        files = subprocess.run([sys.executable, str(_FINDER)], cwd=PYTHON_ROOT, capture_output=True, text=True, check=True).stdout.split()
+        assert files, f"{_FINDER.name} finds no file"
+        run = run.replace(f'"${{{found[1]}[@]}}"', " ".join(files))
     text = re.sub(r"\\\n", " ", re.sub(r"\$\{\{.*?\}\}|\$\{?\w+\}?", "X", re.sub(r"(?m)(^|\s)#.*$", "", run)))
     # What a step adds to an array afterwards. An -m or -k taken from a variable (X here) says nothing, so it is left out.
     added: dict[str, list[str]] = {}
@@ -209,8 +207,8 @@ def test_every_graph_db_case_is_selected_by_a_ci_job(cases: dict[str, Any]) -> N
     result = cases
     missing = [n for n in result["unselected"] if not any(_covers(e, n) for e in NOT_SELECTED)]
     assert not missing, (
-        f"{len(missing)} cases run in no CI job. Add the file to a job (PostgreSQL cases: the list in pg-runtime.yml, "
-        "step 'PostgreSQL deletion log, claim write, attrRev write cost, record index and projection feed suites'), or to NOT_SELECTED with the reason:\n"
+        f"{len(missing)} cases run in no CI job. Give the file a job (PostgreSQL cases: scripts/pg_shared_graph_files.py finds the files for pg-runtime.yml, "
+        "step 'PostgreSQL cases of the shared graph suites'), or to NOT_SELECTED with the reason:\n"
         + "\n".join(missing[:60])
     )
     stale = [e for e in NOT_SELECTED if not any(_covers(e, n) for n in result["unselected"])]
