@@ -12,7 +12,12 @@ from fastapi import HTTPException
 
 from app import edition_services
 from app.connectors.sources.custom_source import admin_router, problems, router
-from tests.unit.connectors.sources.custom_source.test_problems import ORG, SOURCE, Stores, row
+from tests.unit.connectors.sources.custom_source.test_problems import (
+    ORG,
+    SOURCE,
+    Stores,
+    row,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
