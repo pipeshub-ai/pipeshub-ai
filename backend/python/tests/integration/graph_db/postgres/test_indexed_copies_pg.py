@@ -67,3 +67,13 @@ async def test_very_many_copies_that_do_not_count_hide_none_that_does(pg_provide
         await p.batch_upsert_nodes([*({**r, **does_not_count} for r in records[:-1]), records[-1], {**records[0], "_key": "z", "externalRecordId": "alone"}], "records")
         rows = await p.get_records_by_external_ids(org, ["shared", "alone", "nowhere"], [DRIVE])
     assert sorted((r["id"], r["externalRecordId"], r["connectorName"]) for r in rows) == [("r130", "shared", DRIVE), ("z", "alone", DRIVE)]
+
+
+async def test_an_id_longer_than_any_item_has_is_found_nowhere_and_fails_no_other(pg_provider: PostgresGraphProvider, org_ctx) -> None:
+    p, org = pg_provider, new_org()
+    long = "l" * 2000
+    with org_ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app0", "orgId": org, "type": DRIVE}], "apps")
+        await p.batch_upsert_nodes([{**_records(org, 1, item)[0], "_key": key} for key, item in (("a", "alone"), ("b", long))], "records")
+        rows = await p.get_records_by_external_ids(org, ["alone", long, "x" * 2001], [DRIVE])
+    assert sorted((r["id"], r["externalRecordId"]) for r in rows) == [("a", "alone"), ("b", long)]

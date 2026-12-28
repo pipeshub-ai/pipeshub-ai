@@ -1175,7 +1175,8 @@ class LookupsMixin(PgBase):
         if not ids or not names:
             return []
         org = current_org_id()
-        short, long = [x for x in ids if 0 < len(x) <= 200], [x for x in ids if len(x) > 200]
+        # The function that takes long ids refuses the whole list for one of more than 2000 characters, which no item of a source has.
+        short, long = [x for x in ids if 0 < len(x) <= 200], [x for x in ids if 200 < len(x) <= 2000]
 
         async def go(tx: Tx) -> list[Any]:
             found: list[Any] = []
