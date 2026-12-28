@@ -4,6 +4,7 @@
  * shares, mentions, connector news). This module is pure: kinds, filters, ordering, pause times and cursors.
  */
 import type { NotificationRow } from '../../../libs/repositories/notification/types';
+import { shownNotice } from '../../../libs/utils/shown-notice';
 import {
   firedScheduleOf,
   workflowRefusalOf,
@@ -519,9 +520,10 @@ const clip = (text: string, max: number): string =>
 
 /** A stored notification as an Inbox item. */
 export function noticeItem(
-  row: NotificationRow,
+  stored: NotificationRow,
   muted: ReadonlySet<string>,
 ): InboxItem {
+  const row = shownNotice(stored);
   const kind = noticeKind(row);
   const pointer = noticePointer(kind, row);
   const scheduleId =

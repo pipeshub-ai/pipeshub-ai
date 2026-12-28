@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../helpers/mock-kv-store';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -40,6 +41,8 @@ function store(stored: Record<string, unknown> | null): any {
       .stub()
       .resolves(stored ? `encrypted:${JSON.stringify(stored)}` : null),
     set: sinon.stub().resolves(),
+    // Writes of a stored secret are compare-and-set (updateConfig); this double applies them as a set.
+    compareAndSet: casViaSet(),
   };
 }
 

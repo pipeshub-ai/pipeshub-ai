@@ -8,17 +8,23 @@ than the chunk's budget. ``prlimit`` is not in the product image, and no Python 
 from __future__ import annotations
 
 import asyncio
+import atexit
 import base64
 import contextlib
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
+
+import certifi
 
 from app.connectors.core.base.content_cache.rss_ledger import (
     group_rss_anon,
 )
+from app.utils.web_fetch_proxy import proxy_ca_file
 from harness_core.repos.git_cli import (
     HOUSEKEEPING_OFF,
     config_args,
@@ -31,7 +37,6 @@ from harness_core.repos.git_cli import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
-    from pathlib import Path
 
 SHELL: Final = "/bin/sh"
 _ULIMIT_SCRIPT: Final = 'ulimit -c 0 && ulimit -f "$1" && shift && exec "$@"'
@@ -103,9 +108,47 @@ def fsck_check_args() -> list[str]:
     )
 
 
-def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None = None) -> list[str]:
+# The bundles written by ``_with_public_roots``: the certificates of the server's file -> the file git is given.
+_bundles: dict[bytes, str] = {}
+
+
+def _with_public_roots(ca_file: str) -> str | None:
+    """The server's CA file with the public roots added, as one file: git trusts nothing but the file it is given, so with a
+    file that holds only a private CA it would refuse github.com. None when the server's file cannot be read, so that git
+    keeps its own roots. The server's file as it is when no combined one can be written: it is set for the private host,
+    which would fail without it, and set up as documented it holds the public roots already."""
+    try:
+        own = Path(ca_file).read_bytes()
+    except OSError:
+        return None
+    if (made := _bundles.get(own)) and os.path.exists(made):
+        return made
+    path = None
+    try:
+        public = Path(certifi.where()).read_bytes()
+        fd, path = tempfile.mkstemp(prefix="git-ca-", suffix=".pem")
+        with os.fdopen(fd, "wb") as out:
+            out.write(own + b"\n" + public)
+    except OSError:
+        if path:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        return ca_file
+    atexit.register(Path(path).unlink, missing_ok=True)
+    _bundles[own] = path
+    return path
+
+
+def fetch_config(
+    git_dir: Path, url: str, *, threads: int, ca_file: str | None = None, resolve: Sequence[str] = (),
+) -> list[str]:
     """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
-    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only."""
+    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only. ``resolve``:
+    ``http.curloptResolve`` entries (``host:port:address[,address]``) that hold the connection to checked addresses.
+    ``ca_file``: by default the CA bundle the server is set up with, and the public roots. git's environment is built from nothing, so it is
+    told here, or a host behind a private certificate would answer the API and refuse every fetch."""
+    if not ca_file and (ca_file := proxy_ca_file()) and not os.path.isdir(ca_file):
+        ca_file = _with_public_roots(ca_file)
     pairs = [
         *fetch_config_pairs(),
         ("pack.threads", str(threads)),
@@ -114,7 +157,9 @@ def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None =
         safe_directory(git_dir),
     ]
     if ca_file:
-        pairs.append(("http.sslCAInfo", ca_file))
+        # OpenSSL takes a folder of hashed certificates too; git has a setting of its own for one.
+        pairs.append(("http.sslCAPath" if os.path.isdir(ca_file) else "http.sslCAInfo", ca_file))
+    pairs.extend(("http.curloptResolve", entry) for entry in resolve)
     require_housekeeping_off(pairs)
     return [*config_args(pairs), "-c", f"remote.origin.url={url}"]
 
@@ -135,13 +180,17 @@ def read_config(git_dir: Path) -> list[str]:
     return config_args(pairs)
 
 
-def fetch_env(home: Path, url: str, token: str | None) -> dict[str, str]:
+# The Basic user GitHub takes with an access token; a host that takes another (GitLab: ``oauth2``) says so in its ``GitHost``.
+DEFAULT_BASIC_USER: Final = "x-access-token"
+
+
+def fetch_env(home: Path, url: str, token: str | None, user: str = DEFAULT_BASIC_USER) -> dict[str, str]:
     """The environment of a fetch, built from nothing. The token is one URL-scoped header in the environment: it is on
-    no command line and in no file."""
+    no command line and in no file. ``user`` is the host's Basic user (the token is the password)."""
     env = git_env(home)
     env["GIT_NO_LAZY_FETCH"] = "1"
     if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        basic = base64.b64encode(f"{user}:{token}".encode()).decode()
         env |= {
             "GIT_CONFIG_COUNT": "1",
             "GIT_CONFIG_KEY_0": f"http.{url}.extraHeader",

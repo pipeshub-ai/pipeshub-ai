@@ -9,8 +9,16 @@ import {
   silentHarnessLogger,
 } from '../application/harness-log';
 import { MemoryService } from '../application/memory-service';
+import {
+  MAX_PACKET_KEYS,
+  PACKET_VIA,
+  type MemoryPacketService,
+} from '../application/memory-packet';
 import { AttemptClaims } from '../domain/authority';
-import { HarnessUnauthorizedError } from '../domain/errors';
+import {
+  HarnessUnauthorizedError,
+  HarnessUnavailableError,
+} from '../domain/errors';
 import { HarnessAttemptRequest, logAuthorityRefusal } from './internal-auth';
 import { attemptClaims, transportError } from './internal-controller';
 
@@ -23,7 +31,10 @@ const attempt = {
 
 export const recallMemoriesSchema = z.object({
   params: runParams,
-  query: z.object(attempt).strict(),
+  // Memory v2 F: the after-turn pass reads what the person has, not what may be served, so a failed withdrawal scan
+  // does not cost the turn its proposals. A worker mode, not an authority boundary: both modes give the run's own
+  // person's memories to the attempt's worker-only credential, and the worker gives `known` to no model of the run.
+  query: z.object({ ...attempt, known: z.literal('true').optional() }).strict(),
 });
 
 /** ADR-MEM-03 D3: a run's model looking a memory up in its own words. */
@@ -31,6 +42,18 @@ export const searchMemoriesSchema = z.object({
   params: runParams,
   query: z
     .object({ ...attempt, q: z.string().trim().min(1).max(500) })
+    .strict(),
+});
+
+/** Memory v2 B1: the passages the worker's memory index found for the run's request, to be gated; none: a probe. */
+export const memoryPacketSchema = z.object({
+  params: runParams,
+  body: z
+    .object({
+      ...attempt,
+      contentKeys: z.array(z.string().min(1).max(128)).max(MAX_PACKET_KEYS),
+      via: z.enum(PACKET_VIA).optional(),
+    })
     .strict(),
 });
 
@@ -84,13 +107,33 @@ export class AgentHarnessMemoryController {
     private readonly memories: MemoryService,
     private readonly authority: HarnessAuthority,
     private readonly logger: HarnessLogger = silentHarnessLogger,
+    private readonly packets: MemoryPacketService | null = null,
   ) {}
+
+  /** Memory v2 B1: served only while this Node names `memory_packet` on its claims, which needs the service bound. */
+  packet = this.handle(async (claims, req) => {
+    const { body } = memoryPacketSchema.parse(req);
+    const { contentKeys, via, ...fenced } = body;
+    await this.authority.authorizeAttempt(claims, fenced);
+    if (this.packets === null) {
+      throw new HarnessUnavailableError('The memory packet is not served here');
+    }
+    return this.packets.serve(
+      claims.orgId,
+      claims.runId,
+      contentKeys,
+      via ?? 'push',
+    );
+  });
 
   recall = this.handle(async (claims, req) => {
     const { query } = recallMemoriesSchema.parse(req);
-    await this.authority.authorizeAttempt(claims, query);
+    const { known, ...fenced } = query;
+    await this.authority.authorizeAttempt(claims, fenced);
     const [memories, proposed] = await Promise.all([
-      this.memories.recallForRun(claims.orgId, claims.runId),
+      this.memories.recallForRun(claims.orgId, claims.runId, {
+        known: known !== undefined,
+      }),
       this.memories.proposedInTurn(claims.orgId, claims.runId),
     ]);
     return { memories, proposed };

@@ -6,6 +6,7 @@ import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '..
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { FakePool, pgError } from './fake-pool'
+import { onPlatformEvent } from '../../../src/libs/platform-events'
 import {
   ConnectionLost, DbFenced, DbReadOnly, DbTimeout, DeadlockDetected, FailedTransaction, LockNotAvailable,
   PermissionDenied, PgRuntime, PoolTimeout, WriteIsolationRefused, PrologueFailed, QueryCatalog, SerializationFailure, SessionRoleLeak,
@@ -137,8 +138,25 @@ describe('libs/db unit of work', () => {
       const w = new FakePool()
       await inOrg('o', () => rtFor(w, { fence }).withUow({ write: true }, async () => 1))
       expect((w.prologue.values as unknown[]).slice(8)).to.deep.equal([true, 7])
-      expect(w.prologue.text).to.contain('kernel.assert_store_epoch($10::int)')
+      expect(w.prologue.text).to.contain("kernel.assert_store_epoch('7'::int)")
       expect(() => rtFor(w, { fence: { fn: 'x; DROP TABLE y', epoch: 1 } })).to.throw(UowUsageError)
+    })
+
+    it('shares one message with BEGIN; with a value that is no plain literal both go alone and every value is a parameter', async () => {
+      const fence = { fn: 'kernel.assert_store_epoch', epoch: 7 }
+      const plain = new FakePool()
+      await inOrg('o', () => rtFor(plain, { fence }).withUow({ workMem: '64MB' }, async () => 1))
+      expect(plain.messages).to.have.length(2)
+      expect(plain.messages[0]).to.match(/^BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;\nWITH pre AS/).and.not.contain('$')
+      expect(plain.prologue.values).to.deep.equal(['pipeshub_node', 'o', 'req-1', 'user-o', '15000', '2000', 'auto', '64MB', false, 7])
+      for (const orgId of ["o'); DROP TABLE t; --", "o\\'", 'o\n', 'ö', 'o'.repeat(129)]) {
+        const odd = new FakePool()
+        await inOrg(orgId, () => rtFor(odd, { fence }).withUow({}, async () => 1))
+        expect(odd.messages).to.have.length(3)
+        expect(odd.messages[0]).to.equal('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+        expect(odd.messages[1]).to.contain("set_config('app.org_id', $2, true)").and.contain('($10::int)').and.not.contain(orgId)
+        expect(odd.prologue.values).to.deep.equal(['pipeshub_node', orgId, 'req-1', `user-${orgId}`, '15000', '2000', 'auto', null, false, 7])
+      }
     })
 
     it('maps fence refusals: 25006 -> DbReadOnly, 55P04 -> DbFenced', async () => {
@@ -243,6 +261,28 @@ describe('libs/db unit of work', () => {
       expect(c.v).to.equal(1)
     })
 
+    for (const [name, opts, inSavepoint] of [
+      ['a read unit', {}, false], ['a write unit', { write: true }, false], ['a savepoint', { write: true }, true],
+    ] as const) {
+      it(`a unit that catches a reply timeout still fails, sends nothing more and drops the connection (${name})`, async () => {
+        // node-pg rejects a timed-out query but keeps the connection: a late reply could leave the transaction usable for COMMIT
+        const pool = new FakePool((t) => { if (t.startsWith('/* pipeshub:a.slow')) throw new Error('Query read timeout'); return {} })
+        const e = await inOrg('o', () => rtFor(pool).withUow(opts, async (tx) => {
+          const slow = () => tx.query('/* pipeshub:a.slow */ SELECT 1')
+          try {
+            await (inSavepoint ? tx.savepoint('s', slow) : slow())
+          } catch (x) {
+            if (!(x instanceof ConnectionLost)) throw x  // a body that swallows the loss
+          }
+          return 'ok'
+        })).catch((x) => x)
+        expect(e).to.be.instanceOf(ConnectionLost)
+        const after = pool.calls.slice(pool.calls.findIndex((c) => c.text.startsWith('/* pipeshub:a.slow')) + 1).map((c) => c.text)
+        expect(after).to.deep.equal([])
+        expect(pool.released).to.deep.equal([true])
+      })
+    }
+
     it('destroys the connection when ROLLBACK itself fails', async () => {
       const pool = new FakePool((t) => { if (t === 'ROLLBACK') throw new Error('boom'); if (t.startsWith('/* pipeshub:a.b')) throw pgError('23505'); return {} })
       const e = await inOrg('o', () => rtFor(pool).withUow({}, body({ v: 0 }))).catch((x) => x)
@@ -345,6 +385,7 @@ describe('libs/db unit of work', () => {
         expect(t.filter((x) => probe.test(x))).to.have.length(1)
         expect(t.at(-2)).to.match(probe)
         expect(t.at(-1)).to.equal('COMMIT')
+        expect(w.messages.at(-1)).to.equal("/* pipeshub:kernel.commit_probe */ SELECT 1 / (now()::text = 'T0')::int;\nCOMMIT")
         expect(w.prologue.text).to.contain('now()::text AS ts')
         const r = new FakePool()
         await inOrg('o', () => rtFor(r).withUow({}, async () => 1))
@@ -368,10 +409,14 @@ describe('libs/db unit of work', () => {
         expect(pool.released).to.deep.equal([true])
       })
 
-      it('a probe that fails any other way keeps its own error', async () => {
-        const pool = new FakePool((t) => { if (probe.test(t)) throw pgError('57014'); return {} })
-        const e = await inOrg('o', () => rtFor(pool).withUow({ write: true }, async () => 'ok')).catch((x) => x)
-        expect(e).to.be.instanceOf(DbTimeout)
+      it('a probe or a COMMIT that fails any other way keeps its own error, and the unit is rolled back', async () => {
+        for (const [at, code, cls] of [[probe, '57014', DbTimeout], [/^COMMIT$/, '23505', UniqueConstraintError]] as const) {
+          const pool = new FakePool((t) => { if (at.test(t)) throw pgError(code); return {} })
+          const e = await inOrg('o', () => rtFor(pool).withUow({ write: true }, async () => 'ok')).catch((x) => x)
+          expect(e).to.be.instanceOf(cls)
+          expect(texts(pool).at(-1)).to.equal('ROLLBACK')
+          expect(pool.released).to.deep.equal([undefined])
+        }
       })
 
       it('an idle connection after a statement (the server left the transaction) stops the unit at once and is discarded', async () => {
@@ -403,6 +448,20 @@ describe('libs/db unit of work', () => {
         'SAVEPOINT s1', 'RELEASE SAVEPOINT s1', 'SAVEPOINT s2', 'ROLLBACK TO SAVEPOINT s2', 'RELEASE SAVEPOINT s2',
         'SAVEPOINT s3', 'RELEASE SAVEPOINT s3',
       ])
+    })
+
+    it('announces the pool size when a connection is handed out, for a pool that has counts', async () => {
+      const sampled: unknown[] = []
+      const off = onPlatformEvent('db.pool.sampled', (payload) => { sampled.push(payload) })
+      try {
+        await inOrg('o', () => rtFor(new FakePool()).withUow({}, async () => 1))
+        expect(sampled).to.deep.equal([])
+        const pool = Object.assign(new FakePool(), { totalCount: 7, idleCount: 2, waitingCount: 1 })
+        await inOrg('o', () => rtFor(pool).withUow({}, async () => 1))
+        expect(sampled).to.deep.equal([{ total: 7, idle: 2, waiting: 1 }])
+      } finally {
+        off()
+      }
     })
 
     it('refuses a unit started inside a unit, whatever the org, before taking a connection', async () => {

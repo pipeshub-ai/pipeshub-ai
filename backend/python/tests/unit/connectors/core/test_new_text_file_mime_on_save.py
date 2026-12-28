@@ -1,5 +1,5 @@
-"""Every connector's new .log/.cfg is saved under its own mime, whatever mime the connector sent
-(a desktop stamp, a guess_type text/plain, octet-stream), so it is read as capped text; a row
+"""Every connector's new .log/.cfg/.eml is saved under its own mime, whatever mime the connector sent
+(a desktop stamp, a guess_type text/plain, octet-stream), so its own reader reads it; a row
 already stored as text/plain keeps it."""
 from __future__ import annotations
 
@@ -16,14 +16,14 @@ from tests.unit.connectors.core.test_data_source_entities_processor import (
     _make_tx_store,
 )
 
-_OWN = {"log": "text/x-log", "cfg": "text/x-cfg"}
+_OWN = {"log": "text/x-log", "cfg": "text/x-cfg", "eml": "message/rfc822"}
 
 
 def _stored(tx_store: AsyncMock) -> list[object]:
     return [r for c in tx_store.batch_upsert_records.await_args_list for r in c.args[0]]
 
 
-@pytest.mark.parametrize("ext", ["log", "cfg"])
+@pytest.mark.parametrize("ext", sorted(_OWN))
 @pytest.mark.parametrize("sent", ["text/plain", "application/octet-stream", MimeTypes.UNKNOWN.value, "TEXT/PLAIN"])
 async def test_a_new_file_is_saved_under_its_own_mime(ext: str, sent: str) -> None:
     proc, tx_store = _make_processor(), _make_tx_store()
@@ -32,7 +32,7 @@ async def test_a_new_file_is_saved_under_its_own_mime(ext: str, sent: str) -> No
     assert [r.mime_type for r in _stored(tx_store)] == [_OWN[ext]]
 
 
-@pytest.mark.parametrize("ext", ["log", "cfg"])
+@pytest.mark.parametrize("ext", sorted(_OWN))
 async def test_a_row_stored_as_text_plain_keeps_it_on_the_next_sync(ext: str) -> None:
     proc, tx_store = _make_processor(), _make_tx_store()
     stored = _make_record(record_name=f"server.{ext}", mime_type="text/plain")
@@ -62,7 +62,7 @@ def test_the_shared_rule() -> None:
     assert file_types.stored_mime_for_new_file("text/plain", None) == "text/plain"
 
 
-@pytest.mark.parametrize("ext", ["log", "cfg"])
+@pytest.mark.parametrize("ext", sorted(_OWN))
 @pytest.mark.parametrize("sent", ["text/plain", "application/octet-stream"])
 async def test_a_row_saved_under_its_own_mime_keeps_it_when_the_connector_resends_text_plain(
     ext: str, sent: str
@@ -100,7 +100,7 @@ def test_the_move_path_keeps_the_mime_a_row_already_has() -> None:
     assert new.mime_type == "text/x-log"
 
 
-@pytest.mark.parametrize("ext", ["log", "cfg"])
+@pytest.mark.parametrize("ext", sorted(_OWN))
 @pytest.mark.parametrize("stored", ["application/octet-stream", None])
 def test_a_row_stored_before_without_its_own_mime_keeps_what_its_connector_sends(ext: str, stored: str | None) -> None:
     """Such a row was not indexed (unsupported); an ordinary sync must not re-queue it by changing

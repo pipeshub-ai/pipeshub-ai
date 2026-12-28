@@ -50,12 +50,15 @@ class Behaviour:
 
     note_bumps_issue: bool = True          # a new, edited or deleted comment moves updated_at
     compare_detects_renames: bool = True   # compare reports exact-content moves as renamed_file
+    graphql_folder_entry_latin1: bool = False  # a folder's own entry spells its invalid byte as Latin-1 while its children's paths drop it (seen on gitlab.com)
+    compare_detects_edited_renames: bool = False  # compare also reports a moved file whose content changed a little as renamed_file
     compare_max_files: int = 1000          # beyond this the compare answers overflow=true
     issues_keyset: bool = True             # GitLab >= 18.3: pagination=keyset on project issues
     members_expose_public_email: bool = True  # UserBasic carries public_email (current GitLab)
     graphql_tree_page_size: int = 100
     x_total_cap: int = 10000               # above this GitLab omits x-total / x-total-pages
     rate_limit_per_minute: int | None = None  # gitlab.com: 2000 authenticated requests/min
+    graphql_empty_tree: bool = False       # GraphQL answers an empty tree while REST still lists the files
 
 
 class Clock:
@@ -228,12 +231,15 @@ class Project:
     deleted: bool = False
     issues_enabled: bool = True
     merge_requests_enabled: bool = True
+    repository_enabled: bool = True
     members: dict[int, Membership] = field(default_factory=dict)
     shared_with: dict[int, int] = field(default_factory=dict)  # invited group id -> max level
     issues: dict[int, Issue] = field(default_factory=dict)
     mrs: dict[int, MergeRequest] = field(default_factory=dict)
     commits: dict[str, Commit] = field(default_factory=dict)
     branches: dict[str, str] = field(default_factory=dict)
+    tags: dict[str, str] = field(default_factory=dict)  # tags: name -> the commit they point at
+    tag_objects: dict[str, str] = field(default_factory=dict)  # annotated tags only: name -> the id of the tag object (never a commit id)
     uploads: dict[tuple[str, str], bytes] = field(default_factory=dict)
     old_paths: list[str] = field(default_factory=list)  # redirect routes after a rename or transfer
     milestones: dict[int, Milestone] = field(default_factory=dict)
@@ -242,6 +248,18 @@ class Project:
     def path_with_namespace(self) -> str:
         ns = self.namespace.full_path if isinstance(self.namespace, Group) else self.namespace.username
         return f"{ns}/{self.path}"
+
+    @property
+    def merge_requests_on(self) -> bool:
+        """GitLab turns merge requests off with the repository (``ProjectFeature``: the features that need
+        the repository are forced to ``disabled`` when it is)."""
+        return self.merge_requests_enabled and self.repository_enabled
+
+    def feature_levels(self) -> dict[str, str]:
+        on = {True: "enabled", False: "disabled"}
+        return {"repository_access_level": on[self.repository_enabled],
+                "issues_access_level": on[self.issues_enabled],
+                "merge_requests_access_level": on[self.merge_requests_on]}
 
     def head(self) -> Commit | None:
         sha = self.branches.get(self.default_branch)
@@ -299,8 +317,12 @@ class World:
         self.gaps: list[str] = []
         self.sync_token: Token | None = None
         self.minute_counts: dict[tuple[str, int], int] = {}
+        # Simulated-clock time (``clock.t``) until which every authenticated request is refused: the account's quota is spent.
+        self.quota_spent_until: float = 0.0
         self.bytes_sent: dict[str, int] = {}  # upload "secret/filename" -> bytes the client actually read
         self.base_url = ""  # set by the server once it listens
+        # With a mirror attached every commit is also made in a real bare repository, and its sha is the real one.
+        self.git_mirror: Any = None
 
     # ------------------------------------------------------------------ building
 
@@ -351,10 +373,15 @@ class World:
             else:
                 tree[path] = content.encode() if isinstance(content, str) else content
         t = self.clock.tick()
-        sha = hashlib.sha1(f"{p.id}:{t}:{message}:{sorted(tree.items())!r}".encode()).hexdigest()
+        if self.git_mirror is not None:
+            sha = self.git_mirror.commit(p, tree, parent_sha, t, message)
+        else:
+            sha = hashlib.sha1(f"{p.id}:{t}:{message}:{sorted(tree.items())!r}".encode()).hexdigest()
         c = Commit(sha, tree, [parent_sha] if parent_sha else [], t, message)
         p.commits[sha] = c
         p.branches[branch] = sha
+        if self.git_mirror is not None:
+            self.git_mirror.point(p, branch, sha)
         return c
 
     def add_branch(self, p: Project, name: str, *, ref: str | None = None) -> str:
@@ -364,7 +391,27 @@ class World:
         sha = p.branches.get(ref, ref)
         assert sha in p.commits, f"no branch or commit {ref!r}"
         p.branches[name] = sha
+        if self.git_mirror is not None:
+            self.git_mirror.point(p, name, sha)
         return sha
+
+    def add_tag(self, p: Project, name: str, *, ref: str | None = None, annotated: bool = False) -> str:
+        """A tag at ``ref`` (a branch, a tag or a commit; the default branch's head when None), as a push of a tag makes one. Its commit.
+        Pointing an existing name elsewhere is a tag moved by a forced push. An ``annotated`` tag is a tag object of its own: GitLab names that
+        object as the tag's ``target`` and the commit it peels to as the tag's ``commit``."""
+        ref = ref or p.default_branch
+        sha = p.branches.get(ref) or p.tags.get(ref) or ref
+        assert sha in p.commits, f"no branch, tag or commit {ref!r}"
+        p.tags[name] = sha
+        if annotated:
+            p.tag_objects[name] = hashlib.sha1(f"tag {name} {sha} {len(p.tag_objects)}".encode()).hexdigest()
+        else:
+            p.tag_objects.pop(name, None)
+        return sha
+
+    def delete_tag(self, p: Project, name: str) -> None:
+        p.tags.pop(name, None)
+        p.tag_objects.pop(name, None)
 
     def add_issue(self, p: Project, title: str, *, author: User, description: str = "", **kw: Any) -> Issue:  # noqa: ANN401
         t = self.clock.tick()
@@ -534,14 +581,14 @@ class World:
     def can_read_code(self, u: User | None, p: Project) -> bool:
         """Repository and merge requests: Reporter+ on a private project; any reader of a
         public or internal project."""
-        if not self.can_read_project(u, p):
+        if not p.repository_enabled or not self.can_read_project(u, p):
             return False
         if p.visibility in ("public", "internal"):
             return True
         return bool(u and (u.is_admin or u.is_auditor)) or self.access_level(u, p) >= REPORTER
 
     def can_read_mr(self, u: User | None, mr: MergeRequest) -> bool:
-        return not mr.deleted and mr.project.merge_requests_enabled and self.can_read_code(u, mr.project)
+        return not mr.deleted and mr.project.merge_requests_on and self.can_read_code(u, mr.project)
 
     def visible_groups(self, u: User) -> list[Group]:
         out = []

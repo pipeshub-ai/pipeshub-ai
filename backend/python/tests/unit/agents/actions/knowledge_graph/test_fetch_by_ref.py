@@ -503,6 +503,18 @@ class TestARepeatedWholeRead:
         assert first != REPEAT_WHOLE_READ_NOTE and 0 in _shown(first, "b")
         structured.coroutine.assert_awaited_once()
 
+    async def test_only_a_read_from_the_first_section_to_the_last_is_a_whole_read(self) -> None:
+        # A continuation that reaches the end finishes the record, but it skipped what came before its offset.
+        from app.agents.agent_loop.private_turn import WHOLE_RECORD_READS_STATE_KEY
+
+        context = _private_context(retrieval_service=_hits("c", [0]))
+        record = _text_record("c", 3, 40)
+        await self._read(context, [record], ["rec-c"], whole_record=True, start_block=2, start_block_sent=True)
+        assert "rec-c" in context.tool_state["full_records_fetched"]
+        assert "rec-c" not in context.tool_state.get(WHOLE_RECORD_READS_STATE_KEY, set())
+        await self._read(context, [record], ["rec-c"], whole_record=True, start_block=0, start_block_sent=True)
+        assert "rec-c" in context.tool_state[WHOLE_RECORD_READS_STATE_KEY]
+
     async def test_a_record_not_read_whole_yet_is_still_read(self) -> None:
         context = _private_context(retrieval_service=_hits("b", [5]))
         records = [_text_record("b", 400, 400), _text_record("c", 3, 40)]
@@ -631,3 +643,58 @@ class TestARefOfThisTurnsAttachment:
         context, ref = self._context(current=False)
         assert record_ids_for_refs(context, [ref]) == ([], [ref])
         assert ref not in shown_record_ids(context)
+
+
+def test_the_partial_note_names_the_document_it_counts_and_escapes_its_title() -> None:
+    from types import SimpleNamespace
+
+    from app.agents.agent_loop.private_turn import (
+        note_partial_coverage,
+        partial_answer_note,
+    )
+
+    context = SimpleNamespace(tool_state={})
+    note_partial_coverage(context, 4, 245, "Asana - SOC 3 Report_v2 [final].pdf")
+    note = partial_answer_note(context)
+    assert note.startswith(PARTIAL_ANSWER_NOTE)
+    assert "(4 of 245 sections of “Asana - SOC 3 Report\\_v2 \\[final\\].pdf”)" in note
+    note_partial_coverage(context, 4, 245)
+    assert "(4 of 245 sections)." in partial_answer_note(context)  # no title known: the counted note as before
+
+
+def test_the_partial_note_keeps_a_title_with_line_breaks_on_one_line() -> None:
+    from types import SimpleNamespace
+
+    from app.agents.agent_loop.private_turn import (
+        note_partial_coverage,
+        partial_answer_note,
+    )
+
+    context = SimpleNamespace(tool_state={})
+    note_partial_coverage(context, 2, 4, "Plan\n\n# heading")
+    note = partial_answer_note(context)
+    assert "\n" not in note
+    assert "(2 of 4 sections of “Plan # heading”)" in note
+
+
+def test_the_partial_note_drops_a_count_whose_record_was_read_whole_since() -> None:
+    # Prefetch counted Plan at 2 of 40; the model then read Plan whole while Report stays partial: the note is still
+    # due, but it must not say Plan was read in part.
+    from types import SimpleNamespace
+
+    from app.agents.agent_loop.private_turn import (
+        WHOLE_RECORD_READS_STATE_KEY,
+        note_partial_coverage,
+        partial_answer_note,
+    )
+
+    context = SimpleNamespace(tool_state={})
+    note_partial_coverage(context, 2, 40, "Plan", "plan-id")
+    assert "(2 of 40 sections of “Plan”)" in partial_answer_note(context)
+    # A continuation that reached the end (sections 39 to 40) is not a whole read: the count stays.
+    context.tool_state["full_records_fetched"] = {"plan-id"}
+    assert "(2 of 40 sections of “Plan”)" in partial_answer_note(context)
+    context.tool_state[WHOLE_RECORD_READS_STATE_KEY] = {"plan-id"}
+    note = partial_answer_note(context)
+    assert note.startswith(PARTIAL_ANSWER_NOTE)
+    assert "sections" not in note and "Plan" not in note

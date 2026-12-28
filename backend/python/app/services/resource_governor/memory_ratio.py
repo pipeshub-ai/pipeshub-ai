@@ -8,9 +8,7 @@ close to the sample interval), and the headroom left looks bigger than it is. So
 * ``observed_ratio`` reads the ratio over the records already held at the previous sample while they make up enough of
   the reservation, and over every record otherwise. It never returns less than ``PRIOR_RATIO`` and never "unknown":
   with nothing to read (nothing held, or nothing landed) the answer is the prior.
-* ``unlanded_reserve`` is the memory the records admitted since the last sample may still allocate, at that ratio. It is
-  never zero for a record whose declared size is not already held by the caller: a caller with no ledger (``declared_held``
-  False) gets ``declared x ratio`` per record, a caller whose ledger already holds the declared part gets the excess.
+* The memory admitted records have yet to add is not computed here: ``committed_memory`` keeps it, one reservation per record.
 
 ``PRIOR_RATIO`` is 1.0: a record is assumed to use what it declares until memory says otherwise, which is also what the
 free-memory form before the reservation charged for it. A caller must not treat "unknown" as "owes nothing"; the prior is
@@ -49,12 +47,26 @@ def observed_ratio(memory_above_idle: float, declared_in_use: float, declared_un
     return PRIOR_RATIO if read is None else max(PRIOR_RATIO, read)
 
 
-def unlanded_reserve(declared_unlanded: float, ratio: float | None, *, declared_held: bool) -> float:
-    """Memory records admitted since the last sample may still allocate, at *ratio* (``None`` = the prior).
+class RatioTracker:
+    """The state of one learned memory ratio: how it rises and how it falls, never outside its bounds.
 
-    *declared_held* says whether the caller's ledger already counts these records' declared size (a reservation
-    ledger does; a headroom read straight from the working set does not). Held: only the excess over the declared
-    size is owed. Not held: the whole ``declared x ratio``, which is never zero for a record."""
-    effective = PRIOR_RATIO if ratio is None else max(PRIOR_RATIO, ratio)
-    owed = declared_unlanded * (effective - 1.0 if declared_held else effective)
-    return max(0.0, owed)
+    ``observed_ratio`` reads a ratio off the memory; a tracker keeps what an owner has learned from those readings. It rises at once
+    (``raise_to``), falls a share of the way towards a lower reading (``lower_towards``), or relaxes towards the prior by a fixed
+    decay when nothing contradicts it (``update_decaying``). Two owners have one each (the committed-memory ledger and the record
+    tick's reader): they read the same function and keep their own history.
+    """
+
+    def __init__(self, prior: float, *, low: float = PRIOR_RATIO, high: float = float("inf")) -> None:
+        self._prior, self._low, self._high = prior, low, high
+        self.value = min(high, max(low, prior))
+
+    def raise_to(self, seen: float) -> None:
+        self.value = min(self._high, max(self.value, seen))
+
+    def lower_towards(self, seen: float, share: float = 0.5) -> None:
+        if seen < self.value:
+            self.value = max(self._low, self.value - (self.value - seen) * share)
+
+    def update_decaying(self, seen: float, decay: float) -> None:
+        """``max(seen, prior + (value - prior) x decay)``: the reader's rule, a ratio above the prior falls back by ``decay`` a sample."""
+        self.value = min(self._high, max(self._low, seen, self._prior + (self.value - self._prior) * decay))

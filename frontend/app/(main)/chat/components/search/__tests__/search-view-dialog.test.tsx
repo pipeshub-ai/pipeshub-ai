@@ -116,17 +116,19 @@ describe('ChatSearch dialog', () => {
 
   it('a failed load shows the approved sentence, never the transport message', async () => {
     api.fetchConversations.mockRejectedValue(new Error('Request failed with status code 500'));
-    useToastStore.setState({ toasts: [] } as never);
     render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: 'opener' }));
-    await screen.findByRole('dialog', { name: en.nav.searchChats });
-    await waitFor(() => {
-      const toasts = (useToastStore.getState() as { toasts: { description?: string }[] }).toasts;
-      expect(toasts.map((x) => x.description)).toContain(en.nav.loadChatsFailed);
-    });
+    const input = await screen.findByRole('textbox', { name: en.nav.searchChats });
+    expect((await screen.findByRole('alert')).textContent).toBe(en.nav.loadChatsFailed);
+    expect(screen.queryByText(en.chat.noChatsYet)).toBeNull();
+
+    // A search that failed found nothing out: it must not say there are no results.
+    fireEvent.change(input, { target: { value: 'budget' } });
+    expect((await screen.findByText(en.nav.searchChatsFailed)).getAttribute('role')).toBe('alert');
+    expect(screen.queryByText(en.message.noResults)).toBeNull();
   });
 
-  it('asks for both lists without the shared error toast (it shows its own)', async () => {
+  it('asks for both lists without the shared error toast (it says so in the list)', async () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: 'opener' }));
     await screen.findByRole('dialog', { name: en.nav.searchChats });

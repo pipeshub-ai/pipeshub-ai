@@ -246,3 +246,98 @@ def test_all_role_without_a_delay_says_nothing(tmp_path: pathlib.Path) -> None:
     delay, log = _spawn_parsing_delay(tmp_path, None, None)
     assert delay == "0"
     assert "is ignored" not in log
+
+
+def _preload_seen(tmp_path: pathlib.Path, env: dict[str, str]) -> list[str]:
+    """The ``DOCLING_PRELOAD_MODELS`` value each started Python module saw (``-`` when unset)."""
+    app = tmp_path / "app"
+    (app / "python").mkdir(parents=True)
+    (app / "backend").mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    stub = bin_dir / "python"
+    stub.write_text(
+        f'#!/bin/bash\ncase "$*" in *app.capacity*) exit 0 ;; esac\n'
+        f'echo "$* preload=${{DOCLING_PRELOAD_MODELS:--}}" >> {calls}\nexec sleep 60\n'
+    )
+    stub.chmod(0o755)
+    node = bin_dir / "node"
+    node.write_text(f'#!/bin/bash\necho "node $* preload=${{DOCLING_PRELOAD_MODELS:--}}" >> {calls}\nexec sleep 60\n')
+    node.chmod(0o755)
+    curl = bin_dir / "curl"
+    curl.write_text("#!/bin/bash\nexit 0\n")
+    curl.chmod(0o755)
+    script = tmp_path / "process_monitor.sh"
+    script.write_text(SCRIPT.read_text().replace("/app/", f"{app}/"))
+    proc = subprocess.Popen(
+        ["bash", str(script)],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "CHECK_INTERVAL": "1", "STARTUP_POLL_SECONDS": "1", **env},
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    time.sleep(4)
+    if proc.poll() is None:
+        proc.terminate()
+    proc.communicate(timeout=20)
+    return [line for line in calls.read_text().splitlines() if "app.docling_main" in line] if calls.exists() else []
+
+
+def test_the_parsing_role_preloads_docling_models(tmp_path: pathlib.Path) -> None:
+    seen = _preload_seen(tmp_path, {"PIPESHUB_ROLE": "parsing"})
+    assert seen and all(line.endswith("preload=true") for line in seen), seen
+
+
+def test_an_explicit_false_is_kept_in_the_parsing_role(tmp_path: pathlib.Path) -> None:
+    seen = _preload_seen(tmp_path, {"PIPESHUB_ROLE": "parsing", "DOCLING_PRELOAD_MODELS": "false"})
+    assert seen and all(line.endswith("preload=false") for line in seen), seen
+
+
+def test_the_full_application_leaves_the_preload_off() -> None:
+    text = SCRIPT.read_text()
+    assert text.count("DOCLING_PRELOAD_MODELS") == 2
+    assert 'export LOCAL_DOCLING_RECYCLED="${LOCAL_DOCLING_RECYCLED:-true}"' in text  # the comment-free export line and its default, nowhere else
+    role = text[text.index("run_parsing_role() {"):text.index("case \"$PIPESHUB_ROLE\" in")]
+    assert 'export DOCLING_PRELOAD_MODELS="${DOCLING_PRELOAD_MODELS:-true}"' in role
+
+
+def _run_with_store_check(tmp_path: pathlib.Path, check_exit: int, env: dict[str, str]) -> tuple[int, list[str], str]:
+    """The monitor up to its first setting, where a store check that exits ``check_exit`` has run or stopped it."""
+    app = tmp_path / "app"
+    (app / "backend" / "dist" / "scripts").mkdir(parents=True)
+    (app / "backend" / "dist" / "scripts" / "store-record.js").write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    for name, body in (("node", f'echo "node $*" >> {calls}; exit {check_exit}'), ("timeout", 'shift; exec "$@"')):
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    preamble, first_setting, _ = SCRIPT.read_text().partition("\nCHECK_INTERVAL=")
+    assert first_setting
+    script = tmp_path / "process_monitor.sh"
+    script.write_text(preamble.replace("/app/", f"{app}/") + "\necho went-on\n")
+    done = subprocess.run(
+        ["bash", str(script)], env={"PATH": f"{bin_dir}:/usr/bin:/bin", **env},
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    return done.returncode, calls.read_text().splitlines() if calls.exists() else [], done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(("check_exit", "code", "goes_on"), [(0, 0, True), (78, 78, False), (1, 0, True), (124, 0, True)])
+def test_only_a_refused_store_check_stops_the_start(
+    tmp_path: pathlib.Path, check_exit: int, code: int, goes_on: bool
+) -> None:
+    got, calls, out = _run_with_store_check(tmp_path, check_exit, {})
+    assert (got, "went-on" in out) == (code, goes_on), out
+    assert calls == ["node dist/scripts/store-record.js check"]
+    assert ("could not be checked" in out) == (check_exit in (1, 124)), out
+
+
+def test_the_parsing_role_does_not_check_the_stores(tmp_path: pathlib.Path) -> None:
+    code, calls, out = _run_with_store_check(tmp_path, 78, {"PIPESHUB_ROLE": "parsing"})
+    assert (code, calls) == (0, []), out
+
+
+def test_the_store_check_comes_before_any_service() -> None:
+    preamble = SCRIPT.read_text().partition("store-record.js check")[0]
+    assert "python -m" not in preamble and "node dist/index.js" not in preamble
+    assert (SCRIPT.parents[1] / "backend/nodejs/apps/src/scripts/store-record.ts").is_file()

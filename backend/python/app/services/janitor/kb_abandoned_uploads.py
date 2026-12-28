@@ -22,6 +22,7 @@ from app.core.org_context import for_org
 from app.services.janitor.settings import HOUR_MS
 from app.services.janitor.task import BatchResult, JanitorContext
 from app.services.storage_documents import StorageDocuments
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -92,7 +93,7 @@ class KbAbandonedUploads:
                     raise
                 ctx.logger.warning(
                     "janitor %s: org %s failed %d times; skipping it until its attempts reset: %s",
-                    self.name, org_id, ctx.attempts.max_attempts, exc,
+                    self.name, org_id, ctx.attempts.max_attempts, error_text(exc),
                 )
                 return self._moved_on(BatchResult(failed=1), checked, next_org)
             ctx.attempts.ok(item)
@@ -106,7 +107,7 @@ class KbAbandonedUploads:
                 except Exception as exc:
                     ctx.logger.warning(
                         "janitor %s: could not read which of %d upload(s) of org %s are linked; nothing removed: %s",
-                        self.name, len(ids), org_id, exc,
+                        self.name, len(ids), org_id, error_text(exc),
                     )
                     return BatchResult(processed=len(ids), failed=len(ids))
                 unlinked = [d for d in ids if d not in linked]
@@ -153,7 +154,7 @@ class KbAbandonedUploads:
         except Exception as exc:
             ctx.logger.warning(
                 "janitor %s: could not publish the removal of %d upload(s) of org %s: %s",
-                self.name, len(document_ids), org_id, exc,
+                self.name, len(document_ids), org_id, error_text(exc),
             )
             return False
         if not all(results):

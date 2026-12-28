@@ -27,8 +27,16 @@ def _subclasses(cls: type) -> set[type]:
     return found
 
 
+def _declaring(cls: type) -> type:
+    """The class whose declared filters ``cls`` uses: itself, or the connector it extends when it declares none."""
+    return next((c for c in cls.__mro__ if vars(c).get("_connector_metadata") is not None), cls)
+
+
 def _scoped_connectors() -> list[type]:
-    """Every connector the product can construct, and every connector class in the app, that has the folder-ID scope."""
+    """Every connector the product can construct, and every connector class in the app, that has the folder-ID scope.
+
+    A subclass that declares no filters of its own offers its parent's, so it is counted as its parent.
+    """
     registered = {
         *getattr(ConnectorFactory, "_connector_registry", {}).values(),
         *getattr(ConnectorFactory, "_beta_connector_definitions", {}).values(),
@@ -38,7 +46,7 @@ def _scoped_connectors() -> list[type]:
         cls for cls in _subclasses(FolderIdScoped)
         if cls.__module__.startswith("app.") and getattr(cls, "_connector_metadata", None) is not None
     }
-    return sorted(scoped, key=lambda cls: f"{cls.__module__}.{cls.__qualname__}")
+    return sorted({_declaring(cls) for cls in scoped}, key=lambda cls: f"{cls.__module__}.{cls.__qualname__}")
 
 
 def _offered(cls: type) -> set[str] | None:
@@ -57,10 +65,12 @@ def _offering() -> dict[str, set[str] | None]:
     return {f"{cls.__module__}.{cls.__qualname__}": _offered(cls) for cls in _scoped_connectors()}
 
 
-# The connectors that offer In on their folder filter. Box locates a chosen folder by reading it as its owner, and
-# SharePoint by reading it at the source; a new one must locate its scope each run before it offers In.
+# The connectors that offer In on their folder filter. Box locates a chosen folder by reading it as its owner, Box
+# Personal as the signed-in user, and SharePoint by reading it at the source; a new one must locate its scope each run
+# before it offers In.
 OFFER_INCLUDE = {
     "app.connectors.sources.box.connector.BoxConnector",
+    "app.connectors.sources.box_personal.connector.BoxPersonalConnector",
     "app.connectors.sources.microsoft.sharepoint_online.connector.SharePointConnector",
 }
 
@@ -114,6 +124,22 @@ def test_a_connector_that_offers_include_or_no_folder_filter_is_caught_registere
 
     assert offering[f"{registered.__module__}.{registered.__qualname__}"] == {FilterOperator.IN, FilterOperator.NOT_IN}
     assert offering[f"{in_the_app.__module__}.{in_the_app.__qualname__}"] is None
+
+
+def test_a_subclass_counts_as_its_parent_until_it_declares_filters_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = _probe(_folders(allowed_operators=[FilterOperator.NOT_IN]))
+
+    class Extended(parent):
+        pass
+
+    monkeypatch.setitem(ConnectorFactory._connector_registry, "folder-scope-guard-probe", Extended)
+    name, own = (f"{cls.__module__}.{cls.__qualname__}" for cls in (parent, Extended))
+
+    assert _offering()[name] == {FilterOperator.NOT_IN}
+    assert own not in _offering()
+
+    Extended._connector_metadata = _probe(_folders())._connector_metadata
+    assert _offering()[own] == {FilterOperator.IN, FilterOperator.NOT_IN}
 
 
 def test_the_guard_walks_the_registry_the_product_reads() -> None:

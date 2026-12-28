@@ -38,6 +38,7 @@ from app.services.messaging.scheduling.interface import (
 from app.services.messaging.scheduling.key_extractors import CompositeKeyExtractor
 from app.services.messaging.scheduling.slot_share import SlotShare
 from tests.support import record_consumer_world as world
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -805,6 +806,32 @@ def test_the_bundle_is_ignored_when_the_operator_chose_the_key_fields(kind: str)
     )
     assert consumer._fairness is None
     assert topics_of(consumer, kind) == ["record-events"]
+
+
+@pytest.mark.parametrize("kind", ["kafka", "redis"])
+def test_the_bundle_is_kept_when_the_operator_adds_key_levels_below_the_connector(kind: str) -> None:
+    below = (*KEY_FIELDS, "fileId")
+    fairness = IndexingFairness(
+        key_fields=below, key_extractor=CompositeKeyExtractor(fields=below), extra_topics=("extra-events",),
+    )
+    consumer = make(kind, fairness, fair_scheduler_config=FairSchedulerConfig(enabled=True, key_fields=below))
+    assert consumer._fairness is not None
+    assert "extra-events" in topics_of(consumer, kind)
+    assert consumer.fair_scheduler_config.key_fields == below
+
+
+@pytest.mark.parametrize("kind", ["kafka", "redis"])
+def test_the_bundle_is_refused_when_its_key_drops_a_level_the_operator_set(kind: str, caplog: pytest.LogCaptureFixture) -> None:
+    logging.disable(logging.NOTSET)
+    caplog.set_level(logging.WARNING)
+    consumer = make(
+        kind, bundle(extra_topics=("extra-events",)),
+        fair_scheduler_config=FairSchedulerConfig(enabled=True, key_fields=(*KEY_FIELDS, "fileId")),
+    )
+    assert consumer._fairness is None
+    assert topics_of(consumer, kind) == ["record-events"]
+    assert consumer.fair_scheduler_config.key_fields == (*KEY_FIELDS, "fileId"), "the operator's key is kept"
+    logged_line(caplog.records, logging.WARNING, "drop levels of the configured key fields")
 
 
 @pytest.mark.parametrize("kind", ["kafka", "redis", "pg"])

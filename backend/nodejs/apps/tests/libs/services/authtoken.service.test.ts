@@ -17,11 +17,6 @@ describe('AuthTokenService', () => {
   const jwtSecret = 'test-jwt-secret-for-authtoken-tests!';
   const scopedJwtSecret = 'test-scoped-jwt-secret-for-tests!';
 
-  before(() => {
-    // Ensure Logger singleton exists
-    Logger.getInstance({ service: 'test', level: 'error' });
-  });
-
   beforeEach(() => {
     service = new AuthTokenService(jwtSecret, scopedJwtSecret);
   });

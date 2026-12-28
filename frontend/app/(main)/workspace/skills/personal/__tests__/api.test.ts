@@ -626,6 +626,14 @@ describe('SkillsApi', () => {
       });
     });
 
+    it('reads the reason of a file refusal, which names the file', () => {
+      const detail = { message: 'assets/a.bin: Only text files can be added to a skill.', path: 'assets/a.bin' };
+      expect(skillRequestFailure({ response: { status: 415, data: { detail } } })).toEqual({
+        status: 415,
+        detail: 'assets/a.bin: Only text files can be added to a skill.',
+      });
+    });
+
     it('has no words for a plain error or nothing', () => {
       expect(skillRequestFailure(new Error('boom'))).toEqual({ status: undefined, detail: undefined });
       expect(skillRequestFailure(undefined)).toEqual({});

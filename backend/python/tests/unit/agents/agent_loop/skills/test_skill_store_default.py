@@ -110,6 +110,7 @@ class TestAnAgentsSkills:
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: docs.get(key))
         graph.batch_create_edges = AsyncMock(return_value=True)
+        graph.get_user_team_roles = AsyncMock(return_value=[])
         return graph
 
     async def test_the_builder_links_what_the_store_lets_the_editor_see(self) -> None:

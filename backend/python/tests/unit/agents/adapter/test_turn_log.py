@@ -73,6 +73,19 @@ class TestLevels:
         [record] = _end_lines(caplog)
         assert record.levelno == level
 
+    @pytest.mark.parametrize(("stop_reason", "outcome"), [
+        ("error", "failure"), ("done", None), ("cancelled", None), ("max_turns", None),
+    ])
+    def test_an_error_end_is_a_failure_whatever_its_level(
+        self, caplog: pytest.LogCaptureFixture, stop_reason: str, outcome: str | None,
+    ) -> None:
+        # A WARN line's outcome would otherwise default to success.
+        with caplog.at_level(logging.DEBUG, logger=_LOG.name):
+            log_turn_end(_LOG, stop_reason, error_class="bad_request")
+
+        [record] = _end_lines(caplog)
+        assert getattr(record, "outcome", None) == outcome
+
     def test_a_crash_is_one_failure_line_then_an_info_end(self, caplog: pytest.LogCaptureFixture) -> None:
         try:
             raise KeyError("missing")
@@ -104,7 +117,8 @@ class TestEnd:
         assert fields == {
             "run_id": "run-1", "model": "gpt-4", "mode": "quick", "turns": 0, "tool_calls": 1,
             "tool_errors": 0, "llm_calls": 2, "tokens_in": 105, "tokens_out": 11,
-            "cache_read_tokens": 60, "end_event": "agent_complete", "stop_reason": "done",
+            "cache_read_tokens": 60, "cache_write_tokens": 0, "cache_write_1h_tokens": 0,
+            "end_event": "agent_complete", "stop_reason": "done",
         }
 
     def test_a_failed_result_carries_its_class_and_the_clients_code(self, caplog: pytest.LogCaptureFixture) -> None:

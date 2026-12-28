@@ -7,6 +7,7 @@ import {
   currentOrgContext,
   getCurrentOrgId,
   makeOrgContext,
+  OrgMismatch,
   runWithOrgContext,
 } from '../context/orgContext';
 import { InternalServerError } from '../errors/http.errors';
@@ -136,8 +137,16 @@ export async function orgForKey(
   return getCurrentOrgId() ?? resolve();
 }
 
-/** Runs `fn` as `orgId` unless the ambient context is already that org. `orgId` comes from `orgForKey`. */
+/**
+ * Runs `fn` as `orgId` unless the ambient context is already that org. `orgId` comes from `orgForKey`. Only work with no org
+ * bound picks one: inside a request, a job or a unit of work bound to another org it throws `OrgMismatch`, even where the org
+ * context was left, since a repository would join that unit and run as its org. Work for an org that a cross-org read found
+ * leaves the unit and the context through `outsideUnit` and `forEnumeratedOrg`.
+ */
 export function asOrg<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
+  const bound = activeUnit()?.orgId;
+  if (bound !== undefined && bound !== '' && bound !== orgId)
+    throw new OrgMismatch(orgId, bound);
   if (getCurrentOrgId() === orgId) return fn();
   return runWithOrgContext(
     makeOrgContext({

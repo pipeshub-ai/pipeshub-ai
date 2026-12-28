@@ -100,6 +100,8 @@ export interface SamlRelayState {
 export interface SamlStartedRequest {
   orgId: string;
   sessionToken: string;
+  /** The address typed on the sign-in page: the response may only sign in that one. */
+  email?: string;
   client?: 'web' | 'desktop';
   state?: string;
   codeChallenge?: string;
@@ -114,6 +116,8 @@ export interface SamlIdpConfig {
 
 /** Set on the request by `samlOptionsFor`: the organisation whose IdP checked this response. */
 export interface SamlRequestContext {
+  /** When the session of this sign-in begins: `signInStart()` from before the assertion was checked. */
+  signInStart?: number;
   samlIdp?: { orgId: string; emailKey: string; responseSigned?: boolean };
   samlRequestId?: string;
 }
@@ -364,9 +368,12 @@ export class SamlController {
         );
       }
 
-      const { state, code_challenge: codeChallenge } = req.query;
+      const { email, state, code_challenge: codeChallenge } = req.query;
       const claimedClient = req.query.client;
       const started: SamlStartedRequest = { orgId, sessionToken };
+      if (typeof email === 'string' && email.trim() !== '') {
+        started.email = email.trim();
+      }
       const relayStateObj: SamlRelayState = {};
       if (claimedClient === 'web' || claimedClient === 'desktop') {
         started.client = claimedClient;

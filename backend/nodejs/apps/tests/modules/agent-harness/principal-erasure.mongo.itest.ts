@@ -18,7 +18,9 @@ import { FolderSandboxBroker } from './support/folder-sandbox-broker';
 import { composedWorker, drain, expectErasedByCensus, Rig, seeded } from './support/erasure-census-rig';
 import { MemoryKv, platformCipher, KEYS } from './support/model-accounts';
 import { aSchedule } from './support/schedules';
+import { expectChatsFollowTheirProject, expectErasureStartsFromWhatIsStored, expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectSharedChatStaysWithItsPeople, expectUnknownProjectChatsStay, purgeAccount, removeWithPlan, type HandOverWorld } from './support/project-chats-hand-over';
 import { describePrincipalErasureJobsContract } from './support/principal-erasure-jobs-contract';
+import { forEnumeratedOrg } from '../../../src/libs/context/orgContext';
 import { MongoPrincipalErasureJobs } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { AgentPrincipalErasureModel } from '../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
 import { MongoScheduleStore } from '../../../src/libs/repositories/agent-harness/schedules/mongo';
@@ -31,6 +33,15 @@ import { SessionParticipantJournal } from '../../../src/modules/agent-harness/ap
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
+import { WorkspaceService } from '../../../src/modules/agent-harness/application/workspace-service';
+import { SessionWorkspaceKeys } from '../../../src/modules/agent-harness/application/session-workspace-keys';
+import { sessionWorkspaceId } from '../../../src/modules/agent-harness/domain/workspace';
+import {
+  MongoWorkspaceKeyStore,
+  MongoWorkspaceRepository,
+  MongoWorkspaceWriterStore,
+} from '../../../src/libs/repositories/agent-harness/workspace/mongo';
+import { dataKeyRing } from './support/data-protection';
 import { Users } from '../../../src/modules/user_management/schema/users.schema';
 import {
   ControlPlaneUserEraser,
@@ -55,6 +66,19 @@ registerHarnessModels([
   AgentScheduleFiringModel,
   AgentScheduleCounterModel,
 ] as unknown as Array<Model<never>>);
+
+const workspaces = new MongoWorkspaceRepository();
+/** The moved conversations' workspaces, reopened by the user job's `owner_workspaces` step. */
+const ownerWorkspaces = () => {
+  const ring = dataKeyRing();
+  return new WorkspaceService({
+    runs: { get: async () => null },
+    repository: workspaces,
+    cipher: ring.cipher,
+    keys: new SessionWorkspaceKeys({ store: new MongoWorkspaceKeyStore(), cipher: ring.cipher }),
+    writers: new MongoWorkspaceWriterStore(),
+  });
+};
 
 /** Collections of the platform, not the harness: the org's and its people's records, and the entity event telling the platform. */
 
@@ -127,6 +151,7 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
       orgSteps: null,
       recorder: new SessionParticipantJournal(rig.w.journal, rig.w.journals),
       unsent: null,
+      ownerWorkspaces: ownerWorkspaces(),
       transaction: inMongoDurableTransaction,
     });
 
@@ -136,8 +161,16 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     await ChatSession.updateOne({ _id: privateOne.sessionId }, { $set: { isShared: false, sharedWith: [] } });
     const messagesBefore = await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sharedOne.sessionId) });
 
-    const handed = await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId);
-    expect(handed).to.deep.equal({ erased: 1, transferred: 1 });
+    const removed = await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId, { onlyLive: true });
+    expect(removed).to.include({ _id: o.memberId, isDeleted: true });
+    // The move and the cut commit together: the moved conversation's workspace is retired for the admin; the
+    // erased private one is not touched.
+    const retired = await workspaces.head(o.orgId, sessionWorkspaceId(sharedOne.sessionId));
+    expect(retired).to.deep.include({ retired: true, principal: o.adminId });
+    const written = retired!.revision;
+    expect(written, 'the seeded conversation has files').to.be.greaterThan(0);
+    expect(await workspaces.manifest(o.orgId, sessionWorkspaceId(sharedOne.sessionId), written)).to.not.equal(null);
+    expect((await workspaces.head(o.orgId, sessionWorkspaceId(privateOne.sessionId)))?.retired ?? false).to.equal(false);
     // The account's own stores, as deleteUser's hooks erase them.
     await o.vault.eraseUser(o.orgId, o.memberId);
     await new MongoScheduleStore().eraseUser(o.orgId, o.memberId);
@@ -145,6 +178,14 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     expect(await drain(rig, composedWorker(rig), privateOne)).to.equal('completed');
     await runner().tick(Date.now());
     await expectErasedByCensus(rig, privateOne);
+    const reopened = await workspaces.head(o.orgId, sessionWorkspaceId(sharedOne.sessionId));
+    // The previous owner's revision is gone; the admin gets an empty one on top.
+    expect(reopened).to.deep.include({ revision: written + 1, principal: o.adminId });
+    expect(reopened?.retired ?? false).to.equal(false);
+    for (let revision = 1; revision <= written; revision += 1) {
+      expect(await workspaces.manifest(o.orgId, sessionWorkspaceId(sharedOne.sessionId), revision)).to.equal(null);
+    }
+    expect(await workspaces.manifest(o.orgId, sessionWorkspaceId(sharedOne.sessionId), written + 1)).to.not.equal(null);
     expect(await AgentPrincipalErasureModel.countDocuments({})).to.equal(0);
 
     const moved = await ChatSession.findById(sharedOne.sessionId).lean();
@@ -161,6 +202,64 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     expect(await ChatSession.countDocuments({ orgId: new Types.ObjectId(o.orgId), userId: new Types.ObjectId(o.memberId), isDeleted: { $ne: true } })).to.equal(0);
     expect(await AgentScheduleModel.countDocuments({ orgId: o.orgId, actorId: o.memberId })).to.equal(0);
     expect(await o.vault.list(o.orgId, { kind: 'user', userId: o.memberId })).to.deep.equal([]);
+  });
+
+  const projectWorld = (): Omit<HandOverWorld, 'remove'> => {
+    let age = 0;
+    return {
+      org: new Types.ObjectId().toHexString(),
+      otherOrg: new Types.ObjectId().toHexString(),
+      inOrg: (org, work) => forEnumeratedOrg(org, 'test', work),
+      user: async (org, role = 'member') => {
+        const id = new Types.ObjectId().toHexString();
+        age += 1;
+        await mongoose.connection.collection('users').insertOne({
+          _id: new Types.ObjectId(id), orgId: new Types.ObjectId(org), slug: id, email: `${id}@example.com`, role, isDeleted: false, createdAt: new Date(age),
+        } as never);
+        return id;
+      },
+    };
+  };
+
+  it('a conversation open to a project passes to whoever holds the project, and its files stay open to its people', async () => {
+    const w = projectWorld();
+    await expectProjectChatsPassOn({
+      ...w,
+      projectsLast: true,
+      remove: async (org, userId, by) => {
+        const handed = await removeWithPlan(w, new PrincipalDeletionService(), org, userId, by);
+        const erased = await ChatSession.find({ orgId: new Types.ObjectId(org), isDeleted: true }).lean();
+        for (const chat of erased) expect(await drain(rig, composedWorker(rig), { sessionId: String(chat._id), orgId: org } as Seeded)).to.equal('completed');
+        await runner().tick(Date.now());
+        expect(await AgentPrincipalErasureModel.countDocuments({})).to.equal(0);
+        return handed;
+      },
+    });
+  });
+
+  it('a conversation in a shared project of a removed person goes where the project goes, when its first heir is an admin no longer', async () => {
+    await expectChatsFollowTheirProject(projectWorld(), new PrincipalDeletionService());
+  });
+
+  it('a conversation shared by name in a project of the person alone stays with those it was shared with, when the project was not planned for', async () => {
+    await expectSharedChatStaysWithItsPeople(projectWorld(), new PrincipalDeletionService());
+  });
+
+  it('the erasure of an account starts from what is stored: projects a repeated delete added since its page was read stay', async () => {
+    await expectErasureStartsFromWhatIsStored(projectWorld());
+  });
+
+  it('where the removal handed nothing over, the purge of the account does it before it erases anything', async () => {
+    const w = projectWorld();
+    await expectProjectChatsPassOn({ ...w, remove: (org, userId, by) => purgeAccount(w, org, userId, by) });
+  });
+
+  it("a conversation shared by name outlives the project that is deleted with its owner's data", async () => {
+    await expectSharedChatOutlivesItsProject(projectWorld());
+  });
+
+  it('at the purge, a conversation in a project only its new owner can open is neither handed over nor erased', async () => {
+    await expectUnknownProjectChatsStay(projectWorld());
   });
 });
 
@@ -228,13 +327,14 @@ describe('CLEANUP-G2c: a deleted user\'s control-plane data on a MongoDB replica
     await grants.put({ orgId: o.orgId, actor: 'system' }, member, 0, [entry]);
     await grants.put({ orgId: o.orgId, actor: 'system' }, admin, 0, [entry]);
 
-    await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId);
+    await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId, { onlyLive: true });
     await new PrincipalErasureRunner<Tx>({
       jobs: new MongoPrincipalErasureJobs(),
       orgSteps: null,
       recorder: new SessionParticipantJournal(rig.w.journal, rig.w.journals),
       unsent: null,
       controlPlane: new ControlPlaneUserEraser({ installations, bindings, grants }),
+      ownerWorkspaces: ownerWorkspaces(),
       transaction: inMongoDurableTransaction,
     }).tick(Date.now());
     expect(await AgentPrincipalErasureModel.countDocuments({})).to.equal(0);

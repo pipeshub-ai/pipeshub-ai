@@ -20,6 +20,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.gitlab.gitlab import GitLabClient, GitLabResponse
 from app.sources.external.gitlab.gitlab_ import GitLabDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +206,7 @@ class GitLab:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"GitLab shutdown encountered an issue: {exc}")
+            logger.warning(f"GitLab shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self, response: GitLabResponse, success_message: str
@@ -277,7 +278,7 @@ class GitLab:
             )
             return self._handle_response(response, "Project created successfully")
         except Exception as e:
-            logger.error(f"Error creating project: {e}")
+            logger.error(f"Error creating project: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -299,7 +300,7 @@ class GitLab:
             response = self._run_async(self.client.get_project(project_id=project_id))
             return self._handle_response(response, "Project fetched successfully")
         except Exception as e:
-            logger.error(f"Error getting project: {e}")
+            logger.error(f"Error getting project: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -352,7 +353,7 @@ class GitLab:
             )
             return self._handle_response(response, "Project updated successfully")
         except Exception as e:
-            logger.error(f"Error updating project: {e}")
+            logger.error(f"Error updating project: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -374,7 +375,7 @@ class GitLab:
             response = self._run_async(self.client.delete_project(project_id=project_id))
             return self._handle_response(response, "Project deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting project: {e}")
+            logger.error(f"Error deleting project: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -442,7 +443,7 @@ class GitLab:
             )
             return self._handle_response(response, "Issue created successfully")
         except Exception as e:
-            logger.error(f"Error creating issue: {e}")
+            logger.error(f"Error creating issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -471,7 +472,7 @@ class GitLab:
             )
             return self._handle_response(response, "Issue fetched successfully")
         except Exception as e:
-            logger.error(f"Error getting issue: {e}")
+            logger.error(f"Error getting issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -545,7 +546,7 @@ class GitLab:
             )
             return self._handle_response(response, "Issue updated successfully")
         except Exception as e:
-            logger.error(f"Error updating issue: {e}")
+            logger.error(f"Error updating issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -574,7 +575,7 @@ class GitLab:
             )
             return self._handle_response(response, "Issue deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting issue: {e}")
+            logger.error(f"Error deleting issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -648,7 +649,7 @@ class GitLab:
             )
             return self._handle_response(response, "Merge request created successfully")
         except Exception as e:
-            logger.error(f"Error creating merge request: {e}")
+            logger.error(f"Error creating merge request: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -677,7 +678,7 @@ class GitLab:
             )
             return self._handle_response(response, "Merge request fetched successfully")
         except Exception as e:
-            logger.error(f"Error getting merge request: {e}")
+            logger.error(f"Error getting merge request: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -729,7 +730,7 @@ class GitLab:
             )
             return self._handle_response(response, "Merge request merged successfully")
         except Exception as e:
-            logger.error(f"Error merging merge request: {e}")
+            logger.error(f"Error merging merge request: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -754,5 +755,5 @@ class GitLab:
             )
             return self._handle_response(response, "Project search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching projects: {e}")
+            logger.error(f"Error searching projects: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

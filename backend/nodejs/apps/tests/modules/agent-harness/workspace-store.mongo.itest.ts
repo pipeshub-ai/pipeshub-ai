@@ -22,6 +22,7 @@ import {
   AgentWorkspaceWriterModel,
 } from '../../../src/libs/repositories/agent-harness/workspace/schema/workspace.schema';
 import { migrateHarnessStore } from '../../../src/libs/repositories/agent-harness/journal-startup/mongo';
+import { AgentWorkspaceHeadModel } from '../../../src/libs/repositories/agent-harness/execution/schema/execution.schema';
 import {
   connectHarnessMongo,
   disconnectHarnessMongo,
@@ -45,11 +46,42 @@ describe('P3.2 workspace store on a MongoDB replica set', function () {
   after(disconnectHarnessMongo);
   beforeEach(resetHarnessMongo);
 
-  describeWorkspaceStoresContract('mongo', async () => ({
-    repository: new MongoWorkspaceRepository(),
-    keys: new MongoWorkspaceKeyStore(),
-    writers: new MongoWorkspaceWriterStore(),
-  }));
+  // The erase reads the root head with `findOne`; the hook runs once, after that read resolves as retired.
+  let afterRetiredRead: (() => Promise<void>) | null = null;
+  const findOne = AgentWorkspaceHeadModel.findOne.bind(AgentWorkspaceHeadModel);
+  before(() => {
+    (AgentWorkspaceHeadModel as unknown as { findOne: unknown }).findOne = (
+      ...args: Parameters<typeof findOne>
+    ) => {
+      const query = findOne(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const found = (await exec()) as { retired?: boolean } | null;
+        const work = afterRetiredRead;
+        if (work !== null && found?.retired === true) {
+          afterRetiredRead = null;
+          await work();
+        }
+        return found;
+      }) as typeof query.exec;
+      return query;
+    };
+  });
+  after(() => {
+    (AgentWorkspaceHeadModel as unknown as { findOne: unknown }).findOne = findOne;
+  });
+
+  describeWorkspaceStoresContract('mongo', async () => {
+    afterRetiredRead = null;
+    return {
+      repository: new MongoWorkspaceRepository(),
+      keys: new MongoWorkspaceKeyStore(),
+      writers: new MongoWorkspaceWriterStore(),
+      interleaveEraseCheck: (work) => {
+        afterRetiredRead = work;
+      },
+    };
+  });
 
   it('P6.4 NF-3: the workspace-writers migration goes up, down and up again', async () => {
     const db = mongoose.connection.db!;

@@ -43,6 +43,7 @@ from connectors.google_drive_workspace.drive_workspace_test_utils import (  # no
     sync_until,
 )
 from helper.graph_provider import GraphProviderProtocol  # noqa: E402
+from helper.source_removal import group_removed  # noqa: E402
 from pipeshub_client import PipeshubClient  # noqa: E402
 
 logger = logging.getLogger("drive-workspace-sd-lifecycle-test")
@@ -269,7 +270,7 @@ class TestDriveWorkspaceSharedDriveLifecycle:
         state["drive_deleted"] = True
 
         async def _gone() -> bool:
-            if await graph_provider.get_record_group_by_external_id(connector_id, drive_id) is not None:
+            if not await group_removed(graph_provider, connector_id, drive_id):
                 return False
             for external_id in item_ids:
                 if await graph_provider.get_record_by_external_id(connector_id, external_id) is not None:
@@ -282,12 +283,12 @@ class TestDriveWorkspaceSharedDriveLifecycle:
                 description=f"deleted Shared Drive {drive_id}: RecordGroup and records removed",
             )
         except TimeoutError:
-            group = await graph_provider.get_record_group_by_external_id(connector_id, drive_id)
+            group_left = not await group_removed(graph_provider, connector_id, drive_id)
             left = [
                 eid for eid in item_ids
                 if await graph_provider.get_record_by_external_id(connector_id, eid) is not None
             ]
             raise AssertionError(
-                f"after deleting Shared Drive {drive_id}: RecordGroup still present={group is not None}, "
+                f"after deleting Shared Drive {drive_id}: RecordGroup still present={group_left}, "
                 f"records still present={left}"
             ) from None

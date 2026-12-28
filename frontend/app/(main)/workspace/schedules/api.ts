@@ -1,3 +1,4 @@
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import { apiClient } from '@/lib/api';
 import { uiLanguageHeader } from '@/lib/api/ui-language';
 import { harnessCall, newIdempotencyKey } from '../harness-ui/refusal';
@@ -183,11 +184,13 @@ export const SchedulesApi = {
       // G-52: the schedule's runs answer in the language its owner uses PipesHub in (Node pins it).
       const { data } = await apiClient.post(SCHEDULES, createBody(input), { ...QUIET, headers: uiLanguageHeader() });
       const body = isObject(data) ? data : {};
-      return {
+      const created = {
         schedule: scheduleFrom(body.schedule),
         webhookToken: text(body.webhookToken),
         webhookSecret: text(body.webhookSecret),
       };
+      recordStep('createSchedule');
+      return created;
     }, true),
 
   /** One schedule of the person's, as it is now: a harness change's card reads it for its "before" (ADR-SCH-03 D5). */
@@ -233,6 +236,7 @@ export const SchedulesApi = {
       });
       const firing = toFiring(data);
       if (firing === null) throw new Error('Unexpected firing');
+      if (firing.status === 'admitted') recordStep('runSchedule');
       return firing;
     }, true),
 

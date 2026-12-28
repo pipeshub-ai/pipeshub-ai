@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import DOMPurify from 'dompurify';
 import type { MermaidConfig } from 'mermaid';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { toast } from '@/lib/store/toast-store';
@@ -1007,17 +1008,6 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
 
       {/* ── Fullscreen dialog ────────────────────────────────────────── */}
       <Dialog.Root open={open} onOpenChange={setOpen}>
-        {open && (
-          <Box
-            style={{
-              position: 'fixed', inset: 0,
-              backgroundColor: 'rgba(28, 32, 36, 0.5)',
-              zIndex: 999, cursor: 'pointer',
-            }}
-            onClick={() => setOpen(false)}
-          />
-        )}
-
         <Dialog.Content
           style={{
             // Solid, not the shared dialog frost: a viewer needs its content fully readable
@@ -1026,7 +1016,6 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
             maxHeight: '88vh', height: '88vh',
             padding: 0, overflow: 'hidden',
             display: 'flex', flexDirection: 'column',
-            zIndex: 1000,
           }}
         >
           <VisuallyHidden>
@@ -1066,7 +1055,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
               <Text
                 size="1"
                 title={t('chat.resetZoom')}
-                onClick={zoomReset}
+                {...pressable(zoomReset)}
                 style={{
                   color: 'var(--slate-11)',
                   minWidth: '42px',

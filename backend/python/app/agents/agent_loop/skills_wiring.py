@@ -65,6 +65,10 @@ from app.agent_loop_lib.hooks.middleware.builtin.skill_preloading import (
 )
 from app.agent_loop_lib.modules.providers.skills.bundle import StagingSkillMaterializer
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
+from app.agent_loop_lib.sandbox.coding.settings import (
+    SandboxUnavailableError,
+    resolve_sandbox_mode,
+)
 from app.agent_loop_lib.tools.builtin.data.skills import (
     LoadSkillResourceTool,
     LoadSkillTool,
@@ -80,7 +84,7 @@ from app.agents.agent_loop.skills.manager_factory import build_runtime_skill_man
 from app.utils.env_flags import PIPESHUB_ENABLE_SKILLS, env_flag
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, MutableMapping
+    from collections.abc import Callable, Collection, MutableMapping
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
     from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
@@ -176,7 +180,7 @@ def skills_enabled() -> bool:
 
 async def build_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
-    *, provenance: "Callable[[], SkillProvenance] | None" = None,
+    *, provenance: "Callable[[], SkillProvenance] | None" = None, pinned: "Collection[str]" = (),
 ) -> SkillManager | None:
     """Composition (store/index/tracker/governor assembly, builtin-pack
     seeding) lives in `manager_factory.py`'s `build_runtime_skill_manager`,
@@ -189,7 +193,7 @@ async def build_skill_manager(
     `api/routes/agent.py`), the returned manager is additionally wrapped in
     `ScopedSkillManager` (Phase 4 of the plan) so the prompt overview and
     all 5 skill tools only ever see/load that allowlist. An agent with NO
-    explicit assignment (empty/None) sees the running user's own skills and
+    explicit assignment (None) sees the running user's own skills and
     the builtins (`manager_factory.runtime_visibility`), never a co-worker's.
 
     The outermost layer is `LedgerSkillManager`: every skill the run is
@@ -204,9 +208,10 @@ async def build_skill_manager(
     from app.modules.agents.chat_extension import get_chat_extension
 
     origins = SkillOrigins()
+    held_back: dict[str, str] = {}
     built = await build_runtime_skill_manager(
         context, transport_registry, provenance=provenance, origins=origins,
-        own_skills=get_chat_extension().reads_own_skills(context),
+        own_skills=get_chat_extension().reads_own_skills(context), pinned=pinned, held_back=held_back,
     )
     if built is None:
         return None
@@ -215,10 +220,10 @@ async def build_skill_manager(
     # A file storage cannot hand out is a tool error the model reads, not a failed tool call.
     manager = ReadableFilesSkillManager(built)
     agent_skill_names = getattr(context, "agent_skills", None)
-    if agent_skill_names:
+    if agent_skill_names is not None:
         from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
 
-        manager = ScopedSkillManager(manager, set(agent_skill_names))
+        manager = ScopedSkillManager(manager, set(agent_skill_names), held_back=held_back)
     return LedgerSkillManager(manager, origins, agent_key=_saved_agent_key(context))
 
 
@@ -251,10 +256,13 @@ def register_skill_tools(
         tool_registry.register_tool(SkillsListTool(manager))
         # `run_skill_files`: the run's map of loaded skill files, which each `run_code` call stages into its sandbox.
         # `code_execution`: whether this conversation can run code, which the skill tools say when it can't.
+        # On the host (`SANDBOX_MODE=local`) code runs with this service's own access, so only the caller's own
+        # skills' files are staged there, never those of a skill shared with them.
+        owns = manager.owns if code_execution and _code_runs_on_host() else None
         tool_registry.register_tool(LoadSkillTool(
-            manager, materializer=StagingSkillMaterializer(run_skill_files), code_execution=code_execution,
+            manager, materializer=StagingSkillMaterializer(run_skill_files, owns=owns), code_execution=code_execution,
         ))
-        tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution))
+        tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution, owns=owns))
         tool_registry.register_tool(SkillSearchTool(manager))
         tool_registry.register_tool(SkillManageTool(manager))
     except (DuplicateToolNameError, DuplicateToolPathError):
@@ -267,6 +275,13 @@ def register_skill_tools(
         "skill_authoring", "Create, edit, or delete a skill in the skill library.",
         list(_SKILL_WRITE_TOOL_NAMES),
     )
+
+
+def _code_runs_on_host() -> bool:
+    try:
+        return resolve_sandbox_mode() == "local"
+    except SandboxUnavailableError:
+        return False
 
 
 def register_skill_preloading(hooks: "HookRegistry", manager: SkillManager) -> None:

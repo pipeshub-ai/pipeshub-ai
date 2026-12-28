@@ -25,6 +25,7 @@ import { hasLegacyOutcomeWords, runOutcomeOf } from '../../../run-outcome';
 import type { MessagePart } from '../../../types';
 import { useActivityPanelStore } from '../../activity-panel/activity-panel-store';
 import { WorkspaceTree } from '../../activity-panel/workspace-tree';
+import { ChatPageOptionsContext } from '../../../chat-page-options';
 import { buildActivitySummary, EngineCommandRow, RunNotices } from '../agent-activity';
 import { OutcomeNotice } from '../outcome-notice';
 
@@ -146,6 +147,18 @@ describe('WP89-F: the steps’ header, the command log, the drawer’s files, th
     expect(tree).toContain('handoff.json');
     expect(screen.getByText(/Read only\./)).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('WP89-F8: an embedded page, which reaches only search and chat, shows no workspace tree and lists nothing', () => {
+    listWorkspaceFiles.mockClear();
+    render(
+      <ChatPageOptionsContext.Provider value={{ embedded: true }}>
+        <Theme><WorkspaceTree run={RUN} /></Theme>
+      </ChatPageOptionsContext.Provider>,
+    );
+    expect(screen.queryByTestId('activity-section-workspace')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Workspace files/ })).toBeNull();
+    expect(listWorkspaceFiles).not.toHaveBeenCalled();
   });
 
   it('WP89-F9: a retire after a resume shows again, live; the latest state stands', () => {

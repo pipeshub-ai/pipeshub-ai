@@ -147,6 +147,8 @@ def _with_record_property_keys(schema: dict | None) -> dict | None:
 NODE_SCHEMA_REGISTRY: dict[str, dict | None] = {
     CollectionNames.RECORDS.value: _with_record_property_keys(adapt_schema(record_schema)),
     CollectionNames.STAGE_STATES.value: adapt_schema(stage_state_schema),
+    CollectionNames.LINK_KEYS.value: None,  # link keys: written only by the link statements
+    CollectionNames.LINK_STATES.value: None,
     CollectionNames.DRIVES.value: None,  # No schema
     CollectionNames.FILES.value: adapt_schema(file_record_schema),
     CollectionNames.LINKS.value: adapt_schema(link_record_schema),
@@ -318,7 +320,7 @@ JSON_ENCODED_FIELDS: dict[str, frozenset[str]] = {
     for collection, fields in {
         **{c: _json_object_fields(s) for c, s in NODE_SCHEMA_REGISTRY.items()},
         # Has no schema. ``retired`` is a list of maps, so Neo4j stores it as a JSON
-        # string; no compare-and-set ever compares it (``switchSeq`` is the guard).
+        # string. The stored-write switch is guarded on ``switchSeq``, not on this list.
         CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value: frozenset({"retired"}),
     }.items()
     if fields

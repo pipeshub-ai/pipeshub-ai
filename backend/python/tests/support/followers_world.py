@@ -44,6 +44,8 @@ class Crash(BaseException):
 class FakeGraph:
     """Records with owed markers; the owed-copy queries and the fenced CASs of ``IGraphDBProvider``."""
 
+    stage_states_by_org = True
+
     def __init__(self, world: "World") -> None:
         self.world = world
         self.rows: dict[str, dict[str, Any]] = {}
@@ -189,6 +191,7 @@ class FakeIO:
         return {"entries": []}
 
     async def persist_for_copy(self, job: StageJob, copy_id: str, output: str) -> bool:
+        await self._maybe_fail(copy_id)
         self.world.resolver_calls += 1
         self.world.outputs[(copy_id, "entities")] = "persisted"
         return True
@@ -202,7 +205,7 @@ class FakeRedriver:
         self.picks: list[Representative] = []
         self.claimed: set[tuple[str, str, str]] = set()
 
-    async def redrive_for_followers(self, vrid: str, rev: str, stage: str, representative: Representative) -> FollowerRedrive:
+    async def redrive_for_followers(self, vrid: str, rev: str, stage: str, representative: Representative, *, org_id: str) -> FollowerRedrive:
         self.picks.append(representative)
         key = (vrid, rev, stage)
         if key in self.claimed:

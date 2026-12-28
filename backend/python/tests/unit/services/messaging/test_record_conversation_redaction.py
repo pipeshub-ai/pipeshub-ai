@@ -13,6 +13,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.services import conversation_redaction_intents as intents
 from app.exceptions.indexing_exceptions import IndexingError
 from app.modules.indexing import conversation_redaction as mod
+from tests.support.config_double import bridge_cas_class
 from tests.unit.services.messaging.test_record_delete_guard import (
     LIVE,
     ORG,
@@ -65,6 +66,69 @@ async def test_node_is_asked_in_pages_with_a_purge_token_for_the_org(node_call: 
     assert changed == mod.MAX_RECORD_IDS_PER_CALL + 5
 
 
+async def test_saved_calls_whose_cards_node_cleared_are_settled_as_expired_so_no_answer_runs_them(
+    node_call: list[dict],
+) -> None:
+    from app.agents.agent_loop import tool_approvals
+    from app.agents.constants.mcp_server_constants import (
+        get_mcp_tool_approval_claim_path,
+    )
+
+    class Settling(Node):
+        async def post(self, url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
+            self.calls.append((url, json, headers))
+            return 200, {"citations": 1, "messages": 1, "approvals": [{"approvalId": "a1"}, {"interactionId": "i2", "runId": "r"}]}
+
+    config = _config()
+    claims: dict[str, Any] = {"/services/mcp/tool-approvals/claims/a0": {"claimedAt": 1}}
+    config.create_config_if_absent.side_effect = lambda key, value, **_k: claims.setdefault(key, value) is value
+
+    await mod.redact_record_text(config, ORG, ["r1"], Settling())
+
+    record = claims[get_mcp_tool_approval_claim_path("a1")]
+    assert tool_approvals._outcome_of(record).answer == "expired"
+    assert len(claims) == 2
+
+    # A later answer to the card is told it was used, and nothing runs.
+    pending = tool_approvals.PendingCall.model_construct(org_id=ORG, user_id="u", conversation_id="c", expires_at=1e12)
+    config.get_config.side_effect = lambda key, *a, **k: claims.get(key)
+    with patch.object(tool_approvals, "_read", new=AsyncMock(side_effect=[pending.model_dump(by_alias=True), record])), \
+            patch.object(tool_approvals.PendingCall, "model_validate", return_value=pending):
+        claim = await tool_approvals.claim_pending(config, "a1", org_id=ORG, user_id="u", conversation_id="c")
+    assert claim.status == "used" and claim.outcome is not None and claim.outcome.answer == "expired"
+
+
+async def test_records_whose_redaction_expired_saved_calls_are_finished_only_after_the_calls_are_settled(
+    node_call: list[dict],
+) -> None:
+    """Node leaves the records unfinished (`finish`) when its redaction expired saved calls: they are finished here,
+    after the claims, so a failure to settle them leaves the records for a redelivery or the sweep."""
+    order: list[str] = []
+
+    class Settling(Node):
+        async def post(self, url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
+            self.calls.append((url, json, headers))
+            order.append(url.removeprefix("http://node"))
+            if url.endswith(mod.FINISH_PATH):
+                return 200, {"finished": 1}
+            return 200, {"citations": 1, "messages": 1, "approvals": [{"approvalId": "a1"}], "finish": "req-1"}
+
+    config = _config()
+    config.create_config_if_absent.side_effect = lambda *_a, **_k: order.append("claim") or True
+    node = Settling()
+
+    await mod.redact_record_text(config, ORG, ["r1"], node)
+
+    assert order == [mod.REDACT_PATH, "claim", mod.FINISH_PATH]
+    assert node.calls[-1][1] == {"recordIds": ["r1"], "request": "req-1"}
+
+    order.clear()
+    config.create_config_if_absent.side_effect = ConnectionError("store down")
+    with pytest.raises(ConnectionError):
+        await mod.redact_record_text(config, ORG, ["r1"], Settling())
+    assert mod.FINISH_PATH not in order
+
+
 async def test_a_refused_or_unreachable_node_raises_for_a_redelivery(node_call: list[dict]) -> None:
     with pytest.raises(IndexingError):
         await mod.redact_record_text(_config(), ORG, ["r1"], Node(status=503))
@@ -115,6 +179,7 @@ async def test_a_late_delete_of_an_id_live_again_still_redacts_the_earlier_life_
 # --- the intent of a connector or knowledge base delete ---------------------------------------------------------
 
 
+@bridge_cas_class
 class Kv:
     """A key-value store: what set_config, get_config, delete_config and list_keys_in_directory do."""
 
@@ -233,6 +298,92 @@ async def test_a_settle_that_fails_leaves_the_intent_armed_for_the_janitor_and_n
 
     assert kv.kv[keys[0]]["armed"] is True and kv.kv[keys[0]]["recordIds"] == ["gone"]
     assert logger.warning.call_count == 2
+
+
+async def test_a_new_attempt_settles_what_the_one_before_it_left_and_stores_no_id_twice(node_call: list[dict]) -> None:
+    """The first run was killed in its cascade: its entry was never armed, and the next run's listing no longer has the
+    records it did delete."""
+    kv, node = Kv(), Node()
+    first = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r1", "r2", "r3"])
+    other = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c2", record_ids=["x"])
+    given_up = await intents.record_redaction_intent(
+        kv, org_id=ORG, connector_id="c1", record_ids=["r0"], armed=True, confirmed=True)
+
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r3", "r4"])
+    assert keys[:1] == first and [kv.kv[k]["recordIds"] for k in keys] == [["r1", "r2", "r3"], ["r4"]]
+    assert await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r3", "r4"]) == sorted(keys)
+    assert await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[]) == sorted(keys)
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact), \
+            patch.object(intents.paid_results_cleanup, "purge_paid_results", AsyncMock(return_value=[])) as purge:
+        await intents.settle_after_delete(kv, _graph(), MagicMock(), keys)
+    assert sorted(i for c in node.calls for i in c[1]["recordIds"]) == ["r1", "r2", "r3", "r4"]
+    assert sorted(i for c in purge.await_args_list for i in c.args[2]) == ["r1", "r2", "r3", "r4"]
+    assert sorted(kv.kv) == sorted([*other, *given_up])
+
+
+@pytest.mark.parametrize("somebody_waits", [True, False])
+async def test_the_purges_share_one_limit_only_when_somebody_waits_for_them(somebody_waits: bool) -> None:
+    """In the background each entry has its own, or a large connector's stored results would wait for the daily task."""
+    kv = Kv()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[f"r{i}" for i in range(5001)])
+    with patch.object(intents, "redact_record_text", new=AsyncMock(return_value=1)), \
+            patch.object(intents.paid_results_cleanup, "purge_paid_results", AsyncMock(return_value=[])) as purge:
+        await intents.settle_after_delete(kv, _graph(), MagicMock(), keys, **({"purge_seconds": 60.0} if somebody_waits else {}))
+    limits = [c.kwargs["until"] for c in purge.await_args_list]
+    assert len(limits) == 2 and len(set(limits)) == 1 and (limits[0] is not None) is somebody_waits
+
+
+async def test_an_earlier_entry_that_cannot_be_read_never_stops_a_delete() -> None:
+    """Its ids are stored again, and it stays."""
+    kv = Kv()
+    [broken] = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r1"])
+    real_get = kv.get_config
+
+    async def get_config(key: str, *args: Any, **kw: Any) -> Any:  # noqa: ANN401
+        if key == broken:
+            raise ValueError("written with another key")
+        return await real_get(key, *args, **kw)
+
+    kv.get_config = get_config  # type: ignore[method-assign]
+    [key] = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r1"])
+    assert key != broken and set(kv.kv) == {broken, key} and kv.kv[key]["recordIds"] == ["r1"]
+
+
+async def test_every_entry_is_armed_before_the_first_call_to_node() -> None:
+    """A stop during the calls, which can take minutes, leaves none to wait a day."""
+    kv = Kv()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[f"r{i}" for i in range(5001)])
+    seen: list[set[bool]] = []
+
+    async def redact(*_a: Any) -> int:  # noqa: ANN401
+        seen.append({e["armed"] for e in kv.kv.values()})
+        return 1
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph(), MagicMock(), keys)
+    assert seen == [{True}, {True}] and kv.kv == {}
+
+
+async def test_what_a_gone_connector_s_delete_left_is_settled_whatever_its_age_within_the_time_it_has() -> None:
+    kv, redacted = Kv(), []
+
+    async def redact(_c: Any, _o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        redacted.extend(ids)
+        return 1
+
+    for record in ("r1", "r2"):
+        assert await kv.set_config(f"{intents.DIRECTORY}{ORG}/c1/{record}", {
+            "orgId": ORG, "connectorId": "c1", "recordIds": [record], "requestedAt": intents.get_epoch_timestamp_in_ms(), "armed": False})
+    with patch.object(intents, "redact_record_text", new=redact):
+        with patch.object(intents, "LEFT_SECONDS", 0.0):
+            await intents.settle_left_entries(kv, _graph(), MagicMock(), ORG, "c1")
+        assert redacted == [] and {e["armed"] for e in kv.kv.values()} == {True}  # the janitor's, if nothing else comes
+        await intents.settle_left_entries(kv, _graph(), MagicMock(), ORG, "c1")
+    assert redacted == ["r1", "r2"] and kv.kv == {}
 
 
 async def test_the_janitor_settles_armed_intents_and_unarmed_ones_a_day_old() -> None:

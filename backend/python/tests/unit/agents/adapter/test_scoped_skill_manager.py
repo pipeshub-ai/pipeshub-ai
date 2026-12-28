@@ -85,12 +85,23 @@ class TestSearch:
                 _match("web-search"),
             ]
         )
+        manager.catalog_snapshot = MagicMock(return_value=[_metadata(f"s{i}") for i in range(7)])
         scoped = ScopedSkillManager(manager, {"pdf-extractor", "csv-summarizer", "web-search"})
         result = await scoped.search("extract", limit=2)
         assert [m.skill.name for m in result] == ["pdf-extractor", "csv-summarizer"]
-        # limit passed upstream must be over-fetched, never the raw requested limit.
+        # Every match is asked for (the catalog's size), never the raw requested limit.
         _, kwargs = manager.search.await_args
-        assert kwargs["limit"] > 2
+        assert kwargs["limit"] == 7
+
+    @pytest.mark.asyncio
+    async def test_matches_the_agent_may_not_see_never_hide_one_it_may(self) -> None:
+        """Four out-of-scope matches ahead of a builtin, limit 1: the builtin is the answer."""
+        others = [_match(f"theirs-{i}") for i in range(4)]
+        manager = MagicMock()
+        manager.catalog_snapshot = MagicMock(return_value=[m.skill for m in others] + [_metadata("pack", SkillSource.BUILTIN)])
+        manager.search = AsyncMock(side_effect=lambda *_a, limit, **_k: [*others, _match("pack", SkillSource.BUILTIN)][:limit])
+        scoped = ScopedSkillManager(manager, set())
+        assert [m.skill.name for m in await scoped.search("q", limit=1)] == ["pack"]
 
     @pytest.mark.asyncio
     async def test_forwards_filter_kwargs(self) -> None:
@@ -167,14 +178,25 @@ class TestLoadResource:
 class TestTransparentDelegation:
     @pytest.mark.asyncio
     async def test_unscoped_methods_pass_through_via_getattr(self) -> None:
-        """create/update/delete/versions/etc. aren't overridden — the wrapper
+        """update/delete/versions/etc. aren't overridden — the wrapper
         must forward them untouched to the underlying manager."""
         manager = MagicMock()
-        manager.create = AsyncMock(return_value="created")
+        manager.update = AsyncMock(return_value="updated")
         scoped = ScopedSkillManager(manager, {"pdf-extractor"})
-        result = await scoped.create(name="new-skill")
-        manager.create.assert_awaited_once_with(name="new-skill")
-        assert result == "created"
+        result = await scoped.update(name="pdf-extractor")
+        manager.update.assert_awaited_once_with(name="pdf-extractor")
+        assert result == "updated"
+
+    @pytest.mark.asyncio
+    async def test_a_skill_the_run_creates_is_the_runs_to_use(self) -> None:
+        """Even a run offered no skills edits and loads the one it just made."""
+        manager = MagicMock()
+        manager.create = AsyncMock(return_value=_metadata("new-skill"))
+        manager.get_skill = AsyncMock(return_value=SimpleNamespace(metadata=_metadata("new-skill")))
+        scoped = ScopedSkillManager(manager, set())
+        await scoped.create("new-skill", "content")
+        manager.create.assert_awaited_once_with("new-skill", "content")
+        assert (await scoped.get_skill("new-skill")).metadata.name == "new-skill"
 
     def test_attribute_access_delegates(self) -> None:
         manager = MagicMock()

@@ -148,6 +148,15 @@ describe('CPD-10 routing in the pin: routingOf (CPD10-2)', () => {
       expect(agentMode('agent', { existing: true, requested: 'durable', placement: null }).reason).to.equal('chat_mode_not_supported');
     });
 
+    it('a conversation with nothing answered yet (a group chat made empty) follows its first turn, as a new one does', () => {
+      const agentMode = (facts: Partial<RoutingFacts>) =>
+        route({ ...open(), turn: { agentKey: null, chatMode: 'agent', projectId: null }, facts: { ...open().facts, existing: true, ...facts } });
+      const unanswered = { durable: false, projectId: null, unanswered: true as const };
+      expect(agentMode({ requested: 'durable', placement: unanswered }).path).to.equal('durable');
+      expect(agentMode({ requested: 'legacy', placement: unanswered }).reason).to.equal('chat_mode_not_supported');
+      expect(agentMode({ placement: unanswered }).reason).to.equal('chat_mode_not_supported');
+    });
+
     it('an org layer that narrows rollout.durable.modes moves that mode to legacy and no other', () => {
       const narrowed = { durable: { modes: ['auto', 'quick', 'react'] } };
       expect(mode('deep', 'a7', narrowed)).to.deep.equal({ path: 'legacy', reason: 'chat_mode_not_supported' });

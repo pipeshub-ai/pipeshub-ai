@@ -1,13 +1,16 @@
 'use client';
 
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { Box, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatBytes } from '../../activity';
 import { ChatApi } from '../../api';
+import { useChatPageOptions } from '../../chat-page-options';
 import type { DurableAgentRunHandle, WorkspaceFileList } from '../../types';
 import { ReferenceLines, treeLines } from '../message-area/sandbox-result-rows';
+import { Fold } from '@/app/components/ui/fold';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 type TreeState = { status: 'closed' } | { status: 'loading' } | { status: 'ready'; list: WorkspaceFileList } | { status: 'failed' };
 
@@ -15,9 +18,11 @@ type TreeState = { status: 'closed' } | { status: 'loading' } | { status: 'ready
  * C10.06 (WP-89): the conversation's saved files as a read-only tree, only here in the activity
  * drawer and folded until opened, so the chat's main view keeps no workspace of its own. It reads `/files`' list
  * (sizes only, never content) when opened; reading a file stays the chat's `/open` and `/download`.
+ * Not in an embedded page: it reaches only search and chat, so its chats have no files to list.
  */
 export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
   const { t, i18n } = useTranslation();
+  const { embedded } = useChatPageOptions();
   const [state, setState] = useState<TreeState>({ status: 'closed' });
   const contentId = useId();
   const open = state.status !== 'closed';
@@ -33,6 +38,7 @@ export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
   }, [state.status, run]);
   const lines = useMemo(() => (state.status === 'ready' ? treeLines(state.list.files) : []), [state]);
   const size = (bytes: number | undefined) => (bytes === undefined ? '' : formatBytes(bytes, i18n.language));
+  if (embedded) return null;
   return (
     <Box data-testid="activity-section-workspace">
       <h3 style={{ margin: 0 }}>
@@ -47,9 +53,9 @@ export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
           <Text size="2" weight="medium">{t('activityPanel.section.workspace')}</Text>
         </button>
       </h3>
-      {open ? (
+      <Fold open={open}>
         <Box id={contentId} style={{ marginTop: 'var(--space-2)' }}>
-          {state.status === 'loading' ? <Spinner size="1" /> : null}
+          {state.status === 'loading' ? <ListSkeleton variant="menu-row" count={4} /> : null}
           {state.status === 'failed' ? <Text size="1" color="gray">{t('activityPanel.workspace.failed')}</Text> : null}
           {state.status === 'ready' && state.list.files.length === 0 && (state.list.references ?? []).length === 0 ? (
             <Text size="1" color="gray">{t('slashCommands.reason.noWorkspace')}</Text>
@@ -86,7 +92,7 @@ export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
           {state.status === 'ready' ? <ReferenceLines references={state.list.references ?? []} /> : null}
           {state.status === 'ready' ? <Text size="1" color="gray">{t('activityPanel.workspace.readOnly')}</Text> : null}
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

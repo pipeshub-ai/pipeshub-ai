@@ -85,6 +85,23 @@ describe('toolsets/routes/toolsets_routes', () => {
       expect(req.body.scope).to.equal('personal')
     })
 
+    it('keeps the explicit replaceUnreadable flag so it reaches the connector service', async () => {
+      const { req, next } = await validated({
+        instanceName: 'Fresh',
+        toolsetType: 'jira',
+        authType: 'API_TOKEN',
+        authConfig: { apiToken: 'fresh' },
+        replaceUnreadable: true,
+      })
+      expect(next.calledOnceWithExactly()).to.equal(true)
+      expect(req.body.replaceUnreadable).to.equal(true)
+    })
+
+    it('refuses a replaceUnreadable that is not the boolean true or false', async () => {
+      const { next } = await validated({ instanceName: 'x', toolsetType: 'jira', authType: 'API_TOKEN', replaceUnreadable: 'true' })
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+    })
+
     it('refuses a scope that is not one', async () => {
       const { next } = await validated({ instanceName: 'Mine', toolsetType: 'jira', authType: 'API_TOKEN', scope: 'team' })
       expect(next.firstCall.args[0]).to.be.instanceOf(Error)

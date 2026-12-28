@@ -1,7 +1,10 @@
 import { config } from "dotenv";
+// Before anything that loads .env: it reads what Node started with.
+import { assertNativeProxySupport } from '../../../libs/http/proxy-agent';
 import { applyStoreUmbrella } from "../../../libs/config/storeUmbrella";
 import { checkStartup } from '../../../edition';
 config({ quiet: true }); // Load environment variables first
+assertNativeProxySupport();
 applyStoreUmbrella(); // PIPESHUB_STORE=postgres fills in the per-store settings
 checkStartup();
 
@@ -25,9 +28,12 @@ import {
 import { ConfigService } from "../../../modules/tokens_manager/services/cm.service";
 import { slackJwtGenerator } from "../../../libs/utils/createJwt";
 import { markdownToSlackMrkdwn } from "./utils/md_to_mrkdwn";
-import { slackLink } from "./utils/slack-escape";
 import { createSlackAGUIEventHandler, type SlackHandOff } from "./utils/agui-stream";
 import { handOffText } from "./utils/hand-off";
+import {
+  THREAD_LINES_OPEN,
+  TYPED_AFTER_LINES,
+} from '../../../libs/utils/thread-text';
 import {
   SlackActivityBuilder,
   slackActivityCallbacks,
@@ -54,6 +60,7 @@ import { resolveSlackActor, type SlackActor } from "./identity/actor";
 import { dropPreOrgSlackUserLinkIndex } from "../../../libs/repositories/slack-user-link/mongo";
 import { asBotOrg, slackBotEdition } from "./edition";
 import { SLACK_REFUSAL_TEXT } from "./caller-identity";
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 
 import {
   type ConversationData,
@@ -103,13 +110,16 @@ import {
   collectThreadFilesSinceLastBotReply,
   resolveOwnBotIdentity,
   type PriorThreadMessages,
+  type SlackOwnBotIdentity,
   MAX_ATTACHMENTS_PER_QUESTION,
   resolveThreadUserLabels,
   inferThreadMessageSpeaker,
+  threadMessageText,
   threadHasOtherParticipants,
   formatUntrustedThreadContextQuery,
   removeContinuousDuplicateMarkdownLinks,
   resolveSlackArtifactLink,
+  slackArtifactLink,
   getFrontendBaseUrl,
 } from "./helpers";
 
@@ -124,7 +134,7 @@ interface TypedSlackContext {
 
 /** Mid-stream: hide normalized record citation links (final message rewrites them). */
 const INLINE_RECORD_CITATION_LINK_PATTERN =
-  /\[(\d+)\]\(([^)]*?\/record\/[^)]*?)\)/g;
+  /\[(\d+)\]\((?=([^)]*?\/record\/))\2[^)]*\)/g;
 
 async function buildThreadContextualQuery(
   query: string,
@@ -136,7 +146,9 @@ async function buildThreadContextualQuery(
 ): Promise<string> {
   const contextLines = await Promise.all(
     priorMessages.map(async (message) => {
-      const withoutActivity = stripSlackActivityTimeline(message.text || "");
+      const withoutActivity = stripSlackActivityTimeline(
+        threadMessageText(message, botUserId),
+      );
       const normalizedText = await resolveMentionsInText(
         withoutActivity,
         typedClient,
@@ -151,7 +163,7 @@ async function buildThreadContextualQuery(
       );
       return `${speaker}: ${normalizedText}`;
     })
-  ).then(lines => lines.filter((line): line is string => Boolean(line)));
+  ).then((lines) => lines.filter((line): line is string => Boolean(line)));
 
   if (contextLines.length === 0) {
     return query;
@@ -159,7 +171,7 @@ async function buildThreadContextualQuery(
 
   // Alone with the bot, the thread is the user's own words: keep the plain format.
   if (!threadHasOtherParticipants(priorMessages, currentUserId, botUserId)) {
-    return `Slack thread context:\n${contextLines.join("\n")}\n\nCurrent slack message/query: ${query}`;
+    return `${THREAD_LINES_OPEN}\n${contextLines.join("\n")}\n\n${TYPED_AFTER_LINES}${query}`;
   }
   return formatUntrustedThreadContextQuery(query, contextLines);
 }
@@ -179,29 +191,16 @@ async function fetchThreadContext(
   }
 }
 
-/** Thread files for this question; none unless the whole thread was read. Never throws. */
-async function collectThreadFiles(
-  typedClient: TypedSlackClient,
+/** Thread files for this question; none unless the whole thread was read. */
+function collectThreadFiles(
   typedMessage: SlackMessagePayload,
   thread: PriorThreadMessages,
-  botCacheKey: string,
-  knownBotUserId: string | undefined,
-): Promise<SlackFile[]> {
+  own: SlackOwnBotIdentity,
+): SlackFile[] {
   if (!thread.complete) {
     return [];
   }
   const prior = thread.messages.filter((m) => m.ts !== typedMessage.ts);
-  const hasFiles = prior.some(
-    (m) => Array.isArray(m.files) && m.files.length > 0,
-  );
-  if (!hasFiles) {
-    return [];
-  }
-  const own = await resolveOwnBotIdentity(
-    typedClient,
-    botCacheKey,
-    knownBotUserId,
-  );
   return collectThreadFilesSinceLastBotReply(prior, own.userId, own.botId);
 }
 
@@ -588,13 +587,13 @@ async function processSlackMessage(
         ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
       },
       {
-        headers: {
+        headers: injectRequestHeaders({
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
           Accept: "text/event-stream",
           // Gates Python has_ui_client so CUSTOM ask_user_question SSE is emitted.
           "client-name": "slack",
-        },
+        }),
         responseType: "stream",
         timeout: BACKEND_STREAM_TIMEOUT_MS,
       },
@@ -894,7 +893,7 @@ async function processSlackMessage(
       }
       postedArtifactKeys.add(dedupeKey);
       postedArtifactKeys.add(link);
-      const text = `*Artifact:* ${slackLink(link, fileName)}`;
+      const text = `*Artifact:* ${slackArtifactLink(link, fileName)}`;
       queuedStreamAppend = queuedStreamAppend
         .then(async () => {
           await typedClient.chat.postMessage({
@@ -1523,9 +1522,19 @@ app.event("app_mention", async ({ event, client, context }) => {
   }
 
   const resolvedSlackBot = await resolveSlackBotForEvent(getCurrentMatchedSlackBot);
+  if (!resolvedSlackBot) return;
+  // Asked once for the whole message, of Slack by the bot's own token: Bolt's context can lack it (`authorizeFn`).
+  const own = await resolveOwnBotIdentity(
+    typedClient,
+    `${resolvedSlackBot.botId}:${resolvedSlackBot.botToken}`,
+    typedContext.botUserId,
+  );
   let caller: AdmittedSlackCaller | null;
   try {
-    caller = await admitSlackCaller(typedClient, typedMessage, typedContext, resolvedSlackBot);
+    caller = await admitSlackCaller(typedClient, typedMessage, typedContext, {
+      ...resolvedSlackBot,
+      teamId: resolvedSlackBot.teamId ?? own.teamId,
+    });
   } catch (error) {
     console.error("Error admitting Slack mention sender:", error instanceof Error ? error.message : String(error));
     await sendUserFacingSlackErrorMessage(typedClient, typedMessage, SLACK_REFUSAL_TEXT.unverified);
@@ -1535,7 +1544,7 @@ app.event("app_mention", async ({ event, client, context }) => {
   const { shouldAnswer, hasSupported } = await handleIncomingAttachments(
     typedClient,
     typedMessage,
-    typedContext.botUserId,
+    own.userId,
   );
   if (!shouldAnswer) return;
 
@@ -1552,15 +1561,9 @@ app.event("app_mention", async ({ event, client, context }) => {
       thread.messages,
       query,
       typedMessage.user,
-      typedContext.botUserId,
+      own.userId,
     );
-    const threadFiles = await collectThreadFiles(
-      typedClient,
-      typedMessage,
-      thread,
-      resolvedSlackBot?.botId ?? 'default',
-      typedContext.botUserId,
-    );
+    const threadFiles = collectThreadFiles(typedMessage, thread, own);
     await processSlackMessage(
       typedMessage,
       typedClient,

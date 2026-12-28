@@ -53,13 +53,13 @@ async def _signed_in_as(request: Any) -> Any:  # noqa: ANN401
 
 
 @pytest.fixture
-async def apps(pg_provider, monkeypatch) -> AsyncIterator[dict[str, httpx.AsyncClient]]:
+async def apps(pg_service_provider, monkeypatch) -> AsyncIterator[dict[str, httpx.AsyncClient]]:
     container = SimpleNamespace(logger=lambda: logging.getLogger("kh-read-test"), config_service=lambda: _Config())
     monkeypatch.setattr("app.api.middlewares.service_auth.authMiddleware", _signed_in_as)
     clients: dict[str, httpx.AsyncClient] = {}
     for name, module in (("connectors", connectors_main), ("kh_read", kh_read_main)):
         monkeypatch.setattr(module.app, "container", container, raising=False)
-        monkeypatch.setattr(module.app.state, "graph_provider", pg_provider, raising=False)
+        monkeypatch.setattr(module.app.state, "graph_provider", pg_service_provider, raising=False)
         clients[name] = httpx.AsyncClient(transport=httpx.ASGITransport(app=module.app), base_url="http://test")
     # the connectors app's own dependency starts its whole container: the routes under test need only the stand-in above
     monkeypatch.setitem(connectors_main.app.dependency_overrides, connectors_main.get_initialized_container, lambda: container)
@@ -86,8 +86,8 @@ def _body(response: httpx.Response) -> tuple[int, dict[str, Any]]:
     return response.status_code, body
 
 
-async def test_the_read_service_answers_every_request_as_the_connectors_service(pg_provider, pg_db, apps) -> None:
-    layer = KhPgLayer(pg_provider, pg_db, not_current=False)
+async def test_the_read_service_answers_every_request_as_the_connectors_service(pg_service_provider, pg_db, apps) -> None:
+    layer = KhPgLayer(pg_service_provider, pg_db, not_current=False)
     golden = list(dict.fromkeys(s.final_world() for s in load_all()))[:12]
     worlds = [*KH_WORLDS, *golden]
     compared = listed = 0

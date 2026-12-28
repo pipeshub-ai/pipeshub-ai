@@ -62,6 +62,18 @@ describe('EntityDataTable selectable and highlighted rows', () => {
       expect(onRowClick).toHaveBeenCalledWith(rows[1]);
       const row = screen.getByText('Beta').closest(mobile ? '[role="listitem"]' : '[role="row"]') as HTMLElement;
       expect(row.style.boxShadow).toContain('var(--accent-9)');
+      cleanup();
+
+      const glyphs = (selectable: boolean) => {
+        const { container, unmount } = render(
+          <Theme><EntityDataTable<Row> columns={columns} data={[]} getItemId={(r) => r.id} selectable={selectable} isLoading /></Theme>,
+        );
+        const n = container.querySelectorAll('.skeleton-shimmer').length;
+        unmount();
+        return n;
+      };
+      // The shimmer has the checkbox column only when the table does: one square fewer in each of its 6 rows
+      expect(glyphs(true) - glyphs(false)).toBe(6);
     });
   }
 });

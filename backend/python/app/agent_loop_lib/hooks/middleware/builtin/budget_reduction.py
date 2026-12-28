@@ -13,7 +13,14 @@ from app.agent_loop_lib.core.tokens import (
 )
 from app.agent_loop_lib.core.types import MessageRole
 from app.agent_loop_lib.hooks.middleware.context import ModelCallContext
-from harness_core.context.results import RESULT_CAP_CHARS, batch_result_cap, cap_result
+from harness_core.context.results import (
+    RESULT_CAP_CHARS,
+    batch_result_cap,
+    called_tools,
+    cap_result,
+    fitting_result_cap,
+    note_result_room,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -46,6 +53,8 @@ def _fitting_caps(ctx: ModelCallContext) -> dict[int, int]:
     messages = ctx.messages
     low_water = watermarks(ctx.budget, ctx.budget.effective_max_tokens).low_water
     fixed = sum(count_message_tokens(messages[i]) for i in protected_indices(messages))
+    # A tool this request's answer calls sizes its page by the same room.
+    note_result_room(low_water - fixed)
     caps: dict[int, int] = {}
     for i, msg in enumerate(messages):
         calls = getattr(msg, "tool_calls", None) if msg.role == MessageRole.ASSISTANT else None
@@ -60,7 +69,7 @@ def _fitting_caps(ctx: ModelCallContext) -> dict[int, int]:
             j += 1
         if not results:
             continue
-        share = (low_water - fixed - count_message_tokens(msg)) // len(results)
+        call_tokens = count_message_tokens(msg)
         for j in results:
             result = messages[j]
             content = result.content
@@ -70,8 +79,9 @@ def _fitting_caps(ctx: ModelCallContext) -> dict[int, int]:
             # Overhead, footer and images; +1 for the floor division of the
             # combined text, so the capped result never measures over `share`.
             rest = count_message_tokens(result.model_copy(update={"content": empty})) + 1
-            if share > rest:
-                caps[j] = (share - rest) * CHARS_PER_TOKEN
+            cap = fitting_result_cap(low_water - fixed, call_tokens, len(results), rest)
+            if cap is not None:
+                caps[j] = cap
     return caps
 
 
@@ -117,6 +127,7 @@ def shape_budget_reduction(
         budget = ctx.budget
         window = budget.max_tokens + budget.reserved_prompt_tokens + budget.reserved_output_tokens
         caps, calls = _caps_by_call_id(ctx.messages, window)
+        ran = called_tools(ctx.messages)
         # Later layers never shorten a protected result (context/protection.py),
         # so this is what keeps the newest one able to fit a small window.
         budget_cap = budget.effective_max_tokens * CHARS_PER_TOKEN
@@ -143,7 +154,7 @@ def shape_budget_reduction(
             # Artifact-bearing results are cut like any other (L2 replaces them with references
             # on later turns); a result this shaper already cut is not cut twice, but a foreign
             # marker (retrieve_artifact_content's) grants no pass. Images are left alone.
-            capped = cap_result(msg, limit)
+            capped = cap_result(msg, limit, ran.get(call_id, ""))
             shaped.append(capped if capped is msg else capped.model_copy(update={"compacted_by": LAYER}))
         capped = sum(1 for old, new in zip(ctx.messages, shaped) if new is not old)
         if capped:

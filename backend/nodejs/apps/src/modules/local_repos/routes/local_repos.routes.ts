@@ -12,6 +12,8 @@
 import { Router } from 'express';
 import { Container } from 'inversify';
 
+import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { requireFileSetup } from '../../enterprise_search/utils/default-chat-model';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
@@ -38,9 +40,20 @@ export function createLocalReposRouter(container: Container): Router {
     OAuthScopeNames.CODE_WRITE,
   );
   const write = requireScopes(OAuthScopeNames.CODE_WRITE);
+  const setup = requireFileSetup(
+    container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined,
+  );
 
   router.get('/', authenticate, read, listLocalRepos(config));
-  router.put('/:repoKey', authenticate, write, registerLocalRepo(config));
+  router.put(
+    '/:repoKey',
+    authenticate,
+    write,
+    setup,
+    registerLocalRepo(config),
+  );
   router.get('/:repoKey', authenticate, read, getLocalRepo(config));
   router.delete('/:repoKey', authenticate, write, deleteLocalRepo(config));
   router.post(
@@ -53,9 +66,16 @@ export function createLocalReposRouter(container: Container): Router {
     '/:repoKey/files',
     authenticate,
     write,
+    setup,
     uploadLocalRepoFiles(config),
   );
-  router.post('/:repoKey/commit', authenticate, write, commitLocalRepo(config));
+  router.post(
+    '/:repoKey/commit',
+    authenticate,
+    write,
+    setup,
+    commitLocalRepo(config),
+  );
 
   return router;
 }

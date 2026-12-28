@@ -20,6 +20,8 @@ import {
 
 const USERS_PAGE_LIMIT = 25;
 const SCROLL_THRESHOLD_PX = 40;
+/** How many suggested people the list shows; search narrows them further. */
+const SUGGESTED_MEMBERS_SHOWN = 5;
 import { ShareSearchInput } from './share-search-input';
 import { ShareableRow } from './shareable-row';
 import {
@@ -57,7 +59,7 @@ interface ShareSidebarProps {
   adapter: ShareAdapter;
   /** Called after a successful share/unshare so the parent can re-fetch */
   onShareSuccess?: () => void;
-  /** Optional content rendered above the members list (e.g. org-wide toggle). */
+  /** Optional settings drawn above the people search (e.g. an org-wide toggle). */
   headerContent?: React.ReactNode;
   /** Typed into the people search each time the sidebar opens. */
   initialSearch?: string;
@@ -131,10 +133,18 @@ export function ShareSidebar({
   // the state-loaded user list from the open-fetch effect below.
   const allUsers = isPaginatedMode ? paginated.items : nonPaginatedUsers;
   const searchQueryInput = isPaginatedMode ? paginated.search : searchQuery;
+  // A share clears the search once it finishes, and the reader may have typed while it ran: compare with the search
+  // as it is then, not as it was when the share started.
+  const liveSearch = useRef(paginated.search);
+  useEffect(() => {
+    liveSearch.current = paginated.search;
+  }, [paginated.search]);
   const updateSearchQuery = useCallback(
     (value: string) => {
-      if (isPaginatedMode) paginated.setSearch(value);
-      else setSearchQuery(value);
+      if (!isPaginatedMode) setSearchQuery(value);
+      // Picking someone clears the search. When it is already empty, searching again would replace the loaded
+      // pages with page 1, and the suggestions would go blank until the next pages loaded, after every pick.
+      else if (value !== liveSearch.current) paginated.setSearch(value);
     },
     [isPaginatedMode, paginated]
   );
@@ -249,16 +259,6 @@ export function ShareSidebar({
     };
   }, [open, adapter, isPaginatedMode, canAdd, reloadKey]);
 
-  // Infinite scroll handler — hook's loadMore is a no-op when not paginated
-  const handleUsersScroll = useCallback(() => {
-    if (!isPaginatedMode) return;
-    const el = membersScrollRef.current;
-    if (!el) return;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - SCROLL_THRESHOLD_PX) {
-      paginated.loadMore();
-    }
-  }, [isPaginatedMode, paginated]);
-
   // Existing member IDs (for filtering suggestions)
   const existingMemberIds = useMemo(() => {
     const ids = new Set<string>();
@@ -300,6 +300,39 @@ export function ShareSidebar({
       return user.name.toLowerCase().includes(q) || (user.email ?? '').toLowerCase().includes(q);
     });
   }, [allUsers, existingMemberIds, selectedIds, currentUserId, searchQueryInput, isPaginatedMode, canAdd]);
+
+  // Infinite scroll handler — hook's loadMore is a no-op when not paginated.
+  // Another page only matters while fewer suggestions show than fit. Once they are full, a load adds nobody the
+  // reader can see, and its "Loading more" row coming and going moves the scroll position, which fires this
+  // again: the list would bounce while it fetched every page of users.
+  const handleUsersScroll = useCallback(() => {
+    if (!isPaginatedMode) return;
+    if (filteredMembers.length >= SUGGESTED_MEMBERS_SHOWN) return;
+    const el = membersScrollRef.current;
+    if (!el) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - SCROLL_THRESHOLD_PX) {
+      paginated.loadMore();
+    }
+  }, [isPaginatedMode, filteredMembers.length, paginated]);
+
+  // When people who already have access fill whole pages of users, no suggestions show and the next page loaded only
+  // once the reader scrolled past everyone with access. Load the next page on its own until the suggestions are full
+  // or the users run out. A page that added nobody (it failed, or came back empty) stops this, rather than walking
+  // every page.
+  const autoLoadedAt = useRef<number | null>(null);
+  const { isLoading: usersLoading, isLoadingMore: usersLoadingMore, hasMore: moreUsers, loadMore: loadMoreUsers, items: loadedUsers } = paginated;
+  useEffect(() => {
+    if (!isPaginatedMode || !canAdd) return;
+    if (usersLoading) {
+      autoLoadedAt.current = null;
+      return;
+    }
+    if (usersLoadingMore || !moreUsers) return;
+    if (filteredMembers.length >= SUGGESTED_MEMBERS_SHOWN) return;
+    if (autoLoadedAt.current === loadedUsers.length) return;
+    autoLoadedAt.current = loadedUsers.length;
+    loadMoreUsers();
+  }, [isPaginatedMode, canAdd, usersLoading, usersLoadingMore, moreUsers, filteredMembers.length, loadedUsers.length, loadMoreUsers]);
 
   // Handle raw email typed by user
   const handleEmailSubmit = useCallback(
@@ -368,7 +401,9 @@ export function ShareSidebar({
       }
 
       const names = selectedItems.map((s) => s.name).join(', ');
-      toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
+      const sharedWith = t('shareSidebar.sharedWith', { names });
+      if (adapter.sharedHint) toast.success(sharedWith, { description: adapter.sharedHint });
+      else toast.success(t('shareSidebar.accessShared'), { description: sharedWith });
 
       setSelectedItems([]);
       updateSearchQuery('');
@@ -396,7 +431,7 @@ export function ShareSidebar({
       if (!adapter.updateRole) return;
       const member = existingMembers.find((m) => m.id === memberId);
       // Users cannot change their own permission
-      if (member?.isCurrentUser) return;
+      if (member?.isCurrentUser || member?.isLocked) return;
       try {
         await adapter.updateRole(memberId, memberType, newRole);
         setExistingMembers((prev) =>
@@ -426,7 +461,7 @@ export function ShareSidebar({
     async (memberId: string, memberType: 'user' | 'team') => {
       const member = existingMembers.find((m) => m.id === memberId);
       // Users cannot remove themselves (use the leave/revoke own access flow instead)
-      if (member?.isCurrentUser) return;
+      if (member?.isCurrentUser || member?.isLocked) return;
       const name = member?.name ?? t('shareSidebar.member');
       try {
         const result = await adapter.removeMember(memberId, memberType);
@@ -455,7 +490,7 @@ export function ShareSidebar({
   const handleRemoveMember = useCallback(
     (memberId: string, memberType: 'user' | 'team') => {
       const member = existingMembers.find((m) => m.id === memberId && m.type === memberType);
-      if (member && !member.isCurrentUser) setPendingRemoval(member);
+      if (member && !member.isCurrentUser && !member.isLocked) setPendingRemoval(member);
     },
     [existingMembers]
   );
@@ -478,6 +513,7 @@ export function ShareSidebar({
   const createFormRef = useRef<CreateTeamFormHandle>(null);
   /** What had focus when the drawer opened (its page's Share button, say), to give it back on close. */
   const openerRef = useRef<HTMLElement | null>(null);
+  const searchFieldRef = useRef<HTMLInputElement>(null);
   const [createFormState, setCreateFormState] = useState<CreateTeamFormState>({
     isValid: false,
     isSubmitting: false,
@@ -488,8 +524,12 @@ export function ShareSidebar({
       <Dialog.Content
         className={layerClassName ? `side-panel-slide ${layerClassName}` : 'side-panel-slide'}
         // The drawer opens from its page, not from a trigger of its own: it gives focus back to what had it then.
-        onOpenAutoFocus={() => {
+        onOpenAutoFocus={(e) => {
           openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          // Ready for a name, not on Close, which a space would press. On a phone the keyboard would cover half the panel.
+          if (isMobile || !searchFieldRef.current) return;
+          e.preventDefault();
+          searchFieldRef.current.focus();
         }}
         onCloseAutoFocus={(e) => {
           const opener = openerRef.current;
@@ -643,6 +683,10 @@ export function ShareSidebar({
               </IconButton>
             </Flex>
 
+            {/* The caller's settings (who can find it, what new chats share) come first, as General access does in the
+                chat Share panel: what the whole group gets is read before adding anyone by name. */}
+            {headerContent && <Box style={{ padding: '16px 16px 0' }}>{headerContent}</Box>}
+
             {/* Search input */}
             <Box style={{ padding: '16px 16px 8px' }}>
               {canAdd && (
@@ -661,6 +705,7 @@ export function ShareSidebar({
                   setSelectedItems((prev) => prev.slice(0, -1))
                 }
                 onEmailSubmit={handleEmailSubmit}
+                fieldRef={searchFieldRef}
               />
               )}
               {checkSelection && selectedItems.length > 0 && (
@@ -701,6 +746,11 @@ export function ShareSidebar({
                   })}
                 </Flex>
               )}
+              {adapter.teamNotice && selectedItems.some((s) => s.type === 'team') && (
+                <Text as="p" size="1" color="gray" role="status" style={{ marginTop: 'var(--space-2)' }}>
+                  {adapter.teamNotice}
+                </Text>
+              )}
               {adapter.notice && (
                 <Flex
                   align="start"
@@ -730,8 +780,6 @@ export function ShareSidebar({
                 padding: '0 16px 16px',
               }}
             >
-              {headerContent}
-
               {loadingPeople.visible ? (
                 <ListSkeleton
                   variant="two-line"
@@ -818,8 +866,7 @@ export function ShareSidebar({
                       >
                         {t('shareSidebar.suggestedMembers')}
                       </Text>
-                      {/* Cap suggestions at 5; search narrows further */}
-                      {filteredMembers.slice(0, 5).map((user) => (
+                      {filteredMembers.slice(0, SUGGESTED_MEMBERS_SHOWN).map((user) => (
                         <ShareableRow
                           key={user.id}
                           type="member"
@@ -898,7 +945,7 @@ export function ShareSidebar({
                           isCurrentUser={member.isCurrentUser}
                           isOwner={member.isOwner}
                           role={member.role}
-                          showRoleDropdown={!member.isCurrentUser}
+                          showRoleDropdown={!member.isCurrentUser && !member.isLocked}
                           roleOptions={adapter.roleOptions}
                           teamHasRoles={adapter.teamsHaveRoles}
                           noRolesInfo={
@@ -980,7 +1027,8 @@ export function ShareSidebar({
           </Flex>
         )}
         <AlertDialog.Root open={pendingRemoval !== null} onOpenChange={(next) => !next && setPendingRemoval(null)}>
-          <AlertDialog.Content style={{ maxWidth: '26rem' }}>
+          {/* In the drawer's layer too, or it opens under the drawer's overlay where nothing in it can be clicked. */}
+          <AlertDialog.Content className={layerClassName} style={{ maxWidth: '26rem' }}>
             <AlertDialog.Title size="3">{t('shareSidebar.removeConfirmTitle')}</AlertDialog.Title>
             <AlertDialog.Description size="2">
               {t(

@@ -2,9 +2,9 @@ import type { APIRequestContext } from '@playwright/test';
 import { test, expect } from '../fixtures/api-context.fixture';
 import { makeKbName, createTestKb, deleteTestKb, uploadFileByApi } from './kb-upload.helpers';
 
-// Unfinished JSON fails parsing as a terminal error, so the record lands in
-// FAILED on its first attempt without breaking anything else on the stack.
-const BROKEN_JSON = Buffer.from('{"inventory": [1, 2, ');
+// The start of a PNG under a .json name fails parsing as a terminal error, so the record lands in FAILED on its first
+// attempt without breaking anything else on the stack. Broken JSON that reads as text is indexed as plain text.
+const PICTURE_NAMED_JSON = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 
 /** Wait for the record to land in FAILED, and return the name it is listed under. */
 async function waitForFailed(apiContext: APIRequestContext, recordId: string, timeoutMs = 180_000): Promise<string> {
@@ -22,7 +22,7 @@ async function waitForFailed(apiContext: APIRequestContext, recordId: string, ti
       return record.recordName;
     }
     if (status === 'COMPLETED' || status === 'EMPTY') {
-      throw new Error(`record ${recordId} ended ${status}; the broken JSON fixture was expected to fail indexing`);
+      throw new Error(`record ${recordId} ended ${status}; the picture named .json was expected to fail indexing`);
     }
     await new Promise((r) => setTimeout(r, 3_000));
   }
@@ -47,7 +47,7 @@ test.describe('All Records reindex', () => {
     const indexing = ((await health.json()) as { services?: Record<string, string> }).services?.indexing;
     test.skip(indexing !== 'healthy', `the indexing service is ${indexing ?? 'absent'} on this stack, so no record can fail indexing`);
     kb = await createTestKb(apiContext, makeKbName('reindex'));
-    recordId = await uploadFileByApi(kb.id, { name: fileName, mimeType: 'application/json', buffer: BROKEN_JSON });
+    recordId = await uploadFileByApi(kb.id, { name: fileName, mimeType: 'application/json', buffer: PICTURE_NAMED_JSON });
     recordName = await waitForFailed(apiContext, recordId);
   });
 

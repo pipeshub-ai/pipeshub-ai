@@ -6,6 +6,7 @@ import { contract } from '../../agent-harness/contracts/zod-contract';
 import {
   appliedFiltersSchema as sharedAppliedFiltersSchema,
   MAX_FILTER_IDS,
+  selectedIds,
   NAMED_ENTITY_KINDS,
   REQUEST_FILTER_KEYS,
   requestFiltersSchema,
@@ -26,6 +27,12 @@ import {
   messageWhenMissing,
 } from '../../../libs/utils/validation.utils';
 import {
+  checkTurnDates,
+  searchDateSchema,
+  TURN_DATE_KEYS,
+  turnDateFieldsSchema,
+} from '../../../libs/validators/turn-dates';
+import {
   datetimeWithOffsetCheck,
   guidCheck,
   integerCheck,
@@ -38,6 +45,7 @@ import {
   MAX_ROLE_MODELS,
   ROLE_KEY,
 } from '../../agent-harness/domain/agent-definition';
+import { wellFormed } from '../utils/well-formed';
 
 export { NAMED_ENTITY_KINDS, REASONING_EFFORT_VALUES, REQUEST_FILTER_KEYS };
 
@@ -123,6 +131,9 @@ const modelFieldsSchema = {
   reasoningEffort: z.enum(REASONING_EFFORT_VALUES).optional(),
 };
 
+/** The most actions one turn may name. */
+const MAX_TURN_TOOLS = 1024;
+
 /** Execution-context fields shared by every stream/regenerate body schema. */
 const contextFieldsSchema = {
   timezone: z
@@ -137,7 +148,13 @@ const contextFieldsSchema = {
       ),
     )
     .optional(),
-  tools: z.array(z.string().min(1)).optional(),
+  // Refused here, before the turn is stored; the query service refuses the same number (`_MAX_TOOLS`).
+  tools: z
+    .array(z.string().min(1))
+    .max(MAX_TURN_TOOLS, {
+      error: `Too many actions: maximum ${String(MAX_TURN_TOOLS)} actions are allowed per request.`,
+    })
+    .optional(),
   // AG-UI is the only supported wire protocol (see
   // utils/agui.ts::resolveProtocol, which always resolves to `agui`
   // regardless of this field). Kept accepted-but-inert for callers still
@@ -157,6 +174,7 @@ const contextFieldsSchema = {
       internalSearch: z.boolean().optional(),
       webSearch: z.boolean().optional(),
       deepSearch: z.boolean().optional(),
+      actions: z.boolean().optional(),
     })
     .optional(),
   // Client-generated identifier for this run so a later `POST .../cancel
@@ -267,6 +285,7 @@ const attachmentRefSchema = z.object({
 // Spaces alone are no question: they started a blank chat.
 const chatQuerySchema = z
   .string(messageWhenMissing('Query is required'))
+  .overwrite(wellFormed)
   .max(100000, {
     message: 'Query exceeds maximum length of 100000 characters',
   })
@@ -284,18 +303,25 @@ const recordIdsSchema = z
   })
   .optional();
 
-/** `recordIds` joins `filters.records`, so the cap on ids in one request covers both. */
-const withinFilterIdLimit = (
-  body: { recordIds?: string[]; filters?: Record<string, unknown> },
+/**
+ * What a chat body is held to beyond its fields: its date bounds are real dates in order, and `recordIds` joins
+ * `filters.records`, so the cap on ids in one request covers both.
+ */
+const checkTurnBody = (
+  body: {
+    recordIds?: string[];
+    filters?: Record<string, unknown>;
+  } & Partial<Record<(typeof TURN_DATE_KEYS)[number], string>>,
   ctx: z.RefinementCtx,
 ): void => {
+  checkTurnDates(body, ctx);
   const filters = body.filters ?? {};
   const added = new Set(body.recordIds ?? []);
   if (Array.isArray(filters.records)) {
     (filters.records as string[]).forEach((id) => added.delete(id));
   }
-  const selected = Object.values(filters).reduce<number>(
-    (count, ids) => count + (Array.isArray(ids) ? ids.length : 0),
+  const selected = Object.entries(filters).reduce<number>(
+    (count, [key, ids]) => count + selectedIds(key, ids),
     added.size,
   );
   if (selected > MAX_FILTER_IDS) {
@@ -311,6 +337,7 @@ const enterpriseSearchCreateBodyFields = z.object({
   query: chatQuerySchema,
   recordIds: recordIdsSchema,
   filters: filtersSchema,
+  ...turnDateFieldsSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
@@ -318,6 +345,9 @@ const enterpriseSearchCreateBodyFields = z.object({
   // (enterprise_search/utils/project-context.ts). Ignored on follow-up turns.
   projectId: objectId('project ID').optional(),
   projectVisibility: z.enum(['private', 'project']).optional(),
+  // Inside a project: the caller turned every one of the project's sources off. Empty `filters` then search only
+  // the project's own files, not the whole project (applyProjectScope). Ignored outside a project.
+  noSources: z.boolean().optional(),
   ...modelFieldsSchema,
   ...contextFieldsSchema,
   ...retrievalContextFieldsSchema,
@@ -325,7 +355,7 @@ const enterpriseSearchCreateBodyFields = z.object({
 });
 
 const enterpriseSearchCreateBodySchema =
-  enterpriseSearchCreateBodyFields.superRefine(withinFilterIdLimit);
+  enterpriseSearchCreateBodyFields.superRefine(checkTurnBody);
 
 /** Opt-in: this turn is also being answered by a second model (Compare models); the stream announces the question's id early. */
 const compareTurnSchema = z.boolean().optional();
@@ -434,7 +464,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
       repository: newChatRepositorySchema,
       temporary: z.boolean().optional(),
     })
-    .superRefine(withinFilterIdLimit)
+    .superRefine(checkTurnBody)
     .refine((body) => !(body.temporary && body.projectId), {
       message: 'Temporary chats cannot be added to a project',
       path: ['temporary'],
@@ -442,7 +472,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
 });
 
 /**
- * The Slack bot's own fields on its internal stream routes, the assistant's and an agent's alike: who is
+ * The Slack bot's own fields on its internal routes, the assistant's and an agent's alike: who is
  * behind its service credential (the caller context), the thread the turn came from (ADR-OWD-09 D-SLACK-ASK), and the
  * Agent mode's request for the agent harness. Without them the validation dropped each one before the route read it.
  */
@@ -611,7 +641,7 @@ export const cancelAgentConversationStreamParamsSchema =
     body: cancelRunBodySchema,
   });
 
-/** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination/filtering. */
+/** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination. */
 export const getAgentConversationByIdSchema = z.object({
   params: z.object({
     ...agentKeyParam,
@@ -628,6 +658,7 @@ export const getAgentConversationByIdSchema = z.object({
       .string()
       .optional()
       .transform((value) => (value === 'asc' ? 'asc' : 'desc')),
+    // Checked, but not applied: every message of the page is returned.
     startDate: z
       .preprocess(
         (value) => (value === '' ? undefined : value),
@@ -674,17 +705,20 @@ const addMessageBodyFields = z.object({
   query: chatQuerySchema,
   recordIds: recordIdsSchema,
   filters: filtersSchema,
+  ...turnDateFieldsSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
+  // Inside a project: the caller turned every one of the project's sources off. Empty `filters` then search only
+  // the project's own files, not the whole project (applyProjectScope). Ignored outside a project.
+  noSources: z.boolean().optional(),
   ...modelFieldsSchema,
   ...contextFieldsSchema,
   ...retrievalContextFieldsSchema,
   ...keywordSearchFieldsSchema,
 });
 
-const addMessageBodySchema =
-  addMessageBodyFields.superRefine(withinFilterIdLimit);
+const addMessageBodySchema = addMessageBodyFields.superRefine(checkTurnBody);
 
 export const addMessageParamsSchema = z.object({
   params: z.object(conversationIdParam),
@@ -705,7 +739,7 @@ export const addMessageStreamParamsSchema = z.object({
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
     })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 /**
@@ -748,9 +782,9 @@ const agentStreamCreateBodyFields = enterpriseSearchCreateBodyFields.extend({
 });
 
 const agentAddMessageBodySchema =
-  agentAddMessageBodyFields.superRefine(withinFilterIdLimit);
+  agentAddMessageBodyFields.superRefine(checkTurnBody);
 const agentStreamCreateBodySchema =
-  agentStreamCreateBodyFields.superRefine(withinFilterIdLimit);
+  agentStreamCreateBodyFields.superRefine(checkTurnBody);
 
 // ---------------------------------------------------------------------------
 // Agent stream: create + add message
@@ -778,14 +812,14 @@ export const agentAddMessageParamsSchema = z.object({
 export const agentInternalStreamCreateSchema = agentStreamCreateSchema.extend({
   body: agentStreamCreateBodyFields
     .extend(slackTurnFieldsSchema)
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 export const agentInternalAddMessageParamsSchema =
   agentAddMessageParamsSchema.extend({
     body: agentAddMessageBodyFields
       .extend(slackTurnFieldsSchema)
-      .superRefine(withinFilterIdLimit),
+      .superRefine(checkTurnBody),
   });
 
 // ---------------------------------------------------------------------------
@@ -796,7 +830,7 @@ export const agentCreateConversationSchema = z.object({
   params: z.object(agentKeyParam),
   body: agentStreamCreateBodyFields
     .extend({ chatMode: agentChatModeSchema.optional() })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 export const agentAddMessageSchema = z.object({
@@ -806,7 +840,7 @@ export const agentAddMessageSchema = z.object({
   }),
   body: agentAddMessageBodyFields
     .extend({ chatMode: agentChatModeSchema.optional() })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 // ---------------------------------------------------------------------------
@@ -1273,22 +1307,7 @@ export const listAgentsQuerySchema = z.object({
       .trim()
       .min(1)
       .max(1000, { message: 'Search parameter too long (max 1000 characters)' })
-      .optional()
-      .superRefine((value, ctx) => {
-        if (!value) {
-          return;
-        }
-
-        try {
-          validateNoXSS(value, 'search parameter');
-          validateNoFormatSpecifiers(value, 'search parameter');
-        } catch (error: any) {
-          ctx.addIssue({
-            code: 'custom',
-            message: error.message,
-          });
-        }
-      }),
+      .optional(),
     sort_by: z
       .string()
       .trim()
@@ -1326,6 +1345,9 @@ const regenerateBodySchema = z.object({
     })
     .optional(),
   filters: filtersSchema,
+  // The question was asked with every project source turned off: only the project's own files are searched again.
+  noSources: z.boolean().optional(),
+  ...turnDateFieldsSchema,
   // New answers to the question card this reply followed: regenerating then re-runs the turn with them.
   answers: z
     .string()
@@ -1345,7 +1367,7 @@ export const regenerateAnswersParamsSchema = z.object({
     ...conversationIdParam,
     ...messageIdParam,
   }),
-  body: regenerateBodySchema,
+  body: regenerateBodySchema.superRefine(checkTurnDates),
 });
 
 /** Schema for POST /:conversationId/message/:messageId/fork */
@@ -1371,9 +1393,11 @@ export const regenerateAgentAnswersParamsSchema = z.object({
     ...conversationIdParam,
     ...messageIdParam,
   }),
-  body: regenerateBodySchema.extend({
-    chatMode: agentChatModeSchema,
-  }),
+  body: regenerateBodySchema
+    .extend({
+      chatMode: agentChatModeSchema,
+    })
+    .superRefine(checkTurnDates),
 });
 
 // ---------------------------------------------------------------------------
@@ -1450,20 +1474,14 @@ export const enterpriseSearchQuerySchema = z.object({
   }),
 });
 
-/** "YYYY-MM-DD" or an ISO 8601 datetime with an offset; checked in full by the AI service. */
-const searchDateSchema = z
-  .string()
-  .trim()
-  .min(1, { message: 'A date filter cannot be empty' })
-  .max(64, { message: 'A date filter must be at most 64 characters' })
-  .optional();
-
 export const enterpriseSearchSearchSchema = z.object({
   body: z.object({
     // Same ceiling as a chat question (chatQuerySchema). The XSS middleware
     // also refuses a longer query before it gets here.
     query: z
       .string()
+      .trim()
+      .overwrite(wellFormed)
       .min(1, { message: 'Search query is required' })
       .max(100000, {
         message: 'Search query exceeds maximum length of 100000 characters',
@@ -1493,6 +1511,13 @@ export const enterpriseSearchSearchSchema = z.object({
     // false runs the search without saving it to the caller's search history;
     // the response then has no `searchId`.
     saveHistory: z.boolean().optional(),
+    // Set, the search reaches only this project's sources, as a chat in it
+    // does; `filters` can then only narrow them (see projectSearchFilters in
+    // enterprise_search/utils/project-context.ts).
+    projectId: objectId('project ID').optional(),
+    // With projectId: the caller turned every one of the project's sources
+    // off, so empty `filters` search only the project's own files.
+    noSources: z.boolean().optional(),
   }),
 });
 
@@ -1504,6 +1529,7 @@ export const enterpriseSearchRetrieveSchema = z.object({
       // words a missing query gets.
       query: z
         .string()
+        .overwrite(wellFormed)
         .max(100000, {
           message: 'Query exceeds maximum length of 100000 characters',
         })
@@ -2029,6 +2055,38 @@ export const carriedAttachmentsSchema = z.object({
         .array(z.string().min(1).max(128))
         .min(1)
         .max(CARRIED_ATTACHMENTS_MAX),
+      /** Who uploaded each, where the record says so. */
+      uploaders: z
+        .record(z.string().min(1).max(128), z.string().min(1).max(128))
+        .optional(),
+    })
+    .strict(),
+});
+
+export const READABLE_CHAT_FILES_MAX = 200;
+
+const fileReaderId = z.string().min(1).max(128);
+
+/** Which of these chat files `readerId` may open now through a chat that holds them (the org is the token's). */
+export const readableChatFilesSchema = z.object({
+  body: z
+    .object({
+      readerId: fileReaderId,
+      /** The reader's teams, which open a project's chats. */
+      teamIds: z.array(fileReaderId).max(10_000),
+      files: z
+        .array(
+          z
+            .object({
+              recordId: fileReaderId,
+              ownerId: fileReaderId,
+              /** The chat a made file was made in. */
+              conversationId: fileReaderId.optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(READABLE_CHAT_FILES_MAX),
     })
     .strict(),
 });
@@ -2045,6 +2103,19 @@ export const redactRecordsSchema = z.object({
     .strict(),
 });
 
+/** `/internal/records/finish`: the records a redaction request (`finish` in the redact answer) left for its caller. */
+export const finishRecordsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+      request: z.string().min(1).max(64),
+    })
+    .strict(),
+});
+
 /** Citations read in one page of the deleted-record sweep. */
 export const CITED_RECORDS_MAX = 5000;
 
@@ -2057,6 +2128,19 @@ export const citedRecordsSchema = z.object({
       after: z.string().min(1).nullable().optional(),
       limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
       source: z.enum(['citations', 'journal', 'journalIndex']).optional(),
+    })
+    .strict(),
+});
+
+/** Requested records read in one page of the deleted-record sweep's pass over the unfinished redactions. */
+export const UNFINISHED_RECORDS_MAX = 1000;
+
+/** `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id). */
+export const unfinishedRecordsSchema = z.object({
+  body: z
+    .object({
+      after: z.string().min(1).max(128).nullable().optional(),
+      limit: z.number().int().min(1).max(UNFINISHED_RECORDS_MAX).optional(),
     })
     .strict(),
 });

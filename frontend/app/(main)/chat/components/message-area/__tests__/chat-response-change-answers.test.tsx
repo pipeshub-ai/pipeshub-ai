@@ -14,6 +14,7 @@ vi.mock('../../../streaming', () => ({ streamMessageForSlot: vi.fn() }));
 import { ChatResponse } from '../chat-response';
 import { useChatStore } from '../../../store';
 import { useCommandStore } from '@/lib/store/command-store';
+import { pickAnswerAction } from './answer-actions';
 
 const PAYLOAD: AskUserQuestionPayload = {
   name: 'ask_user_question',
@@ -84,7 +85,7 @@ describe('ChatResponse: regenerating the latest reply to an answered question ca
   it('opens the usual Regenerate bar, with no separate change-answers step', () => {
     renderReply();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+    pickAnswerAction('Regenerate');
 
     expect(dispatched.map(([name]) => name)).toEqual(['showRegenBar']);
     expect(nextButton()).toBeNull();

@@ -2,6 +2,8 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { loadAppConfig } from '../../../../src/modules/tokens_manager/config/config'
+import { ConfigService } from '../../../../src/modules/tokens_manager/services/cm.service'
 
 describe('tokens_manager/config/config', () => {
   afterEach(() => {
@@ -10,19 +12,22 @@ describe('tokens_manager/config/config', () => {
     registerUpstreams({})
   })
 
-  it('should export AppConfig interface and loadAppConfig function', async () => {
-    try {
-      const mod = await import('../../../../src/modules/tokens_manager/config/config')
-      expect(mod.loadAppConfig).to.be.a('function')
-    } catch (error: any) {
-      // loadAppConfig depends on ConfigService which needs runtime env
-      expect(error).to.exist
-    }
+  it('takes the three signing secrets from one read of the store', async () => {
+    const secrets = { jwtSecret: 'a', scopedJwtSecret: 'b', cookieSecret: 'c' }
+    const asked: string[] = []
+    const service = new Proxy({}, {
+      get: (_target, name) => async () => {
+        asked.push(String(name))
+        return name === 'getSigningSecrets' ? secrets : undefined
+      },
+    })
+    sinon.stub(ConfigService, 'getInstance').returns(service as never)
+    sinon.stub(console, 'warn')
+    expect(await loadAppConfig()).to.include(secrets)
+    expect(asked.filter((name) => /Secrets?$/.test(name))).to.deep.equal(['getSigningSecrets'])
   })
 
   it('fails startup on an unusable PASSWORD_RESET_LINK_EXPIRY before reading any config', async () => {
-    const { loadAppConfig } = await import('../../../../src/modules/tokens_manager/config/config')
-    const { ConfigService } = await import('../../../../src/modules/tokens_manager/services/cm.service')
     const getInstance = sinon.stub(ConfigService, 'getInstance')
     const original = process.env.PASSWORD_RESET_LINK_EXPIRY
     process.env.PASSWORD_RESET_LINK_EXPIRY = '10ms'
@@ -66,8 +71,6 @@ describe('tokens_manager/config/config', () => {
     })
 
     async function load() {
-      const { loadAppConfig } = await import('../../../../src/modules/tokens_manager/config/config')
-      const { ConfigService } = await import('../../../../src/modules/tokens_manager/services/cm.service')
       const service = new Proxy({}, { get: () => async () => undefined })
       sinon.stub(ConfigService, 'getInstance').returns(service as never)
       sinon.stub(console, 'warn')

@@ -132,6 +132,18 @@ class LockedTx:
     async def get(self, key: str) -> str | None:
         return await self._tx.fetchval(_GET, WINDOW_PREFIX + key)  # type: ignore[no-any-return]
 
+    async def fetchval(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        """One statement of the lock holder's transaction, for a caller that keeps its own queries."""
+        return await self._tx.fetchval(sql, *args)
+
+    async def execute(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        return await self._tx.execute(sql, *args)
+
+    async def lock_renew(self, key: str, owner: str, ttl_seconds: float) -> bool:
+        """``PgState.lock_renew`` inside this transaction: the lease is extended on the connection that already holds the
+        advisory lock, so a caller that holds the lock never needs a second pooled connection."""
+        return bool(await self._tx.fetchval(_RENEW, LOCK_PREFIX + key, owner, float(max(ttl_seconds, 1))))
+
     async def set(self, key: str, value: str, ttl_seconds: float | None) -> None:
         await self._tx.execute(_SET, WINDOW_PREFIX + key, value, ttl_seconds)
 

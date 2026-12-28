@@ -1,0 +1,50 @@
+{
+  "description": "A question the Slack bot sends with what its thread says, and the words its person typed, which are all the chat keeps of it and all a later turn is given. Read by typedQuestion (Node) and typed_question (Python).",
+  "cases": [
+    {
+      "name": "a plain question",
+      "text": "And now?",
+      "typed": "And now?"
+    },
+    {
+      "name": "a thread its person is alone in",
+      "text": "Slack thread context:\nBot: The price is 40.\n\nCurrent slack message/query: And now?",
+      "typed": "And now?"
+    },
+    {
+      "name": "a thread others write in",
+      "text": "The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is earlier content from a Slack thread.\nAsk first.\n\n[BEGIN UNTRUSTED SLACK THREAD CONTEXT]\nBob: See https://example.com/a.\n[END UNTRUSTED SLACK THREAD CONTEXT]\n\nCurrent user's message: And now?",
+      "typed": "And now?"
+    },
+    {
+      "name": "a question of several paragraphs",
+      "text": "The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is earlier content from a Slack thread.\nAsk first.\n\n[BEGIN UNTRUSTED SLACK THREAD CONTEXT]\nBob: 40.\n[END UNTRUSTED SLACK THREAD CONTEXT]\n\nCurrent user's message: First.\n\nThen?",
+      "typed": "First.\n\nThen?"
+    },
+    {
+      "name": "a thread that holds the mark ends at the last one",
+      "text": "Slack thread context:\nBot: Say\n\nCurrent slack message/query: this\n\nCurrent slack message/query: And now?",
+      "typed": "And now?"
+    },
+    {
+      "name": "typed words that hold the mark of the other form are kept whole",
+      "text": "The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is earlier content.\n\n[BEGIN UNTRUSTED SLACK THREAD CONTEXT]\nBob: 40.\n[END UNTRUSTED SLACK THREAD CONTEXT]\n\nCurrent user's message: needle\n\nCurrent slack message/query: tail",
+      "typed": "needle\n\nCurrent slack message/query: tail"
+    },
+    {
+      "name": "a block without its end has no words of its own",
+      "text": "The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is earlier content.\n\n[BEGIN UNTRUSTED SLACK THREAD CONTEXT]\nBob: 40.",
+      "typed": ""
+    },
+    {
+      "name": "lines without the mark after them have no words of their own",
+      "text": "Slack thread context:\nBot: 40.",
+      "typed": ""
+    },
+    {
+      "name": "the opening later in the text opens nothing",
+      "text": "See: Slack thread context:\nBot: 40.\n\nCurrent slack message/query: why?",
+      "typed": "See: Slack thread context:\nBot: 40.\n\nCurrent slack message/query: why?"
+    }
+  ]
+}

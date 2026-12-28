@@ -12,6 +12,11 @@ import pytest
 from app.config.constants.arangodb import ProgressStatus
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import IndexingFilterKey
+from app.connectors.core.sync.sync_progress import (
+    SyncProgress,
+    reset_current_sync_progress,
+    set_current_sync_progress,
+)
 from app.connectors.sources.notion.connector import (
     NotionConnector,
     _DatabaseUnavailable,
@@ -126,6 +131,28 @@ async def test_an_unchanged_recheck_keeps_the_page_and_its_files_in_a_full_sync(
     assert await conn._records_for_search_object(_page("p1"), "page", recheck_comments=True) is None
     kept = {i for call in proc.note_kept_records.call_args_list for i in call.args[1]}
     assert {"rid-p1", "rid-ca_c1_file"} <= kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recheck", [True, False])
+async def test_the_progress_page_counts_an_unchanged_page_and_the_files_it_was_not_written_with(recheck: bool) -> None:
+    comments = {"p1": [(_comment("c1"), "p1")]}
+    conn = _connector_with(MagicMock())
+    proc = conn.data_entities_processor
+    proc.get_record_by_external_id = AsyncMock(return_value=_stored("p1", revision=_with_comment_digest(OLD, comments)))
+    proc.get_records_by_parent = AsyncMock(return_value=[_stored("ca_c1_file", RecordType.FILE)])
+    proc.full_sync_running = MagicMock(return_value=True)
+    proc.note_kept_records = MagicMock()
+    conn._fetch_page_attachments_and_comments = AsyncMock(return_value=([], comments))
+    conn._extract_comment_attachment_file_records = AsyncMock(return_value=[_stored("ca_c1_file", RecordType.FILE)])
+    progress = SyncProgress(connector_id=conn.connector_id, run_id="run-1", full=True)
+    token = set_current_sync_progress(progress)
+    try:
+        written = await conn._records_for_search_object(_page("p1"), "page", recheck_comments=recheck)
+    finally:
+        reset_current_sync_progress(token)
+    # The page itself is counted here only when it is not handed on to be written, which counts it.
+    assert progress.counts()["unchanged"] + len(written or []) == 2
 
 
 @pytest.mark.asyncio

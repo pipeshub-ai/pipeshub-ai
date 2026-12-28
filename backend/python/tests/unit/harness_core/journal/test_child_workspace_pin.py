@@ -3,8 +3,12 @@ reference journal pins a child's fork as Node does (CF-1, CF-2, CF-6)."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import pytest
 
 from harness_core.contracts import dump_contract, validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
@@ -14,12 +18,13 @@ from harness_core.journal.children import (
     ChildRequest,
     child_workspace,
     run_workspace,
+    workspace_of_run,
 )
 from harness_core.testing.clock import ManualClock
 from harness_core.testing.contracts.workspace import file
 from harness_core.testing.run_spec import minimal_run_spec
 from harness_core.workspace import ChangeSet
-from harness_core.workspace.forks import session_scope
+from harness_core.workspace.forks import child_fork_of, session_scope
 from harness_core.workspace.memory import InMemoryWorkspaceStore
 
 if TYPE_CHECKING:
@@ -63,6 +68,28 @@ def test_a_pinned_owners_run_merges_into_their_own_workspace_not_the_sessions() 
         workspace={"workspaceId": f"ws:s1:p:{actor}:fork:c1", "forkOf": {"workspaceId": f"ws:s1:p:{actor}", "revision": 1}},
     )
     assert run_workspace(child, "s1") == f"ws:s1:p:{actor}:fork:c1"
+
+
+VECTORS = json.loads(
+    (Path(__file__).resolve().parents[6] / "contracts/harness/vectors/principal-workspace.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("case", VECTORS["cases"], ids=lambda case: case["name"])
+@pytest.mark.parametrize("mounts", [["/workspace"], []])
+def test_a_runs_workspace_is_the_one_node_names_whatever_it_mounts(case: dict[str, Any], mounts: list[str]) -> None:
+    extension: dict[str, Any] = {"mounts": mounts}
+    if "sessionRole" in case:
+        extension["audience"] = {"sessionRole": case["sessionRole"], "ownerRef": "p_u1", "ownRuns": []}
+    if case["pinnedHistory"]:
+        extension["history"] = {"earlierTurns": "pinned"}
+    spec = _spec(**extension).model_copy(update={"principal_ref": "p_u2"})
+    if "childRunId" in case:
+        # A child is given its fork by name; nothing of its parent's audience or history is passed on.
+        origin = workspace_of_run(spec, "s1")
+        fork = {"workspaceId": child_fork_of(origin, case["childRunId"]), "forkOf": {"workspaceId": origin, "revision": 1}}
+        spec = _spec(mounts=mounts, workspace=fork).model_copy(update={"principal_ref": "p_u2"})
+    assert workspace_of_run(spec, "s1") == case["workspaceId"]
 
 
 async def _claimed(journal: InMemoryJournal, run_id: str) -> AttemptToken:

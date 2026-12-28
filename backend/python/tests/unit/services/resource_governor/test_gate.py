@@ -372,3 +372,20 @@ async def test_a_cap_admits_past_a_shrunk_limit_but_not_past_the_cap() -> None:
     assert await gate.acquire(cost=1, timeout=0.01, cap=3)
     assert await gate.acquire(cost=1, timeout=0.01, cap=3) is None
     assert gate.in_use == 3
+
+
+@pytest.mark.asyncio
+async def test_an_acquire_woken_after_its_deadline_returns_none_not_a_permit() -> None:
+    """The deadline is re-checked after the wait: a wake that comes late, with room free, must not grant a permit to a caller that gave up."""
+    from tests.support.eventually import until
+
+    clock = FakeClock()
+    gate = AdmissionGate(Pool.HEAVY_PARSE, _registry(limit=1), clock=clock)
+    held = await gate.acquire()
+    assert held is not None
+    waiter = asyncio.ensure_future(gate.acquire(timeout=5.0))
+    assert await until(lambda: gate.waiting == 1)
+    clock.advance(10.0)  # past the deadline, while still waiting
+    gate.release(permit=held)  # room frees and the head is woken
+    assert await asyncio.wait_for(waiter, 3) is None
+    assert gate.in_use == 0

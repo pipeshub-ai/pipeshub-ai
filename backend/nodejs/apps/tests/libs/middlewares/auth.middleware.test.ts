@@ -15,6 +15,7 @@ import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { PAT_TOKEN_PREFIX } from '../../../src/modules/oauth_provider/constants/constants'
 import { NO_APP_CREATOR } from '../../../src/libs/repositories/oauth-app'
 import { AdminOnlyScopes } from '../../../src/modules/oauth_provider/config/scopes.config'
+import { getOrgRepository } from '../../../src/libs/repositories/org'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -472,7 +473,7 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError)
     })
 
-    it('should skip activity check when userId or orgId are missing', async () => {
+    it('refuses a session that names no org, without reading its activity', async () => {
       const decoded = { role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() }
       tokenService.verifyToken.resolves(decoded)
 
@@ -486,7 +487,7 @@ describe('AuthMiddleware', () => {
 
       expect(findOneStub.called).to.be.false
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
   })
 
@@ -828,6 +829,48 @@ describe('AuthMiddleware', () => {
       const error = next.firstCall.args[0]
       expect(error).to.be.instanceOf(UnauthorizedError)
       expect(error.message).to.equal('OAuth token missing user identity')
+    })
+
+    for (const [label, claims] of [
+      ['no org', { userId: 'user1' }],
+      ['an empty org', { userId: 'user1', orgId: '' }],
+      ['neither org nor user', {}],
+      ['no org, as a client_credentials token', { userId: 'client123', createdBy: 'user1' }],
+    ] as const) {
+      it(`refuses a token naming ${label} with 401, before anything is read for it`, async () => {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({ ...claims, client_id: 'client123', scope: 'kb:read' })
+        const users = sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', role: 'member' }))
+        const apps = sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'user1' }))
+        const orgs = sinon.stub(getOrgRepository(), 'isActive').resolves(true)
+
+        const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+
+        expect(next.calledOnce).to.be.true
+        expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+        expect(next.firstCall.args[0].message).to.equal('Token names no organization')
+        expect(users.called).to.be.false
+        expect(apps.called).to.be.false
+        expect(orgs.called).to.be.false
+        expect(req.user).to.equal(undefined)
+      })
+    }
+
+    it('answers 401, not a server error, for a token whose payload is not JSON', async () => {
+      tokenService.verifyToken.rejects(new UnauthorizedError('Invalid token'))
+      const [header, , signature] = jwt.sign({ userId: 'user1' }, 'test-secret').split('.')
+      const damaged = `${header}.${Buffer.from('{"userId":"us\u0001').toString('base64url')}.${signature}`
+      const next = createMockNext()
+
+      await authMiddleware.authenticate(
+        createMockRequest({ headers: { authorization: `Bearer ${damaged}` } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
 
     it('should route a phpat_-prefixed personal access token to OAuth auth, not regular auth', async () => {
@@ -1620,6 +1663,30 @@ describe('AuthMiddleware', () => {
       const error = next.firstCall.args[0]
       expect(error).to.be.instanceOf(UnauthorizedError)
       expect(error.message).to.include('Password reset link expired')
+    })
+
+    it('says an email link was used, not a password link, when the address was changed since', async () => {
+      tokenService.verifyScopedToken.resolves({
+        userId: 'user1',
+        orgId: 'org1',
+        iat: Math.floor((Date.now() - 100000) / 1000),
+        scopes: [TokenScopes.VALIDATE_EMAIL],
+      })
+      sinon.stub(UserActivities, 'findOne').returns(
+        createMockQuery({ activityType: 'PASSWORD CHANGED', createdAt: new Date() }),
+      )
+
+      const next = createMockNext()
+      await authMiddleware.scopedTokenValidator(TokenScopes.VALIDATE_EMAIL)(
+        createMockRequest({ headers: { authorization: 'Bearer scoped-token' } }),
+        createMockResponse(),
+        next,
+      )
+
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(UnauthorizedError)
+      expect(error.message).to.include('This email link was already used or has expired')
+      expect(error.message).not.to.match(/password/i)
     })
 
     it('should allow password reset token if no recent password change activity', async () => {

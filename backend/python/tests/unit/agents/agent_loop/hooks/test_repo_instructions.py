@@ -715,6 +715,30 @@ class TestConnectorAnswer:
         assert hits == ["rec-root"] * requests
 
 
+class TestConnectedAppLimit:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("limit", "asked"), [(["app-code"], ["rec-root"]), (["app-other"], [])])
+    async def test_the_file_is_read_only_inside_the_limit(
+        self, monkeypatch: pytest.MonkeyPatch, limit: list[str], asked: list[str],
+    ) -> None:
+        reads: list[str] = []
+
+        async def _fetch(_self: object, record: dict, **_: object) -> bytes:
+            reads.append(record["_key"])
+            return b"root rules"
+
+        monkeypatch.setattr("app.services.record_content.strategies.ConnectorBackedContentStrategy.fetch", _fetch)
+        graph = ConnectorGraph(dict(ROOT_REPO))
+        InMemoryRecordAccess().readable(USER, ORG, "rec-root", connectorId="app-code").serve(graph)
+        context, _ = make_context(graph, MAIN_ANCHOR, {})
+        context.tool_state["filters"] = {"connectionApps": limit, "connectionRecordGroups": [], "connectionRecords": []}
+
+        section = await _turn(context)
+
+        assert reads == asked
+        assert ("root rules" in (section or "")) is bool(asked)
+
+
 class TestFailureLogging:
     @pytest.mark.asyncio
     async def test_unavailable_file_logs_one_warning_without_its_text(

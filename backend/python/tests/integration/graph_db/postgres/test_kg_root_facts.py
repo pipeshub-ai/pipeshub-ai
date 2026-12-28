@@ -8,11 +8,12 @@ import dataclasses
 import os
 import random
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import pytest
 
+from app import platform_events
 from app.services.graph_db.postgres import kh_browse
 from app.services.graph_db.postgres.kg import grant_marks
 from app.services.graph_db.postgres.kg import read as kg_read
@@ -22,6 +23,9 @@ from .pg_support import new_org, statements
 from .test_kg_derivation import ctx, edge
 from .test_kg_grant_marks import _flag, _rec, _shown
 from .test_kg_read import _admin, flip
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -104,15 +108,14 @@ async def _uncached(p, org: str, monkeypatch, users: list[str] = VIEWERS, **kw: 
 
 
 @pytest.fixture
-def counted(monkeypatch) -> Counter:
+def counted(monkeypatch) -> Iterator[Counter]:
     """The root facts counter by result, and every validation's differences under ``differ``, with PG_KG_ROOT_FACTS_VALIDATE=1: every kept fact used is read again, and every
     class verdict of the kept index is judged again from the classes read by id. ``indexed``: the roots whose judges a kept class index judged."""
     seen: Counter = Counter()
 
-    class _Count:
-        def inc(self, *labels: str, value: float = 1.0) -> None:
-            seen[labels[0]] += value
-    monkeypatch.setattr(kg_read, "ROOT_FACTS", _Count())
+    def count(_name: str, payload: Any) -> None:  # noqa: ANN401
+        seen[payload["result"]] += payload["count"]
+    unsubscribe = platform_events.on("knowledge_graph.root_facts.looked_up", count)
     monkeypatch.setenv("PG_KG_ROOT_FACTS_VALIDATE", "1")
     real = grant_marks._validate
 
@@ -126,7 +129,8 @@ def counted(monkeypatch) -> Counter:
         seen["indexed"] += kw.get("classes") is not None
         return await decide(*a, **kw)
     monkeypatch.setattr(grant_marks, "decide_sks", decide_sks)
-    return seen
+    yield seen
+    unsubscribe()
 
 
 async def _epoch(db, org: str) -> int:
@@ -143,8 +147,9 @@ async def test_every_viewers_root_is_the_same_cold_partly_and_fully_warm(pg_db, 
     assert sum(len(v[0]) for v in want.values()) > 3 * len(want), "the viewers' roots list chain-tops"
     assert len({repr(v) for v in want.values()}) > 20, "the viewers see different roots"
     counted.clear()
-    assert await _roots(p, org) == want                                                  # cold: the first browse at the epoch keeps nothing, the second keeps
-    assert counted["miss"] == 2 and kg_read.ROOT_FACTS_KEPT.by_key, counted
+    # cold: the first browse at the epoch keeps nothing, of its groups or of the rest; the second keeps its groups', and the rest with them
+    assert await _roots(p, org) == want
+    assert counted["miss"] == 3 and kg_read.ROOT_FACTS_KEPT.by_key, counted
     kg_read.ROOT_FACTS_KEPT.by_key.clear()
     half = VIEWERS[: len(VIEWERS) // 2]
     await _roots(p, org, half)
@@ -152,7 +157,7 @@ async def test_every_viewers_root_is_the_same_cold_partly_and_fully_warm(pg_db, 
     assert counted["partial"] > 0 and counted["hit"] > 0, counted
     hits = counted["hit"]
     assert await _roots(p, org) == want                                                  # fully warm
-    assert counted["hit"] - hits == len(want), counted
+    assert counted["hit"] - hits == 2 * len(want), counted                               # each root's groups, then the rest
     assert counted["validated"] > len(want) and counted["differ"] == 0, counted
     assert counted["indexed"] > len(want), counted                                       # the kept class index judged the warm roots' classes
     assert counted["full"] == 0
@@ -281,8 +286,8 @@ async def test_a_grant_or_membership_changes_the_root_without_moving_the_epoch(p
         assert await _epoch(pg_db, org) == e0
         used = counted["hit"] + counted["partial"]
         after = await _root(p, org, u, by_key=True)
-        # the kept facts answered (a grant added may name a judge none of them holds), and match the rows
-        assert counted["hit"] + counted["partial"] == used + 1 and counted["differ"] == 0, counted
+        # the kept facts answered (a grant added may name a judge none of them holds), for the groups and for the rest, and match the rows
+        assert counted["hit"] + counted["partial"] == used + 2 and counted["differ"] == 0, counted
         assert after != before
         assert after == (await _uncached(p, org, monkeypatch, [u]))[(u, True)]
     finally:
@@ -306,7 +311,7 @@ async def test_a_connector_turned_off_or_ungated_moves_no_epoch_and_is_judged_pe
     assert await _epoch(pg_db, org) == e0
     hits = counted["hit"]
     after = await _roots(p, org, users, ungated=ungated)
-    assert counted["hit"] == hits + 2 * len(users) and counted["differ"] == 0, counted
+    assert counted["hit"] == hits + 2 * 2 * len(users) and counted["differ"] == 0, counted      # by id and by kg key, the groups and the rest
     assert after == await _uncached(p, org, monkeypatch, users, ungated=ungated)
     if mode == "ungated":
         assert after != before
@@ -391,31 +396,39 @@ async def test_a_root_kg_does_not_judge_never_touches_the_kept_facts(pg_db, monk
                 await p.rollback_transaction(tid)
         assert got == want
     else:
-        real = kh_browse.KhBrowseMixin._kh_root_tops
+        asked: list[str] = []
 
-        async def spy(self, org_, org_id, app_id, top, groups, access, transaction, **kw) -> list:
-            if why == "probe":
-                access = {**access, "probe": True}
-                checked = type(self).check_access
+        def spied(name: str) -> Any:  # noqa: ANN401
+            real = getattr(kh_browse.KhBrowseMixin, name)
 
-                class _None:
-                    node_ids = frozenset()
+            async def spy(self, *args: Any, **kw: Any) -> Any:  # noqa: ANN401
+                asked.append(name)
+                *head, access, transaction = args
+                if why == "probe":
+                    checked = type(self).check_access
 
-                async def check(*a: Any, **k: Any) -> Any:  # noqa: ANN401
-                    return _None()
-                monkeypatch.setattr(type(self), "check_access", check)
-                try:
-                    return await real(self, org_, org_id, app_id, top, groups, access, transaction, **kw)
-                finally:
-                    monkeypatch.setattr(type(self), "check_access", checked)
+                    class _None:
+                        node_ids = frozenset()
 
-            class _System:
-                kind = "system"
-            with monkeypatch.context() as m:      # only this patch ends with the call: the fixtures' patches stay for the rest of the browse
-                m.setattr(kh_browse, "current_or_system", lambda: _System())
-                return await real(self, org_, org_id, app_id, top, groups, access, transaction, **kw)
-        monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_root_tops", spy)
+                    async def check(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+                        return _None()
+                    monkeypatch.setattr(type(self), "check_access", check)
+                    try:
+                        return await real(self, *head, {**access, "probe": True}, transaction, **kw)
+                    finally:
+                        monkeypatch.setattr(type(self), "check_access", checked)
+
+                class _System:
+                    kind = "system"
+                with monkeypatch.context() as m:      # only this patch ends with the call: the fixtures' patches stay for the rest of the browse
+                    m.setattr(kh_browse, "current_or_system", lambda: _System())
+                    return await real(self, *head, access, transaction, **kw)
+            return spy
+        judged = ("_kh_open_groups", "_kh_root_tops")      # what the root asks: which of its groups are open, then the rest
+        for name in judged:
+            monkeypatch.setattr(kh_browse.KhBrowseMixin, name, spied(name))
         await _root(p, org, "u01", by_key=False)
+        assert set(asked) == set(judged), asked
     assert kg_read.ROOT_FACTS_KEPT is kept and not touched and not kept.by_key
 
 

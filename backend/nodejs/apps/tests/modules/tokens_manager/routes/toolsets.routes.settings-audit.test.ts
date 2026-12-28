@@ -38,7 +38,7 @@ const SAVES: Save[] = [
   { name: 'T1 toolset create', method: 'POST', path: `${T}/instances`, body: { toolsetType: 'jira', instanceName: 'Jira', authType: 'API_TOKEN', authConfig: { apiToken: SECRET } }, saved: { status: 'success', instance: { _id: CREATED } }, event: 'config.toolset.create', reason: null, target: CREATED },
   { name: 'T2 toolset update', method: 'PUT', path: `${T}/instances/${ID}`, body: { instanceName: 'Jira 2', authConfig: { apiToken: SECRET } }, event: 'config.toolset.update', reason: 'settings', target: ID, context: ['toolset_id', ID] },
   { name: 'T3 toolset delete', method: 'DELETE', path: `${T}/instances/${ID}`, event: 'config.toolset.delete', reason: null, target: ID, context: ['toolset_id', ID] },
-  { name: 'T4 toolset tool rules', method: 'PUT', path: `${T}/instances/${ID}/tool-rules`, body: { tools: { search: 'ask' } }, event: 'config.toolset.update', reason: 'tool_rules', target: ID, context: ['toolset_id', ID] },
+  { name: 'T4 toolset tool rules', method: 'PUT', path: `${T}/instances/${ID}/tool-rules`, body: { tools: { search: 'ask' }, revision: 0 }, event: 'config.toolset.update', reason: 'tool_rules', target: ID, context: ['toolset_id', ID] },
   { name: 'T5 toolset OAuth app update', method: 'PUT', path: `${T}/oauth-configs/jira/${ID}`, body: { authConfig: { clientSecret: SECRET } }, event: 'config.toolset_oauth_app.update', reason: null, target: ID },
   { name: 'T6 toolset OAuth app delete', method: 'DELETE', path: `${T}/oauth-configs/jira/${ID}`, event: 'config.toolset_oauth_app.delete', reason: null, target: ID },
   { name: 'M1 MCP server create', method: 'POST', path: `${M}/instances`, body: { instanceName: 'MCP', serverType: 'custom', url: 'https://mcp.acme.test', clientSecret: SECRET }, saved: { _id: CREATED, name: 'MCP' }, event: 'config.mcp_server.create', reason: null, target: CREATED },
@@ -126,6 +126,7 @@ describe('Toolset, MCP server and API toolset settings saved by the connector se
         expect(h.backend.callsTo(s.method, s.path)).to.have.length(1)
         const [line, ...more] = auditLines(lines)
         expect(more, 'one audit line').to.have.length(0)
+        if (!line) throw new Error('no audit line')
         expect(line).to.include({
           message: s.event,
           level: 'info',

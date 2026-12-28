@@ -14,6 +14,7 @@ import pytest
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, Connectors
 from app.core.db.uow import Tx
+from app.services.graph_db.common.utils import STATS_REASONED_STATUSES
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.kg.locks import LOCK_CLASS
 from app.services.graph_db.postgres.kg.reader import seeks
@@ -35,8 +36,11 @@ async def walk(w: World, app: str) -> Counter:
     is_kb = await w.p._lrows("SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND n.doc->>'type' = $3", w.org, app,
                              Connectors.KNOWLEDGE_BASE.value)
     sql = STATS_KB if is_kb else STATS_CONNECTOR
-    rows = await w.p._lrows(sql, w.org, app, FOLDER_MIME_TYPES)
-    return Counter({(r["recordType"], r["indexingStatus"], r["extractionStatus"], r["entitiesStatus"]): r["cnt"] for r in rows})
+    rows = await w.p._lrows(sql, w.org, app, FOLDER_MIME_TYPES, list(STATS_REASONED_STATUSES))
+    got: Counter = Counter()
+    for r in rows:  # the walk also splits by reason, which the kept counts do not keep
+        got[(r["recordType"], r["indexingStatus"], r["extractionStatus"], r["entitiesStatus"])] += r["cnt"]
+    return got
 
 
 async def kept(w: World, app: str) -> Counter | None:
@@ -125,6 +129,24 @@ async def test_the_kept_counts_equal_the_walk_after_every_change(w: World, pg_db
     assert stats["total"] == (await walk(w, APP)).total()
 
 
+async def test_the_kept_counts_keep_the_reasons_records_are_not_searchable(w: World, pg_db) -> None:
+    """graph.stats_records keeps no reason: when the kept counts answer, byReason still names why, as the walk does."""
+    await w.nodes("recordGroups", {"_key": "top"})
+    await w.edge("belongsTo", ("recordGroups", "top"), ("apps", APP))
+    failed = {**BASE, "connectorId": APP, "indexingStatus": "FAILED"}
+    await w.nodes("records", {"_key": "f1", **failed, "reason": "The file could not be read."}, {"_key": "f2", **failed, "reason": "The file could not be read."},
+                  {"_key": "e1", **BASE, "connectorId": APP, "indexingStatus": "EMPTY", "reason": "The file is empty."},
+                  {"_key": "q1", **BASE, "connectorId": APP, "reason": "not a reasoned status"})
+    for r in ("f1", "f2", "e1", "q1"):
+        await w.edge("belongsTo", ("records", r), ("recordGroups", "top"))
+    walked = (await w.p.get_connector_stats(w.org, APP))["data"]["byReason"]
+    await settle(w, pg_db)
+    assert await kept(w, APP) is not None                              # the kept counts answer now
+    by_reason = (await w.p.get_connector_stats(w.org, APP))["data"]["byReason"]
+    assert by_reason == walked == [{"indexingStatus": "FAILED", "reason": "The file could not be read.", "count": 2},
+                                   {"indexingStatus": "EMPTY", "reason": "The file is empty.", "count": 1}]
+
+
 async def test_the_ten_group_bound_of_the_walk_holds(w: World, pg_db) -> None:
     for i in range(1, 13):
         await w.nodes("recordGroups", {"_key": f"d{i}"})
@@ -168,7 +190,7 @@ async def test_a_read_costs_the_same_whatever_the_size_of_the_connector(w: World
         root = next(line for line in plan.splitlines() if line.strip().startswith("Buffers:"))
         return sum(int(m) for m in re.findall(r"(?:hit|read)=(\d+)", root))
     assert await touched(connector_stats.COUNTS, w.org, APP) < 50
-    assert await touched(STATS_CONNECTOR, w.org, APP, FOLDER_MIME_TYPES) > 3000
+    assert await touched(STATS_CONNECTOR, w.org, APP, FOLDER_MIME_TYPES, list(STATS_REASONED_STATUSES)) > 3000
 
 
 async def test_the_counts_of_one_org_are_not_read_in_another(w: World, pg_db) -> None:

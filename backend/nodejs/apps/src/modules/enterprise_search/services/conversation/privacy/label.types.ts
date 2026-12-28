@@ -111,6 +111,13 @@ export interface LabelHistoryEntry {
   ver: string;
   runId?: string;
   provenance?: AnswerProvenance;
+  /**
+   * Which tools that version's steps called, and what its list of reads said of them, without what either named: its
+   * label is held against them as a current one is against its row's (`labelMayLack`). Absent on one archived before
+   * they were kept: its steps are then not known, so its label alone doesn't show it to a reader who didn't ask for it.
+   */
+  steps?: object[];
+  sourcesRead?: unknown;
   /** Set when the version was removed rather than replaced. */
   retiredAt?: Date;
   /** The share of that version, kept with it: what was built on it is still judged by it. */
@@ -130,7 +137,8 @@ export interface LabelHistoryEntry {
 /**
  * Row fields that hold label data: the label, its archive, and the fields stored beside it about who an answer was
  * shared with, who asked for it, who passed its check and, on rows stored while an earlier release's suggestions ran (since
- * taken out), whom it suggested its asker mention or share it with. None of them is ever returned to a client.
+ * taken out), whom it suggested its asker mention or share it with; and, of a question, that it came with what its
+ * thread says. None of them is ever returned to a client.
  */
 export const LABEL_ROW_FIELDS = [
   'provenance',
@@ -139,4 +147,5 @@ export const LABEL_ROW_FIELDS = [
   'consentTo',
   'shareRequests',
   'suggestions',
+  'carriedThread',
 ] as const;

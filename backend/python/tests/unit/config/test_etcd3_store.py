@@ -1,18 +1,26 @@
 """Tests for Etcd3DistributedKeyValueStore."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
 import pytest
 from etcd3.etcdrpc import kv_pb2, rpc_pb2
 from etcd3.events import Event, new_event
-from etcd3.exceptions import ConnectionFailedError, RevisionCompactedError
+from etcd3.exceptions import (
+    ConnectionFailedError,
+    ConnectionTimeoutError,
+    RevisionCompactedError,
+)
 from etcd3.watch import WatchResponse
+
+from app.config.providers.etcd.etcd3_connection_manager import held
 
 # The sentinel KeyValueStore.subscribe_changes documents for "drop every cached value".
 CLEAR_ALL = "__CLEAR_ALL__"
@@ -607,10 +615,13 @@ class _PermissionDenied(grpc.RpcError):
 
 
 class _LoggedInClient:
-    """One etcd3.client, i.e. one login. ``rejects`` makes every data call fail."""
+    """One etcd3.client, i.e. one login. ``rejects`` makes every data call fail; ``set_aside`` is what etcd3 does to its node
+    once a call got no answer."""
 
     def __init__(self, rejects: grpc.RpcError | None = None) -> None:
         self.rejects = rejects
+        self.set_aside = False
+        self.endpoint_in_use = SimpleNamespace(is_failed=lambda: self.set_aside)
         self.closed = False
         self.gets = 0
         self.watches: dict = {}
@@ -925,7 +936,7 @@ class TestLoggingInAgain:
             assert refusing.call_count == 1
 
             # Nothing is due inside the pause, so reads never wait on the lock.
-            async with store._login_lock:
+            async with held(store._login_lock):
                 await asyncio.wait_for(reads(3), timeout=2)
             assert refusing.call_count == 1
 
@@ -1012,6 +1023,82 @@ class TestLoggingInAgain:
 
         assert second_refusing.call_count == 2
 
+    async def test_a_call_etcd_did_not_answer_is_raised_although_its_client_was_replaced_meanwhile(self, make_store) -> None:
+        """A write may have landed: repeated on the new client, a claim (put if absent) would read as lost to somebody else."""
+        first, second = _ClosedUnderAGet(ConnectionTimeoutError()), _LoggedInClient()
+        store, factory = make_store(first, second)
+
+        with factory:
+            in_flight = asyncio.create_task(store.get_key("/k"))
+            await asyncio.to_thread(first.in_flight.wait, 5)
+            first.set_aside = True
+            assert await store.get_key("/other") == "v"
+            first.closed_event.set()  # its deadline passes
+            with pytest.raises(ConnectionError):
+                await in_flight
+
+        assert second.gets == 1
+
+    async def test_the_late_end_of_a_replaced_clients_watch_leaves_the_moved_one_alone(self, make_store) -> None:
+        """A server that went silent ends the old watch stream long after the watch moved."""
+        first, second = _LoggedInClient(), _LoggedInClient()
+        store, factory = make_store(first, second)
+        seen: list[str] = []
+
+        with factory:
+            await store.subscribe_changes(seen.append)
+            [(_, old_callback)] = first.watches.values()
+            first.set_aside = True
+            await store.get_key("/k")
+            assert len(second.watches) == 1
+            seen.clear()
+            old_callback(None)
+            await store.get_key("/k")
+
+        assert seen == []
+        assert len(second.added) == 1
+
+    def test_two_event_loops_that_are_refused_at_once_both_go_on(self, make_store) -> None:
+        """The indexing service uses one store from its main and its worker loop. An asyncio.Lock shared by two loops raised in one
+        and never woke the other."""
+        first, second = _LoggedInClient(rejects=_RejectedToken()), _LoggedInClient()
+        store, factory = make_store(first, second)
+        both_refused, refuse, status = threading.Barrier(2), first.get, second.status
+        asked_for_the_lock = threading.Semaphore(0)
+
+        def get(key: str) -> tuple:
+            both_refused.wait(5)
+            return refuse(key)
+
+        @contextlib.asynccontextmanager
+        async def counted(lock: threading.Lock) -> AsyncIterator[None]:
+            asked_for_the_lock.release()
+            async with held(lock):
+                yield
+
+        def log_in_once_both_have_asked() -> str:
+            both = [asked_for_the_lock.acquire(timeout=5) for _ in range(2)]
+            assert both == [True, True], "the other loop never asked for the lock while this one held it"
+            return status()
+
+        first.get, second.status = get, log_in_once_both_have_asked
+        results: dict[str, object] = {}
+
+        def in_own_loop(name: str) -> None:
+            try:
+                results[name] = asyncio.run(asyncio.wait_for(store.get_key(f"/{name}"), 5))
+            except BaseException as error:  # the failure is the assertion below
+                results[name] = error
+
+        with factory, patch("app.config.providers.etcd.etcd3_store.held", counted):
+            threads = [threading.Thread(target=in_own_loop, args=(name,)) for name in ("main", "worker")]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+
+        assert results == {"main": "v", "worker": "v"}
+
 
 class TestComponentScopedSubscription:
     """R38IDENT-FU-9: a sandbox-plane component's etcd role reads only its own document, so its change subscription
@@ -1070,6 +1157,34 @@ _FAILING_CALLS = [
     ("get_all_keys", (), "get_all"),
     ("watch_key", ("/k", lambda _value: None), "add_watch_callback"),
 ]
+
+
+class _Writes(_LoggedInClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.puts: list[str] = []
+
+    def put(self, key: str, value: bytes, **_kwargs: object) -> None:
+        self.puts.append(key)
+
+
+async def test_a_heartbeat_is_a_put_made_only_while_the_store_watches_every_key() -> None:
+    """Only a write reaches etcd's watch; a store watching its own keys alone would not see it come back."""
+    from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
+
+    client = _Writes()
+    store = Etcd3DistributedKeyValueStore(
+        serializer=lambda v: json.dumps(v).encode(), deserializer=lambda b: json.loads(b.decode()),
+        host="etcd.test", port=2379, username="pipeshub", password="etcd-throwaway-test-password",
+    )
+    with patch("app.config.providers.etcd.etcd3_connection_manager.etcd3.client", side_effect=[client]):
+        await store.publish_heartbeat("/system/heartbeat")
+        await store.subscribe_changes(lambda _key: None, keys=["/own"])
+        await store.publish_heartbeat("/system/heartbeat")
+        assert client.puts == []
+        await store.subscribe_changes(lambda _key: None)
+        await store.publish_heartbeat("/system/heartbeat")
+    assert client.puts == ["/system/heartbeat"]
 
 
 def _warnings_or_worse(records: list[logging.LogRecord]) -> list[str]:

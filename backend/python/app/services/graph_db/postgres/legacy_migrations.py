@@ -20,7 +20,6 @@ from app.config.constants.arangodb import (
 from app.core.org_context import current_or_system, current_org_id
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     PgBase,
     _arango,
     _doc,
@@ -118,11 +117,11 @@ class LegacyMigrationMixin(PgBase):
                         "createdAtTimestamp": kb_record_group.get("createdAtTimestamp") or now, "updatedAtTimestamp": kb_record_group.get("updatedAtTimestamp") or now})
             if created_by := resolved_creator_key or kb_record_group.get("createdBy"):
                 app["createdBy"] = created_by
-            _VALIDATOR.validate_node(_APPS, app)
-            _VALIDATOR.validate_node_update(CollectionNames.RECORDS.value, {"connectorId": kb_key})
-            _VALIDATOR.validate_edge(_ORG_APP, org_edge)
+            self._validator.validate_node(_APPS, app)
+            self._validator.validate_node_update(CollectionNames.RECORDS.value, {"connectorId": kb_key})
+            self._validator.validate_edge(_ORG_APP, org_edge)
             if resolved_creator_key:
-                _VALIDATOR.validate_edge(_USER_APP, user_edge)
+                self._validator.validate_edge(_USER_APP, user_edge)
             if not await tx.fetchval("""/* pipeshub:graph.migrate_legacy_kb_to_app_node */ WITH i AS (INSERT INTO graph.nodes (org_id, coll, id, doc)
                     VALUES ($1, 'apps', $2, $3::jsonb) ON CONFLICT (org_id, coll, id) DO NOTHING RETURNING 1) SELECT count(*) FROM i""", org, kb_key, _j(app)):
                 raise ValueError(f"An app {kb_key} already exists; the legacy KB record group was left as it is")
@@ -199,8 +198,8 @@ class LegacyMigrationMixin(PgBase):
                     # The agent's own creator; "system" only for an agent that has none.
                     node = {"id": key, "connectorId": kb, "filters": "{}", "createdBy": r["created_by"] or "system", "createdAtTimestamp": now, "updatedAtTimestamp": now}
                     edge = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
-                    _VALIDATOR.validate_node(_KNOWLEDGE, node)
-                    _VALIDATOR.validate_edge(_HAS_KNOWLEDGE, edge)
+                    self._validator.validate_node(_KNOWLEDGE, node)
+                    self._validator.validate_edge(_HAS_KNOWLEDGE, edge)
                     nodes.append({"id": key, "doc": node})
                     edges.append({"fi": r["agent"], "ti": key, "k": _ekey(_HAS_KNOWLEDGE, edge), "doc": edge})
                 old.append(r["knowledge"])

@@ -19,6 +19,9 @@ export interface KafkaConfig {
   // that throws gets the message again. Opt-in; the default commits every
   // message, handled or not.
   manualCommit?: boolean;
+  // Partitions whose messages are handled at the same time; one at a time
+  // within a partition. Unset handles one partition at a time.
+  partitionsConsumedConcurrently?: number;
 }
 
 /** @deprecated Use StreamMessage from messaging.types instead */

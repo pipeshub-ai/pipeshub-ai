@@ -33,6 +33,7 @@ class FirecrawlFetcher:
         )
         page = data.get("data") if isinstance(data.get("data"), dict) else {}
         metadata = page.get("metadata") if isinstance(page.get("metadata"), dict) else {}
+        # `sourceURL` is the address asked for; only `url` says where the page was read.
         final = str(metadata.get("url") or metadata.get("sourceURL") or url)
         await ensure_final_allowed(url, final, allow_hop)
         status = metadata.get("statusCode")

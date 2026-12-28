@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from app.agent_loop_lib.core.messages import ImagePart, ImageSource, TextPart
 from app.agent_loop_lib.core.types import Source, ToolResult
 from app.agent_loop_lib.tools.summarizer import ToolCallSummary
 from app.agents.actions.util.tool_summaries import inline_args
@@ -343,6 +344,14 @@ class TestFetchRecord:
         summary = self.summarizer.summarize_result("knowledgegraph__fetch_record", {}, r)
         assert "1 document" in summary.result_summary
 
+    def test_result_with_images_names_the_records_too(self) -> None:
+        """A record with images comes back as parts, not text."""
+        text = "<record>\nName: Report.pdf\n</record><record>\nName: Plan\n</record>"
+        image = ImagePart(source=ImageSource(type="base64", media_type="image/png", data="aGk="))
+        r = _result(content=[TextPart(text=text), image])
+        summary = self.summarizer.summarize_result("knowledgegraph__fetch_record", {"record_ids": ["R1", "R2"]}, r)
+        assert summary.result_summary == "Retrieved 2 documents\n- Report.pdf\n- Plan"
+
     def test_result_error(self):
         r = _result(content="Record not found", is_error=True)
         summary = self.summarizer.summarize_result("knowledgegraph__fetch_record", {}, r)
@@ -383,6 +392,11 @@ class TestSandbox:
         data = {"stdout": "55\nmore\n", "stderr": "", "exit_code": 0, "artifacts": ["/out/report.csv", "/out/chart.png"]}
         summary = self.summarizer.summarize_result("run_code", {}, _result(content=json.dumps(data)))
         assert summary.result_summary == "exit 0 · 55 · report.csv, chart.png"
+
+    def test_run_code_result_names_registered_files_and_no_internals(self) -> None:
+        files = [{"artifact_id": "a1", "name": "squares.csv", "artifact_type": "SPREADSHEET", "size_bytes": 157}]
+        summary = self.summarizer.summarize_result("run_code", {}, _result(content={"exit_code": 0, "artifacts": files}))
+        assert summary.result_summary == "exit 0 · squares.csv"
 
     def test_run_code_result_from_a_dict(self) -> None:
         summary = self.summarizer.summarize_result("run_code", {}, _result(content={"stdout": "55\n", "exit_code": 0}))

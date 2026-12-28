@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Certificates for the simulators' TLS fronts (docker-compose.integration.*-sim.yml of vendors whose hosts are fixed).
+# Certificates for the simulators' TLS fronts (docker-compose.integration.*-sim.yml of vendors whose hosts are fixed, or
+# whose address the product takes only over https).
 #
 #   deployment/docker-compose/integration/sim-tls/make-certs.sh <out-dir> [<base CA bundle>]
 #
@@ -25,6 +26,8 @@ hosts=(
   api.linear.app linear.app uploads.linear.app
   pipeshubsim.zendesk.com pipeshubsim.zdusercontent.com p1.zdusercontent.com
   auth.atlassian.com api.atlassian.com
+  gitlab-sim.internal
+  pipeshub-it.my.salesforce.com
 )
 mkdir -p "$out"
 work=$(mktemp -d)

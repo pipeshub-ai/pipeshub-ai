@@ -26,11 +26,15 @@ export const inMemoryCollaborators = (
     },
     admissionStore: store,
     roles: store,
+    chats: store,
     share: async (orgId, sessionId, userId, accessLevel) => {
       store.shareSession(orgId, sessionId, userId, accessLevel);
     },
     unshare: async (orgId, sessionId, userId) => {
       store.unshareSession(orgId, sessionId, userId);
+    },
+    openToProject: async (orgId, sessionId) => {
+      store.openSessionToProject(orgId, sessionId);
     },
     dispatches: async (orgId, runId) =>
       store.dispatches

@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from app.plugins.telemetry.modules import permissions_metrics
 from app.services.vector_db import scope_expr as sx
 from app.services.vector_db.filters import (
     ScopeFilter,
@@ -18,6 +20,7 @@ from app.services.vector_db.filters import (
     ScopeFilterUnsupported,
 )
 from tests.unit.services.vector_db import scope_requests as sr
+from tests.unit.services.vector_db.redis_mocks import holding
 
 if TYPE_CHECKING:
     from app.services.vector_db.models import HybridSearchRequest
@@ -136,14 +139,14 @@ async def test_qdrant_never_uses_an_empty_should_which_matches_everything() -> N
 
 
 async def test_opensearch_keeps_the_requests_filter_whole_inside_must_and_the_translation_in_filter() -> None:
-    [plain] = await sr.captured("opensearch", [sr.plain_requests()["dense_text_arms"]])
-    [req] = await sr.captured("opensearch", [scoped()])
-    hybrid = req["kwargs"]["body"]["query"]["hybrid"]["queries"]
-    knn = next(q for q in hybrid if "knn" in q)["knn"]["dense_embedding"]["filter"]
-    assert knn["bool"]["must"] == [plain["kwargs"]["body"]["query"]["hybrid"]["queries"][1]["knn"]["dense_embedding"]["filter"]]
+    plain = [c["kwargs"]["body"]["query"] for c in await sr.captured("opensearch", [sr.plain_requests()["dense_text_arms"]])]
+    legs = [c["kwargs"]["body"]["query"] for c in await sr.captured("opensearch", [scoped()])]       # one search per leg
+    assert len(legs) == 2
+    knn = next(q for q in legs if "knn" in q)["knn"]["dense_embedding"]["filter"]
+    assert knn["bool"]["must"] == [next(q for q in plain if "knn" in q)["knn"]["dense_embedding"]["filter"]]
     assert "terms_set" in json.dumps(knn["bool"]["filter"]) and "scopeGeneration" in json.dumps(knn["bool"]["filter"])
-    bm25 = next(q for q in hybrid if "bool" in q)["bool"]
-    assert bm25["filter"][0] == knn                                                   # both legs carry the same filter
+    words = next(q for q in legs if "script_score" in q)["script_score"]["query"]["bool"]
+    assert words["filter"][0] == knn                                                   # both legs carry the same filter
 
 
 async def test_opensearch_matches_nothing_with_match_none_never_an_empty_bool() -> None:
@@ -155,8 +158,11 @@ async def test_opensearch_matches_nothing_with_match_none_never_an_empty_bool() 
 
 
 def redis_filters(cmds: list) -> tuple[str, str]:
-    cmd = next(c for c in cmds if c[0] in ("FT.HYBRID", "FT.SEARCH"))
-    return cmd[3], cmd[cmd.index("FILTER") + 1] if "FILTER" in cmd else ""
+    """The lexical leg's query ("" when the request has no words, so no lexical leg) and the KNN leg's filter ("" when it has none)."""
+    searches = [c[2] for c in cmds if c[0] == "FT.SEARCH" and c[-5:-2] != ["LIMIT", "0", "0"]]      # not a count
+    knn = next(q for q in searches if "=>[KNN" in q)
+    lexical = next((q for q in searches if "=>[KNN" not in q), "")
+    return lexical, knn[1:knn.index(")=>[KNN")] if knn.startswith("(") else ""
 
 
 async def test_redis_ands_the_translation_with_the_requests_own_filter_on_both_legs_and_reads_the_connectors_once() -> None:
@@ -164,9 +170,47 @@ async def test_redis_ands_the_translation_with_the_requests_own_filter_on_both_l
     assert [c for c in cmds if c[0] == "FT.TAGVALS"] == [["FT.TAGVALS", "col_idx", "connectorIds"]]
     search, knn = redis_filters(cmds)
     assert knn.startswith("(@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1}))) ")      # own filter, parenthesised
-    assert search.startswith("hello ") and search.endswith(knn)                            # the lexical leg carries the same filter
+    assert search.startswith("((hello | hello)=>") and search.endswith(f"(({knn})=>{{$weight: 0}})")      # the lexical leg carries the same filter
     assert "@scopeFieldsVersion:[5 5]" in knn and "@scopeGeneration:[3 3]" in knn
     assert "@connectorIds:{c1} -@connectorIds:{c2|c9}" in knn                                 # every connector current: none outside it
+
+
+async def test_word_counts_leave_out_the_points_only_the_graph_can_admit() -> None:
+    """A deferring filter also searches undecided points, which the graph check may hide: they are not counted, in either store."""
+    deferring, strict = scoped(f=flt(defer=True, blocked=frozenset({"c1"}))), scoped(f=flt(blocked=frozenset({"c1"})))
+
+    def counts(cmds: list) -> list[str]:
+        return [c[2] for c in cmds if c[0] == "FT.SEARCH" and c[-5:-2] == ["LIMIT", "0", "0"]]
+
+    wide, narrow = [await sr.captured("redis", [r], tagvals=[b"c1", b"c9"]) for r in (deferring, strict)]
+    assert counts(wide) == counts(narrow) and len(counts(wide)) == 2
+    assert redis_filters(wide) != redis_filters(narrow), "the search itself still covers the undecided points"
+    assert all("-(@connectorIds:{c1})" in q for q in counts(wide)), "a blocked connector is left out of a count, which no exact check follows"
+
+    counted = []
+    for request in (deferring, strict):
+        svc, client = sr._opensearch()
+        await svc.query_nearest_points("col", [request])
+        counted.append(client.counted)
+    assert counted[0] == counted[1] and len(counted[0]) == 1
+
+
+async def test_opensearch_scores_every_match_of_a_few_and_only_the_best_of_many(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The script visits each match it scores: past the limit the index picks a window and the script gives those their score."""
+    async def search_body() -> dict:
+        svc, client = sr._opensearch()
+        await svc.query_nearest_points("col", [replace(scoped(), dense_query=None)])
+        return client.search.await_args.kwargs["body"]
+
+    few = await search_body()
+    monkeypatch.setattr("app.services.vector_db.opensearch.opensearch.WORDS_SCORED_MAX", 0)
+    many = await search_body()
+
+    assert "rescore" not in few and "script_score" in few["query"]
+    assert "script_score" not in many["query"]
+    again = many["rescore"]
+    assert again["window_size"] >= many["size"] and again["query"]["query_weight"] == 0, "the index's own score is dropped"
+    assert again["query"]["rescore_query"]["script_score"]["script"] == few["query"]["script_score"]["script"]
 
 
 async def test_redis_matches_nothing_in_its_own_idiom_and_asks_the_index_nothing() -> None:
@@ -224,7 +268,7 @@ def test_redis_drops_and_counts_what_the_exact_rule_refuses_and_keeps_the_rest(m
         def inc(self, *labels: str, value: float = 1.0) -> None:
             Rec.dropped += int(value)
 
-    monkeypatch.setattr(redis_vector, "SCOPE_PREFILTER_DROPPED", Rec())
+    monkeypatch.setattr(permissions_metrics.SCOPE_PREFILTER_DROPPED, "inc", Rec().inc)
     ok = {"connectorIds": ["c1"], "recordGroupIds": ["g1"], "scopeStamp": "container", "scopeFieldsVersion": VERSION, "scopeGeneration": GENERATION}
     results = [SearchResult("ok", 1.0, ok), SearchResult("capital_connector", 1.0, {**ok, "connectorIds": ["C1"]}),
                SearchResult("new_connector", 1.0, {**ok, "connectorIds": ["c1", "cnew"]}), SearchResult("capital_group", 1.0, {**ok, "recordGroupIds": ["G1"]})]
@@ -308,14 +352,14 @@ async def test_redis_looks_further_when_the_exact_rule_drops_what_the_query_let_
         def inc(self, *labels: str, value: float = 1.0) -> None:
             Rec.dropped += int(value)
 
-    monkeypatch.setattr(redis_vector, "SCOPE_PREFILTER_DROPPED", Rec())
+    monkeypatch.setattr(permissions_metrics.SCOPE_PREFILTER_DROPPED, "inc", Rec().inc)
     ok = {"connectorIds": ["c1"], "recordGroupIds": ["g1"], "scopeStamp": "container", "scopeFieldsVersion": VERSION, "scopeGeneration": GENERATION}
     ranked = [SearchResult("capital", 1.0, {**ok, "connectorIds": ["C1"]}), SearchResult("valid", 0.9, ok), SearchResult("valid2", 0.8, ok),
               SearchResult("valid3", 0.7, ok)]
     asked: list[int] = []
     svc = redis_vector.RedisVectorService.__new__(redis_vector.RedisVectorService)
 
-    async def once(idx: str, coll: str, req: object, limit: int) -> list:
+    async def once(idx: str, coll: str, req: object, limit: int, **_: object) -> list:
         asked.append(limit)
         return ranked[:limit]
 
@@ -416,7 +460,7 @@ async def test_redis_keeps_a_point_that_stores_a_capital_where_the_filter_exclud
     base = {"connectorIds": ["c1"], "scopeStamp": "union", "scopeFieldsVersion": VERSION, "scopeGeneration": GENERATION, "aclScope": []}
     ranked = [SearchResult("cap", 1.0, {**base, "pathIds": ["s1", "X1"]}), SearchResult("excluded", 0.9, {**base, "pathIds": ["s1", "x1"]})]
 
-    async def once(idx: str, coll: str, req: object, limit: int) -> list:
+    async def once(idx: str, coll: str, req: object, limit: int, **_: object) -> list:
         return ranked[:limit]
 
     svc._search_once = once  # type: ignore[method-assign]
@@ -455,7 +499,7 @@ async def test_the_scope_tags_are_created_case_sensitive_and_the_others_are_not(
     from app.services.vector_db.redis.redis_vector import RedisVectorService
 
     svc = RedisVectorService(RedisVectorConfig(host="localhost", port=6379))
-    svc.client = AsyncMock()
+    svc.client = holding(AsyncMock())
     for name, kind in (("pathIds", "keyword"), ("aclScope", "keyword"), ("scopeStamp", "keyword"), ("connectorIds", "keyword"),
                        ("scopeFieldsVersion", "integer"), ("metadata.orgId", "keyword")):
         await svc.create_index("col", name, {"type": kind})
@@ -476,13 +520,13 @@ async def test_a_search_that_runs_into_the_candidate_cap_with_too_few_valid_poin
         def inc(self, *labels: str, value: float = 1.0) -> None:
             Rec.capped += 1
 
-    monkeypatch.setattr(redis_vector, "SCOPE_PREFILTER_CAPPED", Rec())
+    monkeypatch.setattr(permissions_metrics.SCOPE_PREFILTER_CAPPED, "inc", Rec().inc)
     monkeypatch.setattr(redis_vector, "MAX_SCOPE_CANDIDATES", 4)
     bad = {"connectorIds": ["C1"], "scopeStamp": "container", "scopeFieldsVersion": VERSION, "scopeGeneration": GENERATION, "recordGroupIds": ["g1"]}
     ranked = [SearchResult(f"p{i}", 1.0 - i / 100, bad) for i in range(10)]            # all refused by the exact rule
     svc = redis_vector.RedisVectorService.__new__(redis_vector.RedisVectorService)
 
-    async def once(idx: str, coll: str, req: object, limit: int) -> list:
+    async def once(idx: str, coll: str, req: object, limit: int, **_: object) -> list:
         return ranked[:limit]
 
     svc._search_once = once  # type: ignore[method-assign]

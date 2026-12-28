@@ -22,6 +22,7 @@ from app.services.vector_db.qdrant.qdrant import QdrantService
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.redis_vector import RedisVectorService
 from tests.support.redis_schema import with_schema
+from tests.unit.services.vector_db.redis_mocks import holding
 
 ORG = "a" * 24
 DENSE = [0.1, 0.2, 0.3, 0.4]
@@ -51,9 +52,32 @@ def plain_requests() -> dict[str, HybridSearchRequest]:
 def _qdrant() -> tuple[Any, AsyncMock]:
     svc = QdrantService(QdrantConfig(host="localhost", port=6333, api_key="k", prefer_grpc=True, https=False, timeout=180))
     client = AsyncMock()
+    client.info.return_value = MagicMock(version="1.15.0")      # a release that takes neither ACORN nor an IDF corpus
     client.query_batch_points = AsyncMock(side_effect=lambda collection_name, requests: [MagicMock(points=[]) for _ in requests])
     svc.client = client
     return svc, client
+
+
+def answering_words(client: AsyncMock) -> AsyncMock:
+    """``client`` also analyses text (its lower-cased words) and answers the count of each query word (1 of 10 points) and of the points searched that hold any. ``client.search``
+    stays the mock a test reads or replaces, without the counts."""
+    async def analyze(index: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {"tokens": [{"token": word} for word in body["text"].lower().split()]}
+
+    async def search(index: str, body: dict[str, Any]) -> Any:  # noqa: ANN401
+        if body["size"] == 0 and "aggs" not in body:
+            return {"_shards": {"failed": 0}, "hits": {"total": {"value": 1}}}
+        if "aggs" not in body:
+            return await answered.search(index=index, body=body)
+        client.counted.append(body)
+        return {"_shards": {"failed": 0}, "hits": {"total": {"value": 10}},
+                "aggregations": {"words": {"buckets": {name: {"doc_count": 1} for name in body["aggs"]["words"]["filters"]["filters"]}}}}
+
+    answered, client.counted = client, []
+    client.indices.analyze = AsyncMock(side_effect=analyze)
+    wire = MagicMock(wraps=client)
+    wire.search, wire.indices, wire.transport, wire.cluster = search, client.indices, client.transport, client.cluster
+    return wire
 
 
 def _opensearch() -> tuple[Any, AsyncMock]:
@@ -62,14 +86,15 @@ def _opensearch() -> tuple[Any, AsyncMock]:
     client = AsyncMock()
     client.search = AsyncMock(return_value={"hits": {"hits": []}})
     client.transport = AsyncMock()
-    svc.client = client
+    client.indices.get_mapping = AsyncMock(return_value={"col": {"mappings": {"properties": {"page_content": {"fields": {"stemmed": {}}}}}}})
+    svc.client = answering_words(client)
     svc._ensure_rrf_pipeline = AsyncMock()                      # type: ignore[method-assign]
     return svc, client
 
 
 def _redis(tagvals: list[bytes], info: list | None = None) -> tuple[Any, AsyncMock]:
     svc = with_schema(RedisVectorService(RedisVectorConfig(host="localhost", port=6379)))
-    client = AsyncMock()
+    client = holding(AsyncMock())
 
     async def execute(*cmd: Any) -> Any:  # noqa: ANN401
         if cmd[0] == "FT.INFO":

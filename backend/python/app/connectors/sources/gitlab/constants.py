@@ -43,6 +43,16 @@ GITLAB_COMPARE_DIFF_LIMIT = 1000
 # next-page retry, etc.) takes over.
 _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS = 300.0
 
+# Turning a connector on starts it and then tests the connection, and the API gives up on both together after 60 s.
+# python-gitlab's own ten retries wait 102 s for each, so an address nobody answers at was reported as a timeout. The
+# start keeps more attempts than the test: it also runs when the service restarts, with nobody waiting. Neither waits a
+# rate limit out: the test says so, and every run reads the account again. A token refresh on the way is not cut short:
+# GitLab takes a refresh token once, so its answer has to be saved.
+INIT_USER_RETRIES = 7  # 12.7 s of waits
+INIT_USER_TIMEOUT_S = 25.0
+CONNECTION_TEST_RETRIES = 5  # 3.1 s of waits
+CONNECTION_TEST_TIMEOUT_S = 20.0
+
 # Per-batch wall-clock budget for _paged_list.  _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS
 # wraps the *first* call that constructs the GitlabList iterator; every
 # subsequent next() inside the drain loop fans out into a fresh HTTP request
@@ -93,6 +103,39 @@ _GITLAB_BACKFILL_CONCURRENCY = 4
 # not — they mean permissions or query shape, and retrying cannot change that.
 _GITLAB_TREE_PAGE_MAX_ATTEMPTS = 3
 _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS = 2.0
+
+# ---------------------------------------------------------------------------
+# Rate limits (RuntimeHelper.call_with_auth_retry)
+# ---------------------------------------------------------------------------
+
+# A 429 (or a 403 that names a rate limit) is waited out on the event loop for as
+# long as GitLab asks (Retry-After, else until RateLimit-Reset), then the same call
+# is sent again. python-gitlab is told not to sleep it out in the worker thread:
+# that sleep (up to ten waits per request) ran past the per-attempt wall-clock
+# budget and kept a pool worker asleep after the caller had given up.
+#
+# Inside a sync run nobody waits on the call, so one call may wait up to this long
+# in all: an hour plus a minute. gitlab.com asks for anything from under a minute
+# to about 40 minutes (Retry-After 2452 s was seen on a merge request listing);
+# a capped retry inside that window is only refused again. Past this the call
+# returns the 429 and the sync keeps what it has; the next run tries again.
+_GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS = 3660.0
+# Outside a sync run (a record's content stream, a filter picker) someone waits on
+# the answer: a short wait, then the 429 goes back with its Retry-After.
+_GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS = 60.0
+# A refusal that says nothing about when to come back: a minute, doubled each time.
+_GITLAB_RATE_LIMIT_DEFAULT_WAIT_SECONDS = 60.0
+# When an answer says this few calls are left in the window, or a call is refused,
+# new calls of the connector hold until the window resets, for at most
+# _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS, instead of each spending a request to be
+# refused. Then each call asks again and waits its own Retry-After: gitlab.com
+# limits some endpoints apart from the rest, so one long refusal must not stall
+# every other kind of call for its whole length. The connector runs several calls
+# at once, so the reserve is not 0.
+_GITLAB_RATE_LIMIT_RESERVE = 10
+_GITLAB_RATE_LIMIT_PACE_MAX_SECONDS = 120.0
+# No rate-limit window lasts longer than this: a longer wait in a header (1e20, a millisecond epoch) is not a time.
+_GITLAB_RATE_LIMIT_WINDOW_MAX_SECONDS = 3600.0
 
 
 # ---------------------------------------------------------------------------

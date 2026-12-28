@@ -423,7 +423,7 @@
     },
     "limits": {
      "heavy_parse": 1,
-     "index_heavy": 5,
+     "index_heavy": 2,
      "index_light": 4,
      "light_parse": 4
     },
@@ -498,7 +498,7 @@
     },
     "limits": {
      "heavy_parse": 1,
-     "index_heavy": 7,
+     "index_heavy": 2,
      "index_light": 4,
      "light_parse": 4
     },

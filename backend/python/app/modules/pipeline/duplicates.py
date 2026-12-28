@@ -31,12 +31,14 @@ from app.modules.indexing.duplicate_reconcile import (
 )
 from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline.connector_gate import connector_gone
+from app.modules.pipeline.record_indexed import run_record_indexed_hook
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,
     IGraphDBProvider,
 )
+from app.utils.error_class import error_text
 
 SyncVectorMembership = Callable[[str], Awaitable[None]]
 # (record id, virtual record id) of a record whose copies were just promoted.
@@ -84,11 +86,23 @@ async def release_queued_copies(
     virtual_record_id = record.get("virtualRecordId")
     # Read before the promotion, which arms the flag afresh.
     had_pending = bool(record.get(DUPLICATE_RECONCILE_PENDING_FIELD))
+    promoted_ids: list[str] = []
     promoted = await graph.update_queued_duplicates_status(
-        record_id, indexing_status, virtual_record_id, entities_owed=entities_owed
+        record_id, indexing_status, virtual_record_id, entities_owed=entities_owed, promoted_ids=promoted_ids
     )
     if promoted < 0:
         raise QueuedCopiesNotReleasedError(record_id)
+    if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
+        org_id = record.get("orgId")
+        await notify_record_indexed(
+            connector_name=record.get("connectorName"),
+            connector_id=record.get("connectorId"),
+            external_record_group_id=record.get("externalGroupId"),
+            org_id=org_id,
+        )
+        # Before the reconcile: a retry promotes nothing, so these copies are told now or never.
+        for copy_id in promoted_ids:
+            await run_record_indexed_hook(graph, org_id, copy_id, virtual_record_id)
     if promoted > 0 or had_pending:
         await steps.reconcile(record_id, virtual_record_id)
     elif trigger is ReleaseTrigger.ENRICHMENT_END and await steps.has_copies(record_id, virtual_record_id):
@@ -96,13 +110,6 @@ async def release_queued_copies(
         await steps.reconcile(record_id, virtual_record_id)
     if promoted > 0 and steps.after_promotion is not None:
         await steps.after_promotion(record_id, virtual_record_id)
-    if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
-        await notify_record_indexed(
-            connector_name=record.get("connectorName"),
-            connector_id=record.get("connectorId"),
-            external_record_group_id=record.get("externalGroupId"),
-            org_id=record.get("orgId"),
-        )
     return promoted
 
 
@@ -217,7 +224,7 @@ class QueuedCopies:
                     await clear_pending_reconcile(self._graph, record_id, token)
                 except Exception as exc:
                     # Only costs one redundant reconcile later.
-                    self._logger.warning("Could not clear the reconcile flag on record %s: %s", record_id, exc)
+                    self._logger.warning("Could not clear the reconcile flag on record %s: %s", record_id, error_text(exc))
                 return
         if await rearm_failed_reconcile(self._graph, self._logger, record_id):
             self._logger.warning(

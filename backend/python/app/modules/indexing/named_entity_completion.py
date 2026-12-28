@@ -58,10 +58,12 @@ from app.utils.concurrency import (
     MAX_CONCURRENT_INDEXING_LLM_CALLS,
     indexing_llm_slots_remaining,
 )
+from app.utils.error_class import log_failure
 from app.utils.worker_scaling import scaled
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractAsyncContextManager
     from logging import Logger
 
     from app.modules.transformers.sink_orchestrator import SinkOrchestrator
@@ -94,9 +96,11 @@ async def complete_named_entities(
     concurrency_manager=None,  # noqa: ANN001 - the indexing concurrency manager, when distributed
     still_leader: Callable[[], bool] | None = None,
     config_service=None,  # noqa: ANN001 - reads the org's identity policy for the model gateway
+    record_scope: Callable[[str | None, str], AbstractAsyncContextManager[object]] | None = None,
 ) -> int:
     """Work the due re-extraction jobs. Returns how many records were written.
-    ``still_leader``: checked before each record; the pass stops once it is false."""
+    ``still_leader``: checked before each record; the pass stops once it is false.
+    ``record_scope``: the event processor's ``reextract_scope``, entered around each record's model calls."""
     if sink is None or not llm_mostly_free():
         return 0
     # The read spans every organisation; each row's work is bound to the organisation the row carries.
@@ -114,14 +118,15 @@ async def complete_named_entities(
         with for_org(str(org_id), job="named_entity_completion") if org_id else contextlib.nullcontext():
             attempts = int(row.get("attempts") or 0)
             if attempts > MAX_REEXTRACT_ATTEMPTS:
-                logger.error(
+                logger.warning(
                     "named_entity_completion: giving up on record %s after %d failures; "
                     "it is extracted again when next indexed", record_id, attempts,
                 )
                 await graph_provider.clear_named_entity_persist_retry(record_id, due)
                 continue
             try:
-                async with call_scope(
+                scope = record_scope(org_id, str(record_id)) if record_scope is not None else contextlib.nullcontext()
+                async with scope, call_scope(
                     service_principal("named-entity-completion", str(org_id or "")),
                     Workload.EXTRACTION,
                     config_service=config_service,
@@ -242,6 +247,7 @@ async def _pass_as_leader(
             concurrency_manager=_record_lease_manager(app_container),
             still_leader=lambda: not lost.is_set(),
             config_service=config_service_of(app_container),
+            record_scope=getattr(event_processor, "reextract_scope", None),
         )
     finally:
         keeper.cancel()
@@ -288,8 +294,8 @@ async def run_named_entity_completion_loop(
                     logger.debug("named_entity_completion: another replica holds the lease")
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("named_entity_completion: pass failed")
+            except Exception as e:
+                log_failure(logger, "named_entity_completion.pass_failed", e, include_error_text=False)
             await asyncio.sleep(interval)
     finally:
         if lock is not None:

@@ -899,8 +899,8 @@ async def drive_workspace_lifecycle_connector(
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Connector scoped to a fresh lifecycle tree (``create_lifecycle_fixtures``), indexing on.
 
-    Indexing stays on because the trash test has to show the record's embeddings
-    leave the vector store, not just its graph node.
+    Indexing stays on because the trash test has to show that search loses the file,
+    not just the graph.
     """
     sa_json, admin_email, test_user = require_drive_workspace_env()
     state: dict[str, Any] = {

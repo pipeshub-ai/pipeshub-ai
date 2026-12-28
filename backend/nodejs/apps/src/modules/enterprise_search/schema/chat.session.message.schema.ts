@@ -140,6 +140,7 @@ const referenceDataItemSchema = new Schema(
     app: { type: String }, // Application name (jira, confluence, sharepoint, slack, etc.)
     webUrl: { type: String }, // Web URL to open the item in the browser
     metadata: { type: Map, of: String }, // App-specific fields (e.g. key for Jira, siteId for SharePoint)
+    redacted: { type: Boolean }, // In a copy: one its copier could not open, see IReferenceDataItem.redacted
   },
   { _id: false },
 );
@@ -176,6 +177,7 @@ const withoutLabel = (
   ret: Record<string, unknown>,
 ): Record<string, unknown> => {
   delete ret['label'];
+  delete ret['carriedThread'];
   return ret;
 };
 
@@ -195,6 +197,25 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     // per row, so a reader holding a `rev` can ask for exactly the rows changed after it. Absent on
     // rows written before stamping existed.
     changeRev: { type: Number },
+    // Moves on every write that changes the row's text (`content`, `parts`); absent on a row never rewritten (0).
+    // Read only by `currentPartVersions`, never returned in a response.
+    contentRev: { type: Number, select: false },
+    // Who put files on the question when that is not its writer: an edit's new files are the editor's, and a question
+    // asked again keeps whose files it carried. Decides who the files open for; never returned in a response.
+    filesPutBy: {
+      type: [
+        new Schema(
+          {
+            recordId: { type: String, required: true },
+            userId: { type: String, required: true },
+            assumed: { type: Boolean },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+      select: false,
+    },
     // A removed row stays, emptied, as a marker that it changed; every read skips it (NOT_REMOVED).
     removedAt: { type: Date },
     removedBy: { type: Schema.Types.ObjectId },
@@ -259,9 +280,13 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     notFound: { type: Schema.Types.Mixed, default: undefined },
     // R32REPO-FU-1: what the run tried and could not do (a declined clone); worded the same way, its `line` left out.
     limits: { type: Schema.Types.Mixed, default: undefined },
+    // The answer used a deleted record and was removed whole (`rowWithoutRecords`), worded by the web app.
+    sourceRemoved: { type: Boolean, default: undefined },
     // A durable run's answer (P2.5a): the turn's confidentiality label. It names
     // records and live items, so it is never read unless asked for by name.
     label: { type: Schema.Types.Mixed, select: false },
+    // Memory v2: this answer drew on nothing and may be served as the assistant's words (`markAnswerServable`).
+    memoryServable: { type: Schema.Types.Mixed, select: false },
     citations: [messageCitationSchema],
     confidence: { type: String, enum: CONFIDENCE_LEVELS },
     answerMatchType: { type: String, enum: ['Capability Card'] },
@@ -271,6 +296,11 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       processingTimeMs: { type: Number },
       modelVersion: { type: String },
       aiTransactionId: { type: String },
+      // A turn of another member copied into a fork: who said it, for the memory parts registry only.
+      partAuthorId: { type: String },
+      // An answer copied from another chat: whether it ran an action there (`ToldAction`). Or one that stayed when a
+      // try to generate it again acted and failed.
+      ranAction: { type: String, enum: ['yes', 'unknown'] },
     },
     modelInfo: {
       modelKey: { type: String },
@@ -320,6 +350,10 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     earlierResults: { type: Boolean },
     // The records its run's tools read, cited or not: another person reads the answer only when each is readable to them.
     sourcesRead: { type: Schema.Types.Mixed, default: undefined },
+    // The sources of the earlier answers its run was given: the row is read only while its reader can open them.
+    sourcesGiven: { type: Schema.Types.Mixed, default: undefined },
+    // A question sent with what its thread says: the row keeps the typed words. Never returned in a response.
+    carriedThread: { type: Boolean, select: false },
     // What the model calls behind the answer were given, stored whole. A read gets it only by asking for it, so a
     // read that forgets it gets no label, and a row without a label is shown only to its asker.
     provenance: { type: Schema.Types.Mixed, select: false },

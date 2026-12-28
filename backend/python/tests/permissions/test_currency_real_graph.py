@@ -129,8 +129,14 @@ async def test_the_opening_and_closing_counters_are_atomic_and_read_on_both_stor
 
 
 async def test_an_admin_s_mode_is_stored_on_the_app_document_and_decides_which_current_connector_the_plan_serves(backend) -> None:  # noqa: F811
-    from app.services.permissions.currency import MODE_KEY
+    from app.services.permissions.currency import (
+        MODE_KEY,
+        SWITCHED_SCOPES,
+        chosen_mode,
+        switch_fields,
+    )
     from app.services.permissions.mode import AclFilterMode
+    from app.services.permissions.structure_generation import UNSAFE_KEY
     from tests.permissions.layers import as_org
     from tests.permissions.test_generation_paths import ORG
 
@@ -143,9 +149,16 @@ async def test_an_admin_s_mode_is_stored_on_the_app_document_and_decides_which_c
                                               collection=CollectionNames.ORG_APP_RELATION.value)
     currency = StampCurrency(backend.provider)
     assert (await currency.read([conn], default=AclFilterMode.SHADOW))[0] == frozenset()      # inherit under shadow: not served
+    assert await backend.provider.update_node(conn, CollectionNames.APPS.value, {MODE_KEY: "scopes"}) is not False
+    assert (await currency.read([conn], default=AclFilterMode.SHADOW))[0] == frozenset()      # `scopes` the mode route did not write: legacy
     for mode, served in (("scopes", {conn}), ("legacy", set()), ("inherit", set())):
-        assert await backend.provider.update_node(conn, CollectionNames.APPS.value, {MODE_KEY: mode}) is not False
-        assert (await backend.provider.get_document(conn, CollectionNames.APPS.value))[MODE_KEY] == mode
+        assert await backend.provider.update_node(conn, CollectionNames.APPS.value, switch_fields(mode)) is not False
+        app = await backend.provider.get_document(conn, CollectionNames.APPS.value)
+        assert app[MODE_KEY] == (SWITCHED_SCOPES if mode == "scopes" else mode)
+        assert chosen_mode(app) == mode
+        if mode == "scopes":
+            assert (await currency.read([conn], default=AclFilterMode.SHADOW))[0] == frozenset()      # no pass since the switch
+            assert await backend.provider.update_node(conn, CollectionNames.APPS.value, {K["unsafe"]: app[UNSAFE_KEY]}) is not False
         assert (await currency.read([conn], default=AclFilterMode.SHADOW))[0] == served, mode
         assert await currency.switched(ORG) == served, mode                                      # the switched-connector read, from the same document
         with as_org("f" * 24):                                 # another organisation's: none

@@ -18,6 +18,7 @@
  * never on an operator surface).
  */
 import 'reflect-metadata';
+import { broughtWithQuestion } from '../../../src/modules/enterprise_search/utils/stored-scope';
 import { expect } from 'chai';
 import express, { NextFunction, Request, Response } from 'express';
 import mongoose, { Types } from 'mongoose';
@@ -28,7 +29,7 @@ import sinon from 'sinon';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { xssSanitizationMiddleware } from '../../../src/libs/middlewares/xss-sanitization.middleware';
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware';
-import { metricsBackend } from '../../../src/libs/services/telemetry/metrics-backend';
+import { metricsBackend } from '../../../src/plugins/telemetry/metrics-backend';
 import {
   AGENT_HARNESS_AUTHORITY,
   bindAgentHarness,
@@ -67,6 +68,7 @@ import { canonicalJsonBytes } from '../../../src/modules/agent-harness/contracts
 import { inlineContentRef } from '../../../src/modules/agent-harness/domain/run-content';
 import { bindingProof, ringBindingKey } from '../../../src/modules/agent-harness/domain/sandbox-binding';
 import { ensureRigSecretKey } from './support/rig-secret-key';
+import { useTelemetryPlugin } from '../../helpers/telemetry-plugin';
 
 const ORG = new Types.ObjectId().toHexString();
 const OWNER = new Types.ObjectId().toHexString();
@@ -154,7 +156,7 @@ async function startRig(): Promise<Rig> {
       res.status(401).json({ error: { message: 'unauthenticated' } });
       return;
     }
-    (req as Request & { user: unknown }).user = { orgId: ORG, userId };
+    (req as Request & { user: unknown }).user = { orgId: ORG, userId, tokenClass: 'session' };
     next();
   };
   const liveBus = new InMemoryLiveBus();
@@ -166,6 +168,7 @@ async function startRig(): Promise<Rig> {
     sessions: new HarnessChatSessionRepository(),
     conversations: new HarnessConversationWriter(),
     history: new HarnessHistorySource(),
+    questionSources: broughtWithQuestion,
     agentAccess: { authorizeRun: async () => definition },
     rollout: {
       decide: async (request: Parameters<HarnessRolloutPolicy['decide']>[0]) => decideChatModeRollout(ENABLED, request.model.chatMode, request.assistant === true),
@@ -261,6 +264,7 @@ const worker = (type: string, data: Record<string, unknown>, visibility = 'owner
 });
 
 describe('QA-14 canary scan of the Node surfaces (QA14-N2..N4)', function () {
+  useTelemetryPlugin();
   this.timeout(60_000);
   let rig: Rig;
 
@@ -432,9 +436,11 @@ describe('QA-14 canary scan of the Node surfaces (QA14-N2..N4)', function () {
     // The approvals queue left this tree with WP-130: the owner's waiting timeline is where the held call shows.
     expect(text('timeline (owner, waiting)'), 'the owner sees the held call').to.include('ix.approve.t1.0').and.include(PRIVATE);
     expect(text('validation refusal'), 'a pasted secret is masked in the refusal').to.include(VECTOR_MASK);
-    for (const name of ['SSE stream (owner)', 'SSE stream (participant)', 'activity snapshot (owner)', 'follow-ups (owner)', 'timeline (owner, done)']) {
+    for (const name of ['SSE stream (owner)', 'activity snapshot (owner)', 'follow-ups (owner)', 'timeline (owner, done)']) {
       expect(text(name), name).to.include(PRIVATE);
     }
+    // A participant's stream names no title: their view of it can differ from the owner's, and their page has it.
+    expect(text('SSE stream (participant)'), 'the participant watched to the end').to.include('RUN_FINISHED');
     expect(text('SSE stream (owner)'), 'the owner sees what they pasted').to.include(PASTED);
     expect(text('exported spans')).to.include('pipeshub.run.admit');
     expect(text('metrics')).to.include('pipeshub_agent_chat_turns_total');

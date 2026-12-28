@@ -78,12 +78,16 @@ from app.models.entities import (
     TicketRecord,
     WebpageRecord,
 )
+from app.models.permission import EntityType, Permission, PermissionType
 from app.services.artifact_registry.models import Actor
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import TRASH_STATE_FIELDS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.record_content.authorizer import TieredRecordAuthorizer
-from app.services.record_content.models import RecordNotFoundError
+from app.services.record_content.models import (
+    RecordAccessDeniedError,
+    RecordNotFoundError,
+)
 from app.utils.chat_helpers import enrich_virtual_record_id_to_result_with_fk_children
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.test_record_visibility_e2e import _ids_anywhere
@@ -217,7 +221,7 @@ class _World:
             return False
         try:
             await TieredRecordAuthorizer(self.graph).authorize(Actor(org_id=self.org_id, user_id=user.user_id), record)
-        except RecordNotFoundError:
+        except (RecordNotFoundError, RecordAccessDeniedError):  # in the trash, or live and not theirs
             return False
         return True
 
@@ -400,6 +404,10 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         cleanup.push_async_callback(_remove, graph, w)
         await _seed(w)
         yield w
+
+
+def _shared_with(user: _User, role: PermissionType) -> Permission:
+    return Permission(email=f"{user.user_id}@example.com", type=role, entity_type=EntityType.USER)
 
 
 def _everywhere(seen: dict[str, bool]) -> set[str]:
@@ -639,10 +647,12 @@ async def test_a_file_deleted_at_the_source_is_hidden_from_everyone_it_was_share
     assert _everywhere(await world.sees(world.owner, "shared_doc")) == set()
     assert _everywhere(await world.sees(world.sharee, "shared_doc")) == set()
 
-    # The file is back at the source (restored from the Drive trash); the next sync sees it.
+    # The file is back at the source (restored from the Drive trash); the next sync sees it, still shared with both.
     seen_again = _drive_file(world, "shared_doc")
     fresh_id = seen_again.id = str(uuid.uuid4())
-    await world.processor.on_new_records([(seen_again, [])])
+    await world.processor.on_new_records([(seen_again, [
+        _shared_with(world.owner, PermissionType.OWNER), _shared_with(world.sharee, PermissionType.READ),
+    ])])
 
     doc = await world.stored("shared_doc")
     assert doc["isDeleted"] is False
@@ -655,6 +665,20 @@ async def test_a_file_deleted_at_the_source_is_hidden_from_everyone_it_was_share
     queued = [e["payload"].get("recordId") for e in world.broker.events
               if e.get("eventType") in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value)]
     assert queued == [world.ids["shared_doc"]], "indexed again even though its content did not change"
+
+
+async def test_a_file_that_comes_back_is_seen_by_those_the_source_shares_it_with_now(world: _World) -> None:
+    """While the file was in the trash at the source, the colleague was taken off its sharing."""
+    owner_gates = await world.sees(world.owner, "shared_doc")
+    assert "open" in _everywhere(await world.sees(world.sharee, "shared_doc"))
+    assert await world.processor.on_record_deleted(world.ids["shared_doc"]) is True
+
+    await world.processor.on_new_records([(_drive_file(world, "shared_doc"), [_shared_with(world.owner, PermissionType.OWNER)])])
+    await world.graph.update_node(world.ids["shared_doc"], RECORDS, {"indexingStatus": ProgressStatus.COMPLETED.value})
+
+    assert await world.sees(world.owner, "shared_doc") == owner_gates
+    # Reading a record by its id asks nobody's access: its callers do, before it.
+    assert _everywhere(await world.sees(world.sharee, "shared_doc")) == {"chat hydrate"}
 
 
 # ---------------------------------------------------------------------------
@@ -796,6 +820,12 @@ async def test_chat_does_not_pull_in_a_trashed_table_through_a_foreign_key(world
     # The trash keeps the foreign-key edges and the stored content until the purge.
     connector_id = f"postgres-{uuid.uuid4().hex[:10]}"
     world.connectors.append(connector_id)
+    now = get_epoch_timestamp_in_ms()
+    await world.graph.batch_upsert_nodes(
+        [{"id": connector_id, "name": "Shop", "type": Connectors.POSTGRESQL.value, "appGroup": "Databases", "scope": "team",
+          "isActive": True, "orgId": world.org_id, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=APPS,
+    )
     for name in ("customers", "orders"):
         world.ids[name] = f"{name}-{uuid.uuid4().hex[:12]}"
     await world.processor.on_new_records([(_table(world, "customers", connector_id), [])])

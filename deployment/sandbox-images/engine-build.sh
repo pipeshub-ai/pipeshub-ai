@@ -113,8 +113,8 @@ SUPPLY=$(field supply release)
 RUN_IMAGE=$(field image)
 if [ -n "$CANDIDATE$CANDIDATE_DIGEST" ]; then
     [ -n "$CANDIDATE" ] && [ -n "$CANDIDATE_DIGEST" ] || { echo "--candidate and --digest go together" >&2; usage; }
-    echo "$CANDIDATE_DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "--digest must be sha256:<64 hex>" >&2; usage; }
-    echo "$CANDIDATE" | grep -Eqx '[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}' || { echo "--candidate must be a tag-safe version" >&2; usage; }
+    echo "$CANDIDATE_DIGEST" | grep -Ex 'sha256:[0-9a-f]{64}' >/dev/null || { echo "--digest must be sha256:<64 hex>" >&2; usage; }
+    echo "$CANDIDATE" | grep -Ex '[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}' >/dev/null || { echo "--candidate must be a tag-safe version" >&2; usage; }
     [ -z "$TAG" ] || { echo "--tag is refused for a candidate: its tag is always VERSION-candidate" >&2; usage; }
     [ "$SUPPLY" = admin ] || [ -n "$ASSET" ] || { echo "a candidate of $KIND needs a local --asset (nothing is downloaded)" >&2; usage; }
     VERSION=$CANDIDATE

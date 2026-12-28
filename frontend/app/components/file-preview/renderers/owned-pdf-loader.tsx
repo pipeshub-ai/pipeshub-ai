@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { GlobalWorkerOptions, PDFWorker, getDocument } from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { RecordRangeHandle, RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 
 /**
  * Loads one PDF and owns everything pdf.js starts for it: the `PDFWorker` and the loading task.
@@ -14,13 +15,19 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
  * `getDocument` (as `PdfLoader` did), so a caller can pass the same options.
  */
 export interface OwnedPdfLoaderProps {
-  /** Loads nothing while empty; pdf.js ignores it when a range transport is given. */
+  /** Loads nothing while empty; pdf.js ignores it when the document is read by ranges. */
   url: string;
+  /**
+   * A record read by ranges. Each load reads through its own handle, released the moment the load goes, so a viewer
+   * that is gone can never answer for (or end range mode on behalf of) the one shown now.
+   */
+  rangeSource?: RecordRangeSource;
   workerSrc?: string;
   beforeLoad: React.ReactNode;
   errorMessage?: React.ReactElement;
   onError?: (error: Error) => void;
-  children: (pdfDocument: PDFDocumentProxy) => React.ReactNode;
+  /** `rangeHandle` is the handle this document reads through, when it is read by ranges. */
+  children: (pdfDocument: PDFDocumentProxy, rangeHandle?: RecordRangeHandle) => React.ReactNode;
   [option: string]: unknown;
 }
 
@@ -50,11 +57,12 @@ class ChildrenBoundary extends React.Component<
   }
 }
 
-type State = { doc: PDFDocumentProxy | null; error: Error | null; loadId: number };
+type State = { doc: PDFDocumentProxy | null; handle?: RecordRangeHandle; error: Error | null; loadId: number };
 
 export function OwnedPdfLoader({
   url,
   workerSrc,
+  rangeSource,
   beforeLoad,
   errorMessage,
   onError,
@@ -62,8 +70,7 @@ export function OwnedPdfLoader({
   ...options
 }: OwnedPdfLoaderProps) {
   const [state, setState] = useState<State>({ doc: null, error: null, loadId: 0 });
-  // The options object is rebuilt every render; a new document is a new url or a new transport.
-  const range = options.range;
+  // The options object is rebuilt every render; a new document is a new url or a new range source.
   const optionsRef = React.useRef(options);
   const onErrorRef = React.useRef(onError);
   // Declared before the loading effect, so it runs first and the load reads the current values.
@@ -78,10 +85,12 @@ export function OwnedPdfLoader({
     if (typeof workerSrc === 'string') GlobalWorkerOptions.workerSrc = workerSrc;
     let closed = false;
     const worker = new PDFWorker();
-    const task = getDocument({ ...optionsRef.current, url, worker } as Parameters<typeof getDocument>[0]);
+    const handle = rangeSource?.forViewer();
+    const range = handle ? { range: handle, length: handle.length } : {};
+    const task = getDocument({ ...optionsRef.current, ...range, url, worker } as Parameters<typeof getDocument>[0]);
     task.promise.then(
       (doc) => {
-        if (!closed) setState((prev) => ({ doc, error: null, loadId: prev.loadId }));
+        if (!closed) setState((prev) => ({ doc, handle, error: null, loadId: prev.loadId }));
       },
       (error: unknown) => {
         if (closed) return;
@@ -92,6 +101,8 @@ export function OwnedPdfLoader({
     );
     return () => {
       closed = true;
+      // At once, not when pdf.js finishes the teardown: it never does while a page waits on a range.
+      handle?.release();
       // The task goes first and is awaited: pdf.js cancels its own download only once the worker has answered the
       // task's teardown, so a worker destroyed first would leave the request open. `destroy()` can stay pending
       // while a page waits on an unanswered range, so the worker is destroyed after a short grace period at most.
@@ -104,7 +115,7 @@ export function OwnedPdfLoader({
         worker.destroy();
       });
     };
-  }, [url, range, workerSrc]);
+  }, [url, rangeSource, workerSrc]);
 
   if (state.error) {
     return errorMessage ? React.cloneElement(errorMessage as React.ReactElement<{ error?: Error }>, { error: state.error }) : null;
@@ -112,7 +123,7 @@ export function OwnedPdfLoader({
   if (!state.doc) return <>{beforeLoad}</>;
   return (
     <ChildrenBoundary key={state.loadId} errorMessage={errorMessage} onError={onError}>
-      {children(state.doc)}
+      {children(state.doc, state.handle)}
     </ChildrenBoundary>
   );
 }

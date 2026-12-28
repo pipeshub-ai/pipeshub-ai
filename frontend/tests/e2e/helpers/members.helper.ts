@@ -58,7 +58,7 @@ export async function acceptInvite(browser: Browser, email: string, fullName = '
     await page.locator('#new-password').fill(member.password);
     await page.locator('#confirm-password').fill(member.password);
     await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.getByText('Your password has been changed!')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText(en.resetPassword.join.doneTitle)).toBeVisible({ timeout: 20_000 });
 
     await loginViaUI(page, member.email, member.password);
     const profile = page.getByRole('dialog', { name: en.fullNameDialog.title });

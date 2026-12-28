@@ -162,6 +162,22 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       expect(await qdrantAnonymousProbe({}, failing)()).to.equal(null);
     });
 
+    it('Qdrant over TLS: asked over HTTPS with a verifying agent, and a CA that cannot be read is unknown', async () => {
+      let url = '';
+      let sent: (RequestInit & { dispatcher?: unknown }) | undefined;
+      const capture = (async (target: string, init?: RequestInit) => {
+        url = target;
+        sent = init;
+        return new Response('{}', { status: 401 });
+      }) as unknown as typeof fetch;
+      const env = { QDRANT_HOST: 'qdrant', QDRANT_TLS_ENABLED: 'true' };
+      expect(await qdrantAnonymousProbe(env, capture)()).to.equal(false);
+      expect(url).to.equal('https://qdrant:6333/collections');
+      expect(sent?.dispatcher).to.exist;
+      const unreadable = { ...env, QDRANT_TLS_CA_PATH: '/nonexistent/ca.crt' };
+      expect(await qdrantAnonymousProbe(unreadable, capture)()).to.equal(null);
+    });
+
     it('the probe sends no credential, even when the app has one configured', async () => {
       let sent: RequestInit | undefined;
       const capture = (async (_url: string, init?: RequestInit) => {
@@ -206,15 +222,67 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       expect(logged.length).to.be.greaterThan(0);
     });
 
-    it('warn starts and logs each finding once', async () => {
+    it('warn starts and logs each finding once, then one summary', async () => {
       const logged: Record<string, unknown>[] = [];
+      const messages: string[] = [];
       const findings = await enforceStoreAuth(
         { ...COMPLETE, STORE_AUTH_CHECK: 'warn', QDRANT_API_KEY: '' },
-        { warn: (_m, meta) => logged.push(meta ?? {}) },
+        { warn: (m, meta) => { messages.push(m); logged.push(meta ?? {}); } },
         { redis: open, qdrant: open },
       );
+      expect(messages[2]).to.include('STORE_AUTH_CHECK=warn lets it start with the stores in openStores open');
+      expect(messages[2]).to.include('PIPESHUB_HARDENED=true ./install.sh --upgrade');
       expect(findings.map((f) => f.store)).to.deep.equal(['qdrant', 'redis']);
-      expect(logged.map((m) => m.store)).to.deep.equal(['qdrant', 'redis']);
+      expect(logged.map((m) => m.store)).to.deep.equal(['qdrant', 'redis', undefined]);
+      expect(logged[2]).to.deep.equal({
+        securityEvent: 'security_profile_open',
+        profile: 'hardened',
+        openStores: ['qdrant', 'redis'],
+      });
+    });
+
+    it('the compatibility profile logs one summary warning at start, even with every store closed', async () => {
+      const logged: Array<[string, Record<string, unknown>]> = [];
+      const compat: Partial<typeof COMPLETE> = { ...COMPLETE };
+      delete compat.PIPESHUB_HARDENED;
+      await enforceStoreAuth(
+        compat,
+        { warn: (m, meta) => logged.push([m, meta ?? {}]) },
+        { redis: closed, qdrant: closed },
+      );
+      expect(logged).to.have.length(1);
+      expect(logged[0]![0]).to.include('PIPESHUB_HARDENED=true');
+      expect(logged[0]![0]).to.include('./install.sh --upgrade');
+      expect(logged[0]![0]).to.not.include('STORE_AUTH_CHECK=warn');
+      expect(logged[0]![1]).to.deep.equal({
+        securityEvent: 'security_profile_open',
+        profile: 'compatibility',
+        openStores: [],
+      });
+    });
+
+    it('on the compatibility profile an open store is not blamed on a STORE_AUTH_CHECK nobody set', async () => {
+      const messages: string[] = [];
+      const compat: Partial<typeof COMPLETE> = { ...COMPLETE };
+      delete compat.PIPESHUB_HARDENED;
+      await enforceStoreAuth(
+        { ...compat, REDIS_PASSWORD: '' },
+        { warn: (m) => messages.push(m) },
+        { redis: open, qdrant: closed },
+      );
+      const summary = messages.find((m) => m.startsWith('PipesHub is running'));
+      expect(summary).to.include('PIPESHUB_HARDENED=true ./install.sh --upgrade');
+      expect(summary).to.not.include('STORE_AUTH_CHECK');
+    });
+
+    it('the hardened profile with every store closed logs nothing', async () => {
+      const logged: unknown[] = [];
+      await enforceStoreAuth(
+        COMPLETE,
+        { warn: (m) => logged.push(m) },
+        { redis: closed, qdrant: closed },
+      );
+      expect(logged).to.deep.equal([]);
     });
 
     it('closed and unknown stores pass', async () => {

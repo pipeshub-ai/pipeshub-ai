@@ -49,6 +49,8 @@ interface NotificationState {
   unreadCount: number;
   readCount: number;
   archivedCount: number;
+  /** What is unread is known from the server (its counts, or a page of all of it); until then 0 says nothing. */
+  statsLoaded: boolean;
   cursor: string | null;
   hasMore: boolean;
   isLoadingMore: boolean;
@@ -60,6 +62,8 @@ interface NotificationState {
   setListFilter: (filter: NotificationListFilter) => void;
   setInitialPage: (response: NotificationListResponse) => void;
   setStats: (stats: NotificationStatsResponse) => void;
+  /** `rows` is everything the server has unread: with what came live since, that is the count. */
+  setAllUnread: (rows: readonly NotificationListItem[]) => void;
   appendPage: (response: NotificationListResponse) => void;
   loadMore: () => Promise<void>;
   ensureBackfill: () => Promise<void>;
@@ -98,6 +102,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   unreadCount: 0,
   readCount: 0,
   archivedCount: 0,
+  statsLoaded: false,
   cursor: null,
   hasMore: false,
   isLoadingMore: false,
@@ -126,7 +131,15 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       unreadCount: stats.unreadCount,
       readCount: stats.readCount,
       archivedCount: stats.archivedCount,
+      statsLoaded: true,
     }),
+
+  setAllUnread: (rows) =>
+    set((state) => ({
+      // One read here while `rows` were on their way counts as it stands here.
+      unreadCount: dedupeAppend(state.notifications, [...rows]).filter((n) => n.status === 'unread').length,
+      statsLoaded: true,
+    })),
 
   appendPage: (response) =>
     set((state) => ({

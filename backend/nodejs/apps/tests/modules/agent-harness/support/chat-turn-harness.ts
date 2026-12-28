@@ -20,7 +20,9 @@ import { InMemoryJournalTail } from '../../../../src/modules/agent-harness/adapt
 import { HarnessLogger } from '../../../../src/modules/agent-harness/application/harness-log';
 import { HarnessRollout } from '../../../../src/modules/agent-harness/application/harness-rollout';
 import { JournalService } from '../../../../src/modules/agent-harness/application/journal-service';
+import type { MemoryService } from '../../../../src/modules/agent-harness/application/memory-service';
 import { RunAdmissionService } from '../../../../src/modules/agent-harness/application/run-admission-service';
+import type { SenderHistoryCheck } from '../../../../src/modules/agent-harness/application/sender-history';
 import { SessionRunService } from '../../../../src/modules/agent-harness/application/session-run-service';
 import { ChatTurnService } from '../../../../src/modules/agent-harness/application/chat-turns';
 import { ExecutionService, JournalReader } from '../../../../src/modules/agent-harness/application/execution-service';
@@ -124,6 +126,12 @@ export interface ChatTurnHarnessOptions {
   modelGroups?: ChatTurnRouteOptions['modelGroups'];
   /** The participants' roles admission reads (SS0, SEC-C-12); absent: none bound. */
   roles?: SessionRoleLookup;
+  /** Governed memory over the harness's store; absent: none bound. */
+  memory?: (store: InMemoryExecutionStore) => MemoryService;
+  /** Mounted in front of the Slack bot's routes, as the product's routes mount theirs. */
+  slackGuard?: express.RequestHandler;
+  /** What the sender may still be told of the chat's earlier turns; absent: no check bound. */
+  senderHistory?: SenderHistoryCheck;
 }
 
 /** A request with this header runs as that store-race party (support/store-race.ts). */
@@ -173,6 +181,8 @@ export async function startChatTurnHarness(options: ChatTurnHarnessOptions = {})
     ...(options.placement !== undefined ? { sessions: { placement: async () => options.placement ?? null } } : {}),
     ...(options.routing !== undefined ? { routing: options.routing } : {}),
     ...(options.roles !== undefined ? { roles: options.roles } : {}),
+    senderHistory: () => options.senderHistory,
+    ...(options.memory !== undefined ? { memory: options.memory(store) } : {}),
   });
   // A conversation keeps the title its admission stored it with, as the real repository reads it back.
   const titles = new Map<string, string>();
@@ -213,6 +223,7 @@ export async function startChatTurnHarness(options: ChatTurnHarnessOptions = {})
     },
   };
   const streams = new RunStreamService({
+    conversationView: (_viewer, conversation) => Promise.resolve(conversation),
     journal: reader,
     journals: new JournalService(payloads, testCipher()),
     tail: new InMemoryJournalTail(),
@@ -265,12 +276,13 @@ export async function startChatTurnHarness(options: ChatTurnHarnessOptions = {})
   const agentCancel = chatCancelMiddleware(service, { kind: 'agent', enabled });
   app.post('/conversations/stream', chat, legacy);
   const send = options.commands?.send ?? ((_req, _res, next) => next());
+  const slackGuard = options.slackGuard ?? ((_req, _res, next) => next());
   const again = options.commands?.regenerate ?? ((_req, _res, next) => next());
   app.post('/conversations/:conversationId/messages/stream', send, chat, legacy);
   app.post('/agents/:agentKey/conversations/stream', agent, legacy);
   app.post('/agents/:agentKey/conversations/:conversationId/messages/stream', agent, legacy);
-  app.post('/agents/:agentKey/conversations/internal/stream', slackAgent, legacy);
-  app.post('/agents/:agentKey/conversations/internal/:conversationId/messages/stream', slackAgent, legacy);
+  app.post('/agents/:agentKey/conversations/internal/stream', slackGuard, slackAgent, legacy);
+  app.post('/agents/:agentKey/conversations/internal/:conversationId/messages/stream', slackGuard, slackAgent, legacy);
   app.post('/conversations/:conversationId/message/:messageId/regenerate', again, chatRegenerate, legacy);
   app.post('/agents/:agentKey/conversations/:conversationId/message/:messageId/regenerate', agentRegenerate, legacy);
   app.post('/conversations/:conversationId/cancel', chatCancel, legacy);

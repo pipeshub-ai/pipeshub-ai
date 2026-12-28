@@ -26,7 +26,7 @@ flowchart LR
 
 | File | What it does |
 | --- | --- |
-| `errors/base.error.ts` | `BaseError` (code, message, status, metadata) and `withCause` |
+| `errors/base.error.ts` | `BaseError` (code, message, status, metadata), `withCause` and `withLogMessage` |
 | `errors/http.errors.ts` | `HttpError` and one class per status (`BadRequestError`, `InternalServerError`, `ServiceUnavailableError`, …) |
 | `errors/backend-error.ts` | `handleBackendError`, `unansweredCallError`, `unansweredKind`, `safeCause` |
 | `errors/reader-friendly.ts` | `markClientSafe`, `isClientSafeError`, `READER_WRITTEN_MESSAGES`, `READER_WRITTEN_FILE_MESSAGES`, `isReaderWritten`, `serverFailureMessage`, `keepDeliberateWording` |
@@ -48,7 +48,7 @@ flowchart LR
 
 **429, 503 and 504 are transient and keep `Retry-After`.** `transientError` keeps a 429's own words. A 503 or 504 keeps the service's words only when `isReaderWritten` matches them; otherwise the reader gets a fixed sentence and a retry hint. The `retry-after` header travels as `metadata.retryAfter`, and the error middleware sends it on.
 
-**A call that got no answer is 503, or 504 on a timeout.** `unansweredKind` is the one definition of "unreachable" (fetch's `fetch failed`, a network code in the cause, axios with a request and no response, a `TimeoutError`). Both `unansweredCallError` and `classifyError` use it. The error middleware applies `unansweredCallError` to any error that is not a `BaseError`, so a thrown fetch failure anywhere answers 503 with `SERVICE_UNAVAILABLE_MESSAGE`. A body whose detail is the string `ECONNREFUSED` is also a 503. Tested in `backend-error.test.ts` ("when the service cannot be reached", "unansweredCallError").
+**A call that got no answer is 503, or 504 on a timeout.** `unansweredKind` is the one definition of "unreachable" (fetch's `fetch failed`, a network code in the cause, an answer cut before its end (`isAnswerCutShort`: undici's `HTTPParserError` "Invalid EOF state", which may have no code), axios with a request and no response, a `TimeoutError`). Both `unansweredCallError` and `classifyError` use it. The error middleware applies `unansweredCallError` to any error that is not a `BaseError`, so a thrown fetch failure anywhere answers 503 with `SERVICE_UNAVAILABLE_MESSAGE`. A body whose detail is the string `ECONNREFUSED` is also a 503. Tested in `backend-error.test.ts` ("when the service cannot be reached", "unansweredCallError").
 
 **Never put the HTTP client's or a caught error's text in front of a reader.** `handleBackendError` ignores the error's own message when it says "status code" (axios's `Request failed with status code 503`). A cause with no status goes through `safeCause`, which turns a `SyntaxError` into `response was not valid JSON` because `JSON.parse`'s message quotes the body.
 
@@ -73,6 +73,8 @@ flowchart LR
 Older duplicate refusals in `user_management` (an email already in use, an invite already accepted) still answer 400; do not copy them. Pinned by `tests/modules/enterprise_search/controller/archive-state-conflict.test.ts` and `tests/modules/crawling_manager/routes/cm_routes.http.test.ts`.
 
 **Attach a cause with `withCause`, not by building a message.** It adds a non-enumerable `cause`, so the log line shows why and the response body never carries it. An existing cause is kept.
+
+**A message that names people gets a log sentence with `withLogMessage`.** A 4xx whose sentence must name people, a project or a file for the reader keeps it as its message and calls `withLogMessage(error, text)` with fixed text; the logger prints that text instead (docs/logging.md, "Personal data"). Tested in `logger.module-loggers.test.ts` ("error serialisation") and `error.middleware.test.ts` ("log level").
 
 **Calls to PipesHub services go through a service command or `upstreamFetch`; third parties use axios or an SDK.** `checkUpstreamUrl` refuses anything that is not an `http:`/`https:` URL without credentials under a registered base, by whole path segments and after decoding, so `..%2F` cannot climb out. A redirect is followed only to a URL that passes the same check. A refused URL is never sent, writes no `upstream.call.end`, answers 500 with `serverFailureMessage('reach one of its services')`, and is not retried (`isUpstreamRefusal`). Which check refused is the error's `cause` (`{ reason }`), so it is in the `http.request.error` line and never in the body. Never send a third-party URL through `upstreamFetch`. Tested in `upstream-call.test.ts` ("upstreamFetch sends only to a registered PipesHub service", "follows a redirect only to a registered service") and `upstream-refusal.reaches-client.test.ts`.
 

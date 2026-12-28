@@ -1,0 +1,27 @@
+[
+ {
+  "case": "node_info",
+  "stream": "stdout",
+  "text": "2026-12-11 23:34:13,217 - default-service - INFO - [a.ts:3] - Server started"
+ },
+ {
+  "case": "node_warn",
+  "stream": "stdout",
+  "text": "2026-12-11 23:34:13,217 - default-service - \u001b[33mWARNING\u001b[0m - [a.ts:3] - Slow request"
+ },
+ {
+  "case": "node_error_meta",
+  "stream": "stdout",
+  "text": "2026-12-11 23:34:13,217 - default-service - \u001b[31mERROR\u001b[0m - [a.ts:3] - Request failed\nmetadata: {\n  \"route\": \"/api/v1/x\",\n  \"status\": 500\n}"
+ },
+ {
+  "case": "node_error_stack",
+  "stream": "stdout",
+  "text": "2026-12-11 23:34:13,217 - default-service - \u001b[31mERROR\u001b[0m - [a.ts:3] - Request failed\nstack: Error: boom\n    at handler (/app/dist/x.js:1:1)\n    at next (/app/node_modules/express/lib/router/route.js:149:13)"
+ },
+ {
+  "case": "node_info_meta",
+  "stream": "stdout",
+  "text": "2026-12-11 23:34:13,217 - default-service - INFO - [a.ts:3] - Loaded\nmetadata: {\n  \"count\": 3\n}"
+ }
+]

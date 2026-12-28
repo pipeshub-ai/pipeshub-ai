@@ -105,7 +105,9 @@ async def test_an_unknown_ai_model_provider_is_not_named(monkeypatch: pytest.Mon
 
 def _skills_manager(monkeypatch: pytest.MonkeyPatch, **methods) -> SimpleNamespace:
     manager = SimpleNamespace(**{name: AsyncMock(**spec) for name, spec in methods.items()})
-    monkeypatch.setattr(skills, "_build_manager", AsyncMock(return_value=(manager, {})))
+    # The skill is nobody's shared one, so a version route reads it as its editor would.
+    ctx = {"store": SimpleNamespace(sharing=AsyncMock(return_value=None))}
+    monkeypatch.setattr(skills, "_build_manager", AsyncMock(return_value=(manager, ctx)))
     # A route whose test stubs get_skill runs its real lookup (_reject_if_builtin_skill, or for a delete
     # _moderation_manager, as a caller who is no admin), so the stub's miss is what answers; the others skip it.
     if "get_skill" in methods:
@@ -123,7 +125,9 @@ def _skills_manager(monkeypatch: pytest.MonkeyPatch, **methods) -> SimpleNamespa
     ("delete_skill", (EMAIL,),
      {"get_skill": {"side_effect": RegistryError(f"Skill {EMAIL!r} not found")}, "delete": {"return_value": False}},
      "Skill not found."),
-    ("get_version", (EMAIL, EMAIL), {"get_version": {"return_value": None}}, "Skill version not found."),
+    # The skill is found (a version route reads it first, to answer 404 for one the caller cannot see); the version is not.
+    ("get_version", (EMAIL, EMAIL), {"get_skill": {"return_value": SimpleNamespace(metadata=None)}, "get_version": {"return_value": None}},
+     "Skill version not found."),
     ("write_resource", (EMAIL, SimpleNamespace(path="a.md", content="x")),
      {"write_resource": {"return_value": False}}, "Skill not found."),
     ("remove_resource", (EMAIL, EMAIL), {"remove_resource": {"return_value": False}},
@@ -138,6 +142,7 @@ async def test_an_unknown_skill_is_not_named(monkeypatch: pytest.MonkeyPatch, ro
     assert (refused.status_code, refused.detail) == (404, detail)
     if "get_skill" in methods:
         manager.get_skill.assert_awaited_once_with(EMAIL)
+    if "delete" in methods:
         manager.delete.assert_not_awaited()  # the lookup's miss answers before anything is deleted
 
 
@@ -191,7 +196,7 @@ async def test_an_unknown_connector_type_schema_is_not_named(monkeypatch: pytest
 
     assert (refused.status_code, refused.detail) == (404, "Connector type not found")
     assert EMAIL not in _logged(logger)
-    logger.error.assert_any_call("Connector type not found")
+    logger.warning.assert_any_call("Connector type not found")
 
 
 async def test_an_unknown_connector_type_check_is_not_named(monkeypatch: pytest.MonkeyPatch) -> None:

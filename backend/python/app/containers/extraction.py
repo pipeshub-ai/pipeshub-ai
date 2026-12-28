@@ -37,5 +37,5 @@ class ExtractionAppContainer(BaseAppContainer):
 
 async def initialize_container(container: ExtractionAppContainer) -> bool:
     logger = container.logger()
-    logger.info("🚀 Initializing Extraction Service resources")
+    logger.info("Initializing Extraction Service resources")
     return True

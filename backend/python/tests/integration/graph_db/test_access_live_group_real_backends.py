@@ -41,6 +41,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 
 if TYPE_CHECKING:
@@ -163,6 +164,7 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 async def world(request: pytest.FixtureRequest, graph: Any) -> AsyncIterator[_World]:  # noqa: ANN401
     async with contextlib.AsyncExitStack() as cleanup:
         w = _World(graph, uuid.uuid4().hex[:10], request.param)
+        await cleanup.enter_async_context(org_document(graph, w.org))
         cleanup.push_async_callback(w.remove)
         await w.seed()
         await _first_pass(w)
@@ -204,6 +206,26 @@ async def test_a_membership_whose_group_no_longer_exists_grants_nothing(world: _
     assert {w.plain(i) for i in scope["record_group_ids"]} == {f"g-{h}" for h in LIVE}
 
 
+async def test_a_record_shared_on_its_own_opens_only_with_its_app(graph: Any) -> None:  # noqa: ANN401
+    """Whoever opens one record of an App opens the App itself: a grant on a record opens nothing for someone outside its App."""
+    async with contextlib.AsyncExitStack() as cleanup:
+        w = _World(graph, uuid.uuid4().hex[:10], "Group")
+        w.nodes = [
+            *(_node("User", u, email=f"{u}@example.com", fullName=u) for u in ("inside", "outside")),
+            app(APP, "Drive", connector=DRIVE, app_group="G"),
+            *(rec(r, r, connector_id=APP) for r in ("shared", "other")),
+        ]
+        w.edges = [user_app("inside", APP), perm("inside", "shared", role="READER"), perm("outside", "shared", role="READER")]
+        await cleanup.enter_async_context(org_document(graph, w.org))
+        cleanup.push_async_callback(w.remove)
+        await w.seed()
+        opened = {}
+        for who in ("inside", "outside"):
+            checked = await graph.check_access(w.sid(who), w.org, node_ids=[w.sid(n) for n in (APP, "shared", "other")])
+            opened[who] = {w.plain(i) for i in checked.node_ids}
+    assert opened == {"inside": {APP, "shared"}, "outside": set()}
+
+
 @pytest.fixture
 async def teams(graph: Any) -> AsyncIterator[_World]:  # noqa: ANN401
     """The Teams world, with what a team opens beside records: an App it holds a user-app relation to (``a-``) and an agent template it is shared (``t-``)."""
@@ -212,6 +234,7 @@ async def teams(graph: Any) -> AsyncIterator[_World]:  # noqa: ANN401
         for h in ("own-live", "own-gone"):
             w.nodes.append(app(f"a-{h}", f"app {h}", connector=DRIVE, app_group="G"))
             w.edges.append({"type": "USER_APP_RELATION", "from": h, "to": f"a-{h}", "props": {"syncState": "COMPLETED", "lastSyncUpdate": TS}})
+        await cleanup.enter_async_context(org_document(graph, w.org))
         cleanup.push_async_callback(w.remove)
         templates = [w.sid(f"t-{h}") for h in ("own-live", "own-gone")]
 
@@ -223,7 +246,7 @@ async def teams(graph: Any) -> AsyncIterator[_World]:  # noqa: ANN401
                 await graph.http_client.execute_aql("FOR e IN permission FILTER PARSE_IDENTIFIER(e._to).key IN @ids REMOVE e IN permission", {"ids": templates})
         cleanup.push_async_callback(drop_templates)
         await w.seed()      # the teams first: Neo4j writes a relationship only between nodes it holds
-        assert await graph.batch_upsert_nodes([{"id": t, "name": t, "description": "d", "startMessage": "s", "systemPrompt": "p", "isDeleted": False, "createdAtTimestamp": TS, "updatedAtTimestamp": TS}
+        assert await graph.batch_upsert_nodes([{"id": t, "name": t, "description": "d", "startMessage": "s", "systemPrompt": "p", "isDeleted": False, "orgId": w.org, "createdAtTimestamp": TS, "updatedAtTimestamp": TS}
                                                for t in templates], collection="agentTemplates")
         assert await graph.batch_create_edges([{"from_id": w.sid(h), "from_collection": "teams", "to_id": w.sid(f"t-{h}"), "to_collection": "agentTemplates",
                                                 "type": "TEAM", "role": "READER", "createdAtTimestamp": TS} for h in ("own-live", "own-gone")], collection="permission")

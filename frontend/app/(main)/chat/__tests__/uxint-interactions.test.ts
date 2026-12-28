@@ -3,7 +3,8 @@
  * the live copy of a saved card replaces it; order is the timeline row, then journal seq; the first open one is
  * the call to action.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { chatExtension } from '@/config';
 import {
   activeInteractionKey,
   approvalAnchor,
@@ -145,5 +146,13 @@ describe('receipts and the waiting count', () => {
       }),
     ).toBe(1);
     expect(slotWaitingCount(undefined)).toBe(0);
+  });
+
+  it('a question put to somebody else waits for nobody here', () => {
+    const question = { assistantMessageId: 'r', payload: { name: 'ask_user_question' as const, questions: [] }, answers: {}, status: 'pending' as const };
+    const asksViewer = vi.spyOn(chatExtension.slot, 'asksViewer').mockReturnValue(false);
+    expect(slotWaitingCount({ isStreaming: false, pendingApprovals: [], pendingAskUserQuestion: question })).toBe(0);
+    expect(asksViewer).toHaveBeenCalledWith(question);
+    asksViewer.mockRestore();
   });
 });

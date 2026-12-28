@@ -261,6 +261,36 @@ else
   fail "the image's sandbox-plane label ($dockerfile_plane) is the one rollback.sh expects ($rollback_plane)"
 fi
 
+# The older version never becomes healthy: the installer says so only when it is asked to (PIPESHUB_REQUIRE_HEALTHY).
+cp "$RB/install.sh" "$TMP_ROOT/stub-install.sh"
+cat >"$RB/install.sh" <<'STUB'
+#!/usr/bin/env bash
+tag="$(sed -n 's/^IMAGE_TAG=//p' "$(dirname "$0")/.env")"
+echo "$tag $* healthy=${PIPESHUB_REQUIRE_HEALTHY:-}" >>"$INSTALL_LOG"
+case " $UNHEALTHY " in *" $tag "*) [[ "${PIPESHUB_REQUIRE_HEALTHY:-}" != 1 ]] ;; esac
+STUB
+export INSTALL_LOG="$TMP_ROOT/install.log"
+rollback_with() { # rollback_with <tags that never become healthy>
+  printf 'IMAGE_TAG=0.7.0\nAPP_PORT=3000\nDATA_STORE=neo4j\n' >"$RB/.env"
+  printf '2026-01-01T00:00:00Z 0.6.0\n' >"$RB/.pipeshub-image-history"; : >"$INSTALL_LOG"
+  out="$(UNHEALTHY="$1" LOCAL_PLANE=2 bash "$RB/rollback.sh" 0.6.0 </dev/null 2>&1)"; rc=$?
+}
+rollback_with "0.6.0"
+if [[ $rc -ne 0 ]]; then pass "a rollback that never becomes healthy exits non-zero"; else fail "a rollback that never becomes healthy exits non-zero"; fi
+check "and says plainly that it failed" "$out" "rollback to 0.6.0 FAILED. PipesHub runs 0.7.0 again"
+check_not "and never that it rolled back" "$out" "rolled back to"
+check "and puts .env back" "$(cat "$RB/.env")" "IMAGE_TAG=0.7.0"
+check "and starts the earlier version again from the image it has" "$(sed -n 2p "$INSTALL_LOG")" "0.7.0 --yes --upgrade --no-pull healthy=1"
+check_not "and does not record the version that never ran" "$(sed 1d "$RB/.pipeshub-image-history")" " 0.6.0"
+rollback_with "0.6.0 0.7.0"
+if [[ $rc -ne 0 ]]; then pass "and exits non-zero when neither version starts"; else fail "and exits non-zero when neither version starts"; fi
+check "saying that both failed" "$out" "and 0.7.0 did not become healthy again either"
+rollback_with ""
+if [[ $rc -eq 0 ]]; then pass "a healthy rollback exits 0"; else fail "a healthy rollback exits 0"; fi
+check "and says so" "$out" "rolled back to 0.6.0"
+check "and starts nothing twice" "[$(wc -l <"$INSTALL_LOG" | tr -d ' ')]" "[1]"
+cp "$TMP_ROOT/stub-install.sh" "$RB/install.sh"
+
 rm -f "$RB/.env"
 out="$(bash "$RB/rollback.sh" 0.6.0 2>&1)"
 check "refuses outside a deployment directory" "$out" "is this a PipesHub deployment directory?"

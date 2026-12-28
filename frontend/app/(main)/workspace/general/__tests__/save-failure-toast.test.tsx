@@ -28,6 +28,8 @@ vi.mock('@/config', async () => {
     GeneralSettingsExtras: () => null,
     WorkspaceEditionSection: () => null,
     DeleteOrgSection: () => null,
+    GeneralPageExtras: () => null,
+    useGeneralPageSettings: (await import('../general-page-settings')).useNoGeneralPageSettings,
   };
 });
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
@@ -85,7 +87,6 @@ describe('General settings: a refused save', () => {
     fakeApi({
       'GET /api/v1/org': { status: 200, data: ORG },
       'GET /api/v1/org/logo': { status: 204, data: new Blob([]) },
-      'GET /api/v1/configurationManager/metricsCollection': { status: 200, data: { enableMetricCollection: 'false' } },
       'PUT /api/v1/org/': {
         status: 409,
         data: { error: { code: 'HTTP_CONFLICT', message: REASON, requestId: 'req-7' } },

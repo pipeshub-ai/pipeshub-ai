@@ -40,6 +40,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
@@ -142,7 +143,7 @@ class SalesforcePermissionsMixin:
                             yield rec_id, user_email, access_level
             except Exception as e:
                 self.logger.error(
-                    f"Error processing access batch {i} for user {user_id}: {e}",
+                    f"Error processing access batch {i} for user {user_id}: {error_text(e)}",
                     exc_info=True
                 )
             if incomplete is not None and any(sub["referenceId"] not in answered for sub in batch):
@@ -193,7 +194,7 @@ class SalesforcePermissionsMixin:
             self.logger.info("Finished syncing %d Salesforce roles", total_roles)
 
         except Exception as e:
-            self.logger.error(f"Error syncing roles: {e}", exc_info=True)
+            self.logger.error(f"Error syncing roles: {error_text(e)}", exc_info=True)
             raise
 
     async def _sync_user_groups(
@@ -269,7 +270,7 @@ class SalesforcePermissionsMixin:
             )
 
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing user groups: {error_text(e)}", exc_info=True)
             raise
 
     async def _sync_permissions_edges(self, api_version: str) -> None:
@@ -513,6 +514,10 @@ class SalesforcePermissionsMixin:
                 admitted = {id(p) for p in await accounts.recheck(asked)}
                 all_permission_tuples[:] = [t for t, p in zip(all_permission_tuples, asked) if id(p) in admitted]
                 record_edges, rg_edges = await self.data_store_provider.execute_in_transaction(write_permissions)
+            if not unknown_users:       # their stored grants were written back unread (kept_unread_access)
+                self.data_entities_processor.note_records_grants_read(
+                    self.connector_id, [node_id for node_id, collection in delete_targets
+                                        if collection == CollectionNames.RECORDS.value])
         finally:
             # Even when the write raised: on Neo4j without explicit transactions each
             # delete commits on its own, and a rerun finds nothing left to delete.
@@ -571,10 +576,9 @@ class SalesforcePermissionsMixin:
     ) -> None:
         """Grant the product group to the users who may read Product2 in Salesforce: an
         exact list that replaces the stored one. When it cannot be read, the stored
-        grants stay, and the sync may not lift a licence limit (``kept_unread_access``)."""
+        grants stay."""
         readers = await eligibility.product_reader_ids()
         if readers is None:
-            self.kept_unread_access = True
             return
         permissions = [
             # The account id lets the processor tell a re-used address's current holder from the earlier account.
@@ -672,7 +676,7 @@ class SalesforcePermissionsMixin:
                 upgrade_only=True,
             )
         except Exception as e:
-            self.logger.error(f"Failed to sync record group permissions: {str(e)}", exc_info=True)
+            self.logger.error(f"Failed to sync record group permissions: {error_text(e)}", exc_info=True)
             raise
 
     async def salesforce_permissions_sync(
@@ -714,11 +718,11 @@ class SalesforcePermissionsMixin:
                 permission=permission,
                 upgrade_only=True,
             )
-            self.logger.info(
+            self.logger.debug(
                 f"Created/updated permission for user {user.id} on record {record_external_id} to {access_level.value}"
             )
         except Exception as e:
-            self.logger.error(f"Failed to sync permissions: {str(e)}", exc_info=True)
+            self.logger.error(f"Failed to sync permissions: {error_text(e)}", exc_info=True)
             raise
 
     def _flatten_single_group_members(
@@ -818,5 +822,5 @@ class SalesforcePermissionsMixin:
             return flattened_result
             
         except Exception as e:
-            self.logger.error(f"Error flattening group members: {e}", exc_info=True)
+            self.logger.error(f"Error flattening group members: {error_text(e)}", exc_info=True)
             return {}

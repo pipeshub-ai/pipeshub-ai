@@ -33,8 +33,11 @@ from tests.support.edition import (  # noqa: F401 - fixtures
     default_chat_hooks,
     org_wide_service_account_agents,
 )
+from tests.support.edition_defaults import golden_records_of_this_build
 
 GOLDEN = Path(__file__).parent / "golden" / "agent_create_update.json"
+# The records this build answers otherwise, if there are any.
+OWN_GOLDEN = golden_records_of_this_build(GOLDEN)
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 Setup = Callable[[InMemoryGraph], None]
 # The MCP servers the scenarios attach; an agent may only attach servers that exist.
@@ -89,6 +92,7 @@ def _seed(g: InMemoryGraph) -> None:
     g.add_node("agentSkills", {"_key": "org-1_mine", "orgId": "org-1", "createdBy": user_key("alice"), "name": "mine"})
     # The org's sources the scenarios attach as knowledge: an agent may only be given sources that exist.
     g.add_apps("c1", "c2", "c9")
+    g.let_open("alice", "g1")
 
 
 def _seed_attachments(g: InMemoryGraph) -> None:
@@ -284,8 +288,12 @@ def _run(scenario: tuple[str, Setup, str, str, str | None, Any]) -> dict[str, An
     return json.loads(json.dumps(norm(copy.deepcopy(record)), sort_keys=True, default=str))
 
 
+def _read(path: Path | None) -> dict[str, Any]:
+    return json.loads(path.read_text()) if path and path.exists() else {}
+
+
 def _load() -> dict[str, Any]:
-    return json.loads(GOLDEN.read_text()) if GOLDEN.exists() else {}
+    return {**_read(GOLDEN), **_read(OWN_GOLDEN)}
 
 
 @pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
@@ -293,12 +301,30 @@ def _load() -> dict[str, Any]:
 def test_route_behaviour_is_unchanged(scenario) -> None:
     actual = _run(scenario)
     if os.environ.get("REGEN_AGENT_GOLDEN"):
-        golden = _load()
+        path = OWN_GOLDEN if OWN_GOLDEN and scenario[0] in _read(OWN_GOLDEN) else GOLDEN
+        golden = _read(path)
         golden[scenario[0]] = actual
-        GOLDEN.write_text(json.dumps(golden, indent=1, sort_keys=True) + "\n")
+        path.write_text(json.dumps(golden, indent=1, sort_keys=True) + "\n")
         return
     assert scenario[0] in _load(), "golden record missing; regenerate deliberately"
     assert actual == _load()[scenario[0]]
+
+
+FAILED_TOOL_SAVES = [s for s in SCENARIOS if s[0].startswith(("update-toolsets-fail-", "update-mcp-fail-"))]
+
+
+@pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
+@pytest.mark.parametrize("scenario", FAILED_TOOL_SAVES, ids=[s[0] for s in FAILED_TOOL_SAVES])
+def test_a_save_of_tools_that_fails_leaves_the_stored_agent_as_it_was(scenario) -> None:
+    untouched = InMemoryGraph()
+    _seed(untouched)
+
+    record = _run(scenario)
+
+    assert record["status"] == 500
+    stored = record["nodes"][AGENTS]["private"]
+    assert "updatedBy" not in stored and "updatedAtTimestamp" not in stored
+    assert stored == untouched.nodes[AGENTS]["private"]
 
 
 def test_golden_has_no_stale_scenarios() -> None:
@@ -323,3 +349,18 @@ def test_update_response_shape() -> None:
     assert set(body) == {"status", "message", "version"}
     assert (body["status"], body["message"]) == ("success", "Agent updated successfully")
     assert body["version"]["agentKey"] == "private"
+
+
+@pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
+def test_a_save_keeps_a_switched_off_skill_the_agent_already_has() -> None:
+    """Saving dropped every skill that was not active: the link was gone for good, and re-enabling did not bring it back."""
+    def setup(g: InMemoryGraph) -> None:
+        g.add_node("agentSkills", {
+            "_key": "org-1_off", "orgId": "org-1", "createdBy": user_key("alice"), "name": "off", "status": "disabled",
+        })
+        g.add_edge("agentHasSkill", {"_from": f"{AGENTS}/private", "_to": "agentSkills/org-1_off", "skillName": "off"})
+
+    record = _run(("keep-off", setup, "PUT", "/private", "alice", {"skills": ["off", "mine"]}))
+
+    assert record["status"] == 200
+    assert sorted(e["skillName"] for e in record["edges"]["agentHasSkill"]) == ["mine", "off"]

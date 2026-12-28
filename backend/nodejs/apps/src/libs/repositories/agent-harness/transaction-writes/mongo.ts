@@ -117,6 +117,11 @@ export class TransactionWrites {
     if (session !== null) this.owned.get(session)?.add(key);
   }
 
+  /** Whether `session`'s writes are queued (a batch is open): a read in it does not see them yet. */
+  batching(session: ClientSession): boolean {
+    return this.open.has(session);
+  }
+
   /** Whether this attempt of `session`'s transaction recorded `key` with `own`. */
   owns(session: ClientSession | null, key: string): boolean {
     return session !== null && (this.owned.get(session)?.has(key) ?? false);

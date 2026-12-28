@@ -269,7 +269,8 @@ def test_qa27_7_the_matrix_is_every_ownership_by_every_publication() -> None:
     ("cell", "alice", "carol"),
     [
         (Cell("own", "none"), "own", "none"),
-        (Cell("group", "other_audience"), "own", "published_full"),
+        (Cell("group", "other_audience"), "own", "none"),
+        (Cell("own", "other_audience"), "own", "none"),
         (Cell("org", "answer_only"), "own", "own"),
         (Cell("other", "full"), "published_full", "none"),
         (Cell("other", "answer_only"), "published_answer_only", "none"),

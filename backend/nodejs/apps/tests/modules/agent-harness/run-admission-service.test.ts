@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { setHostInputBasis } from '../../../src/modules/agent-harness/application/host-answer-fields';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import {
   HarnessForbiddenError,
@@ -88,6 +89,67 @@ describe('RunAdmissionService', () => {
     expect(store.admit.firstCall.args[0].payloadHash).not.to.equal(
       store.admit.secondCall.args[0].payloadHash,
     );
+  });
+
+  describe('a regenerate', () => {
+    const request = {
+      orgId: 'org-1',
+      actorId: 'user-1',
+      sessionId: 'session-1',
+      idempotencyKey: 'again-1',
+      deadlineMs: 60_000,
+      regenerate: { messageId: 'answer-1' },
+      input: { query: '', recordIds: [], filters: { apps: [] }, attachments: [], createdAfter: '2025-01-01', model: { chatMode: 'auto' } },
+    };
+    const serviceWith = (askedAgain: sinon.SinonStub) => {
+      const store = { answeredRun: async () => null, admit: sinon.stub().resolves({}) };
+      const service = new RunAdmissionService({
+        store: store as never,
+        rollout: fixedRollout(),
+        clock: { now: () => 1_000 },
+        agentAccess: allowAll,
+        askedAgain,
+      });
+      return { store, service };
+    };
+
+    const madeReady = { questionId: 'q-1', query: 'Q', attachments: [], filters: { apps: [] } };
+    for (const [whose, asked] of [["another person's question, made ready", madeReady], ["the actor's own question, asked as stored", undefined]] as const)
+      for (const query of ['', 'what was sent'])
+        it(`keeps nothing of its input for the answer fields, nor what was sent as such (${whose}, sent ${query ? 'with' : 'without'} words)`, async () => {
+          const { store, service } = serviceWith(sinon.stub().resolves(asked));
+          const built = setHostInputBasis((input) => ({ words: input.query.length }));
+          try {
+            await service.submit({ ...request, input: { ...request.input, query, hostBasis: { words: 99 } } });
+            expect(store.admit.firstCall.args[0].input).to.include({ query }).and.to.not.have.property('hostBasis');
+          } finally {
+            setHostInputBasis(built);
+          }
+        });
+
+    it('asks its question as made ready for the actor, and searches what that says', async () => {
+      const asked = { questionId: 'q-1', query: 'Q', attachments: [], filters: { apps: ['app-open'] }, dates: { createdBefore: '2025-03-31' } };
+      const askedAgain = sinon.stub().resolves(asked);
+      const { store, service } = serviceWith(askedAgain);
+      await service.submit(request);
+      expect(askedAgain.firstCall.args).to.deep.equal([
+        { userId: 'user-1', orgId: 'org-1' },
+        { sessionId: 'session-1', answerId: 'answer-1' },
+        { apps: [] },
+      ]);
+      const command = store.admit.firstCall.args[0];
+      expect(command.regenerate).to.deep.equal({ messageId: 'answer-1', asked });
+      expect(command.input.filters).to.deep.equal({ apps: ['app-open'] });
+      expect(command.input).to.include({ createdBefore: '2025-03-31' }).and.not.have.property('createdAfter');
+    });
+
+    it('is not admitted when its question is refused', async () => {
+      const refused = new Error('nothing open');
+      const { store, service } = serviceWith(sinon.stub().rejects(refused));
+      const error = await service.submit(request).then(() => undefined, (e: unknown) => e);
+      expect(error).to.equal(refused);
+      expect(store.admit.called).to.equal(false);
+    });
   });
 
   it('creates a built-in chat command without an agent key', async () => {

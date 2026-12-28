@@ -162,3 +162,57 @@ describe('Teams page — search answers arriving out of order', () => {
     expect(useTeamsStore.getState().error).toBeNull();
   });
 });
+
+describe('Teams page — a list that cannot be loaded', () => {
+  beforeEach(() => {
+    pending.length = 0;
+    useTeamsStore.setState({ searchQuery: '', page: 1, teams: [], totalCount: 0, error: null });
+  });
+  afterEach(() => cleanup());
+
+  it('says so with Try again, never "none", and a refresh that fails keeps the rows', async () => {
+    render(
+      <Theme>
+        <TeamsPage />
+      </Theme>,
+    );
+    const search = (query: string) => act(async () => useTeamsStore.getState().setSearchQuery(query));
+    await act(async () => requestFor(undefined).reject(new Error('down')));
+    expect(screen.getByRole('alert').textContent).toContain('Try again');
+    expect(screen.queryByText(/You don't have any teams yet/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await act(async () => requestFor(undefined).resolve({ teams: [team('1', 'Alpha')], totalCount: 1 }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
+
+    await search('x');
+    await act(async () => requestFor('x').reject(new Error('down')));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    await search('');
+    await act(async () => requestFor(undefined).reject(new Error('down')));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
+
+    // Access taken away: the rows go, and a later failure does not bring them back.
+    for (const failure of [{ type: 'AUTHORIZATION_ERROR', message: 'No access', statusCode: 403 }, new Error('down')]) {
+      await search('x');
+      await act(async () => requestFor('x').reject(new Error('down')));
+      await search('');
+      await act(async () => requestFor(undefined).reject(failure));
+      expect(screen.getByRole('alert')).toBeTruthy();
+      expect(screen.queryByText('Alpha')).toBeNull();
+    }
+  });
+
+  it('with nothing in it still says there are none', async () => {
+    render(
+      <Theme>
+        <TeamsPage />
+      </Theme>,
+    );
+    await act(async () => requestFor(undefined).resolve({ teams: [], totalCount: 0 }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(/You don't have any teams yet/)).toBeTruthy();
+  });
+});

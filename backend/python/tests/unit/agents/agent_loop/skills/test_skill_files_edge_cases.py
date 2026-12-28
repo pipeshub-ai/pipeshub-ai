@@ -29,7 +29,6 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
 from app.agents.agent_loop.skills.builtin_seeder import SEED_IDENTITY
 from app.agents.agent_loop.skills.graph_store import (
     GraphSkillStore,
-    SharedSkillRights,
     SkillVisibility,
     erase_session_learned_skills,
     erase_skill_author,
@@ -44,6 +43,7 @@ from app.migrations.skill_resources_blob_migration import (
     migrate_org,
     run_skill_resources_blob_migration,
 )
+from tests.support.skill_stores import delete_keeping_history
 from tests.unit.agents.adapter.test_skills_graph_store import (
     _SKILL_MD,
     FakeGraphProvider,
@@ -68,7 +68,7 @@ def _md(name: str) -> str:
     return _SKILL_MD.replace("deploy-service", name)
 
 
-def _store(graph: FakeGraphProvider, user: str = "user-1", **kw: bool | SharedSkillRights) -> GraphSkillStore:
+def _store(graph: FakeGraphProvider, user: str = "user-1", **kw: bool) -> GraphSkillStore:
     return GraphSkillStore(graph, "org-1", user, **kw)
 
 
@@ -319,10 +319,7 @@ class TestDocumentsThatCannotBeRead:
 
         assert await store.delete_skill(_NAME) is True
         assert _KEY not in graph._col(_SKILLS)
-        (version,) = graph._col(_VERSIONS).values()
-        assert (version["resourcePaths"], version["resourceContents"]) == (["a.md", "b.md"], ["a"])
-        with pytest.raises(SkillResourcesUnavailable):
-            await store.content_files(_NAME, "1.0.0")
+        assert graph._col(_VERSIONS) == {}
 
     async def test_a_null_content_is_not_written_into_the_snapshot(self, skill_blobs: InMemorySkillResourceBlobs) -> None:
         graph = FakeGraphProvider()
@@ -332,7 +329,7 @@ class TestDocumentsThatCannotBeRead:
         _make_legacy(doc, {})
         doc.update({"resourcePaths": ["a.md"], "resourceContents": [None]})
 
-        assert await store.delete_skill(_NAME) is True  # the fake refuses what Neo4j refuses: a null in a list
+        assert await delete_keeping_history(store, _NAME) is True  # the fake refuses what Neo4j refuses: a null in a list
         (version,) = graph._col(_VERSIONS).values()
         assert (version["resourcePaths"], version["resourceContents"]) == (["a.md"], [])
 
@@ -461,7 +458,7 @@ class TestWritesAroundBothShapes:
         graph = FakeGraphProvider()
         store = _store(graph)
         await store.create_skill(_NAME, _SKILL_MD, resources={"assets/deck.pptx": _PPTX})
-        await store.delete_skill(_NAME)
+        await delete_keeping_history(store, _NAME)
 
         files = await store.content_files(_NAME, "1.0.0")
         assert files is not None and files["assets/deck.pptx"] == _PPTX
@@ -514,7 +511,7 @@ class TestMigrationRaces:
         store = _store(graph)
         await store.create_skill(_NAME, _SKILL_MD)
         _make_legacy(graph._col(_SKILLS)[_KEY], {"scripts/run.py": "run"})
-        await store.delete_skill(_NAME)  # its snapshot stays inline
+        await delete_keeping_history(store, _NAME)  # its snapshot stays inline
 
         counts = await migrate_org(graph, "org-1")  # type: ignore[arg-type]
         assert (counts["skills"], counts["moved"]) == (1, 1)
@@ -522,6 +519,47 @@ class TestMigrationRaces:
         assert version["resourceContents"] == [] and len(version["resourceDocIds"]) == 1
         files = await store.content_files(_NAME, "1.0.0")
         assert files is not None and files["scripts/run.py"] == "run"
+
+    async def test_a_move_that_stalled_does_not_write_over_one_that_finished(
+        self, skill_blobs: InMemorySkillResourceBlobs
+    ) -> None:
+        """One move read a version, stalled past its lease; another moved it. The stale write misses, so the version
+        keeps the files the other stored (which the orphan janitor already read), and the stalled move's go."""
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD)
+        _make_legacy(graph._col(_SKILLS)[_KEY], {"scripts/run.py": "run"})
+        await delete_keeping_history(store, _NAME)  # its snapshot stays inline
+        (key, version), = graph._col(_VERSIONS).items()
+        stale = dict(version)
+
+        assert await _migrator(graph).move_inline_files(_NAME) == (1, 0, 0)
+        moved = list(graph._col(_VERSIONS)[key]["resourceDocIds"])
+
+        assert await _migrator(graph)._move_document(_NAME, _VERSIONS, stale, {}) is None
+        assert graph._col(_VERSIONS)[key]["resourceDocIds"] == moved
+        assert set(skill_blobs.documents) - _named(graph) == set()
+
+    async def test_a_move_that_stalled_on_a_version_naming_stored_files_beside_inline_ones_does_not_write_over_one_that_finished(
+        self, skill_blobs: InMemorySkillResourceBlobs
+    ) -> None:
+        """The same race on a version that names stored files and holds inline ones too (an old snapshot write merged
+        into it): the stale write expects the stored files it read, so it misses once the other move named its own."""
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD)
+        _make_legacy(graph._col(_SKILLS)[_KEY], {"scripts/run.py": "run"})
+        await delete_keeping_history(store, _NAME)
+        (key, version), = graph._col(_VERSIONS).items()
+        version["resourceDocIds"] = ["an-old-doc"]
+        stale = dict(version)
+
+        assert await _migrator(graph).move_inline_files(_NAME) == (1, 0, 0)
+        moved = list(graph._col(_VERSIONS)[key]["resourceDocIds"])
+        assert moved != ["an-old-doc"]
+
+        assert await _migrator(graph)._move_document(_NAME, _VERSIONS, stale, {}) is None
+        assert graph._col(_VERSIONS)[key]["resourceDocIds"] == moved
 
     def _move_before_the_write(self, graph: FakeGraphProvider) -> None:
         """The migration moves the skill between a writer's read and its write (of the whole document, or of fields)."""
@@ -602,7 +640,7 @@ class TestMigrationRaces:
             if not raced:
                 raced = True
                 if meanwhile == "deleted":
-                    await store.delete_skill(_NAME)
+                    await delete_keeping_history(store, _NAME)
                 else:
                     await store.write_resource(_NAME, "notes.md", "n")  # moves the skill itself
             return document_id
@@ -680,7 +718,7 @@ class TestMigrationRaces:
         (version,) = graph._col(_VERSIONS).values()
         assert version["resourceContents"] == ["run"]  # snapshotted as the delete read it
         assert (await migrate_org(graph, "org-1"))["moved"] == 1  # type: ignore[arg-type]
-        assert await store.delete_skill(_NAME) is True
+        assert await delete_keeping_history(store, _NAME) is True
         files = await store.content_files(_NAME, "1.0.0")
         assert files is not None and files["scripts/run.py"] == "run"
 
@@ -926,7 +964,7 @@ class TestErasure:
         self, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
         graph = FakeGraphProvider()
-        store = _store(graph, rights=SharedSkillRights(org_admin=True))
+        store = _store(graph)
         await store.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "personal"})
         await store.update_skill(_NAME, _EDITED, resources={"notes.md": "personal 2"})
         await store.create_skill("shared-one", _md("shared-one"), resources={"notes.md": "shared"})
@@ -940,7 +978,8 @@ class TestErasure:
         assert await erase_skill_author(graph, "org-1", ["user-1"]) == (1, 1)
         assert _KEY not in graph._col(_SKILLS) and not [v for v in graph._col(_VERSIONS).values() if v["name"] == _NAME]
         shared = graph._col(_SKILLS)["org-1_shared-one"]
-        assert (shared["createdBy"], shared["authorFormer"]) == (None, True)
+        # The removed author's id stays, owning nothing, for an admin's transfer.
+        assert (shared["createdBy"], shared["authorFormer"]) == ("user-1", True)
         assert graph._col(_SKILLS)["org-1_pack-a"]["createdBy"] == SEED_IDENTITY  # a builtin is not anyone's
         reader = GraphSkillStore(graph, "org-1", "reader", visibility=SkillVisibility.everyone())
         assert await reader.get_resources("shared-one") == {"notes.md": "shared"}
@@ -956,7 +995,7 @@ class TestErasure:
         graph = FakeGraphProvider()
         store = _store(graph)
         await store.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "n"})
-        await store.delete_skill(_NAME)
+        await delete_keeping_history(store, _NAME)
         for version in graph._col(_VERSIONS).values():
             for field in ("createdBy", "scope", "sourceSessionIds"):
                 version.pop(field, None)
@@ -969,7 +1008,7 @@ class TestErasure:
         store = _store(graph)
         await store.create_skill("gone", _md("gone"), resources={"a.md": "a"})
         graph._col(_SKILLS)["org-1_gone"]["sourceSessionIds"] = ["conv-1"]
-        await store.delete_skill("gone")
+        await delete_keeping_history(store, "gone")
         await store.create_skill(_NAME, _SKILL_MD, resources={"b.md": "b"})
         graph._col(_SKILLS)[_KEY]["sourceSessionIds"] = ["conv-1"]
 
@@ -1011,7 +1050,7 @@ class TestANameDeletedAndCreatedAgain:
         await first.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "user 1"})
         graph._col(_SKILLS)[_KEY]["sourceSessionIds"] = ["conv-1"]
         await first.update_skill(_NAME, _EDITED)  # version 1.0.0
-        await first.delete_skill(_NAME)  # version 1.0.1
+        await delete_keeping_history(first, _NAME)  # version 1.0.1
         await asyncio.sleep(0.005)  # created after the delete, as a person would
         second = _store(graph, "user-2")
         await second.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "user 2"})

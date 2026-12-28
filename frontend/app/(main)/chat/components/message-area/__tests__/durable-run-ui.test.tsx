@@ -342,7 +342,8 @@ describe('FC-8: cost', () => {
     view(h(RunCost, { budget: BUDGET }));
     const group = screen.getByRole('group', { name: 'Cost' });
     expect(group.textContent).toContain('Spent $0.42 of $5.00');
-    expect(group.textContent).toContain('1,234 of 1,000,000 tokens');
+    // The ledger counts a cached prompt token at its lower price, so it says so: the answer's own count is every token.
+    expect(group.textContent).toContain('1,234 of 1,000,000 tokens (cached input counts less)');
     cleanup();
     view(h(RunCost, { budget: { ...BUDGET, cap: { usdMicros: null, tokens: null }, exhausted: true } }));
     expect(screen.getByRole('group', { name: 'Cost' }).textContent).toContain('Spent $0.42');
