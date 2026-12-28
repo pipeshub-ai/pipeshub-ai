@@ -717,13 +717,13 @@ class TestIndexMaxTermsCount:
     @staticmethod
     def _request(n: int) -> HybridSearchRequest:
         return HybridSearchRequest(
-            text_query="x", limit=5,
+            dense_query=[0.1, 0.2], limit=5,
             filter=FilterExpression(must=[FieldCondition(key="metadata.virtualRecordId", values=_vrids(n))]),
         )
 
     @staticmethod
     def _sent(client, call: int = -1) -> list[int]:
-        flt = client.search.await_args_list[call].kwargs["body"]["query"]["bool"]["filter"][0]["bool"]["must"][0]
+        flt = client.search.await_args_list[call].kwargs["body"]["query"]["knn"]["dense_embedding"]["filter"]["bool"]["must"][0]
         return [len(flt["terms"]["metadata.virtualRecordId"])] if "terms" in flt else [len(c) for c in _chunks(flt)]
 
     @pytest.mark.asyncio

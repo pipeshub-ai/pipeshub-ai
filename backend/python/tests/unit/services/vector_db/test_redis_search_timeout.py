@@ -217,13 +217,21 @@ async def test_a_scoped_search_still_reports_the_cut_of_the_answer_it_returns() 
 async def test_a_scoped_answer_the_exact_rule_empties_after_the_deciding_leg_was_cut_is_empty_and_flagged() -> None:
     svc = _bare_service()
 
-    async def scope_query(idx: str, scope_filter: object) -> str:
+    async def scope_query(idx: str, scope_filter: object, held: frozenset[str], **_: object) -> str:
         return "@connector:{c1}"
 
-    async def text_only(idx: str, query: str, limit: int, *, heard: object = None) -> list[SearchResult]:
+    async def connectors_held(idx: str, scope_filter: object) -> frozenset[str]:
+        return frozenset()
+
+    async def word_weights(*_: object) -> dict[str, float]:
+        return {"hello": 1.0}
+
+    async def text_only(idx: str, query: str, limit: int, *_: str, heard: object = None) -> list[SearchResult]:
         heard({b"warning": [b"Timeout limit was reached"]})  # type: ignore[operator]
         return [SearchResult(id="refused", score=1.0)]
 
+    svc._connectors_held = connectors_held  # type: ignore[method-assign]
+    svc._word_weights = word_weights  # type: ignore[method-assign]
     svc._scope_query = scope_query  # type: ignore[method-assign]
     svc._text_only_search = text_only  # type: ignore[method-assign]
     svc._exact_scope = staticmethod(  # type: ignore[method-assign]

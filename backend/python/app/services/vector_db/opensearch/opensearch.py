@@ -9,6 +9,8 @@ pipeline is still created with each collection (requires OpenSearch >= 2.19).
 
 Key design decisions
 --------------------
+- A filtered lexical leg counts each word's IDF over the points its filter admits
+  (``readable_idf``), not over the index, and scores with no other index statistic.
 - Filters are embedded **inside each hybrid sub-query** (not post_filter) to
   preserve k-NN recall.
 - The RRF pipeline is created idempotently at collection creation.
@@ -118,12 +120,15 @@ from app.services.vector_db.opensearch.errors import classify_opensearch_search_
 from app.services.vector_db.opensearch.record_index import OpenSearchRecordIndexWriter
 from app.services.vector_db.opensearch.utils import (
     DEFAULT_MAX_TERMS_COUNT,
+    LEXICAL_QUERY_FIELDS,
     PAGE_CONTENT_FIELD,
     PAGE_CONTENT_MAPPING,
     STEMMED_PAGE_CONTENT_FIELD,
     STEMMED_SUBFIELD,
+    WORDS_SCORED_MAX,
     OpenSearchUtils,
 )
+from app.services.vector_db.readable_idf import established, idf, is_filtered
 from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
@@ -1299,6 +1304,47 @@ class OpenSearchService(IVectorDBService):
         ]
         return max(1, min(found, default=DEFAULT_MAX_TERMS_COUNT))
 
+    async def _query_words(self, collection_name: str, text: str) -> dict[str, list[str]]:
+        """The words each lexical field's analyzer makes of ``text``, each once. An index without the stemmed sub-field has none for it."""
+        mappings = await self.client.indices.get_mapping(index=collection_name)  # type: ignore
+        # An alias may name several indices, and ``_analyze`` takes one: they share the analyzers this provider creates them with.
+        index = collection_name if collection_name in mappings else next(iter(mappings), collection_name)
+
+        async def analyzed(field: str) -> list[str]:
+            reply = await self.client.indices.analyze(index=index, body={"field": field, "text": text})  # type: ignore
+            return list(dict.fromkeys(token["token"] for token in reply.get("tokens") or ()))
+
+        stemmed = _has_stemmed_page_content((mappings.get(index) or {}).get("mappings") or {})
+        fields = [field for field in LEXICAL_QUERY_FIELDS if stemmed or field != STEMMED_PAGE_CONTENT_FIELD]
+        return dict(zip(fields, await asyncio.gather(*(analyzed(field) for field in fields)), strict=True))
+
+    async def _readable_words_leg(
+        self, collection_name: str, req: HybridSearchRequest, max_terms: int, partial: list[int],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The lexical leg with each word's IDF counted over the points the search may read (:mod:`readable_idf`): the leg itself, or, when too
+        many points hold a word (``WORDS_SCORED_MAX``), the rescore of the leg the index scores."""
+        clause_limit = await self._clause_limit() if req.scope_filter is not None else 1024
+
+        def admitted(of: HybridSearchRequest) -> dict[str, Any]:
+            own = OpenSearchUtils.filter_expression_to_bool_query(of.filter, max_terms) if of.filter and not of.filter.is_empty() else {}
+            return OpenSearchUtils.with_scope(own, of, clause_limit)
+
+        words = await self._query_words(collection_name, req.text_query or "")
+        if not any(words.values()):
+            return {"match_none": {}}, None
+        reply = await self.client.search(  # type: ignore
+            index=collection_name, body=OpenSearchUtils.word_counts_body(words, admitted(established(req))))
+        _refuse_terms_limit(reply)
+        if failed := _shards_failed(reply) or int(bool(reply.get("timed_out"))):
+            partial.append(failed)
+        points = reply["hits"]["total"]["value"]
+        held = reply["aggregations"]["words"]["buckets"]
+        weights = {field: [idf(points, held[f"{field} {i}"]["doc_count"]) for i in range(len(values))] for field, values in words.items()}
+        matches = max(sum(held[f"{field} {i}"]["doc_count"] for i in range(len(values))) for field, values in words.items())  # at most
+        if matches > WORDS_SCORED_MAX:
+            return None, OpenSearchUtils.readable_words_rescore(words, weights)
+        return OpenSearchUtils.readable_words_leg(words, weights, admitted(req)), None
+
     async def query_nearest_points(
         self,
         collection_name: str,
@@ -1336,6 +1382,15 @@ class OpenSearchService(IVectorDBService):
             body = OpenSearchUtils.build_hybrid_query(
                 req, await self._clause_limit() if req.scope_filter is not None else 1024, max_terms,
             )
+            words_rescore = None
+            if req.text_query and is_filtered(req):
+                leg, words_rescore = await self._readable_words_leg(collection_name, req, max_terms, partial)
+                if leg is None:
+                    pass
+                elif "hybrid" in body["query"]:
+                    body["query"]["hybrid"]["queries"][0] = leg
+                else:
+                    body["query"] = leg
             if req.dense_query is None and not req.text_query:
                 # Nothing ranks the points: the filter alone, every score equal.
                 return stable_ties(await _hits(body, partial))
@@ -1353,7 +1408,7 @@ class OpenSearchService(IVectorDBService):
             # is exact, so it reads only what it returns.
             depth = req.limit if req.dense_query is None else max(req.limit * 2, 20)
             answers = await asyncio.gather(*(
-                read_leg(lambda size, i=i: _hits(OpenSearchUtils.leg_bodies(body, size, space, exact_space=exact_space)[i], partial,
+                read_leg(lambda size, i=i: _hits(OpenSearchUtils.leg_bodies(body, size, space, exact_space=exact_space, words_rescore=words_rescore)[i], partial,
                                                  exact=exact_space is not None), depth)
                 for i in range(legs)
             ))
