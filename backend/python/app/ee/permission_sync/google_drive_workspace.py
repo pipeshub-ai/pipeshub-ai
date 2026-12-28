@@ -11,6 +11,7 @@ calls these methods; without a licence key it reads no Google groups (the proces
 """
 
 import asyncio
+import copy
 import hashlib
 import json
 import secrets
@@ -890,6 +891,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         if await self._copies_no_source_access():
             return
         pending = await self._load_limited_pending()
+        read = copy.deepcopy(pending)  # the states change as the folders are settled
         left: list[dict[str, object]] = []
         budget = [LIMITED_SUBTREE_MAX_CHECKS]  # spent in place, so a check that raises still counts
         children_by_drive: dict[str, dict[str, list[Record]]] = {}
@@ -924,7 +926,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 left.append({"drive": drive_id, "folder": folder_id, **state})
         if pending:
             async with self._limited_pending_lock:
-                await self._save_limited_pending(left)
+                await self._save_limited_pending(left, read=read)
         if self._upgrade_drives:
             marker = await self.drive_delta_sync_point.read_sync_point(STAND_IN_CLEANUP_SYNC_POINT_KEY) or {}
             done = sorted(set(marker.get(STAND_IN_CLEANED_DRIVES) or []) | self._upgrade_drives)
@@ -1769,11 +1771,10 @@ class GoogleDriveWorkspacePermissionsMixin:
         the change before the run settles the folder's descendants, and nothing would report it again. A folder
         already waiting starts over: it turned limited again."""
         async with self._limited_pending_lock:
-            pending = await self._load_limited_pending()
-            pending[(drive_id, folder_id)] = {"after": None, "stripped": False, "retry": []}
-            await self._save_limited_pending(
-                [{"drive": d, "folder": f, **state} for (d, f), state in sorted(pending.items(), key=lambda kv: kv[0])]
-            )
+            await self._rewrite_limited_pending(lambda stored: [
+                {"drive": d, "folder": f, **state}
+                for (d, f), state in {**stored, (drive_id, folder_id): {"after": None, "stripped": False, "retry": []}}.items()
+            ])
 
     async def _drive_role_of(self, drive_id: str, email: str) -> str | None:
         """The highest role (a PermissionType value) a shared drive's member list gives a person, directly or through

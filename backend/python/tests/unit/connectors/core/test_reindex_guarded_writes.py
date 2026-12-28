@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import re
 from pathlib import Path
@@ -18,6 +19,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
     ReindexSuperseded,
     members_with_grants,
+    removals_refused_after_a_sync,
 )
 from app.connectors.sources.dropbox.connector import DropboxConnector
 from app.connectors.sources.dropbox.deletes import apply_out_of_scope_entry
@@ -68,6 +70,7 @@ ALLOWED: dict[str, str] = {
     "remove_user_access_to_record": GRANT,
     "unlink_shared_records_except": GRANT,
     "unlink_authenticator": GRANT,
+    "stop_inheriting_permissions": INHERITED_EDGE,
     "delete_edges_between_collections": INHERITED_EDGE,
     "_detach_live_children": SYNC_ONLY,
     "on_records_attached_to_parent": SYNC_ONLY,
@@ -165,7 +168,7 @@ def test_the_saves_a_reindex_reaches_are_not_listed() -> None:
     guarded = {"batch_upsert_records", "add_permission_to_record", "on_records_detached_from_parent", "on_external_app_users",
                "on_records_deleted_cascade", "delete_records_and_relations", "replace_record_grants",
                "delete_permission_from_record", "delete_group_permission_from_record", "delete_principal_permission_from_record",
-               "drop_withdrawn_grants", "stop_inheriting_permissions"}
+               "drop_withdrawn_grants"}  # these four where the connector asks for it: `_removal_transaction`
     assert not guarded & ALLOWED.keys()
     assert not guarded & _plain_writers()
 
@@ -325,6 +328,53 @@ async def test_every_drive_reindex_handler_lets_a_refusal_through(monkeypatch: p
         await item._process_drive_item(
             {"id": "f", "name": "f"}, "u", "u@example.com", "d", bypass_folder_filter=True, raise_on_failure=True)
     item._sync_ledger.fail_item.assert_not_called()
+
+
+def _removes_under_the_stamp() -> bool:
+    """Whether the processor would refuse a single removal made here once a sync has run."""
+    processor = MagicMock()
+    DataSourceEntitiesProcessor._removal_transaction(processor)
+    return processor._delete_transaction.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["well", "refused", "with an error"])
+async def test_only_a_drive_workspace_reindex_has_its_single_removals_refused(ends: str) -> None:
+    """Not the sync beside it on the same connector, not another connector's re-index, and nothing after it ended."""
+    drive = GoogleDriveTeamConnector.__new__(GoogleDriveTeamConnector)
+    drive.logger, drive.connector_id, drive.drive_data_source, drive._listing_cut = MagicMock(), "c", MagicMock(), False
+    drive.data_entities_processor = MagicMock(
+        org_id="o", skips_permission_writes=AsyncMock(return_value=False), reindex_existing_records=AsyncMock())
+    drive._sync_notes, drive._owe_check_of_refused_write = drive_module._ItemNotes(), AsyncMock()
+    if ends == "with an error":
+        drive.data_entities_processor.reindex_existing_records.side_effect = RuntimeError("the queue is down")
+    during, reading, go = [], asyncio.Event(), asyncio.Event()
+
+    async def read(*_a: object) -> None:
+        reading.set()
+        await go.wait()
+        during.append(_removes_under_the_stamp())
+        if ends == "refused":
+            raise ReindexSuperseded("a sync ran")
+
+    drive._check_and_fetch_updated_record = read
+
+    async def beside() -> None:
+        await reading.wait()
+        during.append(_removes_under_the_stamp())
+        go.set()
+
+    async def reindex() -> None:
+        for _ in range(2):
+            try:
+                await drive.reindex_records([MagicMock()])
+            except (ReindexSuperseded, RuntimeError):
+                assert ends != "well"
+            during.append(_removes_under_the_stamp())
+
+    await asyncio.gather(reindex(), beside())
+    assert during == [False, True, False, True, False]
+    assert removals_refused_after_a_sync.get() is False
 
 
 # Handlers that record a failure in state a running sync on the same connector object reads.
