@@ -405,29 +405,30 @@ async def check_a_service_agent_names_no_record_outside_its_sources_by_address_o
 
 
 async def check_a_service_agents_attachments_come_from_its_sources(graph: IGraphDBProvider) -> None:
-    """Which records a send tool may read at all. Reading the bytes is stubbed: reaching it is the answer."""
+    """Which records get through the whole resolver, its own access check included. Only the bytes are stubbed:
+    reaching them is the answer."""
     async with _custom_source_world(graph) as w:
         s = w.source
         plain = next(i for i, name in w.names.items() if name == "plain")
         mine = s.id("item", "mine")
-        upload, artifact = f"upload-{s.conn}", f"artifact-{s.conn}"
+        upload, artifact, theirs = f"upload-{s.conn}", f"artifact-{s.conn}", f"creators-artifact-{s.conn}"
         files = [
             FileRecord(
                 id=upload, org_id=s.org, record_name="up.txt", record_type=RecordType.FILE, external_record_id=upload,
                 version=0, origin=OriginTypes.UPLOAD, connector_name=Connectors.KNOWLEDGE_BASE,
                 connector_id=f"attachments_{s.org}", is_file=True, mime_type="text/plain",
             ),
-            ArtifactRecord(
-                id=artifact, org_id=s.org, record_name="chart.png", record_type=RecordType.ARTIFACT,
-                external_record_id=artifact, version=1, origin=OriginTypes.UPLOAD,
-                connector_name=Connectors.KNOWLEDGE_BASE, connector_id=f"knowledge_base_{s.org}", mime_type="image/png",
-            ),
+            *(ArtifactRecord(
+                id=i, org_id=s.org, record_name=f"{i}.png", record_type=RecordType.ARTIFACT, external_record_id=i,
+                version=1, origin=OriginTypes.UPLOAD, connector_name=Connectors.KNOWLEDGE_BASE,
+                connector_id=f"knowledge_base_{s.org}", mime_type="image/png",
+            ) for i in (artifact, theirs)),
         ]
         reached: list[str] = []
 
-        async def read(_self: object, *, ref: str, **_kwargs: object) -> None:
-            reached.append(ref)
-            raise RecordTooLargeError(ref)
+        async def read(_self: object, record: object, **_kwargs: object) -> None:
+            reached.append(record.id)
+            raise RecordTooLargeError(record.id)
 
         async def sent(state: dict, *refs: str) -> tuple[list[str], list[tuple[str, str, str]]]:
             reached.clear()
@@ -442,11 +443,20 @@ async def check_a_service_agents_attachments_come_from_its_sources(graph: IGraph
 
         try:
             await graph.batch_upsert_records(files)
+            # The upload and one artifact are the asker's (cat); the other artifact only the agent's creator holds.
+            await graph.batch_create_edges([{
+                "from_id": s.people[who][0], "from_collection": USERS, "to_id": i,
+                "to_collection": CollectionNames.RECORDS.value, "role": "OWNER", "type": "USER",
+                "externalPermissionId": "", "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+                "lastUpdatedTimestampAtSource": 1,
+            } for who, i in (("cat", upload), ("cat", artifact), ("ann", theirs))], CollectionNames.PERMISSION.value)
             agent = await w.state("ann", [w.built_in], bound=False)
-            with patch.object(RecordContentResolver, "resolve", read):
-                assert await sent(agent, mine, upload, artifact, plain) == (
-                    sorted([upload, artifact, plain]), [missing(mine)],
-                )
+            with patch.object(RecordContentResolver, "_fetch", read):
+                # Changed forms of a refused id, and a name that is no id, reach nothing either.
+                odd = [mine.upper(), f" {mine}", f"{mine}\n", "report.pdf"]
+                got, failures = await sent(agent, mine, upload, artifact, theirs, plain, *odd)
+                assert got == sorted([upload, artifact, plain])
+                assert missing(mine) in failures and theirs in {f[0] for f in failures}
                 ordinary = await w.state("ann", [w.built_in], bound=False, service_agent=False)
                 assert await sent(ordinary, mine) == ([mine], [])
                 bound = await w.state("bob", [s.conn, w.built_in], bound=True)
@@ -460,7 +470,7 @@ async def check_a_service_agents_attachments_come_from_its_sources(graph: IGraph
             _, failures = await sent(agent, f"no-such-{s.conn}")
             assert failures == [missing(f"no-such-{s.conn}")]
         finally:
-            await graph.delete_nodes_and_edges([upload, artifact], CollectionNames.RECORDS.value)
+            await graph.delete_nodes_and_edges([upload, artifact, theirs], CollectionNames.RECORDS.value)
 
 
 async def check_a_durable_turn_of_a_service_agent_without_sources_reads_nothing(graph: IGraphDBProvider) -> None:
