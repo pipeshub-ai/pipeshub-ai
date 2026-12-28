@@ -3262,6 +3262,7 @@
         "saveDisabledInvalid": "Před uložením opravte chyby validace.",
         "tabAdvanced": "Pokročilé",
         "creatorOnlyNotice": "Tuto aplikaci může změnit jen ten, kdo ji vytvořil. V části Pokročilé ji můžete pozastavit nebo smazat.",
+        "creatorOnlyNoticeAccount": "Tuto aplikaci může upravit jen ten, kdo ji vytvořil. Stále můžete vybrat její servisní účet a v části Pokročilé ji pozastavit nebo smazat.",
         "aboutHeading": "O aplikaci",
         "aboutHelper": "Toto Client ID použijte ve svých OAuth tocích.",
         "copyClientIdAria": "Kopírovat Client ID",
@@ -3333,6 +3334,7 @@
         "identityAdminOnly": "Servisní účet může této aplikaci přiřadit pouze správce. Požádejte o to některého z nich.",
         "identityBindAction": "Použít tento účet",
         "identityBindRevokes": "Tím se zneplatní tokeny, které aplikace již vydala. Vše, co je používá, bude potřebovat nový.",
+        "identityBindHolder": "Od té chvíle kdokoli, kdo má tajný klíč klienta této aplikace, vystupuje jako vybraný účet.",
         "identityBound": "Aplikace nyní jedná jménem tohoto servisního účtu.",
         "identityBindFailed": "Servisní účet se nepodařilo změnit. Zkuste to prosím za chvíli znovu."
       },

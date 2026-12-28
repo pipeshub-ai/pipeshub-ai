@@ -3103,6 +3103,7 @@
         "saveDisabledInvalid": "請先修正驗證錯誤再儲存。",
         "tabAdvanced": "進階",
         "creatorOnlyNotice": "只有建立此應用程式的人可以變更它。您仍可在「進階」中暫停或刪除它。",
+        "creatorOnlyNoticeAccount": "只有建立此應用程式的人可以編輯它。您仍可以為它選擇服務帳號，並在「進階」中暫停或刪除它。",
         "aboutHeading": "關於",
         "aboutHelper": "請在您的 OAuth 流程中使用此用戶端 ID。",
         "copyClientIdAria": "複製用戶端 ID",
@@ -3174,6 +3175,7 @@
         "identityAdminOnly": "只有管理員才能為此應用程式指定服務帳號。請聯絡管理員處理。",
         "identityBindAction": "使用此帳號",
         "identityBindRevokes": "此操作會撤銷該應用程式已簽發的權杖。使用它們的一切都需要重新取得。",
+        "identityBindHolder": "之後，任何持有此應用程式用戶端密鑰的人都將以您選擇的帳號身分執行操作。",
         "identityBound": "該應用程式現在以此服務帳號的身分行事。",
         "identityBindFailed": "無法變更服務帳號。請稍後再試。"
       },

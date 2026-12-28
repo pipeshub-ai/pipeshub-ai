@@ -3103,6 +3103,7 @@
         "saveDisabledInvalid": "请先修正验证错误再保存。",
         "tabAdvanced": "高级",
         "creatorOnlyNotice": "只有创建此应用的人可以更改它。您仍可以在“高级”中暂停或删除它。",
+        "creatorOnlyNoticeAccount": "只有创建此应用的人可以编辑它。您仍可以为它选择服务账户，并在“高级”中暂停或删除它。",
         "aboutHeading": "关于",
         "aboutHelper": "在您的 OAuth 流程中使用此客户端 ID。",
         "copyClientIdAria": "复制客户端 ID",
@@ -3174,6 +3175,7 @@
         "identityAdminOnly": "只有管理员才能为此应用程序指定服务账户。请联系管理员处理。",
         "identityBindAction": "使用此账户",
         "identityBindRevokes": "此操作会吊销该应用程序已签发的令牌。使用它们的一切都需要重新获取。",
+        "identityBindHolder": "此后，任何持有该应用客户端密钥的人都将以您选择的账户身份执行操作。",
         "identityBound": "该应用程序现在以此服务账户的身份行事。",
         "identityBindFailed": "无法更改服务账户。请稍后重试。"
       },
