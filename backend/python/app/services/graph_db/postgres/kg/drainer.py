@@ -46,6 +46,9 @@ LAG_CAP = 100_000               # log rows a count of what waits reads at most
 OUTLASTED: dict[tuple[str, str], int] = {}      # (org, connector): its pages in a row with a statement that outlasted its budget, in this process; each halves the next page
 OUTLASTED_MAX = 8               # and a connector with this many is copied again (``catchup``): its next page asks for the same thing
 BEHIND: dict[str, set[str]] = {}      # per org the connectors ('': the rows of none) that are being copied again instead (``catchup``), in this process: their rows are left alone
+COPYING = "copy"                 # the reason of the restamp job that says so to every process
+FENCED = """/* pipeshub:kg.drain_copying */ SELECT EXISTS (SELECT 1 FROM kg.restamp_queue q LEFT JOIN kg.node_keys k ON k.org_id = q.org_id AND k.sk = q.app_sk
+    WHERE q.org_id = $1 AND q.reason = $3 AND coalesce(k.id, '') = $2)"""
 
 
 @dataclass
@@ -101,8 +104,8 @@ async def _mine(tx: Tx, org: str, app_id: str) -> bool:
 
 async def _take(tx: Tx, org: str, app_id: str, limit: int, page: list) -> list | None:
     """A page's rows into ``page`` and everything of them that stays inside its connectors projected: the rows that name nothing else are acknowledged, the others returned.
-    None: another drainer has a page of this connector in flight."""
-    if not await _mine(tx, org, app_id):
+    None: another drainer has a page of this connector in flight, or a catch-up copies it again."""
+    if not await _mine(tx, org, app_id) or await tx.fetchval(FENCED, org, app_id, COPYING):
         return None
     rows = await tx.fetch(READ, org, app_id, max(WINDOW, 4 * limit))
     n = _first(rows, limit)

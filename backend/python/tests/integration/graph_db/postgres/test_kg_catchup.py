@@ -172,6 +172,69 @@ async def test_a_change_waits_until_the_linked_connectors_are_copied_too(pg_db, 
     assert {a for a, _ in await waiting(pg_db, org)} == {"app1"} and not await serves(pg_db, org, "app2")
 
 
+@pytest.mark.parametrize("app", ["app1", "app2"])
+async def test_no_other_process_serves_drains_or_promotes_a_connector_while_it_is_copied_again(pg_db, monkeypatch, app: str) -> None:
+    p, org = await linked(pg_db)
+    await add_edge(p, org, ("users", "u1"), ("groups", "grp"), "permission", type="USER")
+    waits = await waiting(pg_db, org)
+    real, pages, looks = catchup.project, [], []
+
+    async def beside(*a, **k) -> object:
+        st = await real(*a, **k)
+        pages.append(1)
+        return st
+
+    async def other() -> None:
+        """What a second replica's worker does, which knows nothing of this one's ``BEHIND``."""
+        with monkeypatch.context() as m:
+            m.setattr(drainer, "BEHIND", {})
+            await drain_org(pg_db, org)
+            await bootstrap.bring_to_enforce(pg_db, org, {})
+            served = tuple([a for a in ("app1", "app2") if await serves(pg_db, org, a)])
+            looks.append((await waiting(pg_db, org) == waits, served))
+            if looks[-1] == (True, ()):
+                assert await catchup.catch_up(pg_db, org, {""}) == 0
+    unit = catchup._unit
+
+    async def looked_at(*a, **k) -> object:
+        got = await unit(*a, **k)
+        if pages:
+            pages.clear()
+            await other()
+        return got
+    monkeypatch.setattr(catchup, "project", beside)
+    monkeypatch.setattr(catchup, "_unit", looked_at)
+    copy = catchup.copy_again
+    monkeypatch.setattr(catchup, "copy_again", lambda *a, **k: copy(*a, page=2, **k))
+    monkeypatch.setattr(catchup, "LANES", 1)
+    dropped = await catchup.catch_up(pg_db, org, {""})
+    assert set(looks) == {(True, ())} and dropped == len(waits)
+    assert await jobs(pg_db, org) == [] and not await serves(pg_db, org, app)
+    while await bootstrap.bring_to_enforce(pg_db, org, {}):
+        pass
+    assert await serves(pg_db, org, app) and await dry_diffs(p, org, app) == [] and not await differences(p, org)
+
+
+async def test_a_catch_up_taken_for_dead_writes_no_more_and_its_connector_comes_back_through_a_verify(pg_db, monkeypatch) -> None:
+    p, org = await linked(pg_db)
+    take, taken = catchup._Fence.take, []
+
+    async def stalls(*a) -> bool:
+        got = await take(*a)
+        taken.append(await restamp.claim(pg_db, org, "other", stale_ms=-60_000))
+        return got
+    monkeypatch.setattr(catchup._Fence, "take", stalls)
+    waits = await waiting(pg_db, org)
+    assert await catchup.catch_up(pg_db, org, {"app1"}) == 0 and taken[0] is not None
+    assert await waiting(pg_db, org) == waits and (await state(pg_db, org, "app1"))[:2] == ("done", "legacy")
+    assert [j.id for j in await jobs(pg_db, org)] == [taken[0].id]      # the other's now
+    await run_in(pg_db, org, lambda tx: restamp.KgWriter(tx).queue_release(taken[0].id, "other"), write=True)
+    await restamp.run_jobs(pg_db, org, "other")
+    while await bootstrap.bring_to_enforce(pg_db, org, {}):
+        pass
+    assert await serves(pg_db, org, "app1") and await dry_diffs(p, org, "app1") == [] and not await differences(p, org)
+
+
 async def test_a_connector_copied_again_shows_nothing_hidden_and_comes_back_through_a_verify(pg_db, monkeypatch) -> None:
     monkeypatch.setenv("PG_KG_INLINE_MAX", "3")
     p, org = prov(pg_db), new_org()
