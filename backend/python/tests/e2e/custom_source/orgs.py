@@ -115,8 +115,8 @@ class Org:
         made = self.change("POST", "/api/v1/connectors", {
             "connectorType": CONNECTOR_TYPE, "instanceName": f"{name} {secrets.token_hex(3)}", "scope": "team"})
         source_id = made["connector"]["connectorId"]
-        source = self.credential(source_id)
-        self.sources.append(source)
+        self.sources.append(Source(self, source_id, "", None))  # so that clean_up removes it also without a credential
+        self.sources[-1] = source = self.credential(source_id)
         return source
 
     def credential(self, source_id: str) -> Source:
@@ -151,7 +151,8 @@ def new_password() -> str:
     return f"Aa1!{secrets.token_urlsafe(18)}"
 
 
-def make_org(address: str, mail: str, smtp_host: str, smtp_port: int = 1025) -> Org:
+def make_org(address: str, mail: str, smtp_host: str, smtp_port: int = 1025,
+             keep: Callable[[Org], None] = lambda _: None) -> Org:
     """Signs up. An install that already has its one org refuses this, so nothing that exists can be taken over."""
     address, mark = address.rstrip("/"), MARK + secrets.token_hex(4)
     admin = Person(address, f"admin@{mark}.example.com", new_password(), "admin")
@@ -164,6 +165,7 @@ def make_org(address: str, mail: str, smtp_host: str, smtp_port: int = 1025) -> 
     if not made.ok:
         raise NotOurOrg(f"no new org can be made at {address}: {made.status_code} {made.text[:300]}")
     org = Org(address, made.json()["_id"], mark, Mail(mail.rstrip("/")), admin, {})
+    keep(org)  # before anything that can fail: its password must not get lost
     org.change("POST", "/api/v1/configurationManager/smtpConfig", {"host": smtp_host, "port": smtp_port, "fromEmail": admin.email})
     return org
 
@@ -215,8 +217,8 @@ if __name__ == "__main__":
     given = parser.parse_args()
     if outside_git(given.out).exists():  # before the sign-up, which an install allows once
         raise SystemExit(f"{given.out} exists already")
-    ours = make_org(given.address, given.mail, given.smtp_host, given.smtp_port)
-    save(ours, given.out)  # at once: an install takes one sign-up only, so its password must not get lost
+    ours = make_org(given.address, given.mail, given.smtp_host, given.smtp_port,
+                    keep=lambda org: save(org, given.out))  # an install takes one sign-up only
     for who in PEOPLE:
         ours.invite(who)
         save(ours, given.out)
