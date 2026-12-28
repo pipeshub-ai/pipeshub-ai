@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
@@ -37,6 +37,75 @@ function opensWebAddress(href: string | undefined): boolean {
 
 /** The longest comfortable line of text; tables and code may be wider. */
 const TEXT_MAX_WIDTH = '736px';
+
+/**
+ * Defined once: with new functions on each render React takes every block for another component, and builds the whole
+ * page again. That drops the reader's selection and the citation highlights, and loads the images again.
+ */
+const MARKDOWN_COMPONENTS: Components = {
+  h1: ({ node: _node, ...props }) => (
+    <h1 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '32px', fontWeight: 700, marginBottom: 'var(--space-4)', color: 'var(--slate-12)' }} {...props} />
+  ),
+  h2: ({ node: _node, ...props }) => (
+    <h2 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '24px', fontWeight: 600, marginTop: 'var(--space-5)', marginBottom: 'var(--space-3)', color: 'var(--slate-12)' }} {...props} />
+  ),
+  h3: ({ node: _node, ...props }) => (
+    <h3 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '20px', fontWeight: 600, marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)', color: 'var(--slate-12)' }} {...props} />
+  ),
+  h4: ({ node: _node, ...props }) => <h4 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
+  h5: ({ node: _node, ...props }) => <h5 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
+  h6: ({ node: _node, ...props }) => <h6 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
+  p: ({ node: _node, ...props }) => (
+    <p style={{ maxWidth: TEXT_MAX_WIDTH, marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--slate-11)' }} {...props} />
+  ),
+  // The file does not choose the window: one it names would get hold of this tab and could send it elsewhere.
+  a: ({ node: _node, href, ...props }) => (
+    <a
+      href={href}
+      style={{ color: 'var(--accent-11)', textDecoration: 'underline' }}
+      {...props}
+      {...(opensWebAddress(href) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+    />
+  ),
+  code: ({ node: _node, inline, ...props }: React.ComponentPropsWithoutRef<'code'> & { node?: unknown; inline?: boolean }) =>
+    inline ? (
+      <code style={{ backgroundColor: 'var(--slate-3)', padding: '2px 6px', borderRadius: 'var(--radius-1)', fontFamily: 'monospace', fontSize: '14px' }} {...props} />
+    ) : (
+      <code style={{ display: 'block', backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} className={`keep-scrollbar ${props.className ?? ''}`} />
+    ),
+  ul: ({ node: _node, ...props }) => (
+    <ul style={{ maxWidth: TEXT_MAX_WIDTH, marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
+  ),
+  ol: ({ node: _node, ...props }) => (
+    <ol style={{ maxWidth: TEXT_MAX_WIDTH, marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
+  ),
+  blockquote: ({ node: _node, ...props }) => (
+    <blockquote style={{ maxWidth: TEXT_MAX_WIDTH, borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', marginLeft: 0, marginBottom: 'var(--space-3)', color: 'var(--slate-11)', fontStyle: 'italic' }} {...props} />
+  ),
+  table: ({ node: _node, ...props }) => (
+    <div className="keep-scrollbar" style={{ overflowX: 'auto', marginBottom: 'var(--space-3)' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--slate-6)' }} {...props} />
+    </div>
+  ),
+  th: ({ node: _node, ...props }) => (
+    <th style={{ backgroundColor: 'var(--slate-2)', padding: 'var(--space-2)', border: '1px solid var(--slate-6)', textAlign: 'left', fontWeight: 600 }} {...props} />
+  ),
+  td: ({ node: _node, ...props }) => (
+    <td style={{ padding: 'var(--space-2)', border: '1px solid var(--slate-6)' }} {...props} />
+  ),
+  img: ({ node: _node, src, alt, width, height }) => (
+    <SafeMarkdownImage
+      src={src}
+      alt={alt}
+      width={width}
+      height={height}
+      style={{ maxWidth: '100%', height: 'auto', display: 'block', margin: '1em auto', borderRadius: 'var(--radius-2)' }}
+    />
+  ),
+  pre: ({ node: _node, ...props }) => (
+    <pre style={{ backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', overflow: 'auto', marginBottom: 'var(--space-3)' }} {...props} className="keep-scrollbar" />
+  ),
+};
 
 interface MarkdownRendererProps {
   fileUrl: string;
@@ -142,14 +211,15 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
     };
   }, [content, isLoading, clearHighlights]);
 
-  // Apply citation spans once the markdown DOM is ready (`useTextHighlighter` does real work in rAF).
+  // Apply citation spans once the markdown DOM is ready (`useTextHighlighter` does real work in rAF), and again on the
+  // page of another file: `markdownDomReady` stays true from the one before.
   useEffect(() => {
     if (!markdownDomReady || !containerRef.current || !citations?.length) return;
     applyHighlights(containerRef.current);
     return () => {
       clearHighlights();
     };
-  }, [markdownDomReady, citations, applyHighlights, clearHighlights]);
+  }, [markdownDomReady, content, citations, applyHighlights, clearHighlights]);
 
   // Scroll + active styling: defer like docx/pdf so highlights exist (applyHighlights is rAF-scheduled).
   useEffect(() => {
@@ -201,7 +271,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
     }, 150);
 
     return clearAll;
-  }, [activeCitationId, citationClickVersion, markdownDomReady, scrollToHighlight, citations, applyHighlights]);
+  }, [activeCitationId, citationClickVersion, markdownDomReady, content, scrollToHighlight, citations, applyHighlights]);
 
   if (isLoading) {
     return (
@@ -238,6 +308,8 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
       className="file-preview-scroll-area keep-scrollbar"
     >
       <Box
+        // Another file gets a page of its own: the highlighter has moved text around in this one.
+        key={content}
         style={{
           backgroundColor: isDark ? 'var(--slate-2)' : 'white',
           borderRadius: 'var(--radius-3)',
@@ -257,70 +329,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
           remarkPlugins={[remarkGfm]}
           rehypePlugins={[rehypeRaw, [rehypeSanitize, MARKDOWN_PREVIEW_SANITIZE_SCHEMA], rehypeSafeInlineStyle]}
           urlTransform={markdownUrlTransform}
-          components={{
-            h1: ({ node: _node, ...props }) => (
-              <h1 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '32px', fontWeight: 700, marginBottom: 'var(--space-4)', color: 'var(--slate-12)' }} {...props} />
-            ),
-            h2: ({ node: _node, ...props }) => (
-              <h2 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '24px', fontWeight: 600, marginTop: 'var(--space-5)', marginBottom: 'var(--space-3)', color: 'var(--slate-12)' }} {...props} />
-            ),
-            h3: ({ node: _node, ...props }) => (
-              <h3 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '20px', fontWeight: 600, marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)', color: 'var(--slate-12)' }} {...props} />
-            ),
-            h4: ({ node: _node, ...props }) => <h4 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
-            h5: ({ node: _node, ...props }) => <h5 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
-            h6: ({ node: _node, ...props }) => <h6 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
-            p: ({ node: _node, ...props }) => (
-              <p style={{ maxWidth: TEXT_MAX_WIDTH, marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--slate-11)' }} {...props} />
-            ),
-            // The file does not choose the window: one it names would get hold of this tab and could send it elsewhere.
-            a: ({ node: _node, href, ...props }) => (
-              <a
-                href={href}
-                style={{ color: 'var(--accent-11)', textDecoration: 'underline' }}
-                {...props}
-                {...(opensWebAddress(href) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
-              />
-            ),
-            code: ({ node: _node, inline, ...props }: React.ComponentPropsWithoutRef<'code'> & { node?: unknown; inline?: boolean }) =>
-              inline ? (
-                <code style={{ backgroundColor: 'var(--slate-3)', padding: '2px 6px', borderRadius: 'var(--radius-1)', fontFamily: 'monospace', fontSize: '14px' }} {...props} />
-              ) : (
-                <code style={{ display: 'block', backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} className={`keep-scrollbar ${props.className ?? ''}`} />
-              ),
-            ul: ({ node: _node, ...props }) => (
-              <ul style={{ maxWidth: TEXT_MAX_WIDTH, marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
-            ),
-            ol: ({ node: _node, ...props }) => (
-              <ol style={{ maxWidth: TEXT_MAX_WIDTH, marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
-            ),
-            blockquote: ({ node: _node, ...props }) => (
-              <blockquote style={{ maxWidth: TEXT_MAX_WIDTH, borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', marginLeft: 0, marginBottom: 'var(--space-3)', color: 'var(--slate-11)', fontStyle: 'italic' }} {...props} />
-            ),
-            table: ({ node: _node, ...props }) => (
-              <div className="keep-scrollbar" style={{ overflowX: 'auto', marginBottom: 'var(--space-3)' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--slate-6)' }} {...props} />
-              </div>
-            ),
-            th: ({ node: _node, ...props }) => (
-              <th style={{ backgroundColor: 'var(--slate-2)', padding: 'var(--space-2)', border: '1px solid var(--slate-6)', textAlign: 'left', fontWeight: 600 }} {...props} />
-            ),
-            td: ({ node: _node, ...props }) => (
-              <td style={{ padding: 'var(--space-2)', border: '1px solid var(--slate-6)' }} {...props} />
-            ),
-            img: ({ node: _node, src, alt, width, height }) => (
-              <SafeMarkdownImage
-                src={src}
-                alt={alt}
-                width={width}
-                height={height}
-                style={{ maxWidth: '100%', height: 'auto', display: 'block', margin: '1em auto', borderRadius: 'var(--radius-2)' }}
-              />
-            ),
-            pre: ({ node: _node, ...props }) => (
-              <pre style={{ backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', overflow: 'auto', marginBottom: 'var(--space-3)' }} {...props} className="keep-scrollbar" />
-            ),
-          }}
+          components={MARKDOWN_COMPONENTS}
         >
           {content}
         </ReactMarkdown>
