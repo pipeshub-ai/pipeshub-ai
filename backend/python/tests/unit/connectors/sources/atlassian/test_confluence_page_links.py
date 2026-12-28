@@ -306,6 +306,11 @@ def _sync_with(c: Any, ds: MagicMock, items: list[dict[str, Any]], stored: dict[
     return [records[item["id"]] for item in items]
 
 
+def _checkpoints(c: Any) -> list[str]:  # noqa: ANN401
+    return [call.args[1]["last_sync_time"] for call in c.pages_sync_point.update_sync_point.await_args_list
+            if call.args[1].get("last_sync_time")]
+
+
 class TestTheSyncSetsAPagesLinks:
     async def test_new_pages_are_read_together_and_get_the_issues_they_name(self) -> None:
         c = _mk_connector()
@@ -316,8 +321,9 @@ class TestTheSyncSetsAPagesLinks:
         items = [_sync_page_data_with_attachments([]), _sync_page_data_with_attachments([], item_id="100002")]
         first, second = _sync_with(c, ds, items, {})
 
-        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        listing = await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
 
+        assert listing.complete and _checkpoints(c)
         ds.get_pages.assert_awaited_once()
         assert ds.get_pages.await_args.kwargs["id"] == [100001, 100002]
         ds.get_page_content_v2.assert_not_awaited()
@@ -341,13 +347,28 @@ class TestTheSyncSetsAPagesLinks:
         ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
         [record] = _sync_with(c, ds, [_sync_page_data_with_attachments([])], {})
 
-        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        listing = await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
 
         ds.get_page_content_v2.assert_awaited_once()
         assert record.related_external_records is None
         assert record.external_revision_id == "1:c1"
         saved = c.data_entities_processor.on_new_records.call_args[0][0]
         assert [r for r, _ in saved] == [record]
+        # The page's source time does not move, so only a listing of this window again reaches it: no checkpoint.
+        assert not listing.complete
+        assert _checkpoints(c) == []
+
+    async def test_a_changed_page_whose_body_cannot_be_read_keeps_the_window_for_its_links(self) -> None:
+        c = _mk_connector()
+        ds = _ds_with_bodies({})
+        ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
+        [record] = _sync_with(c, ds, [_sync_page_data_with_attachments([])], {"100001": _stored("0:c1")})
+
+        listing = await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+
+        assert record.external_revision_id == "1:c1" + LINKS_UNREAD_SUFFIX
+        assert not listing.complete
+        assert _checkpoints(c) == []
 
     async def test_an_unchanged_page_never_read_whose_body_cannot_be_read_keeps_its_revision(self) -> None:
         c = _mk_connector()
@@ -403,6 +424,33 @@ class TestAReindexReadsThePagesLinks:
         assert ds.get_page_content_v2.await_args.kwargs["body_format"] == "atlas_doc_format"
         assert _named(record.related_external_records) == {("url", ISSUE_URL)}
         assert record.external_revision_id == "2:c1"
+
+    @pytest.mark.parametrize("kind", ["page", "blogpost"])
+    async def test_an_unchanged_page_never_read_is_read_with_its_links(self, kind: str) -> None:
+        c = _mk_connector()
+        data = self._page_data(_doc(_para(_text(f"see {ISSUE_URL}"))))
+        ds = _reindexed(c, data)
+        ds.get_blog_post_by_id = AsyncMock(return_value=_mk_resp(200, data))
+        check = c._check_and_fetch_updated_page if kind == "page" else c._check_and_fetch_updated_blogpost
+        stored = MagicMock(id="rec-p1", external_record_id="100001", external_revision_id="2:c1", version=1,
+                           mime_type="text/blocks", link_refs_digest=None)
+
+        record, _permissions = await check("org-1", stored)
+
+        assert _named(record.related_external_records) == {("url", ISSUE_URL)}
+        assert (record.external_revision_id, record.version) == ("2:c1", 1)
+
+    @pytest.mark.parametrize("kind", ["page", "blogpost"])
+    async def test_an_unchanged_page_whose_links_were_read_is_not_read_again(self, kind: str) -> None:
+        c = _mk_connector()
+        data = self._page_data(_doc())
+        ds = _reindexed(c, data)
+        ds.get_blog_post_by_id = AsyncMock(return_value=_mk_resp(200, data))
+        check = c._check_and_fetch_updated_page if kind == "page" else c._check_and_fetch_updated_blogpost
+        stored = MagicMock(id="rec-p1", external_record_id="100001", external_revision_id="2:c1", version=1,
+                           mime_type="text/blocks", link_refs_digest="d")
+
+        assert await check("org-1", stored) is None
 
     async def test_a_page_read_without_its_body_keeps_its_links_owed(self) -> None:
         c = _mk_connector()

@@ -2666,9 +2666,15 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                         webpage_record = webpage_record_update.record
                         if self._reads_page_links(webpage_record, existing_record):
-                            self._set_page_links(webpage_record, await self._page_links(
+                            links, body_read = await self._page_links(
                                 datasource, content_type, str(item_id), listed_bodies,
-                            ), existing_record)
+                            )
+                            self._set_page_links(webpage_record, links, existing_record)
+                            if not body_read:
+                                # A later listing reaches the page only while this window is read again: its source
+                                # time does not move, so a checkpoint past it would leave its links owed for good.
+                                self._note_skipped(space_key, f"{content_type}s whose links could not be read")
+                                listing_complete = False
                         listed_space = (item_data.get("space") or {}).get("id")
                         fields = await self._content_reader().fields_for(
                             datasource, content_type, str(item_id),
@@ -4827,17 +4833,17 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _page_links(
         self, datasource: ConfluenceDataSource, content_type: str, item_id: str, listed_bodies: ListedBodies,
-    ) -> list[RelatedExternalRecord] | None:
-        """The records a page's body names, or None when the body could not be read: a failed read keeps the stored
-        links rather than replacing them with none."""
+    ) -> tuple[list[RelatedExternalRecord] | None, bool]:
+        """The records a page's body names, and whether its body was read. A failed read gives None, which keeps the
+        stored links rather than replacing them with none; so does a body read that cannot be parsed."""
         try:
             adf_value = await self._listed_body(datasource, content_type, item_id, listed_bodies)
         except Exception as e:
             self.logger.warning(
                 "confluence.page_links.unread", extra={"content_type": content_type, "external_record_id": item_id, "error_class": type(e).__name__},
             )
-            return None
-        return page_mentions(adf_value)
+            return None, False
+        return page_mentions(adf_value), True
 
     async def _process_webpage_with_update(
         self,
@@ -6775,7 +6781,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Compare versions
             comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_PAGE)
-            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
+            # A page stored before its links were read (no link digest) is read in full even when unchanged: a
+            # re-index of an unchanged record writes no links.
+            if record.link_refs_digest is not None and self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -6843,7 +6851,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Compare versions
             comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_BLOGPOST)
-            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
+            # As for a page: one stored before its links were read is read in full even when unchanged.
+            if record.link_refs_digest is not None and self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
