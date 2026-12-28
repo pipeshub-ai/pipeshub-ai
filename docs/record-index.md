@@ -181,7 +181,7 @@ matches, only from connectors the asker reads, each labelled with its source.
 `python -m app.scripts.record_index_backfill --org ORG --connector APP [--restart] [--max-pages N]`
 
 It refuses, with exit code 1 and one line saying why, when the vector store has no record index or the graph store does
-not serve record query rows (PostgreSQL today).
+not serve record query rows.
 
 Pages a connector's records by key; per page reads record documents, record query rows and access; writes documents and
 deletes those of deleted records. The checkpoint (`/services/recordIndex/backfill/<org>/<connector>`) moves only after the

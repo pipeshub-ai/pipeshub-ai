@@ -32,7 +32,7 @@ _TAXONOMY = {"department", "category", "subcategory", "topic", "language"}
 
 
 class _Store:
-    """A graph store that answers the record query, or (``serves=False``) refuses it as PostgreSQL does."""
+    """A graph store that answers the record query, or (``serves=False``) refuses it."""
 
     def __init__(self, *, serves: bool = True) -> None:
         self._serves = serves
@@ -232,6 +232,15 @@ class TestReadingItBack:
     def test_a_decided_policy_is_read_back_as_decided(self) -> None:
         decided = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY)
         assert knowledge_graph_policy_in({KNOWLEDGE_GRAPH_POLICY_STATE_KEY: decided}) is decided
+
+    def test_every_graph_store_offers_record_query(self) -> None:
+        from app.agents.agent_loop.knowledge_graph_policy import _serves_record_query
+        from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+        from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+        from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+        for provider in (Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
+            assert _serves_record_query(provider.__new__(provider)) is True, provider.__name__
 
     def test_a_graph_store_without_serves_does_not_offer_record_query(self) -> None:
         from app.agents.agent_loop.knowledge_graph_policy import _serves_record_query

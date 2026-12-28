@@ -17,6 +17,11 @@ SUITE = Path("tests/integration/graph_db")
 ELSEWHERE = {
     # the source-account step, with PERM_SOURCE_ACCOUNTS=1, as permission-conformance.yml runs its Neo4j and ArangoDB cases
     "test_licence_gate_write_real_backends.py",
+    # the record query's step: some 240 cases, more than the shard of the other shared files has room for
+    "test_record_query_real_backends.py",
+    "test_record_query_attributes_real_backends.py",
+    "test_record_query_queryable_real_backends.py",
+    "test_find_records_tracker_real_backends.py",
 }
 
 

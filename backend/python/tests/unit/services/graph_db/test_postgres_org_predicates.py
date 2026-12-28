@@ -15,6 +15,8 @@ import re
 
 from sqlglot import exp, parse_one
 
+from tests.unit.services.graph_db.record_query_statements import sent_statements
+
 PROVIDER = Path(__file__).resolve().parents[4] / "app" / "services" / "graph_db" / "postgres"
 MODULES = [p.name for p in sorted(PROVIDER.glob("*.py")) if p.name not in ("__init__.py", "provider.py")]      # every module that holds statements
 PARTITIONED = {"graph.nodes", "graph.edges"}
@@ -82,6 +84,14 @@ def test_every_statement_binds_the_org_in_its_own_scope(module: str) -> None:
     found = statements(PROVIDER / module)
     bad = [(line, aliases) for line, sql in found if (aliases := unbound_tables(sql))]
     assert bad == [], f"{module}: statements with a graph table and no org predicate in their scope: {bad}"
+
+
+def test_the_record_query_binds_the_org_in_every_statement_it_sends() -> None:
+    """``record_query.py`` puts its statements together when a query runs, so the scan above sees pieces of them: they are read here as they are sent."""
+    sent = {sql: tag for sql, tag in sent_statements().items() if "graph." in sql}
+    assert {tag: aliases for sql, tag in sent.items() if (aliases := unbound_tables(sql))} == {}
+    forgot = next(sql for sql, tag in sent.items() if tag == "graph.record_query_seed_links").replace("x.org_id = $1 AND ", "")
+    assert unbound_tables(forgot) == ["x", "x"]
 
 
 def test_the_scan_finds_the_statements_of_the_provider() -> None:

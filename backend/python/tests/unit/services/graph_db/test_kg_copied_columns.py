@@ -25,6 +25,7 @@ from sqlglot.optimizer.scope import Scope, build_scope
 from sqlglot.tokens import TokenType
 
 from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY
+from tests.unit.services.graph_db.record_query_statements import sent_statements
 
 # sqlglot is a dev dependency: imported, not skipped, so the guard cannot go missing
 BACKEND = Path(__file__).resolve().parents[5]
@@ -33,6 +34,7 @@ COPIED = frozenset({"rule", "model", "origin", "vrid", "external_id", "record_ty
 LISTING = "python/app/services/graph_db/postgres/kg/listing.py"
 COUNTS = "python/app/services/graph_db/postgres/kg/counts.py"
 KB_FOLDER = "python/app/services/graph_db/postgres/kg/kb_folder.py"
+RECORD_QUERY = "python/app/services/graph_db/postgres/record_query.py"
 
 # (source, what): the reads that may take a copied column ("*": the whole row, or anything of the source)
 ALLOWED = {
@@ -43,6 +45,7 @@ ALLOWED = {
     # a grant's parent_held and the chain-top rows read the rule: both are read for a connector kg serves only (a row written without its rule takes the connector off the
     # readers), and the projection that writes the rule again refreshes the marks below it, which the verify compares with the rows
     ("python/app/services/graph_db/postgres/kg/grant_marks.py", "rule"),
+    (RECORD_QUERY, "record_type"),      # where a scan starts, of connectors whose copy is exact alone (their code_epoch); of no connector the rows with the column empty are read too
 }
 # (source, tag or start of the statement): statements that name kg.records and that sqlglot does not parse, with the reason they need no reading
 UNPARSED: dict[tuple[str, str], str] = {}
@@ -628,7 +631,7 @@ def kh_listing_statements() -> list[str]:
 READ = "python/app/services/graph_db/postgres/kg/read.py"
 GONE = "python/app/services/graph_db/postgres/kg/gone.py"
 KH_LISTING = "python/app/services/graph_db/postgres/kh_listing.py"
-RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
+RENDERED = {RECORD_QUERY: lambda: list(sent_statements()), LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
             KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements, KH_LISTING: kh_listing_statements}
 
 

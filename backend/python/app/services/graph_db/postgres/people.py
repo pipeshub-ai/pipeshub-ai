@@ -27,8 +27,10 @@ from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
 )
+from app.services.graph_db.common.utils import role_carrier_probes
 from app.services.graph_db.postgres.base import _arango, _doc, _ekey, _j
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
+from app.services.graph_db.postgres.record_query import _note_role_carriers
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -350,20 +352,24 @@ class PeopleMixin(IdentityMixin):
     # ---- the entity relations of a record -------------------------------------------------------------------------------------------------
     async def batch_create_entity_relations(self, edges: list[dict], transaction: str | None = None) -> bool:
         """Writes each edge between two nodes of the org, one per pair and ``edgeType`` (an existing one takes the new properties); an edge whose end or
-        type is missing, or whose end is not a node, is skipped. Every edge is checked against the schema before the first is written. True."""
+        type is missing, or whose end is not a node, is skipped. Every edge is checked against the schema before the first is written; the record types and
+        roles they bring are noted on their connectors first (``get_role_carriers``). True."""
         if not edges:
             return True
         rows = self._entity_relation_rows(edges)
         if not rows:
             return True
-        await self._q(lambda tx: tx.execute("""/* pipeshub:graph.batch_create_entity_relations */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+
+        async def go(tx: Tx) -> None:
+            await _note_role_carriers(tx, current_org_id(), role_carrier_probes(edges))
+            await tx.execute("""/* pipeshub:graph.batch_create_entity_relations */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'entityRelations', x.fc, x.fi, x.tc, x.ti, x.k, jsonb_strip_nulls(x.doc)
             FROM jsonb_to_recordset($2::jsonb) AS x(fc text, fi text, tc text, ti text, k text, doc jsonb)
             WHERE EXISTS (SELECT 1 FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = x.fc AND f.id = x.fi)
               AND EXISTS (SELECT 1 FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = x.tc AND t.id = x.ti)
             ORDER BY x.fc, x.fi, x.tc, x.ti, x.k
-            ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc""", current_org_id(), _j(rows)),
-                      transaction, write=True)
+            ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc""", current_org_id(), _j(rows))
+        await self._q(go, transaction, write=True)
         return True
 
     def _entity_relation_rows(self, edges: list[dict]) -> list[dict]:
@@ -415,6 +421,7 @@ class PeopleMixin(IdentityMixin):
 
         async def go(tx: Tx) -> None:
             await self._lock_named_records(tx, list(edges_by_record))
+            await _note_role_carriers(tx, current_org_id(), role_carrier_probes(e for edges in edges_by_record.values() for e in edges))
             await tx.execute("""/* pipeshub:graph.replace_record_entity_relations */ WITH ins AS (INSERT INTO graph.edges
                 (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'entityRelations', x.fc, x.fi, x.tc, x.ti, x.k, jsonb_strip_nulls(x.doc)
@@ -446,13 +453,13 @@ class PeopleMixin(IdentityMixin):
         return int(await self._q(go, transaction, write=True))
 
     async def get_record_people(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
-        """The users of ``org_id`` linked to the record of ``org_id`` by an ``entityRelations`` edge either way, each once, by id: ``{"id", "name", "email"}``."""
+        """The people of ``org_id``, members or not, linked to the record of ``org_id`` by an ``entityRelations`` edge either way, each once, by id: ``{"id", "name", "email"}``."""
         if not record_id or not org_id or not self._mine(org_id):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_record_people */ WITH rec AS (SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2 AND doc->>'orgId' = $3),
-            linked AS (SELECT e.to_id AS id FROM graph.edges e JOIN rec ON e.from_id = rec.id WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.to_coll = 'users'
-                       UNION SELECT e.from_id FROM graph.edges e JOIN rec ON e.to_id = rec.id WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = 'records' AND e.from_coll = 'users')
-            SELECT u.id, u.doc FROM graph.nodes u JOIN linked l ON l.id = u.id WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'orgId' = $3 ORDER BY u.id COLLATE "C" """,
+            linked AS (SELECT e.to_coll AS coll, e.to_id AS id FROM graph.edges e JOIN rec ON e.from_id = rec.id WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.to_coll IN ('users', 'person')
+                       UNION SELECT e.from_coll, e.from_id FROM graph.edges e JOIN rec ON e.to_id = rec.id WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = 'records' AND e.from_coll IN ('users', 'person'))
+            SELECT p.id, p.doc FROM graph.nodes p JOIN linked l ON l.coll = p.coll AND l.id = p.id WHERE p.org_id = $1 AND p.coll IN ('users', 'person') AND p.doc->>'orgId' = $3 ORDER BY p.id COLLATE "C" """,
                                    [current_org_id(), record_id, org_id], None)
         return [{"id": r["id"], "name": (d := _doc(r["doc"])).get("fullName"), "email": d.get("email")} for r in rows]
 

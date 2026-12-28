@@ -319,6 +319,8 @@ on:
       - 'backend/python/tests/unit/agent_loop_lib/sandbox/live_fakes.py'
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/retrieval/test_record_query_attributes.py'
+      - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
+      - 'backend/python/tests/unit/modules/dashboards/**'
       - 'backend/python/tests/permissions/test_explain.py'
       - 'backend/python/tests/permissions/test_record_index_parity.py'
       - 'backend/python/tests/permissions/test_stamp_graph_stores.py'

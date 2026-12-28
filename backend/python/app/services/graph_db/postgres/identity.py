@@ -539,8 +539,10 @@ class IdentityMixin(PgBase):
         async def read(tx: Tx) -> dict[tuple[str, str], dict]:
             asked = await tx.fetch("""/* pipeshub:graph.get_person_nodes */ SELECT coll, id, doc, lower(doc->>'email') AS email FROM graph.nodes
                 WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND id = ANY($2::text[])""", org, wanted)
-            found = {(r["coll"], r["id"]): _doc(r["doc"]) for r in asked}
-            emails = sorted({r["email"] for r in asked if r["email"]})
+            # A row whose document names another org is nobody here, as on the other stores (a blank orgId is this org's).
+            ours = [(r, d) for r in asked if ((d := _doc(r["doc"])).get(_ORG_FIELD) or org) == org]
+            found = {(r["coll"], r["id"]): d for r, d in ours}
+            emails = sorted({r["email"] for r, _ in ours if r["email"]})
             if not emails:
                 return found
             mates = await _principals_by_email_in(tx, ["users", "person"], emails)
@@ -548,7 +550,8 @@ class IdentityMixin(PgBase):
                 mates = await tx.fetch("""/* pipeshub:graph.get_person_nodes_by_email */ SELECT coll, id AS node_id, doc FROM graph.nodes
                     WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND lower(doc->>'email') = ANY($2::text[])""", org, emails)
             for r in mates:
-                found.setdefault((r["coll"], r["node_id"]), _doc(r["doc"]))
+                if ((d := _doc(r["doc"])).get(_ORG_FIELD) or org) == org:
+                    found.setdefault((r["coll"], r["node_id"]), d)
             return found
 
         # One snapshot for both reads: an email moving between them would join two people into one.
