@@ -313,3 +313,10 @@ def test_every_alert_has_its_runbook_entry() -> None:
     for rule in RULES.values():
         section = rule["annotations"]["description"].split('"')[-2]
         assert f"### {section}" in " ".join(text.split("\n")) or f"### {section}\n" in text, rule["alert"]
+
+
+def test_every_compose_run_of_the_page_replaces_the_entrypoint() -> None:
+    # The service's entrypoint ignores the command it is given and starts the whole application.
+    text = (RULES_FILE.parents[3] / "docs/custom-source-operations.md").read_text()
+    runs = [line for line in text.splitlines() if line.startswith("docker compose run ")]
+    assert runs and all(" --entrypoint python pipeshub-ai -m " in line for line in runs), runs

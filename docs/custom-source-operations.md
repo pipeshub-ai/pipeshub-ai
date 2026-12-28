@@ -24,17 +24,20 @@ source id, counts, bytes and time. They hold no names or e-mail addresses.
 ## Running the commands of this page
 
 The `python -m` commands below run from `/app/python`. `docker exec` starts in `/app`, where they end with `ModuleNotFoundError`.
-In the Docker Compose setup, run them in a one-off container of the same image, with the same environment and network:
+In the Docker Compose setup, run them in a one-off container of the same image, with the same environment and network. Keep
+`--entrypoint python`: without it the service's own entrypoint ignores your command and starts the whole application.
 
 ```bash
-docker compose run --rm --no-deps -u 1000:1000 -w /app/python pipeshub-ai python -m app.connectors.sources.custom_source.restore mark
+docker compose run --rm --no-deps -u 1000:1000 -w /app/python --entrypoint python pipeshub-ai -m app.connectors.sources.custom_source.restore mark
 ```
+
+`mark` prints nothing when it succeeds: check that it ended with exit code 0 (`echo $?`) before you start the services.
 
 The `restore` commands need the graph store and the configuration store running; `--no-deps` starts neither. `busiest` reads
 standard input, so add `-T`:
 
 ```bash
-docker compose run --rm -T --no-deps -u 1000:1000 -w /app/python pipeshub-ai python -m app.connectors.sources.custom_source.busiest < connectors.log
+docker compose run --rm -T --no-deps -u 1000:1000 -w /app/python --entrypoint python pipeshub-ai -m app.connectors.sources.custom_source.busiest < connectors.log
 ```
 
 ## The ten busiest sources
