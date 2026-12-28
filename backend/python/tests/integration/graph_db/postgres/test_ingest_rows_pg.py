@@ -463,6 +463,7 @@ async def test_every_table_with_an_org_id_has_an_erase_path(admin: asyncpg.Conne
 _STATISTICS = ("of another org only", "of a little of the org", "of everything")
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics and storage settings of shared tables
 @pytest.mark.parametrize("statistics", _STATISTICS)
 async def test_a_few_rows_are_found_without_reading_the_org_whatever_the_statistics_say(
     harness: PgHarness, pg_db: KernelDB, admin: asyncpg.Connection, statistics: str,
@@ -543,6 +544,7 @@ async def test_the_erase_page_leaves_sorting_as_it_was_for_the_rest_of_the_trans
         assert await pg_db.run(erased, write=True) == before
 
 
+@pytest.mark.pg_table_lock           # locks a shared table
 @pytest.mark.parametrize("ending", ["the statement fails", "the call is cancelled"])
 async def test_an_erase_page_that_does_not_finish_takes_its_setting_with_it(
     harness: PgHarness, pg_db: KernelDB, ending: str,
