@@ -266,6 +266,35 @@ async def test_a_removal_gives_up_on_a_repository_that_stays_busy(repo, monkeypa
     assert failed.value.reason == "repository_busy" and repo.exists() and _free(_lock_file(repo))
 
 
+async def test_a_removal_waits_for_the_users_lock_only_as_long_as_its_repositorys_wait_has_left(repo, monkeypatch):
+    repo.save_meta(name="x", connectorId="c1")
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.5)
+    real, waits = store.registration_lock, []
+
+    def lock(user_dir, wait, **kwargs):
+        waits.append(wait)
+        return real(user_dir, wait, **kwargs)
+
+    monkeypatch.setattr(store, "registration_lock", lock)
+    with _held(repo.dir / ".repo.lock"), pytest.raises(store.StoreError):
+        await asyncio.wait_for(store.remove_under_registration_lock(repo, repo.destroy, "c1", wait=30), 20)
+    assert waits[0] == 30 and len(waits) > 1 and max(waits[1:]) <= 0.5
+
+
+async def test_a_removal_waits_for_the_stores_lock_with_the_users_lock_free(repo, tmp_path):
+    """The store's lock is shared by every user of the volume: while it is held, the files go and the user's other repositories can register."""
+    repo.save_meta(name="x", connectorId="c1")
+    name = str(repo.dir.relative_to(tmp_path))
+    store.budget.write_summary(tmp_path, {name: 5})
+    with _held(tmp_path / store.budget.STORE_LOCK):
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1"))
+        assert await until(lambda: not repo.dir.exists())
+        async with store.registration_lock(repo.dir.parent, 5):
+            assert not removal.done()
+    assert await asyncio.wait_for(removal, 20) is True
+    assert name not in store.budget.read_summary(tmp_path, lambda _p: 0)
+
+
 async def test_taking_and_leaving_the_lock_leaves_no_descriptor_open(repo, tmp_path):
     for _ in range(3):
         async with store.registration_lock(repo.dir.parent, 1):

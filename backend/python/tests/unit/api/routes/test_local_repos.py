@@ -1371,6 +1371,18 @@ def _signal_at_the_repository_lock(monkeypatch, directory):
     return at_lock
 
 
+def test_a_repository_registered_again_before_the_old_connectors_files_are_removed_starts_empty(world):
+    """Its connector was deleted and the clean-up of the files is still owed: the new connector must not sync what was pushed to the old one."""
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    old = repo.meta()["connectorId"]
+    world.registry.instances.pop(old)
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    assert r.status_code == 201 and r.json()["state"] == "empty" and r.json()["files"] == 0, r.text
+    assert repo.meta()["connectorId"] == r.json()["connectorId"] != old and repo.file_count() == 0
+    assert repo.destroy(old) is False and repo.exists()  # the old connector's clean-up, when it comes, leaves the new one
+
+
 def test_a_delete_that_can_name_no_connector_looks_for_one_only_once_it_holds_the_repository_lock(world, monkeypatch):
     """A leftover's DELETE waits for the repository lock while the key is registered again under it: the look is made under the lock, so it sees
     that registration and leaves it. (A look made before the lock would see the leftover and remove the new repository.)"""

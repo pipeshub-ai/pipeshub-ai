@@ -621,6 +621,14 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         created = instance is None
         if created:  # a repository the limit names whose connector is gone: the connector made for it would be a new one
             await refuse_new_source_with_connection_limit(request)
+        if created and meta.get("connectorId"):
+            # Its connector was deleted and the clean-up has not removed the files yet. They are that connector's: the new one starts empty.
+            try:
+                await store.finish_in_thread(repo.destroy, meta["connectorId"])
+            except store.StoreError as exc:
+                if exc.reason != "remove_failed":
+                    raise
+                raise HTTPException(status_code=500, detail="The files of an earlier registration of this repository could not be removed from the server") from exc
         if created and not repo.exists() and await asyncio.to_thread(repo.user_repos) >= repo.limits["maxReposPerUser"]:
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
                                                          "message": f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first."})

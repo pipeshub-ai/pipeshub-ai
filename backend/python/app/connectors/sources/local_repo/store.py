@@ -584,9 +584,12 @@ async def remove_under_registration_lock(repo: Repo, fn: Callable[..., _T], *arg
         deadline = None
         try:
             while True:
-                async with registration_lock(repo.dir.parent, seconds, make_folder=False):
+                left = seconds if deadline is None else max(0.0, min(seconds, deadline - _monotonic()))
+                async with registration_lock(repo.dir.parent, left, make_folder=False):
                     done = await finish_in_thread(attempt)
                 if done is not None:
+                    if done[0]:  # its bytes, when ``destroy`` found the store's lock busy: waited for with the user's lock released
+                        await finish_in_thread(repo.forget_removed)
                     return done[0]
                 deadline = _monotonic() + LOCK_WAIT_SECONDS if deadline is None else deadline
                 if _monotonic() >= deadline:
@@ -743,10 +746,10 @@ class _RepoLock:
 
 
 @contextlib.contextmanager
-def _store_lock(base: Path) -> Iterator[None]:
+def _store_lock(base: Path, wait: float | None = None) -> Iterator[None]:
     """The store-wide lock for a short section; a wait that runs out is ``repository_busy`` (a 503 the client retries), not an exception of the OS."""
     try:
-        with budget.store_lock(base, LOCK_WAIT_SECONDS):
+        with budget.store_lock(base, LOCK_WAIT_SECONDS if wait is None else wait):
             yield
     except BlockingIOError:
         raise StoreError("repository_busy") from None
@@ -3159,7 +3162,8 @@ class Repo:
                         time.sleep(0.05)
                 else:
                     shutil.rmtree(self.dir)  # still there after the retries: raise what stops it
-                with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(self.dir.parents[2]):
+                # Tried once: the caller can hold its user's registration lock, and every user of the volume shares this one.
+                with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(self.dir.parents[2], 0):
                     budget.forget_repo(self.dir.parents[2], str(self.dir.relative_to(self.dir.parents[2])), _physical_of)
             except FileNotFoundError:
                 return True
