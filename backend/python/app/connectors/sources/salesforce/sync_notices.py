@@ -158,7 +158,17 @@ def fields_needed(sobject: str, fields: list[str]) -> str:
     )
 
 
+FROZEN_USERS_UNREAD = (
+    "Salesforce did not say which of its users are frozen. Until it does, nobody new gets access. People who had access "
+    "keep following what Salesforce lets them read, also those frozen since that list was last read. If this comes "
+    "again, the connected user lacks the Manage Users permission."
+)
+
+
 def unreadable_list(what: str) -> str:
+    """``what``: as ``SalesforceEligibility`` names its lists."""
+    if what == "frozen users":
+        return FROZEN_USERS_UNREAD
     return f"The list of Salesforce {what} could not be read, so the access that depends on it was left as it was."
 
 

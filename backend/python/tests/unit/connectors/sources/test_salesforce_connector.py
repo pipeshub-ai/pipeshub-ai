@@ -61,6 +61,7 @@ from app.connectors.sources.salesforce.connector import (
     _sanitize_soql_ids_batch,
     _ts_in_bounds,
 )
+from app.connectors.sources.salesforce.sync_notices import unreadable_list
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
 from app.models.work_state import StateCategory
@@ -4030,17 +4031,55 @@ class TestSyncPermissionsEdgesHolderChangesDuringTheCrawl:
 
 
 class TestSyncPermissionsEdgesFrozenUnreadable:
+    """Unknown is not empty: an active user may be frozen. Nobody is linked to the connector without that list, so whoever
+    is linked was not when it was last read."""
+
+    @staticmethod
+    def _connector(*linked: str) -> SalesforceConnector:
+        connector = _make_connector()
+        connector._soql_query_paginated = _mock_pages([
+            {"Id": "sf-user-1", "Email": "alice@example.com"}, {"Id": "sf-user-2", "Email": "bo@example.com"},
+        ])
+        connector._eligibility = MagicMock(return_value=MagicMock(frozen_user_ids=AsyncMock(return_value=None)))
+        connector._sync_permissions_for_user = AsyncMock(return_value=[("alice@example.com", "opp-1", "READER", False)])
+        connector._sync_product_readers = AsyncMock()
+        connector.data_entities_processor.get_all_app_users = AsyncMock(
+            return_value=[SimpleNamespace(source_user_id=user_id) for user_id in linked])
+        return connector
 
     @pytest.mark.asyncio
-    async def test_an_unreadable_frozen_list_writes_no_record_permission(self) -> None:
-        """Unknown is not empty: an active but frozen user would be read for and granted. Nothing is written."""
-        connector = _make_connector()
-        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
-        connector._eligibility = MagicMock(return_value=MagicMock(frozen_user_ids=AsyncMock(return_value=None)))
-        connector._sync_permissions_for_user = AsyncMock(return_value=[])
+    async def test_nothing_is_written_while_the_list_was_never_read(self) -> None:
+        connector = self._connector()
+
         await connector._sync_permissions_edges(api_version="59.0")
+
         connector._sync_permissions_for_user.assert_not_awaited()
         connector.data_entities_processor.data_store_provider.transaction.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_access_of_the_people_already_linked_is_still_followed(self) -> None:
+        """A share that ended, a deal with another owner: Salesforce says so, and it is not kept from before."""
+        connector = self._connector("sf-user-1")
+        mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
+        mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
+            [{"externalRecordId": i, "id": f"deal-{i}", "connectorId": "conn-sf-1"} for i in ("opp-1", "opp-2")], [],
+            [{"email": "alice@example.com", "id": "user-1", "orgId": "org-sf-1"},
+             {"email": "bo@example.com", "id": "user-2", "orgId": "org-sf-1"}],
+        ])
+        mock_tx.delete_edges_to = AsyncMock(return_value=1)
+        mock_tx.batch_create_edges = AsyncMock()
+
+        await connector._sync_permissions_edges(api_version="59.0")
+
+        [read] = connector._sync_permissions_for_user.await_args_list
+        assert read.kwargs["user"]["Id"] == "sf-user-1", "bo may be frozen by now"
+        assert {c.args[0] for c in mock_tx.delete_edges_to.await_args_list} == {"deal-opp-1", "deal-opp-2"}
+        written = [edge for c in mock_tx.batch_create_edges.await_args_list for edge in c.args[0]]
+        assert [(edge["from_id"], edge["to_id"]) for edge in written] == [("user-1", "deal-opp-1")]
+
+    def test_the_notice_names_the_permission(self) -> None:
+        assert "Manage Users" in unreadable_list("frozen users")
+        assert "inactive users" in unreadable_list("inactive users")
 
 
 class TestProductReaderGrants:

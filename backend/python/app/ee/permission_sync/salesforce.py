@@ -304,10 +304,19 @@ class SalesforcePermissionsMixin:
         eligibility = self._eligibility(api_version)
         frozen = await eligibility.frozen_user_ids()
         if frozen is None:
-            # Unknown is not empty: a frozen user would be granted. Stored edges stay until a run reads the list.
-            self.logger.warning("Salesforce frozen users unreadable; record permissions are synced next run")
-            return
-        sf_users = [u for u in sf_users if u.get("Id") not in frozen]
+            # Unknown is not empty: a frozen user would be granted. Nobody is linked to the connector without that list, so
+            # the linked people are those who could sign in when it was last read. Only they are read for, and what
+            # anybody lost since still goes. With nobody linked it was never read, and nothing is written.
+            linked = {
+                u.source_user_id
+                for u in await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+            }
+            sf_users = [u for u in sf_users if u.get("Id") in linked]
+            if not sf_users:
+                self.logger.warning("Salesforce frozen users unreadable; record permissions are synced once they are read")
+                return
+        else:
+            sf_users = [u for u in sf_users if u.get("Id") not in frozen]
 
         # 2. Fetch records, record groups, and matching DB users in one transaction
         org_id = self.data_entities_processor.org_id
