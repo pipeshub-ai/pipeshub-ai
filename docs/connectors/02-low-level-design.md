@@ -216,7 +216,10 @@ source shows the field to; `None` when the source does not say), `plain_value` r
 where a list-call item keeps its values, `field_order` is a stable order in which a new field sorts last, and
 `record_audiences` names every class of person who can open a record. `AttributeKit` (`kit.py`) does the rest:
 it keys each field `<connector id>/<field id>` (`<connector id>/<kind>:<field id>` when the `FieldSpec` names a `kind`, for
-a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later), bounds the catalog with a count, takes the first values chunk from the
+a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later). A
+source whose field ids repeat across kinds (a Notion property id is unique only within its data source) sets
+`field_ids_per_kind`: the kit then names each field `kit.field_ref(kind, field id)` in `field_order` and in what
+`record_fields` returns, and refuses a field that names no kind. It bounds the catalog with a count, takes the first values chunk from the
 list call already made, writes it as claims after the upsert, records coverage for every key, and decides visibility
 fail closed (`visibility.py`: open only when the source shows the field to every record audience). An adapter never
 writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to a shared name (`ProposedMapping`) is
