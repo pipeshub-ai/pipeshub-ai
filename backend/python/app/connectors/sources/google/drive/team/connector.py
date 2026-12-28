@@ -607,6 +607,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._drive_sharers_unread: set[str] = set()
         # Shared drives whose record group could not be written this run, so it holds the members of an earlier one.
         self._stale_drives: set[str] = set()
+        # Groups whose members could not be read this run, so the stored ones are those of an earlier run.
+        self._stale_groups: set[str] = set()
         # Per shared drive, this run: its restrictions, and the people and groups that are members.
         self._drive_restrictions: dict[str, dict[str, bool]] = {}
         self._assumed_restrictions: set[str] = set()
@@ -2180,10 +2182,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         for user in self.synced_users:
             key = generate_record_sync_point_key(RecordType.DRIVE.value, "drives", f"{user.source_user_id}_{drive_id}")
             stored = await self.drive_delta_sync_point.read_sync_point(key) or {}
-            await self.drive_delta_sync_point.delete_sync_point(key)
-            # Only a dropped token loses removals; a check still owed from an earlier relist is kept.
+            # Only a dropped token loses removals; a check still owed from an earlier relist is kept. One write, so a
+            # run that stops here leaves the token or the check.
             if stored.get("pageToken") or stored.get(DRIVE_RELISTED):
-                await self.drive_delta_sync_point.update_sync_point(key, {DRIVE_RELISTED: True})
+                await self.drive_delta_sync_point.update_sync_point(
+                    key, {"pageToken": "", FAILED_ITEMS: [], DRIVE_RELISTED: True, **released(stored)})
+            else:
+                await self.drive_delta_sync_point.delete_sync_point(key)
             if reseed:
                 # Cost: one shared-with-me listing per synced user, on a change of the limits, which is rare. Ids
                 # left to retry are dropped: only a whole listing answers for a change of the limits.
@@ -4749,6 +4754,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             file_record.shared_with_me_record_group_ids = shared_with_me_record_group_ids
 
             if in_connector_trash(existing_record):
+                if await self._stale_group_over(file_record, new_permissions):
+                    raise _ItemReadFailed("it waits in the trash until the members of a group that opens it can be read")
                 file_record.rewrite_permissions = True  # not the grants it had when it went
                 is_new, is_updated = True, False
 

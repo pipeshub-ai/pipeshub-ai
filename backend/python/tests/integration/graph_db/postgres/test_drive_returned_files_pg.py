@@ -33,6 +33,7 @@ from tests.integration.graph_permissions.connectors.test_drive_returned_files im
     test_a_my_drive_file_returns_with_its_folder_when_drive_reports_it,
     test_a_my_drive_file_that_returns_is_open_to_whom_its_owner_shares_it_with,
     test_a_removed_file_stays_away_when_the_last_listing_of_the_run_is_behind,
+    test_a_removed_file_waits_while_a_group_that_opens_it_cannot_be_read,
     test_a_removed_file_waits_while_the_members_of_its_drive_are_not_known,
     test_a_return_that_stops_halfway_opens_the_file_to_nobody_more,
     test_a_row_from_before_brings_a_file_back_only_when_drive_has_it,

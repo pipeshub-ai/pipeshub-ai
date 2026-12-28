@@ -583,6 +583,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         """Sync user groups and their members from Google Workspace Admin API."""
         if await self._copies_no_source_access():
             return
+        self._stale_groups = set()
         try:
             if not self.admin_data_source:
                 self.logger.error("Admin data source not initialized. Call init() first.")
@@ -614,6 +615,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                             total_groups_processed += 1
                         except Exception as e:
                             # The group keeps its stored members, and the run is not a complete read.
+                            self._stale_groups.add(str(group.get("email")).lower())
                             self._sync_ledger.note_incomplete()
                             self.logger.error(
                                 f"Error processing group {group.get('id', 'unknown')}: {error_text(e)}",
@@ -665,8 +667,44 @@ class GoogleDriveWorkspacePermissionsMixin:
                 continue
             self.logger.debug(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
             await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
+        self._stale_groups.update((g.source_user_group_id or "").lower() for g in kept)
         # A kept group was not rewritten this run, so the full sync's unlink would otherwise drop its members.
         self.data_entities_processor.note_kept_user_groups(self.connector_id, kept)
+
+    async def _stale_group_over(self, record: Record, grants: list[Permission]) -> bool:
+        """Whether a group would open this record with members stored in an earlier run: one of these grants, or one on
+        its folder, a folder above it or its drive when it inherits. A folder or drive that is not stored, or a failed read, raises: nobody knows who that lets in."""
+        if not self._stale_groups:
+            return False
+        processor, over = self.data_entities_processor, []
+
+        async def look(node_id: str, collection: str) -> None:
+            over.extend(await processor.get_groups_with_permission_to_node(node_id, collection, raise_on_error=True))
+
+        named = {p.external_id.lower(): p.external_id for p in grants if p.entity_type == EntityType.GROUP and p.external_id}
+        above, seen = record.parent_external_record_id if record.inherit_permissions else None, set()
+        while above and above not in seen:
+            seen.add(above)
+            folder = await processor.get_record_by_external_id(self.connector_id, above, raise_on_error=True)
+            if folder is None:
+                raise RuntimeError(f"Folder {above} is not stored, so who it lets in is not known")
+            await look(folder.id, CollectionNames.RECORDS.value)
+            above = folder.parent_external_record_id
+        if record.inherit_permissions and (drive_id := record.external_record_group_id):
+            drive = await processor.get_record_group_by_external_id(self.connector_id, drive_id)
+            if drive is None:
+                raise RuntimeError(f"Drive {drive_id} is not stored, so who it lets in is not known")
+            await look(drive.id, CollectionNames.RECORD_GROUPS.value)
+        stored = {(g.source_user_group_id or "").lower(): g.id for g in over}
+        for group in (named.keys() | stored.keys()) & self._stale_groups:
+            if group not in stored:
+                node = await processor.get_user_group_by_external_id(self.connector_id, named[group], raise_on_error=True)
+                stored[group] = node.id if node else None
+            if stored[group] and await processor.get_users_with_permission_to_node(
+                stored[group], CollectionNames.GROUPS.value, raise_on_error=True
+            ):
+                return True
+        return False
 
     async def _unlisted_group_state(self, group_id: str) -> str:
         """What the directory says of a group missing from the listing: "gone" only when members.list and
@@ -1899,6 +1937,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         """Read each item `_owe_place` listed as somebody who is shown its folder, and file it there. It leaves the list
         when it is filed or gone, or when somebody was asked and nobody is shown it. With nobody to ask it stays, also in
         later runs: what bounds the list is that its drive is listed again in full."""
+        if await self._copies_no_source_access():
+            return  # nothing would be written
         owed, whole = await self._owed_places()
         listed: set[str] = set()
         for drive_id in sorted(whole):
@@ -1920,6 +1960,8 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         for start in range(0, len(items), OWED_PLACES_AT_A_TIME):
             await asyncio.gather(*(place(file_id) for file_id in items[start:start + OWED_PLACES_AT_A_TIME]))
+        if await self._copies_no_source_access():
+            done -= set(items)  # the licence ended meanwhile, so what they were given may not be written
         if done or listed:
             async with self._places_owed_lock:  # what was listed meanwhile, or listed anew, stays
                 now, whole = await self._owed_places()

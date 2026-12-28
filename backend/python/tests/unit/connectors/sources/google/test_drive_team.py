@@ -2664,6 +2664,19 @@ class TestForeignSharedDrive:
         owed = json.loads((await connector.drive_delta_sync_point.read_sync_point("drive_places_owed"))["items"])
         assert owed == {"file-1": ["own-drive", "bob@example.com"], "file-2": ["own-drive"]}
 
+    @pytest.mark.parametrize("ends", ["before", "meanwhile"])
+    async def test_an_item_to_file_stays_listed_while_no_access_is_written(self, connector, ends) -> None:
+        self._hidden_from_one(connector, {"amy@example.com": ["folder-F"]})
+        await connector._owe_place("file-1", "own-drive", [])
+        connector._place_owed_item = AsyncMock(return_value=True)
+        connector._copies_no_source_access = AsyncMock(side_effect=[ends == "before", True])
+        await connector._place_owed_items()
+        assert connector._place_owed_item.await_count == (ends == "meanwhile")
+        connector._copies_no_source_access = AsyncMock(return_value=False)
+        await connector._place_owed_items()
+        assert json.loads((await connector.drive_delta_sync_point.read_sync_point("drive_places_owed"))["items"]) == {}
+        assert connector._place_owed_item.await_count == 1 + (ends == "meanwhile")
+
     async def test_past_the_cap_the_drive_of_owed_items_is_listed_again_in_full(self, connector) -> None:
         """Ten thousand items cost no more than the cap: one small write each up to it, and none after it."""
         self._hidden_from_one(connector, {"amy@example.com": ["folder-F"], "bob@example.com": ["folder-F"]})

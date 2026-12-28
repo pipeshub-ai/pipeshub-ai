@@ -954,6 +954,44 @@ async def test_a_removed_file_waits_while_the_members_of_its_drive_are_not_known
     assert await sim.opens(ALICE, "f0") and not await sim.opens(BOB, "f0")
 
 
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+@pytest.mark.parametrize("unread", ["no answer for now", "refused", "left out of the listing"])
+@pytest.mark.parametrize("on", ["the drive", "its folder", "the file", "a My Drive file", "nothing of the file"])
+async def test_a_removed_file_waits_while_a_group_that_opens_it_cannot_be_read(sim: Sim, on: str, unread: str, then: str) -> None:
+    """The group's stored members are those of an earlier run; Bob has left it since, Carol has not. A group that opens
+    nothing of the file holds nothing up."""
+    world, team = sim.world, "team@example.com"
+    world.add_group(team, [BOB, CAROL])
+    share = {"id": "p-team", "type": "group", "role": "reader", "emailAddress": team}
+    own(sim, {ALICE: "organizer", **({team: "reader"} if on == "the drive" else {})}, files=1)
+    world.folder("dir", "Folder", parent=OWN, perms=[share] if on == "its folder" else [])
+    mine = {"parent": "root-alice", "owner": ALICE} if on == "a My Drive file" else {"parent": "dir"}
+    world.add_item("x", "x.txt", perms=[share] if on in ("the file", "a My Drive file") else [], **mine)
+    world.add_item("other", "other.txt", parent=OWN, perms=[share] if on == "nothing of the file" else [])
+    await sim.sync()
+    grouped = on != "nothing of the file"
+    assert await sim.opens(BOB, "x") is grouped and await sim.wrong() == []
+    world.trash("x")
+    await sim.sync()
+    assert not any([await sim.opens(p, "x") for p in PEOPLE])
+
+    world.groups[team]["members"].remove(BOB)
+    members = f"/admin/directory/v1/groups/{team}/members"
+    sim.http.fail("GET", members, *((403, "forbidden") if unread == "refused" else (503, "backendError")))
+    if unread == "left out of the listing":
+        sim.http.route("GET", "/admin/directory/v1/groups", lambda _: {"groups": []})
+    world._mutate("x", lambda: world._bump("x", trashed=False))
+    for _ in range(2):
+        await run(sim, then)
+        assert not await sim.opens(BOB, "x")
+        assert await sim.opens(ALICE, "x") is not grouped
+    sim.http.clear_faults()
+    sim.http.route("GET", "/admin/directory/v1/groups", world._admin_groups)
+    await sim.sync()
+    assert await sim.wrong(["x"]) == [] and await sim.opens(ALICE, "x")
+    assert await sim.opens(CAROL, "x") is grouped and not await sim.opens(BOB, "x")
+
+
 async def _named_by_a_row_from_before(sim: Sim, asked: str) -> None:
     """A listing still has the file our trash holds; Drive is asked for it by id."""
     world = sim.world

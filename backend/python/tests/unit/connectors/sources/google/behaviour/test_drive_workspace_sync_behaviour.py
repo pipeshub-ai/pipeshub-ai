@@ -4051,6 +4051,29 @@ async def test_a_second_relist_keeps_the_unseen_item_check_the_first_one_owes(ws
     assert (_drive_point(ws, ALICE, "sd-1") or {}).get(DRIVE_RELISTED), "the check is still owed"
 
 
+async def test_a_relist_that_stops_halfway_loses_no_removal(ws: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whichever of its writes the run stops after, the token or the check of what is missing is still there."""
+    from app.connectors.sources.google.drive.team.connector import DRIVE_RELISTED
+
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1")
+    await ws.sync()
+    points = ws.connector.drive_delta_sync_point
+    for name in ("delete_sync_point", "update_sync_point"):
+        write = getattr(points, name)
+
+        async def stops(*args: object, _write: object = write) -> None:
+            await _write(*args)
+            raise RuntimeError("the process ends here")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(points, name, stops)
+            with contextlib.suppress(RuntimeError):
+                await ws.connector._read_drive_again("sd-1", reseed=False)
+        point = _drive_point(ws, ALICE, "sd-1") or {}
+        assert point.get("pageToken") or point.get(DRIVE_RELISTED), name
+
+
 async def test_an_undecided_unseen_item_after_a_relist_is_kept_to_check_again(ws: Workspace) -> None:
     from app.connectors.sources.google.drive.team.connector import _Settled
 
