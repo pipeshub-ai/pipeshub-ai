@@ -77,6 +77,7 @@ const MONGO: Record<string, string> = {
   'src/scripts/docstore-migrate/online.ts writeMarker': "nothing: the store move's own records",
   'src/scripts/docstore-migrate/online.ts catchUp': "nothing: the store move's own records",
   'src/scripts/docstore-migrate/online.ts cutoverSteps': "nothing: the store move's own records",
+  'src/scripts/docstore-migrate/reverse.ts noteOldChangesSettled': 'nothing: marks activity entries, of organisations without a custom source',
   'src/scripts/docstore-migrate/reverse.ts reverseIds': 'the store move back: copies the hold as it is',
   'src/scripts/docstore-migrate/reverse.ts reverseCollection': 'the store move back: copies the hold as it is',
 };
