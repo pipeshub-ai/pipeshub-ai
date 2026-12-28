@@ -195,15 +195,16 @@ export class OAuthProviderController {
         scope !== ''
           ? this.scopeValidatorService.parseScopes(scope)
           : [...app.allowedScopes];
-      // Nothing to offer: refused here, since a consent page with no scope could neither approve nor deny.
-      if (scope === '' && requestedScopes.length === 0) {
-        throw new InvalidScopeError('The app is not allowed any scope');
-      }
       const { granted, notGranted } =
         this.scopeValidatorService.resolveGrantedScopes(
           requestedScopes,
           app.allowedScopes,
         );
+      // Nothing to offer (the app may hold no scope, or only retired ones): refused here, since a consent page with
+      // no scope could neither approve nor deny.
+      if (granted.length === 0) {
+        throw new InvalidScopeError('The app is not allowed any scope');
+      }
 
       // RFC 9700: PKCE is REQUIRED for public clients
       if (!app.isConfidential && !query.code_challenge) {

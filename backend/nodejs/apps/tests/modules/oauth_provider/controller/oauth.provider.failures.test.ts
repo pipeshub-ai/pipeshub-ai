@@ -105,7 +105,7 @@ describe('OAuthProviderController failures', function () {
       {} as never,
       {
         parseScopes: sinon.stub().returns([]),
-        resolveGrantedScopes: sinon.stub().returns({ granted: [], notGranted: [] }),
+        resolveGrantedScopes: sinon.stub().returns({ granted: ['kb:read'], notGranted: [] }),
       } as never,
       dcr as never,
       device as never,
