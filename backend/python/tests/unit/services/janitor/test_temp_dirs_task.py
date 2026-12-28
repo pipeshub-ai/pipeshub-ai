@@ -5,13 +5,16 @@ from __future__ import annotations
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app import edition_services
 from app.services.janitor import registry, temp_dirs
-from app.services.janitor.settings import RetentionSettings
+from app.services.janitor.settings import JanitorNotSetUpError, RetentionSettings
 from app.services.janitor.state import AttemptLedger, TaskState
 from app.services.janitor.task import JanitorContext, JanitorTask
 from app.services.janitor.temp_dirs import TempDirsTask, startup_temp_sweep
 from app.utils.temp_sweep import SweepResult
+from tests.support.log_capture import logged_line
 
 log = logging.getLogger("test-temp-dirs")
 
@@ -68,6 +71,26 @@ async def test_startup_sweep_uses_the_defaults_when_the_settings_cannot_be_read(
 
     assert await startup_temp_sweep(MagicMock(), log) == SweepResult()
     assert seen == [(24 * 3600.0, True)]
+
+
+@pytest.mark.parametrize(
+    ("error", "level"),
+    [(JanitorNotSetUpError("no organisation exists yet"), logging.INFO), (RuntimeError("kv down"), logging.WARNING)],
+)
+async def test_startup_sweep_warns_about_unread_settings_only_after_setup(monkeypatch, caplog, error, level) -> None:
+    sweep = MagicMock(return_value=SweepResult())
+    monkeypatch.setattr(temp_dirs, "sweep_temp_root", sweep)
+    monkeypatch.setattr(edition_services, "janitor_settings_config", AsyncMock(side_effect=error))
+    monkeypatch.delenv("DATA_RETENTION_TEMP_DIR_MAX_AGE_SECONDS", raising=False)
+    monkeypatch.delenv("JANITOR_TEMP_DIRS_DRY_RUN", raising=False)
+
+    with caplog.at_level(logging.INFO, logger=log.name):
+        assert await startup_temp_sweep(MagicMock(), log) == SweepResult()
+
+    records = [r for r in caplog.records if r.name == log.name]
+    assert len(records) == 1
+    logged_line(records, level, "Temp sweep at startup uses the default window")
+    sweep.assert_called_once_with(24 * 3600.0, dry_run=True)
 
 
 async def test_startup_sweep_honours_the_task_switches(monkeypatch) -> None:

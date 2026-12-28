@@ -135,7 +135,7 @@ class DockerEnv(MCPRunnerContractEnv):
         self._clock = clock
         self.image = image
         self._floor = floor
-        self.egress = (RunnerEgressHost(LISTED, upstream=listed_upstream),) if listed_upstream else ()
+        self.egress = (RunnerEgressHost(LISTED, (80,), upstream=listed_upstream),) if listed_upstream else ()
 
     @override
     async def received_secret(self, rpc: LineRpc) -> str:
@@ -418,7 +418,7 @@ async def test_md4_egress_is_denied_except_a_listed_host_through_the_proxy(
         command="python3",
         args=(SERVER_PATH,),
         env_names=frozenset({SECRET_NAME}),
-        egress=(RunnerEgressHost(LISTED, upstream=upstream),),
+        egress=(RunnerEgressHost(LISTED, (80,), upstream=upstream),),
     )
     req = request(env, server_id="srv-egress", spec=spec)
     rpc = await session(egress_runner, req)

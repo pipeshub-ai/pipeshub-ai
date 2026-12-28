@@ -111,8 +111,9 @@ class MCPServerTemplate(MCPCamelModel):
     args: list[str] = Field(default_factory=list)
     required_env: list[str] = Field(default_factory=list)
     optional_env: list[str] = Field(default_factory=list)
-    # The hosts the program calls, which its MCP runner may reach (`host` or `host:port`). Not part of the dumped
-    # entry: the release catalog's digests name what a server runs and how it signs in.
+    # The hosts the program calls, which its MCP runner may reach (`host` or `host:port` over https,
+    # `http://host[:port]` for plain http). Not part of the dumped entry: the release catalog's digests name what a
+    # server runs and how it signs in.
     egress_hosts: list[str] = Field(default_factory=list, exclude=True)
 
     # SSE / Streamable HTTP
@@ -198,7 +199,8 @@ class MCPServerInstanceConfig(MCPCamelModel):
     args: list[Annotated[str, Field(max_length=2048)]] = Field(default_factory=list, max_length=64)
     # Custom STDIO only — catalog templates supply required_env from the template.
     required_env: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=64)
-    # Custom STDIO only: the hosts its program calls, which its MCP runner may reach (`host` or `host:port`).
+    # Custom STDIO only: the hosts its program calls, which its MCP runner may reach (`host` or `host:port` over
+    # https, `http://host[:port]` for plain http).
     egress_hosts: list[Annotated[str, Field(max_length=261)]] = Field(default_factory=list, max_length=MAX_EGRESS_HOSTS)
 
     # SSE / Streamable HTTP

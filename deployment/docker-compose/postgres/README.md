@@ -30,7 +30,7 @@ Start order: `postgres` healthy, `pgbouncer` healthy, `pipeshub-migrate` exits 0
 
 ### Documents and graph on PostgreSQL, with Redis and Qdrant (`docker-compose.postgres-graph.yml`)
 
-Layered after the document-store override, it puts the graph in PostgreSQL too (`DATA_STORE=postgres`) and removes the MongoDB, Neo4j and ArangoDB services from the project, so no profile selection starts them. Redis stays the broker, key-value store and cache, and Qdrant the vector store. For a **new** install; it copies no data:
+Layered after the document-store override, it puts the graph in PostgreSQL too (`DATA_STORE=postgres`) and removes the MongoDB, Neo4j and ArangoDB services from the project, so no profile selection starts them. Redis stays the broker, key-value store and cache, and Qdrant the vector store. `./install.sh` picks these two files for a new install built from source (`--build`), unless it is eval, the project already has MongoDB or graph data volumes, or `PIPESHUB_STORES=classic` is set (see `ADVANCED_DEPLOYMENT.md`, "Deployment types"). For a **new** install; it copies no data. By hand:
 
 ```bash
 cd deployment/docker-compose
