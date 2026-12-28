@@ -8326,6 +8326,7 @@
     "requireScopes",
     "validateRequest",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "<anonymous>"
    ]
@@ -8349,6 +8350,7 @@
     "guard",
     "requireScopes",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "validateRequest",
     "<anonymous>"
@@ -8371,6 +8373,7 @@
     "authenticate",
     "requireScopes",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "<anonymous>",
     "guard",
@@ -8463,6 +8466,15 @@
    "path": "/api/v1/users/internal/admin-users",
    "middleware": [
     "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/invite-readiness",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "embeddingGate"
    ]
   },
   {

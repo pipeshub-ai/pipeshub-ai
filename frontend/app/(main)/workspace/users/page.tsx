@@ -604,10 +604,11 @@ function UsersPageContent() {
   }, [selectedUsersList, reportBulkResult, refreshCurrentView]);
 
   const handleBulkResendInvite = useCallback(async () => {
-    // Asked once for the whole batch, so each person is not refused with the same card.
-    if (!(await UsersApi.isInviteReady())) return;
+    // The batch and the list it came from are fixed now: the readiness answer may come after the page changed.
     const batch = selectedUsersList;
     const startedOn = currentBulkListView();
+    // Asked once for the whole batch, so each person is not refused with the same card.
+    if (!(await UsersApi.isInviteReady())) return;
     const result = await UsersApi.bulkResendInvites(batch.map((u) => u.userId));
     reportBulkResult(batch, startedOn, result, {
       success: 'workspace.users.bulk.resendSuccess',
