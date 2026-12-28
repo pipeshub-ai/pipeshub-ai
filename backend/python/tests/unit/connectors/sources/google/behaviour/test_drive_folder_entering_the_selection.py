@@ -206,6 +206,45 @@ async def test_an_outage_or_a_rate_limit_never_ends_the_waiting(
     assert drive.stored("f") == [True] and not drive.harness.incomplete
 
 
+@pytest.mark.parametrize(("status", "reason"), [(503, "backendError"), (403, "userRateLimitExceeded")])
+async def test_refusals_with_other_failures_between_them_are_not_in_a_row(
+    selection: Callable[..., Selection], status: int, reason: str,
+) -> None:
+    drive = selection("f", "g")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    for run in range(16):
+        drive.http.clear_faults()
+        drive.http.fail("GET", "/drive/v3/files/f", *((status, reason) if run % 2 else (403, "insufficientFilePermissions")))
+        await drive.harness.sync()
+        assert drive.harness.incomplete and drive.stored("f") == [False], run
+    drive.http.clear_faults()
+    await drive.harness.sync()
+    assert drive.stored("f") == [True] and not drive.harness.incomplete
+
+
+@pytest.mark.parametrize("selection", [h for h in HOMES if h != "Workspace, My Drive"], indirect=True)
+async def test_a_file_that_could_not_be_read_is_read_again_after_a_later_write_failed(
+    selection: Callable[..., Selection],
+) -> None:
+    """The folder is stored by then, so its contents are not listed again."""
+    drive = selection("f", "g", "h")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    drive.http.fail("GET", "/drive/v3/files/f", 503, "backendError")
+    workspace = isinstance(drive.harness, Workspace)      # there the last batch fails, here one within the page
+    drive.harness.connector.batch_size = 2 if workspace else 1
+    drive.harness.records.fail_writes_for.add("h" if workspace else "g")
+    with contextlib.suppress(Exception):
+        await drive.harness.sync()
+    assert drive.stored("box", "f", "h") == [True, False, False]
+    drive.harness.records.fail_writes_for.clear()
+    drive.http.clear_faults()
+    await drive.harness.sync()
+    await drive.harness.sync()
+    assert drive.stored("f") == [True]
+
+
 @pytest.mark.parametrize("reason", ["insufficientFilePermissions", "someNewReason"])
 async def test_a_listed_file_drive_refuses_once_comes_with_the_next_sync(
     selection: Callable[..., Selection], reason: str,

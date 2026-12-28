@@ -969,9 +969,9 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 files.append(item)
         await self._consume_files(files, user_id, user_email, drive_id)
         for entry in waiting[:MAX_CHILDREN_READ_AGAIN]:
-            if entry not in self._unread_children:
+            if entry not in self._refused_children:  # read, or failed otherwise: the refusals are not in a row
                 refused.clear(entry)
-            elif entry in self._refused_children and refused.record_failure(entry) >= MAX_UNRECOGNISED_403_RUNS:
+            elif refused.record_failure(entry) >= MAX_UNRECOGNISED_403_RUNS:
                 refused.clear(entry)
                 self._unread_children.discard(entry)
                 self.logger.warning(
@@ -1338,7 +1338,11 @@ class GoogleDriveIndividualConnector(BaseConnector):
             # Incremental sync: sync point exists
             self.logger.info("🔄 Starting incremental sync for Google Drive")
             await self._read_children_again(sync_point_key, user_id, user_email, drive_id)
-            await self._perform_incremental_sync(sync_point_key, org_id, user_id, user_email, page_token, drive_id)
+            try:
+                await self._perform_incremental_sync(sync_point_key, org_id, user_id, user_email, page_token, drive_id)
+            except Exception:
+                await self._keep_unread_children(sync_point_key)
+                raise
 
         # Backfill placeholder ancestors that out-of-scope sync filters left unreconciled.
         await self._sweep_placeholder_records(user_id, user_email, drive_id)
@@ -2279,9 +2283,13 @@ class GoogleDriveIndividualConnector(BaseConnector):
             await self._full_sync_shared_drive(drive_id, sync_key, user_id, user_email)
         else:
             await self._read_children_again(sync_key, user_id, user_email, drive_id)
-            await self._incremental_sync_shared_drive(
-                drive_id, sync_key, page_token, user_id, user_email
-            )
+            try:
+                await self._incremental_sync_shared_drive(
+                    drive_id, sync_key, page_token, user_id, user_email
+                )
+            except Exception:
+                await self._keep_unread_children(sync_key)
+                raise
         await self._sweep_placeholder_records(user_id, user_email, drive_id)
 
     async def _full_sync_shared_drive(

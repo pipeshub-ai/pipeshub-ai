@@ -7,7 +7,7 @@ import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from google_behaviour_fakes import ApiRequest
+from google_behaviour_fakes import ApiRequest, google_error
 from googleapiclient.errors import HttpError
 from test_drive_workspace_sync_behaviour import (  # noqa: F401
     ALICE,
@@ -588,6 +588,41 @@ async def test_an_item_an_old_list_took_out_of_its_drive_is_filed_back_once_its_
     await ws.connector._place_owed_items()
     assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
     assert json.loads(ws.sync_points.value("drive_places_owed")["items"]) == {}
+
+
+@pytest.mark.parametrize("then", ["shown to him again", "deleted"])
+@pytest.mark.parametrize("read", ["refused", "in another drive"])
+async def test_an_item_that_could_not_be_filed_back_stays_listed_until_drive_answers(
+    drives: Workspace, read: str, then: str,
+) -> None:
+    """Bob is shown its folder, and the read that would file it there says otherwise."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"] = {BOB: "organizer"}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == BOB)
+    await _met(ws, ALICE, {**ws.world._for_viewer(ws.world.files["f"], BOB), "driveId": "sd-2", "parents": ["sd-2"]})
+    ws.http.clear_faults()
+    contradicts, answers = True, ws.world._files_get
+
+    def second_read(request: ApiRequest) -> object:
+        found = answers(request)
+        if not contradicts or request.identity != BOB or request.query.get("fields") == "driveId,parents":
+            return found
+        return google_error(403, "insufficientFilePermissions") if read == "refused" else {
+            **found, "driveId": "sd-3", "parents": ["sd-3"]}
+
+    ws.http.route("GET", "/drive/v3/files/f", second_read)
+    await ws.connector._place_owed_items()
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+    assert "f" in json.loads(ws.sync_points.value("drive_places_owed")["items"])
+    contradicts = False
+    if then == "deleted":
+        ws.world.delete("f")
+    await ws.connector._place_owed_items()
+    assert json.loads(ws.sync_points.value("drive_places_owed")["items"]) == {}
+    if then != "deleted":
+        assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
 
 
 @pytest.mark.parametrize(("before", "after"), [("one", "two"), ("sd-1", "two"), ("one", "sd-1")])

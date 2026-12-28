@@ -2145,9 +2145,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         refused.clear(file_id)
                     continue
                 reasons = ", ".join(sorted(drive_error_reasons(e))) or "no reason given"
-                if (
+                if refused is not None and not (is_permission_denied_403(e) or is_unrecognised_403(e)):
+                    refused.clear(file_id)  # failed otherwise: the refusals are not in a row
+                elif (
                     refused is not None
-                    and (is_permission_denied_403(e) or is_unrecognised_403(e))
                     and refused.record_failure(file_id) >= MAX_UNRECOGNISED_403_RUNS
                     and not await self._holds(file_id)
                 ):
@@ -7251,9 +7252,21 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                         break
 
                             # Process remaining records
-                            batch_records, batch_count = await self._process_remaining_batch_records(
-                                batch_records, f"drive '{drive_name}' for user {user.source_user_id}"
-                            )
+                            try:
+                                batch_records, batch_count = await self._process_remaining_batch_records(
+                                    batch_records, f"drive '{drive_name}' for user {user.source_user_id}"
+                                )
+                            except Exception:
+                                # The feed is read again, but a folder stored by now is not listed again.
+                                carried, rest = await self._failed_ids_to_carry(
+                                    user, {*retry, *(drive_failed & self._unread_children)}, relisted=False,
+                                    drive_id=drive_id,
+                                )
+                                if carried:
+                                    await self.drive_delta_sync_point.update_sync_point(
+                                        sync_point_key, {FAILED_ITEMS: carried})
+                                await self._trim_feed_queue(user, rest, drive_id)
+                                raise
 
                             # Update sync point with latest page token, unless a change on it
                             # could not be stored: then the feed is read again from where it was. Items read

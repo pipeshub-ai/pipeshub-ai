@@ -2310,7 +2310,9 @@ class GoogleDriveWorkspacePermissionsMixin:
         for email in members:
             shown, _ = await self._ask_or_failure(file_id, was_in, [email])
             if not isinstance(shown, _NoFolder):
-                return await self._place_as_manager(record, was_in, email, self._manager_sources[email]) or None
+                # Shown there just now: if this read says otherwise, the next run asks again.
+                return await self._place_as_manager(
+                    record, was_in, email, self._manager_sources[email], unshown=False) or None
             unknown = unknown or shown is not _NoFolder.NOT_SHOWN
         return None if unknown else False
 
@@ -2664,17 +2666,20 @@ class GoogleDriveWorkspacePermissionsMixin:
         return source, at_root
 
     async def _place_as_manager(
-        self, record: Record, drive_id: str, manager: str, source: GoogleDriveDataSource
+        self, record: Record, drive_id: str, manager: str, source: GoogleDriveDataSource, *, unshown: bool = True
     ) -> bool:
         """Read one item as the Manager and store it where they see it; whether that needs no other try. One the
-        Manager cannot open, or that left the drive, stays as it is, inheriting nothing. One that is outside the selected
-        folders now goes, as its feed would have removed it had its folder been known; a folder above them stays."""
+        Manager cannot open, or that left the drive, stays as it is, inheriting nothing, and the
+        answer is ``unshown``. One that is outside the selected folders now goes, as its feed would have removed it had
+        its folder been known; a folder above them stays."""
         try:
             metadata = await source.files_get(
                 fileId=record.external_record_id, supportsAllDrives=True, fields=DRIVE_WORKSPACE_FILE_GET_FIELDS
             )
-            if metadata.get("driveId") != drive_id or not metadata.get("parents") or metadata.get("trashed"):
+            if metadata.get("trashed"):
                 return True
+            if metadata.get("driveId") != drive_id or not metadata.get("parents"):
+                return unshown
             selected = not self._folder_seed_ids or pass_folder_filter(metadata, self._tracked_folder_ids) or (
                 await self._is_below_a_selected_folder(metadata["parents"][0], drive_id, source))
             if not selected:
@@ -2695,7 +2700,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 await self._handle_record_updates(update)
         except HttpError as e:
             if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
-                return True
+                return unshown
             self.logger.warning(f"Item {record.external_record_id} could not be placed ({_failure_summary(e)}); next run")
             return False
         except Exception as e:
