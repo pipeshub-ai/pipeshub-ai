@@ -44,6 +44,7 @@ from app.connectors.core.attributes.kit import (
     AttributeKit,
     NotAList,
     NotObjects,
+    finish_despite_cancel,
     read_definitions,
     source_field_id,
 )
@@ -1527,8 +1528,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 if not self._attribute_fields_settled:
                     # Stopped before the field list was read and registered: Jira may have restricted a field since, and
                     # the values stored issues hold for it would keep reaching their readers under the old visibility.
-                    # Shielded: a stop is the usual way here, and a second cancel must not leave the scope half done.
-                    await asyncio.shield(self._restrict_unconfirmed_attribute_fields())
+                    # Awaited to its end even through a second cancel: it must finish before the lease is released.
+                    await finish_despite_cancel(self._restrict_unconfirmed_attribute_fields())
             finally:
                 await self._stop_values_passes()
                 self._app_roles_mapping = None

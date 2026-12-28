@@ -313,7 +313,7 @@ async def test_a_run_cancelled_inside_the_field_list_pass_restricts_every_stored
 
 
 @pytest.mark.asyncio
-async def test_a_second_cancel_during_the_finally_restrict_neither_stops_it_nor_skips_the_cleanup() -> None:
+async def test_repeated_cancels_during_the_finally_restrict_wait_for_it_and_skip_no_cleanup() -> None:
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
     before = await _stored(connector)
@@ -332,10 +332,15 @@ async def test_a_second_cancel_during_the_finally_restrict_neither_stops_it_nor_
     connector._stop_values_passes = AsyncMock()
     run = asyncio.ensure_future(connector.run_sync())
     await asyncio.wait_for(entered.wait(), timeout=5)
-    run.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await run
-    connector._stop_values_passes.assert_awaited_once()
+    for _ in range(3):
+        run.cancel()
+        await asyncio.sleep(0.01)
+    # The runner releases the lease once run_sync ends: until the restriction ended, the run must not have.
+    assert not run.done()
+    connector._stop_values_passes.assert_not_awaited()
     release.set()
-    await asyncio.wait_for(restricted.wait(), timeout=5)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run, timeout=5)
+    assert restricted.is_set()
+    connector._stop_values_passes.assert_awaited_once()
     assert _unconfirmed(await _stored(connector), before)

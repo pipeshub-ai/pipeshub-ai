@@ -131,6 +131,11 @@ class CatalogWriteConflict(RuntimeError):
     """Other writers kept winning the pointer swap."""
 
 
+#: ``load_scope_generation``'s generation for a scope no v2 save wrote (generation ids are never empty): a save
+#: ``only_over`` it is made only while the scope still has no pointer.
+NO_GENERATION = ""
+
+
 class CatalogScopeMoved(RuntimeError):
     """A save made only over the generation its caller loaded found the scope pointing at another one: a later save
     published since, and what the caller built from the older generation must not replace it."""
@@ -319,11 +324,15 @@ class GenerationalCatalogStore:
     async def load_scope(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
         return await self._load_scope_from(org_id, scope, await self._pointer(org_id, scope))
 
-    async def load_scope_generation(self, org_id: str, scope: str) -> tuple[tuple[AttributeDefinition, ...], str | None]:
-        """``load_scope`` and the generation it was read from (None for a scope no v2 save wrote): what a caller passes
-        to ``save_scope(only_over=...)`` so its save cannot replace a generation published after this read."""
-        loaded, pointer = await self._load_scope_with_pointer(org_id, scope, await self._pointer(org_id, scope))
-        return loaded, None if pointer is None else pointer["gen"]
+    async def load_scope_generation(self, org_id: str, scope: str) -> tuple[tuple[AttributeDefinition, ...], str]:
+        """The scope as readers see it and the generation it was read from: what a caller passes to
+        ``save_scope(only_over=...)`` so its save cannot replace a generation published after this read. A scope no v2
+        save wrote is read from v1, as ``load_scopes`` and ``load_by_scope`` read it, with ``NO_GENERATION``."""
+        pointer = await self._pointer(org_id, scope)
+        if pointer is None:
+            return tuple(await self._load_v1_scope(org_id, scope)), NO_GENERATION
+        loaded, read_from = await self._load_scope_with_pointer(org_id, scope, pointer)
+        return loaded, NO_GENERATION if read_from is None else read_from["gen"]
 
     async def stored_chunks(self, org_id: str, scope: str) -> dict[str, int]:
         """Each key's values chunk in the generation the scope's pointer names; empty for a scope no v2 save wrote. Read
@@ -412,7 +421,8 @@ class GenerationalCatalogStore:
         ``keys.MAX_KEY_CHARS`` is left out and counted, as source data the grammar cannot hold; any other malformed key
         raises ``InvalidAttribute``. Raises ``StoreWriteFailed`` when a page is not saved and ``CatalogWriteConflict``
         when other writers keep winning the swap or the seal's mark. With ``only_over`` (a generation from
-        ``load_scope_generation``), the save is made only while the pointer still names that generation, checked in the same compare-and-set as the swap, and raises ``CatalogScopeMoved`` otherwise."""
+        ``load_scope_generation``), the save is made only while the pointer still names that generation (or, for
+        ``NO_GENERATION``, while the scope still has none; that first save seals v1 as any first save does), checked in the same compare-and-set as the swap, and raises ``CatalogScopeMoved`` otherwise."""
         kept = self._admitted(org_id, scope, definitions)
         rows = sorted((definition_to_row(d) for d in kept), key=lambda r: str(r["key"]))
         if len({r["key"] for r in rows}) != len(rows):
@@ -423,7 +433,7 @@ class GenerationalCatalogStore:
         seal = self._v1_dir(org_id, scope) + V1_SEAL
         for attempt in range(MAX_CAS_RETRIES):
             pointer = await self._pointer(org_id, scope)
-            if only_over is not None and (pointer is None or pointer["gen"] != only_over):
+            if only_over is not None and (NO_GENERATION if pointer is None else pointer["gen"]) != only_over:
                 raise CatalogScopeMoved(f"catalog scope {scope} of org {org_id} was saved since it was read")
             listed = set(await self._config.list_keys_in_directory(self._v1_dir(org_id, scope)))
             sealed = pointer is not None and _V1_SEALED in pointer

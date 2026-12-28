@@ -16,10 +16,11 @@ is here, so every connector keys, bounds, hides and writes its attributes the sa
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.connectors.core.attributes.visibility import field_visibility
 from app.modules.attributes import keys
@@ -48,7 +49,7 @@ from app.utils import error_class
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Iterable, Mapping, Sequence
 
     from app.config.configuration_service import ConfigurationService
     from app.connectors.core.attributes.source import AttributeSource, FieldSpec
@@ -63,6 +64,28 @@ MAX_DEFINITIONS_PER_CONNECTOR = 10_000
 MAX_FETCHED_FIELDS = CHUNK_SIZE
 FIRST_CHUNK = 1
 _EMPTY = ("", [])
+#: Seconds ``restrict_stored`` may take: a departing run waits for it before its lease is released, so a stalled
+#: store must not hold the lease for ever.
+RESTRICT_STORED_S = 60.0
+
+_T = TypeVar("_T")
+
+
+async def finish_despite_cancel(work: Awaitable[_T]) -> _T:
+    """``work``'s result, awaited to its end however often the caller is cancelled meanwhile; a cancel is raised after.
+    For a stopping run's last catalog write: it must end inside the run's lock and lease, never beside a successor."""
+    task = asyncio.ensure_future(work)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        if not task.cancelled():
+            task.exception()  # retrieved: the cancel is what the caller sees
+        raise asyncio.CancelledError
+    return task.result()
 
 
 class DefinitionsUnreadable(ValueError):
@@ -298,8 +321,13 @@ class AttributeKit:
         staff-only or removed it since). Chunks are kept as stored; the next pass that finishes gives each field the
         visibility the source shows. Saved only over the generation it read: a run that stops after it lost its lease
         must not replace the definitions a successor saved meanwhile with a restricted copy of the older ones, so a scope
-        saved since is left as it is (0 returned). Returns how many definitions were open; a read or save that fails
-        raises."""
+        saved since is left as it is (0 returned). A scope only v1 holds is restricted too: readers fall back to it, and
+        its restricted copy is the scope's first generation. Returns how many definitions were open; a read or save that
+        fails, or that takes longer than ``RESTRICT_STORED_S``, raises."""
+        async with asyncio.timeout(RESTRICT_STORED_S):
+            return await self._restrict_stored(config, org_id)
+
+    async def _restrict_stored(self, config: ConfigurationService, org_id: str) -> int:
         store = GenerationalCatalogStore(config)
         stored, generation = await store.load_scope_generation(org_id, self.connector_id)
         opened = sum(1 for d in stored if d.visibility is not Visibility.RESTRICTED)

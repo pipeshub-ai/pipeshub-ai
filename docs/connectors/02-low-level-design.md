@@ -246,9 +246,11 @@ RESTRICTED, since a source can make a field staff-only without changing any reco
 longer confirmed. Do the same when a run never starts the pass (it stops on an earlier stage), and run the pass in every
 sync rather than only when the record stage runs: a skipped pass leaves a field the source hid since open to every reader
 of the records that hold its values. A stop cancels the run, and `CancelledError` passes every `except Exception`, so
-mark the pass settled only after `register` or `restrict_stored` returned, and restrict from the run's `finally` (under
-`asyncio.shield`) while it is not. `restrict_stored` saves only over the generation it read: a run that lost its lease
-leaves a scope its successor saved since as it is. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
+mark the pass settled only after `register` or `restrict_stored` returned, and restrict from the run's `finally` while
+it is not, through `finish_despite_cancel` (`kit.py`): a second cancel must not end the run, and release its lease,
+while the restriction still runs. `restrict_stored` is bounded by `RESTRICT_STORED_S`, restricts a scope only v1 holds
+too, and saves only over the generation it read: a run that lost its lease leaves a scope its successor saved since as
+it is. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
 that returns to the scope, loses `indexed` in the coverage write `register` makes before it saves the scope. Zendesk's
 adapter (`zendesk/custom_fields.py`) uses all of these.
 

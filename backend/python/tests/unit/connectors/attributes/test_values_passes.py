@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.attributes import kit as kit_module
 from app.connectors.core.attributes import values_passes as vps
 from app.connectors.core.attributes.kit import AttributeKit
 from app.modules.attributes import coverage as cov
@@ -33,7 +34,8 @@ from app.modules.attributes.values_pass import (
     ChunkRead,
     write_chunk,
 )
-from tests.support.catalog_seal_cases import v1_build
+from tests.support.catalog_seal_cases import SCOPE as V1_SCOPE
+from tests.support.catalog_seal_cases import frozen_defs, v1_build
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import assert_text_free, failure_line, logged_line
 from tests.unit.connectors.attributes.fakes import FakeTicketsSource
@@ -650,6 +652,53 @@ async def test_a_restrict_never_replaces_a_scope_a_successor_saved_after_its_rea
     assert sorted(d.key for d in stored) == [f"{CONNECTOR}/{n}" for n in range(7_000, 7_003)]
     assert all(not d.fails_closed for d in stored), "the successor's definitions keep the visibility it saved"
     logged_line(caplog.records, logging.INFO, "attributes.adapter.restrict_superseded")
+
+
+# Readers fall back to v1 for a scope no v2 save wrote: restricting only v2 would leave those rows open.
+
+@pytest.mark.asyncio
+async def test_a_scope_only_v1_holds_is_restricted_where_readers_read_it() -> None:
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), V1_SCOPE, "JIRA")
+    await v1_build(config).save_scope(ORG, V1_SCOPE, frozen_defs("a", "b"))
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    assert all(not d.fails_closed for d in await store.load_scopes(ORG, [V1_SCOPE]))
+    assert await kit.restrict_stored(config, ORG) == 2  # type: ignore[arg-type]
+    for read in (await store.load_scopes(ORG, [V1_SCOPE]), (await store.load_by_scope(ORG)).definitions()):
+        assert sorted(d.key for d in read) == [f"{V1_SCOPE}/a", f"{V1_SCOPE}/b"]
+        assert all(d.fails_closed for d in read)
+
+
+@pytest.mark.asyncio
+async def test_a_v1_restrict_never_replaces_a_first_v2_save_made_meanwhile() -> None:
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), V1_SCOPE, "JIRA")
+    await v1_build(config).save_scope(ORG, V1_SCOPE, frozen_defs("a", "b"))
+    real = GenerationalCatalogStore._write_pages
+    fired = False
+
+    async def then_successor_saves(store: GenerationalCatalogStore, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        nonlocal fired
+        if not fired:
+            fired = True
+            await AttributeKit(FakeTicketsSource(), V1_SCOPE, "JIRA").register(config, ORG, _site(2, start=7_000))  # type: ignore[arg-type]
+        await real(store, *args, **kwargs)
+
+    with patch.object(GenerationalCatalogStore, "_write_pages", then_successor_saves):
+        assert await kit.restrict_stored(config, ORG) == 0  # type: ignore[arg-type]
+    stored = await GenerationalCatalogStore(config).load_scope(ORG, V1_SCOPE)  # type: ignore[arg-type]
+    assert sorted(d.key for d in stored) == [f"{V1_SCOPE}/{n}" for n in range(7_000, 7_002)]
+    assert all(not d.fails_closed for d in stored)
+
+
+@pytest.mark.asyncio
+async def test_a_restrict_on_a_stalled_store_gives_up_after_its_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A stopping run waits for it before its lease is released.
+    monkeypatch.setattr(kit_module, "RESTRICT_STORED_S", 0.05)
+
+    async def stalls(*_: object, **__: object) -> None:
+        await asyncio.Event().wait()
+
+    with patch.object(GenerationalCatalogStore, "load_scope_generation", stalls), pytest.raises(TimeoutError):
+        await _kit().restrict_stored(InMemoryConfigService(), ORG)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

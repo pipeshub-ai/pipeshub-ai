@@ -34,6 +34,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.attributes.kit import (
     AttributeKit,
     DefinitionsPass,
+    finish_despite_cancel,
     read_definitions,
 )
 from app.connectors.core.base.connector.connector_service import (
@@ -1108,8 +1109,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if not self._label_groups_settled:
                 # Stopped before the labels were read and registered: Linear may have moved a group to one team since,
                 # and the values stored issues hold for it would keep reaching their readers under the old visibility.
-                # Shielded: a stop is the usual way here, and a second cancel must not leave the scope half done.
-                await asyncio.shield(self._restrict_unconfirmed_label_groups())
+                # Awaited to its end even through a second cancel: it must finish before the lease is released.
+                await finish_despite_cancel(self._restrict_unconfirmed_label_groups())
         note_token_accepted(self)
 
     @staticmethod

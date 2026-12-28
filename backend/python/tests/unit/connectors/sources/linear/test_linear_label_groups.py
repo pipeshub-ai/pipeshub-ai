@@ -1070,7 +1070,7 @@ async def test_a_re_read_cancelled_keeps_what_this_run_registered() -> None:
     assert await _definitions(connector) == before
 
 
-async def test_a_second_cancel_during_the_finally_restrict_does_not_stop_it() -> None:
+async def test_repeated_cancels_during_the_finally_restrict_wait_for_it() -> None:
     connector, _ = _world(_Linear(_workspace(), a=["s1"]))
     await _sync(connector)
     before = await _definitions(connector)
@@ -1088,9 +1088,13 @@ async def test_a_second_cancel_during_the_finally_restrict_does_not_stop_it() ->
     _stops_before_the_labels(connector, asyncio.CancelledError())
     run = asyncio.ensure_future(connector.run_sync())
     await asyncio.wait_for(entered.wait(), timeout=5)
-    run.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await run
+    for _ in range(3):
+        run.cancel()
+        await asyncio.sleep(0.01)
+    # The runner releases the lease once run_sync ends: until the restriction ended, the run must not have.
+    assert not run.done()
     release.set()
-    await asyncio.wait_for(restricted.wait(), timeout=5)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run, timeout=5)
+    assert restricted.is_set()
     assert _unconfirmed(await _definitions(connector), before)
