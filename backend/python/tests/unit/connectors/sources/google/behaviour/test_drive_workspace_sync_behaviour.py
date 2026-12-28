@@ -4077,6 +4077,57 @@ async def test_a_refusal_takes_a_grant_only_once_somebody_opens_the_item(ws: Wor
         assert CAROL in ws.records.perm_emails(item) and BOB not in ws.records.perm_emails(item)
 
 
+@pytest.mark.parametrize("then", ["opens it", "is refused", "cannot find it"])
+async def test_a_refusal_waits_for_the_answer_of_who_could_not_be_asked(ws: Workspace, then: str) -> None:
+    """Google refuses Bob and does not answer for Carol, who is asked again by later runs."""
+    await _nobody_synced_in_a_restricted_drive(ws)
+    items, carol = ("f1", "f2"), {"now": "no answer"}
+    for item in items:
+        ws.world.files[item].perms[:] = [] if then == "cannot find it" else [reader(CAROL)]
+    refused = (403, "insufficientFilePermissions")
+    ws.http.fail("GET", "/drive/v3/files/f[12]", *refused, when=lambda r: r.identity == BOB)
+    ws.http.fail("GET", "/drive/v3/files/f[12]", 500, "backendError",
+                 when=lambda r: r.identity == CAROL and carol["now"] == "no answer")
+    ws.http.fail("GET", "/drive/v3/files/f[12]", *refused,
+                 when=lambda r: r.identity == CAROL and carol["now"] == "is refused")
+    leave_group(ws, "team@example.com", BOB)
+    leave_group(ws, "team@example.com", CAROL)
+    for _ in range(3):
+        await ws.sync()
+        assert all({BOB, CAROL} <= ws.records.perm_emails(item) for item in items)
+
+    carol["now"] = then
+    await ws.sync()
+    for item in items:
+        assert (BOB in ws.records.perm_emails(item)) == (then != "opens it")
+        assert (CAROL in ws.records.perm_emails(item)) == (then != "cannot find it")
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert not _questions(ws, before), "everybody answered"
+
+
+async def test_a_later_check_of_an_item_replaces_the_one_the_questions_left(ws: Workspace) -> None:
+    """The check a re-index beside a sync leaves asks by itself: there a refusal is enough. The other item keeps its own."""
+    await _nobody_synced_in_a_restricted_drive(ws)
+    for item in ("f1", "f2"):
+        ws.world.files[item].perms[:] = [reader(CAROL)]
+    ws.http.fail("GET", "/drive/v3/files/f[12]", 403, "insufficientFilePermissions", when=lambda r: r.identity == BOB)
+    ws.http.fail("GET", "/drive/v3/files/f[12]", 500, "backendError", when=lambda r: r.identity == CAROL)
+    leave_group(ws, "team@example.com", BOB)
+    leave_group(ws, "team@example.com", CAROL)
+    await ws.sync()
+    assert ws.sync_points.value("drive_holder_recheck")["items"] == ["f1::round", "f2::round"]
+    later = ws.connector._checks_to_list["f1"] = "f1::0a1b2c3d"
+    await ws.connector._change_owed_checks(owed={later})
+    assert ws.sync_points.value("drive_holder_recheck")["items"] == [later, "f2::round"]
+    await ws.sync()
+    assert BOB not in ws.records.perm_emails("f1") and {BOB, CAROL} <= ws.records.perm_emails("f2")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert not ws.sync_points.value("drive_holder_recheck")["items"]
+    assert all(CAROL in ws.records.perm_emails(item) for item in ("f1", "f2"))
+
+
 async def test_a_drive_whose_marks_an_earlier_version_lost_is_asked_about_once(ws: Workspace) -> None:
     await _nobody_synced_in_a_restricted_drive(ws)
     stored = next(v for k, v in ws.sync_points.sync_points.items() if k.endswith("shared_drive_restrictions_sd-1"))

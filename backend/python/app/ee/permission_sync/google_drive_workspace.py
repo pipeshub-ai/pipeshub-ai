@@ -171,6 +171,8 @@ EMPTY_LIST_RUNS_SYNC_POINT_KEY = "empty_permission_list_runs"
 # undecided removal: nothing reported these items removed, so they are never settled as one.
 # Items whose sharing nobody synced can read again and whose holders' check failed, asked again on later runs.
 HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
+# The kind of a listed check that a drive's round of questions left (`_ask_who_still_opens`): it keeps the round's rule.
+ASKED_AS_IN_ROUND = "round"
 # Items filed nowhere until their folder is known again: id -> its drive and who else to read it as (`_owe_place`).
 PLACES_OWED_SYNC_POINT_KEY = "drive_places_owed"
 # Among the people of such an entry: the drive the item was filed in before, whose people could not be asked.
@@ -1337,7 +1339,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                             or bool(drive_error_reasons(e) & QUOTA_403_REASONS)
                         ):
                             break
-                        unanswered.add(f"{record.external_record_id}:")
+                        unanswered.add(f"{record.external_record_id}::{ASKED_AS_IN_ROUND}")
                         self.logger.debug(f"Not known who can open item {record.external_record_id}: {_failure_summary(e)}")
                 # A refusal does not say the item is gone: it takes a grant once somebody opens the item, as in
                 # `_settle_stored_grants`. An item left without any grant would count as gone.
@@ -1345,7 +1347,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
                 if limited and record.id == limited_at:
                     limited = False
-                    unanswered.add(f"{record.external_record_id}:")
+                    unanswered.add(f"{record.external_record_id}::{ASKED_AS_IN_ROUND}")
                 elif limited:
                     limited_at = record.id
                     break  # the next run goes on with this item
@@ -1708,7 +1710,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                 # A list read and stored in this run is newer than what was asked before the run. One that came to be owed
                 # in the run may know more than the list, so it is still asked about.
                 settled = not changed_drive and entry in self._owed_at_start and file_id in self._notes.sharing_read
-                if record is not None and not settled and (not changed_drive or not_stored):
+                if kind == ASKED_AS_IN_ROUND:
+                    if record is not None and not settled:
+                        await self._ask_holders_again(record)
+                elif record is not None and not settled and (not changed_drive or not_stored):
                     await self._drop_grants_of_people_who_cannot_open(
                         record, self._holder_sources, skip_email=None if not_stored else reader_email or None
                     )
@@ -1720,6 +1725,31 @@ class GoogleDriveWorkspacePermissionsMixin:
                 self.logger.warning(f"Still not known who can open item {file_id}: {_failure_summary(e)}")
         if answered:
             await self._change_owed_checks(answered=answered)
+
+    async def _ask_holders_again(self, record: Record) -> None:
+        """The questions of `_ask_who_still_opens` about one item, for all its holders. Raises while one has no answer."""
+        by_email = {u.email.lower(): u for u in self.synced_users if u.email}
+        holders = () if record.is_placeholder else (await self.data_entities_processor.get_roles_on_record(record.id))[0]
+        refused: list[str] = []
+        opens = False
+        failure: Exception | None = None
+        for email in holders:
+            if email not in by_email:
+                continue
+            try:
+                answer = await self._file_state_for(record, by_email[email], self._holder_sources)
+                if answer == "not_found":
+                    await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
+                elif answer == "refused":
+                    refused.append(email)
+                else:
+                    opens = True
+            except Exception as e:
+                failure = failure or e
+        for email in refused if opens else ():
+            await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
+        if failure is not None:
+            raise failure
 
     async def _drop_grants_of_people_who_cannot_open(
         self,
