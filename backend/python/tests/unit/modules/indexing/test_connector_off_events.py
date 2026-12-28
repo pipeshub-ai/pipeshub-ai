@@ -907,6 +907,13 @@ def test_auto_indexing_turned_off(event_type: str, payload: dict, record: dict, 
     assert auto_indexing_turned_off(event_type, payload, record) is skipped
 
 
+@pytest.mark.parametrize(("automatic", "status", "skipped"), [
+    (True, _OFF, True), (True, "QUEUED", False), (True, "NOT_STARTED", False), (False, _OFF, False)])
+def test_a_forced_reindex_nobody_asked_for_is_skipped_once_indexing_is_off(automatic: bool, status: str, skipped: bool) -> None:
+    payload = {"forceReindex": True, **({"automatic": True} if automatic else {})}
+    assert auto_indexing_turned_off(REINDEX, payload, {"indexingStatus": status}) is skipped
+
+
 def test_a_record_parked_while_off_is_skipped_when_its_connector_waits_for_manual_indexing() -> None:
     record = {"indexingStatus": _OFF, "reason": CONNECTOR_OFF}
     assert auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {}, record, held_for_manual=True)

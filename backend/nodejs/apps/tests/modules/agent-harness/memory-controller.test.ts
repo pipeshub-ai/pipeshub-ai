@@ -119,6 +119,26 @@ describe('agent harness memory controller refusals (P7.3)', () => {
     ]);
   });
 
+  it("memory v2 F: the after-turn pass's read asks for what the person has, fenced like any other", async () => {
+    const w = world();
+    w.memories.recallForRun.resolves([]);
+    const read = (query: Record<string, unknown>) =>
+      w.controller.recall(
+        { ...(request({}) as object), method: 'GET', query } as never,
+        w.res as never,
+        sinon.spy(),
+      );
+    await read({ attemptId: 'a-1', fence: '1' });
+    await read({ attemptId: 'a-1', fence: '1', known: 'true' });
+    expect(w.memories.recallForRun.args).to.deep.equal([
+      ['org-1', 'run-1', { known: false }],
+      ['org-1', 'run-1', { known: true }],
+    ]);
+    expect(w.authority.authorizeAttempt.lastCall.args[1]).to.not.have.property(
+      'known',
+    );
+  });
+
   describe('ADR-MEM-04: forget_memory', () => {
     const DIGEST = `sha256:${'a'.repeat(64)}`;
     const forgetRequest = (body: Record<string, unknown>) =>

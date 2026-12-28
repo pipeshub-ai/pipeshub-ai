@@ -28,6 +28,8 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import type { MessagePart } from '../../../../src/modules/agent-harness/projection/transcript'
+import { engineTaskPart } from '../../../../src/modules/agent-harness/projection/transcript'
 import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
 import { InMemoryArtifactReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-artifact-access'
 import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
@@ -2348,4 +2350,80 @@ describe('the people a turn was filtered to: whose row it is, with answer labels
       })
     }
   }
+})
+
+describe("the page judges an answer's steps as they are stored", () => {
+  afterEach(() => sinon.restore())
+  const TEXT = 'The pay is CANARY-98765.'
+  const answerWith = (over: object) => ({
+    _id: 'abababababababababababab', messageType: 'bot_response', content: TEXT, citations: [], sourcesRead: { recordIds: ['rec-ok'], complete: true }, ...over,
+  })
+  const said: MessagePart = { type: 'text', content: TEXT, isFinal: true }
+  // As a run stored it before its list counted an engine's work: a complete list, and the engine's task.
+  const engine = answerWith({ parts: [engineTaskPart({ taskId: 'task-1', frames: [] } as unknown as Parameters<typeof engineTaskPart>[0], 'run-1'), said] })
+  const shows = async (send: (who: string) => Promise<unknown>, row: object, kind: object = {}) => {
+    const seen: Record<string, boolean> = {}
+    for (const [name, who] of [['asker', OWNER], ['member', VIEWER]] as const) {
+      sinon.restore()
+      stubAccess(['rec-ok'])
+      stubConversation([asked(), row], undefined, kind)
+      seen[name] = JSON.stringify(await send(who)).includes('CANARY-98765')
+    }
+    return seen
+  }
+  const sent = async (handler: any, r: any) => {
+    const out = res()
+    const next = sinon.stub()
+    await handler(r, out, next)
+    sinon.assert.notCalled(next)
+    return out.json.firstCall.args[0]
+  }
+  const page = (who: string) => sent(getChat(), req(who, { params: { conversationId: SESSION } }))
+  const agentPage = (who: string) => sent(getAgentChat(), req(who, { params: { conversationId: SESSION, agentKey: 'agent-1' } }))
+  const archive = (who: string) => {
+    const session = { _id: SESSION, title: 't', initiator: OWNER, isShared: true, sharedWith: [{ userId: VIEWER }], updatedAt: new Date(), archivedBy: OWNER }
+    ;(ChatSession.find as sinon.SinonStub).returns(chain([session]))
+    sinon.stub(ChatSession, 'countDocuments').resolves(1)
+    ;(ChatSessionMessage.find as sinon.SinonStub).returns(chain([{ sessionId: SESSION, ...asked() }, { sessionId: SESSION, ...engine }]))
+    return sent(listArchives(), req(who))
+  }
+  const runEnd = (who: string) =>
+    redactRunConversationFor(
+      appConfig,
+      viewerOf(who, ORG),
+      { _id: SESSION, orgId: ORG, userId: OWNER, initiator: OWNER, messages: [asked(), engine] } as any,
+      { citationsDecided: false, checkFailed: false },
+    )
+
+  for (const [where, send, kind] of [
+    ['the chat page', page, {}],
+    ["an agent chat's page", agentPage, { agentKey: 'agent-1' }],
+    ['the archive', archive, {}],
+    ["a run's end", runEnd, {}],
+  ] as const)
+    it(`${where} counts an engine's task it leaves out`, async () => {
+      expect(await shows(send, engine, kind)).to.deep.equal({ asker: true, member: false })
+    })
+
+  for (const [where, send, kind] of [['the chat page', page, {}], ["an agent chat's page", agentPage, { agentKey: 'agent-1' }]] as const)
+    it(`${where} shows an answer whose list counted the engine's work, and one whose steps ran nothing`, async () => {
+      const counted = { ...engine, sourcesRead: { recordIds: ['rec-ok'], complete: true, callsCounted: true } }
+      const card = answerWith({ parts: [{ type: 'approval', interactionId: 'a-1', toolCallId: 't-1', status: 'approved' }, said] })
+      for (const row of [counted, card]) expect(await shows(send, row, kind)).to.deep.equal({ asker: true, member: true })
+    })
+
+  it('a row without an id is judged by its own steps', async () => {
+    const query = { type: 'tool_call', toolCallId: 't1', toolName: 'sql__execute_sql_query', status: 'completed', args: '{}' }
+    const queried = answerWith({ _id: undefined, parts: [query, said] })
+    const plain = { ...answerWith({ _id: undefined, parts: [{ ...said, content: 'Hello.' }] }), content: 'Hello.' }
+    const read = async (...rows: object[]) => {
+      sinon.restore()
+      stubAccess(['rec-ok'])
+      stubConversation([asked(), ...rows])
+      return JSON.stringify(await page(VIEWER))
+    }
+    expect(await read(queried, plain)).to.not.contain('CANARY-98765')
+    // First, as an answer that follows a hidden one is hidden with it.
+    expect(await read(plain, queried)).to.contain('Hello.').and.not.contain('CANARY-98765')
+  })
 })

@@ -11,6 +11,7 @@ from collections.abc import (
     Collection,
     Iterator,
     Mapping,
+    Sequence,
 )
 from dataclasses import dataclass, field
 from enum import Enum
@@ -77,6 +78,7 @@ from app.connectors.core.base.data_processor.source_accounts import (
     AUTHENTICATOR,
     NOT_SOURCE_ACCOUNTS,
     SourceAccountGraph,
+    SourceAccountModeUnread,
     SourceAccounts,
     account_node_id,
     grant_fence,
@@ -92,6 +94,7 @@ from app.connectors.core.base.data_store.data_store import (
     TransactionStore,
 )
 from app.connectors.core.base.data_store.graph_data_store import (
+    CONFLICT_RETRIES,
     ends_explicit_transaction,
     ensure_written,
     in_store_transaction,
@@ -99,10 +102,12 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
     is_transient_conflict,
     is_write_conflict,
+    mark_conflict_retries_spent,
     retried_transaction_timeout,
     retries_timeouts,
     retry_on_deadlock,
     take_timeout_retry,
+    wait_out_conflict,
     wait_out_timeout,
     will_retry,
 )
@@ -149,6 +154,7 @@ from app.exceptions.graph_db_exceptions import (
 from app.models import content_state
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import (
+    ATTACHMENT_CARRIER_TYPES,
     AppMetadata,
     AppRole,
     AppUser,
@@ -164,6 +170,7 @@ from app.models.entities import (
     PullRequestRecord,
     Record,
     RecordGroup,
+    RecordGroupType,
     RecordType,
     RelatedExternalRecord,
     SQLTableRecord,
@@ -174,7 +181,8 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType, read_role
 from app.modules.code_graph import deleted_files
-from app.modules.indexing import refresh_intent
+from app.modules.indexing import embed_resume, refresh_intent
+from app.modules.indexing.connector_off_events import INDEXED_REVISION_FIELD
 from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
 from app.modules.indexing.record_diagnostics import (
     FIRST_QUEUED_AT,
@@ -194,6 +202,7 @@ from app.services.cache.invalidation_hooks import (
 from app.services.featureflag.platform_settings import is_soft_delete_enabled
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
+    PENDING_VIRTUAL_RECORD_ID,
     RecordVisibility,
     is_live_record,
 )
@@ -204,6 +213,7 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.conditions import EQ, NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import (
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
+    REVISION_BOUND_FIELDS,
     FolderChangedDuringDelete,
     IGraphDBProvider,
 )
@@ -226,7 +236,11 @@ from app.services.messaging.record_titles import (
     clean_record_title,
 )
 from app.services.messaging.utils import MessagingUtils
-from app.services.permissions.structure_generation import ScopeGenerationConflict
+from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.structure_generation import (
+    ScopeGenerationConflict,
+    leaving_vrids,
+)
 from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
@@ -235,6 +249,7 @@ from app.utils.error_class import error_text, log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import INDEXING_STOPPED
 
 if TYPE_CHECKING:
@@ -829,6 +844,24 @@ def _write_outcome(
     return RecordOutcome.UNCHANGED
 
 
+def _moves_that_can_commit_alone(moves: Sequence[tuple[str, Record, list[Permission]]]) -> int:
+    """How many of the first ``moves`` can be committed, any number of them, before the rest is.
+
+    A connector sends a call that failed again as a whole. A move that was committed finds nothing at its old id then, and
+    its record at the new one. Not so when another committed move put its record at that old id (``b`` to ``c``, then ``a``
+    to ``b``): sent again, the first move would put that record over the one now at ``c``, which is deleted. So the moves
+    end before the first one that joins two of them; it and all after it are committed together, last."""
+    left: set[str] = set()
+    taken: set[str] = set()
+    for count, (old_id, record, _) in enumerate(moves):
+        new_id = record.external_record_id
+        if old_id in taken or new_id in left:
+            return count
+        left.add(old_id)
+        taken.add(new_id)
+    return len(moves)
+
+
 def _owned_elsewhere(doc: object, org_id: str | None, connector_id: str | None = None) -> bool:
     """Whether a stored record (document or ``Record``) belongs to another org, or to
     another connector when ``connector_id`` is given. A field it lacks proves nothing.
@@ -998,21 +1031,7 @@ class SavedIndexing:
 
 
 class DataSourceEntitiesProcessor:
-    ATTACHMENT_CONTAINER_TYPES = [
-        RecordType.MAIL,
-        RecordType.GROUP_MAIL,
-        RecordType.WEBPAGE,
-        RecordType.CONFLUENCE_PAGE,
-        RecordType.CONFLUENCE_BLOGPOST,
-        RecordType.SHAREPOINT_PAGE,
-        RecordType.PROJECT,
-        RecordType.LINK,
-        RecordType.TICKET,
-        RecordType.DEAL,
-        RecordType.CASE,
-        RecordType.TASK,
-        RecordType.MESSAGE,
-    ]
+    ATTACHMENT_CONTAINER_TYPES = list(ATTACHMENT_CARRIER_TYPES)
 
     # A record of these inherits from the groups it is shared into (a channel, a
     # team). Drive and Box share one user's copy, which lends no audience.
@@ -1090,14 +1109,26 @@ class DataSourceEntitiesProcessor:
             self._account_graphs[connector_id] = SourceAccountGraph(connector_id, self.org_id, self.logger) if enabled else None
         return self._account_graphs[connector_id]
 
+    async def _account_graph_for_removal(
+        self, connector_id: str
+    ) -> tuple[SourceAccountGraph | None, SourceAccountModeUnread | None]:
+        """``_account_graph`` for a write that ends access, and the error to raise once the rest is removed: an unreadable
+        setting reads as off there, so the accounts would keep what they hold while the caller notes the removal as made."""
+        graph = await self._account_graph(connector_id)
+        if graph is not None or not connector_id or connector_id in self._account_graphs:
+            return graph, None
+        return None, SourceAccountModeUnread(
+            f"The source-account mode of connector {connector_id} could not be read; its accounts are left as stored"
+        )
+
     @retry_on_deadlock()
     async def _hand_over_address(self, connector_id: str, address: str, live: set[str], *, revive: bool) -> None:
         """``SourceAccounts.on_hand_over``: where the connector keeps its accounts in the graph, a grant is read through the link
         to the account it names, so an account that lost its address loses that link. The caller holds the accounts' lock."""
-        graph = await self._account_graph(connector_id)
+        graph, unread = await self._account_graph_for_removal(connector_id)
+        if unread:
+            raise unread
         if graph is None:
-            if connector_id not in self._account_graphs:
-                raise RuntimeError(f"The source-account mode of connector {connector_id} could not be read; the address stays as it was")
             return
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
             await graph.hand_over(tx_store, address, live, revive=revive)
@@ -3622,15 +3653,18 @@ class DataSourceEntitiesProcessor:
     @retry_on_deadlock()
     async def remove_record_permissions(self, record: Record, principals: list[str]) -> None:
         """Delete the direct grants into a stored record from the given principals (``<collection>/<key>`` of a user,
-        group or person) and keep every other grant: for a caller that may remove some grants but cannot name every
-        stored one. The access cache is dropped even when the write fails after a delete (see ``_drop_access_after``),
-        and a deadlock runs it again. Raises on failure, so the caller can try again."""
+        group, person or source account) and keep every other grant: for a caller that may remove some grants but cannot
+        name every stored one. The access cache is dropped even when the write fails after a delete (see
+        ``_drop_access_after``), and a deadlock runs it again. Raises on failure, so the caller can try again."""
         if not record.connector_id:
             # Without it the ownership check cannot compare connectors and no access cache would be told.
             raise ValueError("record has no connector_id")
         if not principals or await self.skips_permission_writes(record.connector_id):
             return
-        named = {CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value}
+        named = {
+            CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value,
+            CollectionNames.SOURCE_ACCOUNTS.value,
+        }
         edges = [
             {"from_id": key, "from_collection": collection, "to_id": record.id,
              "to_collection": CollectionNames.RECORDS.value}
@@ -4758,6 +4792,8 @@ class DataSourceEntitiesProcessor:
             # A slice the schema refused is written again one record per transaction up to here, through this
             # loop, so a timeout on one of those records is retried as on any slice.
             one_by_one_until = 0
+            # Conflicts in a row that the record at ``start`` lost alone.
+            lost_alone = 0
             while start < len(records_with_permissions):
                 slice_size = 1 if start < one_by_one_until else size
                 batch_slice = records_with_permissions[start:start + slice_size]
@@ -4777,6 +4813,7 @@ class DataSourceEntitiesProcessor:
                         settled += 1
                         start += 1
                         retried = False
+                        lost_alone = 0
                         continue
                     # A permanent rejection must not hold the other records of the slice
                     # (or, through an unadvanced checkpoint, every later sync) hostage:
@@ -4785,6 +4822,22 @@ class DataSourceEntitiesProcessor:
                     retried = False
                     continue
                 except Exception as e:
+                    if is_write_conflict(e):
+                        if len(batch_slice) > 1:
+                            size = await self._halve_after_conflict(len(batch_slice))
+                            continue
+                        # Nothing left to halve: this record alone waits longer each time, and the slices before it
+                        # are not written again.
+                        if lost_alone == CONFLICT_RETRIES:
+                            mark_conflict_retries_spent(e)
+                            raise
+                        self.logger.warning(
+                            "Write conflict writing one record (attempt %d/%d); writing it again",
+                            lost_alone + 1, CONFLICT_RETRIES + 1,
+                        )
+                        await wait_out_conflict(lost_alone)
+                        lost_alone += 1
+                        continue
                     # The server rolled the slice back whole; the slices before it stay committed.
                     if not is_timeout(self, e, explicit=_SLICE_EXPLICIT) or not take_timeout_retry():
                         raise
@@ -4799,6 +4852,7 @@ class DataSourceEntitiesProcessor:
                     continue
                 start += len(batch_slice)
                 retried = False
+                lost_alone = 0
                 # Before the next slice starts: a re-run finds this slice's records
                 # unchanged and would redo none of it. A slice that rolled back
                 # does not get here.
@@ -5096,7 +5150,20 @@ class DataSourceEntitiesProcessor:
         # membership for a record that changed groups here.
         await self._publish_membership_sync(moved_virtual_record_ids)
 
-    @retry_on_deadlock()
+    async def _halve_after_conflict(self, count: int) -> int:
+        """The records to write per transaction from here on, after one of ``count`` lost an ArangoDB write conflict.
+
+        ArangoDB refuses a transaction that writes a document another writer changed after it began. Over records that
+        indexing is working through, a large batch meets such a change on every attempt, however long it waits between
+        them; a smaller one is open for less time over fewer documents. Neo4j and PostgreSQL make a writer wait for the
+        row instead, and never get here."""
+        size = (count + 1) // 2
+        self.logger.warning("Write conflict writing %d records; writing them again %d at a time", count, size)
+        await wait_out_conflict()
+        return size
+
+    # Not @retry_on_deadlock: a move already committed must not be applied again (its old id may by then name the record
+    # a later move put there), so each slice is retried on its own, in _move_records.
     async def on_records_moved(
         self,
         moves: list[tuple[str, Record, list[Permission]]],
@@ -5129,9 +5196,34 @@ class DataSourceEntitiesProcessor:
         found in the DB (e.g. dotfile that was never stored, or first sync after a
         force-push that cleared history).
         """
-        if not moves:
-            return
+        # With a check the moves are written together or not at all.
+        apart = _moves_that_can_commit_alone(moves) if check is None else 0
+        size = len(moves)
+        start = 0
+        while start < len(moves):
+            # Smaller slices end as one would: each move looks its records up after the moves before it. Past ``apart`` the
+            # rest is one slice, so that no commit leaves moves behind that a connector could not send again.
+            end = start + size if size == len(moves) else min(start + size, apart) if start < apart else len(moves)
+            batch = moves[start:end]
+            if await self._move_records(
+                batch, permissions_fetched=permissions_fetched, check=check, divisible=start < apart and len(batch) > 1,
+            ):
+                start += len(batch)
+            else:
+                size = await self._halve_after_conflict(len(batch))
 
+    @retry_on_deadlock()
+    async def _move_records(
+        self,
+        moves: list[tuple[str, Record, list[Permission]]],
+        *,
+        permissions_fetched: bool,
+        check: Callable[[TransactionStore], Awaitable[None]] | None,
+        divisible: bool,
+    ) -> bool:
+        """One slice of ``on_records_moved``: its transaction, then the blobs and events it owes. False, with nothing
+        written, when a ``divisible`` slice lost an ArangoDB write conflict: the caller writes it again in smaller ones."""
+        moves_written = False
         records_to_reindex: list[Record] = []
         new_records_to_publish: list[Record] = []
         membership_vrids: list[tuple[str, str | None]] = []
@@ -5460,6 +5552,10 @@ class DataSourceEntitiesProcessor:
                             new_record, old_record, restored_from_trash=False, content_changed=True
                         )
 
+                # Past the moves' own writes a failure may leave them stored (the link work runs after the commit), so
+                # from here a conflict runs the slice again whole, as retry_on_deadlock does.
+                moves_written = True
+
             # Compute and attempt the storage move for every record that was
             # actually moved (not new) BEFORE publishing any Kafka event below
             # -- a downstream consumer reindexing off updateRecord must never
@@ -5565,8 +5661,11 @@ class DataSourceEntitiesProcessor:
                 await self._publish_delete_events(
                     {"payloads": duplicate_delete_payloads}
                 )
+            return True
 
         except Exception as e:
+            if divisible and not moves_written and is_write_conflict(e):
+                return False
             self._log_failure(f"on_records_moved failed: {e}", e, exc_info=True)
             raise
 
@@ -6392,8 +6491,11 @@ class DataSourceEntitiesProcessor:
         stages: list[str] | None = None,
         stage_rev: str | None = None,
         selected: bool = False,
+        automatic: bool = False,
     ) -> dict:
         payload = {**record.to_kafka_record(), "forceReindex": True}
+        if automatic:
+            payload["automatic"] = True
         if user_forced_reindex():
             # A user's Force reindex: every stored paid result is bypassed and paid for again. The platform's own
             # reindexes of unchanged records (a policy change) keep reusing them.
@@ -6420,6 +6522,7 @@ class DataSourceEntitiesProcessor:
         vector_db_only: bool = False,
         stages: list[str] | None = None,
         stage_revisions: Mapping[str, str | None] | None = None,
+        automatic: bool = False,
     ) -> list[str]:
         """
         Publish reindex events for existing records without DB operations.
@@ -6435,6 +6538,8 @@ class DataSourceEntitiesProcessor:
             stage_revisions: Record id -> the revision its stages were selected on (None
                 when it had none). A record that has moved to another revision by the time
                 indexing reads the event is left to that revision's own stages.
+            automatic: Nobody asked for these runs: a record whose automatic indexing is
+                turned off before its event is read is left off.
 
         Returns:
             The ids whose reindex event reached the broker.
@@ -6490,6 +6595,7 @@ class DataSourceEntitiesProcessor:
                                 stages=stages,
                                 stage_rev=(stage_revisions or {}).get(record.id),
                                 selected=record.id in (stage_revisions or {}),
+                                automatic=automatic,
                             ),
                         },
                     )
@@ -7180,21 +7286,25 @@ class DataSourceEntitiesProcessor:
             )
 
     @retry_on_deadlock()
-    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+    async def inheritance_when_unreadable(
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True
+    ) -> bool:
         """Whether a stored node has an inherit edge. A new node, or one that has none, does not.
 
         ``inherit_permissions`` is not stored on the record. A value loaded back
         from the graph is the model default, so a failed read must look at the edge.
         The inheritance written back is then the stored one, which no write of it confirms
-        (``access_kept_unread``).
+        (``access_kept_unread``). ``written_back=False`` when the answer is only looked at, not saved on the node.
+        A failed read of the edge counts as "does not", or raises with ``raise_on_error``.
         """
         if not stored_id:
             return False
-        for connector_id in getattr(self, "_full_sync_runs", None) or ():
-            self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
+        if written_back:
+            for connector_id in getattr(self, "_full_sync_runs", None) or ():
+                self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
         async with self.data_store_provider.transaction() as tx_store:
             edges = await tx_store.get_edges_from_node(
-                f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value
+                f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value, raise_on_error=raise_on_error
             )
         return bool(edges)
 
@@ -7964,8 +8074,10 @@ class DataSourceEntitiesProcessor:
             )
 
     async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
-        """The role of each permission edge into a record from a person (by lowercased email: a user, or a Person an
-        external collaborator is stored as; the higher role when both) and from a group (by its id at the source).
+        """The role of each permission edge into a record from a person (by lowercased email: a user, the source account
+        a grant is written on where the connector keeps its accounts in the graph, or a Person an external collaborator is
+        stored as; the highest role when several) and from a group (by its id at the source). A withdrawn account holds
+        nothing.
         Read with the user, group, node and edge lookups every store has; a failed read raises."""
         async with self.data_store_provider.transaction() as tx_store:
             users = await tx_store.get_users_with_permission_to_node(
@@ -7988,8 +8100,11 @@ class DataSourceEntitiesProcessor:
             people = await tx_store.get_nodes_by_field_in(
                 CollectionNames.PEOPLE.value, "_key", person_keys, ["_key", "email"], raise_on_error=True
             ) if person_keys else []
+        # The store's lookup answers users and live source accounts alike.
+        members = {u.id: u.email.lower() for u in users if u.email}
         names = {
-            CollectionNames.USERS.value: {u.id: u.email.lower() for u in users if u.email},
+            CollectionNames.USERS.value: members,
+            ACCOUNTS: members,
             CollectionNames.PEOPLE.value: {p["_key"]: p["email"].lower() for p in people if p.get("_key") and p.get("email")},
             CollectionNames.GROUPS.value: {g.id: g.source_user_group_id for g in groups if g.source_user_group_id},
         }
@@ -8006,22 +8121,53 @@ class DataSourceEntitiesProcessor:
         return persons, group_roles
 
     async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
-        """Delete the permission edges into a record of the user and of the Person (an external collaborator) with an
-        email. A failed read raises, so nothing is left unremoved."""
+        """Delete the permission edges into a record of the user, of the connector's source accounts and of the Person (an
+        external collaborator) with an email. A failed read raises, so nothing is left unremoved. When only the
+        source-account setting cannot be read, the user's and the Person's go first (``SourceAccountModeUnread``)."""
         if await self.skips_permission_writes(connector_id):
             return
         async with self.data_store_provider.transaction() as tx_store:
             user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
             person = await tx_store.get_person_by_email(email, self.org_id, raise_on_error=True)
-            edges = [
-                {"from_id": principal.id, "from_collection": collection, "to_id": record_id,
-                 "to_collection": CollectionNames.RECORDS.value}
+            graph, unread = await self._account_graph_for_removal(connector_id)
+            holders = [
+                (principal.id, collection)
                 for principal, collection in ((user, CollectionNames.USERS.value), (person, CollectionNames.PEOPLE.value))
                 if principal is not None
+            ] + [(key, ACCOUNTS) for key in (await graph.holding(tx_store, email) if graph else [])]
+            edges = [
+                {"from_id": key, "from_collection": collection, "to_id": record_id,
+                 "to_collection": CollectionNames.RECORDS.value}
+                for key, collection in holders
             ]
             deleted = await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) if edges else 0
         if deleted:
             await self._access_changed([connector_id])
+        if unread:
+            raise unread
+
+    @retry_on_deadlock()
+    async def drop_withdrawn_grants(self, record_id: str, connector_id: str, drops: Callable[[str], bool]) -> None:
+        """Delete the grants on a record held by the connector's withdrawn source accounts whose lowercased address
+        ``drops`` names. They open nothing, so ``get_roles_on_record`` leaves them out, but they would again once the
+        account is listed. A live account with the same address keeps its own. Nothing to do where the connector keeps no
+        accounts in the graph. A failed read raises."""
+        if await self.skips_permission_writes(connector_id):
+            return
+        graph, unread = await self._account_graph_for_removal(connector_id)
+        if unread:
+            raise unread
+        if graph is None:
+            return
+        async with self.data_store_provider.transaction() as tx_store:
+            held = [key for collection, key in await self._grant_holders(tx_store, record_id) if collection == ACCOUNTS]
+            edges = [
+                _grant_edge(ACCOUNTS, account.get("_key") or account.get("id"), record_id)
+                for account in (await graph.stored(tx_store, held) if held else [])
+                if account.get("state") == "withdrawn" and drops((account.get("email") or "").lower())
+            ]
+            if edges:
+                await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value)
 
     # Same reach as the user lookups (get_users_with_permission_to_node walks 8 inherit hops).
     GROUP_ACCESS_MAX_HOPS = 8
@@ -8168,6 +8314,32 @@ class DataSourceEntitiesProcessor:
         """Records of a connector whose file node stores exactly ``path``, trashed or not."""
         async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.get_records_by_file_path(connector_id, path)
+
+    async def record_in_group(self, record_id: str, record_group_id: str) -> bool:
+        """Whether the record is filed in the record group (a BELONGS_TO edge). A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            edges = await tx_store.get_edges_from_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.BELONGS_TO.value, raise_on_error=True
+            )
+        return any(record_group_id_from_edge(edge) == record_group_id for edge in edges or [])
+
+    async def get_users_on_record_group(self, record_group_id: str) -> set[str]:
+        """The lowercased email of each user the record group grants directly. A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            users = await tx_store.get_users_with_permission_to_node(
+                record_group_id, CollectionNames.RECORD_GROUPS.value, raise_on_error=True
+            )
+        return {u.email.lower() for u in users if u.email}
+
+    async def get_record_groups_of_type(self, connector_id: str, group_type: RecordGroupType) -> list[dict]:
+        """The connector's record groups of a type, as externalGroupId, groupName and description. A failed read
+        raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_nodes_by_filters(
+                CollectionNames.RECORD_GROUPS.value,
+                {"connectorId": connector_id, "groupType": group_type.value},
+                ["externalGroupId", "groupName", "description"], raise_on_error=True,
+            ) or []
 
     async def get_record_group_by_external_id(
         self, connector_id: str, external_id: str
@@ -8878,8 +9050,13 @@ class DataSourceEntitiesProcessor:
                      If not provided, a new transaction will be created.
 
         Returns:
-            True when every grant of the group is now the user's (or it had none); False when the
-            user is not found in this org or a grant could not be moved, so the group must be kept.
+            True when the group may go: every grant of it whose node exists is now the user's (or it had none).
+            A grant is written only after its node, so one whose node is missing outlived a deletion: it opens
+            nothing and goes with the group (a record in the trash still has its node, and one made again is
+            written with the grants its source lists then). False when the user is not found in this org or a
+            grant could not be moved, so the group must be kept.
+
+        Raises when the grants, or which of their nodes exist, could not be read: nothing is moved then.
         """
         if await self.skips_permission_writes(connector_id):
             return False
@@ -9007,6 +9184,17 @@ class DataSourceEntitiesProcessor:
                 failed_count += 1
                 continue
 
+        # A grant can outlive its node on ArangoDB, which refuses to write one into a node that is gone, and the whole batch with it:
+        # such a grant opens nothing, so it is left out and the others move. The nodes are read in the transaction that writes.
+        targets: dict[str, list[str]] = {}
+        for edge_data in new_permission_edges:
+            targets.setdefault(edge_data["to_collection"], []).append(edge_data["to_id"])
+        there = {collection: await tx_store.get_existing_keys(collection, keys) for collection, keys in targets.items()}
+        new_permission_edges = [e for e in new_permission_edges if e["to_id"] in there[e["to_collection"]]]
+        if gone := migrated_count - len(new_permission_edges):
+            migrated_count -= gone
+            self.logger.info("Permissions into missing nodes were not moved", extra={"group_id": group_id, "skipped_count": gone})
+
         # Batch create all new permission edges
         if new_permission_edges:
             await tx_store.batch_create_edges(
@@ -9034,7 +9222,7 @@ class DataSourceEntitiesProcessor:
 
         This method:
         1. Finds the group by external ID
-        2. Migrates all permissions from group to user
+        2. Migrates all permissions from group to user (one into a node that is gone goes with the group)
         3. Deletes the group
         All in a single transaction.
 
@@ -9427,40 +9615,186 @@ class DataSourceEntitiesProcessor:
         if await self.skips_permission_writes(connector_id):
             return
         async with self.data_store_provider.transaction() as tx_store:
-            edges = await tx_store.get_edges_from_node(
-                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
-                raise_on_error=True,
-            )
-            for edge in edges:
-                parent_collection, _, parent_id = str(edge.get("_to") or "").partition("/")
-                if not parent_id:
-                    continue
-                if parent_collection == CollectionNames.RECORD_GROUPS.value:
-                    await tx_store.delete_inherit_permissions_relation_record_group(record_id, parent_id)
-                else:
-                    await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
-        if edges:
+            inherited = await self._drop_inherit_edges(tx_store, record_id)
+        if inherited:
             await self._access_changed([connector_id])
 
-    async def drop_indexed_copies(self, records: list[Record], connector_id: str) -> None:
-        """Take records out of search until they are indexed again, then queue that: their stored copy holds
-        content that must no longer be served (search serves a record while it has an indexed copy)."""
-        live = [r for r in records if r.id]
-        for start in range(0, len(live), 500):
-            chunk = live[start:start + 500]
-            async with self.data_store_provider.transaction() as tx_store:
+    @retry_on_deadlock()
+    async def forget_record_place(self, record: Record) -> bool:
+        """Take a stored record out of the folder ``record`` names, or off its group's root, and stop it inheriting,
+        until a sync places it again. It stays in its group and keeps its own grants. Nothing is written when the
+        record is gone, was placed elsewhere since ``record`` was read, or has no place left to leave. The last drops the
+        cached access lists too: an earlier run may have stopped between its write and that. Returns whether it was
+        written."""
+        if await self.skips_permission_writes(record.connector_id):
+            return False
+        # One real transaction on every store: stopped partway, the record would keep the folder without inheriting
+        # from it, and a later sync would take that folder as its place.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            stored = await tx_store.get_record_by_external_id(
+                record.connector_id, record.external_record_id, raise_on_error=True
+            )
+            if (
+                stored is None or stored.id != record.id
+                or stored.parent_external_record_id != record.parent_external_record_id
+                or stored.record_group_id != record.record_group_id
+            ):
+                return False
+            inherited = await self._drop_inherit_edges(tx_store, stored.id)
+            placed = bool(inherited or stored.parent_external_record_id)
+            if stored.parent_external_record_id:
+                await tx_store.delete_parent_child_edge_to_record(stored.id)
+                await tx_store.batch_update_nodes(
+                    [{"id": stored.id, "externalParentId": None}], CollectionNames.RECORDS.value
+                )
+                unplaced = stored.model_copy(update={"parent_external_record_id": None, "inherit_permissions": False})
+                await self._link_record_to_group(unplaced, stored.record_group_id, tx_store, stored)
+        await self._access_changed([record.connector_id])
+        return placed
+
+    async def _drop_inherit_edges(self, tx_store: TransactionStore, record_id: str) -> bool:
+        """Remove the record's edges to what it inherits from; whether it had any. A failed read raises."""
+        edges = await tx_store.get_edges_from_node(
+            f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
+            raise_on_error=True,
+        )
+        for edge in edges:
+            parent_collection, _, parent_id = str(edge.get("_to") or "").partition("/")
+            if not parent_id:
+                continue
+            if parent_collection == CollectionNames.RECORD_GROUPS.value:
+                await tx_store.delete_inherit_permissions_relation_record_group(record_id, parent_id)
+            else:
+                await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
+        return bool(edges)
+
+    async def drop_indexed_copies(
+        self, records: list[Record], connector_id: str, *, indexing_off: bool = False,
+    ) -> None:
+        """Take records out of search until they are indexed again: their stored copy holds content that must no
+        longer be served.
+
+        Each record also leaves its virtual record for a new, empty one. An event sent before the drop reads the
+        virtual record from the record first, so it can neither bring the old copy back nor write over it for a
+        record that still shares it; nor is the record a duplicate of an indexed one, its checksum being gone. The
+        old copy stays with the records that share it, or goes with the orphan sweep. A run that already read the
+        record cannot finish on what it read (``run_copy``).
+
+        Queues nothing: what is read now may be the very copy taken out, so the caller queues them
+        (``queue_waiting_records``) once a new read gives the content wanted. Until then they are NOT_STARTED,
+        which a save queues, changed or not (it never re-sends what is stored QUEUED).
+        A record with indexing switched off leaves search and stays off; with ``indexing_off`` (a filter turned these
+        off since they were stored) all of them end switched off, where nothing queues them."""
+        graph = self.data_store_provider.graph_provider
+        ids = [r.id for r in records if r.id]
+        while ids:
+            chunk, ids = ids[:500], ids[500:]
+            docs = await graph.get_nodes_by_field_in(CollectionNames.RECORDS.value, "_key", chunk, raise_on_error=True)
+            left = {**dict.fromkeys(chunk), **{doc.get("_key") or doc.get("id"): doc.get("virtualRecordId") for doc in docs}}
+            vrids = sorted({vrid for vrid in left.values() if vrid})
+            sharers = await graph.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "virtualRecordId", vrids, raise_on_error=True) if vrids else []
+            shared = sorted({doc["virtualRecordId"] for doc in sharers if (doc.get("_key") or doc.get("id")) not in left})
+            fence = leaving_vrids(graph, set(chunk), shared, self.logger) if shared and scope_fields_enabled() else contextlib.nullcontext()
+            async with fence, self.data_store_provider.transaction() as tx_store:
                 now = get_epoch_timestamp_in_ms()
                 updates = []
-                for r in chunk:
-                    stored = await tx_store.get_record_by_key(r.id, raise_on_error=True)
-                    # A stored parse-now copy is served by id too: it waits for the new copy like search does.
-                    fields = {"indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": now,
-                              HAS_INDEXED_COPY: False, PARSE_NOW_STATUS: ProgressStatus.QUEUED.value}
-                    updates.append({"id": r.id, **fields, **run_reference(stored, WriteKind.QUEUE, now)})
-                await tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
-        if live:
+                for record_id in chunk:
+                    stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
+                    if not stored:
+                        continue
+                    if stored.get("virtualRecordId") != left[record_id]:
+                        ids.append(record_id)  # moved since the sharers were read: another round, fenced for where it is now
+                        continue
+                    dropped = {HAS_INDEXED_COPY: False, "virtualRecordId": new_time_ordered_id(),
+                               PENDING_VIRTUAL_RECORD_ID: None, "md5Checksum": None, INDEXED_REVISION_FIELD: None,
+                               "contentRev": None, **dict.fromkeys(REVISION_BOUND_FIELDS),  # a stage job of the old content finds its revision gone
+                               **embed_resume.cleared_fields()}
+                    if stored.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
+                        dropped |= {PARSE_NOW_STATUS: None}
+                    elif indexing_off:
+                        dropped |= {PARSE_NOW_STATUS: None, "reason": None, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value}
+                    else:
+                        # A stored parse-now copy is served by id too: it waits for the new copy like search does.
+                        dropped |= {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now,
+                                    PARSE_NOW_STATUS: ProgressStatus.QUEUED.value, **run_reference(stored, WriteKind.QUEUE, now)}
+                    updates.append((record_id, dropped, {name: stored.get(name) for name in ("virtualRecordId", "indexingStatus")}))
+                if updates:
+                    # Only as it was read: a run or a twin's attach may move it in between, off the copy fenced here.
+                    written = set(await graph.update_nodes_fields_if_match(
+                        CollectionNames.RECORDS.value, updates, transaction=tx_store.txn))
+                    ids += [record_id for record_id, *_ in updates if record_id not in written]
+            # The points of a shared copy still name this connector's containers.
+            await self._publish_membership_sync([(vrid, connector_id) for vrid in shared])
+        if records:
             await self._access_changed([connector_id])
-            await self.reindex_existing_records(live)
+
+    @staticmethod
+    def _waits_to_be_queued(stored: Mapping[str, Any], refusals: Collection[str]) -> bool:
+        status, reason = stored.get("indexingStatus"), stored.get("reason") or ""
+        return status == ProgressStatus.NOT_STARTED.value or (
+            status == ProgressStatus.FAILED.value and any(refusal in reason for refusal in refusals))
+
+    async def _switch_off_waiting(self, record_ids: list[str], refusals: Collection[str]) -> set[str]:
+        """Switch off those that wait to be queued with no copy in search. One whose old copy is still served is left to be
+        queued: an indexed record is kept current whatever its filter says now (``_saved_indexing``). Each write checks both
+        again, as a run may finish the record after it was read here."""
+        graph, off = self.data_store_provider.graph_provider, set()
+        for stored in await graph.get_nodes_by_field_in(CollectionNames.RECORDS.value, "_key", record_ids, raise_on_error=True):
+            record_id = stored.get("_key") or stored.get("id")
+            if self._waits_to_be_queued(stored, refusals) and await graph.update_node_fields_if(
+                record_id, CollectionNames.RECORDS.value, {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value},
+                [Cond("indexingStatus", EQ, stored["indexingStatus"]), Cond(HAS_INDEXED_COPY, NOT_TRUE)],
+                unset=["reason", PARSE_NOW_STATUS],
+            ):
+                off.add(record_id)
+        return off
+
+    async def queue_waiting_records(
+        self, records: list[Record], connector_id: str, *, indexing_off: bool = False, refusals: Collection[str] = (),
+    ) -> None:
+        """Queue a forced reindex of those of ``records`` that are stored NOT_STARTED: they want indexing and no
+        event of theirs was acknowledged. One that cannot be read or sent holds up no other and stays
+        NOT_STARTED, so the next call sends it. ``indexing_off``: their filter was turned off since
+        (``_switch_off_waiting``). ``refusals``: reasons a connector refused a read with that no longer hold for these
+        records; one that failed with such a reason is queued too."""
+        ids = [r.id for r in records if r.id]
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            try:
+                if indexing_off:
+                    switched_off = await self._switch_off_waiting(batch, refusals)
+                    batch = [i for i in batch if i not in switched_off]
+                    if not batch:
+                        continue
+                # From the stored document: a typed record does not carry the reason.
+                docs = await self.data_store_provider.graph_provider.get_nodes_by_field_in(
+                    CollectionNames.RECORDS.value, "_key", batch, raise_on_error=True)
+                waits = {doc.get("_key") or doc.get("id"): doc for doc in docs if self._waits_to_be_queued(doc, refusals)}
+                batch = list(waits)
+                if not batch:
+                    continue
+                refused = [i for i, doc in waits.items() if doc.get("indexingStatus") == ProgressStatus.FAILED.value]
+                if refused:
+                    # Only a NOT_STARTED record is marked queued after its event is sent; left FAILED, the next call sends it again.
+                    # One whose reset did not apply was taken by another caller, which sends it.
+                    lost = set(refused) - set(await self.data_store_provider.compare_and_set_indexing_status(
+                        refused, ProgressStatus.FAILED.value, ProgressStatus.NOT_STARTED.value))
+                    batch = [i for i in batch if i not in lost]
+                    if not batch:
+                        continue
+                # A read by type returns plain ``Record``s, which carry no reindex event.
+                typed = (await self.get_typed_records_by_ids(batch, raise_on_error=True)).values()
+                # Indexing may have moved one on since it was read: a forced event would index it again.
+                waiting = [r for r in typed if r.indexing_status == ProgressStatus.NOT_STARTED.value]
+                queued = await self.reindex_existing_records(waiting, automatic=True)
+            except Exception as e:
+                self.logger.warning("Connector %s: %d records wait to be queued: %s",
+                                    connector_id, len(batch), type(e).__name__)
+                continue
+            if len(queued) < len(waiting):
+                self.logger.info("Connector %s: %d of %d records were not queued here",
+                                 connector_id, len(waiting) - len(queued), len(waiting))
 
     async def resume_inheriting_permissions(
         self, record_id: str, connector_id: str, *, parent_record_id: str | None = None,
@@ -9550,33 +9884,37 @@ class DataSourceEntitiesProcessor:
         """Delete the permission edges these users hold on these records themselves (not grants through groups or
         anything a record inherits), a batch of records at a time: each record's incoming edges are read, and the
         users' edges among them deleted in one write. Returns how many went. A failed read raises, so nothing is
-        left unremoved unreported."""
+        left unremoved unreported. When only the source-account setting cannot be read, the users' own go first
+        (``SourceAccountModeUnread``)."""
         if await self.skips_permission_writes(connector_id):
             return 0
         if not record_ids or not user_emails:
             return 0
-        users = CollectionNames.USERS.value
         removed = 0
         # Dropped even when a later batch raises: on Neo4j without explicit transactions an earlier batch's deletes
         # have already committed, and a retry finds nothing left to report.
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
-            user_ids: set[str] = set()
+            # With the connector's accounts in the graph, a grant may sit on the account that holds the address.
+            graph, unread = await self._account_graph_for_removal(connector_id)
+            holders: set[tuple[str, str]] = set()
             for email in sorted(user_emails):
                 user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
                 if user is not None and user.id:
-                    user_ids.add(user.id)
-            if not user_ids:
-                return 0
-            for start in range(0, len(record_ids), batch):
+                    holders.add((CollectionNames.USERS.value, user.id))
+                if graph:
+                    holders.update((ACCOUNTS, key) for key in await graph.holding(tx_store, email))
+            for start in range(0, len(record_ids) if holders else 0, batch):
                 edges: list[dict] = []
                 for record_id in record_ids[start:start + batch]:
                     edges.extend(
                         _grant_edge(collection, key, record_id)
                         for collection, key in await self._grant_holders(tx_store, record_id)
-                        if collection == users and key in user_ids
+                        if (collection, key) in holders
                     )
                 if edges:
                     removed += await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0
+        if unread:
+            raise unread
         return removed
 
     async def remove_grants_from_records(self, record_ids: list[str], connector_id: str, *, batch: int = 500) -> int:

@@ -31,6 +31,10 @@ NODE_APP = REPO / "backend" / "nodejs" / "apps"
 NODE_CLI = NODE_APP / "tests" / "support" / "harness" / "contracts-cli.ts"
 VECTORS = CONTRACTS / "vectors" / "canonical-json.json"
 
+# A hang guard, not a bound. Generating the Python models is one CPU-bound process: 10 s on an idle host, nearly all of it
+# datamodel-code-generator rescanning every model for each root model it collapses. A busy runner needs more than pytest.ini's 30 s.
+CODEGEN_TIMEOUT_S = 180
+
 
 @cache
 def generator() -> ModuleType:

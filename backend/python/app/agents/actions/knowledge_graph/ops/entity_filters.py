@@ -21,7 +21,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.agents.actions.knowledge_graph.ops.scope import derive_scope
-from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
+from app.agents.actions.knowledge_graph.ops.turn_people import (
+    turn_people_clauses,
+    turn_people_scope,
+)
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.demo_data.chat import excluded_app_ids
@@ -38,9 +41,8 @@ from app.modules.retrieval.entity_permissions import (
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
-    cursor_offset,
+    token_user_id_of,
     turn_window,
-    unwindowed_cursor,
     window_cursor,
 )
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
@@ -96,17 +98,6 @@ def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None
     return window_cursor(cursor, context.time_range)
 
 
-def offset_of(cursor: str | None) -> str | None:
-    """The offset part of a printed cursor, whatever dates it names."""
-    return cursor_offset(cursor)
-
-
-def undated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
-    """The offset a printed cursor holds, refused when it was issued under other dates than ``context``'s
-    (``unwindowed_cursor``)."""
-    return unwindowed_cursor(cursor, context.time_range)
-
-
 async def load_entity_access_context(
     state: "ChatState", source_ids: "Sequence[str] | None" = None, *, turn_dates: bool = False,
 ) -> EntityAccessContext:
@@ -149,7 +140,11 @@ async def load_entity_access_context(
     except PermissionVerificationUnavailableError as exc:
         raise EntityAccessError("The conversation's people filter could not be checked") from exc
     if people is not None:
-        context = replace(context, row_scopes=(*context.row_scopes, people))
+        context = replace(
+            context, row_scopes=(*context.row_scopes, people),
+            declared_limit=(*context.declared_limit, turn_people_clauses(state)),
+        )
+    context = replace(context, asked_by=token_user_id_of(state))
     window = turn_window(state) if turn_dates else None
     if window is not None:
         context = replace(context, time_range=window)

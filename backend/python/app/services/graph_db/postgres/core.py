@@ -29,6 +29,7 @@ from app.services.graph_db.postgres.base import (
     _edge,
     _edge_scope,
     _ekey,
+    _expected,
     _field,
     _hot,
     _j,
@@ -57,6 +58,7 @@ _HOT_SQL = {
     "code_files_by_repo": "/* pipeshub:graph.code_files_by_repo */ SELECT node_id, doc FROM graph.code_files_by_repo($1, $2, $3, $4::text[], $5::jsonb[], $6, $7, $8)",
     "record_groups_by_repo_key": "/* pipeshub:graph.record_groups_by_repo_key */ SELECT node_id, doc FROM graph.record_groups_by_repo_key($1, $2::text[], $3::jsonb[], $4, $5, $6)",
     "record_groups_by_parent": "/* pipeshub:graph.record_groups_by_parent */ SELECT node_id, doc FROM graph.record_groups_by_parent($1, $2, $3::text[], $4::jsonb[], $5, $6, $7)",
+    "mails_by_thread": "/* pipeshub:graph.mails_by_thread */ SELECT node_id, doc FROM graph.mails_by_thread($1, $2::text[], $3::jsonb[], $4, $5, $6)",
 }
 _HOT_PAGE = 1000
 
@@ -349,7 +351,7 @@ class CoreMixin(PgBase):
             await tx.execute("/* pipeshub:graph.lock_node */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, collection, key)
             deleted = await tx.fetchval("""/* pipeshub:graph.delete_node_if_match */ WITH d AS (DELETE FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($4::jsonb) f WHERE n.doc->f.key IS DISTINCT FROM f.value AND NOT (f.value = 'null'::jsonb AND n.doc->f.key IS NULL))
-                RETURNING 1) SELECT count(*) FROM d""", org, collection, key, _j(expected))
+                RETURNING 1) SELECT count(*) FROM d""", org, collection, key, _j(_expected(expected)))
             if not deleted:
                 return False
             await tx.execute("""/* pipeshub:graph.delete_edges_of */ DELETE FROM graph.edges WHERE org_id = $1
@@ -434,7 +436,7 @@ class CoreMixin(PgBase):
             WHERE org_id = $1 AND coll = $2 AND id = $3 AND NOT EXISTS (SELECT 1 FROM jsonb_each($5::jsonb) f WHERE n.doc->f.key IS DISTINCT FROM f.value
                 AND NOT (f.value = 'null'::jsonb AND n.doc->f.key IS NULL))
                 AND ($6::float8 IS NULL OR extract(epoch FROM clock_timestamp()) <= $6::float8) RETURNING 1) SELECT count(*) FROM u""",
-                                     org, collection, key, _j(upd), _j(expected), clock_at_most, list(unset))
+                                     org, collection, key, _j(upd), _j(_expected(expected)), clock_at_most, list(unset))
         return bool(await self._q(go, transaction, write=True))
 
     async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: Sequence[Cond], transaction: str | None = None, *,

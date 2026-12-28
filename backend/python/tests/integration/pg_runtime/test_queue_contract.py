@@ -258,20 +258,25 @@ async def test_pg_concurrent_claimers_never_take_the_same_message(pg) -> None:
     await pg.queue.ensure_group(pg.topic, "g", from_start=True)
     await send(pg, 120)
     taken: list[list[int]] = [[] for _ in range(6)]
+    all_hold_some = asyncio.Barrier(6)
 
     async def claimer(i: int) -> None:
-        while True:
+        # An empty claim says that nothing is free now, not that nothing is left: the oldest rows may all be in another claimer's open claim (the consumer asks again too).
+        while sum(map(len, taken)) < 120:
             got = await pg.queue.claim("g", [pg.topic], f"c{i}", 7, 30.0)
-            if not got:
-                return
+            first = not taken[i]
+            taken[i] += [d.message_id for d in got]
+            if got and first:
+                await all_hold_some.wait()  # the work really is shared: each holds its first messages until all six do
             for d in got:
-                taken[i].append(d.message_id)
                 await pg.queue.ack("g", d)
+            await asyncio.sleep(0 if got else 0.01)
 
-    await asyncio.gather(*(claimer(i) for i in range(6)))
+    async with asyncio.timeout(60):
+        await asyncio.gather(*(claimer(i) for i in range(6)))
     flat = [m for t in taken for m in t]
     assert len(flat) == 120 and len(set(flat)) == 120
-    assert sum(1 for t in taken if t) > 1  # the work really was shared
+    assert all(taken)
 
 
 async def test_pg_acked_messages_are_swept_and_dead_ones_are_kept(pg) -> None:

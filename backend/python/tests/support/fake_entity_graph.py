@@ -242,6 +242,19 @@ class FakeGraph:
         ]
         return before - len(self.entity_relations)
 
+    async def replace_record_entity_relations(
+        self, record_id, to_collections, origin, edges, transaction=None, *, keep_edge_types=(),
+    ) -> None:
+        assert not keep_edge_types, "not modelled here"
+        await self.batch_create_entity_relations(edges)  # first: a failed write keeps the old links
+        kept = {(e["_from"], e["_to"], e["edgeType"]) for e in edges}
+        self.entity_relations = [
+            e for e in self.entity_relations
+            if not (e["_from"] == f"{RECORDS}/{record_id}" and e["_to"].split("/", 1)[0] in to_collections
+                    and (e.get("origin") or "INFERRED") == origin)
+            or (e["_from"], e["_to"], e["edgeType"]) in kept
+        ]
+
     async def batch_create_entity_relations(self, edges, transaction=None) -> bool:
         if self.fail_organization_writes:
             raise RuntimeError("Document does not match the entity relations schema")

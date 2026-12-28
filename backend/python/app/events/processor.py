@@ -65,7 +65,7 @@ from app.modules.code_graph.block_projection import (
     drop_code_file_blocks,
     write_code_file_blocks_to_graph,
 )
-from app.modules.indexing import keep_old_copy
+from app.modules.indexing import keep_old_copy, run_copy
 from app.modules.indexing.connector_off_events import indexed_checksum_fields
 from app.modules.indexing.embed_resume import chain_end_fields
 from app.modules.indexing.parse_now_marker import (
@@ -2011,11 +2011,14 @@ class Processor:
                     virtual_record_id=prev_virtual_record_id,
                     event_type=event_type,
                 )
-            success = await self.graph_provider.update_node(
-                record_id,
-                CollectionNames.RECORDS.value,
-                shape_status_write(status_update),
-            )
+            if indexing_status == ProgressStatus.EMPTY:
+                success = await run_copy.write_while_held(self.graph_provider, record_id, shape_status_write(status_update))
+            else:
+                success = await self.graph_provider.update_node(
+                    record_id,
+                    CollectionNames.RECORDS.value,
+                    shape_status_write(status_update),
+                )
         if not success:
             self.logger.warning(
                 "Failed to update indexing status for record %s - record may not exist",
@@ -2462,9 +2465,7 @@ class Processor:
         async with fenced as write:
             if write:
                 await write.renew()      # before the write that matters, and before each long step: a body past its lease would be recovered while it runs
-            detached = await self.graph_provider.update_node(
-                record_id, CollectionNames.RECORDS.value, {"virtualRecordId": None}
-            )
+            detached = await run_copy.write_while_held(self.graph_provider, record_id, {"virtualRecordId": None})
             if not detached:
                 raise DocumentProcessingError(
                     "Failed to detach the virtual record of a skipped file", doc_id=record_id
@@ -2534,7 +2535,10 @@ class Processor:
                 block_containers = await self.parsers[
                     ExtensionTypes.CODE.value
                 ].parse_to_blocks_off_loop(content, record_name, file_path, language)
-            if block_containers is None:
+            if block_containers is None or (block_containers.blocks and not any(
+                b.code_metadata for b in (*block_containers.blocks, *block_containers.block_groups)
+            )):
+                await self._drop_code_blocks(record_id)  # its code reader gave up on it: no symbols, or plain lines
                 return
 
             await write_code_file_blocks_to_graph(
@@ -2648,14 +2652,19 @@ class Processor:
                 self.logger.debug(
                     f"No code grammar for {recordId}; falling back to text parsing"
                 )
-                async for event in self.process_md_document(
+                # Source is plain text: as Markdown, a picture its text mentions would be downloaded.
+                text_events = self.process_md_document(
                     recordName=recordName,
                     recordId=recordId,
                     md_binary=decode_text(code_binary),
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
-                ):
+                ) if is_document_name(recordName) else self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=packs_source_lines(recordName),
+                )
+                async for event in text_events:
                     yield event
                 return
 
@@ -2678,19 +2687,15 @@ class Processor:
                 return
 
             if block_containers is None:
-                # Too many definitions for the code graph (or no grammar build):
-                # still searchable, just not as graph nodes.
+                # Too many definitions for the code graph, syntax its grammar cannot get through in time, or no
+                # grammar build: still searchable, just not as graph nodes.
                 self.logger.debug(
-                    f"{recordId} has too many definitions for the code graph; indexing it as text"
+                    f"{recordId} cannot be read as code for the code graph; indexing it as text"
                 )
                 await self._drop_code_blocks(recordId)
-                async for event in self.process_md_document(
-                    recordName=recordName,
-                    recordId=recordId,
-                    md_binary=decode_text(code_binary),
-                    virtual_record_id=virtual_record_id,
-                    event_type=event_type,
-                    prev_virtual_record_id=prev_virtual_record_id,
+                async for event in self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=True,
                 ):
                     yield event
                 return

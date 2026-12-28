@@ -36,7 +36,7 @@ from app.connectors.core.registry.tool_builder import (
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
 from app.config.constants.service import config_node_constants
 from app.models.entities import RecordType, answered_link, keeps_source_link, learn_app_types, link_source_of, resolve_weburl
-from app.modules.agents.context.told_files import told_files_in
+from app.modules.agents.context.told_files import own_files_only, told_files_in
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import infer_artifact_type
 from app.services.artifact_registry import (
@@ -251,6 +251,12 @@ class ArtifactManager:
 
         return request_provenance(self.chat_state, task_id=task_id)
 
+    async def _refuse_untold(self, registry: Any, artifact_id: str) -> None:  # noqa: ANN401 - ArtifactRegistryService
+        """Raises `ArtifactNotFoundError` for a file this turn may not be given (`own_files_only`)."""
+        told = own_files_only(self.chat_state)
+        if told is not None:
+            await registry.resolve(actor=self._actor(), ref=artifact_id, told=told)
+
     def _note_named(self, *files: ArtifactMetadata) -> None:
         """The answer of the tool names `files`."""
         from app.agents.agent_loop.artifact_provenance import note_listed_files
@@ -361,6 +367,7 @@ class ArtifactManager:
                 description=description,
                 visibility=vis,
                 source_tool="artifacts.save_artifact",
+                told=own_files_only(self.chat_state),
             )
         except ValueError as e:
             return _result(False, {"success": False, "error": str(e)})
@@ -450,7 +457,7 @@ class ArtifactManager:
 
         provenance = self._provenance("artifacts.update_artifact")
         try:
-            current = await registry.resolve(actor=self._actor(), ref=artifact_id)
+            current = await registry.resolve(actor=self._actor(), ref=artifact_id, told=own_files_only(self.chat_state))
             # Every answer below can name it. The new version's own sources are stored after it.
             self._note_named(current)
             refusal = _not_a_real_document(current.name, mime_type or current.mime_type, raw)
@@ -527,6 +534,7 @@ class ArtifactManager:
         if registry is None:
             return _result(False, {"success": False, "error": "Artifact storage is unavailable in this context"})
         try:
+            await self._refuse_untold(registry, artifact_id)
             url = await registry.get_download_url(actor=self._actor(), artifact_id=artifact_id, page=True)
         except ArtifactNotFoundError:
             return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}; it may have been deleted"})
@@ -762,6 +770,13 @@ class ArtifactManager:
         # The link and the file name both come from this record; a file of a chat says what it was made from.
         described = {"file_name": record.record_name, "mime_type": record.mime_type}
         if _is_artifact(record):
+            try:
+                await self._refuse_untold(self._registry(), record_id)
+            except (ArtifactNotFoundError, AccessDeniedError):
+                return not_found
+            except Exception as exc:
+                log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="told", include_error_text=False)
+                return _refused("Failed to check access to this record", "unavailable", "access_check_failed", classify_error(exc))
             note_shown(records=[record_id])
             # The record has the newest version's name and type: the answer has those of the version this person opens.
             described = {}
@@ -853,7 +868,7 @@ class ArtifactManager:
             )
         except Exception:
             logger.exception("[list_artifacts] failed for conversation=%s", conversation_id)
-            return _result(False, {"success": False, "error": "Failed to list artifacts"})
+            return _result(False, {"success": False, "error": "The chat's files could not be read"})
         self._note_named(*artifacts)
 
         return _result(True, {
@@ -904,6 +919,7 @@ class ArtifactManager:
         if registry is None or not conversation_id:
             return _result(False, {"success": False, "error": "Artifact storage is unavailable in this context"})
         try:
+            await self._refuse_untold(registry, artifact_id)
             metadata = await registry.promote_to_visible(actor=self._actor(), artifact_id=artifact_id)
         except ArtifactNotFoundError:
             return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}; it may have been deleted"})

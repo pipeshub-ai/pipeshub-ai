@@ -235,15 +235,16 @@ describe('memory scopes: who may be served a memory item', () => {
       }
     });
 
-    it('by packet (memory v2 B1): the person\'s own first-party words, typed or of unrecorded origin, and nothing else', () => {
+    it('by packet (memory v2 B1): first-party words, typed or of unrecorded origin, and nothing else', () => {
       expect(pathAllows('packet', nature({ origin: 'unknown' }))).to.equal(true);
+      // An answer reaches the serve gate's own rule for answers (memory-packet-answers.test.ts), first-party only.
+      expect(pathAllows('packet', nature({ origin: 'unknown', speaker: 'assistant' }))).to.equal(true);
+      expect(pathAllows('packet', nature({ speaker: 'assistant', integrity: 'external' }))).to.equal(false);
       const refused: Array<Partial<ItemNature>> = [
         { origin: 'pasted' },
         { origin: 'attached' },
         { origin: 'imported' },
         { origin: 'derived' },
-        { speaker: 'assistant' },
-        { origin: 'unknown', speaker: 'assistant' },
         { integrity: 'external' },
         { integrity: undefined },
       ];

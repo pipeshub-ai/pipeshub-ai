@@ -49,6 +49,9 @@ class UnavailableMemorySource:
     async def recall(self) -> Sequence[RecalledMemory]:
         self._unavailable()
 
+    async def known(self) -> Sequence[RecalledMemory]:
+        self._unavailable()
+
     async def propose(self, proposal: MemoryProposal) -> ProposedMemory:
         self._unavailable()
 

@@ -30,15 +30,34 @@ class ArtifactNotStorable(ArtifactPublishRefused):
     reason_code = "artifact_not_storable"
 
 
+class ArtifactNotFinished(Exception):
+    """The version is stored, but what completes it (its lifecycle, what it was made from) is not: publishing the same
+    output again completes it, while the file still holds this content. A version put back by a discard is not completed
+    by another discard. Until then only the file's owner is shown the version."""
+
+    reason_code = "artifact_not_finished"
+
+
+class ArtifactNotReadable(ArtifactNotStorable):
+    """What is stored of it could not be read just now: nothing was written, and nothing is known to be gone."""
+
+
 class ArtifactNotWritable(ArtifactPublishRefused):
     """Missing, of another tenant, or not writable by the run's actor (indistinguishable on purpose)."""
 
     reason_code = "artifact_not_writable"
 
 
+class ArtifactOfAnotherTurn(ArtifactNotWritable):
+    """Writable, but another turn wrote to it last and this run is kept to its own files."""
+
+
 __all__ = [
+    "ArtifactNotFinished",
+    "ArtifactNotReadable",
     "ArtifactNotStorable",
     "ArtifactNotWritable",
+    "ArtifactOfAnotherTurn",
     "ArtifactPublishRefused",
     "ArtifactTooLarge",
     "ArtifactVersionConflict",

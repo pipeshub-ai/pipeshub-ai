@@ -758,6 +758,8 @@ def test_a_file_names_every_source_only_when_each_attempt_marks_what_no_id_names
         stream, ledger = Stream(), SessionSourceLedger()
         _admit(stream, EARLIER, "p_alice")
         _admit(stream, ENGINE, "p_alice")
+        if event == "tool.outcome":
+            _intent(stream, run, "inv-1", "pipeshub@agents/coding_agent")
         _ = stream.add(event, data, run_id=run, attempt_id=LATER)
         for each in say:
             each(stream)
@@ -786,6 +788,8 @@ def test_a_file_names_every_source_only_when_each_attempt_marks_what_no_id_names
 def test_an_attempt_that_took_nothing_in_need_not_say_it(event: str, data: dict[str, Any], writer: str) -> None:
     stream, ledger = Stream(), SessionSourceLedger()
     _admit(stream, EARLIER, "p_alice")
+    if event == "tool.outcome":
+        _intent(stream, EARLIER, "inv-1", "pipeshub@agents/coding_agent")
     _ = stream.add(event, data, run_id=EARLIER, writer=writer, attempt_id=LATER)
     ledger.apply(stream.events)
     assert not ledger.unnamed_reads(EARLIER)

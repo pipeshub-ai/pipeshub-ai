@@ -206,6 +206,26 @@ async def test_a_membership_whose_group_no_longer_exists_grants_nothing(world: _
     assert {w.plain(i) for i in scope["record_group_ids"]} == {f"g-{h}" for h in LIVE}
 
 
+async def test_a_record_shared_on_its_own_opens_only_with_its_app(graph: Any) -> None:  # noqa: ANN401
+    """Whoever opens one record of an App opens the App itself: a grant on a record opens nothing for someone outside its App."""
+    async with contextlib.AsyncExitStack() as cleanup:
+        w = _World(graph, uuid.uuid4().hex[:10], "Group")
+        w.nodes = [
+            *(_node("User", u, email=f"{u}@example.com", fullName=u) for u in ("inside", "outside")),
+            app(APP, "Drive", connector=DRIVE, app_group="G"),
+            *(rec(r, r, connector_id=APP) for r in ("shared", "other")),
+        ]
+        w.edges = [user_app("inside", APP), perm("inside", "shared", role="READER"), perm("outside", "shared", role="READER")]
+        await cleanup.enter_async_context(org_document(graph, w.org))
+        cleanup.push_async_callback(w.remove)
+        await w.seed()
+        opened = {}
+        for who in ("inside", "outside"):
+            checked = await graph.check_access(w.sid(who), w.org, node_ids=[w.sid(n) for n in (APP, "shared", "other")])
+            opened[who] = {w.plain(i) for i in checked.node_ids}
+    assert opened == {"inside": {APP, "shared"}, "outside": set()}
+
+
 @pytest.fixture
 async def teams(graph: Any) -> AsyncIterator[_World]:  # noqa: ANN401
     """The Teams world, with what a team opens beside records: an App it holds a user-app relation to (``a-``) and an agent template it is shared (``t-``)."""

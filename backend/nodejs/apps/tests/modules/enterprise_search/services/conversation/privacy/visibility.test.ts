@@ -572,6 +572,10 @@ describe('the reader check: who may see an answer', () => {
       }
       const asked = String((answer('x') as { requestedBy?: unknown }).requestedBy)
       expect(await seenBy(BOB, { steps: [step('knowledgegraph__search')] })).to.equal('visible')
+      // One called in a way its tool does not take was answered by the platform in its own words.
+      const failed = { ...step('sql__execute_sql_query'), status: 'failed' }
+      expect(await seenBy(BOB, { steps: [{ ...failed, errorCode: 'invalid_call' }] })).to.equal('visible')
+      expect(await seenBy(BOB, { steps: [failed] })).to.equal('hidden')
       for (const entry of [{ steps: [step('jira__search_issues')] }, { steps: [], sourcesRead: {} }, {}]) {
         expect(await seenBy(BOB, entry), JSON.stringify(entry)).to.equal('hidden')
         expect(await seenBy(asked, entry), JSON.stringify(entry)).to.equal('visible')

@@ -208,3 +208,27 @@ test('a new connector deleted during its first question is not created by a late
     await manager.shutdown();
   }
 });
+
+test('a connector id that cannot name a journal file is refused before the folder is asked for or reserved', async () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'approved-roots-id-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'approved-roots-id-root-'));
+  const asked: string[] = [];
+  const manager = new LocalSyncManager({
+    app: { getPath: () => userData },
+    approveRoot: async (r) => { asked.push(r.connectorId); return true; },
+  });
+  const start = (connectorId: string) => manager.start({
+    connectorId, connectorName: 'n', rootPath: root, apiBaseUrl: 'https://one.example',
+  });
+  try {
+    await assert.rejects(start('a/b'), /path separator/);
+    assert.deepEqual(asked, []);
+    // The folder is still free for another connector.
+    await start('c1');
+    assert.deepEqual(asked, ['c1']);
+  } finally {
+    await manager.stop('c1');
+    fs.rmSync(userData, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

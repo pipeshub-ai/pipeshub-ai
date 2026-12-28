@@ -35,6 +35,8 @@
  * more); any steps it gives back are cut again.
  */
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import { copiedWithChat } from '../../../libs/repositories/conversation/chat-files';
+import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
@@ -51,7 +53,10 @@ import {
   readAsAgent,
 } from '../../agent-harness/domain/sources-read';
 import { CopyUncheckedError } from '../../agent-harness/domain/errors';
-import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
+import {
+  ACCOUNTED_TOOLS,
+  parseTurnLabel,
+} from '../../agent-harness/domain/turn-labels';
 import {
   joinSourcesGiven,
   listsAllGiven,
@@ -83,9 +88,13 @@ import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
 import { isTakenInput } from './finished-replies';
+import { isCutOffAnswer } from './cut-off-answer';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
-import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
+import {
+  notedAuthorOf,
+  PART_AUTHOR_FIELD,
+} from '../../agent-harness/domain/memory-parts';
 import { withoutRemovedNotes } from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
@@ -128,6 +137,11 @@ export const ANSWER_UNNAMED = {
 } as const;
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const ANSWER_UNNAMED_TEXT =
+  "Only the person who asked can see this answer, because its sources aren't known.";
+/** On the reader's own card in a turn that holds such an answer of someone else's: they are not who that text names. */
+const OWN_STEP_UNNAMED_TEXT =
+  "This step is hidden because the sources of an answer in the same turn aren't known.";
 const ANSWER_DELETED_TEXT =
   "You can't see this answer. A source it used was deleted.";
 const SEARCH_OUTSIDE_LIMIT_TEXT =
@@ -319,6 +333,8 @@ export interface Readable {
   unsettled?: Set<string>;
   /** The answers whose label let the reader have them once their steps and list were held against it (`labelMayLack`). */
   heldAgainstSteps?: ReadonlySet<string>;
+  /** The rows' steps as stored, by row id, where the rows read were already shaped for the reader. */
+  storedSteps?: ReadonlyMap<string, ViewerMessage['parts']>;
   /** Nothing is put to the query service in this read: what it has not settled stays unknown. Its reader is no one. */
   askNoOne?: true;
   /**
@@ -1240,7 +1256,7 @@ type HiddenMarker =
 const HIDDEN_TEXT: Record<HiddenMarker['reason'], string> = {
   no_longer_accessible: ANSWER_LOST_TEXT,
   deleted: ANSWER_DELETED_TEXT,
-  sources_not_known: ANSWER_LOST_TEXT,
+  sources_not_known: ANSWER_UNNAMED_TEXT,
   access_check_unavailable: ANSWER_UNCONFIRMED_TEXT,
 };
 /** The markers a turn's answers may leave on its cards, the one that counts first. */
@@ -2127,6 +2143,16 @@ export const agentReadsCheck = async (
 };
 
 /**
+ * A copy of an answer the note says someone other than `userId` asked for, which lists what its run read: judged by all of
+ * the list, as in the chat it was copied from.
+ */
+const isListedCopyOfAnothers = (m: ViewerMessage, userId: string): boolean =>
+  (m as { copied?: unknown }).copied === true &&
+  isAnswer(m) &&
+  ((m as { sourcesRead?: unknown }).sourcesRead ?? null) !== null &&
+  (notedAuthorOf(m) ?? userId) !== userId;
+
+/**
  * Hides, for `viewer`, every answer that used a record they cannot read, and
  * redacts what they cannot read in the messages of conversations they do not
  * own. `ownerOf` gives a message's conversation owner. One batched access check
@@ -2184,6 +2210,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // Judged by all its run read, cited or not.
   const judgedWhole = (m: M): boolean =>
     isOthers(m) ||
+    isListedCopyOfAnothers(m, viewer.userId) ||
     (opts.askedBy?.(m) ?? viewer.userId) !== viewer.userId ||
     beyondLimit(m);
   // The harness decided this message's citations for this viewer: the ones it showed are readable.
@@ -2270,6 +2297,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // is still theirs.
   const readWhole = (m: M): boolean =>
     judgedWhole(m) || (opts.agentReadsCount === true && ofAnother(m));
+  // A copy shown to its reader that lists what its run read, but not what it was given, goes by that list, as the answer it
+  // was made from does, and only while each answer before it is shown (`repeatsOlder`). Only for the person whose chat it
+  // is, with no knowledge limit: a copy names nobody as its asker, one in a chat handed over names who had it before. Not
+  // in a model's history (`askedBy`).
+  const goesByRead = (m: M): boolean =>
+    opts.askedBy === undefined &&
+    limit === undefined &&
+    !isOthers(m) &&
+    actorNamedBy(m) === undefined &&
+    isListedCopyOfAnothers(m, viewer.userId) &&
+    ((m as { sourcesGiven?: unknown }).sourcesGiven ?? null) === null &&
+    (m.messageType !== 'error' || keepsAnswerText(m));
   // What a row's run read, cited or not: its text may state any of it (`SourcesRead`).
   const readBy = (m: M): { ids: string[]; unknown: boolean } => {
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
@@ -2279,10 +2318,21 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const asked =
       whole &&
       opts.known?.heldAgainstSteps?.has(idOfValue(m._id) ?? '') === true;
-    const unnamed = whole && !asked && usedUnnamed(m);
+    const parts = opts.known?.storedSteps?.get(idOfValue(m._id) ?? '');
+    const unnamed =
+      whole && !asked && usedUnnamed(parts === undefined ? m : { ...m, parts });
     const copied = (m as { copied?: unknown }).copied === true;
-    // A copy made before copies kept what its run read and was given can't say either.
-    if (copied && m.messageType === 'bot_response' && givenOf(m) === undefined)
+    // A copy made before copies kept what its run read and was given can't say either, unless it goes by what it read.
+    // In a model's history that holds for a failed answer's text too; a bare error is the product's own words.
+    if (
+      copied &&
+      (m.messageType === 'bot_response' ||
+        (opts.askedBy !== undefined &&
+          m.messageType === 'error' &&
+          keepsAnswerText(m))) &&
+      givenOf(m) === undefined &&
+      !goesByRead(m)
+    )
       return { ids: [], unknown: true };
     // None is "not known". A run that read nothing says so with an empty list, since `sourcesGiven` is kept too; an
     // older answer could not, and is judged by what it cites.
@@ -2580,6 +2630,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const brought = new Set<string>();
   // The same as `turnDeps`, without what another person's question that opened the turn picked and referred to; its files count.
   const againDeps: TurnDeps[] = [noDeps()];
+  // The turns whose question was stored with what its Slack thread says: nothing names what those words came from.
+  const threadTurns = new Set<number>();
   let turn = 0;
   const addTo = (
     into: TurnDeps[],
@@ -2600,6 +2652,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       againDeps[turn] = noDeps();
     }
     if (m.messageType === 'user_query') {
+      if (typeof m.content === 'string' && opensWithThreadText(m.content))
+        threadTurns.add(turn);
       const all = usedBy(m);
       const named = usedBy({
         ...m,
@@ -2621,6 +2675,23 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     turnOf.push(turn);
   }
+  const notKnownOwn =
+    threadTurns.size === 0
+      ? new Map<M, never>()
+      : await copiedQuestions(
+          messages.filter(
+            (m, i) =>
+              m.messageType === 'user_query' && threadTurns.has(turnOf[i] ?? 0),
+          ),
+          viewer,
+          opts.sessionId,
+          known.deadline ?? Date.now() + (timeoutMs ?? TURN_READ_TIMEOUT_MS),
+        );
+  const copiedThreadTurns = new Map<number, 'copied' | 'unread'>();
+  messages.forEach((m, i) => {
+    const why = notKnownOwn.get(m);
+    if (why !== undefined) copiedThreadTurns.set(turnOf[i] ?? 0, why);
+  });
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;
     const byLabel = readAsServiceAgent(m);
@@ -2683,6 +2754,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     // names still count.
     const agentRead = readForAsker(m);
     const own = usedBy(m, agentRead);
+    if (copiedThreadTurns.has(t) || (threadTurns.has(t) && ofAnother(m)))
+      own.unknown = own.unnamed = true;
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     // A picked source counts for another person's answer also when it is deleted, in an agent's chat too.
@@ -2788,7 +2861,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const answerVerdict: Array<HiddenMarker | null> = messages.map((m, i) => {
     if (!isAnswer(m)) return null;
     const t = turnOf[i] ?? 0;
-    const v = verdictOf(m, t);
+    const judged = verdictOf(m, t);
+    // Trying again changes nothing of a copy that doesn't say whose words it holds.
+    const v =
+      judged === ANSWER_UNCONFIRMED && copiedThreadTurns.get(t) === 'copied'
+        ? ANSWER_UNNAMED
+        : judged;
     // A deletion is told only when nothing is left unchecked, and rows of this turn were not read.
     if (v === ANSWER_DELETED && unreadTurn(t)) return ANSWER_LOST;
     if (v !== null) return v;
@@ -2829,18 +2907,21 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ((m.content ?? '') !== '' || (m.parts ?? []).length > 0) &&
     // A bare error is the product's own words.
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
-  // Another person's answer that was given the text of older ones: it is shown while each answer before it is.
+  // Another person's answer that was given the text of older ones, or doesn't say what it was given: it is shown while
+  // each answer before it is.
   const repeatsOlder = (m: M): boolean =>
-    (ofAnother(m) || judgedWhole(m)) &&
     fresh?.(m) !== true &&
-    givenOf(m)?.olderText === true;
+    (goesByRead(m) ||
+      ((ofAnother(m) || judgedWhole(m)) && givenOf(m)?.olderText === true));
   let ownHidden = false;
   let anyHidden = false;
   const unread: number[] = [];
   messages.forEach((m, i) => {
     const older = repeatsOlder(m);
-    if (answerVerdict[i] === null && (older || mayRepeat(m))) {
-      if (older ? anyHidden : ownHidden) answerVerdict[i] = ANSWER_UNCONFIRMED;
+    const own = mayRepeat(m);
+    if (answerVerdict[i] === null && (older || own)) {
+      if ((older && anyHidden) || (own && ownHidden))
+        answerVerdict[i] = ANSWER_UNCONFIRMED;
       else unread.push(i);
     }
     if (answerVerdict[i] !== null) {
@@ -2872,9 +2953,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (before === undefined) return true;
       isBuilt ||=
         answerVerdict[before] !== null &&
-        (repeatsOlder(m)
-          ? !gaveNothing(messages[before] as M)
-          : !ofAnother(messages[before] as M));
+        ((repeatsOlder(m) && !gaveNothing(messages[before] as M)) ||
+          (mayRepeat(m) && !ofAnother(messages[before] as M)));
     }
     if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
     return false;
@@ -2887,6 +2967,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ownerOf as (message: ViewerMessage) => string | undefined,
       opts as RedactOptions<ViewerMessage>,
       new Set(toRead.map((i) => messages[i] as M).filter(repeatsOlder)),
+      new Set(toRead.map((i) => messages[i] as M).filter(mayRepeat)),
     );
     toRead.forEach((i) => {
       if (built.has(messages[i] as M)) answerVerdict[i] = ANSWER_UNCONFIRMED;
@@ -2933,6 +3014,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== null) return hiddenFor(m, v);
     } else if (m.messageType === 'tool_call') {
       const v = turnVerdict.get(turnOf[i] ?? 0);
+      if (v === ANSWER_UNNAMED && !isOthers(m))
+        return { ...hiddenFor(m, v), content: OWN_STEP_UNNAMED_TEXT };
       if (v !== undefined) return hiddenFor(m, v);
     }
     if (!isOthers(m)) {
@@ -3076,8 +3159,8 @@ const CHAT_READ_ROWS = 500;
 const CHAT_READ_STEPS = 10;
 
 /**
- * Of `answers`, the viewer's own from before `sourcesGiven` was stored that name no source, those that came after an
- * answer of theirs their chat now hides from them; and those of `byAny` that came after any answer it hides from them.
+ * Of `answers`, those of `byOwn`, the viewer's own from before `sourcesGiven` was stored that name no source, that came
+ * after an answer of theirs their chat now hides from them; and those of `byAny` that came after any answer it hides.
  * The rows before each are read from the store: a page or a frame holds only some of them. One whose chat can't be read
  * back to its start is among them; one the store has no place for stands as its list shows it, one of `byAny` does not.
  */
@@ -3088,6 +3171,7 @@ async function builtOnHidden(
   ownerOf: (message: ViewerMessage) => string | undefined,
   opts: RedactOptions<ViewerMessage>,
   byAny: ReadonlySet<ViewerMessage>,
+  byOwn: ReadonlySet<ViewerMessage>,
 ): Promise<ReadonlySet<ViewerMessage>> {
   const deadline =
     opts.known?.deadline ??
@@ -3134,7 +3218,8 @@ async function builtOnHidden(
         m: ViewerMessage;
         seq: number;
       }): boolean =>
-        (byAny.has(m) ? hiddenAt : ownHiddenAt).some((at) => at < seq);
+        (byAny.has(m) && hiddenAt.some((at) => at < seq)) ||
+        (byOwn.has(m) && ownHiddenAt.some((at) => at < seq));
       let before = Math.max(...list.map(({ seq }) => seq));
       let carried: ViewerMessage[] = [];
       let whole = false;
@@ -4000,7 +4085,7 @@ export const withoutToolResults = <M extends ViewerMessage>(m: M): M => ({
 const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
 /** Whose turn the page takes a row of `ownerId`'s chat for: who wrote or asked for it, else its sender, else the owner's. */
-const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
+export const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
   rowAuthorOf(m, messageActor(m, ownerId)) ?? ownerId;
 
 /**
@@ -4034,6 +4119,88 @@ export const askerOf = (
     ].find((by) => by !== undefined && by !== viewerId) ?? viewerId
   );
 };
+
+/**
+ * Of `questions` in a list `viewer` reads, those that may be another person's words. Any copied in from another chat is
+ * `copied`, whomever its own note names: that of a copy's copy can name whoever made it. A row from before copies were
+ * marked says it only in its chat's note (`copiedWithChat`), which is read once for all of a chat's rows. `unread`: that
+ * could not be read, or the row is not a stored one.
+ */
+async function copiedQuestions<M extends ViewerMessage>(
+  questions: M[],
+  viewer: Viewer,
+  chatId: string | undefined,
+  deadline: number,
+): Promise<Map<M, 'copied' | 'unread'>> {
+  const out = new Map<M, 'copied' | 'unread'>();
+  const asked: Array<{ m: M; id: string; sessionId?: string; seq?: number }> =
+    [];
+  for (const m of questions) {
+    const id = idOfValue(m._id);
+    if (
+      (m as { copied?: unknown }).copied === true ||
+      askerOf(m, viewer.userId, viewer.userId) !== viewer.userId
+    )
+      out.set(m, 'copied');
+    else if (id === undefined) out.set(m, 'unread');
+    else
+      asked.push({
+        m,
+        id,
+        sessionId:
+          idOfValue((m as { sessionId?: unknown }).sessionId) ?? chatId,
+        seq: seqOf(m),
+      });
+  }
+  if (asked.length === 0) return out;
+  try {
+    // A page's rows don't say which chat they are of.
+    const placeless = asked.filter(
+      ({ sessionId, seq }) => sessionId === undefined || seq === undefined,
+    );
+    const places =
+      placeless.length === 0
+        ? undefined
+        : await askBefore(deadline, () =>
+            storedPlacesOf(viewer.orgId)(placeless.map(({ id }) => id)),
+          );
+    const placed = asked.map(({ m, id, sessionId, seq }) => ({
+      m,
+      at:
+        sessionId !== undefined && seq !== undefined
+          ? { sessionId, seq }
+          : places?.get(id),
+    }));
+    const notes = new Map(
+      await Promise.all(
+        [...new Set(placed.flatMap(({ at }) => at?.sessionId ?? []))].map(
+          async (id) => {
+            const chat = await askBefore(deadline, () =>
+              getConversationRepository().findById(id),
+            );
+            const note: unknown = chat?.metadata;
+            return [
+              id,
+              chat === null || idOfValue(chat.orgId) !== viewer.orgId
+                ? undefined
+                : ((note instanceof Map
+                    ? Object.fromEntries(note)
+                    : (note ?? {})) as Record<string, unknown>),
+            ] as const;
+          },
+        ),
+      ),
+    );
+    for (const { m, at } of placed) {
+      const note = at && notes.get(at.sessionId);
+      if (at === undefined || note === undefined) out.set(m, 'unread');
+      else if (copiedWithChat(note, at.seq)) out.set(m, 'copied');
+    }
+  } catch {
+    for (const { m } of asked) out.set(m, 'unread');
+  }
+  return out;
+}
 
 /** `rows` for another person than the chat's owner, those that name nobody naming the owner, whose they are. */
 const namingOwner = <M extends ViewerMessage>(
@@ -4712,7 +4879,8 @@ export const hasUnnamedResults = (row: object): boolean => {
 
 /**
  * Whether the AI backend said of this stored answer that its two lists name all that reached it (`SourcesRead.allNamed`),
- * where its steps can't say it. It holds with both lists alone, for a whole answer, and not over a live item.
+ * where its steps can't say it. It holds with both lists alone, for a whole answer, and not over a live item, nor over
+ * a call that failed (`failedUnnamed`), which it does not count.
  */
 const saysAllNamed = (m: ViewerMessage): boolean => {
   const row = m as {
@@ -4726,6 +4894,7 @@ const saysAllNamed = (m: ViewerMessage): boolean => {
     (row.sourcesGiven ?? null) !== null &&
     m.messageType !== 'error' &&
     row.status !== 'stopped' &&
+    !failedUnnamed(m.parts ?? []) &&
     !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)) &&
     // Named by the vendor's id alone, which no check can decide.
     !(m.referenceData ?? []).some((e) => e !== null && !namesPlace(e))
@@ -4793,6 +4962,28 @@ const stepsUseUnnamed = (
   });
 
 /**
+ * Whether one of these steps, or of their sub-agents', ran and failed, of a tool whose results no list names. One
+ * called in a way its tool does not take (`invalid_call`) was answered by the platform in its own words. A step the
+ * page never shows is not here: the run's own list counts it (`isUnnamedFailure`). A stopped call, or one that ran
+ * out of time, is stored as failed too.
+ */
+const failedUnnamed = (parts: ReadonlyArray<object | null>): boolean =>
+  parts.some((entry) => {
+    const part = entry as {
+      type?: unknown;
+      status?: unknown;
+      errorCode?: unknown;
+      parts?: unknown;
+    } | null;
+    return part?.type === 'tool_call'
+      ? part.status === 'failed' &&
+          part.errorCode !== 'invalid_call' &&
+          stepsUseUnnamed([part], true, (tool) => ACCOUNTED_TOOLS.has(tool))
+      : Array.isArray(part?.parts) &&
+          failedUnnamed(part.parts as Array<object | null>);
+  });
+
+/**
  * The tools an answer's label counts by itself and that reach no connector or MCP server: code in the sandbox, SQL over
  * indexed tables, the code graph, and the agent's writes to its skills. Their results are on no list of names, so of
  * them the label is asked, never of a tool that is not here.
@@ -4820,14 +5011,16 @@ const SIGN_INS_SAID_SINCE = 3;
  * Whether an answer's steps and what it stores of its reads (`sourcesRead`) keep it from a reader who did not ask,
  * whatever its `label` allows: a connector's or an MCP server's call, answered or failed, or a tool nobody looked at.
  * For such a reader the label and the steps must both allow it. The label alone decides for the tools it names itself
- * (`NAMED_BY_LABEL`), and for a service agent's calls on the agent's own sign-in, where it says for certain that they
- * were: what they read goes to the people who can use the agent.
+ * (`NAMED_BY_LABEL`), and for a service agent's answered calls on the agent's own sign-in, where it says for certain
+ * that they were: what they read goes to the people who can use the agent. A failed call keeps it whatever the label.
  */
 export const labelMayLack = (
   row: object,
   label: { tagset: number; direct: { agents: ReadonlyArray<unknown> } },
 ): boolean => {
   const m = row as ViewerMessage & { sourcesRead?: unknown };
+  const parts = m.parts ?? [];
+  if (failedUnnamed(parts)) return true;
   if (
     label.tagset >= SIGN_INS_SAID_SINCE &&
     label.direct.agents.some(
@@ -4846,7 +5039,6 @@ export const labelMayLack = (
   const short = read?.complete === false;
   const counted = read?.callsCounted === true && !short;
   if (counted && read.allNamed === true) return false;
-  const parts = m.parts ?? [];
   return (
     stepsUseUnnamed(parts, counted, (tool) => NAMED_BY_LABEL.test(tool)) ||
     // A list that is not whole keeps it too, unless a call the label speaks for made it so.
@@ -5001,9 +5193,17 @@ export const broughtByAsker = (
   );
 
 /**
+ * Whether a failed or stopped answer keeps any of its run's own text: in its parts, or, for one cut off partway, as its
+ * content. Any other failure's content is the product's own words.
+ */
+const keepsAnswerText = (m: ViewerMessage): boolean =>
+  (m.parts ?? []).length > 0 ||
+  isCutOffAnswer((m as { errorCode?: unknown }).errorCode);
+
+/**
  * Whether a later run was given nothing of an answer: a failure, or one stopped before it wrote anything, with no result
  * of a step and no source. One that names its run may have more of it kept with that run, and one with a label is judged
- * by that.
+ * by that. A copy no longer names its run, so one that keeps any text counts.
  */
 const gaveNothing = (m: ViewerMessage): boolean => {
   return (
@@ -5012,6 +5212,7 @@ const gaveNothing = (m: ViewerMessage): boolean => {
         (m as { status?: unknown }).status === 'stopped' &&
         (m.content ?? '').trim() === '')) &&
     (m.runId ?? null) === null &&
+    !((m as { copied?: unknown }).copied === true && keepsAnswerText(m)) &&
     ((m as { label?: unknown }).label ?? null) === null &&
     (m.citations ?? []).length === 0 &&
     (m.referenceData ?? []).length === 0 &&
