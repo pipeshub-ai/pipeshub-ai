@@ -659,6 +659,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._stored_app_users: list[AppUser] = []  # read by _fetch_users
         self._newly_listed_user_keys: set[str] = set()
         self._own_key: str | None = None  # the account the connector authenticates as
+        self._own_email: str | None = None  # its address, when Jira shows it
         # The server's version (GET serverInfo) and what its REST API documents; read once per sync.
         self._dc_version: tuple[int, ...] | None = None
         self._dc_profile: DcRestProfile = dc_rest_profile(None)
@@ -1136,7 +1137,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             return None, None
         email = data.get("emailAddress")
         self._own_key = data.get("accountId") or data.get("key") or data.get("name")
-        return (email.strip() if isinstance(email, str) else None), self._own_key
+        self._own_email = email.strip() if isinstance(email, str) else None
+        return self._own_email, self._own_key
 
     async def _read_server_version(self) -> None:
         """Read the server's version once per sync. GET /rest/api/2/serverInfo's ServerInfoBean has no documented
@@ -1495,12 +1497,12 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
         """What was read of a project's access, plus every group already stored on it, and the organisation grant an
         earlier version stored for "any logged-in user" while the project still names that."""
-        own_emails = {(u.email or "").lower() for u in self._stored_app_users
-                      if self._own_key and u.source_user_id == self._own_key} - {""}
+        own_emails = ({(u.email or "").lower() for u in self._stored_app_users
+                       if self._own_key and u.source_user_id == self._own_key} | {(self._own_email or "").lower()}) - {""}
         # The stand-in grant is written for the creator's address, who may be someone else than the connected account.
         creator = {(self.creator_email or "").lower()} - {""} - own_emails
-        creator_id = self._own_key if not own_emails else next(
-            (u.source_user_id for u in self._stored_app_users if (u.email or "").lower() in creator), None)
+        # Never the connected account's id: the grant would move to that person. Unknown: it is written by address.
+        creator_id = next((u.source_user_id for u in self._stored_app_users if (u.email or "").lower() in creator), None)
         permissions, unread = await with_stored_groups(
             self.data_entities_processor, self.connector_id, group, permissions,
             fallback=self._refused_role_grants.get(group.short_name),

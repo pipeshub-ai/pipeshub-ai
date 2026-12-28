@@ -931,6 +931,17 @@ class TestAccessControlSafety:
             Permission(entity_type=EntityType.USER, email="bob@example.com", type=PermissionType.READ)]
         assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", None)]
 
+        # Nor when no address of Alice's is known, and under his own id once that is.
+        connector._stored_app_users, connector._own_email = [], None
+        assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", None)]
+        connector._stored_app_users = [AppUser(app_name="JIRA DATA CENTER", connector_id=CONNECTOR_ID,
+                                               source_user_id="bob-key", email="bob@example.com", full_name="Bob")]
+        assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", "bob-key")]
+
+        # The creator is the connected account itself, not linked yet: Jira's answer about it says whose address it is.
+        connector._stored_app_users, connector._own_key, connector._own_email = [], "bob-key", "Bob@example.com"
+        assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", "bob-key")]
+
     @pytest.mark.parametrize("unread", ["user list", "handover"])
     async def test_forbidden_application_roles_with_something_else_unread_change_no_grant(
         self, jira, db, store, search, monkeypatch, unread
