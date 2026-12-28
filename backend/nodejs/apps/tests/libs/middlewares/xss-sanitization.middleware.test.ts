@@ -1484,8 +1484,24 @@ describe('xssSanitizationMiddleware - names of teams, collections, folders and f
     })
   }
 
-  it('leaves a name that holds < to the sanitizer, whole', () => {
-    expect(send('/api/v1/teams', 'name', 'c > a < b').stored).to.equal('c &gt; a')
+  for (const [path, field] of NAMES) {
+    it(`keeps a < that cannot open a tag as typed in ${field} of ${path}`, () => {
+      for (const name of ['Orders < 50', 'Orders <50', 'c > a < b', 'I <3 docs', 'x <= y', 'a << b']) {
+        expect(send(path, field, ` ${name} `).stored).to.equal(name)
+        expect(send(path, 'search', name, 'query').stored).to.equal(name)
+      }
+    })
+  }
+
+  it('leaves a name to the sanitizer, whole, when one < in it could open a tag', () => {
+    for (const name of ['a < b <i', 'a < b </i', 'a < b <!--', 'a < b <?x', 'a < b <\tb', 'a < b <\u0000b', 'a <<b', 'a <']) {
+      expect(send('/api/v1/teams', 'name', name).stored, name).to.not.include('<')
+    }
+  })
+
+  it('still refuses a name with a tag beside a harmless <', () => {
+    expect(send('/api/v1/teams', 'name', 'a < b <i>').error).to.be.instanceOf(BadRequestError)
+    expect(send('/api/v1/teams', 'name', '< script >x').error).to.be.instanceOf(BadRequestError)
   })
 
   it('changes no other field and no other route: a password must reach its check as it was stored', () => {
