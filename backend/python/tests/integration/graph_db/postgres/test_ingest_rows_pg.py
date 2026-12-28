@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
 
 TABLES = ("ingest_ledger", "ingest_details", "ingest_sessions", "ingest_uploads", "ingest_waiting")
+TABLES_IN_EMPTYING_ORDER = ("ingest_waiting", "ingest_uploads", "ingest_sessions", "ingest_details", "ingest_ledger")
 REPO = Path(__file__).resolve().parents[6]
 
 
@@ -458,34 +459,41 @@ async def test_every_table_with_an_org_id_has_an_erase_path(admin: asyncpg.Conne
     assert set(TABLES) == {r["name"] for r in found if r["schema"] == "ingest"}
 
 
+# when the statistics were last taken, against the rows the statements run on
+_STATISTICS = ("of another org only", "of a little of the org", "of everything")
+
+
+@pytest.mark.parametrize("statistics", _STATISTICS)
 async def test_a_few_rows_are_found_without_reading_the_org_whatever_the_statistics_say(
-    harness: PgHarness, pg_db: KernelDB, admin: asyncpg.Connection,
+    harness: PgHarness, pg_db: KernelDB, admin: asyncpg.Connection, statistics: str,
 ) -> None:
-    """Statistics taken before this org had a row: the planner takes it for almost nothing, and then every index that
-    starts with the org looks alike. What a statement reads may not depend on that."""
+    """A planner that takes an org, or a source of it, for almost nothing finds every index that starts with the org alike, and
+    "read them all and sort" cheap. What a statement reads may not depend on that."""
     h, store = harness, harness.store
     elsewhere = await h.source(h.other_org)
     await put(h, elsewhere, *[key() for _ in range(3000)], org=h.other_org)
     analyzed = [f"ingest.{table}" for table in TABLES]
     for table in analyzed:
         await admin.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
-    try:
+
+    async def analyze() -> None:
         await admin.execute(f"ANALYZE {', '.join(analyzed)}")
+
+    try:
+        if statistics == "of a little of the org":
+            await _seed(h, h.org, await h.source(), [key()])
+        if statistics != "of everything":
+            await analyze()
         source, other = await h.source(), await h.source()
         box, keys = key("container", "wide"), [key() for _ in range(300)]
+        # the other source is as large, and its keys sort first in every table: what a walk in key order would have to pass
+        first = [dataclasses.replace(key(), id=f"0{i:05d}") for i in range(300)]
+        await _seed(h, h.org, other, first, keys_in_order=True)
         await put(h, source, box)
-        await put(h, source, *keys, container="wide")
-        # ids that sort before the walked source's: what a walk in id order would have to pass
-        await put(h, other, *[dataclasses.replace(key(), id=f"0{i:05d}") for i in range(300)])
+        await _seed(h, h.org, source, keys, container="wide")
+        if statistics == "of everything":
+            await analyze()
         ids = [k.id for k in keys[::30]]
-
-        async def beside(tx: str) -> None:
-            await store.save_details(tx, h.org, [DetailsRow(h.org, source, k.id, facts={}) for k in keys])
-            await store.add_uploads(tx, h.org, [dataclasses.replace(upload(h, source, k.id), org_id=h.org) for k in keys])
-            for i in range(len(keys)):
-                await store.save_session(tx, h.org, SessionRow(h.org, source, f"{source}-{i:04d}", "s", "expired", 1, NOW))
-
-        await contract.in_tx(h, h.org, beside)
         examined = {}
 
         async def measure(name: str, run: Callable[[], Awaitable[object]]) -> None:
@@ -500,14 +508,14 @@ async def test_a_few_rows_are_found_without_reading_the_org_whatever_the_statist
             await measure("deleted by id", lambda: store.delete_rows(tx, h.org, source, ids))
             await h.rollback(tx)
             # a source is emptied table by table, and so is an org: each table's page of each, then the rest of the table
-            for table in ("uploads", "sessions", "details", "ledger"):
+            for table in TABLES_IN_EMPTYING_ORDER:
                 await measure(f"a page of the org's {table}",
                               lambda: pg_db.run(lambda t: erase_org_page(t, h.org, 10), write=True))
                 await measure(f"a page of the source's {table}", lambda: store.delete_source_page(h.org, source, 10))
-                left = await admin.fetchval(
-                    f"SELECT count(*) FROM ingest.ingest_{table} WHERE org_id = $1 AND connector_id = $2", h.org, source)
-                if table != "ledger":
-                    await store.delete_source_page(h.org, source, left)
+                if table != TABLES_IN_EMPTYING_ORDER[-1]:
+                    # the org's pages take the first keys, which are the other source's: then the whole of this table goes
+                    for connector in (source, other):
+                        await admin.execute(f"DELETE FROM ingest.{table} WHERE org_id = $1 AND connector_id = $2", h.org, connector)
         # what each may read: a few rows for each it returns, never the hundreds the org has
         assert {name: n for name, n in examined.items() if not 0 < n < 100} == {}, examined
     finally:
@@ -530,13 +538,17 @@ async def _rows(admin: asyncpg.Connection, orgs: list[str]) -> set[tuple[str, st
     return found
 
 
-async def _seed(h: PgHarness, org: str, source: str, keys: list[RowKey]) -> None:
-    """A row in every table for each of ``keys``."""
-    await put(h, source, *keys, org=org)
+async def _seed(h: PgHarness, org: str, source: str, keys: list[RowKey], *, keys_in_order: bool = False, **fields: object) -> None:
+    """A row in every table for each of ``keys`` (two that wait). ``keys_in_order``: the upload ids are the rows' ids, so that
+    they sort as those do."""
+    await put(h, source, *keys, org=org, **fields)
 
     async def beside(tx: str) -> None:
         await h.store.save_details(tx, org, [DetailsRow(org, source, k.id, facts={}) for k in keys])
-        await h.store.add_uploads(tx, org, [dataclasses.replace(upload(h, source, k.id), org_id=org) for k in keys])
+        uploads = [dataclasses.replace(upload(h, source, k.id), org_id=org) for k in keys]
+        if keys_in_order:
+            uploads = [dataclasses.replace(u, upload_id=u.owner_id) for u in uploads]
+        await h.store.add_uploads(tx, org, uploads)
         for k in keys:
             await h.store.save_session(tx, org, SessionRow(org, source, f"{source}-{k.id}", "s", "expired", 1, NOW))
         await push_rows_for(h.provider).save_waiting(
