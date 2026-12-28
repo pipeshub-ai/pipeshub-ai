@@ -51,6 +51,11 @@ export interface IRecordDocument {
   deletedAtSourceTimestamp?: number;
   sourceCreatedAtTimestamp?: number;
   sourceLastModifiedTimestamp?: number;
+  // When the source saved the content version the record holds; answered only while it is valid for that content.
+  sourceVersionTimestamp?: number | null;
+  // Knowledge-base uploads: a day the uploader stated (YYYY-MM-DD), and through a person or an app.
+  statedDocumentDate?: string | null;
+  statedDocumentDateVia?: 'user' | 'app' | null;
 
   isDeleted?: boolean; // default: false
   isArchived?: boolean; // default: false

@@ -389,7 +389,7 @@ async def test_a_repo_whose_facts_stay_unreadable_backs_off_and_says_so() -> Non
 
 @pytest.mark.asyncio
 async def test_a_build_state_deleted_by_a_full_sync_restarts_above_the_generation_of_the_edges() -> None:
-    """``delete_sync_points_by_connector_id`` takes the build state with it and the edges stay. The counter
+    """An earlier release's full sync took the build state with it and the edges stay. The counter
     must start above what the edges say; a counter that restarts at 1 leaves every older edge outranking the next builds."""
     _, graph = _runner({})
     store = BuildStateStore(graph)
@@ -472,3 +472,25 @@ async def test_the_selection_is_kept_under_the_runs_own_lease_token() -> None:
 
     await _run(runner, build)
     assert seen["selection"] == ["rec-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_whose_connector_is_gone_is_not_built_and_leaves_no_state() -> None:
+    """A state written after the delete was asked for a full rebuild every week, for good."""
+    runner, graph = _runner(OWED)
+    graph.connectors["conn"] = None
+    build = AsyncMock()
+    assert await _run(runner, build) is False
+    build.assert_not_awaited()
+    assert graph.points == {}
+
+
+@pytest.mark.asyncio
+async def test_a_repo_whose_connector_is_being_deleted_is_not_built_and_stays_owed() -> None:
+    """The delete removes its state; one that is put back is still owed the build."""
+    runner, graph = _runner(OWED)
+    graph.connectors["conn"] = "DELETING"
+    build = AsyncMock()
+    assert await _run(runner, build) is False
+    build.assert_not_awaited()
+    assert _point(graph)["edgeBuildPending"] is True

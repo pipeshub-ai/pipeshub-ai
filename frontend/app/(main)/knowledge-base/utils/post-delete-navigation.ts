@@ -15,38 +15,6 @@ export interface PostDeleteNavigationContext {
   parentNode?: { id: string; name: string; nodeType: string } | null;
 }
 
-export interface HubNotFoundRecoveryContext {
-  failedNodeId: string;
-  urlNodeId?: string | null;
-  tableData?: {
-    breadcrumbs?: Breadcrumb[] | null;
-    parentNode?: { id: string } | null;
-    currentNode?: { id: string } | null;
-  } | null;
-  /** Node ids from a recent delete — suppress global Not Found toast while URL catches up */
-  pendingSilentNotFoundNodeIds?: ReadonlySet<string>;
-}
-
-/**
- * True when a 404 on the main table fetch should redirect without the global Not Found toast
- * (post-delete race or stale URL while the user was browsing that folder).
- */
-export function shouldSilentlyRecoverHubNotFound(ctx: HubNotFoundRecoveryContext): boolean {
-  const { failedNodeId, urlNodeId, tableData, pendingSilentNotFoundNodeIds } = ctx;
-  if (pendingSilentNotFoundNodeIds?.has(failedNodeId)) {
-    return true;
-  }
-  const urlPointsAtFailed = Boolean(urlNodeId && urlNodeId === failedNodeId);
-  if (!urlPointsAtFailed) {
-    return false;
-  }
-  return Boolean(
-    tableData?.breadcrumbs?.length ||
-      tableData?.parentNode?.id ||
-      tableData?.currentNode?.id === failedNodeId
-  );
-}
-
 /**
  * Decide where to navigate after nodes were removed (delete) or are missing (404).
  * Collections-mode semantics; All Records callers should skip or pass no-op context.

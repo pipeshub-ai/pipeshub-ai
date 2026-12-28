@@ -20,6 +20,10 @@
 # succeeded. A hold nobody clears is released after PG_BACKUP_GAP_HOLD_DAYS (default 14), so the repository cannot grow until backups
 # fail; its backup then falls under normal retention.
 set -uo pipefail
+# checked first: arithmetic on anything else ends in a bash error that names no setting, and 0 would back up without a pause
+for v in PG_BACKUP_FULL_DAYS PG_BACKUP_INCR_HOURS PG_BACKUP_RETRY_SECS; do
+  [[ "${!v:-1}" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "pg-backup: $v must be a whole number from 1; it is '${!v}'. Correct it in .env. Not starting." >&2; exit 78; }
+done
 full_s=$(( ${PG_BACKUP_FULL_DAYS:-7} * 86400 ))
 incr_s=$(( ${PG_BACKUP_INCR_HOURS:-6} * 3600 ))
 retry_s="${PG_BACKUP_RETRY_SECS:-300}"
@@ -71,7 +75,7 @@ info_json() {
 # read, so the hold stays pending and the drops stay.
 record_hold() {
   local first t label
-  first="$(drops | head -1)"; [ -n "$first" ] || return 0
+  first="$(drops | sed -n 1p)"; [ -n "$first" ] || return 0
   [ -e "$holds/$first" ] && return 0
   t="$(stat -c %Y "$gaps/$first")" || return 1
   # a stanza whose status is not ok (0) or "no valid backups" (2) is not read: its backup list can be empty while backups exist (as

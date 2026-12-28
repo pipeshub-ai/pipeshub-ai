@@ -7,15 +7,14 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     dispose_connector,
+    init_connector,
 )
 
 # from app.connectors.core.interfaces.data_store.data_store_provider import DataStoreProvider
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector import (
     AirtableConnector,
     CalendarConnector,
@@ -25,10 +24,10 @@ from app.connectors.core.registry.connector import (
     SlidesConnector,
 )
 from app.connectors.core.registry.connector_builder import SyncStrategy
-from app.connectors.core.sync.resume_claim import StartOutcome
+from app.connectors.core.sync.resume_claim import QueueResult, StartOutcome, queue_behind_run
 from app.connectors.core.sync.sync_coordinator import Admission, get_coordinator
 from app.connectors.core.sync.sync_dispatcher import SyncSpec
-from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.core.sync.sync_runner import record_failed_start, run_sync_task
 from app.connectors.core.thread_pool import get_shared_connector_thread_pool
 from app.utils import error_class
 from app.utils.logging_fields import log_fields
@@ -107,7 +106,6 @@ from app.connectors.sources.zammad.connector import ZammadConnector
 from app.connectors.sources.zendesk.connector import ZendeskConnector
 from app.connectors.sources.zoom.connector import ZoomConnector
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -394,9 +392,15 @@ class ConnectorFactory:
         connector_id: str,
         scope: str,
         created_by: str,
+        *,
+        sync_trigger: str | None = None,
         **kwargs,
     ) -> BaseConnector | None:
-        """Create and initialize a connector: None when init() returns False; what init() raised, re-raised."""
+        """Create and initialize a connector: None when init() returns False; what init() raised, re-raised.
+
+        ``sync_trigger`` is set when the connector is being built to run a sync;
+        an init failure is then recorded as that sync failing, with its reason.
+        """
         connector = await cls.create_connector(
             name=name,
             logger=logger,
@@ -410,18 +414,27 @@ class ConnectorFactory:
 
         if connector:
             try:
-                success = await connector.init()
+                success = await init_connector(connector)
                 if not success:
-                    logger.error(
+                    # The connector logged why; a refused setup is the customer's to fix.
+                    logger.warning(
                         f"Failed to initialize {name} {connector_id} connector"
                     )
                     await connector.on_background_init_failed(None)
+                    if sync_trigger is not None:
+                        await record_failed_start(
+                            data_store_provider.graph_provider, logger, connector_id, None, trigger=sync_trigger
+                        )
                     await cls._dispose_failed(connector, name, connector_id, logger)
                     return None
                 logger.info(f"Initialized {name} {connector_id} connector successfully")
                 return connector
             except Exception as e:
                 await connector.on_background_init_failed(e)
+                if sync_trigger is not None:
+                    await record_failed_start(
+                        data_store_provider.graph_provider, logger, connector_id, e, trigger=sync_trigger
+                    )
                 await cls._dispose_failed(connector, name, connector_id, logger)
                 raise
 
@@ -516,6 +529,12 @@ class ConnectorFactory:
         """
         # The boot path's lines, and the run it starts, name the instance; `name` is the stored type.
         with log_fields(connector_id=connector_id, connector_type=name):
+            config = await config_service.get_config(
+                f"/services/connectors/{connector_id}/config"
+            )
+            sync_strategy = (config or {}).get("sync", {}).get("selectedStrategy")
+            will_sync = start_sync and sync_strategy != SyncStrategy.MANUAL.value
+
             connector = await cls.initialize_connector(
                 name=name,
                 logger=logger,
@@ -524,13 +543,9 @@ class ConnectorFactory:
                 connector_id=connector_id,
                 scope=scope,
                 created_by=created_by,
+                sync_trigger="startup" if will_sync else None,
                 **kwargs,
             )
-
-            config = await config_service.get_config(
-                f"/services/connectors/{connector_id}/config"
-            )
-            sync_strategy = (config or {}).get("sync", {}).get("selectedStrategy")
             if connector and not start_sync:
                 return connector, StartOutcome.NOT_REQUESTED
 
@@ -582,33 +597,22 @@ class ConnectorFactory:
                                 "Not starting %s %s at boot: %s",
                                 name, connector_id, admission.value,
                             )
-                            queued = False
                             if admission is Admission.AT_CAPACITY:
-                                # Leave it QUEUED and flagged, or nothing can ever
-                                # find it again: the drain selects on status, the
-                                # sweep on pendingResync, and the status sweep on SYNCING.
-                                # Logging and returning would strand it until someone
-                                # pressed resync.
-                                try:
-                                    written = await data_store_provider.graph_provider.update_node(
-                                        connector_id,
-                                        CollectionNames.APPS.value,
-                                        {
-                                            "status": AppStatus.QUEUED.value,
-                                            ConnectorStateKeys.PENDING_RESYNC: True,
-                                            "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-                                        },
-                                    )
-                                    queued = written is not False
-                                except Exception as mark_err:
-                                    logger.error(
-                                        "Could not queue %s at boot: %s",
-                                        connector_id, mark_err,
-                                    )
-                            if admission is Admission.AT_CAPACITY:
-                                # QUEUED only once the write is confirmed: the drain selects on the status, so a
-                                # connector that is not marked is reported as a failed start for the caller to queue.
-                                return connector, StartOutcome.QUEUED if queued else StartOutcome.FAILED
+                                # Leave it QUEUED and flagged, or nothing can ever find it again: the drain selects on status, the
+                                # sweep on pendingResync, and the status sweep on SYNCING. Logging and returning would strand it
+                                # until someone pressed resync. A run on the row is not written over (``queue_behind_run``).
+                                result = await queue_behind_run(
+                                    data_store_provider.graph_provider, connector_id, full_sync=False, boot_resume=False, logger=logger, trigger="boot",
+                                )
+                                # QUEUED only once the write is confirmed: the drain selects on the status, so a connector that is
+                                # not marked is reported as a failed start for the caller to queue. A run that serves the request
+                                # (owed, stopped) or a connector that is gone, deleting or not owed anything is covered: queueing
+                                # it again would only repeat what the row already says.
+                                if result is QueueResult.QUEUED:
+                                    return connector, StartOutcome.QUEUED
+                                if result is QueueResult.UNKNOWN:
+                                    return connector, StartOutcome.FAILED
+                                return connector, StartOutcome.COVERED
                             return connector, StartOutcome.COVERED
 
                         # Carry a spec so this sync can hand back any resync that
@@ -625,6 +629,7 @@ class ConnectorFactory:
                                 logger,
                                 lease=lease,
                                 coordinator=coordinator,
+                                trigger="startup",
                                 resync_spec=SyncSpec(
                                     connector_id=connector_id,
                                     connector_name=name,

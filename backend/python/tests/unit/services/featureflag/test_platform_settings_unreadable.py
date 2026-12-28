@@ -84,7 +84,7 @@ def test_a_flag_from_the_edition_seam_is_merged_and_may_not_repeat_a_shared_one(
     "gate",
     [ps.is_actions_enabled, ps.is_skills_enabled, ps.is_api_toolsets_enabled, ps.is_user_context_enabled,
      ps.is_named_entity_extraction_enabled, ps.is_kb_push_enabled, ps.is_artifact_write_enabled,
-     ps.is_classify_on_first_use_enabled, ps.is_kh_scope_listing_enabled],
+     ps.is_classify_on_first_use_enabled, ps.is_kh_scope_listing_enabled, ps.is_kh_exact_totals_enabled],
     ids=lambda gate: gate.__name__,
 )
 async def test_a_capability_stays_off_while_the_settings_cannot_be_read(gate, monkeypatch) -> None:
@@ -164,6 +164,13 @@ async def test_a_page_gate_re_raises_a_raw_connection_error_as_503() -> None:
     service.get_config = AsyncMock(side_effect=ConnectionError("connection refused"))
     with pytest.raises(ConfigStoreUnavailable):
         await is_mcp_enabled(service, on_unreadable="raise")
+
+
+@pytest.mark.parametrize(("on_unreadable", "use_cache"), [("raise", False), ("safe", True)])
+async def test_a_page_gate_asks_the_store_and_enforcement_may_use_the_cache(on_unreadable: str, use_cache: bool) -> None:
+    service = MagicMock(get_config=AsyncMock(return_value={}))
+    await is_mcp_enabled(service, on_unreadable=on_unreadable)
+    assert service.get_config.await_args.kwargs["use_cache"] is use_cache
 
 
 async def test_enforcement_still_answers_the_safe_value_while_the_store_is_down() -> None:

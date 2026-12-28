@@ -115,6 +115,25 @@ async def test_every_child_is_read_once_unless_its_parent_has_more_than_a_page()
     assert g.expanded <= 200 + 21 + 3 * 130
 
 
+async def test_a_paged_parent_is_read_in_pages_of_its_own_size_and_packed_parents_keep_the_child_page() -> None:
+    edges = {(f"h{i:04d}", "hub") for i in range(130)} | {(f"c{i:03d}", f"p{j}") for j in range(3) for i in range(j * 20, j * 20 + 20)}
+    edges |= {("hub", "root")} | {(f"p{j}", "root") for j in range(3)}
+    g = Graph(edges, {n for e in edges for n in e})
+    got = await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=2,
+                                 bounds=WalkBounds(frontier_chunk=7, child_page=60, paged_page=25))
+    assert len(got) == 1 + 4 + 130 + 60
+    reads = [rows for kind, rows in g.statements if kind == "children"]
+    assert reads.count(25) == 5 and 5 in reads  # the hub (130 > 60) in pages of 25: 5 full and one of 5
+    assert 60 in reads  # the three parents of 20 still packed up to the child page, in one statement
+
+
+async def test_without_its_own_page_a_paged_parent_is_read_in_child_pages() -> None:
+    edges = {(f"h{i:04d}", "hub") for i in range(130)} | {("hub", "root")}
+    g = Graph(edges, {n for e in edges for n in e})
+    await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=2, bounds=WalkBounds(frontier_chunk=7, child_page=60))
+    assert [rows for kind, rows in g.statements if kind == "children"][1:] == [60, 60, 10]
+
+
 async def test_a_parent_with_no_children_is_not_read() -> None:
     g = Graph({("a", "root")}, {"root", "a"})
     await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=5)
@@ -128,7 +147,7 @@ async def test_the_depth_limit_is_the_old_variable_length_bound() -> None:
     assert {p[0] for p in got} == {f"n{i}" for i in range(5)}
 
 
-@pytest.mark.parametrize("bounds", [WalkBounds(0, 1), WalkBounds(1, 0)])
+@pytest.mark.parametrize("bounds", [WalkBounds(0, 1), WalkBounds(1, 0), WalkBounds(1, 1, 0)])
 async def test_bounds_must_be_positive(bounds: WalkBounds) -> None:
     g = Graph(set(), set())
     with pytest.raises(ValueError, match="positive"):

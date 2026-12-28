@@ -55,7 +55,7 @@ async def remove_groups_gone_from_directory(
             continue
         except ODataError as e:
             if e.response_status_code != _NOT_FOUND:
-                logger.error(
+                logger.warning(
                     "Entra group %s could not be looked up (status %s, %s: %s); it is kept and looked up again "
                     "on the next run",
                     group_id, e.response_status_code,

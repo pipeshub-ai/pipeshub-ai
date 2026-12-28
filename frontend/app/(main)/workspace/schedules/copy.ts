@@ -37,6 +37,7 @@ export const FIRING_REASONS: Readonly<Record<string, string>> = {
   unavailable: 'schedules.reason.unavailable',
   template_missing: 'schedules.reason.templateMissing',
   catch_up_skip: 'schedules.reason.catchUpSkip',
+  cron_unreadable: 'schedules.reason.cronUnreadable',
   by_actor: 'schedules.reason.byActor',
   by_admin: 'schedules.reason.byAdmin',
 };

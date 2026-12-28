@@ -33,6 +33,7 @@ SHAREPOINT_REST_RETRY_STATUSES = (HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVI
 SHAREPOINT_REST_MAX_ATTEMPTS = 3
 SHAREPOINT_REST_MAX_RETRY_AFTER_S = 30
 SHAREPOINT_ITEMS_PAGE_SIZE = 5000
+HTTPS_PORT = 443
 # A token is renewed this long before it expires, so a page read never starts with one about to lapse.
 TOKEN_RENEWAL_MARGIN_S = 300
 
@@ -88,6 +89,17 @@ def drive_item_unique_id(item: object) -> str | None:
     if isinstance(unique_id, str) and unique_id:
         return unique_id.lower()
     return etag_unique_id(getattr(item, 'e_tag', None))
+
+
+def _https_origin(url: str) -> tuple[str, int] | None:
+    """The host and port an https URL names, however they are spelled; None for any other URL or one naming a user."""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme != 'https' or '@' in parsed.netloc or not parsed.hostname:
+            return None
+        return parsed.hostname, parsed.port or HTTPS_PORT
+    except ValueError:  # a port that is no number
+        return None
 
 
 class SharePointPermissionScopeReader:
@@ -164,6 +176,9 @@ class SharePointPermissionScopeReader:
         next_url: str | None = url
         async with httpx.AsyncClient(timeout=30.0) as http_client:
             while next_url:
+                # The answer names the next page; the token goes to the host it was asked for only.
+                if _https_origin(next_url) != _https_origin(url):
+                    raise SharePointRestError(f"SharePoint REST named a next page on another host for {url}")
                 headers = {**SHAREPOINT_REST_HEADERS, 'Authorization': f'Bearer {await self._token_for(resource)}'}
                 payload: dict[str, Any] = (await self._get(http_client, next_url, headers)).json()
                 body: dict[str, Any] = payload.get('d', {})

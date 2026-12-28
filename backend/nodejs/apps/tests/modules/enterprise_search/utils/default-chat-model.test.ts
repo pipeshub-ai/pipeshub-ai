@@ -17,6 +17,7 @@ import {
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error'
 import { extractModelInfo } from '../../../../src/modules/enterprise_search/utils/utils'
 import { FAIL_FAST_CACHE_TIMEOUT_MS } from '../../../../src/libs/services/cache/fail-fast-cache'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import { settlesAt } from '../../../helpers/settles-at'
 import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 
@@ -121,11 +122,41 @@ describe('enterprise_search/utils/default-chat-model', () => {
     })
 
     it('leaves a chat that names its model alone', async () => {
-      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [llm({ modelKey: 'other', isDefault: true })] })
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({
+        llm: [llm({ modelKey: 'other', isDefault: true }), llm({ modelKey: 'picked', configuration: { model: 'a, b' } })],
+      })
 
-      const body = await run({ query: 'hi', modelKey: 'picked' })
+      for (const named of [{ modelKey: 'picked' }, { modelKey: 'picked', modelName: 'b' }, { modelName: 'b' }]) {
+        expect(await run({ query: 'hi', ...named })).to.deep.equal({ query: 'hi', ...named })
+      }
+    })
 
-      expect(body).to.deep.equal({ query: 'hi', modelKey: 'picked' })
+    it('records the model that answers, not a made-up or removed one the chat names', async () => {
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({
+        llm: [
+          llm({ modelKey: 'multi', configuration: { model: 'a, b' } }),
+          llm({ modelKey: 'main', isDefault: true }),
+          llm({ modelKey: 'third', configuration: { model: 'c, d' } }),
+        ],
+      })
+      // The backend answers an unknown model with the first entry, wherever the default is.
+      const first = { query: 'hi', modelKey: 'multi', modelName: 'a', modelProvider: 'azureOpenAI' }
+      const madeUp = { modelName: 'no-such-model', modelFriendlyName: 'No such', modelProvider: 'nobody' }
+
+      expect(await run({ query: 'hi', modelKey: 'gone', ...madeUp })).to.deep.equal(first)
+      expect(await run({ query: 'hi', ...madeUp })).to.deep.equal(first)
+      // The key is right and only the name is not: that entry answers with its first model.
+      expect(await run({ query: 'hi', modelKey: 'third', ...madeUp })).to.deep.equal({
+        ...first, modelKey: 'third', modelName: 'c',
+      })
+      const own = { query: 'hi', modelKey: 'gone', modelAccountId: 'users/me/x' }
+      expect(await run({ ...own })).to.deep.equal(own)
+    })
+
+    it("leaves a name alone when the build reads its models its own way", async () => {
+      const container = withStore()
+      container.bind('AiModelsReader').toConstantValue(async () => ({ llm: [llm({ modelKey: 'org-default' })] }))
+      expect(await run({ query: 'hi', modelKey: 'special' }, container)).to.deep.equal({ query: 'hi', modelKey: 'special' })
     })
 
     it('refuses a chat that names a model when none is set up', async () => {
@@ -147,10 +178,17 @@ describe('enterprise_search/utils/default-chat-model', () => {
 
     it('lets the chat through within 250 ms when the settings store hangs (Redis paused)', async () => {
       sinon.stub(configUtil, 'readStoredAiModelsConfig').returns(new Promise(() => undefined))
+      const warn = sinon.stub(Logger.prototype, 'warn')
 
       const body = await settlesAt(FAIL_FAST_CACHE_TIMEOUT_MS, () => run({ query: 'hi' }))
 
       expect(body).to.deep.equal({ query: 'hi' })
+      // A slow store reads as `timeout` in the log, not as a fault of our own code.
+      sinon.assert.calledWith(
+        warn,
+        'Could not read the default chat model; the AI backend will choose it',
+        { error_class: 'timeout' },
+      )
     })
 
     it('refuses a chat with SETUP_REQUIRED when the org has no chat model', async () => {

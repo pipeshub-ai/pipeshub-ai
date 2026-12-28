@@ -88,6 +88,7 @@ class MessagingUtils:
             "port": redis_config.port,
             "password": redis_config.password,
             "db": redis_config.db,
+            "tls": redis_config.tls,
             "retention_mode": messaging_env.redis_streams_retention_mode,
             "max_len": messaging_env.redis_streams_maxlen,
             "client_id": client_id,
@@ -234,6 +235,18 @@ class MessagingUtils:
             "notification_consumer_client",
             "notification-consumer-group",
             [Topic.NOTIFICATION.value],
+        )
+
+    @staticmethod
+    async def create_memory_index_consumer_config(
+        app_container: AppContainer,
+    ) -> KafkaConsumerConfig | RedisStreamsConfig:
+        # One group: a wake-up needs one projector, and any projector can serve any partition (wake-ups are stateless).
+        return await MessagingUtils.create_consumer_config(
+            app_container,
+            "memory_index_consumer_client",
+            "memory_index_consumer_group",
+            [Topic.MEMORY_INDEX_EVENTS.value],
         )
 
     @staticmethod

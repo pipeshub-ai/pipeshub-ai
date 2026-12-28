@@ -31,7 +31,7 @@ MOVE = M("moved", "page:Handbook", "space:ALL", "space:ALL")
 
 @pytest.fixture(autouse=True)
 def _writers_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 async def test_a_second_holder_is_refused_until_the_lease_runs_out_and_then_takes_over() -> None:

@@ -52,6 +52,8 @@ UPDATE platform.kv_entries SET value = $2, updated_at = now(),
 WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
 _GET = """/* pipeshub:kv.get */
 SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
+_GET_MANY = """/* pipeshub:kv.get_many */
+SELECT key, value FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > now())"""
 _GET_RAW = """/* pipeshub:kv.getraw */
 SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
 # Swap only while the stored bytes still equal $2. expires_at is left alone, as Redis KEEPTTL does.
@@ -201,6 +203,32 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             if raise_on_error:
                 raise StoredValueUnreadable("Failed to get key: stored value could not be decoded") from e
             return None
+
+    async def get_keys(self, keys: list[str]) -> dict[str, T | None]:
+        """One read per org binding (``kv_key_binds_org``) for all of ``keys``."""
+        found: dict[str, T | None] = dict.fromkeys(keys)
+        by_binding: dict[bool, list[str]] = {}
+        for key in found:
+            by_binding.setdefault(edition.kv_key_binds_org(key), []).append(key)
+        rows = []
+        try:
+            db = await self._rt.db()
+            for group in by_binding.values():
+                rows += await self._get_many(db, group[0], group)
+        except Exception as e:
+            raise ConnectionError(f"Failed to get keys: {e}") from e
+        for row in rows:
+            try:
+                found[row["key"]] = self.deserializer(bytes(row["value"]))
+            except json.JSONDecodeError:
+                found[row["key"]] = None
+        return found
+
+    @staticmethod
+    async def _get_many(db: Any, key: str, group: list[str]) -> list[Any]:  # noqa: ANN401
+        """The rows of ``group``, read on the org binding of ``key``, which every key of the group shares."""
+        async with db.runtime_uow(org=edition.kv_key_binds_org(key)) as tx:
+            return await tx.fetch(_GET_MANY, group)
 
     async def get_raw(self, key: str) -> bytes | None:
         try:

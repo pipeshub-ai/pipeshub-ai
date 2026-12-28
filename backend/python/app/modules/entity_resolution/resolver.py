@@ -55,6 +55,7 @@ from app.modules.entity_resolution.organizations import usable_organization_name
 from app.modules.entity_resolution.prompt import build_prompt, candidate_handles
 from app.modules.pipeline.ai_mode import KNOWLEDGE, indexing_allows
 from app.services.graph_db.taxonomy import MAX_MERGE_REDIRECT_HOPS, MERGED_INTO_FIELD
+from app.services.model_identity.errors import recovered_refusals
 from app.utils.aimodels import INDEXING_SDK_RETRIES
 from app.utils.llm import get_llm_for_role
 from app.utils.streaming import invoke_with_structured_output_and_reflection
@@ -603,15 +604,16 @@ class EntityResolver:
             return {}
         stats.model_calls += 1
         prompt = build_prompt(metadata.summary, unresolved, candidates)
-        try:
-            llm = await self._get_llm(org_id)
-            response = await invoke_with_structured_output_and_reflection(
-                llm, [HumanMessage(content=prompt)], MergeDecisions,
-                call_timeout=MERGE_CALL_TIMEOUT_SECONDS,
-            )
-        except Exception:
-            response = None
-            self.logger.warning("entity_resolution: merge model call raised", exc_info=True)
+        with recovered_refusals():
+            try:
+                llm = await self._get_llm(org_id)
+                response = await invoke_with_structured_output_and_reflection(
+                    llm, [HumanMessage(content=prompt)], MergeDecisions,
+                    call_timeout=MERGE_CALL_TIMEOUT_SECONDS,
+                )
+            except Exception:
+                response = None
+                self.logger.warning("entity_resolution: merge model call raised", exc_info=True)
         if response is None:
             # Rebuilt from current config on the next record, so a replaced or
             # re-keyed indexing model is picked up without a restart.

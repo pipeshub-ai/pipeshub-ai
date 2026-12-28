@@ -167,6 +167,7 @@ def zendesk_connector(mock_logger, mock_data_entities_processor,
     connector._fetch_custom_status_labels = AsyncMock(return_value={})
     # Groups sync before tickets, so the cache is populated by then.
     connector._group_id_to_data = {"7": {"id": 7, "name": "Technical Support"}}
+    connector.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True))  # the account check has its own tests
     # Tickets and articles each keep their own checkpoint; tests that assert on one
     # override these.
     _stateful_sync_points(connector)
@@ -2234,8 +2235,8 @@ class TestIncrementalCursor:
 
 
 class TestCacheSideloads:
-    def test_ignores_entries_without_id(self, zendesk_connector) -> None:
-        zendesk_connector._cache_sideloads({"users": [{"email": "x@acme.com"}]})
+    async def test_ignores_entries_without_id(self, zendesk_connector) -> None:
+        await zendesk_connector._cache_sideloads({"users": [{"email": "x@acme.com"}]})
         assert zendesk_connector._user_id_to_data == {}
 
 
@@ -4280,6 +4281,73 @@ class TestArticleSyncPoint:
         assert zendesk_connector._rebuild_article_edges is False
 
 
+class TestNoHelpCenter:
+    """Zendesk answers 404 for the Help Center of an account that has none."""
+
+    @staticmethod
+    def _refused(zendesk_connector, processor, status, stored_groups, stored_articles=()) -> None:
+        _ready(zendesk_connector).list_categories = AsyncMock(
+            return_value=_make_response(success=False, status_code=status, error="refused")
+        )
+        processor.get_nodes_by_filters = AsyncMock(
+            return_value=[{"externalGroupId": g} for g in stored_groups]
+        )
+        processor.get_records_by_record_type = AsyncMock(return_value=list(stored_articles))
+
+    async def test_an_account_without_one_was_read_in_full(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, ["7"])
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is True
+        assert zendesk_connector._skipped_this_sync == []
+
+    @pytest.mark.parametrize(("status", "stored_groups"), [
+        (404, ["7", "category_5"]),
+        (404, ["section_9"]),
+        (403, []),
+    ])
+    async def test_anything_less_certain_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor, status, stored_groups
+    ) -> None:
+        # Counted as read, a full sync would remove every stored article.
+        self._refused(zendesk_connector, mock_data_entities_processor, status, stored_groups)
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+
+    async def test_an_article_stored_without_a_section_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, ["7"], [MagicMock()])
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+        mock_data_entities_processor.get_records_by_record_type.assert_awaited_once_with(
+            zendesk_connector.connector_id, RecordType.WEBPAGE
+        )
+
+    async def test_a_404_after_a_page_of_categories_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, [])
+        zendesk_connector.data_source.list_categories.side_effect = [
+            _make_response(data={"categories": [{"id": 5}], "next_page": "p2"}),
+            _make_response(success=False, status_code=404, error="refused"),
+        ]
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+
+
 class TestHelpCenterHierarchy:
     """Zendesk nests up to five section levels under a flat top-level category. Filed
     flat, a subsection's articles land under a group with no App edge and vanish."""
@@ -4585,6 +4653,8 @@ def _img_response(status=200, body=b"\x89PNG\r\n", content_type="image/png"):
 
 
 class TestInlineImages:
+    LISTED = [{"id": 1, "content_url": "https://acme.zendesk.com/attachments/token/a/?name=s.png"}]
+
     @staticmethod
     def _ds(connector, response=None):
         datasource = _ready(connector)
@@ -4597,10 +4667,35 @@ class TestInlineImages:
         self._ds(zendesk_connector)
         html = '<p>x</p><img src="https://acme.zendesk.com/attachments/token/a/?name=s.png">'
 
-        out = await zendesk_connector._inline_images_as_base64(html)
+        out = await zendesk_connector._inline_images_as_base64(html, self.LISTED)
 
         assert "data:image/png;base64," in out
         assert "attachments/token" not in out
+
+    @pytest.mark.parametrize("url", [
+        "https://acme.zendesk.com/attachments/token/other/?name=s.png",
+        "https://acme.zendesk.com/hc/article_attachments/999/plan.png",
+        "https://acme.zendesk.com/api/v2/users/1/photo.png",
+    ])
+    async def test_an_image_zendesk_does_not_list_is_fetched_without_the_credential(
+        self, zendesk_connector, url: str
+    ) -> None:
+        """Whoever wrote the text chose the address; the connector may open more than its readers."""
+        datasource = self._ds(zendesk_connector)
+        with patch("httpx.AsyncClient") as client_cls:
+            answer = MagicMock(status_code=200, content=b"<html>", headers={"content-type": "text/html"})
+            client_cls.return_value.__aenter__.return_value.get = AsyncMock(return_value=answer)
+            html = f'<img src="{url}">'
+            assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
+        datasource.http.execute.assert_not_awaited()
+
+    async def test_a_listed_image_is_fetched_by_the_address_zendesk_gave(self, zendesk_connector) -> None:
+        datasource = self._ds(zendesk_connector)
+        listed = [{"id": 77, "content_url": "https://acme.zendesk.com/hc/article_attachments/77/s.png"}]
+        out = await zendesk_connector._inline_images_as_base64(
+            '<img src="https://acme.zendesk.com/hc/en-us/article_attachments/77">', listed)
+        assert "data:image/png;base64," in out
+        assert datasource.http.execute.await_args.args[0].url == listed[0]["content_url"]
 
     async def test_cdn_image_is_embedded_without_credentials(self, zendesk_connector) -> None:
         """Skipping the CDN would lose the image outright, since an embedded image is
@@ -4619,7 +4714,7 @@ class TestInlineImages:
             response.headers = {"content-type": "image/png"}
             client.get = AsyncMock(return_value=response)
 
-            out = await zendesk_connector._inline_images_as_base64(html)
+            out = await zendesk_connector._inline_images_as_base64(html, self.LISTED)
 
         assert "data:image/png;base64," in out
         datasource.http.execute.assert_not_awaited()
@@ -4629,7 +4724,7 @@ class TestInlineImages:
         datasource = self._ds(zendesk_connector)
         html = '<img src="https://zendesk.com.evil.com/steal.png">'
 
-        out = await zendesk_connector._inline_images_as_base64(html)
+        out = await zendesk_connector._inline_images_as_base64(html, self.LISTED)
 
         assert out == html
         datasource.http.execute.assert_not_awaited()
@@ -4639,27 +4734,27 @@ class TestInlineImages:
         self._ds(zendesk_connector, big)
         html = '<img src="https://acme.zendesk.com/attachments/token/a/?name=s.png">'
 
-        assert await zendesk_connector._inline_images_as_base64(html) == html
+        assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
 
     async def test_non_image_content_type_is_skipped(self, zendesk_connector) -> None:
         self._ds(zendesk_connector, _img_response(content_type="text/html"))
         html = '<img src="https://acme.zendesk.com/attachments/token/a/?name=s.png">'
 
-        assert await zendesk_connector._inline_images_as_base64(html) == html
+        assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
 
     async def test_fetch_failure_leaves_url_for_the_pipeline(self, zendesk_connector) -> None:
         """A URL we cannot fetch stays put so the unauthenticated pipeline can retry."""
         self._ds(zendesk_connector, _img_response(status=404))
         html = '<img src="https://acme.zendesk.com/attachments/token/a/?name=s.png">'
 
-        assert await zendesk_connector._inline_images_as_base64(html) == html
+        assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
 
     async def test_repeated_url_fetched_once(self, zendesk_connector) -> None:
         datasource = self._ds(zendesk_connector)
         url = "https://acme.zendesk.com/attachments/token/a/?name=s.png"
         html = f'<img src="{url}"><p>y</p><img src="{url}">'
 
-        out = await zendesk_connector._inline_images_as_base64(html)
+        out = await zendesk_connector._inline_images_as_base64(html, self.LISTED)
 
         assert datasource.http.execute.await_count == 1
         assert out.count("data:image/png;base64,") == 2
@@ -4667,13 +4762,13 @@ class TestInlineImages:
     async def test_no_img_tag_skips_datasource_entirely(self, zendesk_connector) -> None:
         zendesk_connector.data_source = None
         zendesk_connector.external_client = None
-        assert await zendesk_connector._inline_images_as_base64("<p>text only</p>") == "<p>text only</p>"
+        assert await zendesk_connector._inline_images_as_base64("<p>text only</p>", self.LISTED) == "<p>text only</p>"
 
     async def test_existing_data_uri_untouched(self, zendesk_connector) -> None:
         datasource = self._ds(zendesk_connector)
         html = '<img src="data:image/png;base64,AAAA">'
 
-        assert await zendesk_connector._inline_images_as_base64(html) == html
+        assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
         datasource.http.execute.assert_not_awaited()
 
 
@@ -5144,23 +5239,23 @@ class TestEndUsersComeFromTheTicketPages:
         assert datasource.show_ticket.await_args.kwargs["include"] == "users"
         assert "end@customer.com" in {p.email for p in permissions}
 
-    def test_sideload_cache_is_bounded(self, zendesk_connector) -> None:
+    async def test_sideload_cache_is_bounded(self, zendesk_connector) -> None:
         with patch("app.connectors.sources.zendesk.connector.SIDELOADED_USER_CACHE_SIZE", 3):
             for user_id in range(1, 6):
-                zendesk_connector._cache_sideloads({"users": [{"id": user_id}]})
+                await zendesk_connector._cache_sideloads({"users": [{"id": user_id}]})
 
         assert list(zendesk_connector._sideloaded_users) == ["3", "4", "5"]
 
-    def test_a_user_seen_again_is_kept_over_an_older_one(self, zendesk_connector) -> None:
+    async def test_a_user_seen_again_is_kept_over_an_older_one(self, zendesk_connector) -> None:
         with patch("app.connectors.sources.zendesk.connector.SIDELOADED_USER_CACHE_SIZE", 3):
             for user_id in (1, 2, 3, 1, 4):
-                zendesk_connector._cache_sideloads({"users": [{"id": user_id}]})
+                await zendesk_connector._cache_sideloads({"users": [{"id": user_id}]})
 
         assert list(zendesk_connector._sideloaded_users) == ["3", "1", "4"]
 
-    def test_staff_record_wins_over_a_sideload(self, zendesk_connector) -> None:
+    async def test_staff_record_wins_over_a_sideload(self, zendesk_connector) -> None:
         zendesk_connector._user_id_to_data = {"1": {"id": 1, "role": "admin"}}
-        zendesk_connector._cache_sideloads({"users": [{"id": 1, "role": "end-user"}]})
+        await zendesk_connector._cache_sideloads({"users": [{"id": 1, "role": "end-user"}]})
 
         assert zendesk_connector._user_data(1)["role"] == "admin"
 
@@ -5497,7 +5592,7 @@ class TestFolderReaders:
     own grants; tickets never inherit from their folder."""
 
     @staticmethod
-    def _page(connector, *, public_comment=True) -> None:
+    async def _page(connector, *, public_comment=True) -> None:
         datasource = _ready(connector)
         comments = [{"id": 1, "public": True, "body": "hi"}] if public_comment else []
         datasource.list_comments = AsyncMock(
@@ -5506,7 +5601,7 @@ class TestFolderReaders:
         connector._user_id_to_data = {
             "1": {"id": 1, "role": "agent", "email": "agent@acme.com"},
         }
-        connector._cache_sideloads({"users": [
+        await connector._cache_sideloads({"users": [
             {"id": 900, "email": "end@customer.com", "role": "end-user"},
             {"id": 901, "email": "cc@customer.com", "role": "end-user"},
         ]})
@@ -5576,7 +5671,7 @@ class TestFolderReaders:
         await zendesk_connector._prepare_ticket_folders([
             (_ticket_folder("group_7", "Tier 3 escalations"), [zendesk_connector._all_tickets_permission()]),
         ])
-        self._page(zendesk_connector)
+        await self._page(zendesk_connector)
 
         await zendesk_connector._process_ticket_batch([self._ticket()])
 
@@ -7621,3 +7716,95 @@ def test_full_sync_coverage_is_complete_before_any_skip(zendesk_connector) -> No
     zendesk_connector._skip("tickets")
     assert zendesk_connector.full_sync_coverage().complete is False
     assert zendesk_connector._skipped_this_sync == ["custom role access", "tickets"]
+
+
+class TestEndUserGrantsNameTheAccount:
+    """A grant to a re-used address is written only when it names the account holding it now, so end-user grants
+    carry the Zendesk user id the ticket names, and every end user a page names goes through the address check."""
+
+    def test_an_end_user_grant_names_the_zendesk_user_the_ticket_names(self, zendesk_connector) -> None:
+        zendesk_connector._user_data = lambda uid: {"id": uid, "email": f"cc{uid}@acme.com"}
+        perms = zendesk_connector._record_permissions(
+            7, {"email": "req@acme.com"}, requester_id=41, collaborators=[42],
+        )
+        users = {(p.email, p.external_id) for p in perms if p.entity_type == EntityType.USER}
+        assert users == {("req@acme.com", "41"), ("cc42@acme.com", "42")}
+        sideloaded = zendesk_connector._record_permissions(7, {"id": 43, "email": "side@acme.com"})
+        assert [(p.email, p.external_id) for p in sideloaded if p.entity_type == EntityType.USER] == [
+            ("side@acme.com", "43")
+        ]
+
+    @staticmethod
+    def _accounts(connector, processor):
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+        from tests.support.in_memory_config import InMemoryConfigService
+
+        processor.get_app_user_links = AsyncMock(return_value=[])
+        processor.remove_user_access_to_connector = AsyncMock(return_value=2)
+        connector.source_accounts = SourceAccounts(processor, "zd-conn-1", InMemoryConfigService(), logging.getLogger("t"))
+        return connector.source_accounts
+
+    @staticmethod
+    def _end_user(user_id: int, email: str = "end@example.com", **extra: object) -> dict:
+        return {"users": [{"id": user_id, "email": email, "role": "end-user", **extra}]}
+
+    async def test_an_end_user_who_takes_an_end_users_address_takes_only_its_own_grants(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        accounts = self._accounts(zendesk_connector, mock_data_entities_processor)
+        await zendesk_connector._cache_sideloads(self._end_user(900))
+        mock_data_entities_processor.remove_user_access_to_connector.assert_not_awaited()
+
+        await zendesk_connector._cache_sideloads(self._end_user(950))       # the address passed to another end user
+
+        mock_data_entities_processor.remove_user_access_to_connector.assert_awaited_once()
+        assert mock_data_entities_processor.remove_user_access_to_connector.await_args.args[:2] == (
+            "zd-conn-1", "end@example.com")
+        assert accounts.holds("end@example.com", "950") and not accounts.holds("end@example.com", "900")
+        await zendesk_connector._cache_sideloads(self._end_user(900, active=False))   # deleted: never takes it back
+        await zendesk_connector._cache_sideloads(self._end_user(900, suspended=True))
+        assert accounts.holds("end@example.com", "950") and not accounts.holds("end@example.com", "900")
+
+    async def test_without_a_licence_a_failed_account_read_does_not_stop_the_page(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """No grant is written without a licence, so the end-user check is skipped and the page's tickets still sync."""
+        zendesk_connector.source_accounts = MagicMock(before_grants=AsyncMock(return_value=False))
+        mock_data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+
+        await zendesk_connector._cache_sideloads(self._end_user(900))
+
+        zendesk_connector.source_accounts.before_grants.assert_not_awaited()
+        assert "900" in zendesk_connector._sideloaded_users
+
+        mock_data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
+        with pytest.raises(RuntimeError, match="stored users could not be read"):
+            await zendesk_connector._cache_sideloads(self._end_user(901))
+
+    async def test_an_end_user_who_takes_an_agents_address_gets_its_own_grants_once(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+
+        accounts = self._accounts(zendesk_connector, mock_data_entities_processor)
+        agent = AppUser(app_name=Connectors.ZENDESK, connector_id="zd-conn-1", source_user_id="1",
+                        email="agent@acme.com", full_name="agent")
+        assert await accounts.before_link([agent])                           # the agent listing
+
+        await zendesk_connector._cache_sideloads(self._end_user(31, "agent@acme.com"))
+        for page in range(3):                                                 # later pages
+            await zendesk_connector._cache_sideloads({"users": [
+                {"id": 31, "email": "agent@acme.com", "role": "end-user"},
+                {"id": 100 + page, "email": f"other{page}@example.com", "role": "end-user"}]})
+        zendesk_connector.source_accounts = SourceAccounts(                  # the next run
+            mock_data_entities_processor, "zd-conn-1", accounts.config_service, logging.getLogger("t"))
+        await zendesk_connector._cache_sideloads(self._end_user(31, "agent@acme.com"))
+
+        mock_data_entities_processor.remove_user_access_to_connector.assert_awaited_once()
+        await zendesk_connector.source_accounts.ensure_loaded()
+        assert zendesk_connector.source_accounts.holds("agent@acme.com", "31")
+        assert not zendesk_connector.source_accounts.holds("agent@acme.com", "1")

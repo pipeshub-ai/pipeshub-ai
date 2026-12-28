@@ -10,7 +10,9 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Optional
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -37,6 +39,15 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    reset_run_stats,
+    unread_parts,
+)
+from app.connectors.core.sync.sync_errors import classify_sync_error
+from app.connectors.sources.atlassian.core.people import WITHDRAW_HOLD_KEY
 from app.connectors.sources.atlassian.core.read_outcome import StoredAccessReadError
 from app.connectors.sources.atlassian.jira_cloud.connector import (
     IncompleteSyncError,
@@ -44,6 +55,7 @@ from app.connectors.sources.atlassian.jira_cloud.connector import (
 )
 from app.connectors.utils.record_ids import new_record_id
 from app.models.entities import (
+    AppUser,
     FileRecord,
     Record,
     RecordGroup,
@@ -51,8 +63,10 @@ from app.models.entities import (
     RecordType,
     TicketRecord,
 )
+from app.models.permission import EntityType
 from app.sources.client.jira.jira import JiraRESTClientViaToken
 from app.sources.external.jira.jira import JiraDataSource
+from tests.support.log_capture import assert_not_logged, logged_line
 
 CONNECTOR_ID = "jira-cloud-1"
 JIRA = f"/ex/jira/{CLOUD_ID}/rest/api/3"
@@ -126,12 +140,43 @@ def db() -> CloudRecordsDb:
     return CloudRecordsDb()
 
 
+class JiraSiteStub(AtlassianApiStub):
+    """The connector's own account ("me") has Jira product access, as on any site it syncs: it is a member of every
+    group the application role answer names, on that group's last member page (so paging is left as staged). A test that takes its access away sets
+    ``own_account_licensed`` False and answers /myself with no application role."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.own_account_licensed = True
+        self._product_groups: set[str] = set()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        response = super().__call__(request)
+        if not self.own_account_licensed or response.status_code != 200:
+            return response
+        if request.url.path == f"{JIRA}/applicationrole" and isinstance(roles := response.json(), list):
+            self._product_groups |= {
+                g.get("groupId") for role in roles if isinstance(role, dict)
+                for g in role.get("groupDetails") or [] if isinstance(g, dict)
+            }
+        query = AtlassianApiStub.query(request)
+        if (request.url.path == f"{JIRA}/group/member" and query.get("groupId") in self._product_groups
+                and isinstance(page := response.json(), dict) and page.get("isLast") is True
+                and isinstance(page.get("values"), list)):
+            return json_response({**page, "values": [*page["values"], {"accountId": "me"}]})
+        return response
+
+
+MYSELF = {"accountId": "me", "emailAddress": "sync@acme.com", "timeZone": "America/New_York",
+          "applicationRoles": {"size": 1, "items": [{"key": "jira-software"}]}}
+
+
 @pytest.fixture
-def api(monkeypatch: pytest.MonkeyPatch) -> AtlassianApiStub:
-    stub = AtlassianApiStub()
+def api(monkeypatch: pytest.MonkeyPatch) -> JiraSiteStub:
+    stub = JiraSiteStub()
     route_every_http_client(monkeypatch, stub)
     one_site(stub)
-    stub.on("GET", f"{JIRA}/myself", {"accountId": "me", "emailAddress": "sync@acme.com", "timeZone": "America/New_York"})
+    stub.on("GET", f"{JIRA}/myself", MYSELF)
     return stub
 
 
@@ -393,10 +438,28 @@ class SiteDb(CloudRecordsDb):
         super().__init__()
         self.active_users = [type("U", (), {"email": "ana@acme.com"})()]
         self.app_roles: dict[str, list[Any]] = {}
+        self.fail_stored_grant_lists = False
 
     async def on_new_app_roles(self, roles: list[tuple[Any, list[Any]]]) -> None:
         for role, members in roles:
             self.app_roles[role.source_role_id] = list(members)
+
+    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=external_id)
+
+    async def get_groups_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        if self.fail_stored_grant_lists:
+            raise RuntimeError("database unavailable")
+        return [SimpleNamespace(source_user_group_id=p.external_id) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.GROUP]
+
+    async def get_users_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        return [SimpleNamespace(email=p.email) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.USER]
 
     async def withdraw_team_app_edge(self, connector_id: str) -> None:
         self.team_gate_open = False
@@ -1384,6 +1447,7 @@ class TestUnfinishedUserRead:
 
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is False
 
     async def test_a_full_sync_with_an_unreadable_scheme_keeps_the_project_access_after_the_unlink(
         self, api, site_db, checkpoints, search
@@ -1979,6 +2043,7 @@ class TestUnreadApplicationRoles:
 
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is False
 
     async def test_a_full_sync_with_an_unreadable_scheme_keeps_the_project_access_after_the_unlink(
         self, api, site_db, checkpoints, search
@@ -2004,17 +2069,253 @@ class TestUnreadApplicationRoles:
 
         assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None), ("EntityType.GROUP", "grp-new", None)]
 
-    async def test_a_forbidden_application_role_list_still_falls_back_to_the_jira_account(
+    async def test_a_forbidden_application_role_list_keeps_the_project_access_until_it_is_read_again(
         self, api, site_db, checkpoints, search
     ) -> None:
         self._stub_application_role(api)
         connector, _ = await ready_connector(site_db, checkpoints)
         await connector.run_sync()
+        before = acl(site_db)
+        assert ("EntityType.GROUP", "grp-sw", None) in before
 
         api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
         await connector.run_sync()
+        assert acl(site_db) == before, "a refused list doesn't mean the role has no groups"
+
+        checkpoints.sync_points.clear()
+        await run_full_sync(connector, site_db)
+        assert acl(site_db) == before, "the role's group survives a full sync's unlink"
+
+        # Readable again, and meanwhile the role lost its group and the project its other one.
+        api.on("GET", f"{JIRA}/applicationrole", json_response([
+            {"key": "jira-software", "groupDetails": [{"groupId": "grp-new", "name": "new-licensees"}]}]))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole", "parameter": "jira-software"}},
+        ]})
+        await connector.run_sync()
+        assert acl(site_db) == [("EntityType.GROUP", "grp-new", None)], "the real access, removals included"
+
+    async def test_a_first_sync_with_forbidden_application_roles_adds_only_the_jira_account(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
 
         assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None), ("EntityType.USER", "me", "sync@acme.com")]
+
+    async def test_a_group_removal_still_applies_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        before = acl(site_db)
+        assert saved_members(site_db, "grp-dev") == ["ana@acme.com"]
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        api.on("GET", f"{JIRA}/group/member", {"values": [], "isLast": True})
+        await connector.run_sync()
+
+        assert saved_members(site_db, "grp-dev") == [], "Jira answered this one"
+        assert acl(site_db) == before
+
+    @staticmethod
+    def _grants(*holders: dict[str, Any]) -> dict[str, Any]:
+        return {"permissions": [{"permission": "BROWSE_PROJECTS", "holder": h} for h in holders]}
+
+    @pytest.mark.parametrize("person_goes_through", ["the project", "a group too"])
+    async def test_a_person_taken_off_the_project_loses_that_grant_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search, person_goes_through
+    ) -> None:
+        self._stub_application_role(api)
+        role = {"type": "applicationRole", "parameter": "jira-software"}
+        devs = {"type": "group", "parameter": "devs", "value": "grp-dev"}
+        ana = {"type": "user", "parameter": "acc-ana"}
+        if person_goes_through == "the project":
+            api.on("GET", f"{JIRA}/group/member", lambda r: json_response({
+                "values": [{"accountId": "acc-ana"}] if AtlassianApiStub.query(r).get("groupId") == "grp-sw" else [],
+                "isLast": True}))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(devs, role, ana))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        groups = [("EntityType.GROUP", "grp-dev", None), ("EntityType.GROUP", "grp-sw", None)]
+        assert acl(site_db) == [*groups, ("EntityType.USER", "acc-ana", "ana@acme.com")]
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        await connector.run_sync()
+        assert ("EntityType.USER", "acc-ana", "ana@acme.com") in acl(site_db), "Jira still names her"
+
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(devs, role))
+        await connector.run_sync()
+
+        assert acl(site_db) == groups, "her own grant goes, and the connected account is not added"
+        in_devs = person_goes_through == "a group too"
+        assert saved_members(site_db, "grp-dev") == (["ana@acme.com"] if in_devs else [])
+        assert connector.kept_unread_access is True, "a kept group was not confirmed"
+
+    async def test_a_group_taken_off_the_project_stays_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        """The known gap: a stored group may come from the refused role, so none is removed."""
+        self._stub_application_role(api)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(
+            {"type": "applicationRole", "parameter": "jira-software"}, {"type": "group", "parameter": "qa", "value": "grp-qa"}))
+        await connector.run_sync()
+
+        assert acl(site_db) == [("EntityType.GROUP", g, None) for g in ("grp-dev", "grp-qa", "grp-sw")]
+
+    async def test_a_project_already_cut_down_keeps_the_jira_account_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        cut_down = acl(site_db)
+        assert ("EntityType.USER", "me", "sync@acme.com") in cut_down
+
+        await connector.run_sync()
+
+        assert acl(site_db) == cut_down
+
+    async def test_the_jira_accounts_only_grant_stays_when_its_email_becomes_hidden_while_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(
+            {"type": "applicationRole", "parameter": "jira-software"}))
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        only = [("EntityType.USER", "me", "sync@acme.com")]
+        assert acl(site_db) == only
+
+        me = {"accountId": "me", "accountType": "atlassian", "active": True, "displayName": "Sync"}
+        api.on("GET", f"{JIRA}/users/search", lambda r: json_response([me] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        connector._authenticated_jira_email = None
+        site_db.get_all_app_users = AsyncMock(return_value=[AppUser(
+            app_name=Connectors.JIRA, connector_id=CONNECTOR_ID, source_user_id="me", email="sync@acme.com", full_name="Sync")])
+        await connector.run_sync()
+
+        assert acl(site_db) == only
+
+    async def test_a_grant_jira_names_for_the_jira_account_is_added_while_application_roles_are_forbidden(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        role = {"type": "applicationRole", "parameter": "jira-software"}
+        me = {"accountId": "me", "accountType": "atlassian", "active": True, "emailAddress": "sync@acme.com", "displayName": "Sync"}
+        api.on("GET", f"{JIRA}/users/search", lambda r: json_response([me] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(role))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert acl(site_db) == [("EntityType.GROUP", "grp-sw", None)]
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(role, {"type": "user", "parameter": "me"}))
+        await connector.run_sync()
+
+        assert acl(site_db) == [("EntityType.GROUP", "grp-sw", None), ("EntityType.USER", "me", "sync@acme.com")]
+
+    @pytest.mark.parametrize("unread", ["user list", "stored groups"])
+    async def test_a_forbidden_application_role_list_with_something_else_unread_changes_no_grant(
+        self, api, site_db, checkpoints, search, monkeypatch, unread
+    ) -> None:
+        self._stub_application_role(api)
+        role = {"type": "applicationRole", "parameter": "jira-software"}
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(role, {"type": "user", "parameter": "acc-ana"}))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        before = acl(site_db)
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", self._grants(role))
+        if unread == "user list":
+            monkeypatch.setattr(connector, "_directory_read_complete", lambda: False)
+            await connector.run_sync()
+        else:
+            site_db.fail_stored_grant_lists = True
+            with pytest.raises(StoredAccessReadError):
+                await connector.run_sync()
+
+        assert acl(site_db) == before
+
+    async def test_a_forbidden_application_role_list_finishes_in_part_with_one_warning(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, caplog
+    ) -> None:
+        self._stub_application_role(api)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == 0
+
+            api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+            caplog.clear()
+            with caplog.at_level(logging.INFO):
+                await connector.run_sync()
+            assert unread_parts() == 1, "the run ends partial, not succeeded"
+        finally:
+            reset_run_stats(token)
+
+        # The stub leaves other routes out, and those warn on their own.
+        warnings = [m for r in caplog.records if r.levelno >= logging.WARNING
+                    and ("role" in (m := r.getMessage()) or "stored access" in m)]
+        assert len(warnings) == 1, warnings
+        assert "Administer Jira" in warnings[0]
+        line = logged_line(caplog.records, logging.WARNING, "Administer Jira")
+        assert_not_logged([line], "sync@acme.com", "ana@acme.com", "Ana")
+        assert "Jira sync finished in part" in caplog.text
+        await drain_notifications(connector)
+        [notice] = [n for n in connector._notification_service.sent if "application roles" in n["title"]]
+        assert "finish only in part" in notice["message"]
+        assert "even a group since taken off the project" in notice["message"]
+        assert '"Administer Jira" global permission' in notice["message"]
+
+    @pytest.mark.parametrize("holder", [
+        pytest.param({"type": "applicationRole", "parameter": "jira-software"}, id="named role"),
+        pytest.param({"type": "applicationRole"}, id="any logged in user"),
+    ])
+    async def test_a_forbidden_application_role_list_with_a_hidden_account_email_keeps_the_project_access(
+        self, api, site_db, checkpoints, search, holder
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs", "value": "grp-dev"}},
+            {"permission": "BROWSE_PROJECTS", "holder": holder},
+        ]})
+        api.on("GET", f"{JIRA}/myself", {"accountId": "me", "timeZone": "America/New_York"})
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        before = acl(site_db)
+        assert ("EntityType.GROUP", "grp-sw", None) in before
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        await connector.run_sync()
+        assert acl(site_db) == before, "a 403 doesn't mean the role has no groups"
+
+        checkpoints.sync_points.clear()
+        await run_full_sync(connector, site_db)
+        assert acl(site_db) == before, "the role's group survives a full sync's unlink"
+
+    async def test_a_first_sync_with_forbidden_application_roles_and_a_hidden_email_saves_the_grants_that_were_read(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._stub_application_role(api)
+        api.on("GET", f"{JIRA}/myself", {"accountId": "me", "timeZone": "America/New_York"})
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        assert acl(site_db) == [("EntityType.GROUP", "grp-dev", None)], "never widened, and not held back"
 
     def test_the_connector_class_keeps_its_registration(self) -> None:
         # The helper exception lives in the same module; the builder decorator must still land on the connector.
@@ -3816,3 +4117,544 @@ class TestWorkStatusFields:
         assert {"customfield_10020", "customfield_10016"} <= set(search.bodies[-1]["fields"])
         assert tickets(site_db)["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"]
         assert tickets(site_db)["1"].story_points == 5.0
+
+
+# What Jira Cloud answers an account without Jira product access, by shape (names, ids and emails invented): /myself
+# still answers 200, active, with no application role; the site's only role is one the account does not hold; every
+# project is still listed and readable by id; and the issue search finds nothing.
+DISCOVERY_ROLE = {
+    "key": "jira-product-discovery", "name": "Jira Product Discovery", "groups": ["discovery-users"],
+    "groupDetails": [{"name": "discovery-users", "groupId": "grp-jpd", "self": f"{SITE}{JIRA}/group?groupId=grp-jpd"}],
+    "defaultGroups": ["discovery-users"],
+    "defaultGroupsDetails": [{"name": "discovery-users", "groupId": "grp-jpd", "self": f"{SITE}{JIRA}/group?groupId=grp-jpd"}],
+    "selectedByDefault": False, "defined": True, "numberOfSeats": 3, "remainingSeats": 0, "userCount": 3,
+    "userCountDescription": "users", "hasUnlimitedSeats": False, "platform": False,
+}
+DISCOVERY_MEMBERS = ("acc-d1", "acc-d2", "acc-d3")
+UNLICENSED_MYSELF = {
+    "self": f"{SITE}{JIRA}/user?accountId=me", "accountId": "me", "accountType": "atlassian",
+    "emailAddress": "sync@acme.com", "displayName": "Sync", "active": True, "timeZone": "America/New_York",
+    "locale": "en_US", "groups": {"size": 9, "items": []}, "applicationRoles": {"size": 0, "items": []},
+    "expand": "groups,applicationRoles",
+}
+
+
+def listed_project(pid: str, key: str) -> dict[str, Any]:
+    return {"expand": "description,lead,issueTypes,url,projectKeys,permissions,insight",
+            "self": f"{SITE}{JIRA}/project/{pid}", "id": pid, "key": key, "name": f"Project {key}",
+            "projectTypeKey": "software", "simplified": False, "style": "classic", "isPrivate": True, "properties": {}}
+
+
+def lose_product_access(api: JiraSiteStub, *, myself: object = UNLICENSED_MYSELF) -> None:
+    """The connector's account loses Jira: product access is read as the discovery role's three members, and the
+    issue search finds nothing (``search`` must be routed already). Other groups keep their members (Ana)."""
+    api.own_account_licensed = False
+    api.on("GET", f"{JIRA}/applicationrole", json_response([DISCOVERY_ROLE]))
+
+    def members(request: httpx.Request) -> httpx.Response:
+        if AtlassianApiStub.query(request).get("groupId") == "grp-jpd":
+            return json_response({"values": [{"accountId": a} for a in DISCOVERY_MEMBERS], "isLast": True})
+        return json_response({"values": [{"accountId": "acc-ana"}], "isLast": True})
+
+    api.on("GET", f"{JIRA}/group/member", members)
+    api.on("GET", f"{JIRA}/myself", myself)
+    api.on("POST", SEARCH, lambda r: json_response({"issues": [], "isLast": True}))
+
+
+def many_users(api: JiraSiteStub, count: int) -> list[str]:
+    """``count`` active users with an email, listed by the user search; returns their account ids."""
+    people = [{"accountId": f"acc-u{i}", "accountType": "atlassian", "active": True,
+               "emailAddress": f"u{i}@acme.com", "displayName": f"U{i}"} for i in range(count)]
+    api.on("GET", f"{JIRA}/users/search",
+           lambda r: json_response(people if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+    return [p["accountId"] for p in people]
+
+
+def product_group_answers(api: JiraSiteStub, *answers: list[str]) -> None:
+    """The product group's members, one answer per read (the last repeats); other groups have Ana."""
+    queue = list(answers)
+
+    def members(request: httpx.Request) -> httpx.Response:
+        if AtlassianApiStub.query(request).get("groupId") == "grp-sw":
+            ids = queue.pop(0) if len(queue) > 1 else queue[0]
+            return json_response({"values": [{"accountId": a} for a in ids], "isLast": True})
+        return json_response({"values": [{"accountId": "acc-ana"}], "isLast": True})
+
+    api.on("GET", f"{JIRA}/group/member", members)
+
+
+def expand_reads(api: JiraSiteStub, since: int) -> list[httpx.Request]:
+    return [r for r in api.requests[since:]
+            if r.url.path == f"{JIRA}/myself" and AtlassianApiStub.query(r).get("expand") == "applicationRoles"]
+
+
+def mass_drop_notices(connector: JiraConnector) -> list[dict[str, Any]]:
+    return [n for n in connector._notification_service.sent if "removed users without Jira access" in str(n.get("title"))]
+
+
+def event_records(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if getattr(r, "event_name", None) == event]
+
+
+class TestTheConnectorsAccountLosesProductAccess:
+    """Jira answers an account without product access 200 with empty lists. A product access read that takes the
+    connector's own account out, or many linked accounts at once, is confirmed in the same sync by /myself and a
+    second read; once confirmed, access is withdrawn at once and, for the connector's own account, the sync stops
+    before it reads or removes any content."""
+
+    async def _licensed_then_unlicensed(self, api, site_db, checkpoints, search) -> tuple[JiraConnector, int]:
+        stub_site(api)
+        search.add("ENG", None, {"issues": [issue(1, "2024-05-02T10:00:00.000+0000")], "isLast": True})
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert "acc-ana" in {u.source_user_id for u in site_db.app_users}, "linked while the site is licensed"
+        lose_product_access(api)
+        await drain_notifications(connector)
+        connector._notification_service.sent.clear()
+        site_db.authenticator_unlinked = False
+        return connector, len(api.requests)
+
+    async def test_a_confirmed_loss_withdraws_access_then_stops_before_reading_content(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        connector, since = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        checkpoint = dict(checkpoints.values_for("issues_global") or {})
+        issues_before = dict(site_db.records)
+
+        with pytest.raises(ReconnectRequiredError) as stopped:
+            await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-ana"]
+        assert site_db.withdrawals_dropping_grants == [True], "their own grants go too"
+        assert site_db.authenticator_unlinked
+        later = [r.url.path for r in api.requests[since:]]
+        assert f"{JIRA}/project/search" not in later, "no project is listed"
+        assert SEARCH not in later, "no issue is read"
+        assert f"{JIRA}/group/bulk" not in later, "no group is rewritten"
+        assert dict(checkpoints.values_for("issues_global") or {}) == checkpoint, "the checkpoint does not move"
+        assert site_db.records == issues_before, "records stay"
+        (notice,) = connector._notification_service.sent
+        assert "Jira product access" in notice["message"] and "reconnect" in notice["message"]
+        assert "expired" not in notice["message"]
+        assert classify_sync_error(stopped.value)["code"] == "permission"
+
+    async def test_a_listed_project_with_the_others_gone_deletes_nothing(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        for key, pid in (("PA", "10039"), ("PP", "10336")):
+            site_db.record_groups[pid] = project(key, pid)[0]
+        api.on("GET", f"{JIRA}/project/search",
+               {"self": f"{SITE}{JIRA}/project/search", "maxResults": 50, "startAt": 0, "total": 1, "isLast": True,
+                "values": [listed_project("10000", "ENG")]})
+        for pid in ("10039", "10336"):
+            api.on("GET", f"{JIRA}/project/{pid}", json_response({"errorMessages": ["No project could be found"]}, status=404))
+        deleted: list[str] = []
+        original = connector._delete_project
+
+        async def spy(project_id: str, project_key: str) -> bool:
+            deleted.append(project_key)
+            return await original(project_id, project_key)
+
+        connector._delete_project = spy
+
+        with contextlib.suppress(ReconnectRequiredError):
+            await connector.run_sync()
+
+        assert deleted == []
+        assert {"10039", "10336"} <= set(site_db.record_groups)
+
+    async def test_myself_showing_a_role_the_groups_do_not_is_read_as_unread(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, caplog,
+    ) -> None:
+        connector, since = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        lose_product_access(api, myself=MYSELF)
+        newcomer = {"accountId": "acc-d1", "accountType": "atlassian", "active": True, "emailAddress": "d1@acme.com",
+                    "displayName": "D1"}
+        ana = {"accountId": "acc-ana", "accountType": "atlassian", "active": True, "emailAddress": "ana@acme.com",
+               "displayName": "Ana"}
+        api.on("GET", f"{JIRA}/users/search",
+               lambda r: json_response([ana, newcomer] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        caplog.set_level(logging.WARNING)
+
+        await connector.run_sync()
+
+        assert site_db.withdrawn_users == []
+        assert "acc-d1" not in {u.source_user_id for u in site_db.app_users}, "no new link while unread"
+        assert f"{JIRA}/project/search" in [r.url.path for r in api.requests[since:]], "the sync carries on"
+        (line,) = event_records(caplog, "jira.product_access.read_disagrees")
+        assert line.linked_count == 1 and line.licensed_count == 3
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_second_read_that_differs_withdraws_nobody(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        product_group_answers(api, [], users)
+
+        await connector.run_sync()
+
+        assert site_db.withdrawn_users == []
+
+    async def test_a_confirmed_mass_drop_withdraws_at_once_and_warns_once(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, caplog,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        connector._notification_service.sent.clear()
+        product_group_answers(api, [])
+        caplog.set_level(logging.WARNING)
+
+        await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users)
+        (notice,) = mass_drop_notices(connector)
+        assert "12 of 12 linked Jira users no longer have Jira product access" in notice["message"]
+        (line,) = event_records(caplog, "jira.product_access.mass_withdrawal")
+        assert (line.linked_count, line.withdrawn_count, line.licensed_count) == (12, 12, 1)
+
+    async def test_a_small_drop_is_withdrawn_without_a_second_read_or_a_notice(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        two_users(api)
+        product_group_answers(api, ["acc-ana", "acc-bo"])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        connector._notification_service.sent.clear()
+        product_group_answers(api, ["acc-ana"])
+        since = len(api.requests)
+
+        await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-bo"]
+        assert expand_reads(api, since) == []
+        assert len([r for r in api.requests[since:] if r.url.path == f"{JIRA}/applicationrole"]) == 1
+        assert mass_drop_notices(connector) == []
+
+    async def test_an_unreadable_myself_during_a_mass_drop_withdraws_nobody(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        product_group_answers(api, [])
+        api.on("GET", f"{JIRA}/myself", lambda r: json_response({"errorMessages": ["boom"]}, status=500)
+               if AtlassianApiStub.query(r).get("expand") == "applicationRoles" else json_response(MYSELF))
+
+        await connector.run_sync()
+
+        assert site_db.withdrawn_users == []
+
+    async def test_access_comes_back_with_the_licence(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        with pytest.raises(ReconnectRequiredError):
+            await connector.run_sync()
+        assert "acc-ana" in {u.source_user_id for u in site_db.withdrawn_users}
+        generation = int((checkpoints.values_for("people_reread") or {}).get("generation") or 0)
+        links = [u.source_user_id for u in site_db.app_users].count("acc-ana")
+
+        api.own_account_licensed = True
+        api.on("GET", f"{JIRA}/applicationrole", json_response([{"key": "jira-software", "groupDetails": [
+            {"groupId": "grp-sw", "name": "jira-software-users"}]}]))
+        api.on("GET", f"{JIRA}/group/member", {"values": [{"accountId": "acc-ana"}], "isLast": True})
+        api.on("GET", f"{JIRA}/myself", MYSELF)
+        api.on("POST", SEARCH, search)
+        linked: list[str | None] = []
+        original = connector.register_authenticated_source_user
+
+        async def spy(email: str | None, source_user_id: str | None, **kwargs: object) -> None:
+            linked.append(source_user_id)
+            await original(email, source_user_id, **kwargs)
+
+        connector.register_authenticated_source_user = spy
+
+        await connector.run_sync()
+
+        assert [u.source_user_id for u in site_db.app_users].count("acc-ana") > links, "linked again"
+        assert "acc-ana" in connector._newly_listed_account_ids, "their issues are read again"
+        assert int(checkpoints.values_for("people_reread")["generation"]) > generation
+        assert linked == ["me"], "the authenticator is linked again"
+
+    async def test_the_link_pass_stops_too(self, api, site_db, checkpoints, search, fresh_notification_memory) -> None:
+        connector, since = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        groups_saved = len(site_db.user_groups)
+        licensed_before = connector._licensed_account_ids
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._link_users_groups_and_roles()
+
+        later = [r.url.path for r in api.requests[since:]]
+        assert f"{JIRA}/project/search" not in later and f"{JIRA}/group/bulk" not in later
+        assert len(site_db.user_groups) == groups_saved
+        assert connector._licensed_account_ids == licensed_before, "the link pass leaves the sync's bookkeeping as it found it"
+
+    async def test_the_log_lines_carry_counts_and_the_connector_id_only(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, caplog,
+    ) -> None:
+        connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        caplog.set_level(logging.WARNING)
+        with pytest.raises(ReconnectRequiredError):
+            await connector.run_sync()
+
+        (line,) = event_records(caplog, "jira.product_access.connector_account_unlicensed")
+        assert (line.connector_id, line.linked_count, line.withdrawn_count, line.licensed_count) == (CONNECTOR_ID, 1, 1, 3)
+        text = json.dumps({k: v for k, v in vars(line).items() if k not in ("args", "exc_info")}, default=str)
+        for private in ("acc-ana", "acc-d1", "ana@acme.com", "sync@acme.com", '"me"'):
+            assert private not in text
+
+    async def test_a_confirmed_loss_withdraws_linked_accounts_an_empty_user_list_does_not_show(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        api.on("GET", f"{JIRA}/users/search", lambda r: json_response([]))
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector.run_sync()
+
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-ana"]
+        assert site_db.withdrawals_dropping_grants == [True]
+
+    async def test_a_confirmed_mass_drop_takes_out_unlisted_accounts_at_once_not_after_held_reads(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        still = {"accountId": users[0], "accountType": "atlassian", "active": True,
+                 "emailAddress": "u0@acme.com", "displayName": "U0"}
+        api.on("GET", f"{JIRA}/users/search",
+               lambda r: json_response([still] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        product_group_answers(api, [users[0]])
+
+        await connector.run_sync()
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users[1:])
+
+    async def test_project_grants_follow_the_role_mapping_the_second_read_confirmed(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs", "value": "grp-dev"}},
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole", "parameter": "jira-software"}},
+        ]})
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+
+        def software_role(*extra: str) -> dict[str, Any]:
+            return {"key": "jira-software", "groupDetails": [
+                {"groupId": "grp-sw", "name": "jira-software-users"}, *({"groupId": g, "name": g} for g in extra)]}
+
+        answers = [[software_role("grp-old")], [software_role("grp-new")]]
+        api.on("GET", f"{JIRA}/applicationrole",
+               lambda r: json_response(answers.pop(0) if len(answers) > 1 else answers[0]))
+        product_group_answers(api, [])
+
+        await connector.run_sync()
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users), "confirmed, so withdrawn"
+        assert ("EntityType.GROUP", "grp-old", None) not in acl(site_db)
+        assert ("EntityType.GROUP", "grp-new", None) in acl(site_db)
+
+    async def test_the_link_pass_withdraws_access_and_unlinks_the_authenticator_before_it_stops(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        # A hold a full sync left pending, written where ``absent_accounts_due`` reads it: a pass that counted it would
+        # clear it (nobody it holds is missing here).
+        hold = {"accounts": json.dumps(["acc-gone-1", "acc-gone-2"]), "seen": 1, "since": 1_700_000_000_000}
+        await connector.issues_sync_point.update_sync_point(WITHDRAW_HOLD_KEY, hold)
+        connector._notification_service.sent.clear()
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._link_users_groups_and_roles()
+        await drain_notifications(connector)
+
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-ana"]
+        assert site_db.withdrawals_dropping_grants == [True]
+        assert site_db.authenticator_unlinked
+        stored = checkpoints.values_for(WITHDRAW_HOLD_KEY) or {}
+        assert {k: stored.get(k) for k in hold} == hold, "the hold counts full syncs only"
+        (notice,) = connector._notification_service.sent
+        assert "Jira product access" in notice["message"] and "reconnect" in notice["message"]
+
+    async def test_the_link_pass_withdraws_an_unlicensed_account_while_the_connector_keeps_access(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        two_users(api)
+        product_group_answers(api, ["acc-ana", "acc-bo"])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        product_group_answers(api, ["acc-ana"])
+
+        await connector._link_users_groups_and_roles()
+
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-bo"]
+        assert site_db.withdrawals_dropping_grants == [True]
+
+    async def test_a_confirmed_mass_drop_in_the_link_pass_warns_once(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        connector._notification_service.sent.clear()
+        product_group_answers(api, [])
+
+        await connector._link_users_groups_and_roles()
+        await drain_notifications(connector)
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users)
+        (notice,) = mass_drop_notices(connector)
+        assert "12 of 12 linked Jira users no longer have Jira product access" in notice["message"]
+
+    async def test_an_unconfirmed_read_that_left_the_connectors_account_out_makes_no_new_link_for_it(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        api.own_account_licensed = False
+        product_group_answers(api, ["acc-ana"])
+        own = {"accountId": "me", "accountType": "atlassian", "active": True, "emailAddress": "sync@acme.com",
+               "displayName": "Sync"}
+        ana = {"accountId": "acc-ana", "accountType": "atlassian", "active": True, "emailAddress": "ana@acme.com",
+               "displayName": "Ana"}
+        api.on("GET", f"{JIRA}/users/search",
+               lambda r: json_response([ana, own] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        linked: list[str | None] = []
+        original = connector.register_authenticated_source_user
+
+        async def spy(email: str | None, source_user_id: str | None, **kwargs: object) -> None:
+            linked.append(source_user_id)
+            await original(email, source_user_id, **kwargs)
+
+        connector.register_authenticated_source_user = spy
+
+        # /myself shows a Jira role the product groups do not: the read is unread.
+        await connector.run_sync()
+
+        assert "me" not in {u.source_user_id for u in site_db.app_users}
+        assert linked == []
+
+    async def test_a_confirming_role_read_that_fails_leaves_project_grants_to_the_first_read(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs", "value": "grp-dev"}},
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole", "parameter": "jira-software"}},
+        ]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        before = acl(site_db)
+        api.own_account_licensed = False
+        product_group_answers(api, ["acc-ana"])
+        api.on("GET", f"{JIRA}/myself", UNLICENSED_MYSELF)
+        role = [{"key": "jira-software", "groupDetails": [{"groupId": "grp-sw", "name": "jira-software-users"}]}]
+        answers = [json_response(role), json_response({"errorMessages": ["forbidden"]}, status=403)]
+        api.on("GET", f"{JIRA}/applicationrole", lambda r: answers.pop(0) if len(answers) > 1 else answers[0])
+
+        await connector.run_sync()
+
+        assert site_db.withdrawn_users == [], "unconfirmed: nobody withdrawn"
+        assert acl(site_db) == before
+
+    async def test_a_link_pass_whose_authenticator_unlink_fails_still_tells_the_owner(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        connector.data_entities_processor.unlink_authenticator = AsyncMock(side_effect=RuntimeError("store down"))
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._link_users_groups_and_roles()
+        await drain_notifications(connector)
+
+        (notice,) = connector._notification_service.sent
+        assert "Jira product access" in notice["message"]
+
+    async def test_a_directory_row_showing_the_connectors_account_inactive_unlinks_it_on_an_unconfirmed_read(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        api.own_account_licensed = False
+        product_group_answers(api, ["acc-ana"])
+        own = {"accountId": "me", "accountType": "atlassian", "active": False, "emailAddress": "sync@acme.com",
+               "displayName": "Sync"}
+        ana = {"accountId": "acc-ana", "accountType": "atlassian", "active": True, "emailAddress": "ana@acme.com",
+               "displayName": "Ana"}
+        api.on("GET", f"{JIRA}/users/search",
+               lambda r: json_response([ana, own] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        site_db.authenticator_unlinked = False
+
+        # /myself shows a Jira role the product groups do not: the product access read is unread.
+        await connector.run_sync()
+
+        assert site_db.authenticator_unlinked, "the directory's inactive row still unlinks"
+
+    async def test_a_withdrawal_the_permission_write_gate_skips_is_not_reported(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, caplog,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        connector._notification_service.sent.clear()
+        product_group_answers(api, [])
+        site_db.skip_permission_writes = True
+        caplog.set_level(logging.WARNING)
+
+        await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert mass_drop_notices(connector) == []
+        assert event_records(caplog, "jira.product_access.mass_withdrawal") == []
+
+    async def test_the_mass_withdrawal_warning_counts_only_product_access_losses(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, caplog,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        connector._notification_service.sent.clear()
+        listed = [{"accountId": a, "accountType": "atlassian", "active": True, "emailAddress": f"u{i}@acme.com",
+                   "displayName": f"U{i}"} for i, a in enumerate(users) if i]
+        # u0 keeps product access but the user list no longer shows it; the other eleven lose product access.
+        api.on("GET", f"{JIRA}/users/search",
+               lambda r: json_response(listed if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        product_group_answers(api, [users[0]])
+        caplog.set_level(logging.WARNING)
+
+        await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users)
+        (notice,) = mass_drop_notices(connector)
+        assert "11 of 12 linked Jira users no longer have Jira product access" in notice["message"]
+        (line,) = event_records(caplog, "jira.product_access.mass_withdrawal")
+        assert (line.withdrawn_count, line.directory_withdrawn_count) == (11, 1)

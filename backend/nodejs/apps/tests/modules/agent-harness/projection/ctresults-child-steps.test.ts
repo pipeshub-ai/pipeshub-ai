@@ -11,7 +11,7 @@ import { HarnessRun } from '../../../../src/modules/agent-harness/domain/executi
 import { JournalEvent } from '../../../../src/modules/agent-harness/domain/journal';
 import { AguiFrame, Audience } from '../../../../src/modules/agent-harness/projection/frames';
 import { RunStreamService, FrameSink } from '../../../../src/modules/agent-harness/projection/stream-service';
-import { parseSse, readJournal } from '../../../contracts/support/durable';
+import { eventsThrough, parseSse, readJournal } from '../../../contracts/support/durable';
 import { testCipher } from '../support/data-protection';
 
 const ORG = 'org-1';
@@ -35,13 +35,13 @@ const parentEvent = (seq: number, type: string, data: Record<string, unknown>): 
 });
 
 const golden = readJournal('agent_quick_tool_call');
-/** A loop child: its journal up to its call's arguments (13), then the call's outcome (14..16). */
-const loopChild = (until: number): JournalEvent[] =>
-  golden.events
-    .filter((e) => e.seq <= until)
-    .map((e) => ({ ...e, orgId: ORG, sessionId: SESSION, streamId: CHILD, runId: CHILD }));
+const ofChild = (events: JournalEvent[]): JournalEvent[] =>
+  events.map((e) => ({ ...e, orgId: ORG, sessionId: SESSION, streamId: CHILD, runId: CHILD }));
+/** A loop child: its journal up to its call's arguments, then up to the call's outcome. */
+const called = ofChild(eventsThrough(golden, 'x.pipeshub.message.presented'));
+const answered = ofChild(eventsThrough(golden, 'tool.outcome'));
 
-const childBase = loopChild(8);
+const childBase = ofChild(golden.events.filter((e) => e.seq <= 8));
 const progress = (seq: number, kind: string, text: string, data: Record<string, unknown>): JournalEvent => ({
   ...(childBase[childBase.length - 1] as JournalEvent),
   seq,
@@ -143,12 +143,12 @@ describe('agent-harness stream: a code task child\'s steps on its parent\'s stre
   });
 
   it('a loop child\'s call reaches the owner with its arguments, then with its result', async () => {
-    const world = new World(loopChild(13));
+    const world = new World([...called]);
     const sink = world.open();
     await settle();
     expect(sink.ofChild().map((f) => f.type)).to.deep.equal(['TOOL_CALL_START', 'TOOL_CALL_ARGS']);
     expect(sink.ofChild()[0]).to.include({ toolCallId: 'call-search', toolCallName: 'goldendocs__search_docs' });
-    world.commit(...loopChild(16).filter((e) => e.seq > 13));
+    world.commit(...answered.slice(called.length));
     await settle();
     const result = sink.ofChild().find((f) => f.type === 'TOOL_CALL_RESULT');
     expect(result).to.include({ toolCallId: 'call-search', status: 'completed' });

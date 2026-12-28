@@ -182,6 +182,19 @@ async def get_template_or_503(graph_provider: IGraphDBProvider, template_id: str
     return await await_or_503(graph_provider.get_template(template_id, user_key, raise_on_error=True))
 
 
+def refuse_failed_record_read(result: dict[str, Any], record_id: str) -> None:
+    """The 503 with Retry-After for a store that failed while reading ``record_id`` (the reader reports ``storage_error``
+    instead of raising, and logged it where it failed): an outage, never "not found" or empty content."""
+    from app.utils.fetch_full_record import (
+        storage_failed,  # the reader's module imports most of the app: not at start-up
+    )
+
+    if storage_failed(result, record_id):
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE, headers={"Retry-After": "5"},
+        )
+
+
 def raise_if_unavailable(cause: BaseException) -> None:
     """Raise the 503 (with Retry-After) for a failure the store could not answer just now (``error_class.retry_later``), so
     the web app asks again by itself; any other failure returns, for the caller's own 500. An ``HTTPException`` is already

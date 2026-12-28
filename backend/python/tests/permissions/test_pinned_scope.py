@@ -182,3 +182,43 @@ async def test_a_pin_of_a_record_only_the_whole_app_read_reaches_and_one_the_wal
         await layer.release([world])
         found += await cached_findings(layer, [world], ["mixed"])
     assert not found, "\n".join(found[:40])
+
+
+def climbing_world() -> World:
+    """What stops a climb, and what must not. ``u`` passes the gate of ``A`` and is granted ``open`` and ``shut``; the rest is by the hops:
+    ``under_shut`` climbs to ``shut``, a seed itself, and ``under_barred`` and ``under_gone`` meet a node nothing passes below; ``apart``
+    inherits from ``open`` and is filed nowhere; ``both`` and ``deep`` have a barred parent first and a good one beside it."""
+    b = WorldBuilder()
+    b.principal("u")
+    b.node(Node("A", "app"))
+    for name, rule in (("open", "OPEN"), ("shut", "RESTRICTED"), ("barred", "RESTRICTED"), ("gone", "OPEN")):
+        b.node(Node(name, "record", connector="A", rule=rule, parents=(Parent("A"),), inherits=("A",), deleted=name == "gone"))
+    for name, above in (("under_open", ("open",)), ("under_shut", ("shut",)), ("under_barred", ("barred",)), ("under_gone", ("gone",)),
+                        ("both", ("barred", "open")), ("deep", ("under_barred", "both"))):
+        b.node(Node(name, "record", connector="A", rule="STRICT", parents=tuple(Parent(p) for p in above), inherits=above))
+    b.node(Node("apart", "record", connector="A", rule="OPEN", inherits=("open",)))
+    b.gate("u", "A")
+    b.grant("u", "open")
+    b.grant("u", "shut")
+    return b.build()
+
+
+async def test_a_pin_climbs_past_no_barred_node_and_loses_no_good_route(graph_layers) -> None:
+    """A pinned read leaves out what hangs only below a restricted or deleted node, and nothing the access check admits."""
+    world = climbing_world()
+    records = [n.id for n in world.nodes if n.kind == "record"]
+    found: list[str] = []
+    for layer in graph_layers:
+        found += await world_findings(layer, world, random.Random(0), "climbing")
+        ns = await layer._ns(world)
+        with world_org(ns):
+            pinned = await layer._provider.get_accessible_virtual_record_ids(
+                ns.id("u"), ns.org, raise_on_error=True, virtual_record_ids=[ns.id(f"v-{r}") for r in records])
+        got = {ns.local(r) for r in pinned.values()}
+        admitted = await layer.admitted(world, "u", records)
+        if not {"open", "shut", "under_open", "under_shut", "both", "deep"} <= admitted <= got:
+            found.append(f"{layer.name}: pinned {sorted(got)}, check_access admits {sorted(admitted)}")
+        if got & {"barred", "gone", "under_barred", "under_gone", "apart"}:
+            found.append(f"{layer.name}: the pin climbed past a node nothing passes below: {sorted(got)}")
+        await layer.release([world])
+    assert not found, "\n".join(found[:40])

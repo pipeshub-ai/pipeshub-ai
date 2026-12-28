@@ -13,6 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.error.stream_errors import SOURCE_REFUSAL_HEADER
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
@@ -228,14 +229,16 @@ class _DirItem:
 class TestSmbConnectorInit:
     async def test_init_missing_config_notifies(self, smb_connector):
         smb_connector.config_service.get_config = AsyncMock(return_value=None)
-        assert await smb_connector.init() is False
+        with pytest.raises(ConnectorInitError, match="configuration not found"):
+            await smb_connector.init()
         smb_connector.notify.assert_awaited()
 
     async def test_init_missing_password_notifies(self, smb_connector):
         smb_connector.config_service.get_config = AsyncMock(
             return_value={"auth": {"server": "h", "username": "u"}}
         )
-        assert await smb_connector.init() is False
+        with pytest.raises(ConnectorInitError, match="password is required"):
+            await smb_connector.init()
         smb_connector.notify.assert_awaited()
 
     @patch("app.connectors.sources.smb.connector.load_connector_filters", new_callable=AsyncMock)
@@ -243,7 +246,8 @@ class TestSmbConnectorInit:
     async def test_init_connection_failure_notifies(self, mock_build, mock_filters, smb_connector):
         mock_build.side_effect = NetworkShareAuthError("LOGON_FAILURE")
         mock_filters.return_value = _empty_filters()
-        assert await smb_connector.init() is False
+        with pytest.raises(ConnectorInitError, match="LOGON_FAILURE"):
+            await smb_connector.init()
         smb_connector.notify.assert_awaited()
 
     @patch("app.connectors.sources.smb.connector.load_connector_filters", new_callable=AsyncMock)
@@ -251,11 +255,13 @@ class TestSmbConnectorInit:
     async def test_init_unreachable_server_names_the_connector(self, mock_build, mock_filters, smb_connector):
         mock_build.side_effect = ValueError("Failed to connect to '10.0.0.1:445': timed out")
         mock_filters.return_value = _empty_filters()
-        assert await smb_connector.init() is False
+        with pytest.raises(ConnectorInitError, match="Could not reach fileserver.example.com on port 445"):
+            await smb_connector.init()
         assert smb_connector.notify.await_args.kwargs["title"] == "SMB: Connection failed"
 
         smb_connector.connector_instance_name = "Finance share"
-        assert await smb_connector.init() is False
+        with pytest.raises(ConnectorInitError, match="Could not reach fileserver.example.com on port 445"):
+            await smb_connector.init()
         assert smb_connector.notify.await_args.kwargs["title"] == "SMB (Finance share): Connection failed"
 
     @patch("app.connectors.sources.smb.connector.load_connector_filters", new_callable=AsyncMock)
@@ -280,7 +286,8 @@ class TestSmbConnectorPorts:
             return_value={"auth": {"server": "h", "username": "u", "password": "p", "port": "3000", "share": SHARE}}
         )
 
-        assert await smb_connector.init() is False
+        with pytest.raises(ConnectorInitError, match="port"):
+            await smb_connector.init()
 
         mock_build.assert_not_awaited()
         assert smb_connector.notify.await_args.kwargs["title"] == "SMB: Port not allowed"
@@ -1307,7 +1314,8 @@ class TestSmbSyncOutcome:
             "app.connectors.sources.smb.connector.SmbClient.build_from_services",
             AsyncMock(side_effect=NetworkShareAuthError("files.example refused the user name or password.")),
         ):
-            assert await smb_connector.init() is False
+            with pytest.raises(ConnectorInitError, match="refused the user name or password"):
+                await smb_connector.init()
         kwargs = smb_connector.notify.await_args.kwargs
         assert kwargs["title"] == "SMB: Authentication failed"
         assert kwargs["message"] == "files.example refused the user name or password."

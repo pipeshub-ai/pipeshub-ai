@@ -10,6 +10,7 @@ import type { ApprovalDecision, MessagePart, PendingApproval, VerificationCheck 
 import { activeCardStyle, PausedLine, refusalText, TARGET } from './approval-card';
 import { DenyReasonForm } from './approval-effect';
 import { isPlanApproval } from '../../interaction-wording';
+import { Fold } from '@/app/components/ui/fold';
 
 const MAX_STEPS = 20;
 
@@ -219,7 +220,7 @@ export function VerificationPanel({ parts }: { parts: readonly MessagePart[] | u
         </Text>
         <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={18} color="var(--gray-11)" />
       </button>
-      {open ? (
+      <Fold open={open}>
         <Flex asChild direction="column" gap="1" style={{ margin: 0, padding: '0 var(--space-3) var(--space-3)', listStyle: 'none' }}>
           <ul data-testid="verification-checks">
             {ordered.map((check, index) => (
@@ -234,7 +235,7 @@ export function VerificationPanel({ parts }: { parts: readonly MessagePart[] | u
             ))}
           </ul>
         </Flex>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

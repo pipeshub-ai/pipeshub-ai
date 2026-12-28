@@ -1,3 +1,4 @@
+import type { AskedAgainFor } from './ports/asked-again';
 import { envFlag } from '../../libs/utils/env-flags';
 import type {
   InboxCountPublisher,
@@ -12,6 +13,7 @@ import {
   createAuditChainStore,
   type HarnessAuditChain,
 } from '../../libs/repositories/agent-harness/audit';
+import type { ChatNodes } from './ports/chat-nodes';
 import type { OperatorStops, OrgStopReader } from './ports/operator-stops';
 import { bindOperatorControls } from './binders/operator-controls';
 import { bindRunLists } from './binders/run-lists';
@@ -40,6 +42,7 @@ import { AuditChainStore } from './ports/audit';
 import {
   MemoryEraser,
   MemoryStore,
+  PersonalAgentMemoryOptIns,
   PersonalMemoryChoice,
 } from './ports/memory-store';
 import type { RunFeedbackService } from './application/run-feedback';
@@ -61,12 +64,15 @@ import { InteractionService } from './application/interaction-service';
 import { SessionRunService } from './application/session-run-service';
 import { ActivityPanelSetting } from './ports/activity-panel';
 import { ActivityFrame } from './projection/activity';
+import type { LiveFrameIngest } from './application/live-frame-ingest';
 import { ApproverDirectory } from './ports/approver-directory';
 import { RunWakeup } from './ports/run-wakeup';
 import { noRunReady, RunReadyNotifier } from './ports/run-ready';
 import { RunAdmissionService } from './application/run-admission-service';
+import type { ActionJournal } from './application/started-actions';
 import { RunSweeper } from './application/run-sweeper';
 import { createRunAdmissionStore } from '../../libs/repositories/agent-harness/run-admission-store';
+import { harnessRunExists } from '../../libs/repositories/agent-harness/execution';
 import { createDispatchOutbox } from '../../libs/repositories/agent-harness/dispatch-outbox';
 import { createLeaderLease } from '../../libs/repositories/agent-harness/leader-lease';
 import { createPendingReaps } from '../../libs/repositories/agent-harness/pending-reaps';
@@ -118,7 +124,11 @@ import {
   PlatformCollaboratorTurns,
   PlatformHarnessRolloutSettings,
 } from './adapters/configuration/platform-rollout-settings';
-import { CollaboratorTurnsSetting } from './ports/collaborator-turns';
+import {
+  CollaboratorTurnsSetting,
+  CountedAnswers,
+} from './ports/collaborator-turns';
+import type { QuestionSources } from './ports/question-sources';
 import { NextRunService } from './application/next-run-service';
 import { AiModelsFamilyResolver } from './adapters/configuration/ai-models-family-resolver';
 import type { OrgSettings } from './ports/org-settings';
@@ -165,7 +175,11 @@ import { RunStreamService } from './projection/stream-service';
 import { createJournalTail } from '../../libs/repositories/agent-harness/journal-tail';
 import type { JournalTail } from './ports/journal-tail';
 import { CapabilityProbe } from './ports/capability-probe';
-import { activeRunIdMiddleware } from './transport/active-run';
+import { getConversationRepository } from '../../libs/repositories/conversation';
+import {
+  activeRunIdMiddleware,
+  setAsideWaitingRun,
+} from './transport/active-run';
 import { ChatTurnService, WaitingOnReader } from './application/chat-turns';
 import type { RunTimelineService } from './application/run-timeline-service';
 import {
@@ -232,7 +246,12 @@ import {
 } from './ports/session-erasure';
 import { SessionErasureWorker } from './application/session-erasure';
 import { SessionForkService } from './application/session-fork-service';
-import { ArtifactCopier, SessionForkStore } from './ports/session-forks';
+import {
+  ArtifactCopier,
+  SessionForkStore,
+  ShownAnswers,
+  SourcesForCopier,
+} from './ports/session-forks';
 import { WorkspaceObjectBytes } from './ports/workspace-objects';
 import { DURABLE_TRANSACTION_OPTIONS } from '../../libs/repositories/agent-harness/durable-transaction/mongo';
 import { ConfigDocumentStore } from './ports/config-document-store';
@@ -309,6 +328,10 @@ import {
   bindEngineProfiles,
 } from './binders/policy-settings';
 import { bindDirectoryCaches } from './binders/directory-caches';
+import {
+  bindMemoryParts,
+  type MemoryPartServices,
+} from './binders/memory-parts';
 import { chatModelGroupsOf } from './binders/group-access';
 import type {
   ActorGroupMembership,
@@ -368,6 +391,7 @@ import {
   AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_NEXT_RUNS,
   AGENT_HARNESS_RETENTION_SWEEPER,
+  AGENT_HARNESS_MEMORY_PARTS,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_ADMISSION_STORE,
   AGENT_HARNESS_EXECUTION_STORE,
@@ -462,6 +486,11 @@ export interface AgentHarnessDependencies {
   conversations: ConversationWriter<StoreSession>;
   history: HistorySource<StoreSession>;
   agentAccess: AgentAccessPolicy;
+  /**
+   * What an agent's asker brings with a question. A file the agent makes opens only for a reader who can open these
+   * too, so there is no default.
+   */
+  questionSources: QuestionSources;
   rollout: HarnessRolloutPolicy;
   /**
    * Store for sealed bytes: claim-checked journal payloads over 256 KB and
@@ -502,6 +531,8 @@ export interface AgentHarnessDependencies {
   roles?: SessionRoleLookup;
   /** Whether an org lets collaborators send turns (SS2); absent: no org does. */
   collaboratorTurns?: CollaboratorTurnsSetting;
+  /** What the chat's stored answers say beside their labels (`CountedAnswers`); absent: only the labels decide. */
+  countedAnswers?: CountedAnswers;
   /** The LiveBus the workers publish token deltas to; absent: journal-only streams. */
   liveBus?: LiveBus | null;
   /**
@@ -513,6 +544,8 @@ export interface AgentHarnessDependencies {
     setting: ActivityPanelSetting;
     bus: LiveBus<ActivityFrame> | null;
   };
+  /** Fills `liveBus` and `activity.bus` from the workers' posts, on an install without a Redis server. */
+  liveFrames?: LiveFrameIngest | null;
   /** Wakes a worker holding a call for approval (P2.6c); absent: it sees the decision at its next poll. */
   wakeup?: RunWakeup | null;
   /** Tells idle claimers a run became claimable, after its commit (LAT1); absent: they find it at their next poll. */
@@ -629,8 +662,13 @@ export interface AgentHarnessDependencies {
   forks?: {
     store: SessionForkStore<StoreSession>;
     artifacts: ArtifactCopier;
+    /** What the chat's page shows a person, which their copy follows. */
+    shown?: ShownAnswers;
     objects: WorkspaceObjectBytes;
+    sources: SourcesForCopier;
   };
+  /** A regenerated answer's question as its actor may ask it again. Absent: an actor regenerates only their own. */
+  askedAgain?: AskedAgainFor;
   /**
    * Scheduled and triggered runs (P8a): who a schedule acts as (read at each
    * firing), its Labs switch, how its actor is told about an approval, and
@@ -668,6 +706,17 @@ export interface AgentHarnessDependencies {
    * `teamMembershipChanged` / `agentChanged` drop the directory caches, and the
    * directory those caches front. Absent: no directory caches are bound.
    */
+  /**
+   * MEM-V2 V1.1: the `conversation-changes` consumers of the parts layer (one per index, all in the group
+   * `memory-part-registry`). Absent: no registry consumer or reconciler runs.
+   */
+  memoryParts?: {
+    consumer: (index: number) => IMessageConsumer;
+    /** Consumers per process; absent: 32. */
+    concurrency?: number;
+    /** Memory's chat nodes in the graph (CHAT-3), kept by the reconciler; absent: none are kept. */
+    chatNodes?: ChatNodes;
+  };
   directory?: {
     events: () => IMessageConsumer;
     membership: MembershipPort;
@@ -690,6 +739,8 @@ export interface AgentHarnessDependencies {
     store?: MemoryStore & MemoryEraser;
     /** Each person's own memory switch; absent: nobody can turn their memory off. */
     choices?: PersonalMemoryChoice;
+    /** The agents each person let read their memory; absent: no serve gate is bound. */
+    optIns?: PersonalAgentMemoryOptIns;
   };
   erasure?: {
     /** Also read before every erasure step: a live conversation is never erased (E7B). */
@@ -1004,6 +1055,7 @@ export const AGENT_HARNESS_BINDERS: readonly HarnessBinder[] = [
   bindRunLists,
   bindPublications,
   bindDirectoryCaches,
+  bindMemoryParts,
   bindControlPlaneAdmin,
   bindRunFeedback,
   bindInbox,
@@ -1443,6 +1495,7 @@ export function startAgentHarnessBackgroundServices(
     recordCapabilitySettlement(() => capabilities.settled());
   }
   startCapabilityRepair(container);
+  startMemoryParts(container);
   const sweeper = new RunSweeper({
     executions: container.get<ExecutionService>(
       AGENT_HARNESS_EXECUTION_SERVICE,
@@ -1498,6 +1551,20 @@ export function startAgentHarnessBackgroundServices(
       .toConstantValue(linkWatch);
     startEditionWorkers(container);
   }
+}
+
+/** MEM-V2 V1.1: the parts registry's change consumer and its hourly reconciler; a consumer that cannot start is logged and the reconciler still repairs. */
+function startMemoryParts(container: Container): void {
+  if (!container.isBound(AGENT_HARNESS_MEMORY_PARTS)) return;
+  const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+  parts.reconciler.start();
+  parts.consumer.start().catch((error: unknown) => {
+    container
+      .get<Logger>('Logger')
+      .error('memory_parts.consumer_start_failed', {
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+  });
 }
 
 /** Seals the plaintext queries stored before LCFIX and drops `/review` diffs from messages (LC2FIX); a failure is logged and the next boot resumes it. */
@@ -1615,6 +1682,17 @@ export function agentErasureQueue(
     : null;
 }
 
+/** What the conversation module asks about the run an answer names; without its journal where the harness was never bound. */
+export function runJournal(container: Container): ActionJournal<StoreSession> {
+  const journal = container.isBound(AGENT_HARNESS_DATA_KEYS)
+    ? container.get<HarnessJournal>(AGENT_HARNESS_DATA_KEYS).store
+    : undefined;
+  return {
+    hasRun: harnessRunExists,
+    ...(journal && { readRun: (...read) => journal.readRun(...read) }),
+  };
+}
+
 /** G-15: where the conversation module's feedback routes link a rating to its run; absent: not linked. */
 export function runFeedback(
   container: Container,
@@ -1700,6 +1778,10 @@ async function stopBackgroundServicesOnce(container: Container): Promise<void> {
   if (container.isBound(AGENT_HARNESS_RUN_SWEEPER)) {
     await container.get<RunSweeper>(AGENT_HARNESS_RUN_SWEEPER).stop();
   }
+  if (container.isBound(AGENT_HARNESS_MEMORY_PARTS)) {
+    const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+    await Promise.all([parts.consumer.stop(), parts.reconciler.stop()]);
+  }
   if (container.isBound(AGENT_HARNESS_ERASURE_WORKER)) {
     await container
       .get<SessionErasureWorker<StoreSession>>(AGENT_HARNESS_ERASURE_WORKER)
@@ -1783,6 +1865,10 @@ export function createChatTurnMiddleware(
   return chatTurnMiddleware(service, {
     ...options,
     enabled: () => isAgentHarnessInfrastructureReady(),
+    setAsideWaiting: setAsideWaitingRun(
+      container.get<SessionRunService>(AGENT_HARNESS_SESSION_RUN_SERVICE),
+      getConversationRepository,
+    ),
     ...(modelGroups !== undefined ? { modelGroups } : {}),
     ...(container.isBound(AGENT_HARNESS_RUN_WATCHERS)
       ? {
@@ -1910,6 +1996,15 @@ export function sharedCitations(
   return container.isBound(AGENT_HARNESS_SHARED_CITATIONS)
     ? container.get<SharedCitationService>(AGENT_HARNESS_SHARED_CITATIONS)
     : undefined;
+}
+
+/** Whether a memory reached an ended run (`ExecutionService.memoryReached`); undefined where no run service is bound. */
+export function runMemoryCheck(
+  container: Container,
+): ((orgId: string, runId: string) => Promise<boolean>) | undefined {
+  if (!container.isBound(AGENT_HARNESS_EXECUTION_SERVICE)) return undefined;
+  const runs = container.get<ExecutionService>(AGENT_HARNESS_EXECUTION_SERVICE);
+  return (orgId, runId) => runs.memoryReached(orgId, runId);
 }
 
 /**

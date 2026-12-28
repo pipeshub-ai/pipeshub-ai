@@ -59,6 +59,17 @@ spec:
         - protocol: TCP
           port: 8088
     {{- end }}
+    {{- if (.Values.httpRoute).enabled }}
+    {{- with .Values.httpRoute.proxies }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 3001
+        - protocol: TCP
+          port: 8088
+    {{- end }}
+    {{- end }}
     {{- with .Values.networkPolicy.ingress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

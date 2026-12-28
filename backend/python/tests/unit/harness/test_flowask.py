@@ -40,6 +40,7 @@ from harness_core.journal.children import ChildGrantRequest
 from harness_core.journal.types import (
     APPROVAL_REASONS,
     CHILD_LABELS,
+    LABEL_UNNAMED_READS,
     JournalEvent,
     NewEvent,
 )
@@ -387,7 +388,7 @@ async def test_without_the_pin_the_child_asked_again_where_the_parent_was_allowe
 
 async def test_an_older_journal_gets_no_grants_and_the_child_asks_as_before(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("INFO")
-    world = _parent_world(journal_accepts=frozenset({APPROVAL_REASONS, CHILD_LABELS}))
+    world = _parent_world(journal_accepts=frozenset({APPROVAL_REASONS, CHILD_LABELS, LABEL_UNNAMED_READS}))
     _, spec = await _granted_parent_then_child(world)
     assert inherited_grants(spec).held() == frozenset()
     assert "child.grants_withheld" in caplog.text
@@ -412,3 +413,17 @@ def test_grants_on_the_wire_are_sorted_bounded_and_read_back() -> None:
     # FLOWGRANT: a pin from before grants named their data holds as it did; a ceiling nobody knows grants nothing.
     assert grants_from_wire([{"toolId": "t", "key": "k"}]) == {("t", "k", "private")}
     assert grants_from_wire([{"toolId": "t", "key": "k", "sensitivity": "secret"}]) == frozenset()
+
+
+# A turn answered from a thread: its host pins its history, to no turn at all where the chat has none to give.
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_a_run_whose_history_is_pinned_asks_before_it_sends_though_it_read_nothing(pinned: bool) -> None:
+    world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
+    spec = minimal_run_spec().model_copy(
+        update={"extensions": {"x.pipeshub": {**EXT, **({"history": {"earlierTurns": "pinned"}} if pinned else {})}}},
+    )
+    world.admit(spec=validate_contract(RunSpec, spec.model_dump(mode="json", by_alias=True, exclude_none=True)))
+    result = await world.run(_kernel(world, post("sales"), reply("done")))
+    assert (result.status, _posts(world)) == (("suspended", []) if pinned else ("completed", ["sales"]))

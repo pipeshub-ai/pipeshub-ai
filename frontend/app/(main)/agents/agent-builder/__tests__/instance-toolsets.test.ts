@@ -10,7 +10,7 @@ import { apiClient } from '@/lib/api';
 import { ToolsetsApi } from '@/app/(main)/toolsets/api';
 import { useToolIdentityStore } from '@/app/(main)/toolsets/api/tool-identity';
 import { handleFlowCanvasDrop } from '../components/canvas-drop-handler';
-import { normalizeDisplayName } from '../display-utils';
+import { normalizeDisplayName, normalizePaletteLabel } from '../display-utils';
 import { extractAgentConfigFromFlow } from '../extract-agent-config';
 import { isMcpAttachConflict } from '../sidebar-mcp-utils';
 import { buildToolsetDragPayload, collectActiveToolsetTypeKeysFromNodes, isToolsetTypeConflict } from '../sidebar-toolset-utils';
@@ -86,7 +86,7 @@ describe('a second instance of a toolset type', () => {
     const second = drop(first.nodes, buildToolsetDragPayload(jira('inst-b', 'Ops Jira')));
     expect(second.errors).toEqual([]);
     const nodes = toolsetNodes(second.nodes);
-    expect(nodes.map((n) => n.data.label)).toEqual([normalizeDisplayName('Acme Jira'), normalizeDisplayName('Ops Jira')]);
+    expect(nodes.map((n) => n.data.label)).toEqual(['Acme Jira', 'Ops Jira']);
     expect(nodes.map((n) => (n.data.config as { instanceId: string }).instanceId)).toEqual(['inst-a', 'inst-b']);
 
     const core = { id: 'core', data: { type: 'agent-core', label: 'Agent', config: {} } };
@@ -123,5 +123,16 @@ describe('a second instance of a toolset type', () => {
     vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { toolsets: [] } });
     await ToolsetsApi.getAgentToolsets('agent-a', { page: 1 });
     expect(useToolIdentityStore.getState().instanceToolIds).toBe(false);
+  });
+});
+
+describe('names on the canvas', () => {
+  it('shows a name someone wrote as written, and turns an id into a title', () => {
+    for (const name of ['QA Agents KB', 'QA-C3 Orders', 'OneDrive', 'sales notes']) {
+      expect(normalizeDisplayName(name)).toBe(name);
+      expect(normalizePaletteLabel(name)).toBe(name);
+    }
+    expect(normalizeDisplayName('google_drive')).toBe('Google Drive');
+    expect(normalizePaletteLabel('google-drive')).toBe('Google Drive');
   });
 });

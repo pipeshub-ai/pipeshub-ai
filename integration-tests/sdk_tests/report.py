@@ -15,7 +15,8 @@ Verdicts:
 
 --current-passed prints the languages whose current run passed, one per line;
 the previous run starts only for those. --releases is the file find_released_sdks.sh writes;
-the report names the tag each previous run used.
+the report names the tag each previous run used and the commit its hand-written tests came
+from, and an approval of a FLAG covers that commit's failures only.
 
 --out writes summary.md (the job summary and the pull request comment),
 verdict.txt, and slack.json: the Slack message and the failures for its thread,
@@ -196,8 +197,21 @@ def read_results(reports_dir: Path) -> list[LanguageResult]:
         if previous is None and current and not _failures(current):
             # The previous run starts for every language whose current run passed,
             # so no results means its checkout, install or suite broke.
-            detail = "the previous run wrote no results; see the job log"
-            previous = {"previoussuite": Case("previous suite", Status.FAILED, detail)}
+            checkout_error = reports_dir / f"{PREVIOUS}-{language}.checkout-error"
+            if checkout_error.is_file():
+                reason = checkout_error.read_text(encoding="utf-8").strip().splitlines()
+                detail = (
+                    "the released SDK could not be prepared, so no test ran: "
+                    + (reason[-1] if reason else "see the job log")
+                )
+                previous = {
+                    "previouscheckout": Case("previous checkout", Status.FAILED, detail)
+                }
+            else:
+                detail = "the previous run wrote no results; see the job log"
+                previous = {
+                    "previoussuite": Case("previous suite", Status.FAILED, detail)
+                }
         results.append(LanguageResult(language, current, previous))
     return results
 
@@ -225,8 +239,15 @@ def _counts(cases: dict[str, Case] | None) -> str:
     return f"{len(cases) - len(_failures(cases))}/{len(cases)} passed"
 
 
+def _tests_commit(language: str, releases: dict[str, str]) -> str:
+    """The commit the previous run's hand-written tests came from, shortened, or ''."""
+    return releases.get(f"{language}-tests", "")[:12]
+
+
 def _previous_label(language: str, releases: dict[str, str]) -> str:
-    return releases.get(language, "last release")
+    label = releases.get(language, "last release")
+    commit = _tests_commit(language, releases)
+    return f"{label}, tests {commit}" if commit else label
 
 
 def _failure_lines(
@@ -259,8 +280,12 @@ def render_summary(
 ) -> str:
     releases = releases or {}
     verdict = overall_verdict(results)
+    # With the commit of the release-day tests, so an approval does not carry over to the
+    # failures of other tests under the same case names.
     flag_cases = sorted(
-        f"{r.language}/{key}"
+        f"{r.language}@{_tests_commit(r.language, releases)}/{key}"
+        if _tests_commit(r.language, releases)
+        else f"{r.language}/{key}"
         for r in results
         for key, case in (r.previous or {}).items()
         if case.status is not Status.PASSED

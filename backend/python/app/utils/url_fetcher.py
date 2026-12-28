@@ -25,6 +25,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Literal, override
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
+from app import platform_events
 from app.utils.logger import create_logger
 from app.utils.web_fetch_proxy import WebFetchProxy, web_fetch_proxy
 
@@ -158,17 +159,15 @@ def _ip_is_blocked(ip: IPAddress, *, block_non_global: bool = True, allow_privat
     deployment's own network (RFC1918, ULA, CGNAT). Loopback, link-local, metadata,
     multicast, reserved and unspecified addresses stay blocked.
     """
-    policy = {"block_non_global": block_non_global, "allow_private": allow_private}
     if _has_zone(ip):
         return True
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            return _ip_is_blocked(ip.ipv4_mapped, **policy)
-        if ip in _NAT64_WELL_KNOWN_PREFIX:
-            return _ip_is_blocked(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF), **policy)
-        relayed = [ip.sixtofour] if ip.sixtofour is not None else list(ip.teredo or ())
-        if any(_ip_is_blocked(embedded, **policy) for embedded in relayed):
-            return True
+    return any(
+        _is_refused(judged, block_non_global=block_non_global, allow_private=allow_private) for judged in _judged_by(ip)
+    )
+
+
+def _is_refused(ip: IPAddress, *, block_non_global: bool, allow_private: bool) -> bool:
+    """The policy of ``_ip_is_blocked`` for one address, whatever it carries."""
     if ip in _CLOUD_METADATA_ADDRESSES:
         return True
     if allow_private:
@@ -227,13 +226,51 @@ def is_never_allowed_address(ip: IPAddress) -> bool:
     nothing a user or admin configures may reach them, whatever else a deployment allows."""
     if _has_zone(ip):
         return True
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        elif ip in _NAT64_WELL_KNOWN_PREFIX:
-            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    ip = _unwrapped(ip)
     # 0.0.0.0 and :: name no host; the kernel dials them as "this machine", whatever listens there.
     return ip.is_link_local or ip.is_unspecified or ip in _CLOUD_METADATA_ADDRESSES
+
+
+def _unwrapped(ip: IPAddress) -> IPAddress:
+    """The IPv4 address an IPv4-mapped or NAT64 address carries, else ``ip``."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped:
+            return ip.ipv4_mapped
+        if ip in _NAT64_WELL_KNOWN_PREFIX:
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip
+
+
+def _judged_by(ip: IPAddress) -> list[IPAddress]:
+    """The addresses whose verdict is the verdict on ``ip``: the IPv4 address an IPv4-mapped or NAT64 one carries, or
+    ``ip`` itself and the IPv4 addresses a 6to4 or Teredo one carries."""
+    ip = _unwrapped(ip)
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return [ip]
+    return [ip, ip.sixtofour] if ip.sixtofour is not None else [ip, *(ip.teredo or ())]
+
+
+def _refused_kind(ip: IPAddress) -> str:
+    if _has_zone(ip):
+        ip = ipaddress.IPv6Address(int(ip))  # a zone is refused on any address; the kind is that of the address in it
+    if ip.is_loopback or ip.is_unspecified:
+        return "loopback"
+    return "metadata" if is_never_allowed_address(ip) else "private"
+
+
+def announce_refused(target: IPAddress | str) -> None:
+    """Announce that a refused address or host name was asked for. Call it where the refusal is
+    raised, not where an address is only classified. The address itself is never in the payload."""
+    if isinstance(target, str):
+        name = target.lower().removesuffix(".")
+        if name == "metadata.google.internal":
+            kind = "metadata"
+        else:
+            kind = "loopback" if name == "localhost" or name.endswith(".localhost") else "private"
+    else:
+        kinds = {_refused_kind(judged) for judged in _judged_by(target)}
+        kind = next(kind for kind in ("metadata", "loopback", "private") if kind in kinds)
+    platform_events.emit("outbound_address.refused", kind=kind)
 
 
 def _hostname_is_blocked(hostname: str, *, allow_private: bool = False) -> bool:
@@ -268,12 +305,14 @@ def _check_static(
         raise FetchError("URL has an invalid port") from e
 
     if refuses_hostname(hostname):
+        announce_refused(hostname)
         raise BlockedAddressError(f"Blocked unsafe URL hostname: {hostname}")
 
     # The legacy spellings too (2852039166 is 169.254.169.254): the resolver reads them as
     # addresses, so a check that only knows dotted quads would pass them where nothing resolves (save time).
     address = literal_ip(hostname)
     if address is not None and refuses_address(address):
+        announce_refused(address)
         raise BlockedAddressError(f"Blocked unsafe URL address: {address}")
     return parsed.scheme, hostname, port, address
 
@@ -347,6 +386,7 @@ def resolve_http_target(
         except ValueError:
             continue
         if refuses_address(ip):
+            announce_refused(ip)
             raise BlockedAddressError(f"Blocked unsafe URL: hostname {hostname!r} resolves to {ip}")
         if ip not in addresses:
             addresses.append(ip)
@@ -460,8 +500,10 @@ def check_addresses(host: str, addresses: list[IPAddress], *, public_only: bool 
 
 def _check_hostname(host: str, *, allow_private: bool) -> None:
     if host.lower().removesuffix(".") == "metadata.google.internal":
+        announce_refused(host)
         raise HostCheckError(f'"{host}" is a cloud metadata address, which is never allowed.')
     if not allow_private and _hostname_is_blocked(host):
+        announce_refused(host)
         raise HostCheckError(
             f'"{host}" is a private or internal address, which this deployment does not allow '
             f"({PRIVATE_ADDRESS_SWITCH_ENV})."

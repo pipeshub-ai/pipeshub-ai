@@ -11,7 +11,7 @@ Every provider query that filters on deletion builds its clause from here, so
 from collections.abc import Mapping
 from enum import Enum
 
-from app.config.constants.arangodb import ProgressStatus
+from app.config.constants.arangodb import DeleteSource, ProgressStatus
 
 
 class RecordVisibility(str, Enum):
@@ -28,7 +28,12 @@ def cypher_live_record(var: str) -> str:
     # `<> true` alone is null for a node without the property, and WHERE drops null. A stored value that is not a
     # boolean is live, as in AQL and SQL. Spelled as equalities: with `coalesce(...) <> true` the planner stops seeking
     # the (externalParentId, connectorId) index for a parent's children (tests/integration/test_parent_lookup_index_e2e.py).
-    return f"({var}.isDeleted IS NULL OR {var}.isDeleted = false OR NOT {var}.isDeleted IN [true, false])"
+    return cypher_live_value(f"{var}.isDeleted")
+
+
+def cypher_live_value(deleted: str) -> str:
+    """``cypher_live_record`` over a value of ``isDeleted`` a statement already read (a projected name)."""
+    return f"({deleted} IS NULL OR {deleted} = false OR NOT {deleted} IN [true, false])"
 
 
 def sql_live_record(alias: str) -> str:
@@ -49,6 +54,23 @@ def indexed_copy_fields(indexing_status: object) -> dict[str, bool]:
     if status == ProgressStatus.EMPTY.value:
         return {HAS_INDEXED_COPY: False}
     return {}
+
+
+def reference_still_stands(
+    reference: Mapping[str, object], new_status: object, virtual_record_id: str | None, run_md5: str | None = None,
+) -> bool:
+    """Whether the copies waiting on ``reference`` may take ``new_status`` and ``virtual_record_id`` from it.
+
+    A caller read both before the store read the reference's checksum, which says who waits. A record sent for indexing
+    again in between has the checksum of its new content while ``virtual_record_id`` still holds the old one. A field
+    the reference does not hold says nothing against it. ``run_md5``, when given, is the checksum of the content the
+    status is about: a run of older content says nothing about the content the reference holds now."""
+    if run_md5 is not None and reference.get("md5Checksum") != run_md5:
+        return False
+    status = getattr(new_status, "value", new_status)
+    if status not in (ProgressStatus.COMPLETED.value, ProgressStatus.EMPTY.value):
+        return True
+    return reference.get("indexingStatus") in (None, status) and reference.get("virtualRecordId") in (None, virtual_record_id)
 
 
 def is_searchable_record(record: Mapping[str, object]) -> bool:
@@ -76,6 +98,35 @@ def aql_searchable_record(var: str, completed_param: str = "completedStatus") ->
 def cypher_searchable_record(var: str, completed_param: str = "completedStatus") -> str:
     """Indexed now, or still holding a previous indexed copy. Needs ``$<completed_param>``."""
     return f"({var}.indexingStatus = ${completed_param} OR {var}.{HAS_INDEXED_COPY} = true)"
+
+
+# A queryable record: one the record query filters and counts, indexed or not. Live, real (no placeholder, no internal
+# record), in the org. Search keeps the searchable gate above; the record query never adds an indexing term, so a record
+# synced with its fields and grants counts before, and whether or not, its text is indexed.
+def cypher_queryable_record(var: str, org_param: str = "org_id") -> str:
+    """Needs ``$<org_param>``. Only the boolean true marks a placeholder or an internal record."""
+    # The flat live term: the OR form plans as a Union of one connector seek per branch, each reading the whole connector.
+    return (f"{var}.orgId = ${org_param} AND {cypher_record_visibility_flat(var, RecordVisibility.LIVE)} "
+            f"AND NOT coalesce({var}.isPlaceholder = true, false) AND NOT coalesce({var}.isInternal = true, false)")
+
+
+def aql_queryable_record(var: str, org_param: str = "org_id") -> str:
+    """Needs ``@<org_param>``."""
+    return (f"{var}.orgId == @{org_param} AND {aql_live_record(var)} "
+            f"AND {var}.isPlaceholder != true AND {var}.isInternal != true")
+
+
+def sql_queryable_record(alias: str, org_param: str) -> str:
+    """For a ``graph.nodes`` row; ``org_param`` is the caller's placeholder for the org id."""
+    return (f"{alias}.doc->>'orgId' = {org_param} AND {sql_live_record(alias)} "
+            f"AND coalesce({alias}.doc->'isPlaceholder', 'null'::jsonb) <> 'true'::jsonb "
+            f"AND coalesce({alias}.doc->'isInternal', 'null'::jsonb) <> 'true'::jsonb")
+
+
+def is_queryable_record(record: Mapping[str, object], org_id: str) -> bool:
+    """The Python form of the queryable-record predicate, for a stored document."""
+    return (record.get("orgId") == org_id and is_live_record(record)
+            and record.get("isPlaceholder") is not True and record.get("isInternal") is not True)
 
 
 def aql_record_visibility(var: str, visibility: RecordVisibility) -> str:
@@ -132,6 +183,16 @@ def is_live_record(record: object) -> bool:
     if isinstance(record, Mapping):
         return record.get("isDeleted") is not True
     return getattr(record, "is_deleted", False) is not True
+
+
+def in_connector_trash(record: object | None) -> bool:
+    """Whether a stored document or ``Record`` is in the trash because its connector put it there: the source had
+    deleted it, or a filter left it out. A sync that sees the item again writes it as new, which restores it: a metadata
+    or permission update leaves it in the trash. One a user deleted stays there until the purge."""
+    if record is None or is_live_record(record):
+        return False
+    source = record.get("deleteSource") if isinstance(record, Mapping) else getattr(record, "delete_source", None)
+    return source == DeleteSource.CONNECTOR
 
 
 def matches_visibility(record: object, visibility: RecordVisibility) -> bool:

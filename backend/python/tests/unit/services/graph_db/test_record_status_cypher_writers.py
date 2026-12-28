@@ -23,6 +23,7 @@ IN_STATEMENT = {      # the statement carries the flag clause (record_diagnostic
 VIA_CONVERSION = {    # the fields pass _arango_to_neo4j_node, which applies with_parked_flag to a record write
     "update_node", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if", "update_node_fields_if_match",
     "update_nodes_fields_if_match", "update_nodes_if", "write_attempt_start", "_promote_queued_copies", "create_node_if_absent",
+    "compare_and_set_nodes",
 }
 WITH_RULE = {"compare_and_set_record_fields", "restore_records", "update_record_fields_for_ids", "settle_owed_copy"}      # the function applies with_parked_flag itself
 EXEMPT = {            # cannot write a record's status or reason, and why

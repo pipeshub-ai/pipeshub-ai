@@ -310,7 +310,7 @@ async def test_a_level_walk_that_fails_retryably_is_retried_with_its_own_error(p
     async def failing(self, op, sql, *args, internal=False) -> object:
         if "get_node_depths_batch_group " in sql[:80] and not injected:
             injected.append(sql)
-            return await real(self, "execute", "DO $$ BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '40001'; END $$")
+            return await real(self, "execute", "DO $$ BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '40001'; END $$", internal=True)
         return await real(self, op, sql, *args, internal=internal)
     monkeypatch.setattr(uow.Tx, "_run", failing)
     with _switch("0"), _bound(org):

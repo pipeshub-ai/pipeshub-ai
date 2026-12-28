@@ -1,3 +1,4 @@
+import { inEveryProcess } from './api-processes';
 import { Logger } from './logger.service';
 import { IKVStoreConnection } from '../types/keyValueStore.types';
 import {
@@ -245,9 +246,10 @@ export class KeyValueStoreService implements IKVStoreConnection {
    * updateConfig (libs/secrets), which checks the stored bytes first. CONFIG_STRICT_SECRET_WRITES=false turns the
    * refusal into an ERROR log; it exists only to roll back.
    * @param key - The key to set
-   * @param value - The value to store
+   * @param value - The value to store. Text only: the stores keep bytes and `get` gives back text, so a number or an object
+   *   is the caller's to write and read as text.
    */
-  async set<T>(key: string, given: T): Promise<void> {
+  async set<T extends string>(key: string, given: T): Promise<void> {
     checkKeyName(key);
     await this.ensureConnection();
     const value = this.encode(key, given);
@@ -374,8 +376,13 @@ export class KeyValueStoreService implements IKVStoreConnection {
     callback: (value: T | null) => void,
   ): Promise<void> {
     await this.ensureConnection();
-    await this.store.watchKey(key, (value: T | null) =>
-      callback(this.decode<T>(key, readable(value))),
+    // Redis and PostgreSQL run a watch only in the process that wrote. With etcd each process hears of a change itself, so
+    // a callback may run twice there: it drops what it kept or reads again.
+    await this.store.watchKey(
+      key,
+      inEveryProcess(key, (value: T | null) => {
+        callback(this.decode<T>(key, readable(value)));
+      }),
     );
   }
 

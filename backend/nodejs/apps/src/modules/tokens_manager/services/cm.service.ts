@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'util';
 import {
   type StoredConfig,
   NO_CHANGE,
@@ -18,6 +19,17 @@ import { normalizeUrl } from '../utils/utils';
 import { envFlag } from '../../../libs/utils/env-flags';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 
+import {
+  assertMayCreateSettings,
+  settingsRefusal,
+  endEmptyStart,
+  holdsNoSettings,
+} from '../../../libs/config/empty-redis-guard';
+import {
+  KeyValueStoreType,
+  StoreType,
+} from '../../../libs/keyValueStore/constants/KeyValueStoreType';
+
 const logger = Logger.getInstance({ service: 'ConfigService' });
 
 // Define interfaces for all service configurations
@@ -34,6 +46,14 @@ export interface SmtpConfig {
 export const SIGNING_SECRET_BYTES = 32;
 export const SIGNING_SECRETS_ROTATE_ID_FIELD = 'signingSecretsRotateId';
 const SIGNING_SECRETS_CAS_MAX_RETRIES = 5;
+/** The signing secrets, each with the variable that can seed it at the first boot. */
+const SIGNING_SECRETS = {
+  jwtSecret: 'JWT_SECRET',
+  scopedJwtSecret: 'SCOPED_JWT_SECRET',
+  cookieSecret: 'COOKIE_SECRET',
+} as const;
+type SigningSecret = keyof typeof SIGNING_SECRETS;
+const SIGNING_SECRET_FIELDS = Object.keys(SIGNING_SECRETS) as SigningSecret[];
 
 export const randomKeyGenerator = (): string =>
   randomBytes(SIGNING_SECRET_BYTES).toString('hex');
@@ -82,23 +102,42 @@ export interface KafkaConfig {
   };
 }
 
+export const KAFKA_CONFIG_FROM_ENV = 'KAFKA_CONFIG_FROM_ENV';
+
+/**
+ * Whether brokers, TLS and login come from the environment at every start, as one set (the Helm chart sets this for an
+ * external Kafka). Only "true" says so; any other value stops the service, as in the Python services.
+ */
+export const kafkaConfigFromEnv = (): boolean => {
+  const value = process.env[KAFKA_CONFIG_FROM_ENV] ?? '';
+  if (value !== '' && value !== 'true') {
+    throw new Error(`${KAFKA_CONFIG_FROM_ENV} must be "true" or unset`);
+  }
+  return value === 'true';
+};
+
 /**
  * SEC-D-06: the broker login the environment declares wins over a stored one for the same brokers, so an install
  * whose Kafka config was stored before the bundled broker required SCRAM (or before KAFKA_PASSWORD rotated) moves
  * onto the login without anyone editing the store. A config pointing at other brokers (an admin's external Kafka)
  * is the admin's, and stays as stored. Returns null when nothing changes.
+ *
+ * Without a login, only KAFKA_SSL=true is followed: Compose sets KAFKA_SSL=false by default, and that must not turn
+ * off TLS a stored config has.
  */
 export const reconcileKafkaLogin = (
   stored: KafkaConfig,
   fromEnv: KafkaConfig,
 ): KafkaConfig | null => {
-  if (!fromEnv.sasl) return null;
   const brokerSet = (brokers: string[] = []): string =>
     brokers
       .map((b) => b.trim())
       .sort()
       .join(',');
   if (brokerSet(stored.brokers) !== brokerSet(fromEnv.brokers)) return null;
+  if (!fromEnv.sasl) {
+    return fromEnv.ssl && !stored.ssl ? { ...stored, ssl: true } : null;
+  }
   const login = stored.sasl;
   if (
     login &&
@@ -277,6 +316,25 @@ export class ConfigService {
     return null;
   }
 
+  // The environment is the whole configuration. The record follows it, for whatever reads the record only.
+  private async storeDeclaredKafkaConfig(
+    fromEnv: KafkaConfig,
+  ): Promise<KafkaConfig> {
+    const brokers = fromEnv.brokers.map((b) => b.trim()).filter(Boolean);
+    if (brokers.length === 0) {
+      throw new Error(`${KAFKA_CONFIG_FROM_ENV}=true needs KAFKA_BROKERS`);
+    }
+    const declared: KafkaConfig = { ...fromEnv, brokers };
+    const stored = await this.getEncryptedConfig<KafkaConfig>(
+      configPaths.broker.kafka,
+      declared,
+    );
+    if (!isDeepStrictEqual(stored, declared)) {
+      await this.saveConfigToEtcd(configPaths.broker.kafka, declared);
+    }
+    return declared;
+  }
+
   // Kafka Configuration (supports standard Kafka and AWS MSK with SASL/SCRAM)
   public async getKafkaConfig(): Promise<KafkaConfig> {
     const fromEnv: KafkaConfig = {
@@ -293,6 +351,9 @@ export class ConfigService {
         },
       }),
     };
+    if (kafkaConfigFromEnv()) {
+      return this.storeDeclaredKafkaConfig(fromEnv);
+    }
     const config = await this.getEncryptedConfig<KafkaConfig>(
       configPaths.broker.kafka,
       fromEnv,
@@ -664,24 +725,52 @@ export class ConfigService {
     return true;
   }
 
-  private async getOrCreateSecret(
-    field: 'jwtSecret' | 'scopedJwtSecret' | 'cookieSecret',
-    envName: string,
-  ): Promise<string> {
-    let value = '';
+  /**
+   * The three signing secrets, from one read of the entry. A process that needs more than one takes them from here:
+   * read one by one, they can come from two entries when the stored one is lost and made again in between.
+   */
+  public async getSigningSecrets(): Promise<Record<SigningSecret, string>> {
+    return this.signingSecrets(SIGNING_SECRET_FIELDS);
+  }
+
+  /**
+   * Reads the entry and makes those of `wanted` that it lacks. A process that needs one secret makes no other: the
+   * variables that seed those are the API's, and need not be set for it.
+   */
+  private async signingSecrets(
+    wanted: readonly SigningSecret[],
+  ): Promise<Record<SigningSecret, string>> {
+    // Making the entry from nothing is guarded here, for every process that loads this configuration
+    const { storeType } = this.configManagerConfig as ReturnType<
+      typeof loadConfigurationManagerConfig
+    >;
+    // decided before the write: it may make the entry only where this says so
+    let mayMake = storeType !== KeyValueStoreType.toString(StoreType.Redis);
+    if (!mayMake && (await holdsNoSettings(this.keyValueStoreService)))
+      mayMake = await assertMayCreateSettings(
+        process.env,
+        this.keyValueStoreService,
+      );
+    const secrets = { jwtSecret: '', scopedJwtSecret: '', cookieSecret: '' };
     try {
       await updateConfig<Record<string, string>>(
         this.keyValueStoreService,
         this.encryptionService,
         configPaths.secretKeys,
-        (current) => {
+        (current, present) => {
+          // only a key that is not there is missing, as the guard counts it
+          if (!present && !mayMake) throw settingsRefusal(process.env);
           const parsedKeys: Record<string, string> = { ...(current ?? {}) };
           let dirty = this.applySigningSecretsRotation(parsedKeys);
-          if (!parsedKeys[field]) {
-            parsedKeys[field] = this.secretFromEnvOrGenerated(envName);
+          // all in one write: an entry lost between two of them would mix secrets of two entries
+          for (const name of wanted) {
+            const stored = parsedKeys[name];
+            secrets[name] =
+              stored || this.secretFromEnvOrGenerated(SIGNING_SECRETS[name]);
+            if (stored) continue;
+            parsedKeys[name] = secrets[name];
             dirty = true;
           }
-          value = parsedKeys[field];
           return dirty ? parsedKeys : NO_CHANGE;
         },
         { maxAttempts: SIGNING_SECRETS_CAS_MAX_RETRIES },
@@ -696,19 +785,21 @@ export class ConfigService {
       }
       throw error;
     }
-    return value;
+    // a code accepts one empty start, not every later loss while this process runs
+    endEmptyStart(process.env);
+    return secrets;
   }
 
   public async getJwtSecret(): Promise<string> {
-    return this.getOrCreateSecret('jwtSecret', 'JWT_SECRET');
+    return (await this.signingSecrets(['jwtSecret'])).jwtSecret;
   }
 
   public async getScopedJwtSecret(): Promise<string> {
-    return this.getOrCreateSecret('scopedJwtSecret', 'SCOPED_JWT_SECRET');
+    return (await this.signingSecrets(['scopedJwtSecret'])).scopedJwtSecret;
   }
 
   public async getCookieSecret(): Promise<string> {
-    return this.getOrCreateSecret('cookieSecret', 'COOKIE_SECRET');
+    return (await this.signingSecrets(['cookieSecret'])).cookieSecret;
   }
 
   public async getOAuthBackendUrl(): Promise<string> {

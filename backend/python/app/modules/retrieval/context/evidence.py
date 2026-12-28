@@ -16,6 +16,10 @@ is not among them. Then, in this order:
 A reranker that fails or runs out of time keeps the order of the passages it scored in time, ahead of the rest in
 retrieval order. Unless every passage was scored there is no top score, no floor and nothing downstream may read
 "nothing relevant" from it. Every timeout and fallback is counted on the ``evidence.selected`` line.
+
+A ``hosted`` plan (the standard mode with a rerank service configured for the deployment) only reorders: the service
+scores the first stage in one call, in any language, and ``keep_max`` is the count the caller asked for. It has no
+floor and no token budget, so steps 3 and 5 never run for it.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from app.ai_mode.tokens import estimate_tokens
+from app.modules.agents.privacy.ledger import NOOP_LEDGER, bind_ledger
 from app.modules.reranker.interface import RerankerLoading
 from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
 from app.modules.retrieval.context.ranking import overlap_scores, rank_units
@@ -69,7 +74,8 @@ _FLOORS_FILE: Final = Path(__file__).with_name("evidence_floors.json")
 
 @dataclass(frozen=True)
 class EvidencePlan:
-    """How to choose evidence for one query. Built only for an org in a Private mode."""
+    """How to choose evidence for one query. Built for an org in a Private mode, or (``hosted``) for the standard
+    mode's optional rerank."""
 
     query: str
     language: str
@@ -81,6 +87,9 @@ class EvidencePlan:
     floor: float | None = None
     # The ceiling of the rerank's time budget; the budget itself follows the passage count (rerank_time_budget_s).
     rerank_timeout_s: float = RERANK_TIMEOUT_S
+    # The reranker is the deployment's hosted service, not a small local model: queries in any language go to it in
+    # one call, it only reorders (nothing is dropped for its score or position), and the caller's neighbours stay.
+    hosted: bool = False
     # The search's own stages for this query, in milliseconds (``query_embed_ms``, ``first_stage_ms``,
     # ``permission_check_ms``): set by retrieval, logged with the cut.
     timings_ms: dict[str, int] = field(default_factory=dict, compare=False)
@@ -152,9 +161,11 @@ def evidence_tokens_of(units: list[Unit], records: dict[str, Any]) -> int:
     """Tokens of ``units`` as the model reads them: rendered as the chat path renders them, text only."""
     if not units:
         return 0
-    rendered = render_knowledge(
-        units, records, ref_mapper=CitationRefMapper(), is_multimodal_llm=False, by_relevance=False,
-    )
+    # Only counted, never shown: what this text names is not in the answer's label.
+    with bind_ledger(NOOP_LEDGER):
+        rendered = render_knowledge(
+            units, records, ref_mapper=CitationRefMapper(), is_multimodal_llm=False, by_relevance=False,
+        )
     return estimate_tokens(rendered.text)
 
 
@@ -180,7 +191,9 @@ async def _rerank(
     documents = [ranking_text(unit, records) for unit in candidates]
     outcome.update(documents=len(documents), scored=0, unscored=len(documents), timeouts=0, errors=0, loading=0)
     step = max(1, plan.rerank_top_n or len(documents))
-    deadline = _now() + rerank_time_budget_s(len(documents), ceiling_s=plan.rerank_timeout_s)
+    # The per-passage cost is the local CPU model's; a hosted call is mostly its round trip, so it gets the ceiling.
+    budget = plan.rerank_timeout_s if plan.hosted else rerank_time_budget_s(len(documents), ceiling_s=plan.rerank_timeout_s)
+    deadline = _now() + budget
     scores: dict[int, float] = {}
     for start in range(0, len(documents), step):
         batch = documents[start:start + step]
@@ -400,16 +413,18 @@ async def select_evidence(
     ranked = rank_units(admitted, plan.first_stage)
     result.counts["first_stage"] = len(ranked)
     started = time.perf_counter()
-    if plan.language == "en" and plan.rerank_top_n:
+    if plan.hosted or (plan.language == "en" and plan.rerank_top_n):
         # The reranker scores the whole first stage (as many as it takes), then the best N are kept: a larger K
         # reaches the model only this way.
         reranked = await _rerank(plan, ranked[:MAX_RERANK_DOCUMENTS], records, result.rerank)
         if reranked is not None:
-            ranked = reranked[0][: plan.rerank_top_n]
+            best = reranked[0] if plan.hosted else reranked[0][: plan.rerank_top_n]
             # Scores for only some passages say nothing about the rest: no top score, so no floor and no "not found".
             result.reranked = reranked[1]
             if result.reranked:
-                result.top_score = max(unit[RERANK_SCORE_KEY] for unit in ranked)
+                result.top_score = max(unit[RERANK_SCORE_KEY] for unit in best)
+            # A hosted rerank only reorders: the passages past what one call takes follow, in retrieval order.
+            ranked = [*best, *ranked[MAX_RERANK_DOCUMENTS:]] if plan.hosted else best
     reranked_at = time.perf_counter()
     if result.reranked and plan.floor is not None:
         above = [unit for unit in ranked if unit[RERANK_SCORE_KEY] >= plan.floor]

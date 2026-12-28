@@ -25,6 +25,7 @@ from app.sources.client.iclient import IClient
 from app.sources.client.s3.s3 import create_aio_session
 from app.utils.error_class import error_text
 from app.utils.http_client_events import aiohttp_tracing
+from app.utils.outbound_proxy import botocore_verify
 from app.utils.url_fetcher import private_addresses_blocked
 from app.utils.web_fetch_proxy import env_proxy_hosts
 
@@ -39,6 +40,7 @@ class _GuardedAIOHTTPSession(AIOHTTPSession):
         self._middleware = functools.partial(
             _check_proxied_hop,
             public_only=not operator_hosts,
+            operator_hosts=operator_hosts,
             guard=functools.partial(_guard_request, allow_private=allow_private, operator_hosts=operator_hosts),
         )
 
@@ -184,7 +186,7 @@ class MinIORESTClientViaAccessKey:
         return session.create_client(
             's3',
             endpoint_url=self.endpoint_url,
-            verify=self.verify_ssl,
+            verify=botocore_verify(self.verify_ssl),
             config=self.client_config(),
         )
 

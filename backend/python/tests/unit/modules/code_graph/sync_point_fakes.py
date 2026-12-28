@@ -15,6 +15,13 @@ class FakeSyncPoints:
         self.before_cas = None
         # The highest ``buildGeneration`` on the repo's edges (what ``max_edge_generation`` answers).
         self.edge_generation = 0
+        # The status of the repos' connectors, by id: None for one that is gone; any other id is a live one.
+        self.connectors: dict[str, str | None] = {}
+
+    async def get_document(self, key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+        assert collection == CollectionNames.APPS.value
+        status = self.connectors.get(key, "IDLE")
+        return None if status is None else {"_key": key, "status": status}
 
     async def max_edge_generation(self, edge_collection, filters, transaction=None) -> int:
         return self.edge_generation
@@ -40,6 +47,13 @@ class FakeSyncPoints:
                                     raise_on_error=False) -> list[dict]:
         assert (collection, field_name) == (CollectionNames.RECORDS.value, "_key")
         return [{"_key": key} for key in field_values if key in self.records]
+
+    async def delete_sync_points_by_connector_id(self, connector_id, transaction=None) -> tuple[int, bool]:
+        """A full sync's preparation: every point of the connector but those stored with ``keepOnFullSync``."""
+        gone = [k for k, p in self.points.items() if p.get("connectorId") == connector_id and p.get("keepOnFullSync") is not True]
+        for key in gone:
+            del self.points[key]
+        return len(gone), True
 
     async def remove_sync_point(self, key, collection, transaction=None) -> None:
         self.points.pop(key, None)

@@ -55,7 +55,7 @@ def _service(vector_db, graph, *, containers_on: bool) -> mod.RetrievalService:
         logger=MagicMock(), config_service=AsyncMock(), collection_registry=registry,
         vector_db_service=vector_db, graph_provider=graph, blob_store=MagicMock(),
     )
-    svc._container_filter_enabled = AsyncMock(return_value=containers_on)
+    assert mod.SEARCH_CONTAINER_FILTER is containers_on, "the container path needs the container_filter_on fixture"
     if not containers_on:
         # The record-id path: the graph declines the container scope.
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
@@ -162,6 +162,7 @@ class TestPermissions:
         assert graph_call["user_id"] == "u1" and graph_call["org_id"] == "o1"
         assert graph_call["filters"] == {"apps": ["wiki"]}
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_container_hits_are_adjudicated_per_record(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[[
@@ -197,6 +198,7 @@ class TestPermissions:
         assert result.hits == [[]]
         db.query_nearest_points.assert_not_awaited()
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_an_unreadable_permission_graph_raises(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[[_point("vr-mine", "p99")]])
@@ -249,6 +251,19 @@ class TestSeveralCollections:
         assert result.capped == [True]
 
     @pytest.mark.asyncio
+    async def test_a_merge_the_limit_trims_is_capped_though_no_collection_was_full(self) -> None:
+        # Each collection returns two distinct records under a limit of three: neither is full, the merge keeps three.
+        db = _vector_db(sparse=False, text=True, batches=[])
+        db.query_nearest_points = AsyncMock(side_effect=[
+            [[_point("vr-a", "p99 a1"), _point("vr-a", "p99 a2")]], [[_point("vr-b", "p99 b1"), _point("vr-b", "p99 b2")]],
+        ])
+
+        result = await self._svc(db).search_lexical(["p99"], "u1", "o1", limit=3)
+
+        assert len(result.hits[0]) == 3
+        assert result.capped == [True]
+
+    @pytest.mark.asyncio
     async def test_a_collection_that_failed_is_counted_and_the_rest_kept(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[])
         db.query_nearest_points = AsyncMock(side_effect=[RuntimeError("shard down"), [[_point("vr-b", "p99")]]])
@@ -297,6 +312,19 @@ class TestStoreSize:
             svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1"])
             sizes.append(await svc.lexical_store_chunks("o1", "u1"))
         assert sizes == [120, 120]
+
+    @pytest.mark.asyncio
+    async def test_the_size_is_counted_once_a_minute_for_each_org(self, monkeypatch) -> None:
+        points = {("col-1", "o1"): 120, ("col-1", "o2"): 7}
+        db = self._counting(points)
+        svc = _service(db, _graph(), containers_on=False)
+        svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1"])
+
+        assert [await svc.lexical_store_chunks(o, "u1") for o in ("o1", "o1", "o2")] == [120, 120, 7]
+        assert db.count_points.await_count == 2
+        points[("col-1", "o1")] = 500
+        monkeypatch.setattr(mod, "_STORE_CHUNKS_TTL_SECONDS", 0)
+        assert await svc.lexical_store_chunks("o1", "u1") == 500
 
     @pytest.mark.asyncio
     async def test_a_store_that_cannot_count_makes_the_size_unknown(self) -> None:

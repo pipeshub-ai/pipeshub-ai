@@ -5,6 +5,7 @@ import {
   PgRuntime,
   createPgPool,
   configurePg,
+  notePlaintext,
   withJobsUow,
   withUow,
 } from '../../libs/db';
@@ -16,6 +17,7 @@ import type { MigrateConfig } from './config';
 
 /** The migrate login's pool. An idle client error (a restart, a pooler disconnect) must not end a long run: the next query reconnects. */
 export function createMigratePool(connectionString: string): Pool {
+  notePlaintext('PG_MIGRATE_URL', connectionString);
   const pool = new Pool({
     connectionString,
     max: 2,

@@ -90,7 +90,8 @@ export function GettingStartedCard() {
 
   // A failed read writes nothing: it is asked again next time rather than read as "no chats".
   useEffect(() => {
-    if (!undecided || belowDesktop) return;
+    // `undecided` is from before `hydrate` ran, just above: this browser may have decided on an earlier visit.
+    if (!undecided || belowDesktop || useGettingStartedStore.getState().progress) return;
     let live = true;
     ChatApi.fetchConversations(1, 1, {
       source: 'owned',
@@ -296,16 +297,15 @@ export function GettingStartedCard() {
                     })}
               </Text>
             </Box>
-            {complete && (
-              <IconButton
-                variant="ghost"
-                color="gray"
-                aria-label={t('gettingStarted.hide')}
-                onClick={() => save({ on: false, done: progress.done })}
-              >
-                <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-              </IconButton>
-            )}
+            {/* Always: someone who does not want the guide can send it away before finishing it. */}
+            <IconButton
+              variant="ghost"
+              color="gray"
+              aria-label={t('gettingStarted.hide')}
+              onClick={() => save({ on: false, done: progress.done })}
+            >
+              <MaterialIcon name="close" size={16} color="var(--slate-11)" />
+            </IconButton>
           </Flex>
           {!goal && (
             <ul

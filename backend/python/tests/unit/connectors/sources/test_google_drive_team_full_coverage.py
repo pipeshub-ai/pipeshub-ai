@@ -41,6 +41,10 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import logged_line
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 
 def _make_logger():
@@ -176,6 +180,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(c)
         c.admin_data_source = AsyncMock()
         c.drive_data_source = AsyncMock()
         async def execute(operation):
@@ -1076,6 +1081,20 @@ class TestHandleRecordUpdates:
         await connector._handle_record_updates(update)
         connector.data_entities_processor.on_updated_record_permissions.assert_awaited_once()
 
+
+    @pytest.mark.asyncio
+    async def test_a_record_update_writes_no_info_line(self, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.drive_team.record_updates")
+        caplog.set_level(logging.DEBUG, logger="test.drive_team.record_updates")
+        record = MagicMock()
+        record.record_name = "report.pdf"
+        update = RecordUpdate(
+            record=record, is_new=False, is_updated=True, is_deleted=False,
+            metadata_changed=True, content_changed=True, permissions_changed=False
+        )
+        await connector._handle_record_updates(update)
+        logged_line(caplog.records, logging.DEBUG, "Content changed for record: report.pdf")
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO] == []
 
 class TestProcessDriveFilesBatch:
     @pytest.mark.asyncio

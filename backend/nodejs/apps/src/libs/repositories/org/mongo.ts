@@ -8,9 +8,11 @@ import {
   OrgAuthConfig,
 } from '../../../modules/auth/schema/orgAuthConfiguration.schema';
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
+import { BadRequestError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
 import { sessionOf } from '../mongo';
 import { isDuplicateKeyError } from '../../utils/mongo.utils';
+import { Counter } from '../slug/mongo';
 import { callerSlug, slugRefused } from './slug';
 import { UniqueConstraintError } from '../errors';
 import { toPlain } from '../plain';
@@ -37,6 +39,41 @@ const isSlugTaken = (error: unknown): boolean =>
       undefined) ||
   (error instanceof UniqueConstraintError && error.metadata?.key === 'slug');
 const logoDto = (row: unknown): OrgLogoDto => toPlain<OrgLogoDto>(row);
+
+/** The document every creation of the only organisation writes, so that two at the same moment conflict. */
+const ONLY_ORG_COUNTER = 'OnlyOrg';
+
+async function refuseSecondOrg(
+  allowed: number,
+  opts?: { session: mongoose.ClientSession },
+): Promise<void> {
+  const live = await Org.countDocuments({ isDeleted: { $ne: true } }, opts);
+  if (live > allowed)
+    throw new BadRequestError('There is already an organization');
+}
+
+/**
+ * The live organisations (at most 1) of the database at `uri`, on a connection of its own that creates and writes
+ * nothing: asked before the app has connected (libs/config/organisations.ts).
+ */
+export async function countLiveOrgsAt(
+  uri: string,
+  options: mongoose.ConnectOptions,
+): Promise<number> {
+  const connection = mongoose.createConnection(uri, {
+    ...options,
+    autoCreate: false,
+    autoIndex: false,
+  });
+  try {
+    await connection.asPromise();
+    return await connection
+      .collection(Org.collection.name)
+      .countDocuments({ isDeleted: { $ne: true } }, { limit: 1 });
+  } finally {
+    await connection.close().catch(() => undefined);
+  }
+}
 
 export class MongoOrgRepository implements OrgRepository {
   /** Every organisation the install has had, removed ones too; never one whose create failed. */
@@ -216,6 +253,21 @@ export class MongoOrgRepository implements OrgRepository {
       credentials,
     ];
     let started = 0;
+    if (input.onlyOrg && session) {
+      // Made outside the transaction, so two first ones cannot both insert it. The transaction that writes it second is
+      // aborted and run again by the unit of work, and then sees the organisation the first one made.
+      await Counter.updateOne(
+        { _id: ONLY_ORG_COUNTER },
+        { $setOnInsert: { name: ONLY_ORG_COUNTER, seq: 0 } },
+        { upsert: true },
+      );
+      await Counter.updateOne(
+        { _id: ONLY_ORG_COUNTER },
+        { $inc: { seq: 1 } },
+        { session },
+      );
+      await refuseSecondOrg(0, { session });
+    }
     try {
       for (const doc of docs) {
         // Counted before the save: an insert the server applied but whose reply was lost must be removed too.
@@ -233,6 +285,8 @@ export class MongoOrgRepository implements OrgRepository {
         { $set: { isDeleted: false }, $unset: { pendingCreate: 1 } },
         opts,
       );
+      // Without a transaction, counted once this one is live: whichever of two is made live last sees both.
+      if (input.onlyOrg && !session) await refuseSecondOrg(1);
       org.isDeleted = false;
       org.pendingCreate = undefined;
     } catch (error) {

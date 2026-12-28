@@ -377,8 +377,8 @@ class TestSmb:
         _resolve(monkeypatch, {"files.example": "10.0.0.7"})
         fake = _fake_smbclient()
         connector = self._connector("personal")
-        with patch.object(SmbClient, "_smbclient", return_value=fake):
-            assert await connector.init() is False
+        with patch.object(SmbClient, "_smbclient", return_value=fake), pytest.raises(ConnectorInitError):
+            await connector.init()
         fake.register_session.assert_not_called()
         no_socket_connect.assert_not_called()
         assert connector._auth_error.await_args.args[1] == public_address_refusal("files.example")
@@ -398,8 +398,8 @@ class TestSmb:
         monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
         _resolve(monkeypatch, {"files.example": "10.0.0.7"})
         connector = self._connector("team")
-        with patch.object(SmbClient, "_smbclient", return_value=_fake_smbclient()):
-            assert await connector.init() is False
+        with patch.object(SmbClient, "_smbclient", return_value=_fake_smbclient()), pytest.raises(ConnectorInitError):
+            await connector.init()
         assert "private or internal" in connector._auth_error.await_args.args[1]
 
     def test_a_dfs_referral_follows_the_rule_of_the_client_that_followed_it(self, monkeypatch) -> None:

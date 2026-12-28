@@ -1,6 +1,8 @@
+import { randomUUID } from 'crypto';
 import { Request, Response } from 'express';
 import { Readable } from 'stream';
 
+import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
 import { ChatRunError } from '../utils/chat-run';
 import {
   deleteFile,
@@ -10,10 +12,11 @@ import {
   listCollectionFiles,
   uploadFile,
 } from '../utils/collections';
-import { asString, recordIdFromFileId } from '../utils/openai-format';
+import { asString, recordIdFromFileId, toFileId } from '../utils/openai-format';
 import { fileObject, listPage, listParams } from '../utils/openai-objects';
 import { ApiCaller } from '../utils/pipeshub-api';
 import {
+  noteRunFailure,
   OpenAICompatDeps,
   requestBody,
   sendError,
@@ -75,6 +78,9 @@ export const createFile =
         file.originalname,
         new Uint8Array(file.buffer),
         file.mimetype,
+        // A folder of its own, as one place takes a name once. The record id is not known
+        // yet; a random one keeps the folder in the form a vector store never reads as an old copy.
+        toFileId(randomUUID()),
       );
       const info = await getFile(caller, recordId);
       res
@@ -117,6 +123,13 @@ export const retrieveFile =
     }
   };
 
+/** The headers of a file's content that are passed on with it. */
+const CONTENT_HEADERS = [
+  'content-type',
+  'content-length',
+  'content-disposition',
+];
+
 export const fileContent =
   (deps: OpenAICompatDeps): Handler =>
   async (req, res) => {
@@ -125,11 +138,7 @@ export const fileContent =
     try {
       const upstream = await downloadFile(callerOf(deps, req), recordId);
       res.status(200);
-      for (const header of [
-        'content-type',
-        'content-length',
-        'content-disposition',
-      ]) {
+      for (const header of CONTENT_HEADERS) {
         const value = upstream.headers.get(header);
         if (value !== null) res.setHeader(header, value);
       }
@@ -137,9 +146,27 @@ export const fileContent =
         res.end();
         return;
       }
-      Readable.fromWeb(
+      const body = Readable.fromWeb(
         upstream.body as Parameters<typeof Readable.fromWeb>[0],
-      ).pipe(res);
+      );
+      // pipe() does not handle the source's error: without a listener it is an uncaught exception.
+      body.on('error', (error) => {
+        // The client left: there is nobody to answer, and it is not a failure.
+        if (res.destroyed) return;
+        if (!res.headersSent) {
+          // Nothing was sent yet, so the failure can still be answered, without the file's headers.
+          for (const header of CONTENT_HEADERS) res.removeHeader(header);
+          sendRunError(res, error);
+          return;
+        }
+        // Noted before the response closes, as the access line is written then.
+        noteRunFailure(res, error);
+        // Cut the connection, so that the client does not take a partial file for a complete one.
+        res.destroy();
+      });
+      body.pipe(res);
+      // A client that leaves must not leave the upstream read open.
+      releaseOnClientClose(res, body);
     } catch (error) {
       sendRunError(res, error);
     }

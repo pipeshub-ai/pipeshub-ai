@@ -2,12 +2,13 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Box, Text, IconButton, Popover, Tooltip, DropdownMenu } from '@radix-ui/themes';
+import { Flex, Box, Text, IconButton, Popover, Tooltip, DropdownMenu, TextArea } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
-import { stripMarkdownAndCitations } from '@/lib/utils/formatters';
+import { outsideCode, stripMarkdownAndCitations } from '@/lib/utils/markdown-text';
 import type { ModelInfo, AppliedFilters, MessagePart } from '@/chat/types';
 import type { CitationMaps } from './response-tabs/citations';
 import { useCommandStore } from '@/lib/store/command-store';
@@ -22,6 +23,7 @@ import { AgentsApi } from '@/app/(main)/agents/api';
 import { ChatApi, type FeedbackPayload } from '../../api';
 import { buildChatHref } from '../../build-chat-url';
 import { useChatStore } from '../../store';
+import type { CitedAnswer } from '../../utils/cited-answer';
 import { modelDisplayLabel } from '../../utils/apply-conversation-model-info';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
@@ -80,6 +82,8 @@ interface MessageActionsProps {
   compact?: boolean;
   /** The raw markdown content of the message */
   content: string;
+  /** What the run answered before `content`, each with its own citations: Copy takes them too, in order. */
+  earlierAnswers?: readonly CitedAnswer[];
   /** Citation maps for resolving [N] markers in copied markdown */
   citationMaps?: CitationMaps;
   /** Model info for displaying mode + model labels */
@@ -124,25 +128,28 @@ export interface RoomToolbar {
   share?: React.ReactNode;
 }
 
+const citationOf = (chunkIndex: number, { citations, citationsOrder }: CitationMaps) => citations[citationsOrder[chunkIndex]];
+
 /**
  * Replace [N] citation markers in markdown with [recordName](webUrl) links
- * using the resolved citation data. Markers without a usable URL are removed.
+ * using the resolved citation data, or with [recordName] where there is no usable
+ * URL. A source the reader can't open has no name here: its marker is removed.
+ * Code, and a number that is no citation of this answer, stay as they are.
  */
 function resolveMarkdownCitations(text: string, citationMaps?: CitationMaps): string {
   if (!citationMaps) return text;
-  return text.replace(/\[{1,2}(\d+)\]{1,2}/g, (_match, numStr) => {
-    const chunkIndex = parseInt(numStr, 10);
-    const citationId = citationMaps.citationsOrder[chunkIndex];
-    const citation = citationId ? citationMaps.citations[citationId] : undefined;
-    if (!citation) return '';
+  return outsideCode(text, (words) => words.replace(/([ \t]*)\[{1,2}(\d+)\]{1,2}/g, (marker, space: string, numStr: string) => {
+    const citation = citationOf(parseInt(numStr, 10), citationMaps);
+    if (!citation) return marker;
     const link = citation.hideWeburl ? undefined : safeRecordUrl(citation.webUrl);
-    if (link) {
-      const name = citation.recordName.replace(/\.[^/.]+$/, '');
-      return `[${name}](${link})`;
-    }
-    return '';
-  });
+    const name = (citation.recordName ?? '').replace(/\.[^/.]+$/, '');
+    // A record's link is a path in this app: with the address in front it opens from anywhere it is pasted.
+    if (link) return `${space}[${name}](${new URL(link, window.location.origin).href})`;
+    return name ? `${space}[${name}]` : '';
+  }));
 }
+
+const joinAnswers = (texts: string[]): string => texts.filter((text) => text.trim() !== '').join('\n\n');
 
 async function submitFeedbackToApi(
   scopedSlotId: string | null,
@@ -199,6 +206,7 @@ function listForkedChat(result: { id: string; title: string; projectId?: string 
 
 export function MessageActions({
   content,
+  earlierAnswers,
   citationMaps,
   modelInfo,
   isStreaming = false,
@@ -232,7 +240,10 @@ export function MessageActions({
   const scopedSlotId = useScopedSlotId();
   const answerSlotId = useAnswerSlotId();
   const ownsChat = useChatStore((s) => (answerSlotId ? s.slots?.[answerSlotId]?.isOwner : undefined) !== false);
-  const isTemporaryChat = useChatStore((s) => Boolean(answerSlotId && s.slots?.[answerSlotId]?.isTemporaryChat));
+  const isTemporaryChat = useChatStore((s) => {
+    const slot = answerSlotId ? s.slots?.[answerSlotId] : undefined;
+    return Boolean(slot?.isTemporaryChat || slot?.openedTemporaryChat);
+  });
   const canFork = (allowFork ?? ownsChat) && !isTemporaryChat;
   // Only the owner may rate or regenerate an agent chat (the server refuses a recipient with 404),
   // so a recipient of a shared agent chat is not offered those buttons.
@@ -254,9 +265,15 @@ export function MessageActions({
   const [dislikeExtra, setDislikeExtra] = useState<Record<string, unknown>>({});
 
   const switchingRef = useRef(false);
+  const dislikeButtonRef = useRef<HTMLButtonElement>(null);
+  // The press that closed the Like form was on Dislike: the person changed their mind.
+  const pressedDislike = useRef(false);
   // A group chat's ⋯, which a Like or Dislike form picked there opens from, and that pick until the menu has closed.
   const moreRef = useRef<HTMLButtonElement>(null);
   const picked = useRef<'like' | 'dislike' | null>(null);
+  // A Dislike not set yet is behind ⋯: a Like form closed by opening ⋯ waits for the menu, as the next pick may be it.
+  const moreOpen = useRef(false);
+  const likeWaits = useRef(false);
 
   const { isSpeaking, isSupported: isTtsSupported, speak, stop: stopSpeech } = useChatSpeechSynthesis({
     lang: i18n.language,
@@ -329,6 +346,18 @@ export function MessageActions({
     }
   }, [messageId, likeComment, scopedSlotId, t]);
 
+  // The reason is optional, so a form closed without one still saves the Like.
+  const saveLikeAlone = useCallback(() => {
+    if (!messageId) return;
+    submitFeedbackToApi(scopedSlotId, messageId, { isHelpful: true }).then(
+      () => {
+        setFeedbackGiven('like');
+        toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
+      },
+      (error) => toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback')),
+    );
+  }, [messageId, scopedSlotId, t]);
+
   const handleLikePopoverClose = useCallback(() => {
     if (switchingRef.current) {
       switchingRef.current = false;
@@ -337,7 +366,12 @@ export function MessageActions({
     setLikeShowOther(false);
     setLikeComment('');
     setLikeOpen(false);
-  }, []);
+    const toDislike = pressedDislike.current;
+    pressedDislike.current = false;
+    if (toDislike || likeSubmitting || feedbackGiven === 'like') return;
+    if (moreOpen.current) likeWaits.current = true;
+    else saveLikeAlone();
+  }, [likeSubmitting, feedbackGiven, saveLikeAlone]);
 
   // ── Thumbs down ──
   const handleDislikeClick = useCallback(() => {
@@ -474,16 +508,30 @@ export function MessageActions({
   );
 
   const handleCopyMarkdown = useCallback(() => {
-    const resolved = resolveMarkdownCitations(chatExtension.answer.toPlainText(content), citationMaps);
+    const resolved = joinAnswers([
+      ...(earlierAnswers ?? []).map((reply) =>
+        resolveMarkdownCitations(chatExtension.answer.toPlainText(reply.text), reply.citationMaps),
+      ),
+      resolveMarkdownCitations(chatExtension.answer.toPlainText(content), citationMaps),
+    ]);
     copyToClipboard(resolved, t('chat.copiedAsMarkdown'));
-  }, [content, citationMaps, copyToClipboard, t]);
+  }, [content, earlierAnswers, citationMaps, copyToClipboard, t]);
 
   const availableModels = useChatStore((s) => s.settings.availableModels);
 
   const handleCopyText = useCallback(() => {
-    const plainText = stripMarkdownAndCitations(chatExtension.answer.toPlainText(content));
+    // Each on its own: a reply that starts with a source marker would take the empty line before it along.
+    const plain = (text: string, maps?: CitationMaps) =>
+      stripMarkdownAndCitations(
+        chatExtension.answer.toPlainText(text),
+        maps && ((n) => citationOf(n, maps) !== undefined),
+      );
+    const plainText = joinAnswers([
+      ...(earlierAnswers ?? []).map((reply) => plain(reply.text, reply.citationMaps)),
+      plain(content, citationMaps),
+    ]);
     copyToClipboard(plainText, t('chat.copiedAsText'));
-  }, [content, copyToClipboard, t]);
+  }, [content, earlierAnswers, citationMaps, copyToClipboard, t]);
 
   // `/copy` and `/feedback` (SLASH2) act on the last answer with these same handlers; none while it streams.
   const actionsRef = useRef<HTMLDivElement>(null);
@@ -542,19 +590,18 @@ export function MessageActions({
               align="start"
               // A form opened from ⋯ has no button of its own to hand the focus back to.
               onCloseAutoFocus={(event) => { event.preventDefault(); moreRef.current?.focus(); }}
+              onPointerDownOutside={(event) => {
+                pressedDislike.current = dislikeButtonRef.current?.contains(event.target as Node) ?? false;
+              }}
               style={{
                 padding: '12px 14px',
-                borderRadius: '10px',
-                border: '1px solid var(--gray-a4)',
-                background: 'var(--color-background)',
                 width: 'min(360px, calc(100vw - 32px))',
                 maxWidth: '360px',
-                boxShadow: '0 2px 12px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
                 overflow: 'hidden',
               }}
             >
               {likeShowOther ? (
-                <Flex direction="column" gap="2">
+                <Flex direction="column" gap="2" className="question-step-enter">
                   <Flex align="center" gap="1">
                     <IconButton
                       variant="ghost"
@@ -581,28 +628,15 @@ export function MessageActions({
                     </IconButton>
                   </Flex>
                   <Box style={{ position: 'relative' }}>
-                    <textarea
+                    <TextArea
                       value={likeComment}
                       onChange={(e) => setLikeComment(e.target.value)}
                       placeholder={t('chat.feedbackOtherPlaceholder', 'Add specific details...')}
                       rows={3}
                       autoFocus
-                      style={{
-                        width: '100%',
-                        padding: '10px 36px 10px 12px',
-                        borderRadius: '8px',
-                        border: '1px solid var(--gray-a5)',
-                        background: 'var(--gray-a2)',
-                        color: 'var(--slate-12)',
-                        fontSize: '13px',
-                        lineHeight: '1.5',
-                        fontFamily: 'inherit',
-                        resize: 'none',
-                        outline: 'none',
-                        boxSizing: 'border-box',
-                      }}
-                      onFocus={(e) => { e.target.style.borderColor = 'var(--gray-a7)'; }}
-                      onBlur={(e) => { e.target.style.borderColor = 'var(--gray-a5)'; }}
+                      size="2"
+                      resize="none"
+                      style={{ width: '100%', paddingRight: 'var(--space-6)' }}
                     />
                     <IconButton
                       variant="solid"
@@ -673,6 +707,7 @@ export function MessageActions({
                   variant="ghost"
                   color="gray"
                   size="2"
+                  ref={dislikeButtonRef}
                   onClick={handleDislikeClick}
                   aria-label={t('chat.dislike')}
                   aria-pressed={feedbackGiven === 'dislike'}
@@ -695,17 +730,13 @@ export function MessageActions({
               onCloseAutoFocus={(event) => { event.preventDefault(); moreRef.current?.focus(); }}
               style={{
                 padding: '12px 14px',
-                borderRadius: '10px',
-                border: '1px solid var(--gray-a4)',
-                background: 'var(--color-background)',
                 width: 'min(360px, calc(100vw - 32px))',
                 maxWidth: '360px',
-                boxShadow: '0 2px 12px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
                 overflow: 'hidden',
               }}
             >
               {dislikeShowOther ? (
-                <Flex direction="column" gap="2">
+                <Flex direction="column" gap="2" className="question-step-enter">
                   <Flex align="center" gap="1">
                     <IconButton
                       variant="ghost"
@@ -732,28 +763,15 @@ export function MessageActions({
                     </IconButton>
                   </Flex>
                   <Box style={{ position: 'relative' }}>
-                    <textarea
+                    <TextArea
                       value={dislikeComment}
                       onChange={(e) => setDislikeComment(e.target.value)}
                       placeholder={t('chat.feedbackDislikeOtherPlaceholder', 'Please describe the issue...')}
                       rows={3}
                       autoFocus
-                      style={{
-                        width: '100%',
-                        padding: '10px 36px 10px 12px',
-                        borderRadius: '8px',
-                        border: '1px solid var(--gray-a5)',
-                        background: 'var(--gray-a2)',
-                        color: 'var(--slate-12)',
-                        fontSize: '13px',
-                        lineHeight: '1.5',
-                        fontFamily: 'inherit',
-                        resize: 'none',
-                        outline: 'none',
-                        boxSizing: 'border-box',
-                      }}
-                      onFocus={(e) => { e.target.style.borderColor = 'var(--gray-a7)'; }}
-                      onBlur={(e) => { e.target.style.borderColor = 'var(--gray-a5)'; }}
+                      size="2"
+                      resize="none"
+                      style={{ width: '100%', paddingRight: 'var(--space-6)' }}
                     />
                     <IconButton
                       variant="solid"
@@ -1043,7 +1061,7 @@ export function MessageActions({
         {dislikeControl}
         {isTtsSupported && isSpeaking && readControl}
         {moreItems.length > 0 && (
-          <DropdownMenu.Root>
+          <DropdownMenu.Root onOpenChange={(open) => { moreOpen.current = open; }}>
             <Tooltip content={t('common.moreOptions')} side="top">
               <DropdownMenu.Trigger>
                 <IconButton
@@ -1067,8 +1085,11 @@ export function MessageActions({
                 const pick = picked.current;
                 picked.current = null;
                 if (pick === 'like' || pick === 'dislike') event.preventDefault();
+                const likeWaited = likeWaits.current;
+                likeWaits.current = false;
                 if (pick === 'like') handleLikeClick();
                 else if (pick === 'dislike') handleDislikeClick();
+                else if (likeWaited) saveLikeAlone();
               }}
             >
               {moreItems}
@@ -1139,7 +1160,7 @@ function CopyOption({ label, onClick }: CopyOptionProps) {
 
   return (
     <Box
-      onClick={onClick}
+      {...pressable(onClick)}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
@@ -1204,7 +1225,7 @@ function FeedbackChip({ label, selected, onClick }: FeedbackChipProps) {
             ? 'var(--gray-a3)'
             : 'transparent',
         cursor: 'pointer',
-        transition: 'all 0.12s ease',
+        transition: 'background-color 120ms ease, border-color 120ms ease',
         userSelect: 'none',
         font: 'inherit',
         }}
@@ -1215,7 +1236,7 @@ function FeedbackChip({ label, selected, onClick }: FeedbackChipProps) {
           style={{
             color: selected ? 'var(--accent-11)' : 'var(--slate-12)',
             whiteSpace: 'nowrap',
-            fontSize: '13px',
+            fontSize: '14px',
           }}
         >
           {label}

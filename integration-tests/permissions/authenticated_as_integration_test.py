@@ -173,7 +173,9 @@ class TestAuthenticatedAs:
         assert await _admitted(graph_provider, creator, org, "it-aa-rg-other", "it-aa-rec-other") == frozenset()
 
         refused = await graph_provider.reindex_record_group_records("it-aa-rg-other", 0, uid, org)
-        assert (refused.get("success"), refused.get("code")) == (False, 403)
+        assert (refused.get("success"), refused.get("code")) == (False, 404)
+        missing = await graph_provider.reindex_record_group_records("it-aa-rg-none", 0, uid, org)
+        assert refused == {**missing, "reason": missing["reason"].replace("it-aa-rg-none", "it-aa-rg-other")}
 
     @pytest.mark.order(5)
     async def test_browsing_shows_source_only_records(self, graph_provider, seeded_graph) -> None:

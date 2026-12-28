@@ -492,8 +492,10 @@ class KbPushService:
         first_loss: float | None = None  # the retry budget runs from the first lost attempt, not from the push's start
         try:
             for attempt in range(MAX_ATTEMPTS):
-                if first_loss is not None and time.monotonic() - first_loss > RETRY_BUDGET_S:
-                    break
+                if first_loss is not None:
+                    if time.monotonic() - first_loss > RETRY_BUDGET_S:
+                        break
+                    await self._refuse_if_kb_is_going(kb_id)
                 existing = await self.graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
                 action, _ = self._decide(existing, v, kb_id, org_id)
                 if action == "unchanged" and await self._document_is_gone(existing, org_id):
@@ -579,6 +581,15 @@ class KbPushService:
             if new_doc_is_ours and new_doc:
                 with contextlib.suppress(Exception):
                     await self._cleanup_unless_referenced(key, org_id, kb_id, new_doc)
+
+    async def _refuse_if_kb_is_going(self, kb_id: str) -> None:
+        """A delete takes the records of a knowledge base apart in steps. An attempt that lost to one would find the record half
+        gone, and answer that another push is in progress or that the record was not pushed."""
+        kb = await self.graph.get_document(kb_id, CollectionNames.APPS.value, raise_on_error=True)
+        if kb is None:
+            raise _refuse(404, "KB_NOT_FOUND", "Knowledge base not found.")
+        if kb.get("status") == KB_DELETING_STATUS:
+            raise _refuse(409, "KB_BEING_DELETED", "This knowledge base is being deleted.")
 
     async def _undo_create_in_deleted_kb(self, key: str, kb_id: str, org_id: str, document_id: str | None) -> None:
         """A create that committed after the pre-commit check but before the cascade collected: if the
@@ -781,7 +792,7 @@ class KbPushService:
             storage_url = await self.storage._storage_url()
             record.external_record_id = new_doc
             record.external_revision_id = revision
-            record.md5_hash = None
+            record.content_replaced()
             record.strand_republish = True
             record.indexing_status = ProgressStatus.NOT_STARTED.value
             record.size_in_bytes = v.size

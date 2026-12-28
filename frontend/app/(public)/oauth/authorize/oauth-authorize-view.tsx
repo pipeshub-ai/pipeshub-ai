@@ -21,6 +21,7 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { KnowledgeLimitNotice } from '@/app/components/knowledge-limit/knowledge-limit-summary';
 import type { KnowledgeLimit } from '@/app/components/knowledge-limit/knowledge-limit';
 import { OAuthConnectionOutcome } from '@/app/(public)/oauth/components/oauth-connection-outcome';
+import { Fold } from '@/app/components/ui/fold';
 
 const OAUTH_AUTHORIZE_PATH = '/oauth/authorize';
 const AUTHORIZE_API = '/api/v1/oauth2/authorize';
@@ -738,7 +739,7 @@ export function OAuthAuthorizeView() {
                       </span>
                     </button>
                   </Flex>
-                  {open ? (
+                  <Fold open={open}>
                     <Flex id={bodyId} direction="column" gap="2" mt="3">
                       {items.map((scopeItem) => (
                         <Text as="label" key={scopeItem.name} style={{ cursor: 'pointer' }}>
@@ -769,7 +770,7 @@ export function OAuthAuthorizeView() {
                         </Text>
                       ))}
                     </Flex>
-                  ) : null}
+                  </Fold>
                 </Box>
               );
             })}

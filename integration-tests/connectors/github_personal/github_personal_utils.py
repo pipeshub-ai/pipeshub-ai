@@ -7,11 +7,10 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-import pytest
-
 from helper.graph_provider import GraphProviderProtocol  # type: ignore[import-not-found]
 from helper.graph_provider_utils import wait_for_sync_completion  # type: ignore[import-not-found]
 from helper.oauth_token_helper import inject_access_token  # type: ignore[import-not-found]
+from helper.source_credentials import source_unavailable  # type: ignore[import-not-found]
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 from connectors.github_teams.constants import (  # type: ignore[import-not-found]
@@ -38,9 +37,10 @@ def require_env() -> dict[str, str]:
     }
     missing = [k for k, v in values.items() if not v]
     if missing:
-        pytest.skip(
-            f"GitHub credentials/config not set (missing: {', '.join(sorted(missing))}). "
-            f"Required: {ENV_TOKEN}, {ENV_ORG}, {ENV_PRIMARY_REPO}, {ENV_PUBLIC_REPO}."
+        source_unavailable(
+            "The GitHub organisation this suite syncs from is not configured "
+            f"(missing: {', '.join(sorted(missing))}).",
+            secrets=[ENV_TOKEN, ENV_ORG, ENV_PRIMARY_REPO, ENV_PUBLIC_REPO],
         )
     return values
 

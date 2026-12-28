@@ -52,6 +52,7 @@ from app.connectors.sources.web.address_guard import (
     resolve_target,
 )
 from app.services.base_client import parse_retry_after
+from app.utils.error_class import log_skipped_part
 from app.utils.url_fetcher import (
     PublicTarget,
     _curl_pinned_request,
@@ -641,7 +642,7 @@ async def _hops_aiohttp(
     except (aiohttp.ClientError, OSError) as e:
         logger.warning(f"⚠️ [aiohttp] Connection error for {walk.url}: {e}")
     except Exception as e:
-        logger.error(f"❌ [aiohttp] Unexpected error for {walk.url}: {e}", exc_info=True)
+        log_skipped_part(logger, e, f"❌ [aiohttp] Unexpected error for {walk.url}: {e}")
     return None
 
 
@@ -786,7 +787,7 @@ async def _hops_curl_cffi(walk: _HopWalk, timeout: int, logger: logging.Logger) 
     try:
         from curl_cffi.requests import Session
     except ImportError:
-        logger.error("❌ [curl_cffi] Not installed")
+        logger.warning("❌ [curl_cffi] Not installed")
         return None
     if not _CURL_PROFILES:
         return None
@@ -917,7 +918,7 @@ async def _hops_cloudscraper(walk: _HopWalk, timeout: int, logger: logging.Logge
     try:
         import cloudscraper
     except ImportError:
-        logger.error("❌ [cloudscraper] Not installed")
+        logger.warning("❌ [cloudscraper] Not installed")
         return None
     try:
         scraper = cloudscraper.create_scraper(
@@ -1250,7 +1251,7 @@ async def fetch_url_with_fallback(
 
                 # ---- 5xx (non-503): Server error -> stop entirely ----
                 if status >= HttpStatusCode.INTERNAL_SERVER_ERROR.value and status not in _BOT_DETECTION_CODES and status not in _RATE_LIMIT_CODES:
-                    logger.error(f"❌ [{strategy_name}] Server error {status} for {url}")
+                    logger.warning(f"❌ [{strategy_name}] Server error {status} for {url}")
                     return result
 
             if rate_limited_out and last_failed_result is not None and (
@@ -1269,13 +1270,13 @@ async def fetch_url_with_fallback(
     # callers can inspect the status code and decide whether to retry the URL later.
     # Returns None only when every strategy failed with a hard connection error.
     if last_failed_result is not None:
-        logger.error(
+        logger.warning(
             "❌ All fetch strategies failed for %s (last status: %s)",
             url, last_failed_result.status_code
         )
         return last_failed_result
 
-    logger.error(f"❌ All fetch strategies failed for {url} (connection error)")
+    logger.warning(f"❌ All fetch strategies failed for {url} (connection error)")
     return None
 
 

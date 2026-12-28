@@ -19,6 +19,7 @@ vi.mock('@/config', async () => {
 vi.mock('@/lib/api/refresh-retry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/refresh-retry')>()),
   REFRESH_MAX_TOTAL_WAIT_MS: 0,
+  REFRESH_LAST_ASK_MS: 0,
 }));
 
 const { useAuthStore } = await import('@/lib/store/auth-store');

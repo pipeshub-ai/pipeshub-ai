@@ -41,6 +41,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.support.skill_stores import skill_store
 
@@ -83,6 +84,7 @@ async def graph(
         if disconnect is not None:
             cleanup.push_async_callback(disconnect)
         org = f"it-org-{uuid.uuid4().hex[:10]}"
+        await cleanup.enter_async_context(org_document(provider, org))
         yield provider, org
         if not isinstance(provider, Neo4jProvider):  # Neo4j's DETACH DELETE below takes the edges with the nodes
             for edges in ("permission", "agentSkillRelation", "agentHasSkill"):

@@ -1927,7 +1927,7 @@ class NextcloudDataSource:
             mtime = file_info.get('mtime', int(datetime.now().timestamp()))
 
             # Calculate MD5 checksum
-            md5_hash = hashlib.md5(content).hexdigest()
+            md5_hash = hashlib.md5(content, usedforsecurity=False).hexdigest()
             content_length = len(content)
 
             # 1. Boundary

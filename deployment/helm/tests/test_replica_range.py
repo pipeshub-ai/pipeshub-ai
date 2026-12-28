@@ -25,7 +25,8 @@ from chart_probe import empty_hooks, probe_chart, render as probe_render
 from test_node_logging import CHART, SECRETS
 
 APP = "ci-pipeshub-ai"
-PRESETS = {"values.yaml": "default", "values-local.yaml": "local", "values-cloud.yaml": "cloud", "values-eks.yaml": "eks"}
+PRESETS = {"values.yaml": "default", "values-local.yaml": "local", "values-cloud.yaml": "cloud", "values-eks.yaml": "eks",
+           "values-gke.yaml": "gke", "values-aks.yaml": "aks"}
 
 
 def render(*args: str, chart: Path = CHART) -> subprocess.CompletedProcess[str]:

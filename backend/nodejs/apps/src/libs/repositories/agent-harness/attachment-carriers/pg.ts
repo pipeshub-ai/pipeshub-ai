@@ -16,11 +16,16 @@ export class PgHarnessAttachmentCarriers implements AttachmentCarriers {
   carriedBy(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf?: ReadonlyMap<string, string>,
   ): Promise<Map<string, string>> {
     if (!hasValidIds(orgId) || recordIds.length === 0)
       return Promise.resolve(new Map<string, string>());
     return inBoundOrgUnit(orgId, () =>
-      getConversationRepository().findAttachmentCarriers(orgId, recordIds),
+      getConversationRepository().findAttachmentCarriers(
+        orgId,
+        recordIds,
+        ownerOf,
+      ),
     );
   }
 }

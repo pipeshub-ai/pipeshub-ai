@@ -28,6 +28,7 @@ import {
   MAX_DUE_PER_TICK,
   MAX_WATCHED_PER_TICK,
   type NotifyChannel,
+  CRON_UNREADABLE,
   MAX_ONCE_LATENESS_MS,
   ONCE_TOO_LATE,
   onceSlotKey,
@@ -290,6 +291,35 @@ export class ScheduleFirer {
       return false;
     }
     if (decision.kind === 'wait') return false;
+    if (trigger.kind === 'cron' && decision.nextFireAt === null) {
+      // A recurring cron always has a next slot; a null cursor here means the stored expression no longer parses
+      // (e.g. after a cron-parser upgrade tightened what it accepts). Disable it with an owner-visible reason instead
+      // of claiming this slot and then leaving it active forever with no next run. The revision check makes a stale
+      // snapshot a no-op, so a repair the owner made since this tick read the schedule is never clobbered.
+      const disabled = await this.store.setStatus(
+        schedule.orgId,
+        schedule.id,
+        {
+          from: ['active'],
+          to: 'disabled',
+          reason: CRON_UNREADABLE,
+          nextFireAt: null,
+          expectedRevision: scheduleRevision(schedule),
+        },
+        now,
+      );
+      if (disabled !== null) {
+        this.logger.warn(
+          'schedule.cron_unreadable',
+          harnessLogMeta('schedule.cron_unreadable', {
+            orgId: schedule.orgId,
+            scheduleId: schedule.id,
+            reason: CRON_UNREADABLE,
+          }),
+        );
+      }
+      return false;
+    }
     const once = trigger.kind === 'once';
     // ADR-SCH-03 D4: the slot its owner asked to skip is claimed as skipped, so it is recorded and never runs.
     const byOwner =

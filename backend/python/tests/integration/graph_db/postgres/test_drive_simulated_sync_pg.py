@@ -1,0 +1,32 @@
+"""Google Drive syncs that take access away, on PostgreSQL: a member leaves a shared drive, a folder turns limited, a share is
+taken back, someone leaves the directory and returns.
+
+The cases, the simulated Drive and their check are those of
+``tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py`` (Neo4j and ArangoDB).
+Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+# The simulated Google Workspace the unit behaviour tests run on, as in graph_permissions/connectors/conftest.py.
+sys.path.insert(0, str(Path(__file__).parents[3] / "unit" / "connectors" / "sources" / "google" / "behaviour"))
+
+from tests.integration.graph_permissions.connectors.test_foreign_drive_simulated_sync import (  # noqa: F401
+    graph,
+    sim,
+    test_a_folder_limited_in_the_orgs_own_drive,
+    test_a_leaver_who_was_gone_from_the_directory_comes_back,
+    test_a_member_who_leaves_the_orgs_own_drive,
+    test_a_share_taken_back_in_the_orgs_own_drive,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+
+@pytest.fixture
+def store() -> None:
+    """PostgreSQL alone: ``graph`` opens it when there is no other provider."""

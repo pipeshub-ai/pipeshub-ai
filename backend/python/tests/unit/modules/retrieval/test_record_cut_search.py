@@ -180,7 +180,6 @@ def _service(store: _FakeStore, graph: AsyncMock) -> mod.RetrievalService:
     embedder.aembed_query = AsyncMock(return_value=[0.1, 0.2])
     service.get_embedding_model_instance = AsyncMock(return_value=embedder)
     service._excluded_demo_apps = AsyncMock(return_value=frozenset())
-    service._container_filter_enabled = AsyncMock(return_value=False)
     # Knowledge publications (off by default) are read before the search scope is built.
     service.publications = MagicMock(enabled=AsyncMock(return_value=False))
     return service
@@ -333,8 +332,8 @@ class TestPermissions:
         for user, org in _READERS:
             store, graph = _FakeStore(), _graph()
             service = _service(store, graph)
+            monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", container_path)
             if container_path:
-                service._container_filter_enabled = AsyncMock(return_value=True)
                 app = "app-1" if org == ORG_1 else "app-2"
                 graph.get_accessible_containers = AsyncMock(
                     return_value=AccessibleContainers(app_ids=frozenset({app}))
@@ -342,6 +341,8 @@ class TestPermissions:
 
             response = await _search(service, user=user, org=org, limit=10)
 
+            if container_path:
+                graph.get_accessible_containers.assert_awaited()  # the container arm really took the container route
             shown = _records(response)
             assert shown, (user, org)
             assert shown <= _READERS[(user, org)], (user, org)
@@ -349,6 +350,7 @@ class TestPermissions:
             assert set(response["virtual_to_record_map"]) <= _READERS[(user, org)]
             assert all(req.filter["must"]["orgId"] == org for req in store.requests)
 
+    @pytest.mark.usefixtures("container_filter_on")
     async def test_an_unreadable_record_ranked_first_does_not_cost_a_reader_slots(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -357,7 +359,7 @@ class TestPermissions:
         _switches(monkeypatch, None, "true")
         store, graph = _FakeStore(), _graph()
         service = _service(store, graph)
-        service._container_filter_enabled = AsyncMock(return_value=True)
+        assert mod.SEARCH_CONTAINER_FILTER is True, "the container path needs the container_filter_on fixture"
         graph.get_accessible_containers = AsyncMock(
             return_value=AccessibleContainers(app_ids=frozenset({"app-1"}))
         )
@@ -414,6 +416,7 @@ class TestTheContainerPath:
         assert service._execute_parallel_searches.await_args_list[1].args[2] == 60
         assert "record_cut" not in service._execute_parallel_searches.await_args_list[1].kwargs
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.parametrize("enabled", ["false", "true"])
     async def test_unreadable_records_ranked_after_a_readable_one_cost_it_nothing(
         self, monkeypatch: pytest.MonkeyPatch, enabled: str
@@ -427,7 +430,7 @@ class TestTheContainerPath:
         corpus = [("mine", 20), *((f"u{i}", 1) for i in range(60))]
         store = _FakeStore(points=_points(corpus, docs))
         service = _service(store, _graph({("alice", ORG_1): {"mine"}}))
-        service._container_filter_enabled = AsyncMock(return_value=True)
+        assert mod.SEARCH_CONTAINER_FILTER is True, "the container path needs the container_filter_on fixture"
         service.graph_provider.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
             app_ids=frozenset({"app-1", "app-x"}), app_ids_trusted=frozenset({"app-1"}),
         ))
@@ -437,6 +440,7 @@ class TestTheContainerPath:
         assert _shown(response) == [f"mine#{i}" for i in range(20)]
         assert [req.limit for req in store.requests] == ([81] if enabled == "true" else [27])
 
+    @pytest.mark.usefixtures("container_filter_on")
     async def test_a_retry_cannot_ask_past_the_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """At the fused depth the first fetch is already at the cap, so a
         shortfall does not trigger a second fetch of the same points."""
@@ -444,7 +448,7 @@ class TestTheContainerPath:
         docs = {f"u{i}": _Doc(f"u{i}", ORG_1, "app-x") for i in range(400)}
         store = _FakeStore(points=_points([(f"u{i}", 1) for i in range(400)], docs))
         service = _service(store, _graph({("alice", ORG_1): {"u399"}}))
-        service._container_filter_enabled = AsyncMock(return_value=True)
+        assert mod.SEARCH_CONTAINER_FILTER is True, "the container path needs the container_filter_on fixture"
         service.graph_provider.get_accessible_containers = AsyncMock(
             return_value=AccessibleContainers(app_ids=frozenset({"app-x"}))
         )

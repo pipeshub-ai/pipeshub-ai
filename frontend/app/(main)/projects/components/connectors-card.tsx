@@ -7,8 +7,9 @@ import { KnowledgeTreeRoot } from '@/chat/components/chat-panel/expansion-panels
 import { ChatApi, type KnowledgeBaseForChat } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters } from '@/chat/types';
-import type { ProjectKnowledgeScope } from '@/chat/project-types';
+import { HIDDEN_NODE_TYPE, type ProjectKnowledgeScope } from '@/chat/project-types';
 import { CONNECTOR_ICONS } from '@/app/components/ui/ConnectorIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const CONNECTORS_PAGE_LIMIT = 100;
 const CONNECTORS_MAX_PAGES = 10;
@@ -161,17 +162,19 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
    * placed in a connector's tree yet: shown as rows of their own, so a saved
    * limit is visible without opening every connector.
    * Nodes belonging to collections (connector === 'KB') are excluded so they do
-   * not appear in the Connectors card.
+   * not appear in the Connectors card. The project's sources the person can't open, of either kind, are
+   * listed here too, so an editor can see and remove them.
    */
   const savedNodes = useMemo(
     () =>
       (['recordGroups', 'records'] as const).flatMap((key) =>
         (knowledgeScope?.[key] ?? [])
-          .filter((id) => !metaCache[id]?.ancestorIds)
           .map((id) => {
             const saved = appliedFilters?.[key]?.find((node) => node.id === id);
             return { id, saved };
           })
+          // A source the person can't open has no place in a tree, whatever a lookup of it left behind.
+          .filter(({ id, saved }) => saved?.nodeType === HIDDEN_NODE_TYPE || !metaCache[id]?.ancestorIds)
           .filter(({ saved }) => saved?.connector !== 'KB')
           .map(({ id, saved }) => ({
             id,
@@ -182,16 +185,6 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
           })),
       ),
     [knowledgeScope, appliedFilters, metaCache, shownName],
-  );
-
-  /** The project's own connectors the person can't open: not in their list, so listed here to be seen and removed. */
-  const closedRoots = useMemo(
-    () =>
-      (knowledgeScope?.apps ?? [])
-        .map((id) => appliedFilters?.apps?.find((node) => node.id === id))
-        .filter((node): node is AppliedFilterNode => Boolean(node?.unavailable) && !catalogById.has(node!.id))
-        .map((node) => ({ id: node.id, name: node.name, label: shownName(node), nodeType: node.nodeType || 'app', connector: node.connector || '' })),
-    [knowledgeScope, appliedFilters, catalogById, shownName],
   );
 
   const persist = useCallback(
@@ -254,23 +247,17 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
     [appliedFilters, catalogById, knowledgeScope, onChange],
   );
 
-  if (isLoading) {
-    return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
-        {t('common.loading', { defaultValue: 'Loading…' })}
-      </Text>
-    );
-  }
+  if (isLoading) return <ListSkeleton variant="menu-row" count={3} />;
   if (loadError) {
     return (
-      <Text size="2" style={{ color: '#ef4444' }}>
+      <Text size="2" style={{ color: 'var(--red-11)' }}>
         {t('chat.projects.workspace.failedToLoadConnectors', {
           defaultValue: 'Failed to load connectors',
         })}
       </Text>
     );
   }
-  if (connectors.length === 0 && savedNodes.length === 0 && closedRoots.length === 0) {
+  if (connectors.length === 0 && savedNodes.length === 0) {
     return (
       <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('chat.projects.workspace.noConnectorsAvailable', {
@@ -299,19 +286,10 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
           paddingBottom: 'var(--space-1)',
         }}
       >
-        {closedRoots.map((node) => (
-          <KnowledgeTreeRoot
-            key={node.id}
-            node={{ ...node, hasChildren: false, ancestorIds: [] }}
-            filters={selection}
-            onSelectionChange={persist}
-            readOnly={!canEdit}
-          />
-        ))}
         {savedNodes.map((node) => (
           <KnowledgeTreeRoot
             key={node.id}
-            node={{ ...node, hasChildren: true, ancestorIds: [] }}
+            node={{ ...node, hasChildren: node.nodeType !== HIDDEN_NODE_TYPE, ancestorIds: [] }}
             filters={selection}
             onSelectionChange={persist}
             readOnly={!canEdit}

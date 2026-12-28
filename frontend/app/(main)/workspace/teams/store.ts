@@ -170,18 +170,21 @@ export const useTeamsStore = create<TeamsStore>()(
         set((state) => {
           state.searchQuery = query;
           state.page = 1;
+          state.selectedTeams = new Set();
         }),
 
       setFilters: (filters) =>
         set((state) => {
           state.filters = { ...state.filters, ...filters };
           state.page = 1;
+          state.selectedTeams = new Set();
         }),
 
       clearFilters: () =>
         set((state) => {
           state.filters = {};
           state.page = 1;
+          state.selectedTeams = new Set();
         }),
 
       setSort: (sort) =>

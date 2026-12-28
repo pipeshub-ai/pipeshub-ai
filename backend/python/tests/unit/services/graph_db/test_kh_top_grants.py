@@ -39,6 +39,16 @@ async def test_from_the_marks_the_walk_gets_the_asked_groups_and_those_of_no_gro
     assert await top.ids({10}) == ["a"]                # d is no grant of the viewer's (any more): never handed on
 
 
+async def test_a_grant_on_a_record_group_is_read_for_no_question_about_a_group() -> None:
+    """A record group is listed under the App or nowhere: a browse of a group, and an arrow, read neither its id nor its row (a viewer can hold thousands)."""
+    async def keys(sks: list[int]) -> dict[int, str]:
+        raise AssertionError(sks)
+    top = TopGrants(KhGrants(frozenset({"b", "e"})), {None: [2, 5]}, {5: "e"}, keys, on_groups=frozenset({2}))
+    assert await top.ids({20}) == ["e"] and await top.ids(()) == ["e"]
+    tx = _Tx()
+    assert await top.held(tx, "o", [70]) == {70} and tx.asked == [("o", [70], ["e"])]
+
+
 async def test_without_kg_every_grant_goes_to_the_walk_and_held_asks_with_every_grant() -> None:
     top, read = _top(None, {"b", "a"})
     assert top.groups == set() and await top.ids({10}) == ["a", "b"] and read == []
@@ -75,7 +85,8 @@ class _KgTx:
         return {"sks": [1], "grps": [None], "pars": [None]}
 
     async def fetch(self, sql: str, *args: Any) -> list[dict]:  # noqa: ANN401
-        return [{"sk": 1, "id": "a"}]
+        from app.services.graph_db.postgres.kg import listing as kgl
+        return [] if sql == kgl.ON_GROUPS else [{"sk": 1, "id": "a"}]
 
 
 async def _top_grants(monkeypatch: Any, linked: bool, granted: KhGrants | None = None) -> tuple[TopGrants, _KgTx]:  # noqa: ANN401

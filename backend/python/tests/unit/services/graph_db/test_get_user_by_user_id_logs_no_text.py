@@ -37,7 +37,7 @@ def _neo4j() -> Neo4jProvider:
 def _pg() -> IdentityMixin:
     p = object.__new__(IdentityMixin)
     p.logger = logging.getLogger(LOGGER)
-    p._one = AsyncMock(side_effect=ConnectionError(SENTINEL))
+    p._q = AsyncMock(side_effect=ConnectionError(SENTINEL))
     return p
 
 

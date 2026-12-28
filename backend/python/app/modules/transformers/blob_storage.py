@@ -30,6 +30,7 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.core.org_context import spawn_in_request
 from app.exceptions.storage_exceptions import (
     StorageRequestRejectedError,
     StoredRecordTooLargeError,
@@ -433,6 +434,24 @@ class _DecodedRecordCache:
 
 
 _DECODED_RECORDS = _DecodedRecordCache(_RECORD_CACHE_TTL_SECONDS)
+_DOWNLOADS: "dict[tuple, asyncio.Task[dict | None]]" = {}
+
+
+async def _one_download(key: tuple, download: "Callable[[], Any]") -> dict | None:
+    """The record of the download of ``key`` already running for another turn, else of ``download``: a record many turns
+    want at once (its cache entry just expired) is fetched once. A turn that ends does not stop it for the others."""
+    key = (id(asyncio.get_running_loop()), *key)
+    task = _DOWNLOADS.get(key)
+    if task is None:
+        task = _DOWNLOADS[key] = spawn_in_request(download())
+
+        def done(ended: "asyncio.Task[dict | None]") -> None:
+            _DOWNLOADS.pop(key, None)
+            if not ended.cancelled():
+                ended.exception()  # read here: every turn that waited may be gone
+
+        task.add_done_callback(done)
+    return await asyncio.shield(task)
 
 
 def _record_cache_key(org_id: str, virtual_record_id: str, lookup: dict) -> tuple | None:
@@ -601,6 +620,10 @@ async def _read_at_most(response: aiohttp.ClientResponse, max_bytes: int, docume
         if len(raw) > max_bytes:
             raise too_large
     return bytes(raw)
+
+
+# Marked as PipesHub's own content, so the storage service does not hold it to the limit for people's uploads.
+_OWN_CONTENT_UPLOAD = f"{Routes.STORAGE_UPLOAD.value}?content=own"
 
 
 def _storage_status_error(
@@ -1059,6 +1082,9 @@ class ReconciliationMetadataUnavailable(Exception):
 
 
 class BlobStorage(Transformer):
+    # The last storage token minted here: (secret, org, second) -> token (_get_auth_and_config).
+    _minted: tuple[tuple[str, str, int], str] | None = None
+
     def __init__(self,logger,config_service, graph_provider: IGraphDBProvider = None) -> None:
         self.logger = logger
         self.config_service = config_service
@@ -1179,7 +1205,12 @@ class BlobStorage(Transformer):
         if not scoped_jwt_secret:
             raise ValueError("Missing scoped JWT secret")
 
-        jwt_token = mint_service_token(scoped_jwt_secret, payload)
+        # The records of an answer are downloaded side by side. A token's times are whole seconds, so the tokens one
+        # second mints for an org are the same bytes: sign one.
+        minted_for = (scoped_jwt_secret, org_id, int(time.time()))
+        if self._minted is None or self._minted[0] != minted_for:
+            self._minted = (minted_for, mint_service_token(scoped_jwt_secret, payload))
+        jwt_token = self._minted[1]
         # Headers are rebuilt per call, never cached: inject_request_headers
         # stamps the caller's request id from a ContextVar.
         headers = inject_request_headers({"Authorization": f"Bearer {jwt_token}"})
@@ -1196,7 +1227,7 @@ class BlobStorage(Transformer):
         return headers, nodejs_endpoint, await self.storage_type()
 
     async def storage_type(self) -> str:
-        """The storage type downloads go through: ``local``, ``s3`` or ``azureBlob``."""
+        """The storage type downloads go through: ``local``, ``s3``, ``azureBlob`` or ``gcs``."""
         # A failed read must raise, not read as "local": an S3 org's upload sent that way is refused by S3.
         storage = await self.config_service.get_config(
             config_node_constants.STORAGE.value, use_cache=True, raise_on_error=True
@@ -1529,7 +1560,7 @@ class BlobStorage(Transformer):
         if total_download_duration_ms > 0:
             effective_speed_mbps = total_size_mb / (total_download_duration_ms / 1000)
 
-        self.logger.info(
+        self.logger.debug(
             "Parallel download complete: %.2f MB in %.0fms (%.2f MB/s, %d chunks)",
             total_size_mb, total_download_duration_ms, effective_speed_mbps, num_chunks
         )
@@ -1828,10 +1859,11 @@ class BlobStorage(Transformer):
     # Stored-write helpers
     # ------------------------------------------------------------------
 
-    async def _mapping_node(self, virtual_record_id: str) -> dict[str, Any] | None:
-        """The vrid's own (keyed) mapping node. A failed read raises: it must not read as "none"."""
+    async def _mapping_node(self, virtual_record_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        """The vrid's own (keyed) mapping node. With ``raise_on_error`` a failed read raises instead of reading as "none"."""
         return await self.graph_provider.get_document(
             virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+            **({"raise_on_error": True} if raise_on_error else {}),
         )
 
     @staticmethod
@@ -2691,7 +2723,7 @@ class BlobStorage(Transformer):
             file_size_bytes = len(json_data)
 
             if storage_type == "local":
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 create_headers = _with_idempotency_key(headers)
 
                 async def _attempt() -> str:
@@ -2812,7 +2844,7 @@ class BlobStorage(Transformer):
             # Single session for all HTTP steps in this upload (local: one POST; cloud: placeholder + signed URL + PUT).
             async with _borrowed_session() as session:
                 if storage_type == "local":
-                    upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                    upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                     create_headers = _with_idempotency_key(headers)
 
                     async def _attempt() -> tuple[str | None, int | None]:
@@ -3064,13 +3096,9 @@ class BlobStorage(Transformer):
                 collection_name,
                 {"virtualRecordId": virtual_record_id}
             ) or []
-            mapped = [node for node in nodes if self._mapped_document_id(node)]
-            if mapped:
-                newest = max(mapped, key=lambda node: node.get("updatedAt") or node.get("createdAt") or 0)
-                return self._shape_document_lookup(newest)
-            fallback = doc or (nodes[0] if nodes else None)
-            if fallback:
-                return self._shape_document_lookup(fallback)
+            node = self._current_mapping([doc, *nodes] if doc else nodes)
+            if node:
+                return self._shape_document_lookup(node)
             self.logger.debug("No document ID found for virtual record ID: %s", virtual_record_id)
             return None
         except Exception as e:
@@ -3083,6 +3111,14 @@ class BlobStorage(Transformer):
     @staticmethod
     def _mapped_document_id(doc: dict) -> str | None:
         return doc.get("record_doc_id") or doc.get("documentId")
+
+    @staticmethod
+    def _current_mapping(nodes: list[dict]) -> dict | None:
+        """Of one id's mapping nodes, the newest that names a document, else the first."""
+        mapped = [node for node in nodes if BlobStorage._mapped_document_id(node)]
+        if mapped:
+            return max(mapped, key=lambda node: node.get("updatedAt") or node.get("createdAt") or 0)
+        return nodes[0] if nodes else None
 
     @staticmethod
     def _shape_document_lookup(doc: dict) -> dict:
@@ -3148,10 +3184,10 @@ class BlobStorage(Transformer):
         ``virtualRecordId`` property instead matched nothing and fell through to
         the per-id path for every id, with an unindexed scan added on top.
 
-        Ids the batch does not return still fall back to the per-id path. Ids
-        with no mapping at all are absent from the result rather than
-        present-and-empty, so callers can tell the difference between "not
-        found" and "not looked up".
+        Ids the keyed batch misses are read once more, together, by the
+        ``virtualRecordId`` field, as the per-id path reads them. An id with no
+        mapping at all is present and empty (``{}``), so ``read_record`` does not
+        look it up again; an id that could not be read is absent.
 
         A failed read is logged and its ids left out, so a chat turn still
         answers. ``raise_on_error`` raises it instead, for callers that act on
@@ -3165,73 +3201,33 @@ class BlobStorage(Transformer):
             return {}
 
         collection_name = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
-        resolved: dict[str, dict] = {}
-        # Only when set: the chat path's provider calls stay exactly as they were.
-        strict = {"raise_on_error": True} if raise_on_error else {}
-
+        nodes_of: dict[str, list[dict]] = {vrid: [] for vrid in unique_ids}
         chunk_size = self.VIRTUAL_RECORD_LOOKUP_CHUNK_SIZE
-        for start in range(0, len(unique_ids), chunk_size):
-            chunk = unique_ids[start:start + chunk_size]
-            try:
-                nodes = await self.graph_provider.get_nodes_by_field_in(
-                    collection_name, "id", chunk, **strict
-                )
-            except Exception as e:
-                if raise_on_error:
-                    raise
-                # Degrade to the per-id path for this chunk rather than failing the turn.
-                self.logger.warning("Batch virtual-record lookup failed, falling back: %s", _error_text(e))
-                nodes = []
-
-            for node in nodes or []:
-                vrid = node.get("id") or node.get("_key") or node.get("virtualRecordId")
-                if vrid and vrid not in resolved:
-                    resolved[vrid] = self._shape_document_lookup(node)
-
-        # Opt-in only. The mapping node's key IS the virtual record id, so the
-        # keyed batch above finds every mapping this release writes; the field
-        # only adds nodes older releases keyed f"{vrid}_{documentId}". Each id
-        # the batch missed (a deleted or missing mapping is normal) costs one
-        # more query here, so it stays off unless a deployment still holds them.
-        missing = [vrid for vrid in unique_ids if vrid not in resolved]
-        if missing and os.getenv("PIPESHUB_VRID_FIELD_LOOKUP", "").lower() in ("1", "true", "yes"):
-            for start in range(0, len(missing), chunk_size):
-                chunk = missing[start:start + chunk_size]
+        # The key first; the field then finds the nodes older releases keyed f"{vrid}_{documentId}".
+        for field in ("id", "virtualRecordId"):
+            wanted = [vrid for vrid, nodes in nodes_of.items() if not any(map(self._mapped_document_id, nodes))]
+            for start in range(0, len(wanted), chunk_size):
+                chunk = wanted[start:start + chunk_size]
                 try:
                     nodes = await self.graph_provider.get_nodes_by_field_in(
-                        collection_name, "virtualRecordId", chunk
+                        collection_name, field, chunk, raise_on_error=True
                     )
                 except Exception as e:
-                    self.logger.warning(
-                        "Batch virtual-record lookup by field failed, falling back: %s", _error_text(e)
-                    )
+                    if raise_on_error:
+                        raise
+                    self.logger.warning("Batch virtual-record lookup failed, its ids are read one by one: %s", _error_text(e))
+                    for vrid in chunk:
+                        del nodes_of[vrid]
                     continue
                 for node in nodes or []:
-                    vrid = node.get("virtualRecordId")
-                    if vrid and vrid not in resolved:
-                        resolved[vrid] = self._shape_document_lookup(node)
-            missing = [vrid for vrid in unique_ids if vrid not in resolved]
+                    vrid = node.get("id") or node.get("_key") if field == "id" else node.get("virtualRecordId")
+                    if vrid in nodes_of:
+                        nodes_of[vrid].append(node)
 
-        if missing:
-            fallbacks = await asyncio.gather(
-                *[
-                    self.graph_provider.get_document(vrid, collection_name, **strict)
-                    for vrid in missing
-                ],
-                return_exceptions=True,
-            )
-            for vrid, doc in zip(missing, fallbacks):
-                if isinstance(doc, Exception):
-                    if raise_on_error:
-                        raise doc
-                    self.logger.warning(
-                        "Virtual-record mapping fallback failed for %s: %s", vrid, str(doc)
-                    )
-                    continue
-                if doc:
-                    resolved[vrid] = self._shape_document_lookup(doc)
-
-        return resolved
+        return {
+            vrid: self._shape_document_lookup(node) if (node := self._current_mapping(nodes)) else {}
+            for vrid, nodes in nodes_of.items()
+        }
 
     async def read_stored_prefix(
         self, virtual_record_id: str, org_id: str, max_bytes: int
@@ -3333,25 +3329,33 @@ class BlobStorage(Transformer):
         cache_key = _record_cache_key(org_id, virtual_record_id, lookup_result) if max_bytes else None
         if cache_key is not None and record_cache_in_redis():
             return await self._record_via_redis(cache_key, virtual_record_id, org_id, lookup_result, head_only=head_only)
-        # A whole record serves a head_only call too; a head is never cached as a record.
-        if cache_key is not None and (cached := _DECODED_RECORDS.get(cache_key)) is not None:
+        # A whole record serves a head_only call too; a head has a key of its own, so it is never handed out as a record.
+        entry_key = (*cache_key, "head") if cache_key is not None and head_only else cache_key
+        if cache_key is not None and (
+            (cached := _DECODED_RECORDS.get(cache_key)) is not None
+            or (head_only and (cached := _DECODED_RECORDS.get(entry_key)) is not None)
+        ):
             return dict(cached)
         document_id = lookup_result.get("record_doc_id")
         if not document_id:
             return await self._download_record(
                 virtual_record_id, org_id, lookup_result, relookup=relookup, head_only=head_only
             )
-        sizing: dict = {}
+
+        async def download() -> dict | None:
+            sizing: dict = {}
+            record = await self._download_record(
+                virtual_record_id, org_id, lookup_result, relookup=relookup, head_only=head_only, sizing=sizing,
+            )
+            if entry_key is not None and isinstance(record, dict) and sizing.get("bytes"):
+                _DECODED_RECORDS.put(entry_key, record, sizing["bytes"] * _DECODED_BYTES_PER_JSON_BYTE, max_bytes)
+            return record
+
         record = await memo(
             # The cache key carries the mapping's version, so a rewrite in this turn is read anew.
             ("stored_record", *(cache_key or (org_id, virtual_record_id, document_id)), head_only, relookup),
-            lambda: self._download_record(
-                virtual_record_id, org_id, lookup_result, relookup=relookup, head_only=head_only, sizing=sizing,
-            ),
+            download if entry_key is None else lambda: _one_download((*entry_key, relookup), download),
         )
-        # Only the caller whose download ran knows its size; the others skip the put.
-        if cache_key is not None and not head_only and isinstance(record, dict) and sizing.get("bytes"):
-            _DECODED_RECORDS.put(cache_key, record, sizing["bytes"] * _DECODED_BYTES_PER_JSON_BYTE, max_bytes)
         return dict(record) if isinstance(record, dict) else record
 
     async def _record_via_redis(
@@ -3472,15 +3476,20 @@ class BlobStorage(Transformer):
 
         None means the caller re-raises the original error: an S3 403 can also be
         an expired or skewed signature, and a 404 on the mapped document is real.
+        A lookup that failed after a 404 raises StorageLookupUnavailableError: the
+        document may have been replaced, so the 404 does not show it is gone.
         """
         try:
             fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
         except Exception as e:
+            platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
+            if trigger == "not_found":
+                # Every caller reads StorageDocumentNotFoundError as "no content"; an outage must not pass for that.
+                raise StorageLookupUnavailableError("the record's document mapping could not be re-read after a 404") from e
             self.logger.warning(
                 "Re-lookup of virtual_record_id %s after a failed read failed: %s",
                 virtual_record_id, _error_text(e),
             )
-            platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
             return None
         fresh_id = (fresh or {}).get("record_doc_id")
         if not fresh_id:
@@ -3541,7 +3550,7 @@ class BlobStorage(Transformer):
             body_bytes: list[Any] = []
             keep_raw = sizing is not None and bool(sizing.get("keep_raw"))
             plain_decode = decode
-            if sizing is not None and (not head_only or keep_raw):
+            if sizing is not None:
                 inner = decode
 
                 @functools.wraps(inner)
@@ -3558,7 +3567,8 @@ class BlobStorage(Transformer):
                 if sizing is not None and not data.get("isCompressed") and body_bytes:
                     # Only inline JSON: its body length is what decoding cost.
                     body = body_bytes[-1]
-                    sizing["bytes"] = len(body) if keep_raw else body
+                    # A head is charged what it holds, not the body it was cut from.
+                    sizing["bytes"] = len(body) if keep_raw else len(_json_utf8_bytes(record)) if head_only else body
                     if keep_raw:
                         sizing["raw"] = body
                 self.logger.debug(
@@ -3675,7 +3685,7 @@ class BlobStorage(Transformer):
         self, org_id: str, record_id: str, virtual_record_id: str, metadata_dict: dict,
         document_path: str | None = None,
         *, connector_id: str | None = None, record_group_id: str | None = None,
-        create_if_missing: bool = True,
+        create_if_missing: bool = True, require_mapping: bool = False,
     ) -> str | None:
         """
         On first call, creates a new document. On subsequent calls, overrides in place.
@@ -3695,6 +3705,10 @@ class BlobStorage(Transformer):
                 at a guessed path (no document means no stale state to reset).
                 Raises StorageLookupUnavailableError when the existing one could
                 not be updated, so the caller retries.
+            require_mapping: True when the record's mapping must already exist
+                (the run that saves wrote it): with none, nothing is saved and
+                None is returned, and no mapping is created, so a save racing the
+                record's delete does not bring back what the delete removed.
 
         Returns:
             str | None: metadata document_id if successful
@@ -3708,8 +3722,12 @@ class BlobStorage(Transformer):
                 # As for the record document: a failed lookup must not create a
                 # second metadata document beside the unreferenced first one.
                 doc = await self.graph_provider.get_document(
-                    virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+                    virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+                    # A failed read is not "no mapping": the save would be skipped and COMPLETED written without it.
+                    **({"raise_on_error": True} if require_mapping else {}),
                 )
+                if doc is None and require_mapping:
+                    return None
                 if doc and doc.get("record_metadata_doc_id"):
                     existing_metadata_doc_id = doc["record_metadata_doc_id"]
                 else:
@@ -3770,7 +3788,15 @@ class BlobStorage(Transformer):
                 )
 
             if metadata_document_id and self.graph_provider:
-                await self._map_reconciliation_document(org_id, virtual_record_id, metadata_document_id)
+                mapped = await self._map_reconciliation_document(
+                    org_id, virtual_record_id, metadata_document_id, create_mapping=not require_mapping,
+                )
+                if not mapped:
+                    # The record was deleted while this save ran: no mapping leads a sweep to what it uploaded, so
+                    # that goes now.
+                    for stranded in {metadata_document_id, replaced_metadata_doc_id} - {None}:
+                        await self._delete_replaced_document(org_id, stranded, virtual_record_id)
+                    return None
                 self.logger.debug(
                     "Stored metadata mapping: %s -> record_metadata_doc_id=%s",
                     virtual_record_id, metadata_document_id
@@ -3787,8 +3813,8 @@ class BlobStorage(Transformer):
             raise e
 
     async def _map_reconciliation_document(
-        self, org_id: str, virtual_record_id: str, metadata_document_id: str
-    ) -> None:
+        self, org_id: str, virtual_record_id: str, metadata_document_id: str, *, create_mapping: bool = True,
+    ) -> bool:
         """Name the metadata document on the mapping.
 
         When the mapping already names a stored document, this is a compare-and-set on
@@ -3805,7 +3831,8 @@ class BlobStorage(Transformer):
         collection = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         node: dict[str, Any] | None = None
         for _ in (1, 2):
-            node = await self._mapping_node(virtual_record_id)
+            # Where a missing mapping means "deleted, save nothing", a failed read must not look like one.
+            node = await self._mapping_node(virtual_record_id, raise_on_error=not create_mapping)
             document_id = (node or {}).get("documentId")
             if not document_id:
                 break
@@ -3823,21 +3850,23 @@ class BlobStorage(Transformer):
             if await self.graph_provider.update_node_fields_if_match(
                 virtual_record_id, collection, updates, expected,
             ):
-                return
+                return True
         fields: dict[str, Any] = {
             "record_metadata_doc_id": metadata_document_id,
             "updatedAt": get_epoch_timestamp_in_ms(),
         }
+        if node is None and not create_mapping:
+            return False
         if node is None and await self.graph_provider.create_node_if_absent(
             virtual_record_id, collection,
             {"id": virtual_record_id, "orgId": org_id, "virtualRecordId": virtual_record_id, **fields},
         ):
-            return
+            return True
         updates, expected = _with_missing_org(node, org_id, fields, {})
         if expected and await self.graph_provider.update_node_fields_if_match(
             virtual_record_id, collection, updates, expected,
         ):
-            return
+            return True
         # The row names its org (or another writer named it since the read): the fields alone.
         if not await self.graph_provider.batch_update_nodes(
             [{"_key": virtual_record_id, **fields}], collection,
@@ -3846,6 +3875,7 @@ class BlobStorage(Transformer):
                 f"mapping for {virtual_record_id} disappeared before metadata document "
                 f"{metadata_document_id} was named on it"
             )
+        return True
 
     async def _update_metadata_buffer(
         self,
@@ -3862,7 +3892,7 @@ class BlobStorage(Transformer):
             file_size_bytes = len(json_bytes)
 
             buffer_url = f"{nodejs_endpoint}{Routes.STORAGE_BUFFER.value.format(documentId=document_id)}"
-            self.logger.info("Overriding metadata buffer for document: %s", document_id)
+            self.logger.debug("Overriding metadata buffer for document: %s", document_id)
 
             session = get_shared_session()
             form_data = aiohttp.FormData()
@@ -3879,7 +3909,7 @@ class BlobStorage(Transformer):
                         resp.status, f"Failed to update metadata buffer: {resp.status} {error_text[:200]}"
                     )
 
-            self.logger.info("Successfully overrode metadata buffer for document: %s", document_id)
+            self.logger.debug("Successfully overrode metadata buffer for document: %s", document_id)
             return document_id, file_size_bytes
 
         except StorageDocumentNotFoundError:
@@ -3900,7 +3930,7 @@ class BlobStorage(Transformer):
             effective_path = document_path or f"records/{virtual_record_id}"
 
             if storage_type == "local":
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 create_headers = _with_idempotency_key(headers)
 
                 async def _attempt() -> str:
@@ -4030,7 +4060,7 @@ class BlobStorage(Transformer):
                     if custom_metadata:
                         _add_custom_metadata_to_form(form_data, custom_metadata)
 
-                    upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                    upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                     async with session.post(upload_url, data=form_data, headers=headers) as response:
                         if response.status != HttpStatusCode.SUCCESS.value:
                             try:
@@ -4146,7 +4176,8 @@ class BlobStorage(Transformer):
         depends on.
 
         Returns dict with ``documentId``, ``fileName`` and, on cloud storage,
-        ``signedUrl``.
+        ``signedUrl``; on local storage, which keeps the first version under an
+        index of its own at once, that index as ``storageVersion``.
         """
         import os as _os
 
@@ -4165,7 +4196,7 @@ class BlobStorage(Transformer):
                 form_data.add_field("documentPath", document_path)
                 form_data.add_field("isVersionedFile", "true")
 
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 async with session.post(upload_url, data=form_data, headers=headers) as response:
                     if response.status != HttpStatusCode.SUCCESS.value:
                         error_text = (await response.text())[:500]
@@ -4184,7 +4215,11 @@ class BlobStorage(Transformer):
                     if not document_id:
                         raise Exception("No document ID in local upload response")
 
-                return {"documentId": document_id, "fileName": file_name}
+                stored = response_data.get("versionHistory") or []
+                return {
+                    "documentId": document_id, "fileName": file_name,
+                    "storageVersion": stored[-1].get("version") if stored else None,
+                }
         else:
             placeholder_data = {
                 "documentName": doc_name_no_ext,
@@ -4294,6 +4329,12 @@ class BlobStorage(Transformer):
         public_base_url = await self._get_public_download_base_url()
         version_query = f"?version={version}" if version is not None else ""
         return f"{public_base_url}{Routes.KB_STREAM_RECORD.value.format(recordId=record_id)}{version_query}"
+
+    async def get_record_page_url(self, record_id: str) -> str:
+        """Link to the record's page in the app, for a person to open: the page reads the record with the viewer's
+        own sign-in, so it shows only to people with access, and offers the download. The stream route above needs a
+        bearer header, which a link a person clicks never sends."""
+        return f"{await self._get_public_download_base_url()}/record/{record_id}"
 
     async def read_binary_from_storage(
         self,
@@ -4477,6 +4518,14 @@ class BlobStorage(Transformer):
                 )
             return int((await response.json()).get("purged", 0))
 
+    async def read_stored_version(self, org_id: str, document_id: str, version: int) -> bytes:
+        """The raw bytes `versionHistory[version]` of an artifact's document holds."""
+        from app.agents.actions.util.blob_staging import fetch_blob_bytes
+
+        return await fetch_blob_bytes(
+            org_id=org_id, config_service=self.config_service, storage_document_id=document_id, version=version,
+        )
+
     async def get_document_version_history(self, org_id: str, document_id: str) -> list[dict]:
         """Fetch the authoritative ``versionHistory`` array for `document_id`
         straight from the storage document (``GET /internal/{documentId}``).
@@ -4526,7 +4575,7 @@ class BlobStorage(Transformer):
                     virtual_record_id, collection_name
                 )
                 if not doc or not doc.get("record_metadata_doc_id"):
-                    self.logger.info("No metadata document found for virtual_record_id: %s", virtual_record_id)
+                    self.logger.debug("No metadata document found for virtual_record_id: %s", virtual_record_id)
                     return None
                 metadata_document_id = doc["record_metadata_doc_id"]
             except Exception as e:

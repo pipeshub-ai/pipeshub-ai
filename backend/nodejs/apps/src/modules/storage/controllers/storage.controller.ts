@@ -28,6 +28,7 @@ import {
   LocalStorageConfig,
   S3StorageConfig,
 } from '../config/storage.config';
+import { aloneAmongProcesses } from '../../../libs/services/api-processes';
 import { Logger } from '../../../libs/services/logger.service';
 import { isClientSafeError } from '../../../libs/errors/reader-friendly';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
@@ -132,8 +133,8 @@ import {
 
 const TREE_MOVE_WRITE_BATCH = 1000;
 
-// Per-org locks for local storage, held only within this process: enough,
-// since only one Node process uses a local mount (Compose).
+// Per-org locks for local storage within this process; withLocalStorageLock
+// adds the container's other API processes. Replicas are not covered.
 const treeMoveLocks = new Map<string, Mutex>();
 function treeMoveLock(orgId: string): Mutex {
   let lock = treeMoveLocks.get(orgId);
@@ -279,9 +280,10 @@ export class StorageController {
       defaultConfig.endpoint,
     );
 
-    // The user-facing config route answers {} so storage secrets never reach a
-    // browser, and every caller shares what is cached here. A user's request
-    // therefore reads the internal route too, with a storage token for its org.
+    // The user-facing config route masks every credential (and renames the fields
+    // for the settings form), and every caller shares what is cached here. A
+    // user's request therefore reads the internal route too, with a storage token
+    // for its org: never point this cache at the user-facing route.
     const token =
       'user' in req && req.user
         ? scopedStorageServiceJwtGenerator(
@@ -2154,15 +2156,11 @@ export class StorageController {
         scope,
         this.logger,
       );
-
-      this.logger.info('Deleted storage documents for a connector', {
-        connector_id: connectorId,
-        deleted,
-      });
-
-      res.status(HTTP_STATUS.OK).json({
-        deleted,
-      });
+      if (deleted === null) {
+        res.status(HTTP_STATUS.ACCEPTED).json({ running: true });
+        return;
+      }
+      res.status(HTTP_STATUS.OK).json({ deleted });
     } catch (error) {
       next(error);
     }
@@ -2184,22 +2182,21 @@ export class StorageController {
         typeof req.query.after === 'string' ? req.query.after : undefined;
       const limit = Number(req.query.limit ?? CONNECTOR_VRID_PAGE_DEFAULT);
       const { scope } = connectorStorageScope(orgId, connectorId);
-      const docs = await getDocumentRepository().pageByConnector(
-        orgId,
-        scope,
-        after,
-        limit,
-      );
+      const { rows, next: cursor } =
+        await getDocumentRepository().pageByConnector(
+          orgId,
+          scope,
+          after,
+          limit,
+        );
       const ids = new Set<string>();
-      for (const doc of docs) {
+      for (const doc of rows) {
         const vrid = virtualRecordIdOf(orgId, doc);
         if (vrid !== null) ids.add(vrid);
       }
-      const last = docs[docs.length - 1];
-      res.status(HTTP_STATUS.OK).json({
-        virtualRecordIds: [...ids],
-        next: docs.length === limit && last !== undefined ? last._id : null,
-      });
+      res
+        .status(HTTP_STATUS.OK)
+        .json({ virtualRecordIds: [...ids], next: cursor });
     } catch (error) {
       next(error);
     }
@@ -2226,16 +2223,16 @@ export class StorageController {
           ? getFullDocumentPath(orgId, req.query.path)
           : undefined;
       const { scope } = connectorStorageScope(orgId, connectorId);
-      const docs = await getDocumentRepository().pageConnectorDocuments(
-        orgId,
-        scope,
-        after,
-        limit,
-        folder,
-      );
-      const last = docs[docs.length - 1];
+      const { rows, next: cursor } =
+        await getDocumentRepository().pageConnectorDocuments(
+          orgId,
+          scope,
+          after,
+          limit,
+          folder,
+        );
       res.status(HTTP_STATUS.OK).json({
-        documents: docs.map((doc) => ({
+        documents: rows.map((doc) => ({
           documentId: doc._id,
           documentName: doc.documentName ?? null,
           documentPath: doc.documentPath ?? null,
@@ -2246,7 +2243,7 @@ export class StorageController {
               .map((m) => [m.key, m.value]),
           ),
         })),
-        next: docs.length === limit && last !== undefined ? last._id : null,
+        next: cursor,
       });
     } catch (error) {
       next(error);
@@ -2354,7 +2351,9 @@ export class StorageController {
     if ((await this.getConfiguredStorageType(req)) !== 'local') {
       return fn();
     }
-    return treeMoveLock(orgId).runExclusive(fn);
+    return treeMoveLock(orgId).runExclusive(() =>
+      aloneAmongProcesses(orgId, fn),
+    );
   }
 
   async moveTree(
@@ -2847,6 +2846,8 @@ export class StorageController {
       set['local.localPath'] = liveUrl;
     } else if (storageType === StorageVendor.AzureBlob) {
       set['azureBlob.url'] = liveUrl;
+    } else if (storageType === (StorageVendor.Gcs as string)) {
+      set['gcs.url'] = liveUrl;
     } else {
       set['s3.url'] = liveUrl;
     }
@@ -2869,6 +2870,9 @@ export class StorageController {
             ...v,
             azureBlob: { ...(v.azureBlob ?? {}), url: versionUrl },
           };
+        }
+        if (storageType === (StorageVendor.Gcs as string)) {
+          return { ...v, gcs: { ...(v.gcs ?? {}), url: versionUrl } };
         }
         return { ...v, s3: { ...(v.s3 ?? {}), url: versionUrl } };
       });
@@ -3366,7 +3370,7 @@ export class StorageController {
           initiatedByUserId,
           createdAt: Date.now(),
         });
-        const storageUrl: Pick<Document, 's3' | 'azureBlob'> = {};
+        const storageUrl: Pick<Document, 's3' | 'azureBlob' | 'gcs'> = {};
         if (storageType === StorageVendor.S3 && currentResponse?.data) {
           storageUrl.s3 = { url: currentResponse.data };
         } else if (
@@ -3374,6 +3378,8 @@ export class StorageController {
           currentResponse?.data
         ) {
           storageUrl.azureBlob = { url: currentResponse.data };
+        } else if (storageType === StorageVendor.Gcs && currentResponse.data) {
+          storageUrl.gcs = { url: currentResponse.data };
         }
 
         // Single save at the end
@@ -3603,13 +3609,17 @@ export class StorageController {
         throw new BadRequestError(`Invalid storage type: ${storageVendor}`);
       }
 
-      const storageUrl: Pick<Document, 's3' | 'azureBlob'> = {};
+      const storageUrl: Pick<Document, 's3' | 'azureBlob' | 'gcs'> = {};
       if (storageVendor === StorageVendor.S3) {
         storageUrl.s3 = {
           url: getBaseUrl(url) as string,
         };
       } else if (storageVendor === StorageVendor.AzureBlob) {
         storageUrl.azureBlob = {
+          url: getBaseUrl(url) as string,
+        };
+      } else if (storageVendor === StorageVendor.Gcs) {
+        storageUrl.gcs = {
           url: getBaseUrl(url) as string,
         };
       }

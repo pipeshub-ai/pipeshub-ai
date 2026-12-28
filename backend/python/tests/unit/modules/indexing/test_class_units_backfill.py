@@ -141,6 +141,7 @@ def _embedded(vs) -> list:
 async def _run(graph, vs, blobs, config, **kwargs) -> backfill.BackfillCounts | None:
     return await backfill.backfill_class_units(graph_provider=graph, vector_store=vs, blob_store=blobs,
                                                config_service=config, logger=SimpleNamespace(
+                                                   debug=lambda *a, **k: None,
                                                    info=lambda *a, **k: None, warning=lambda *a, **k: None),
                                                org_ids=kwargs.pop("org_ids", None) or graph.org_ids(),
                                                pause_seconds=0, **kwargs)
@@ -395,7 +396,7 @@ class AnyCode:
         return [{"_key": k} for k in self.keys][:limit]
 
 
-_LOG = SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
+_LOG = SimpleNamespace(debug=lambda *a, **k: None, info=lambda *a, **k: None, warning=lambda *a, **k: None)
 
 
 async def test_a_deployment_with_no_code_yet_is_marked_done_switch_or_not(monkeypatch) -> None:

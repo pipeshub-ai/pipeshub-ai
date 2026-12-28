@@ -18,6 +18,7 @@ from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.util.live_record import (
     LiveCitations,
     live_file_record,
+    revision_if_unchanged,
     toolset_instance_of,
 )
 from app.agents.actions.util.parse_file import FileContentParser
@@ -562,16 +563,25 @@ class SharePoint:
                 data = response.data or {}
                 sites = data.get("sites") or data.get("value") or []
                 page_size = min(top or 10, 50)
+                more_available = data.get("more_results_available")
+                # Graph can report more results even when the offset cannot advance.
+                consumed = int(data.get("raw_count") or len(sites))
+                has_more = consumed > 0 and (
+                    bool(more_available)
+                    if more_available is not None
+                    else len(sites) == page_size
+                )
+                next_skip = (skip or 0) + consumed
                 return True, json.dumps({
                     "sites": sites,
                     "results": sites,
                     "value": sites,
                     "count": len(sites),
-                    "has_more": len(sites) == page_size,
-                    "next_skip": (skip or 0) + len(sites),
+                    "has_more": has_more,
+                    "next_skip": next_skip,
                     "pagination_hint": (
-                        f"To get the next page, use skip={((skip or 0) + len(sites))} with top={page_size}"
-                        if len(sites) == page_size else "All available results returned"
+                        f"To get the next page, use skip={next_skip} with top={page_size}"
+                        if has_more else "All available results returned"
                     ),
                     "usage_hint": (
                         "Each site includes 'id' field (site_id) which can be used with get_pages(site_id=...) "
@@ -762,17 +772,26 @@ class SharePoint:
                 data = response.data or {}
                 pages = data.get("pages") or []
                 page_size = min(top or 10, 50)
+                more_available = data.get("more_results_available")
+                # Graph can report more results even when the offset cannot advance.
+                consumed = int(data.get("raw_count") or len(pages))
+                has_more = consumed > 0 and (
+                    bool(more_available)
+                    if more_available is not None
+                    else len(pages) == page_size
+                )
+                next_skip = (skip or 0) + consumed
                 logger.info(f"search_pages found {len(pages)} pages")
                 return True, json.dumps({
                     "pages": pages,
                     "results": pages,
                     "value": pages,
                     "count": len(pages),
-                    "has_more": len(pages) == page_size,
-                    "next_skip": (skip or 0) + len(pages),
+                    "has_more": has_more,
+                    "next_skip": next_skip,
                     "pagination_hint": (
-                        f"To get the next page, use skip={((skip or 0) + len(pages))} with top={page_size}"
-                        if len(pages) == page_size else "All available results returned"
+                        f"To get the next page, use skip={next_skip} with top={page_size}"
+                        if has_more else "All available results returned"
                     ),
                     "usage_hint": (
                         "Each result includes page_id, site_id, title, web_url, and basic metadata. "
@@ -1183,6 +1202,12 @@ class SharePoint:
                     "name": file_name,
                 })
 
+            async def etag_now() -> object:
+                after = await self.client.get_drive_item_metadata(
+                    site_id=site_id, drive_id=drive_id, item_id=item_id,
+                )
+                return (after.data or {}).get("eTag") if after.success else None
+
             # 4. Download raw bytes.
             resp = await self.client.get_drive_item_content(
                 site_id=site_id, drive_id=drive_id, item_id=item_id,
@@ -1217,6 +1242,8 @@ class SharePoint:
                 record_name=file_name,
                 mime_type=mime_type,
                 extension=ext,
+                # What the SharePoint connector stores as the record's revision.
+                revision=await revision_if_unchanged(raw_meta.get("eTag"), etag_now),
             )
 
             # 7. Parse via shared async parser.

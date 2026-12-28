@@ -70,8 +70,9 @@ test.describe('Ask about an uploaded document', () => {
       timeout: 15_000,
     });
 
+    const opened = page.waitForEvent('popup');
     await citations.getByRole('button', { name: /Open in Collections/ }).first().click();
-    await expect(page, 'the citation should open the collection holding the document').toHaveURL(
+    await expect(await opened, 'the citation should open the collection holding the document in a new tab').toHaveURL(
       new RegExp(`nodeId=${kbId}`),
       { timeout: 20_000 },
     );

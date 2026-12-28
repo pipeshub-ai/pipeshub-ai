@@ -5,6 +5,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Flex, Select, Switch, Tabs, Text, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import {
   ConfirmationDialog,
@@ -22,10 +24,11 @@ import { useWorkspaceDrawerNestedModalHost } from '../../../components/workspace
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-flags-store';
 import { SkillFileUpload } from '@/config';
 import { useSkillsStore } from '../store';
 import { SkillsApi, isSkillConflictError, skillInUseOf, stagedFileRefusal, type StagedSkillFile } from '../api';
-import { MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE } from '../types';
+import { MAX_SKILL_DESCRIPTION_LENGTH, MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE } from '../types';
 import type {
   EditorTab,
   Skill,
@@ -40,6 +43,8 @@ import { MarkdownEditor } from './markdown-editor';
 import { SkillCommandTab, commandProblem } from './skill-command-tab';
 import { useCommandCatalog } from '@/chat/commands';
 import { formatSize } from '@/lib/utils/formatters';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
+import { appLocale } from '@/lib/utils/app-locale';
 
 const EMPTY_SKILL: Skill = {
   name: '',
@@ -160,6 +165,7 @@ const sizeLabel = (bytes: number): string => (bytes === 0 ? '0 B' : formatSize(b
 
 export function SkillEditorPanel() {
   const { t } = useTranslation();
+  const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
   const { editorOpen, editingSkillName, editorTab, editorPrefill, closeEditor, setEditorTab, setSkills } = useSkillsStore();
   const isEditMode = !!editingSkillName;
 
@@ -170,7 +176,7 @@ export function SkillEditorPanel() {
   const [savedCommand, setSavedCommand] = useState<string | null>(null);
   // Files added while the skill is being created, sent with Create.
   const [staged, setStaged] = useState<StagedFile[]>([]);
-  // A required field says it is empty only once the author has left it.
+  // A required field says it is empty only once the author has typed in it: clicking past it (to a tab) says nothing.
   const [touched, setTouched] = useState<{ name?: boolean; description?: boolean }>({});
   // The share of a create with files sent so far, shown on the Create button.
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -422,20 +428,18 @@ export function SkillEditorPanel() {
       hideFooter={isReadOnly}
       primaryLabel={progressText(1) ?? (isEditMode ? t('action.save') : t('action.create'))}
       secondaryLabel={t('action.cancel')}
-      primaryDisabled={!isValid}
+      // Editing: nothing to save until something changed.
+      primaryDisabled={!isValid || (isEditMode && !dirty)}
       primaryLoading={saving}
       onPrimaryClick={handleSave}
       onSecondaryClick={requestClose}
-      trapFocus
     >
       {/* Said by a screen reader every tenth of the way, not on each progress event. */}
       <VisuallyHidden>
         <span role="status" aria-live="polite" data-testid="skill-save-progress">{progressText(10) ?? ''}</span>
       </VisuallyHidden>
       {loading ? (
-        <Flex align="center" justify="center" style={{ height: 200 }}>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.loading')}</Text>
-        </Flex>
+        <FormFieldsSkeleton fields={3} label={t('workspace.skills.loading')} />
       ) : (
         <Flex ref={formRef} direction="column" gap="4" style={{ height: '100%', minHeight: 0 }}>
           {isReadOnly && (
@@ -464,22 +468,38 @@ export function SkillEditorPanel() {
                 size="2"
                 placeholder={t('workspace.skills.form.namePlaceholder')}
                 value={name}
-                onChange={(e) => setName(e.target.value.trim())}
-                onBlur={() => setTouched((f) => ({ ...f, name: true }))}
+                onChange={(e) => {
+                  setName(e.target.value.trim());
+                  setTouched((f) => ({ ...f, name: true }));
+                }}
               />
             </FormField>
           )}
 
-          <FormField label={t('workspace.skills.form.description')} required error={descriptionError}>
+          <FormField
+            label={t('workspace.skills.form.description')}
+            required={!isReadOnly}
+            error={descriptionError}
+            // Near the cap the box would just stop taking text: the count says why.
+            description={
+              !isReadOnly && skill.description.length >= MAX_SKILL_DESCRIPTION_LENGTH - 100
+                ? `${skill.description.length} / ${MAX_SKILL_DESCRIPTION_LENGTH}`
+                : undefined
+            }
+          >
             <FormFieldTextArea
               size="2"
               rows={2}
               placeholder={t('workspace.skills.form.descriptionPlaceholder')}
               value={skill.description}
-              onChange={(e) => setSkill((s) => ({ ...s, description: e.target.value }))}
-              onBlur={() => setTouched((f) => ({ ...f, description: true }))}
+              maxLength={MAX_SKILL_DESCRIPTION_LENGTH}
+              onChange={(e) => {
+                setSkill((s) => ({ ...s, description: e.target.value }));
+                setTouched((f) => ({ ...f, description: true }));
+              }}
               disabled={isReadOnly}
-              style={{ resize: 'vertical' }}
+              // Dragged taller it would push the instructions editor out of the panel.
+              style={{ resize: isReadOnly ? 'none' : 'vertical', maxHeight: 200 }}
             />
           </FormField>
 
@@ -488,12 +508,15 @@ export function SkillEditorPanel() {
             onValueChange={(v) => setEditorTab(v as EditorTab)}
             style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}
           >
-            <Tabs.List style={TAB_LIST_STYLE}>
+            <AnimatedTabsList style={TAB_LIST_STYLE}>
               <Tabs.Trigger value="content">
                 {t('workspace.skills.tabs.content')}
                 {!skill.body.trim() && <Text as="span" style={{ color: 'var(--red-a11)', marginLeft: 2 }}>*</Text>}
               </Tabs.Trigger>
-              <Tabs.Trigger value="command">{t('workspace.skills.tabs.command')}</Tabs.Trigger>
+              {/* Chat has commands only with the harness; a skill that is one already can still be switched back. */}
+              {(harnessOn || skill.invocation.user) && (
+                <Tabs.Trigger value="command">{t('workspace.skills.tabs.command')}</Tabs.Trigger>
+              )}
               <Tabs.Trigger value="metadata">{t('workspace.skills.tabs.metadata')}</Tabs.Trigger>
               <Tabs.Trigger value="resources">
                 {!isEditMode && staged.length > 0
@@ -502,7 +525,7 @@ export function SkillEditorPanel() {
               </Tabs.Trigger>
               {/* A new skill has no history yet. */}
               {isEditMode && <Tabs.Trigger value="versions">{t('workspace.skills.tabs.versions')}</Tabs.Trigger>}
-            </Tabs.List>
+            </AnimatedTabsList>
 
             <Tabs.Content
               value="content"
@@ -662,9 +685,11 @@ function MetadataTab({
   const { t } = useTranslation();
   return (
     <Flex direction="column" gap="4">
+      {/* Said once for the tab, not "(optional)" on each of its seven fields. */}
+      {!readOnly && <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.editorPanel.metadataHint')}</Text>}
       <Flex gap="3">
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <FormField label={t('workspace.skills.form.category')} optional>
+          <FormField label={t('workspace.skills.form.category')}>
             <FormFieldTextField
               size="2"
               value={skill.category ?? ''}
@@ -674,7 +699,7 @@ function MetadataTab({
           </FormField>
         </Box>
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <FormField label={t('workspace.skills.form.subcategory')} optional>
+          <FormField label={t('workspace.skills.form.subcategory')}>
             <FormFieldTextField
               size="2"
               value={skill.subcategory ?? ''}
@@ -685,7 +710,7 @@ function MetadataTab({
         </Box>
       </Flex>
 
-      <FormField label={t('workspace.skills.form.tags')} optional>
+      <FormField label={t('workspace.skills.form.tags')}>
         <TagInput
           tags={toTagItems(skill.tags)}
           onTagsChange={readOnly ? undefined : (items) => setSkill((s) => ({ ...s, tags: fromTagItems(items) }))}
@@ -695,7 +720,7 @@ function MetadataTab({
         />
       </FormField>
 
-      <FormField label={t('workspace.skills.form.related')} optional>
+      <FormField label={t('workspace.skills.form.related')}>
         <TagInput
           tags={toTagItems(skill.related)}
           onTagsChange={readOnly ? undefined : (items) => setSkill((s) => ({ ...s, related: fromTagItems(items) }))}
@@ -705,7 +730,7 @@ function MetadataTab({
         />
       </FormField>
 
-      <FormField label={t('workspace.skills.form.requires')} optional>
+      <FormField label={t('workspace.skills.form.requires')}>
         <TagInput
           tags={toTagItems(skill.requires)}
           onTagsChange={readOnly ? undefined : (items) => setSkill((s) => ({ ...s, requires: fromTagItems(items) }))}
@@ -717,7 +742,7 @@ function MetadataTab({
 
       <Flex gap="3">
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <FormField label={t('workspace.skills.form.license')} optional>
+          <FormField label={t('workspace.skills.form.license')}>
             <FormFieldTextField
               size="2"
               value={skill.license ?? ''}
@@ -727,7 +752,7 @@ function MetadataTab({
           </FormField>
         </Box>
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <FormField label={t('workspace.skills.form.compatibility')} optional>
+          <FormField label={t('workspace.skills.form.compatibility')}>
             <FormFieldTextField
               size="2"
               value={skill.compatibility ?? ''}
@@ -813,7 +838,9 @@ function AvailabilityRow({
             : 'workspace.skills.availability.description'
         )}
       >
-        <Switch checked={enabled} onCheckedChange={handleChange} disabled={busy} size="1" style={{ cursor: busy ? 'default' : 'pointer' }} />
+        <Flex justify="end">
+          <Switch aria-label={t('workspace.skills.availability.label')} checked={enabled} onCheckedChange={handleChange} disabled={busy} size="1" style={{ cursor: busy ? 'default' : 'pointer' }} />
+        </Flex>
       </SettingsRow>
     </Box>
   );
@@ -1067,7 +1094,7 @@ function TextViewer({
       container={nestedHost}
       message={
         text === null ? (
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.loading')}</Text>
+          <ListSkeleton variant="text" count={6} statusLabel={t('workspace.skills.loading')} />
         ) : (
           <Flex direction="column" gap="2">
             {cut && <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.resources.previewCut')}</Text>}
@@ -1244,7 +1271,8 @@ export function ResourcesTab({
 
       {!readOnly && (
         <Flex direction="column" gap="2" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--olive-3)' }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>{t('workspace.skills.resources.addNew')}</Text>
+          <SkillFileUpload skillName={skillName} existingPaths={allPaths} disabled={busy} onUploaded={onRefresh} />
+          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', marginTop: 8 }}>{t('workspace.skills.resources.addNew')}</Text>
           <FormField label={t('workspace.skills.resources.path')}>
             <FormFieldTextField size="2" placeholder="references/notes.md" value={newPath} onChange={(e) => setNewPath(e.target.value)} />
           </FormField>
@@ -1254,7 +1282,6 @@ export function ResourcesTab({
           <LoadingButton variant="solid" size="2" onClick={handleAdd} disabled={!newPath.trim()} loading={busy} style={{ alignSelf: 'flex-start' }}>
             {t('workspace.skills.resources.addNew')}
           </LoadingButton>
-          <SkillFileUpload skillName={skillName} existingPaths={allPaths} disabled={busy} onUploaded={onRefresh} />
         </Flex>
       )}
 
@@ -1441,7 +1468,14 @@ export function StagedResourcesTab({
       {problem && <Text size="1" role="alert" style={{ color: 'var(--red-a11)' }}>{problem}</Text>}
 
       <Flex direction="column" gap="2" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--olive-3)' }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>{t('workspace.skills.resources.addText')}</Text>
+        <SkillFileUpload
+          skillName={skillName}
+          existingPaths={paths}
+          disabled={disabled}
+          onUploaded={async () => undefined}
+          onStage={stageUploads}
+        />
+        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', marginTop: 8 }}>{t('workspace.skills.resources.addText')}</Text>
         <FormField label={t('workspace.skills.resources.path')}>
           <FormFieldTextField size="2" placeholder="references/notes.md" value={newPath} onChange={(e) => setNewPath(e.target.value)} />
         </FormField>
@@ -1451,13 +1485,6 @@ export function StagedResourcesTab({
         <Button variant="solid" size="2" onClick={addText} disabled={disabled || !newPath.trim()} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}>
           {t('workspace.skills.resources.addText')}
         </Button>
-        <SkillFileUpload
-          skillName={skillName}
-          existingPaths={paths}
-          disabled={disabled}
-          onUploaded={async () => undefined}
-          onStage={stageUploads}
-        />
       </Flex>
 
       <ConfirmationDialog
@@ -1477,6 +1504,14 @@ export function StagedResourcesTab({
 // ========================================
 // Versions tab
 // ========================================
+
+/** When a version was saved, as the local date and time; '' when unknown. Seconds or milliseconds since the epoch, as a number or as digits, or an ISO string. */
+export function versionWhen(at: string | number | null): string {
+  if (at === null || at === '') return '';
+  const epoch = typeof at === 'number' || /^\d+$/.test(at) ? Number(at) : null;
+  const date = new Date(epoch === null ? at : epoch < 1e12 ? epoch * 1000 : epoch);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(appLocale(), { dateStyle: 'medium', timeStyle: 'short' });
+}
 
 function VersionsTab({
   skillName,
@@ -1534,7 +1569,7 @@ function VersionsTab({
   }, [rollbackTarget, busy, skillName, onRolledBack, t]);
 
   if (loading) {
-    return <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.loading')}</Text>;
+    return <ListSkeleton variant="two-line" count={3} statusLabel={t('workspace.skills.loading')} />;
   }
 
   if (versions.length === 0) {
@@ -1549,7 +1584,7 @@ function VersionsTab({
           align="center"
           justify="between"
           gap="2"
-          style={{ padding: '10px 4px', borderBottom: idx < versions.length - 1 ? '1px solid var(--olive-3)' : 'none' }}
+          style={{ padding: '10px 0', borderBottom: idx < versions.length - 1 ? '1px solid var(--olive-3)' : 'none' }}
         >
           <Flex direction="column" gap="0">
             <Flex align="center" gap="2">
@@ -1558,7 +1593,9 @@ function VersionsTab({
             </Flex>
             {v.summary && <Text size="1" style={{ color: 'var(--gray-11)' }}>{v.summary}</Text>}
             <Text size="1" style={{ color: 'var(--gray-11)' }}>
-              {v.updatedByName ? t('workspace.skills.versions.updatedBy', { who: v.updatedByName }) : ''}
+              {[v.updatedByName ? t('workspace.skills.versions.updatedBy', { who: v.updatedByName }) : '', versionWhen(v.createdAt)]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
           </Flex>
           <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
