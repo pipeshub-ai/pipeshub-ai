@@ -6,6 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { expect } from 'chai';
 import mongoose, { type Types } from 'mongoose';
 import { APP_MONGO_DEFAULT_OPTIONS } from '../../src/libs/repositories/fence';
+import { setDashboardRepository } from '../../src/libs/repositories/dashboard';
+import { getUserRepository } from '../../src/libs/repositories/user';
+import { giveBackDashboards, handOverDashboards } from '../../src/modules/user_management/services/user-lifecycle.service';
 import { MongoDashboardRepository } from '../../src/libs/repositories/dashboard/mongo';
 import { Dashboard } from '../../src/modules/dashboards/schema/dashboard.schema';
 import { Org } from '../../src/modules/user_management/schema/org.schema';
@@ -110,6 +113,51 @@ export function describeMongoDashboards(): void {
       as: (orgId, fn) => asRequestUser({ orgId }, fn),
       stored,
     }));
+
+    // Where nothing commits together, nothing holds a restore open: elsewhere the new removal waits for the old restore.
+    if (process.env.REPLICA_SET_AVAILABLE !== 'true')
+      it('a restore that comes late does not keep what a new removal has handed over', async () => {
+        const orgId = newId();
+        const as = <T>(fn: () => Promise<T>): Promise<T> => asRequestUser({ orgId }, fn);
+        const account = async (role: 'admin' | 'member'): Promise<string> => String((await Users.create({ orgId, email: `${randomUUID()}@example.com`, fullName: 'Person', role }))._id);
+        const [admin, second, ada] = [await account('admin'), await account('admin'), await account('member')];
+        const users = getUserRepository();
+        const remove = async (heirUserId: string): Promise<void> => {
+          const removed = await users.markDeleted(orgId, ada, { heirUserId, handedOverProjects: [], deletedBy: admin });
+          await handOverDashboards(removed!, false);
+        };
+        const owners = async (): Promise<string[]> => (await stored(orgId)).map((d) => String(d.owner));
+        await as(async () => {
+          for (let n = 0; n < 3; n += 1) await repo.create({ owner: { orgId, userId: ada }, definition: definition(`d${String(n)}`) });
+          await remove(admin);
+          const [back] = await users.restoreByEmails(orgId, [(await users.getAny(orgId, ada))!.email]);
+          let late = true;
+          setDashboardRepository(
+            new Proxy(repo, {
+              get: (target, name) => {
+                const method = Reflect.get(target, name) as unknown;
+                if (typeof method !== 'function') return method;
+                return async (...args: unknown[]) => {
+                  if (name === 'giveBack' && late) {
+                    late = false;
+                    // meanwhile another request ends this restore, and the person is removed again
+                    await giveBackDashboards(orgId, ada, back!.purge);
+                    await users.setOpenRestore(orgId, ada, back!.purge!.restoredAt!, null);
+                    await remove(second);
+                  }
+                  return (method as (...a: unknown[]) => unknown).apply(target, args);
+                };
+              },
+            }),
+          );
+          try {
+            expect(await giveBackDashboards(orgId, ada, back!.purge)).to.equal(false);
+          } finally {
+            setDashboardRepository();
+          }
+        });
+        expect(await owners()).to.deep.equal([second, second, second]);
+      });
 
     const fixture = (): DashboardFixture => ({
       repo,

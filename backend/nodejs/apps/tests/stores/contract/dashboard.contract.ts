@@ -342,6 +342,12 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         for (let n = 3; n < MAX_DASHBOARDS - 1; n += 1) await make(ada, `d${String(n)}`);
         const count = async (who: DashboardPerson): Promise<number> => (await repo.list(who, { skip: 0, limit: 1 })).total;
         expect(await count(ada)).to.equal(MAX_DASHBOARDS - 1);
+        for (let n = 0; n < 12; n += 1) {
+          const same = await Promise.all(Array.from({ length: 6 }, () => repo.create({ owner: ada, definition: definition('last'), repeatKey: `last${String(n)}` })));
+          const ids = same.map((a) => (typeof a === 'string' ? a : a._id));
+          expect(new Set(ids).size, `one request for the last place, sent six times: ${ids.join()}`).to.equal(1);
+          await repo.remove(ada, ids[0] as string);
+        }
         const answers = await Promise.all(Array.from({ length: 8 }, (_, n) => repo.create({ owner: ada, definition: definition(`late ${String(n)}`) })));
         expect(answers.filter((a) => a === 'too-many')).to.have.length(7);
         expect(await count(ada)).to.equal(MAX_DASHBOARDS);
@@ -869,6 +875,29 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect([await count(ada), await count(eve)], 'stopped after one').to.deep.equal([STEP_SIZE + 1, MANY - STEP_SIZE]);
         expect(await steps(() => repo.giveBack(orgId, ada.userId))).to.deep.equal([STEP_SIZE, 5, 0, 0]);
         expect([await count(ada), await count(eve)]).to.deep.equal([MANY + 1, 0]);
+      });
+
+      it('an erase starts no step once it is told to stop, and the next takes the rest', async () => {
+        await makeMany(ada);
+        await makeMany(bob, ada);
+        /** Aborts when it has let `steps` begin. */
+        const stopAfter = (steps: number): AbortSignal => {
+          let begun = 0;
+          return { throwIfAborted: () => { if ((begun += 1) > steps) throw new Error('told to stop'); } } as AbortSignal;
+        };
+        const erase = (steps: number): Promise<unknown> => repo.erasePerson(orgId, ada.userId, stopAfter(steps)).catch((e: Error) => e.message);
+        const named = async (): Promise<number> => (await fx().stored(orgId)).filter((d) => placesOf([d], ada.userId).length > 0).length;
+        const before = await named();
+        expect(before).to.equal(2 * MANY);
+        expect([await erase(0), await named()], 'none begun').to.deep.equal(['told to stop', before]);
+        expect(await erase(2)).to.equal('told to stop');
+        expect(await named()).to.be.within(before - 2 * STEP_SIZE, before - STEP_SIZE);
+        const left = await named();
+        // past those they owned, among those that name them
+        expect(await erase(3)).to.equal('told to stop');
+        expect(await named()).to.be.within(1, left - 1);
+        await repo.erasePerson(orgId, ada.userId);
+        expect([await named(), await count(bob)]).to.deep.equal([0, MANY]);
       });
 
       it('an erase takes them all, and one that was cut leaves the rest to the next', async () => {

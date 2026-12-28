@@ -17,7 +17,7 @@ import { getUserRepository, setUserRepository, type UserDto } from '../../../src
 import { resolveDataRetention } from '../../../src/libs/janitor/data-retention';
 import { AttemptLedger } from '../../../src/libs/services/janitor';
 import { createUserPurgeTask, eraseUserDocs, purgeResultKey } from '../../../src/modules/user_management/janitor/user-purge.task';
-import { giveBackDashboards, handOverDashboards } from '../../../src/modules/user_management/services/user-lifecycle.service';
+import { deactivateUser, giveBackDashboards, handOverDashboards } from '../../../src/modules/user_management/services/user-lifecycle.service';
 import { definition } from './dashboard.contract';
 
 export interface LeavingFixture {
@@ -271,6 +271,61 @@ export function describeDashboardLeaving(fx: () => LeavingFixture): void {
       await erase(again, purge);
       expect([await count(ada), await count(admin)]).to.deep.equal([0, many]);
       expect(JSON.stringify(await fx().stored(orgId))).to.not.contain(ada);
+    });
+
+    it('an heir who is an admin no longer gets no further step, and the next run gives the rest to somebody who is one', async () => {
+      const many = 2 * STEP_SIZE + 3;
+      const count = async (userId: string): Promise<number> => (await as(() => getDashboardRepository().list({ orgId, userId }, { skip: 0, limit: 1 }))).total;
+      /** Takes the role from `heir` as soon as the first step is done, before anything of the second. */
+      const demotedAfterOne = async (heir: string, run: () => Promise<unknown>): Promise<string> => {
+        const [dashboards, users] = [getDashboardRepository(), getUserRepository()];
+        let steps = 0;
+        let demoted = false;
+        const demote = async (): Promise<void> => {
+          if (steps === 0 || demoted) return;
+          demoted = true;
+          await fx().setRole(orgId, heir, 'member');
+        };
+        const watched = <T extends object>(of: T, name: string, after: () => void): T =>
+          new Proxy(of, {
+            get: (target, key) => {
+              const method = Reflect.get(target, key) as unknown;
+              if (typeof method !== 'function') return method;
+              return async (...args: unknown[]) => {
+                if (key !== name) return (method as (...a: unknown[]) => unknown).apply(target, args);
+                await demote();
+                const answer: unknown = await (method as (...a: unknown[]) => unknown).apply(target, args);
+                after();
+                return answer;
+              };
+            },
+          });
+        setDashboardRepository(watched(dashboards, 'handOver', () => (steps += 1)));
+        setUserRepository(watched(users, 'holdLiveAdmin', () => undefined));
+        try {
+          return await said(run());
+        } finally {
+          setDashboardRepository(dashboards);
+          setUserRepository(users);
+        }
+      };
+      for (const how of ['the purge', 'a removal', 'a removal by the shared steps'] as const) {
+        const [person, heir] = [await fx().account(orgId, 'member'), await fx().account(orgId, 'member')];
+        await fx().setRole(orgId, heir, 'admin');
+        const had = await count(admin);
+        for (let n = 0; n < many; n += 1) await make(person, `d${String(n)}`);
+        const purge = { heirUserId: heir, requestedAt: 1 };
+        let removed: UserDto | undefined;
+        if (how !== 'a removal by the shared steps') removed = await removeAccount(person, { heirUserId: heir });
+        const outcome = await demotedAfterOne(heir, () => {
+          if (how === 'the purge') return erase(removed!, purge);
+          if (how === 'a removal') return handOver(removed!);
+          return as(() => deactivateUser(orgId, person, { actorUserId: heir, reason: 'delete' }));
+        });
+        expect([outcome, await count(heir), await count(person)], how).to.deep.equal(['Error', STEP_SIZE, many - STEP_SIZE]);
+        await erase(removed ?? (await removeAccount(person)), { heirUserId: heir, requestedAt: 1 });
+        expect([await count(heir), await count(admin) - had, await count(person)], how).to.deep.equal([STEP_SIZE, many - STEP_SIZE, 0]);
+      }
     });
 
     describe('two things at once', () => {

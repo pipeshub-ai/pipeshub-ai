@@ -283,7 +283,7 @@ describe('docstore-migrate: the reverse write of one document', () => {
 
   it('and so are those inside the entries of a list', () => {
     const entry = new Schema({ by: { type: Schema.Types.ObjectId }, at: Number, what: Schema.Types.Mixed }, { _id: false });
-    const model = mongoose.model<unknown>('ReverseOpListNulls', new Schema({ list: [entry] }), 'reverseOpListNulls');
+    const model = mongoose.model<unknown>('ReverseOpListNulls', new Schema<unknown>({ list: [entry] }), 'reverseOpListNulls');
     const by = new ObjectId();
     const list = [{ by: null, at: 1, what: { of: null } }, { by, at: null, what: null }];
     const op = replaceOp(model, { _id: String(new ObjectId()), list });

@@ -76,6 +76,8 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
     listAdminIds: async () => admins.map((a) => a._id),
     listLiveByIds: async (_o: string, ids: string[]) =>
       admins.filter((a) => ids.includes(a._id)) as UserDto[],
+    holdLiveAdmin: async (_o: string, id: string) => admins.some((a) => a._id === id),
+    withAdminLease: async (_o: string, fn: (lease: object) => unknown) => fn({ confirm: async () => true }),
   } as never);
   setOAuthTokenRepository({
     revokeAllForUser: async (_u: string, reason?: string) => void calls.push(reason === 'owner_removed' ? 'tokens' : 'tokens, no reason'),
@@ -844,7 +846,9 @@ describe('user lifecycle service', () => {
   it('a hand-over and a give-back of dashboards each leave one audit line with the person and how many, none for none', async () => {
     const written = sinon.stub(auditService, 'audit');
     const removed = { _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge: { heirUserId: A1 } } as UserDto;
-    setUserRepository({ holdLiveAdmin: async () => true, holdRemoved: async () => removed.purge, holdOpenRestore: async () => true } as never);
+    const users = { holdLiveAdmin: async () => true, withAdminLease: async (_o: string, fn: (lease: object) => unknown) => fn({ confirm: async () => leased }), holdRemoved: async () => removed.purge, holdOpenRestore: async () => true };
+    let leased = true;
+    setUserRepository(users as never);
     // each answer one step, 0 when none is left
     let steps: Array<number | Error> = [];
     const step = async (): Promise<number> => {
@@ -865,9 +869,45 @@ describe('user lifecycle service', () => {
       steps = [3, new Error('store down')];
       expect(await handOverDashboards(removed, false).catch((e: Error) => e.message)).to.equal('store down');
       expect(written.args[2], 'what had moved before it failed').to.deep.equal(['dashboard.hand_over', line]);
+      steps = [3];
+      leased = false;
+      expect(await handOverDashboards(removed, false).catch((e: Error) => e.message), 'the lease of the admins was lost').to.equal('The admins of the organisation are being changed');
+      expect(steps, 'no step was taken').to.deep.equal([3]);
     } finally {
       written.restore();
     }
+  });
+
+  it('without transactions, a give-back that finds the person removed again hands what it took to the new heir', async () => {
+    const calls: string[] = [];
+    const removed = { _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge: { heirUserId: A1 } } as UserDto;
+    const run = async (now: UserDto, open: boolean[]): Promise<boolean> => {
+      calls.length = 0;
+      setUserRepository({
+        getAny: async () => now,
+        holdOpenRestore: async () => open.shift() ?? false,
+        holdRemoved: async () => now.purge,
+        holdLiveAdmin: async () => true,
+        withAdminLease: async (_o: string, fn: (lease: object) => unknown) => fn({ confirm: async () => true }),
+      } as never);
+      const left: Record<string, number> = { giveBack: 2, handOver: 2 };
+      const step = (name: string) => async (...args: unknown[]): Promise<number> => {
+        calls.push(`${name} ${args.slice(1, name === 'handOver' ? 3 : 2).join('->')}`);
+        const n = left[name] ?? 0;
+        left[name] = 0;
+        return n;
+      };
+      setDashboardRepository(noDashboards({ list: async () => ({ rows: [], total: 2 }), giveBack: step('giveBack'), handOver: step('handOver') }));
+      return giveBackDashboards(ORG, U, { heirUserId: A2, restoredAt: 7 });
+    };
+    expect(await run(removed, [true, false])).to.equal(false);
+    expect(calls).to.deep.equal([`giveBack ${U}`, `handOver ${U}->${A1}`, `handOver ${U}->${A1}`]);
+    expect(await run({ ...removed, isDeleted: false }, [true, false]), 'the restore was ended by somebody else').to.equal(false);
+    expect(calls).to.deep.equal([`giveBack ${U}`]);
+    expect(await run({ ...removed, purge: { heirUserId: A1, requestedAt: 9 } }, [true, false]), 'the purge has it').to.equal(false);
+    expect(calls).to.deep.equal([`giveBack ${U}`]);
+    expect(await run(removed, [true, true])).to.equal(true);
+    expect(calls).to.deep.equal([`giveBack ${U}`, `giveBack ${U}`]);
   });
 
   it('deactivateUser suspend only revokes (delegation grants included)', async () => {

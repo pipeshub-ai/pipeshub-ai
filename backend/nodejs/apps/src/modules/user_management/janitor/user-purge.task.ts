@@ -42,6 +42,7 @@ import { passOnConversations } from '../services/principal-deletion.service';
 import {
   pickHeir,
   projectCollections,
+  handOverDashboardStep,
   readByTheLiving,
   settleProjectsForDataDelete,
 } from '../services/user-lifecycle.service';
@@ -205,10 +206,10 @@ export async function eraseUserDocs(
       : 'all';
     // Each time one step; what is left after the last is deleted.
     do stillOurs();
-    while ((await dashboards.handOver(orgId, userId, heir, which)) > 0);
+    while ((await handOverDashboardStep(orgId, userId, heir, which)) > 0);
   }
   stillOurs();
-  await dashboards.erasePerson(orgId, userId);
+  await dashboards.erasePerson(orgId, userId, signal);
   stillOurs();
   await eraseOwnChats(orgId, userId, deletedAt);
   stillOurs();

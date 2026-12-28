@@ -1218,7 +1218,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
   it('takes no further step and starts no erase of dashboards once the signal aborts in their hand-over', async () => {
     const controller = new AbortController();
     const calls: string[] = [];
-    setUserRepository({ getAny: async () => null, listAdminIds: async () => [HEIR], listLiveByIds: async () => [{ _id: HEIR }] } as never);
+    setUserRepository({ holdLiveAdmin: async () => true, withAdminLease: async (_o: string, fn: (lease: object) => unknown) => fn({ confirm: async () => true }), getAny: async () => null, listAdminIds: async () => [HEIR], listLiveByIds: async () => [{ _id: HEIR }] } as never);
     setDashboardRepository(
       noDashboards({
         list: async () => ({ rows: [], total: 1 }),
@@ -1230,6 +1230,11 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     const failed = await eraseUserDocs(user, DELETED, controller.signal).catch((e: Error) => e.message);
     expect(failed).to.equal('batch took too long');
     expect(calls).to.deep.equal(['hand-over']);
+    let told: AbortSignal | undefined;
+    setDashboardRepository(noDashboards({ erasePerson: async (_o, _u, signal) => { told = signal; throw new Error('store down'); } }));
+    const other = new AbortController();
+    await eraseUserDocs(user, DELETED, other.signal).catch(() => undefined);
+    expect(told, 'the erase stops between its steps by the same signal').to.equal(other.signal);
   });
 
   it('erases no chat when it cannot tell which ones others can open', async () => {
@@ -1322,6 +1327,8 @@ describe("userPurge: the person's own documents", () => {
     const run = async (purge: UserPurgeState, admins: string[]): Promise<{ failed: unknown; calls: unknown[][] }> => {
       const calls: unknown[][] = [];
       setUserRepository({
+        holdLiveAdmin: async () => true,
+        withAdminLease: async (_o: string, fn: (lease: object) => unknown) => fn({ confirm: async () => true }),
         getAny: async () => null,
         listAdminIds: async () => admins,
         listLiveByIds: async (_o: string, ids: string[]) => ids.filter((id) => id !== gone).map((_id) => ({ _id })),
@@ -1331,9 +1338,9 @@ describe("userPurge: the person's own documents", () => {
           list: async () => ({ rows: [], total: 2 }),
           readersOf: async () => [stillThere, gone],
           // two steps, then none is left
-          handOver: async (...args) => (calls.push(['handOver', ...args]) < 3 ? 1 : 0),
+          handOver: async (...args) => (calls.push(['handOver', ...args.slice(0, 4)]) < 3 ? 1 : 0),
           erasePerson: async (...args) => {
-            calls.push(['erasePerson', ...args]);
+            calls.push(['erasePerson', ...args.slice(0, 2)]);
             throw new Error('store down');
           },
         }),

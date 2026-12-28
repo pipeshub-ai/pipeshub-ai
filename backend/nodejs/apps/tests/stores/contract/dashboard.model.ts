@@ -39,7 +39,8 @@ const generator = (from: number) => {
 };
 
 type Doc = Record<string, any>;
-const text = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+/** What `fromStore` compares: the store's id object and its text are the same person. */
+const text = (v: { toString(): string } | null | undefined): string | null => v?.toString() ?? null;
 const fromStore = (d: Doc): Omit<Kept, 'keyTitle'> => ({
   id: String(d.id),
   org: String(d.org),
@@ -172,7 +173,11 @@ export function describeDashboardModel(fx: () => DashboardFixture): void {
           const more = await steps[step]!(org, a, d, d !== undefined && d.org === org && d.owner === a);
           said.push(`${String(n)} ${org} ${a} ${step} ${d?.id ?? ''} ${more}`);
           for (const o of orgs) {
-            const want = world.filter((k) => k.org === o).map(({ keyTitle: _title, ...kept }) => kept);
+            const want = world.filter((k) => k.org === o).map((k) => {
+              const kept: Partial<Kept> & Omit<Kept, 'keyTitle'> = { ...k };
+              delete kept.keyTitle;
+              return kept;
+            });
             expect((await fx().stored(o)).map(fromStore).sort(byId), said.join('\n')).to.deep.equal(want.sort(byId));
           }
         }

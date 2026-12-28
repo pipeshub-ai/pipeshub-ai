@@ -159,19 +159,26 @@ export class MongoDashboardRepository implements DashboardRepository {
       input.repeatKey === undefined
         ? undefined
         : { repeatKey: input.repeatKey, repeatDigest: canonicalSha256(data) };
-    for (let left = CREATE_TRIES; left > 0; left -= 1) {
+    const madeBefore = async (): Promise<
+      DashboardDto | 'key-reused' | null
+    > => {
       const first =
         key &&
         (await Dashboard.findOne(
           { orgId, ownerUserId: userId, repeatKey: key.repeatKey },
           WITHOUT_HISTORY,
         ).lean<Row>());
-      if (first)
-        return first.repeatDigest === key.repeatDigest
-          ? dto(first)
-          : 'key-reused';
+      if (!first) return null;
+      return first.repeatDigest === key.repeatDigest
+        ? dto(first)
+        : 'key-reused';
+    };
+    for (let left = CREATE_TRIES; left > 0; left -= 1) {
+      const before = await madeBefore();
+      if (before) return before;
       const place = await freePlace(orgId, userId);
-      if (place === null) return 'too-many';
+      // The last place may have gone to the same request, sent twice.
+      if (place === null) return (await madeBefore()) ?? 'too-many';
       try {
         const made = await Dashboard.create({
           orgId,
@@ -511,7 +518,11 @@ export class MongoDashboardRepository implements DashboardRepository {
     );
   }
 
-  async erasePerson(orgId: string, userId: string): Promise<number> {
+  async erasePerson(
+    orgId: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<number> {
     if (!allValid(orgId, userId)) return 0;
     const id = oid(userId);
     const text = String(id);
@@ -521,9 +532,11 @@ export class MongoDashboardRepository implements DashboardRepository {
       let ids = await idsOf(owned, STEP_SIZE);
       ids.length > 0;
       ids = await idsOf(owned, STEP_SIZE)
-    )
+    ) {
+      signal?.throwIfAborted();
       done += (await Dashboard.deleteMany({ ...owned, _id: { $in: ids } }))
         .deletedCount;
+    }
     const forget = (path: string): Record<string, unknown> => ({
       $cond: [{ $eq: [path, id] }, null, path],
     });
@@ -553,7 +566,8 @@ export class MongoDashboardRepository implements DashboardRepository {
     };
     // Again until none is found: a read of many can miss a dashboard that a save moves in the index meanwhile.
     for (let ids = await idsOf(named); ids.length > 0; ids = await idsOf(named))
-      for (let at = 0; at < ids.length; at += STEP_SIZE)
+      for (let at = 0; at < ids.length; at += STEP_SIZE) {
+        signal?.throwIfAborted();
         done += (
           await Dashboard.updateMany(
             { ...named, _id: { $in: ids.slice(at, at + STEP_SIZE) } },
@@ -572,6 +586,7 @@ export class MongoDashboardRepository implements DashboardRepository {
             { updatePipeline: true },
           )
         ).modifiedCount;
+      }
     return done;
   }
 

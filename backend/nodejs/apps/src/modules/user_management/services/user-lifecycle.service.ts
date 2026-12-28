@@ -5,7 +5,10 @@ import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
-import { getDashboardRepository } from '../../../libs/repositories/dashboard';
+import {
+  getDashboardRepository,
+  type HandedOver,
+} from '../../../libs/repositories/dashboard';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import {
   createUnitOfWork,
@@ -307,11 +310,7 @@ export async function handOverDashboards(
   if (total === 0) return 0;
   const shared = await readByTheLiving(orgId, userId);
   return moveDashboards('dashboard.hand_over', userId, () =>
-    createUnitOfWork(rsAvailable).run(async (tx) => {
-      if (!(await getUserRepository().holdLiveAdmin(orgId, heirUserId, tx)))
-        throw new Error(
-          'The admin who takes the dashboards over is one no longer',
-        );
+    whileAdmin(orgId, heirUserId, rsAvailable, async (tx) => {
       const stored = await holdPurgeState(removed, tx);
       if (!stored) throw new RemovedNoLongerError();
       return dashboards.handOver(
@@ -323,6 +322,46 @@ export async function handOverDashboards(
       );
     }),
   );
+}
+
+/**
+ * One step of handing the dashboards of a person to their heir, who is an active admin while it is written; it fails when they
+ * are one no longer, and whoever asks again picks another. The answer is that of `DashboardRepository.handOver`.
+ */
+export const handOverDashboardStep = (
+  orgId: string,
+  userId: string,
+  heirUserId: string,
+  which: HandedOver,
+): Promise<number> =>
+  whileAdmin(orgId, heirUserId, isReplicaSet(), (tx) =>
+    getDashboardRepository().handOver(orgId, userId, heirUserId, which, tx),
+  );
+
+/**
+ * Runs `write` while the account is an active admin. A demotion waits for its commit; where nothing commits together (a
+ * standalone MongoDB), it waits for the lease, which every demotion takes there.
+ */
+async function whileAdmin<T>(
+  orgId: string,
+  adminId: string,
+  rsAvailable: boolean,
+  write: (tx: Tx) => Promise<T>,
+): Promise<T> {
+  const users = getUserRepository();
+  const run = (confirm?: () => Promise<boolean>): Promise<T> =>
+    createUnitOfWork(rsAvailable).run(async (tx) => {
+      if (!(await users.holdLiveAdmin(orgId, adminId, tx)))
+        throw new Error(
+          'The admin who takes the dashboards over is one no longer',
+        );
+      if (confirm && !(await confirm()))
+        throw new Error('The admins of the organisation are being changed');
+      return write(tx);
+    });
+  return unitsAreAtomic(rsAvailable)
+    ? run()
+    : users.withAdminLease(orgId, (lease) => run(() => lease.confirm()));
 }
 
 /**
@@ -570,7 +609,7 @@ async function removeAsOrg(
   const { heirUserId } = plan;
   const which = opts.deleteData ? await readByTheLiving(orgId, userId) : 'all';
   await moveDashboards('dashboard.hand_over', userId, () =>
-    getDashboardRepository().handOver(orgId, userId, heirUserId, which),
+    handOverDashboardStep(orgId, userId, heirUserId, which),
   );
   return { ...plan, handedOverProjects, heirProjectRoles };
 }
@@ -832,6 +871,8 @@ export async function giveBackProjects(
 /**
  * The dashboards a removal took from the person come back, also when no project did. False, moving nothing, when that
  * restore is not open any more, as in `giveBackProjects`. Can stop after any step and run again.
+ * On a standalone MongoDB a new removal can come between the check and a step, which then takes what that removal handed over.
+ * The check before the next step finds it, and what was taken goes to the new heir again.
  */
 export async function giveBackDashboards(
   orgId: string,
@@ -840,19 +881,27 @@ export async function giveBackDashboards(
 ): Promise<boolean> {
   const restoredAt = purge?.restoredAt;
   if (restoredAt === undefined) return false;
-  let open = true;
+  const restore = { open: true };
   await moveDashboards('dashboard.give_back', userId, () =>
     createUnitOfWork(isReplicaSet()).run(async (tx) => {
-      open = await getUserRepository().holdOpenRestore(
+      restore.open = await getUserRepository().holdOpenRestore(
         orgId,
         userId,
         restoredAt,
         tx,
       );
-      return open ? getDashboardRepository().giveBack(orgId, userId, tx) : 0;
+      return restore.open
+        ? getDashboardRepository().giveBack(orgId, userId, tx)
+        : 0;
     }),
   );
-  return open;
+  if (!restore.open && !unitsAreAtomic(isReplicaSet())) {
+    const now = await getUserRepository().getAny(orgId, userId);
+    // Once its erase has begun, the purge hands on what the account has.
+    if (now?.isDeleted && now.purge?.requestedAt === undefined)
+      await handOverDashboards(now, false);
+  }
+  return restore.open;
 }
 
 /**

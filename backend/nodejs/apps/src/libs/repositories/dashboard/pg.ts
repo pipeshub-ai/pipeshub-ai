@@ -397,7 +397,11 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
     });
   }
 
-  async erasePerson(orgId: string, userId: string): Promise<number> {
+  async erasePerson(
+    orgId: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<number> {
     const person = oidOf(userId);
     if (!person) return 0;
     const unit = <T>(
@@ -408,6 +412,7 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
         assertOrg(k, orgId);
         return fn(k);
       });
+    signal?.throwIfAborted();
     const eraseOwned = (): Promise<number> =>
       unit(true, (k) =>
         step(k, 'd.owner_user_id = $2', [person], async (held) => {
@@ -419,9 +424,13 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
         }),
       );
     let done = 0;
-    for (let n = await eraseOwned(); n > 0; n = await eraseOwned()) done += n;
+    for (let n = await eraseOwned(); n > 0; n = await eraseOwned()) {
+      done += n;
+      signal?.throwIfAborted();
+    }
     const named = await unit(false, (k) => idsOf(k, NAMES, [person], null));
     for (let at = 0; at < named.length; at += STEP_SIZE) {
+      signal?.throwIfAborted();
       const ids = named.slice(at, at + STEP_SIZE);
       await unit(true, async (k) => {
         // All of them, whatever they say now: a save under way moves the person's id from the dashboard to an earlier version.

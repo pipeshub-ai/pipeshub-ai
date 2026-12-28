@@ -259,6 +259,7 @@ export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
   groupsOfUser: unordered,
   memberIdsOfTypes: unordered,
   summariesForUsers: unordered,
+  'dashboard.readersOf': unordered,
   getWithFingerprintState: (v) => (v as { row?: unknown } | null)?.row ?? null,
   // Which org runs a grant: MongoDB needs none and always answers null, PostgreSQL names it, so the two answers are not comparable.
   'identity-lookup.resolveCodeOrg': () => null,
