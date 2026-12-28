@@ -686,6 +686,8 @@
   "tests/integration/graph_db/postgres/test_connector_declarations.py::test_a_failed_read_raises_and_is_never_read_as_undeclared": 0.04,
   "tests/integration/graph_db/postgres/test_connector_declarations.py::test_another_org_s_connector_is_neither_read_nor_written": 0.11,
   "tests/integration/graph_db/postgres/test_connector_declarations.py::test_the_declaration_round_trip": 0.09,
+  "tests/integration/graph_db/postgres/test_connector_delete_labels.py::test_a_delete_does_not_finish_past_a_label_that_another_run_of_it_is_removing[commits]": 0.44,
+  "tests/integration/graph_db/postgres/test_connector_delete_labels.py::test_a_delete_does_not_finish_past_a_label_that_another_run_of_it_is_removing[stops]": 0.41,
   "tests/integration/graph_db/postgres/test_connector_delete_labels.py::test_a_label_that_a_record_is_being_linked_to_stays[_copies]": 0.36,
   "tests/integration/graph_db/postgres/test_connector_delete_labels.py::test_a_label_that_a_record_is_being_linked_to_stays[_links]": 0.26,
   "tests/integration/graph_db/postgres/test_connector_delete_labels.py::test_a_label_that_a_record_is_being_linked_to_stays[_moves]": 0.27,
