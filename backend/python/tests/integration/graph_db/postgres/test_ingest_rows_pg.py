@@ -491,7 +491,10 @@ async def test_a_few_rows_are_found_without_reading_the_org_whatever_the_statist
         first = [dataclasses.replace(key(), id=f"0{i:05d}") for i in range(300)]
         await _seed(h, h.org, other, first, keys_in_order=True)
         await put(h, source, box)
-        await _seed(h, h.org, source, keys, container="wide")
+        # Both orgs' rows lie mixed, as in a table in use: reading every match to sort it then looks cheap, which is to rule out
+        for start in range(0, len(keys), 30):
+            await _seed(h, h.org, source, keys[start:start + 30], container="wide")
+            await put(h, elsewhere, *[key() for _ in range(300)], org=h.other_org)
         if statistics == "of everything":
             await analyze()
         ids = [k.id for k in keys[::30]]
