@@ -146,6 +146,37 @@ class TestMiddleware:
         with pytest.raises(UnsafeAddressError):
             await self._send("https://intranet.example/")
 
+    @pytest.fixture(params=["no_proxy", "other_scheme_only"])
+    def proxy_host_is_direct(self, request, monkeypatch) -> None:
+        """No proxy applies to an http URL that names the proxy's own host."""
+        if request.param == "no_proxy":
+            monkeypatch.setenv("NO_PROXY", "proxy.test")
+        else:
+            monkeypatch.delenv("HTTP_PROXY")
+
+    @pytest.mark.parametrize("url", ["http://proxy.test:9000/", "http://PROXY.test.:9000/"])
+    async def test_the_proxy_host_itself_is_checked_when_reached_directly(self, dns, proxy_host_is_direct, url) -> None:
+        dns.return_value = _answers("10.0.0.2")
+        with pytest.raises(UnsafeAddressError):
+            await self._send(url)
+
+    async def test_a_direct_proxy_host_that_cannot_be_checked_is_refused(self, dns, proxy_host_is_direct) -> None:
+        dns.side_effect = socket.gaierror("no such host")
+        with pytest.raises(UnsafeAddressError):
+            await self._send("http://proxy.test:9000/")
+
+    async def test_a_direct_proxy_host_on_a_public_address_is_sent(self, dns, proxy_host_is_direct) -> None:
+        handler, request = await self._send("http://proxy.test:9000/")
+        handler.assert_awaited_once()
+        request.update_proxy.assert_not_called()
+
+    async def test_a_direct_proxy_host_the_operator_allows_is_sent(self, dns, proxy_host_is_direct, monkeypatch) -> None:
+        monkeypatch.setenv("WEB_CONNECTOR_ALLOWED_HOSTS", "proxy.test")
+        address_guard._allowed_hosts.cache_clear()
+        dns.return_value = _answers("10.0.0.2")
+        handler, _ = await self._send("http://proxy.test:9000/")
+        handler.assert_awaited_once()
+
 
 class TestSessionThroughTheProxy:
     """A real guarded aiohttp session: every request, each redirect hop included, reaches the
@@ -164,6 +195,11 @@ class TestSessionThroughTheProxy:
                 heads.append(head)
                 if head.startswith(b"GET http://first.test/"):
                     writer.write(b"HTTP/1.1 302 Found\r\nLocation: http://second.test/page\r\nContent-Length: 0\r\n\r\n")
+                elif head.startswith(b"GET http://to-the-proxy.test/"):
+                    own_port = writer.get_extra_info("sockname")[1]
+                    writer.write(
+                        f"HTTP/1.1 302 Found\r\nLocation: http://proxy.test:{own_port}/metrics\r\nContent-Length: 0\r\n\r\n".encode()
+                    )
                 else:
                     writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                 await writer.drain()
@@ -199,6 +235,30 @@ class TestSessionThroughTheProxy:
             with pytest.raises(UnsafeAddressError):
                 await session.get("http://first.test/")
         assert [h.split(b"\r\n", 1)[0] for h in heads] == [b"GET http://first.test/ HTTP/1.1"]
+
+    async def test_a_redirect_to_the_proxy_host_itself_is_refused(self, stub_proxy, monkeypatch, dns) -> None:
+        import aiohttp
+
+        port, heads = stub_proxy
+        _use_proxy(monkeypatch, f"http://proxy.test:{port}")
+        monkeypatch.setenv("NO_PROXY", "proxy.test")
+
+        def answer(host: str, port: int | None = None, *_: object, **__: object) -> list[tuple]:
+            address = "127.0.0.1" if host == "proxy.test" else PUBLIC
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, port or 0))]
+
+        dns.side_effect = answer
+        async with aiohttp.ClientSession(**guarded_session_kwargs(via_proxy=True)) as session:  # type: ignore[arg-type]
+            # The proxy, on a private address, still carries a request to a public site...
+            async with session.get("http://site.test/") as response:
+                assert await response.read() == b"ok"
+            # ...but a site can't send the session to the proxy's own host.
+            with pytest.raises(UnsafeAddressError):
+                await session.get("http://to-the-proxy.test/")
+        assert [h.split(b"\r\n", 1)[0] for h in heads] == [
+            b"GET http://site.test/ HTTP/1.1",
+            b"GET http://to-the-proxy.test/ HTTP/1.1",
+        ]
 
 
 class TestCheckProxiedTarget:
