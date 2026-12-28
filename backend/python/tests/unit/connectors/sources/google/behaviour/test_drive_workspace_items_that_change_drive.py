@@ -1753,3 +1753,22 @@ async def test_a_list_made_before_a_share_was_taken_back_gives_the_reader_nothin
     await _full_sync(ws)
     assert (CAROL in _people(ws, "f")) == (shared == "still") and (served or shared == "still")
     assert ALICE in _people(ws, "f")
+
+
+@pytest.mark.parametrize("shared", ["still", "no longer"])
+async def test_an_old_list_of_who_a_drive_item_is_shared_with_gives_its_reader_nothing(drives: Workspace, shared: str) -> None:
+    """Carol belongs to neither drive and had the file from a share of her own. Drive refuses her its sharing, which is
+    also what it answers a person who opens the file, so only the file itself tells."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[reader(CAROL)])
+    await ws.sync()
+    assert CAROL in _people(ws, "f")
+    row = ws.world._for_viewer(ws.world.files["f"], CAROL)
+    ws.world.unshare("f", CAROL)
+    await ws.sync()
+    assert CAROL not in _people(ws, "f")
+    if shared == "still":
+        ws.world.share("f", reader(CAROL))
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions", when=lambda r: r.identity == CAROL)
+    await _met(ws, CAROL, row)
+    assert (CAROL in _people(ws, "f")) == (shared == "still")
