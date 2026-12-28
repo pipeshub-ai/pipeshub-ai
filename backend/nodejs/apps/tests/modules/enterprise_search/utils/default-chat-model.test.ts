@@ -159,6 +159,37 @@ describe('enterprise_search/utils/default-chat-model', () => {
       expect(await run({ query: 'hi', modelKey: 'special' }, container)).to.deep.equal({ query: 'hi', modelKey: 'special' })
     })
 
+    it('lets a build with its own reader say which model stands in', async () => {
+      const before = conversationExtensions()
+      const standInModel = sinon.stub()
+      useConversationExtensions({
+        routes: {
+          ...before.routes,
+          aiModelsReader: () => () => Promise.resolve({ llm: [llm({ modelKey: 'main' })] }),
+          standInModel,
+        },
+      })
+      const sent = { query: 'hi', modelKey: 'gone', modelFriendlyName: 'Gone' }
+      try {
+        standInModel.callsFake((_kv, _req, standIn) => Promise.resolve(standIn))
+        expect(await run({ ...sent })).to.deep.equal({
+          query: 'hi', modelKey: 'main', modelName: 'gpt-4o', modelProvider: 'azureOpenAI',
+        })
+        standInModel.resolves(null)
+        expect(await run({ ...sent })).to.deep.equal(sent)
+        standInModel.rejects(new Error('down'))
+        expect(await run({ ...sent })).to.deep.equal(sent)
+
+        // Asked only when the list lacks the name.
+        standInModel.resetHistory()
+        await run({ query: 'hi', modelKey: 'main' })
+        await run({ query: 'hi' })
+        expect(standInModel.called).to.be.false
+      } finally {
+        useConversationExtensions(before)
+      }
+    })
+
     it('refuses a chat that names a model when none is set up', async () => {
       sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [] })
       const next = sinon.spy()

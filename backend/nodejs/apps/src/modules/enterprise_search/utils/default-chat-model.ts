@@ -121,6 +121,28 @@ const readAiModels = (
   ) as Promise<{ readonly llm?: unknown } | null>;
 };
 
+/** The stand-in as the build with its own models reader confirms it; null, which keeps the name as sent, when it can't. */
+const confirmedStandIn = async (
+  keyValueStoreService: KvGet,
+  req: Request,
+  standIn: DefaultChatModel,
+  llms: readonly unknown[],
+): Promise<DefaultChatModel | null> => {
+  const { routes } = conversationExtensions();
+  if (!routes.standInModel) return null;
+  try {
+    return await withTimeout(
+      routes.standInModel(keyValueStoreService, req, standIn, llms),
+      FAIL_FAST_CACHE_TIMEOUT_MS,
+    );
+  } catch (error: unknown) {
+    logger.warn('Could not check which model answers; the name stays as sent', {
+      error_class: classifyError(error),
+    });
+    return null;
+  }
+};
+
 /** The embedding models set up for the caller, as the gates see them. */
 export type EmbeddingReader = (
   keyValueStoreService: KvGet,
@@ -203,16 +225,23 @@ export const fillDefaultChatModel = (container: Container) => {
       return;
     }
     // A request that names its model keeps it; it still needs one to be set up. One that is not set up is answered
-    // by a stand-in, so that is what gets recorded. A build with its own models reader may know names this list lacks.
+    // by a stand-in, so that is what gets recorded. A build with its own models reader may know names this list lacks,
+    // so it has the last word.
     const named = namesAModel(body);
     const ownReader =
       boundReader !== undefined ||
       conversationExtensions().routes.aiModelsReader() !== undefined;
-    const model = !named
-      ? pickDefaultChatModel(aiModels?.llm)
-      : ownReader
-        ? null
-        : standInForUnknownModel(body, aiModels?.llm);
+    let model = named
+      ? standInForUnknownModel(body, aiModels?.llm)
+      : pickDefaultChatModel(aiModels?.llm);
+    if (named && ownReader && model !== null) {
+      model = await confirmedStandIn(
+        keyValueStoreService as KvGet,
+        req,
+        model,
+        aiModels?.llm as unknown[],
+      );
+    }
     if (model !== null) {
       if (named) {
         delete body.modelProvider;
