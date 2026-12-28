@@ -94,8 +94,12 @@ export function useNotificationSocket(): void {
 
     const onForceLogout = (payload?: { message?: string }) => {
       disconnectNotificationSocket();
-      notificationExtension.onForceLogout(payload?.message);
-      logoutAndRedirect();
+      try {
+        notificationExtension.onForceLogout(payload?.message);
+      } finally {
+        // The session is over whatever became of the reason.
+        logoutAndRedirect();
+      }
     };
 
     sock.on('connect', onConnect);
