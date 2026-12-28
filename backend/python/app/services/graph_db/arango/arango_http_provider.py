@@ -2232,7 +2232,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             # Reported to the caller when not applied (it retries): an older schema refuses every write of the
             # fields a newer one adds, and nothing else applies these later.
             reported = {
-                CollectionNames.APPS.value, CollectionNames.USERS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+                CollectionNames.APPS.value, CollectionNames.USERS.value, CollectionNames.PEOPLE.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
                 *MEMORY_NODE_COLLECTIONS,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)

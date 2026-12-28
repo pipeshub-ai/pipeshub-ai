@@ -36,6 +36,17 @@ def auto_commit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NEO4J_EXPLICIT_TRANSACTIONS", "false")
 
 
+async def _until_blocked_or_done(source: Source, write: asyncio.Task) -> None:
+    """Until the store shows a statement of this test's org waiting for another transaction's lock."""
+    async with asyncio.timeout(30):
+        while not write.done():
+            waiting = await source.provider.client.execute_query(
+                "SHOW TRANSACTIONS YIELD status, parameters WHERE status STARTS WITH 'Blocked' RETURN parameters")
+            if any(source.org in str(row["parameters"]) for row in waiting):
+                return
+            await asyncio.sleep(0.02)
+
+
 @pytest.mark.parametrize("s", ["neo4j"], indirect=True)
 async def test_a_row_that_the_clean_up_run_has_locked_stays_locked_until_it_is_done(
     auto_commit: None, s: Source, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
@@ -54,8 +65,8 @@ async def test_a_row_that_the_clean_up_run_has_locked_stays_locked_until_it_is_d
     async def and_a_client_sends_it_again(tx: Any, row: Any) -> bool:  # noqa: ANN401
         # Between the lock of the expired row and its removal.
         client.append(asyncio.create_task(s.writer.apply(s.ctx, [again]), context=outside))
-        done, _ = await asyncio.wait(client, timeout=5)
-        finished_while_locked.append(bool(done))
+        await _until_blocked_or_done(s, client[0])
+        finished_while_locked.append(client[0].done())
         return await still_named(tx, row)
 
     monkeypatch.setattr(CustomSourceCleanupTask, "_still_named", staticmethod(and_a_client_sends_it_again))

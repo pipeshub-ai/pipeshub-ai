@@ -64,6 +64,7 @@ class ArangoReader:
 
     async def streams(self) -> list[Stream]:
         names = await self._aql("FOR c IN COLLECTIONS() FILTER !STARTS_WITH(c.name, '_') RETURN c.name", {})
+        # Not graph data: the custom sources' rows.
         names = [n for n in names if n not in NOT_GRAPH]
         unknown = sorted(n for n in names if n not in _NODES and n not in _EDGES and n not in _NOT_COPIED)
         if unknown:

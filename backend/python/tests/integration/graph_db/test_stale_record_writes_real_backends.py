@@ -70,9 +70,11 @@ def arango_database() -> Iterator[SimpleNamespace]:
     yield database
     url = it_backends.configured("ARANGO_IT_URL")
     if database.created and url:
-        httpx.delete(
+        answer = httpx.delete(
             f"{url}/_db/_system/_api/database/{database.name}", auth=("root", ARANGO_PASSWORD), timeout=60,
-        ).raise_for_status()
+        )
+        if answer.status_code != httpx.codes.NOT_FOUND:  # it was never made
+            answer.raise_for_status()
 
 
 @pytest.fixture(params=["neo4j", "arango"])
@@ -82,8 +84,8 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             provider = await connect_neo4j(logger, monkeypatch)
         else:
             database = request.getfixturevalue("arango_database")
+            database.created = True  # connecting makes it, also when the schema after that fails
             provider = await connect_arango(logger, database.name)
-            database.created = True
     except Exception as e:
         backend_unavailable(request.param, e)
     yield provider

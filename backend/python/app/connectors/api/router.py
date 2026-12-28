@@ -6829,6 +6829,7 @@ async def bind_push_credential(
 
 @router.delete(_PUSH_CREDENTIALS + "/{client_id}", status_code=HttpStatusCode.NO_CONTENT.value, dependencies=[
     Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)),
+    Depends(require_connector_not_locked),
 ])
 async def unbind_push_credential(
     connector_id: str, client_id: str, request: Request,

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Protocol
 
+from app import edition_services
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -426,6 +427,11 @@ class _Group:
 
 class _TreeChanged(Exception):
     """Something was added under an entry being deleted before its source was held: run the group again."""
+
+
+class _TextReplaced(Exception):
+    """The text sent was the stored one when it was compared, so it was not stored again; another push replaced it before
+    the row was locked: store it, and run the group again."""
 
 
 class _GuardRefused(Exception):
@@ -893,7 +899,7 @@ class Writer:
 
     def _again(self, error: Exception) -> bool:
         provider = self._provider
-        return isinstance(error, (people.PeopleChanged, _TreeChanged)) or provider.is_write_conflict(error) \
+        return isinstance(error, (people.PeopleChanged, _TreeChanged, _TextReplaced)) or provider.is_write_conflict(error) \
             or provider.is_transient_error(error, explicit=True)
 
     async def _store_content(self, ctx: IngestContext, group: list[_Work], uploads: dict[str, Stored | Problem]) -> None:
@@ -994,6 +1000,8 @@ class Writer:
             if deltas := {k: v for k, v in state.deltas.items() if v}:
                 await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, deltas)
             await tx.drop_derived_data(state.reread)
+            if state.reread and (forget := edition_services.custom_source_edition().on_text_replaced) is not None:
+                await forget(tx, ctx.org_id, state.reread)
             processor = self._processor_of(ctx.org_id)
             for topic, owed in _by_topic(self._announced(state, processor)).items():
                 if not await processor._publish_with_commit(tx, [(key, message) for _, key, message in owed], topic):
@@ -1390,7 +1398,7 @@ class Writer:
         if written is not None and written.kind != "none":
             upload = state.uploads.get(row.id)
             if upload is None:
-                raise RuntimeError("the body to write was not stored")
+                raise _TextReplaced
             await self._content.keep(tx, org, row.connector_id, upload.upload_id, upload.document_id)
         record = self._record(row, content, stored, written, upload)
         if written is None and stored:
@@ -1428,6 +1436,9 @@ class Writer:
             state.reread.add(row.id)
             if before.get(HAS_INDEXED_COPY):
                 state.replaced.add(row.id)
+        if written is not None and not stored and row.id not in state.fresh:
+            # Back after a delete: what was kept beside the earlier text under this id is not of this one.
+            state.reread.add(row.id)
         if written is not None:
             if stored and stored.get("storageDocumentId"):
                 await self._content.release(tx, org, row.connector_id, stored["storageDocumentId"])

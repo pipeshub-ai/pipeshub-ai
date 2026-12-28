@@ -884,12 +884,12 @@ async def test_an_access_write_that_raises_rolls_back_the_claim(
     async def owed(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         raise AccessLimitOwed("lapsed")
 
-    monkeypatch.setattr(writer.graph_writes, "replace_access", owed)
     push = doc("doc", "ann", version=2)
-    assert answers(await s.writer.apply(s.ctx, [push]))[0][3] == "not_processed"
-    assert (await s.row("item", "doc")).version == 1
-    assert await s.who("doc") == {"ann", "bob"}
-    monkeypatch.undo()
+    with monkeypatch.context() as broken:
+        broken.setattr(writer.graph_writes, "replace_access", owed)
+        assert answers(await s.writer.apply(s.ctx, [push]))[0][3] == "not_processed"
+        assert (await s.row("item", "doc")).version == 1
+        assert await s.who("doc") == {"ann", "bob"}
     assert answers(await s.writer.apply(s.ctx, [push])) == [("unchanged", "applied", None, None)]
     assert await s.who("doc") == {"ann"}
 
@@ -1817,6 +1817,29 @@ async def test_group_that_lost_to_another_writer_is_run_again(
     monkeypatch.setattr(writer.people, "recheck", fails_once)
 
     assert answers(await s.writer.apply(s.ctx, [doc("doc", "ann")])) == [STORED]
+
+
+async def test_text_replaced_after_it_was_compared_is_stored_and_written(s: Source, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Version 3 brings the stored text, so nothing is stored for it. Version 2, saved before version 3 has the row, replaces that text."""
+    await s.writer.apply(s.ctx, [box("box"), doc("doc", "ann", text="first")])
+    look, between = s.writer._store_content, []
+
+    async def another_push_follows(*args: Any) -> None:  # noqa: ANN401
+        await look(*args)
+        if not between:
+            between.append(None)  # the other push comes through here too
+            between[:] = await s.writer.apply(s.ctx, [doc("doc", "ann", version=2, text="second")])
+
+    monkeypatch.setattr(s.writer, "_store_content", another_push_follows)
+
+    outcomes = await s.writer.apply(s.ctx, [doc("doc", "ann", version=3, text="first")])
+
+    # Checked here: inside, the writer would take a failed check for a fault of the entry.
+    assert [(o.content, o.error) for o in between] == [("applied", None)], "the other push replaced the text"
+    assert [(o.content, o.error) for o in outcomes] == [("applied", None)]
+    assert s.content.stored[(await s.record("doc"))["storageDocumentId"]].data == "first"
+    assert (await s.row("item", "doc")).version == 3
+    assert len(s.content.released) == 2, "both replaced files are given up"
 
 
 async def test_session_of_a_change_is_read_under_its_lock_and_a_newer_one_brings_back_a_swept_item(

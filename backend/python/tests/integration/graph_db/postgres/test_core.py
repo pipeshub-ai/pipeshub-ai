@@ -139,7 +139,7 @@ async def test_every_call_stays_in_the_ambient_org(pg_provider, orgs, org_ctx) -
         assert (await p.get_document("same", "things"))["v"] == "b"
 
 
-async def test_a_record_lock_takes_only_rows_of_the_ambient_org_and_changes_none(pg_provider, orgs, org_ctx) -> None:
+async def test_a_record_lock_takes_only_rows_of_the_ambient_org_and_changes_none(pg_provider, pg_db, orgs, org_ctx) -> None:
     """``same`` is a record of both orgs, ``only-b`` of the other one alone."""
     a, b = orgs
     p = pg_provider
@@ -171,9 +171,17 @@ async def test_a_record_lock_takes_only_rows_of_the_ambient_org_and_changes_none
         await p.lock_records({"same": a, "only-b": a}, transaction=txn)
     try:
         assert await asyncio.wait_for(rename(b, "same"), 10) and await asyncio.wait_for(rename(b, "only-b"), 10)
+        with org_ctx(a):
+            holder = await p._q(lambda tx: tx.fetchval("SELECT pg_backend_pid()"), txn)
         waiting = asyncio.create_task(rename(a, "same"))
-        done, _ = await asyncio.wait({waiting}, timeout=1)
-        assert not done, "the record of the ambient org was not locked"
+        async with asyncio.timeout(30):
+            while True:
+                with org_ctx(a):
+                    if await pg_db.run(lambda tx: tx.fetchval(
+                            "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", holder)):
+                        break
+                assert not waiting.done(), "the record of the ambient org was not locked"
+                await asyncio.sleep(0.01)
     finally:
         with org_ctx(a):
             await p.commit_transaction(txn)

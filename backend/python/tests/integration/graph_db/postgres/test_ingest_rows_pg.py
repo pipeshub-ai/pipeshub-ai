@@ -34,6 +34,7 @@ from app.services.graph_db.push_rows import WaitingRow, push_rows_for
 from app.services.vector_db.pgvector.record_index import PgRecordIndexWriter
 from tests.integration.graph_db import ingest_rows_contract as contract
 from tests.integration.graph_db.ingest_rows_contract import NOW, key, put, upload
+from tests.support.eventually import until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -273,20 +274,25 @@ async def test_a_row_deleted_while_a_push_waits_for_it_is_claimed_again(harness:
     await put(harness, other, held)
     store, org = harness.store, harness.org
     with harness.scope(org):
-        cleanup = await harness.begin()
-        await store.lock_rows(cleanup, org, source, [k])
-        push = await harness.begin()
-        waiting = asyncio.ensure_future(store.lock_rows(push, org, source, [k, held]))
-        for _ in range(100):
-            if await admin.fetchval("""SELECT count(*) FROM pg_stat_activity
-                    WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%ingest.lock_rows%'"""):
-                break
-            await asyncio.sleep(0.05)
-        assert not waiting.done()
-        await store.delete_rows(cleanup, org, source, [k.id])
-        await harness.commit(cleanup)
-        got = await asyncio.wait_for(waiting, 20)
-        await harness.commit(push)
+        cleanup, push, waiting = await harness.begin(), None, None
+        try:
+            await store.lock_rows(cleanup, org, source, [k])
+            push = await harness.begin()
+            waiting = asyncio.ensure_future(store.lock_rows(push, org, source, [k, held]))
+            assert await until(lambda: admin.fetchval("""SELECT count(*) > 0 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%ingest.lock_rows%'""")), \
+                "the push never waited for the row"
+            await store.delete_rows(cleanup, org, source, [k.id])
+            await harness.commit(cleanup)
+            got = await asyncio.wait_for(waiting, 20)
+            await harness.commit(push)
+        finally:  # a row still locked would hold up the source's clean-up
+            if waiting:
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+            for tx in (push, cleanup):
+                if tx:
+                    await harness.rollback(tx)
     assert set(got) == {k.id}, "the id another source holds stays left out"
     assert got[k.id].state == "undefined"
 
