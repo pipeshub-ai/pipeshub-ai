@@ -1164,7 +1164,7 @@ class DropboxPermissionsMixin:
         """Read a stored file's members as ``team_member_id`` and write them; False when that was not done, None when
         this member could not read them, so that another one may."""
         record_group_id = record.external_record_group_id
-        problems_before, unchecked_before = len(self._health.problems), len(self._health.unchecked)
+        problems_before, unclear_before = len(self._health.problems), self._health.unclear_answers
         # A sharing change does not show in the file's metadata, so its members are read whatever the
         # listing flag says.
         record_update = await self._process_dropbox_entry(
@@ -1180,7 +1180,7 @@ class DropboxPermissionsMixin:
             # What this one file's read noted; the rest of Dropbox was read all the same.
             self._health.owe_file_since(problems_before, record.external_record_id)
             self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
-        if len(self._health.unchecked) > unchecked_before:
+        if self._health.unclear_answers > unclear_before:
             return False
         if not record_update or not record_update.record:
             self.logger.debug(f"Re-sync for {record.external_record_id} did not result in an update.")

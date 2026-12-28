@@ -37,8 +37,10 @@ class SyncHealth:
     # File id -> why it is still to be read again after a sharing change: people removed from it may keep their access
     # until then.
     owed_files: dict[str, str] = field(default_factory=dict)
-    # Listed files that stay in the trash because Dropbox gave no clear answer about them.
-    unchecked: list[str] = field(default_factory=list)
+    # File id -> the kind of error, for listed files that stay in the trash until Dropbox answers clearly about them.
+    unchecked: dict[str, str] = field(default_factory=dict)
+    # Counts every unclear answer, also a second one about the same file: each holds the cursor of the page it was for.
+    unclear_answers: int = 0
     auth_error: str | None = None
     # Folders listed again from the start because Dropbox reset their cursor.
     relisted: list[str] = field(default_factory=list)
@@ -52,6 +54,11 @@ class SyncHealth:
         """The problems noted since came from reading this one file again, so they are the file's, not the run's."""
         self.owed_files[file_id] = "; ".join(self.problems[problems_before:])
         del self.problems[problems_before:]
+
+    def not_checked(self, file_id: str, error: object) -> None:
+        """Dropbox gave no clear answer about a file in the trash that it lists."""
+        self.unchecked[file_id] = error_kind(error)
+        self.unclear_answers += 1
 
     def auth_failed(self, error: object) -> None:
         if self.auth_error is None:
@@ -69,7 +76,7 @@ class SyncHealth:
 
     def summary(self, limit: int = 5) -> str:
         parts = self.problems + [f"sharing change of file {file_id}: {why}" for file_id, why in self.owed_files.items()]
-        parts += self.unchecked
+        parts += [f"file {file_id} in the trash: {why}" for file_id, why in self.unchecked.items()]
         shown = "; ".join(parts[:limit])
         more = len(parts) - limit
         return shown + (f"; and {more} more" if more > 0 else "")

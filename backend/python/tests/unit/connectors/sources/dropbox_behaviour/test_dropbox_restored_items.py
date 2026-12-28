@@ -145,6 +145,57 @@ class TestDropboxForATeam(RestoredItemContract):
         assert lookups.await_count == 1
         assert source.trash.where(source.item) == TRASH
 
+    @pytest.mark.parametrize("answered", [False, True], ids=["still no answer", "answered"])
+    async def test_a_file_listed_twice_in_one_run_is_noted_once_until_dropbox_answers(
+        self, source: _Dropbox, answered: bool,
+    ) -> None:
+        """Dropbox resets the cursor after the page that lists the file, so the folder is listed from the start."""
+        await self.deleted_at_the_source(source)
+        source.changes.append([source.file()])
+        unclear = DropboxResponse(success=False, error="RateLimitError('r', None, 10)")
+        dropbox, health = source.connector.data_source, source.connector._health
+        listed_on = dropbox.files_list_folder_continue.side_effect
+        dropbox.files_list_folder_continue.side_effect = [
+            _ok(SimpleNamespace(entries=[source.file()], cursor="more", has_more=True)),
+            DropboxResponse(success=False, error="ApiError('r', ListFolderContinueError('reset', None))"),
+        ]
+        dropbox.files_get_metadata.side_effect = [unclear, _ok(source.file()) if answered else unclear]
+        await source.sync()
+
+        assert health.problems == []
+        if answered:
+            assert source.trash.where(source.item) == LIVE
+            assert health.complete
+            return
+        assert source.trash.where(source.item) == TRASH
+        assert health.unchecked == {"id:plan": "rate_limited"}
+
+        dropbox.files_list_folder_continue.side_effect = listed_on
+        dropbox.files_get_metadata.side_effect = lambda *_, **__: _ok(source.file())
+        await source.sync()      # the cursor waited
+        assert source.trash.where(source.item) == LIVE
+        assert health.complete
+
+    async def test_each_listing_of_the_file_waits_for_an_answer(self, source: _Dropbox) -> None:
+        """Two members list it in one run, both without a clear answer: neither cursor passes it."""
+        shared, ben = "7777", "dbmid:ben"
+
+        async def sync(*members: tuple[str, str]) -> None:
+            for member, email in members:
+                await source.connector._sync_namespace(member, email, shared, frozenset())
+
+        await sync((MEMBER, ANN), (ben, BEN))
+        source.delete()
+        await sync((MEMBER, ANN), (ben, BEN))
+        assert source.trash.where(source.item) == TRASH
+
+        source.changes.append([source.file()])
+        source.lookup_error = "RateLimitError('r', None, 10)"
+        await sync((MEMBER, ANN), (ben, BEN))
+        source.exists = True
+        await sync((ben, BEN))
+        assert source.trash.where(source.item) == LIVE
+
     async def test_a_folder_shared_again_is_listed_from_the_start_until_dropbox_has_answered(self, source: _Dropbox) -> None:
         """Its old cursor would list only what changed since."""
         shared = "7777"

@@ -1078,6 +1078,34 @@ class TestAFileStillToBeReadAgain:
 
         assert done is False
         assert not removed & {"record:id:a1", "record:id:orphan"}
+        assert self._queue_writes(world) == []
+
+    @pytest.mark.asyncio
+    async def test_a_full_sync_settles_it_once_its_members_are_saved(self, world: _DropboxTeam) -> None:
+        conn = world.conn
+        store = conn.data_entities_processor.on_new_records.side_effect
+
+        async def saving(batch: list) -> list:
+            await store(batch)
+            return [record for record, _ in batch]
+
+        conn.data_entities_processor.on_new_records = AsyncMock(side_effect=saving)
+        conn.data_source.files_get_metadata = AsyncMock(return_value=ok(file_entry("a1.txt", "id:a1", "/a1.txt")))
+        conn.data_source.sharing_list_file_members = AsyncMock(return_value=ok(SimpleNamespace(
+            users=[], groups=[], invitees=[], cursor=None)))
+
+        await world.sync(full=True)
+
+        assert self._queue_writes(world) == [[]]
+        conn.notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_a_licence_it_waits(self, world: _DropboxTeam) -> None:
+        world.conn.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+
+        await world.sync(full=True)
+
+        assert self._queue_writes(world) == []
 
 
 class TestAFileInTheTrashThatDropboxCannotAnswerFor:
@@ -1123,7 +1151,7 @@ class TestAFileInTheTrashThatDropboxCannotAnswerFor:
 
     @pytest.mark.asyncio
     async def test_the_cursor_waits_and_it_is_reported(self, world: _DropboxTeam) -> None:
-        with pytest.raises(DropboxFilesOwed):
+        with pytest.raises(DropboxFilesOwed) as raised:
             await world.sync(full=False)
 
         saved = [c.args[0] for c in world.conn.dropbox_cursor_sync_point.update_sync_point.await_args_list]
@@ -1131,35 +1159,13 @@ class TestAFileInTheTrashThatDropboxCannotAnswerFor:
         assert [key for key in saved if "users_v3" in key and "dbmid:s" in key]
         assert world.conn.last_sync_summary["skipped"] == 1
         world.conn.notify.assert_awaited_once()
-        assert "stay hidden" in world.conn.notify.await_args.kwargs["message"]
-        assert self._queue_writes(world) == []
-
-    @pytest.mark.asyncio
-    async def test_a_full_sync_settles_it_once_its_members_are_saved(self, world: _DropboxTeam) -> None:
-        conn = world.conn
-        store = conn.data_entities_processor.on_new_records.side_effect
-
-        async def saving(batch: list) -> list:
-            await store(batch)
-            return [record for record, _ in batch]
-
-        conn.data_entities_processor.on_new_records = AsyncMock(side_effect=saving)
-        conn.data_source.files_get_metadata = AsyncMock(return_value=ok(file_entry("a1.txt", "id:a1", "/a1.txt")))
-        conn.data_source.sharing_list_file_members = AsyncMock(return_value=ok(SimpleNamespace(
-            users=[], groups=[], invitees=[], cursor=None)))
-
-        await world.sync(full=True)
-
-        assert self._queue_writes(world) == [[]]
-        conn.notify.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_without_a_licence_it_waits(self, world: _DropboxTeam) -> None:
-        world.conn.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
-
-        await world.sync(full=True)
-
-        assert self._queue_writes(world) == []
+        notice = world.conn.notify.await_args.kwargs
+        assert "stay hidden" in notice["message"]
+        for text in (notice["title"], notice["message"], world.conn._health.summary(), str(raised.value)):
+            assert "a1.txt" not in text, "its readers may not be able to open the file"
+        for text in (notice["message"], str(raised.value)):
+            assert "id:a1" in text
+            assert "dropbox_error" in text
 
 
 class TestTeamFullSyncUnlink:

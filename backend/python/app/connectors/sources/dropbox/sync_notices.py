@@ -54,11 +54,12 @@ class SyncNotices:
                                     "people removed from them may still have access here. It will be tried again on the "
                                     f"next sync. First: {file_id}, {why[:300]}"))
         if health.unchecked:
+            file_id, why = next(iter(health.unchecked.items()))
             await c.notify(type=NotificationType.CONNECTOR_SYNC_ERROR, severity=NotificationSeverity.WARNING,
                            title=c._notification_title("Some Dropbox files could not be checked"),
                            message=(f"Dropbox gave no clear answer about {len(health.unchecked)} deleted file(s) that it "
                                     "lists again, so they stay hidden here. They will be checked again on the next "
-                                    f"sync. First: {health.unchecked[0][:300]}"))
+                                    f"sync. First: {file_id}, {why}"))
         if health.relisted:
             await c.notify(type=NotificationType.CONNECTOR_INFO, severity=NotificationSeverity.INFO,
                            title=c._notification_title("Folders synced again from the start"),

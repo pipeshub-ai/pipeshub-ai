@@ -492,7 +492,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 exists = item_still_exists(answer) and answer.data.id == entry.id
                 if exists is None:
                     # No gap in the listing: it holds the cursor, and no clean-up of the rest.
-                    self._health.unchecked.append(f"entry {entry.path_lower}: {error_kind(answer.error)}")
+                    self._health.not_checked(entry.id, answer.error)
+                else:
+                    self._health.unchecked.pop(entry.id, None)
                 if not exists:
                     return None
             if existing_record is None:
@@ -1558,7 +1560,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             entries = result.data.entries
             entries_read += len(entries)
             self.logger.debug(f"[{sync_log_name}] Got {len(entries)} entries. Has_more: {result.data.has_more}")
-            page_problems = len(self._health.problems) + len(self._health.unchecked)
+            page_problems = len(self._health.problems) + self._health.unclear_answers
             updates = []
             async for _record, _permissions, record_update in self._process_dropbox_items_generator(
                 entries, user_id, user_email, record_group_id, folder_id is None,
@@ -1579,7 +1581,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             cursor = result.data.cursor
             # Dropbox lists a change once: after a page with a failed entry the saved cursor stays before it, and
             # the next run reads it again (its writes are idempotent). The pages after it are still written.
-            held = held or len(self._health.problems) + len(self._health.unchecked) > page_problems
+            held = held or len(self._health.problems) + self._health.unclear_answers > page_problems
             if not (held or restart):
                 await self.dropbox_cursor_sync_point.update_sync_point(sync_point_key, sync_point_data={"cursor": cursor})
             if result.data.has_more is not True:
