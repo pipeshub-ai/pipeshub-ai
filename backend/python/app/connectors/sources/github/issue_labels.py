@@ -68,7 +68,8 @@ class GitHubLabelsSource(AttributeSource):
         return option[0] if option else None
 
     def field_order(self, field_id: str) -> tuple[Any, ...]:
-        # By repository id, so a repository added later never pushes out of the fetched window one already kept.
+        # By repository id: a newly created repository (a higher id) never pushes one already kept out of the fetched
+        # window. One that joins the scope with a lower id (an older repository newly shared) can.
         return (int(field_id), field_id) if field_id.isdigit() else (2**63, field_id)
 
     def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -121,7 +122,8 @@ async def read_repository_labels(list_page: Callable[[int], Awaitable[Any]]) -> 
             raise LabelsUnread(res.status_code)
         batch = [getattr(x, "_rawData", x) for x in res.data] if isinstance(res.data, list) else res.data
         pages.append(batch)
-        if not isinstance(batch, list) or not batch or res.has_next_page is not True:
+        # GitHub's next link, not an empty or short page, says whether more follow.
+        if not isinstance(batch, list) or res.has_next_page is not True:
             break
         page += 1
     return read_definitions(pages)

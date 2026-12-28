@@ -147,6 +147,9 @@ class GitHubPersonalProjectsSync(ProjectsSync):
     async def sync_all_repos(self) -> None:
         self.c.label_attributes.reset()  # each run reads the labels again, before its first issue page
         await super().sync_all_repos()
+        # No issue page ran (an empty scope, or every repository stopped first): a complete scope still replaces the
+        # catalog, so a repository that left it does not keep its labels.
+        await load_labels_once(self.c, self.logger)
 
     async def resolve_repo_scope(self) -> tuple[list[GhObject], bool]:
         repos, complete = await self._resolve_repo_scope()
@@ -208,21 +211,28 @@ class GitHubPersonalProjectsSync(ProjectsSync):
         return candidates, True
 
 
+async def load_labels_once(c: GithubConnector, logger: Logger) -> None:
+    """This run's label pass over the scope it resolved, unless it already ran. Only a sign-in the source refused
+    stops the run; any other failure leaves the stored catalog and the issues go on."""
+    labels = c.label_attributes
+    if labels.attempted:
+        return
+    repos, complete = getattr(c.projects, "last_scope", None) or ([], False)
+    try:
+        await labels.load(repos, complete=complete)
+    except ReconnectRequiredError:
+        raise
+    except Exception as e:
+        error_class.log_failure(logger, "github.labels.load_failed", e, include_error_text=False,
+                                connector_id=c.connector_id)
+
+
 class GitHubPersonalIssuesSync(IssuesSync):
     """``IssuesSync`` that also keeps each issue's labels as catalog attribute values."""
 
     async def fetch_issues_batched(self, repo: GhObject) -> bool:
-        labels = self.c.label_attributes
-        if not labels.attempted:
-            # Every repository's labels before the first issue page, so the catalog is saved once per run.
-            repos, complete = getattr(self.c.projects, "last_scope", None) or ([], False)
-            try:
-                await labels.load(repos, complete=complete)
-            except ReconnectRequiredError:
-                raise
-            except Exception as e:
-                error_class.log_failure(self.logger, "github.labels.load_failed", e, include_error_text=False,
-                                        connector_id=self.c.connector_id)
+        # Every repository's labels before the first issue page, so the catalog is saved once per run.
+        await load_labels_once(self.c, self.logger)
         return await super().fetch_issues_batched(repo)
 
     async def _process_issue_to_ticket(self, repo: GhObject, issue: object) -> RecordUpdate | None:

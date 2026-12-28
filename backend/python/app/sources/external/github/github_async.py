@@ -1061,8 +1061,13 @@ class GitHubAsyncDataSource:
                 query["page"] = _page
             response = await self._rest.request("GET", path, params=query)
             batch = response.json()
+            if not isinstance(batch, list):
+                # Every listing answers an array; anything else read as an empty page would read as "there are none".
+                return GitHubResponse(
+                    success=False, error="the listing did not answer a list", status_code=response.status_code,
+                )
             return GitHubResponse(
-                success=True, data=_wrap(batch if isinstance(batch, list) else []),
+                success=True, data=_wrap(batch),
                 next_cursor=_next_cursor(response.headers.get("link", "")),
                 has_next_page=bool(_LINK_NEXT_RE.search(response.headers.get("link", "") or "")),
             )

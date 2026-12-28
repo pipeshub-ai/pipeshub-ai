@@ -563,3 +563,50 @@ async def test_a_labels_page_has_a_next_page_only_when_github_links_one(link: st
     assert res.success is True and res.has_next_page is more
     assert (seen["path"], seen["per_page"], seen["page"]) == ("/repos/acme/api/labels", "100", "2")
     assert res.data[0]._rawData == _label(11, "bug")
+
+
+async def test_a_labels_page_that_is_not_a_list_is_a_failed_read_not_an_empty_one() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"message": "not a list"})
+
+    ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
+    res = await ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=1)
+
+    assert res.success is False
+    with pytest.raises(LabelsUnread):
+        await read_repository_labels(lambda _page: ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=1))
+
+
+async def test_an_empty_page_with_a_next_link_reads_on() -> None:
+    pages = {1: _page([], more=True), 2: _page([_label(11, "bug")], more=False)}
+    asked: list[int] = []
+
+    async def page(n: int) -> MagicMock:
+        asked.append(n)
+        return pages[n]
+
+    labels = await read_repository_labels(page)
+
+    assert asked == [1, 2] and [x["id"] for x in labels] == [11]
+
+
+@pytest.mark.parametrize(("complete", "kept"), [(True, False), (False, True)])
+async def test_a_run_whose_scope_is_empty_replaces_the_catalog_only_when_the_scope_is_complete(
+    monkeypatch: pytest.MonkeyPatch, complete: bool, kept: bool,
+) -> None:
+    c = _connector()
+    c.scope = "personal"
+    c.sync_filters = None
+    c.runtime.ds_call = _labels_by_repo({"api": ok_response([_label(11, "bug")])})
+    c.label_attributes = LabelAttributes(c)
+    await c.label_attributes.load([make_repo(repo_id=901, name="api")], complete=True)
+    assert await _catalog_keys(c) == [f"{CONNECTOR}/{KIND}:901"]
+    c.run_state.raise_if_rejected = MagicMock()
+    projects = GitHubPersonalProjectsSync(c)
+    c.projects = projects
+    monkeypatch.setattr(projects, "_resolve_repo_scope", AsyncMock(return_value=([], complete)))
+
+    await projects.sync_all_repos()
+
+    assert c.label_attributes.attempted
+    assert await _catalog_keys(c) == ([f"{CONNECTOR}/{KIND}:901"] if kept else [])
