@@ -730,7 +730,8 @@ def _graph(connector: SalesforceConnector) -> tuple[list[str], list[str]]:
 
 
 def _incomplete(connector: SalesforceConnector, fake: _FakeSalesforce, shape: str) -> None:
-    """Make one part of the sync go unread: a step that fails, a row a step skips, or a getDeleted read."""
+    """Make one part of the sync go unread: a step that fails, a row a step skips, a step whose query Salesforce
+    cut short (more rows follow, no URL to them), or a getDeleted read."""
     kind, _, what = shape.partition(":")
     if kind == "getDeleted":
         fake.deleted_fail[what] = 503
@@ -743,6 +744,9 @@ def _incomplete(connector: SalesforceConnector, fake: _FakeSalesforce, shape: st
         if kind == "skipped":
             connector._skip_record(what, "x", ValueError("unreadable row"))
             return await real(*args, **kwargs)
+        if kind == "cut":
+            connector._soql_cut = True
+            return await real(*args, **kwargs)
         from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed
         raise RuntimeError(f"{what} query failed") from SalesforceRequestFailed(503, "[]")
 
@@ -754,6 +758,7 @@ async def test_no_incomplete_sync_removes_a_record_salesforce_did_not_list_as_de
     shapes = (
         [f"failed:{step}" for step in _STEP_MOCKS]
         + [f"skipped:{step}" for step in ("Account", "Opportunity", "Case", "Task")]
+        + [f"cut:{step}" for step in ("Account", "Opportunity", "Case", "Task")]
         + ["getDeleted:Opportunity"]
     )
     violations: list[str] = []
@@ -1044,3 +1049,45 @@ async def test_a_step_that_skipped_a_row_keeps_its_checkpoint(step: str) -> None
     # Every other step moved on.
     assert {key for name, key in _STEP_POINTS.items() if name != step} <= saved
     assert order[-1] == "permissions"
+
+
+# --- a step whose query Salesforce cut short (done=false with no nextRecordsUrl) ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", list(_STEP_POINTS))
+async def test_a_step_whose_query_was_cut_keeps_its_checkpoint(step: str) -> None:
+    order: list[str] = []
+    fake = _FakeSalesforce()
+    connector = _connector(fake, order, incremental=True)
+    _incomplete(connector, fake, f"cut:{step}")
+
+    await _run(connector)
+
+    saved = _saved_points(connector)
+    assert _STEP_POINTS[step] not in saved
+    assert {key for name, key in _STEP_POINTS.items() if name != step} <= saved
+    assert connector.full_sync_coverage().complete is False
+    assert any("gave no way to read them" in n.message for n in _notices(connector))
+
+
+class _CutCases(_FakeSalesforce):
+    """The case query answers its first page, says more follow, and names no URL to them."""
+
+    def _answer(self, q: str) -> SalesforceResponse:
+        answer = super()._answer(q)
+        if " FROM Case" in q and answer.success:
+            return SalesforceResponse(success=True, data={"records": [], "done": False, "totalSize": 400})
+        return answer
+
+
+@pytest.mark.asyncio
+async def test_a_case_query_cut_short_by_salesforce_keeps_the_case_checkpoint() -> None:
+    order: list[str] = []
+    connector = _connector(_CutCases(), order, incremental=True)
+
+    await _run(connector)
+
+    assert CASES_SYNC_POINT_KEY not in _saved_points(connector)
+    assert DEALS_SYNC_POINT_KEY in _saved_points(connector)
+    assert connector.full_sync_coverage().complete is False

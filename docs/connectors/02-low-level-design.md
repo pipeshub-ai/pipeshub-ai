@@ -257,6 +257,10 @@ adapter (`zendesk/custom_fields.py`) uses all of these.
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
 (complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,
 source-scoped keys, inactive mappings, a valid declaration); a guard test fails for an adapter with no case.
+A source that can hide any field from any reader, such as Salesforce with field-level security, declares no audience for
+its fields, so every one is RESTRICTED; its case sets `every_field_restricted`, and the hidden twin's control then opens
+every field instead of changing an open one. Salesforce's adapter (`salesforce/custom_fields.py`) keys a field by its
+qualified API name (`<connector id>/<Object>.<Field__c>`), since one API name can exist on several objects.
 
 ## `DataSourceEntitiesProcessor`
 
