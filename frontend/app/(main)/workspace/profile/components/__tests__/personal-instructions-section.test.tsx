@@ -45,6 +45,20 @@ describe('PersonalInstructionsSection', () => {
     expect(save().disabled).toBe(true);
   });
 
+  it('keeps the box read-only while a save is on its way, so nothing typed meanwhile is lost', async () => {
+    let finish: (value: string) => void = () => {};
+    api.getUser.mockResolvedValue({});
+    api.updatePersonalInstructions.mockImplementation(() => new Promise<string>((resolve) => { finish = resolve; }));
+    show();
+    await waitFor(() => expect(input().disabled).toBe(false));
+    fireEvent.change(input(), { target: { value: 'Answer briefly.' } });
+    fireEvent.click(save());
+    await waitFor(() => expect(input().disabled).toBe(true));
+    finish('Answer briefly.');
+    await waitFor(() => expect(input().disabled).toBe(false));
+    expect(input().value).toBe('Answer briefly.');
+  });
+
   it('keeps the typed text and says why when the save fails', async () => {
     api.getUser.mockResolvedValue({});
     api.updatePersonalInstructions.mockRejectedValue(new Error('down'));

@@ -63,7 +63,8 @@ export function PersonalInstructionsSection({ userId }: { userId: string | null 
             if (status === 'saved') setStatus('idle');
           }}
           maxLength={PERSONAL_INSTRUCTIONS_MAX}
-          disabled={saved === null}
+          // Read-only while saving, so the answer cannot replace text typed after Save.
+          disabled={saved === null || saving}
           rows={4}
           aria-label={label}
           placeholder={t('workspace.profile.personalInstructions.placeholder')}

@@ -1999,13 +1999,14 @@ export class UserController {
         throw new UnauthorizedError('Unauthorized to update the user');
       }
       const { id } = req.params;
-      if (String(req.user.userId) !== String(id)) {
+      if (String(req.user.userId).toLowerCase() !== String(id).toLowerCase()) {
         throw new ForbiddenError('You can change only your own language');
       }
+      const { language } = req.body as { language: string };
       const user = await getUserRepository().updateProfile(
         req.user.orgId as string,
         id as string,
-        { language: req.body.language },
+        { language },
       );
       if (!user) {
         throw new NotFoundError('User not found');
@@ -2031,7 +2032,7 @@ export class UserController {
         throw new UnauthorizedError('Unauthorized to update the user');
       }
       const { id } = req.params;
-      if (String(req.user.userId) !== String(id)) {
+      if (String(req.user.userId).toLowerCase() !== String(id).toLowerCase()) {
         throw new ForbiddenError('You can change only your own instructions');
       }
       const { personalInstructions } = req.body as {

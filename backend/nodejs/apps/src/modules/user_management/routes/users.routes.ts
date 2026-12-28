@@ -1042,7 +1042,7 @@ export function createUserRouter(container: Container) {
   // A person's own screen language; nobody else's, admins included.
   router.patch(
     '/:id/language',
-    authMiddleware.authenticate,
+    authMiddleware.authenticate.bind(authMiddleware),
     requireScopes(OAuthScopeNames.USER_WRITE),
     ValidationMiddleware.validate(updateUserLanguageValidationSchema),
     async (

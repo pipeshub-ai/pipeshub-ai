@@ -68,7 +68,8 @@ describe('the screen language saved on the account', () => {
     expect(language()).toBe('es-ES');
     pick('en-US');
     pick('es-ES');
-    expect(updateLanguage).toHaveBeenLastCalledWith('u1', 'es-ES');
+    // Sent after the pick before it has finished: saves go one at a time.
+    await vi.waitFor(() => expect(updateLanguage).toHaveBeenLastCalledWith('u1', 'es-ES'));
     stop();
   });
 
@@ -77,5 +78,23 @@ describe('the screen language saved on the account', () => {
     stop();
     pick('zh-CN');
     expect(updateLanguage).not.toHaveBeenCalled();
+  });
+});
+
+describe('the screen language saved on the account: order', () => {
+  it('sends a newer pick only after the older save has finished', async () => {
+    let finishFirst: () => void = () => {};
+    updateLanguage
+      .mockReset()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValue(undefined);
+    useLanguageStore.setState({ language: 'en-US' });
+    const stop = followAccountLanguage('u1', 'en-US');
+    pick('de-DE');
+    pick('hi-IN');
+    expect(updateLanguage.mock.calls).toEqual([['u1', 'de-DE']]);
+    finishFirst();
+    await vi.waitFor(() => expect(updateLanguage.mock.calls).toEqual([['u1', 'de-DE'], ['u1', 'hi-IN']]));
+    stop();
   });
 });

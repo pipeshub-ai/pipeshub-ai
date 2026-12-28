@@ -7112,7 +7112,7 @@
         "title": "Chat"
       },
       "personalInstructions": {
-        "description": "Řekněte asistentovi, jaké odpovědi chcete, např. „odpovídej stručně“ nebo „pracuji ve financích“. Přečte si je v každém chatu, který zahájíte.",
+        "description": "Řekněte asistentovi, jaké odpovědi chcete, např. „odpovídej stručně“ nebo „pracuji ve financích“. Přečte si je v každém chatu, který zahájíte, pokud vaše organizace asistentovi nesdílí údaje o uživatelích.",
         "failed": "Pokyny se nepodařilo uložit. Zkuste to znovu.",
         "label": "Vaše pokyny pro asistenta",
         "loadFailed": "Pokyny se nepodařilo načíst.",

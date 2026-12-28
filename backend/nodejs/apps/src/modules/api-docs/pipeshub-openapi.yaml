@@ -46696,8 +46696,7 @@ paths:
               properties:
                 personalInstructions:
                   type: string
-                  maxLength: 1000
-                  description: Trimmed before it is saved. Empty removes the instructions.
+                  description: Trimmed, then at most 1,000 characters. Empty removes the instructions.
       responses:
         '200':
           description: The instructions were saved

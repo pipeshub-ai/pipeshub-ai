@@ -6629,7 +6629,7 @@
         "title": "Chat"
       },
       "personalInstructions": {
-        "description": "Indica al asistente cómo quieres las respuestas, por ejemplo «respuestas breves» o «trabajo en finanzas». Las lee en cada chat que empiezas.",
+        "description": "Indica al asistente cómo quieres las respuestas, por ejemplo «respuestas breves» o «trabajo en finanzas». Las lee en cada chat que empiezas, salvo que tu organización no comparta los datos de usuario con el asistente.",
         "failed": "No se pudieron guardar tus instrucciones. Inténtalo de nuevo.",
         "label": "Tus instrucciones para el asistente",
         "loadFailed": "No se pudieron cargar tus instrucciones.",

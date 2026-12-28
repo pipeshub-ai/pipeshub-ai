@@ -23,11 +23,19 @@ const isLanguage = (value: unknown): value is Language =>
  */
 export function followAccountLanguage(userId: string, account: string | null): () => void {
   let saved: Language | null = isLanguage(account) ? account : null;
+  // One save at a time, in the order picked: an older pick must not reach the account after a newer one.
+  let pending: Promise<void> | null = null;
+  const send = (language: Language) =>
+    ProfileApi.updateLanguage(userId, language).catch(() => {
+      // A failed save keeps the language in this browser; the next pick tries again.
+      if (saved === language) saved = null;
+    });
   const save = (language: Language) => {
     saved = language;
-    // A failed save keeps the language in this browser; the next pick tries again.
-    ProfileApi.updateLanguage(userId, language).catch(() => {
-      if (saved === language) saved = null;
+    const run = pending ? pending.then(() => send(language)) : send(language);
+    pending = run;
+    void run.finally(() => {
+      if (pending === run) pending = null;
     });
   };
 

@@ -7030,7 +7030,7 @@
         "title": "Chat"
       },
       "personalInstructions": {
-        "description": "Indica all'assistente come vuoi le risposte, ad esempio «risposte brevi» o «lavoro nella finanza». Le legge in ogni chat che inizi.",
+        "description": "Indica all'assistente come vuoi le risposte, ad esempio «risposte brevi» o «lavoro nella finanza». Le legge in ogni chat che inizi, a meno che la tua organizzazione non nasconda all'assistente i dati degli utenti.",
         "failed": "Impossibile salvare le tue istruzioni. Riprova.",
         "label": "Le tue istruzioni per l'assistente",
         "loadFailed": "Impossibile caricare le tue istruzioni.",

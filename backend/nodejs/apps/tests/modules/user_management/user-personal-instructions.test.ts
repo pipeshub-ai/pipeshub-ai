@@ -63,6 +63,13 @@ describe('Saving personal instructions on the account', () => {
     expect(res.json.calledOnceWithExactly({ personalInstructions: '' })).to.equal(true);
   });
 
+  it('takes the caller\'s own id in capitals too: the same account', async () => {
+    updateProfile.resolves(saved('Answer briefly.'));
+    const { next } = await call(ME.toUpperCase(), 'Answer briefly.');
+    expect(next.called).to.equal(false);
+    expect(updateProfile.calledOnce).to.equal(true);
+  });
+
   it("refuses another person's account, writing and sending nothing", async () => {
     const { res, next } = await call(SOMEONE_ELSE, 'Answer briefly.');
     expect(next.firstCall.args[0]).to.be.instanceOf(ForbiddenError);

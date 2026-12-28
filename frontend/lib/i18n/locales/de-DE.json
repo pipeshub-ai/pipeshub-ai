@@ -6557,7 +6557,7 @@
         "title": "Chat"
       },
       "personalInstructions": {
-        "description": "Sagen Sie dem Assistenten, wie Sie Antworten möchten, z. B. „Antworte kurz“ oder „Ich arbeite im Finanzbereich“. Er liest sie in jedem Chat, den Sie beginnen.",
+        "description": "Sagen Sie dem Assistenten, wie Sie Antworten möchten, z. B. „Antworte kurz“ oder „Ich arbeite im Finanzbereich“. Er liest sie in jedem Chat, den Sie beginnen, sofern Ihre Organisation dem Assistenten Nutzerdaten nicht vorenthält.",
         "failed": "Ihre Anweisungen konnten nicht gespeichert werden. Versuchen Sie es erneut.",
         "label": "Ihre Anweisungen für den Assistenten",
         "loadFailed": "Ihre Anweisungen konnten nicht geladen werden.",

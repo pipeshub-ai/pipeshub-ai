@@ -8500,6 +8500,15 @@
   },
   {
    "method": "PATCH",
+   "path": "/api/v1/users/:id/language",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
    "path": "/api/v1/users/:id/lastName",
    "middleware": [
     "authenticate",
@@ -8507,6 +8516,15 @@
     "validateRequest",
     "userAdminOrSelfCheck",
     "userExists"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/users/:id/personal-instructions",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
    ]
   },
   {

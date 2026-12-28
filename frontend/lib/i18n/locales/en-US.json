@@ -6942,7 +6942,7 @@
         "title": "Chat"
       },
       "personalInstructions": {
-        "description": "Tell the assistant how you want answers, for example \"keep answers short\" or \"I work in finance\". It reads them in every chat you start.",
+        "description": "Tell the assistant how you want answers, for example \"keep answers short\" or \"I work in finance\". It reads them in every chat you start, unless your organization keeps user details from the assistant.",
         "failed": "Couldn't save your instructions. Try again.",
         "label": "Your instructions for the assistant",
         "loadFailed": "Couldn't load your instructions.",

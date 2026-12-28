@@ -40,6 +40,13 @@ describe('Saving the screen language on the account', () => {
     expect(res.json.calledOnceWithExactly({ language: 'de-DE' })).to.equal(true);
   });
 
+  it('takes the caller\'s own id in capitals too: the same account', async () => {
+    updateProfile.resolves({ _id: ME, language: 'de-DE' });
+    const { next } = await call(ME.toUpperCase(), 'de-DE');
+    expect(next.called).to.equal(false);
+    expect(updateProfile.calledOnce).to.equal(true);
+  });
+
   it("refuses another person's account, writing nothing", async () => {
     const { res, next } = await call(SOMEONE_ELSE, 'de-DE');
     expect(next.firstCall.args[0]).to.be.instanceOf(ForbiddenError);
