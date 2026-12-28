@@ -1041,6 +1041,13 @@ async def test_what_happens_to_a_file_while_it_waits_is_what_counts(sim: Sim, ch
     world.folder("plain", "Plain", parent=OWN)
     await sim.sync()
     assert not any([await sim.opens(person, "x") for person in PEOPLE])
+
+    async def wrongly() -> list[str]:
+        """Who opens it here and should not: nobody opens a file in Drive's trash."""
+        if change == "in Drive's trash":
+            return [person for person in PEOPLE if await sim.opens(person, "x")]
+        return [w for w in await sim.wrong(["x"]) if w.startswith("EXTRA")]
+
     if change == "in Drive's trash":
         world.trash("x")
     elif change == "deleted":
@@ -1051,15 +1058,12 @@ async def test_what_happens_to_a_file_while_it_waits_is_what_counts(sim: Sim, ch
         there = ("sd-other", "sd-other") if change == "in another drive" else ("root-bob", None)
         _to_another_place(sim, "x", *there)
     await sim.sync()  # the group cannot be read yet
-    assert [x for x in await sim.wrong(["x"]) if x.startswith("EXTRA")] == []
+    assert not await wrongly()
     sim.http.clear_faults()
     await sim.sync()
-    assert [x for x in await sim.wrong(["x"]) if x.startswith("EXTRA")] == []
+    assert not await wrongly()
     await sim.full_resync()
-    if change == "in Drive's trash":
-        assert not any([await sim.opens(person, "x") for person in PEOPLE])
-    else:
-        assert await sim.wrong(["x"]) == []
+    assert not await wrongly() and (change == "in Drive's trash" or await sim.wrong(["x"]) == [])
 
 
 @pytest.mark.parametrize("folder", ["comes back too", "is new"])
