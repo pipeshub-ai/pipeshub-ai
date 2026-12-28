@@ -9,7 +9,7 @@ import { StatusMessageComponent } from '../../components/message-area/status-mes
 import { buildMessagePairs } from '../../components/message-area/message-pairs';
 import { emptyCitationMaps } from '../../components/message-area/response-tabs/citations/utils';
 import type { CitationCallbacks } from '../../components/message-area/response-tabs/citations';
-import { useChatStore } from '../../store';
+import { useStreamedSlot } from '../../store';
 import { cancelStreamForSlot } from '../../streaming';
 import { columnIsThinking, columnStatus } from '../column-state';
 import { chooseAnswer, retryBranch } from '../compare-controller';
@@ -132,7 +132,7 @@ function BranchReply({
   branchSlotId: string;
   citationCallbacks?: CitationCallbacks;
 }) {
-  const slot = useChatStore((s) => s.slots[branchSlotId]);
+  const slot = useStreamedSlot((s) => s.slots[branchSlotId]);
   const pair = useMemo(() => {
     if (!slot) return undefined;
     const pairs = buildMessagePairs(slot.messages, {
@@ -197,8 +197,8 @@ export function CompareColumns({
   citationCallbacks?: CitationCallbacks;
 }) {
   const { t } = useTranslation();
-  const primarySlot = useChatStore((s) => s.slots[slotId]);
-  const branchSlot = useChatStore((s) => (turn.branchSlotId ? s.slots[turn.branchSlotId] : undefined));
+  const primarySlot = useStreamedSlot((s) => s.slots[slotId]);
+  const branchSlot = useStreamedSlot((s) => (turn.branchSlotId ? s.slots[turn.branchSlotId] : undefined));
 
   const leftStatus = columnStatus(primarySlot);
   const rightStatus: ColumnStatus =

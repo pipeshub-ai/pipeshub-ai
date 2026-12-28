@@ -192,7 +192,8 @@ def render_trail(segments: Sequence[Mapping[str, Any]]) -> str:
             continue
         seg_id = seg.get("id") or ""
         label = _TYPE_LABELS.get(seg.get("type"), "Record ID")
-        name = seg.get("name") or seg_id
+        # The trail is one line of a record's header, whatever a name holds: ``keep_shown_locations`` cuts by line.
+        name = " ".join(str(seg.get("name") or seg_id).split())
         parts.append(f"{name} ({label}: {seg_id})")
     return " -> ".join(parts)
 

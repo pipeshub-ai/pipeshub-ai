@@ -810,49 +810,61 @@ interface TurnEdges<M> {
 const turnEdgesOf = async <M extends ViewerMessage>(
   conversation: { _id: string; orgId: string },
   messages: M[],
+  // The same rows as stored, which have their places.
+  stored: readonly object[],
   skip: number,
   total: number,
   filter?: EditionRowFilter,
 ): Promise<TurnEdges<M>> => {
-  const read = async (from: number, limit: number): Promise<M[]> =>
+  const placeOf = (row: object | undefined): number =>
+    (row as { seq: number }).seq;
+  // By place, not by count: others write while a page is read, and a counted window moves with their rows.
+  const read = async (range: {
+    afterSeq?: number;
+    maxSeq?: number;
+    sort: 1 | -1;
+  }): Promise<M[]> =>
     (await getMessages(conversation._id, {
       orgId: conversation.orgId,
-      skip: from,
-      limit,
+      ...range,
+      limit: TURN_READ_ROWS,
       ...(filter !== undefined && { filter }),
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
   if (skip > 0 && messages.length > 0 && !startsTurn(messages[0] as M)) {
-    let end = skip;
-    for (let steps = 0; end > 0; steps += 1) {
+    let first = placeOf(stored[0]);
+    for (let steps = 0; ; steps += 1) {
+      const rows = await read({ maxSeq: first - 1, sort: -1 });
+      if (rows.length === 0) break;
       if (steps >= TURN_READ_STEPS) {
         leadUnknown = true;
         break;
       }
-      const from = Math.max(0, end - TURN_READ_ROWS);
-      const rows = await read(from, end - from);
-      lead = [...rows, ...lead];
-      end = from;
+      lead = [...rows.reverse(), ...lead];
+      first = placeOf(rows[0]);
       if (rows.some(startsTurn)) break;
     }
   }
   const trail: M[] = [];
   let trailUnknown = false;
-  for (let from = skip + messages.length, steps = 0; from < total; steps += 1) {
-    if (steps >= TURN_READ_STEPS) {
-      trailUnknown = true;
-      break;
+  if (messages.length > 0 && skip + messages.length < total) {
+    let last = placeOf(stored[stored.length - 1]);
+    for (let steps = 0; ; steps += 1) {
+      const rows = await read({ afterSeq: last, sort: 1 });
+      if (rows.length === 0) break;
+      if (steps >= TURN_READ_STEPS) {
+        trailUnknown = true;
+        break;
+      }
+      const next = rows.findIndex(startsTurn);
+      if (next >= 0) {
+        trail.push(...rows.slice(0, next));
+        break;
+      }
+      trail.push(...rows);
+      last = placeOf(rows[rows.length - 1]);
     }
-    const rows = await read(from, Math.min(TURN_READ_ROWS, total - from));
-    if (rows.length === 0) break;
-    const next = rows.findIndex(startsTurn);
-    if (next >= 0) {
-      trail.push(...rows.slice(0, next));
-      break;
-    }
-    trail.push(...rows);
-    from += rows.length;
   }
   return { lead, trail, leadUnknown, trailUnknown };
 };
@@ -1035,6 +1047,8 @@ const redactPageForViewer = async <M extends object>(
     initiator?: string;
   },
   messages: M[],
+  // The same rows as stored: their places, and the steps a run's use is read off (`messages` are shaped for the viewer).
+  stored: readonly object[],
   skip: number,
   total: number,
   ownerOf: (message: M) => string | undefined,
@@ -1043,14 +1057,13 @@ const redactPageForViewer = async <M extends object>(
   checkFailed = false,
   // The edition's row filter the page was read with: the rows around the page are read with it too.
   filter?: EditionRowFilter,
-  // The page's rows as stored, where `messages` were shaped for the viewer: what a run used is read off their steps.
-  stored: readonly object[] = [],
 ): Promise<M[]> => {
   // The reader check sees the page's first and last turns whole, as it sees a whole chat: a card goes with its
   // turn's answer, and an answer with its turn's question, wherever the page's edge falls.
   const edges = await turnEdgesOf(
     conversation,
     messages as unknown as ViewerMessage[],
+    stored,
     skip,
     total,
     filter,
@@ -1835,6 +1848,7 @@ export const getConversationById =
           orgId,
           skip,
           limit: effectiveLimit,
+          total: totalMessages,
           populateCitations: true,
           filter: rowFilter,
         }),
@@ -1917,19 +1931,20 @@ export const getConversationById =
           initiator: initiatorId,
         },
         conversationResponse.messages,
+        messages,
         skip,
         totalMessages,
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
         rowFilter,
-        messages,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
         conversationExtensions().details.afterReaderCheck(
           conversationResponse.messages,
           shown,
+          { req, response: conversationResponse, stored: messages },
         ),
       );
       conversationResponse.messages = sortMessages(
@@ -3329,6 +3344,13 @@ async function regenerateAnswersInternal(
           existingConversation.agentKey !== '' && {
             usableAgents: [existingConversation.agentKey],
           }),
+        ...turns.regenerationOnRequest?.({
+          req,
+          run: turnRun,
+          conversation: existingConversation,
+          query: turnQuery ?? askedQuestion.content,
+          rows: regenHistory,
+        }),
         // As the follow-up it answers again: the row its question replies to is the sender's pick.
         ...(repliedRowOf(askedQuestion) !== undefined && {
           replyTargetId: repliedRowOf(askedQuestion),
@@ -7565,6 +7587,7 @@ export const getAgentConversationById =
           orgId,
           skip,
           limit: effectiveLimit,
+          total: totalMessages,
           populateCitations: true,
           filter: rowFilter,
         }),
@@ -7656,19 +7679,20 @@ export const getAgentConversationById =
           initiator: initiatorId,
         },
         conversationResponse.messages,
+        messages,
         skip,
         totalMessages,
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
         rowFilter,
-        messages,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
         conversationExtensions().details.afterReaderCheck(
           conversationResponse.messages,
           shown,
+          { req, response: conversationResponse, stored: messages },
         ),
       );
       conversationResponse.messages = sortMessages(

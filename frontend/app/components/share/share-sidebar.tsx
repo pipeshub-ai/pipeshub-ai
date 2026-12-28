@@ -513,6 +513,7 @@ export function ShareSidebar({
   const createFormRef = useRef<CreateTeamFormHandle>(null);
   /** What had focus when the drawer opened (its page's Share button, say), to give it back on close. */
   const openerRef = useRef<HTMLElement | null>(null);
+  const searchFieldRef = useRef<HTMLInputElement>(null);
   const [createFormState, setCreateFormState] = useState<CreateTeamFormState>({
     isValid: false,
     isSubmitting: false,
@@ -523,8 +524,12 @@ export function ShareSidebar({
       <Dialog.Content
         className={layerClassName ? `side-panel-slide ${layerClassName}` : 'side-panel-slide'}
         // The drawer opens from its page, not from a trigger of its own: it gives focus back to what had it then.
-        onOpenAutoFocus={() => {
+        onOpenAutoFocus={(e) => {
           openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          // Ready for a name, not on Close, which a space would press. On a phone the keyboard would cover half the panel.
+          if (isMobile || !searchFieldRef.current) return;
+          e.preventDefault();
+          searchFieldRef.current.focus();
         }}
         onCloseAutoFocus={(e) => {
           const opener = openerRef.current;
@@ -700,6 +705,7 @@ export function ShareSidebar({
                   setSelectedItems((prev) => prev.slice(0, -1))
                 }
                 onEmailSubmit={handleEmailSubmit}
+                fieldRef={searchFieldRef}
               />
               )}
               {checkSelection && selectedItems.length > 0 && (

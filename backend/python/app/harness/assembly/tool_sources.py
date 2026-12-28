@@ -118,6 +118,7 @@ class ToolsetSource:
         from app.agents.registry.toolset_registry import get_toolset_registry
         from app.harness.assembly.tool_environment import bound_instances
         from app.harness.tool_provenance import connector_rule, platform_rule
+        from app.modules.agents.chat_extension import get_chat_extension
         from harness_core.tool_identity import granted_ref, type_key
 
         catalog = get_toolset_registry()
@@ -128,6 +129,7 @@ class ToolsetSource:
         skip_apps = {"coding_sandbox", "database_sandbox"}
         if env.context.has_knowledge:
             skip_apps |= {"retrieval", "knowledgehub"}
+        skip_apps |= await get_chat_extension().skip_apps(env.context)
         # The factory's decision too, so KnowledgeGraph.tools_for_request serves the entity tools as legacy does.
         await decide_knowledge_graph_policy(env.context.tool_state)
         loaded = await PipesHubToolLoader().load(env.context, skip_apps=skip_apps)

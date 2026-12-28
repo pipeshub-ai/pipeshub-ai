@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.context.evidence import fit_to_budget, select_evidence
+from app.modules.retrieval.context.hit_choice import keep_shown_locations, within_choice
 from app.modules.retrieval.context.neighbours import expand_neighbours
 from app.modules.retrieval.context.ranking import carrying_order, rank_units
 from app.utils.chat_helpers import (
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
 
     from app.config.configuration_service import ConfigurationService
     from app.modules.retrieval.context.evidence import EvidencePlan, SelectedEvidence
+    from app.modules.retrieval.context.hit_choice import HitChoice
     from app.modules.retrieval.context.units import Unit
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -65,12 +67,17 @@ class KnowledgeContextBuilder:
         config_service: ConfigurationService | None = None,
         connection_sources: Mapping[str, Iterable[str]] | None = None,
         admit_ids: AdmitIds | None = None,
+        choice: HitChoice | None = None,
     ) -> None:
         """``connection_sources`` is a connected app's limit, which keeps a
         parent outside it out of the graph context. ``admit_ids`` is the turn's
-        people scope, which keeps out whatever it does not admit the same way."""
+        people scope, which keeps out whatever it does not admit the same way.
+        ``choice`` made the choice among the hits, and holds for what their
+        headers name too."""
         self._connection_sources = connection_sources
-        self._admit_ids = admit_ids
+        self._admit_ids = within_choice(choice, admit_ids)
+        self._admit_links = within_choice(choice, admit_ids, around=True)
+        self._choice = choice
         self._blob_store = blob_store
         self._graph_provider = graph_provider
         self._org_id = org_id
@@ -152,12 +159,13 @@ class KnowledgeContextBuilder:
             )
             await enrich_records_with_address_links(
                 records, self._graph_provider, self._org_id, user_id=self._user_id,
-                connection_sources=self._connection_sources, admit_ids=self._admit_ids,
+                connection_sources=self._connection_sources, admit_ids=self._admit_links,
             )
         await keep_record_text_inside_connection(
             records.values(), self._graph_provider, self._user_id, self._org_id, self._connection_sources,
             admit_ids=self._admit_ids,
         )
+        await keep_shown_locations(self._choice, records.values())
         if selection is not None and evidence is not None and evidence.evidence_tokens is not None:
             # Enrichment appended related tables and record headers past the first cut: the budget holds for what is shown.
             selection.units = ranked
