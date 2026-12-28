@@ -20,6 +20,7 @@ import type {
   ConversationRepository,
   PartVersionDto,
 } from '../../../libs/repositories/conversation';
+import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import {
   audienceContains,
   mayServe,
@@ -422,6 +423,10 @@ function answerRefusal(
         version === null ||
         mark === null ||
         mark.contentRev !== version.contentRev ||
+        // Marked before threads were told apart: its question holds what others said.
+        opensWithThreadText(
+          versions.get(mark.question.messageId)?.content ?? '',
+        ) ||
         !questions.has(`${mark.question.messageId}:${mark.question.contentRev}`)
       )
         return 'answer';

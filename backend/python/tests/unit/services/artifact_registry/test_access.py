@@ -11,6 +11,7 @@ from app.services.artifact_registry.access import (
     AccessDeniedError,
     AccessPolicy,
     ArtifactNotFoundError,
+    of_actors_org,
     reader_edge,
 )
 from app.services.artifact_registry.models import Actor
@@ -126,16 +127,25 @@ class TestAuthorizeReadWrite:
         with pytest.raises(ArtifactNotFoundError):
             await policy.authorize_read(Actor(org_id=ORG, user_id=USER), "does-not-exist")
 
-    async def test_cross_org_record_raises_not_found_not_denied(self) -> None:
+    @pytest.mark.parametrize("org", ["other-org", "", None, "missing"])
+    async def test_cross_org_record_raises_not_found_not_denied(self, org: str | None) -> None:
         """A cross-org probe must get the SAME error as a missing artifact
         — never a distinguishable "access denied", which would leak
         existence across tenants."""
         graph = FakeGraphProvider()
         graph.add_user(USER)
         _seed_record(graph, "art-1", org_id="other-org")
+        record = graph.nodes["records"]["art-1"]
+        record["orgId"] = org
+        if org == "missing":
+            del record["orgId"]
         policy = AccessPolicy(graph)
         with pytest.raises(ArtifactNotFoundError):
             await policy.authorize_read(Actor(org_id=ORG, user_id=USER), "art-1")
+
+    async def test_an_actor_without_an_organization_is_of_none(self) -> None:
+        assert not of_actors_org(Actor(org_id="", user_id=USER), {"orgId": ""})
+        assert of_actors_org(Actor(org_id=ORG, user_id=USER), {"orgId": ORG})
 
     async def test_no_permission_edge_raises_access_denied(self) -> None:
         graph = FakeGraphProvider()
