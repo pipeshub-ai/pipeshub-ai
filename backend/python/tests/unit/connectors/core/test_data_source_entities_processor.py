@@ -5862,7 +5862,7 @@ class TestOnRecordMetadataUpdateAndDelete:
         proc.messaging_producer.send_message.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_metadata_update_of_existing_records_only_keeps_the_stored_checksum(self):
+    async def test_metadata_update_of_existing_records_only_keeps_the_stored_checksum(self) -> None:
         """The caller's checksum is from before an indexing run stored a new one."""
         proc = _make_processor()
         tx_store = _make_tx_store()
