@@ -840,7 +840,7 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
     instance = await _instance(request, connector_id)
     deleting = instance is not None
     if deleting:
-        # DELETING set by another request is not yet a deletion: it is cleared when that request cannot publish the deletion event, and the
+        # DELETING set by another request is not yet a deletion: it is cleared when that request cannot record the deletion, and the
         # connector is kept. So its files are not touched here; the event removes them. The repeated DELETE is answered as the first was.
         if instance.get("status") == "DELETING":
             return accepted

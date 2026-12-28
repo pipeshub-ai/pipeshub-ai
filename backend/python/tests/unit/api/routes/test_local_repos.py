@@ -1356,14 +1356,18 @@ def test_a_delete_that_can_name_no_connector_leaves_a_repository_registered_befo
 def _signal_at_the_repository_lock(monkeypatch, directory):
     """An event set when a thread other than the test's own starts to take the repository lock of ``directory``: from then on that thread does
     nothing until the lock is free, however long it took to get there."""
-    at_lock, real_enter = threading.Event(), store._RepoLock.__enter__
+    at_lock = threading.Event()
 
-    def entering(self):
-        if self.key == str(directory) and threading.current_thread() is not threading.main_thread():
-            at_lock.set()
-        return real_enter(self)
+    def signalling(real):
+        def entering(self):
+            if self.key == str(directory) and threading.current_thread() is not threading.main_thread():
+                at_lock.set()
+            return real(self)
 
-    monkeypatch.setattr(store._RepoLock, "__enter__", entering)
+        return entering
+
+    for name in ("__enter__", "enter_if_free"):
+        monkeypatch.setattr(store._RepoLock, name, signalling(getattr(store._RepoLock, name)))
     return at_lock
 
 
@@ -2734,30 +2738,30 @@ class _ConnectorNodes:
 
 
 @pytest.mark.parametrize("second_reads", ["the mark", "the status from before the mark"])
-async def test_a_second_delete_removes_no_file_of_a_deletion_that_then_fails(world, second_reads):
-    """A connector is marked DELETING before its deletion event is published, and unmarked when the publish fails: until then nothing has
+async def test_a_second_delete_removes_no_file_of_a_deletion_that_then_fails(world, monkeypatch, second_reads):
+    """A connector is marked DELETING before its deletion is recorded, and unmarked when it cannot be: until then nothing has
     decided that it goes. The mark and its removal are the connectors service's own (``request_connector_delete``)."""
     import httpx
 
-    from app.connectors.services.connector_delete_request import (
-        request_connector_delete,
-    )
+    from app.connectors.services import connector_delete_request
 
     _pushed(world, KEY)
     repo = store.Repo("org1", "u1", KEY)
     ((connector_id, instance),) = world.registry.instances.items()
     instance["type"] = "Local Repository"
-    nodes, publishing, fail = _ConnectorNodes(world.registry), asyncio.Event(), asyncio.Event()
+    nodes, recording, fail = _ConnectorNodes(world.registry), asyncio.Event(), asyncio.Event()
 
-    async def send_message(topic, message, **kwargs):
-        if topic == "sync-events":
-            publishing.set()
-            await fail.wait()
-            raise ConnectionError("broker down")
+    async def record(*args, **kwargs):
+        recording.set()
+        await fail.wait()
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(connector_delete_request, "record_pending_storage_release", record)
 
     async def delete(cid, request, graph):
-        if not await request_connector_delete(nodes, SimpleNamespace(send_message=send_message), "org1", cid, dict(world.registry.instances[cid]),
-                                              actor="u1", logger=logging.getLogger("t")):
+        if not await connector_delete_request.request_connector_delete(
+            nodes, AsyncMock(), "org1", cid, dict(world.registry.instances[cid]), config_service=None, actor="u1", logger=logging.getLogger("t"),
+        ):
             raise HTTPException(status_code=409, detail="Connector deletion is already in progress")
 
     local_repos.delete_connector_instance.side_effect = delete
@@ -2774,7 +2778,7 @@ async def test_a_second_delete_removes_no_file_of_a_deletion_that_then_fails(wor
     transport = httpx.ASGITransport(app=world.app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         first = asyncio.create_task(client.delete(url))
-        assert await until(publishing.is_set)
+        assert await until(recording.is_set)
         second = await client.delete(url)
         assert second.status_code == 202 and second.json() == {"repoKey": KEY, "state": "deleting"}, second.text
         fail.set()
