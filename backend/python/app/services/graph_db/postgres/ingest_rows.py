@@ -96,20 +96,34 @@ _ANCESTOR_START = f"/* pipeshub:ingest.ancestor_start */ {_BY_ID}"
 # table, key: in the order a source or an org is emptied
 _TABLES = (("ingest_waiting", "ctid"), ("ingest_uploads", "upload_id"), ("ingest_sessions", "session_id"), ("ingest_details", "id"), ("ingest_ledger", "id"))
 
+# the ledger's walk index is for statements that name its column (see the revision that creates it)
+_IN_WALK = {"ingest_ledger": " AND entity IS NOT NULL"}
+
+
+def _a_page(table: str, key: str, where: str) -> str:
+    """The condition "one of the first $2 rows of ``where``". Keys are read into an array first: "key IN (SELECT ... LIMIT)" is
+    a join, and with statistics that do not know the org the planner runs it as one scan of the org's rows for each key. A
+    ctid stays a join: under row security an array of them is compared row by row, and the join fetches each by its address."""
+    page = f"SELECT {key} FROM ingest.{table} WHERE {where} LIMIT $2"
+    return f"ctid IN ({page})" if key == "ctid" else f"{key} = ANY(ARRAY({page}))"
+
+
 # Every statement is put together here, once, from names of ours: a call only binds parameters.
-_EMPTY_ORG = {table: f"""/* pipeshub:ingest.delete_{table} */ WITH d AS (DELETE FROM ingest.{table} WHERE org_id = $1
-    AND {key} IN (SELECT {key} FROM ingest.{table} WHERE org_id = $1 LIMIT $2) RETURNING 1) SELECT count(*) FROM d"""
+_EMPTY_ORG = {table: f"""/* pipeshub:ingest.delete_{table} */ WITH d AS (DELETE FROM ingest.{table}
+    WHERE org_id = $1 AND {_a_page(table, key, "org_id = $1")} RETURNING 1) SELECT count(*) FROM d"""
     for table, key in _TABLES}
 _EMPTY_SOURCE = {table: f"""/* pipeshub:ingest.delete_source_{table} */ WITH d AS (DELETE FROM ingest.{table}
-    WHERE org_id = $1 AND connector_id = $3 AND {key} IN (SELECT {key} FROM ingest.{table}
-    WHERE org_id = $1 AND connector_id = $3 LIMIT $2) RETURNING 1) SELECT count(*) FROM d""" for table, key in _TABLES}
+    WHERE org_id = $1 AND connector_id = $3
+    AND {_a_page(table, key, "org_id = $1 AND connector_id = $3" + _IN_WALK.get(table, ""))} RETURNING 1) SELECT count(*) FROM d"""
+    for table, key in _TABLES}
 _COUNT = {table: f"/* pipeshub:ingest.count_{table} */ SELECT count(*) FROM ingest.{table} WHERE org_id = $1"
           for table, _ in _TABLES}
 _LOCK_ROWS = f"""/* pipeshub:ingest.lock_rows */ {_SELECT_LEDGER}
     WHERE org_id = $1 AND {_OF_SOURCE} AND id = ANY($3::text[]) ORDER BY id FOR UPDATE"""
+# Every column of the details' source index is bound here, so it is as exact as the primary key. On the ledger it is not.
 _DELETE_ROWS = {table: f"""/* pipeshub:ingest.delete_rows_{table} */ WITH d AS (DELETE FROM ingest.{table}
-    WHERE org_id = $1 AND {_OF_SOURCE} AND id = ANY($3::text[]) RETURNING 1) SELECT count(*) FROM d"""
-    for table in ("ingest_details", "ingest_ledger")}
+    WHERE org_id = $1 AND {of_source} AND id = ANY($3::text[]) RETURNING 1) SELECT count(*) FROM d"""
+    for table, of_source in (("ingest_details", "connector_id = $2"), ("ingest_ledger", _OF_SOURCE))}
 _SOURCE_USES_ALL = f"""/* pipeshub:ingest.source_uses_all */ SELECT EXISTS (SELECT 1
     FROM ingest.ingest_ledger WHERE org_id = $1 AND connector_id = $2 AND {_USES_ALL})"""
 _MARK_UNRESOLVED = f"""/* pipeshub:ingest.mark_unresolved */ WITH u AS (
@@ -306,8 +320,10 @@ class PostgresIngestRows:
 
     async def page(self, org_id: str, connector_id: str, entity: str, after: str | None, limit: int) -> Page[LedgerRow]:
         org = _scope(org_id, connector_id)
+        # One kind, written as a range of (entity, id): only the walk index gives that order. With "entity = $3 ORDER BY id"
+        # the primary key gives it too, and a planner with old statistics then reads the other sources' rows to get there.
         rows = await self._own(lambda t: t.fetch(f"""/* pipeshub:ingest.page */ {_SELECT_LEDGER}
-            WHERE org_id = $1 AND connector_id = $2 AND entity = $3 AND id > $4 ORDER BY id LIMIT $5""",
+            WHERE org_id = $1 AND connector_id = $2 AND (entity, id) > ($3, $4) AND entity <= $3 ORDER BY entity, id LIMIT $5""",
                                                  org, connector_id, entity, after or "", limit + 1))
         found = tuple(_ledger(r) for r in rows[:limit])
         return Page(found, found[-1].id if len(rows) > limit else None)

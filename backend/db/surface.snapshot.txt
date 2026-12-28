@@ -3198,8 +3198,8 @@ index identity.users_pkey on identity.users unique=true exclusion=false valid=tr
 index identity.users_removed_by_time on identity.users unique=false exclusion=false valid=true def=bf04cf60aacc7cb7b26572d8b3b8aa8a
 index ingest.ingest_details_by_source on ingest.ingest_details unique=false exclusion=false valid=true def=b95ebaba602091744bf4b68db1b2f3cc
 index ingest.ingest_details_pkey on ingest.ingest_details unique=true exclusion=false valid=true def=89362c4ced1fb94dc0ad0bcb798f2ba1
-index ingest.ingest_ledger_by_external_id on ingest.ingest_ledger unique=false exclusion=false valid=true def=ea714d84831d1f1f0787ea24c58f75e2
-index ingest.ingest_ledger_by_source on ingest.ingest_ledger unique=false exclusion=false valid=true def=16663895646ea148a67a4e846fbc483a
+index ingest.ingest_ledger_by_external_id on ingest.ingest_ledger unique=false exclusion=false valid=true def=1becdcd08fc68090a7b96b08d0086b87
+index ingest.ingest_ledger_by_source on ingest.ingest_ledger unique=false exclusion=false valid=true def=b4f1953ed6336367f26dbcfa4e0b2153
 index ingest.ingest_ledger_container on ingest.ingest_ledger unique=false exclusion=false valid=true def=c4510dc05ecece6d38e508f19f00678b
 index ingest.ingest_ledger_deleting on ingest.ingest_ledger unique=false exclusion=false valid=true def=46bc82afff5ff59e3b4d9bd3e0927e75
 index ingest.ingest_ledger_deleting_due on ingest.ingest_ledger unique=false exclusion=false valid=true def=b5e20c70f57c67d20cc8eb68379e7b3b
