@@ -173,7 +173,7 @@ INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_S
 MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
 REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
 _APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
-_KEEP_VERSION _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
+_KEEP_VERSION _PG_PULLED _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
 _bind_kept _ca_early_exit _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
 _engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
@@ -352,7 +352,7 @@ if [[ $EUID -ne 0 ]] && \
               PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
               NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
               MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
-              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE OTEL_COLLECTOR_ENABLED \
+              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE PIPESHUB_MIGRATE_IMAGE OTEL_COLLECTOR_ENABLED \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
@@ -459,12 +459,12 @@ saved_line() { # args: .env key -> the line that sets it, as written ("" when no
   { grep "^${2}=" "$1" 2>/dev/null || true; } | tail -1
 }
 # Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
-# run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
+# run that started nothing. args: .env app-line sandbox-line migrate-line (as saved_line printed them)
 put_pins_back() {
   local env="$1" key line tmp
   [[ -f "$env" ]] || return 0
-  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
-    line="$2"; shift
+  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED PIPESHUB_MIGRATE_PINNED; do
+    line="${2:-}"; shift
     [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
     # Written beside first: piped straight into .env, an awk that stops part way would leave .env cut short.
     tmp="$(mktemp)" || return 1
@@ -523,6 +523,7 @@ begin_swap() {
   local dir="$1" old="$2" keep="$3" mark="$4" env="$5" journal="$1/.pipeshub-swap"; shift 5
   { printf 'old=%s\nkeep=%s\nmark=%s\nenv=%s\nwas=%s\n' "$old" "$keep" "$mark" "$env" "$(version_tag "$dir/.env")"
     printf 'app_pin=%s\nsandbox_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_APP_PINNED)" "$(saved_line "$dir/.env" PIPESHUB_SANDBOX_PINNED)"
+    printf 'migrate_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_MIGRATE_PINNED)"
     printf 'owner=%s\nowner_since=%s\n' "$$" "$(proc_started "$$")"
     [[ $# -eq 0 ]] || printf 'file=%s\n' "$@"; } >"$journal.new" && mv -f "$journal.new" "$journal"
 }
@@ -531,7 +532,7 @@ begin_swap() {
 # already names it; otherwise the old files and image digests come back. A rollback that was cut off before starting is
 # undone with its whole .env.
 finish_cut_swap() { # args: install-folder
-  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin=""
+  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin="" migrate_pin=""
   local file from bad=false
   local -a files=()
   [[ -f "$journal" ]] || return 1
@@ -540,7 +541,7 @@ finish_cut_swap() { # args: install-folder
     key="${line%%=*}"; val="${line#*=}"
     case "$key" in
       old) old="$val" ;; keep) keep="$val" ;; mark) mark="$val" ;; env) env="$val" ;; was) was="$val" ;; file) files+=("$val") ;;
-      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;;
+      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;; migrate_pin) migrate_pin="$val" ;;
     esac
   done <"$journal"
   # old is a release or a branch and is only ever written into the marker; every other value is a path in this folder.
@@ -559,7 +560,7 @@ finish_cut_swap() { # args: install-folder
     if [[ -n "$env" && -f "$dir/$env" ]]; then
       write_env_file "$dir/.env" <"$dir/$env" || die "Could not put ${dir}/.env back; the earlier one is ${dir}/${env}."
     elif [[ -z "$env" ]]; then
-      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" || die "Could not put the image digests back in ${dir}/.env."
+      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" "$migrate_pin" || die "Could not put the image digests back in ${dir}/.env."
     fi
     for file in ${files[@]+"${files[@]}"}; do
       if [[ -f "$from/$file" ]]; then
@@ -654,6 +655,7 @@ _unquote() {
 }
 # The repository this run was given, before the saved one fills in for it (apply_requested_image_repo).
 _ASKED_IMAGE="${PIPESHUB_IMAGE:-}"
+_ASKED_MIGRATE_IMAGE="${PIPESHUB_MIGRATE_IMAGE:-}"
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
 # The files a run is given are added to the saved ones, never put in their place: a later run names only what it adds
 # (HTTPS on an install with its own databases), and leaving a saved file out would bring back the bundled store it
@@ -937,11 +939,10 @@ Options:
 Environment overrides (bypass prompts in CI):
   PIPESHUB_DEPLOY_TYPE   full | slim | eval
   PIPESHUB_STORES        postgres | classic  (a new install's stores. postgres: documents and graph on PostgreSQL,
-                         vectors on Qdrant, key-value store and broker on Redis; the default for a build from
-                         source (--build). classic: MongoDB and Neo4j or ArangoDB; the default for prebuilt images
-                         and eval. A curl install, an offline bundle, a directory with MongoDB or graph data
-                         volumes, an existing .env and overrides that set the stores always keep theirs: asked
-                         for other stores, the run stops with nothing changed)
+                         vectors on Qdrant, key-value store and broker on Redis; the default. classic: MongoDB and
+                         Neo4j or ArangoDB; the default for eval and for releases before 2.0. An offline bundle,
+                         a directory with MongoDB or graph data volumes, an existing .env and overrides that set
+                         the stores always keep theirs: asked for other stores, the run stops with nothing changed)
   PIPESHUB_GRAPH_DB      arango | neo4j  (classic stores only)
   PIPESHUB_BROKER        kafka | redis
   PIPESHUB_KV_STORE      etcd | redis
@@ -954,6 +955,8 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_IMAGE         app image repository (default: pipeshubai/pipeshub-ai)
   PIPESHUB_SANDBOX_IMAGE code sandbox image, a full reference (default: pipeshubai/pipeshub-sandbox:<tag>;
                          a prebuilt install writes it to .env as SANDBOX_DOCKER_IMAGE)
+  PIPESHUB_MIGRATE_IMAGE repository of the PostgreSQL migration image (default: pipeshubai/pipeshub-migrate); its
+                         tag is the app image's
   PIPESHUB_COMPOSE_OVERRIDES  extra compose files, colon-separated, layered over docker-compose.yml
                          (relative paths start in this directory; saved in .env with PIPESHUB_IMAGE).
                          Files named here are added to the saved ones; remove one by editing .env,
@@ -1538,6 +1541,7 @@ if [[ -z "$_ASKED_IMAGE" ]]; then
   PIPESHUB_IMAGE="$(env_unquoted PIPESHUB_IMAGE "")"
   APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
 fi
+[[ -n "$_ASKED_MIGRATE_IMAGE" ]] || PIPESHUB_MIGRATE_IMAGE="$(env_unquoted PIPESHUB_MIGRATE_IMAGE "")"
 
 # A saved value the installer generates or derives when there is none: one Compose reads as empty ("" or '') takes
 # the default as a missing one does; any other keeps its quotes, so a rewritten .env means what it did. args: key default
@@ -1593,8 +1597,8 @@ env_line_value() { # args: key value
 # the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
 # is the installer's too and needs no entry here.
 INSTALLER_OWNED_ENV_KEYS=(
-  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
-  PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED ARANGO_MEMORY_LIMIT PROJECT_NAME
+  PIPESHUB_IMAGE PIPESHUB_MIGRATE_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
+  PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED PIPESHUB_MIGRATE_PINNED ARANGO_MEMORY_LIMIT PROJECT_NAME
 )
 
 # Render an optional knob for .env: the operator's value when one is set,
@@ -1930,27 +1934,62 @@ no_broker_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" 
 # the installer's maintenance of it, even with its old volume still there.
 external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-compose.external-$1.yml"* ]]; } # args: store
 
-# Documents and graph on PostgreSQL, vectors on Qdrant, key-value store and broker on Redis: what a new install built from source
-# runs unless it asks for MongoDB and a graph server (PIPESHUB_STORES=classic). The migration job is built from
-# backend/db/Dockerfile, which a curl install lacks, so that one keeps MongoDB and Neo4j.
+# Documents and graph on PostgreSQL, vectors on Qdrant, key-value store and broker on Redis: what a new install runs unless
+# it asks for MongoDB and a graph server (PIPESHUB_STORES=classic). The one-line installer downloads the files named here
+# (store_override_files), so a folder it filled from an earlier release lacks them.
 PG_STORES_OVERRIDES="docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml"
-pg_stores_buildable() { [[ -f "${SCRIPT_DIR}/../../backend/db/Dockerfile" ]]; }
+pg_stores_files_here() {
+  local f
+  for f in ${PG_STORES_OVERRIDES//:/ }; do [[ -f "${SCRIPT_DIR}/$f" ]] || return 1; done
+}
 # Why a new install here cannot start on PostgreSQL; fails when it can.
 pg_stores_blocked() {
   if [[ -n "$OFFLINE_BUNDLE" ]]; then
     echo "needs the PostgreSQL and migration images, which the offline bundle does not carry."
-  elif ! pg_stores_buildable; then
-    echo "builds the migration job from backend/db/Dockerfile, which is missing here: run the installer from a repository checkout."
+  elif ! pg_stores_files_here; then
+    echo "needs ${PG_STORES_OVERRIDES//:/ and } beside install.sh: install a release that ships them, or run the installer from a repository checkout."
   elif volume_exists "${PROJECT_NAME}_mongodb_data" || volume_exists "${PROJECT_NAME}_neo4j_data" || volume_exists "${PROJECT_NAME}_arango_data"; then
     echo "would start on an empty PostgreSQL beside the MongoDB or graph data volumes of project ${PROJECT_NAME}, which it does not read. Remove those volumes (./install.sh --uninstall) or install under another PIPESHUB_PROJECT."
   else
     return 1
   fi
 }
-# What Compose hands the app service for KEY (an environment name, or image) once every file is read: a later override
+# Decide whether to refresh the prebuilt image from the registry before starting.
+# Pure decision (no side effects) so it is unit-testable in isolation.
+# `docker compose up -d` only pulls an image that is ABSENT locally, so a cached
+# :latest is reused forever — that is how a host ends up on a weeks-old build.
+# Refreshing by default fixes that, with deliberate opt-outs for the cases where
+# someone wants their current/specific image instead.
+should_pull_image() { # args: use_build flag_no_pull env_no_pull -> "true"|"false"
+  local use_build="$1" flag_no_pull="$2" env_no_pull="$3"
+  # Local build owns the image; nothing to pull.
+  [[ "$use_build" == true ]] && { echo false; return; }
+  # Explicit opt-out: keep a known-good/old cached image, or air-gapped host.
+  [[ "$flag_no_pull" == true ]] && { echo false; return; }
+  case "$env_no_pull" in 1|true|yes) echo false; return ;; esac
+  echo true
+}
+# The migration job's image. Releases tag it as the app's, so one IMAGE_TAG names both images of a release.
+DEFAULT_MIGRATE_IMAGE_REPO="pipeshubai/pipeshub-migrate"
+migrate_image() { printf '%s:%s' "${PIPESHUB_MIGRATE_IMAGE:-$DEFAULT_MIGRATE_IMAGE_REPO}" "${IMAGE_TAG:-latest}"; }
+# Whether the release IMAGE_TAG names comes with the migration image; releases before 2.0 do not. An image the operator
+# names, or one on this host, is enough. When the registry cannot be asked the answer is yes: the pull then says what is
+# wrong before anything starts, while a wrong no would put the data on the older stores for good.
+release_has_migrate_image() {
+  local out
+  [[ -z "${PIPESHUB_MIGRATE_IMAGE:-}" ]] || return 0
+  # Another repository's app has a migration image of its own, which the default name is not.
+  [[ "$APP_IMAGE_REPO" == "$DEFAULT_APP_IMAGE_REPO" ]] || return 1
+  docker image inspect "$(migrate_image)" >/dev/null 2>&1 && return 0
+  [[ "$(should_pull_image false "$FLAG_NO_PULL" "${PIPESHUB_NO_PULL:-}")" == true ]] || return 1
+  out="$(docker manifest inspect "$(migrate_image)" 2>&1 >/dev/null)" && return 0
+  # Docker Hub's words for a tag, and for a repository, that does not exist.
+  ! grep -qiE 'no such manifest|manifest unknown|requested access to the resource is denied' <<<"$out"
+}
+# What Compose hands the app (or another service) for KEY (an environment name, or image) once every file is read: a later override
 # wins over an earlier one. Nothing when Compose cannot say. Before .env is written (a new install) nothing has the passwords
 # the files require nor the profiles that start their services, so the files are read with a stand-in for each the caller has not set, and every profile on.
-app_service_config() { # args: key
+app_service_config() { # args: key [service]
   local -a options=() required=()
   local name
   if [[ -f "$ENV_FILE" ]]; then options=(--env-file "$ENV_FILE")
@@ -1960,8 +1999,8 @@ app_service_config() { # args: key
       for name in "${COMPOSE_FILES[@]}"; do [[ "$name" == -f ]] || cat "$name" 2>/dev/null; done \
         | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*:?\?' | grep -oE '[A-Za-z_][A-Za-z0-9_]*' | sort -u)
   fi
-  env ${required[@]+"${required[@]}"} docker compose "${COMPOSE_FILES[@]}" -p "${PROJECT_NAME:-pipeshub-ai}" "${options[@]}" config 2>/dev/null | awk -v key="$1:" '
-    /^  [^ ]/ { app = ($1 == "pipeshub-ai:") }
+  env ${required[@]+"${required[@]}"} docker compose "${COMPOSE_FILES[@]}" -p "${PROJECT_NAME:-pipeshub-ai}" "${options[@]}" config 2>/dev/null | awk -v key="$1:" -v svc="${2:-pipeshub-ai}:" '
+    /^  [^ ]/ { app = ($1 == svc) }
     app && $1 == key && !found { found = 1; sub(/^[^:]*: */, ""); gsub(/"/, ""); print }' || true
 }
 # Overrides that already say where documents or the graph live: the installer then adds no store override of its own, or a
@@ -2024,6 +2063,7 @@ docs_store_shown() {
     *) echo "$docs" ;;
   esac
 }
+runs_migration_job() { pg_docstore_override || [[ ",${COMPOSE_PROFILES:-}," == *",postgres-migrate,"* ]]; }
 
 # Said on every launch while a store is on the operator's server and its bundled volume is still here: nothing is copied.
 # Not only in the run that moves it: .env naming the file is no sign of an earlier launch (--print-env-only saves it and
@@ -4694,7 +4734,7 @@ prompt_input() {
 # those files to the new version's release first, then runs that release's installer with the same arguments.
 # A checkout has no such file: git moves its files.
 # ==============================================================================
-# The same two lists as the root install.sh (installer_test.sh keeps them equal).
+# The same three lists as the root install.sh (installer_day2_test.sh keeps them equal).
 compose_download_files() { # args: the compose file -> the paths beside it to download, one per line
   { grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$1" | sed 's|^seccomp=\./||'
     # Neo4j's memory wrapper, which docker-compose.yml bind-mounts as the container's entrypoint (a missing source is created as a directory).
@@ -4703,6 +4743,9 @@ compose_download_files() { # args: the compose file -> the paths beside it to do
 }
 installer_download_files() { # args: the installer -> the scripts it runs beside it, one per line
   grep -oE '/scripts/[A-Za-z0-9_.-]+\.sh' "$1" | sed 's|^/||' | sort -u
+}
+store_override_files() { # args: the installer -> the Compose files beside it that a new install's stores need, one per line
+  sed -n 's/^PG_STORES_OVERRIDES="\(.*\)"$/\1/p' "$1" | tr ':' '\n'
 }
 
 # The files these installers download, with their checksums as written, so that a file edited since is noticed.
@@ -4732,7 +4775,7 @@ pull_before_change() {
   [[ "$sandbox" != pipeshubai/pipeshub-sandbox:* ]] || sandbox="pipeshubai/pipeshub-sandbox:${tag}"
   profiles="${COMPOSE_PROFILES:-$(_unquote "$(_saved_env_val COMPOSE_PROFILES)")}"
   new_compose() {
-    IMAGE_TAG="$tag" PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED="" SANDBOX_DOCKER_IMAGE="$sandbox" \
+    IMAGE_TAG="$tag" PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED="" PIPESHUB_MIGRATE_PINNED="" SANDBOX_DOCKER_IMAGE="$sandbox" \
       PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}" COMPOSE_PROFILES="$profiles" \
       docker compose "${_PULL_ARGS[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "$@"
   }
@@ -4778,7 +4821,8 @@ stage_release() {
     stage_release_file "$ref" "$file" || { error "Could not download ${file} of ${ref}."; return 1; }
     _RELEASE_FILES+=("$file")
   done
-  files="$(compose_download_files "$_RELEASE_STAGE/docker-compose.yml"; installer_download_files "$_RELEASE_STAGE/install.sh")"
+  files="$(compose_download_files "$_RELEASE_STAGE/docker-compose.yml"; installer_download_files "$_RELEASE_STAGE/install.sh"
+    store_override_files "$_RELEASE_STAGE/install.sh")"
   while IFS= read -r file; do
     [[ -n "$file" ]] || continue
     case "/$file/" in */../*) error "${ref} names a file outside the install folder (${file})."; return 1 ;; esac
@@ -4822,7 +4866,7 @@ update_release_files() {
   [[ -f "$RELEASE_MARKER" && -f "$ENV_FILE" && -z "${PIPESHUB_KEEP_FILES:-}" ]] || return 0
   # Whoever is replacing the files now has chosen them.
   ! swap_is_live "$SCRIPT_DIR" || return 0
-  local want="${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ref old keep file tag app_pin sandbox_pin rc=0 mark
+  local want="${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ref old keep file tag app_pin sandbox_pin migrate_pin rc=0 mark
   if [[ -z "$want" ]]; then
     $FLAG_UPGRADE || return 0
     # A pinned release stays on its image, so on its files too.
@@ -4858,7 +4902,12 @@ update_release_files() {
     PROJECT_NAME="$(resolve_project_name)"
     local -a pull_args=(-f "$_RELEASE_STAGE/docker-compose.yml" --project-directory "$SCRIPT_DIR")
     local i
-    for (( i = 2; i < ${#BASE_COMPOSE_FILES[@]}; i++ )); do pull_args+=("${BASE_COMPOSE_FILES[i]}"); done
+    for (( i = 3; i < ${#BASE_COMPOSE_FILES[@]}; i += 2 )); do
+      file="${BASE_COMPOSE_FILES[i]}"
+      # The new release's copy of an override it ships replaces the one here.
+      [[ "$file" == */* || ! -f "$_RELEASE_STAGE/$file" ]] || file="$_RELEASE_STAGE/$file"
+      pull_args+=(-f "$file")
+    done
     # A subshell, so that a refusal leaves the stage to be removed here.
     (pull_before_change "$want" "${pull_args[@]}") \
       || { rm -rf "${_RELEASE_STAGE:?}"; die "Nothing was changed."; }
@@ -4893,12 +4942,13 @@ update_release_files() {
 
   tag="$(_saved_env_val IMAGE_TAG)"
   app_pin="$(saved_line "$ENV_FILE" PIPESHUB_APP_PINNED)"; sandbox_pin="$(saved_line "$ENV_FILE" PIPESHUB_SANDBOX_PINNED)"
+  migrate_pin="$(saved_line "$ENV_FILE" PIPESHUB_MIGRATE_PINNED)"
   (cd "$INVOKED_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_STARTED_MARK="$mark" \
     bash "${SCRIPT_DIR}/install.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}) || rc=$?
   # A run that stopped before it started anything leaves the old image running, so the old files go back with it.
   if (( rc != 0 )) && [[ ! -e "$mark" && "$(_saved_env_val IMAGE_TAG)" == "$tag" ]]; then
     if restore_release "$keep" "$old"; then
-      put_pins_back "$ENV_FILE" "$app_pin" "$sandbox_pin" || warn "Could not put the image digests back in ${ENV_FILE}."
+      put_pins_back "$ENV_FILE" "$app_pin" "$sandbox_pin" "$migrate_pin" || warn "Could not put the image digests back in ${ENV_FILE}."
       warn "Nothing was started, so the files of ${old} are back."
     else warn "Could not put every file back; they are in ${keep}."; fi
   fi
@@ -5638,7 +5688,7 @@ apply_requested_image_source() {
   _REQUESTED_SOURCE_VARS=("IMAGE_SOURCE=$requested")
   if [[ "$requested" == local ]]; then
     # A build has no digest to pin; Compose tags it with the service's image, where a digest is a tag Docker refuses.
-    _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
+    _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED= PIPESHUB_MIGRATE_PINNED=)
     # Compose also tags the build with IMAGE_TAG, so on a release tag it would overwrite the pulled release image, which
     # a later switch back to prebuilt falls back to when its pull fails. A first --build tags "local" for the same reason.
     if ! $FLAG_UPGRADE || [[ -z "${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ]]; then
@@ -5671,6 +5721,18 @@ apply_requested_image_repo() {
   # The pin names a digest in the old repository, and Compose prefers it to PIPESHUB_IMAGE. A launch that pins the new
   # repository's digest drops this entry (pin_release_images), so the save keeps that digest.
   _REQUESTED_SOURCE_VARS+=("PIPESHUB_IMAGE=$_ASKED_IMAGE" PIPESHUB_APP_PINNED=)
+  export_requested_image_source
+}
+# The same for the migration image's repository, which moves with the app's (a mirror has both) or alone.
+apply_requested_migrate_repo() {
+  local saved="$DEFAULT_MIGRATE_IMAGE_REPO"
+  [[ -z "$(env_unquoted PIPESHUB_MIGRATE_IMAGE "")" ]] || saved="${PIPESHUB_MIGRATE_IMAGE:-$saved}"
+  [[ -n "$_ASKED_MIGRATE_IMAGE" && "$_ASKED_MIGRATE_IMAGE" != "$saved" ]] || return 0
+  if $ENGINES_ONLY; then
+    die "Changing the migration image (PIPESHUB_MIGRATE_IMAGE) needs a run that starts the app. Add --upgrade to this command to change it and the engines in one run."
+  fi
+  info "Migration image repository: ${saved} -> ${_ASKED_MIGRATE_IMAGE}"
+  _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_IMAGE=$_ASKED_MIGRATE_IMAGE" PIPESHUB_MIGRATE_PINNED=)
   export_requested_image_source
 }
 
@@ -5721,7 +5783,7 @@ if $FLAG_ROTATE_SIGNING_SECRETS && ! $ENV_EXISTS; then
   die ".env not found. Signing-secret rotation requires an existing install."
 fi
 # What the install runs before this run touches .env: a start that changes no version keeps these images.
-_PRE_TAG=""; _PRE_IMAGE=""; _PRE_APP_PIN=""; _PRE_SANDBOX_PIN=""; _PRE_KV=""; _PRE_PROFILES=""
+_PRE_TAG=""; _PRE_IMAGE=""; _PRE_APP_PIN=""; _PRE_SANDBOX_PIN=""; _PRE_MIGRATE_IMAGE=""; _PRE_MIGRATE_PIN=""; _PRE_KV=""; _PRE_PROFILES=""
 if $ENV_EXISTS; then
   _PRE_KV="$(env_resolved KV_STORE_TYPE)"
   _PRE_PROFILES="$(env_resolved COMPOSE_PROFILES)"
@@ -5729,6 +5791,8 @@ if $ENV_EXISTS; then
   _PRE_IMAGE="$(env_unquoted PIPESHUB_IMAGE)"
   _PRE_APP_PIN="$(env_unquoted PIPESHUB_APP_PINNED)"
   _PRE_SANDBOX_PIN="$(env_unquoted PIPESHUB_SANDBOX_PINNED)"
+  _PRE_MIGRATE_IMAGE="$(env_unquoted PIPESHUB_MIGRATE_IMAGE)"
+  _PRE_MIGRATE_PIN="$(env_unquoted PIPESHUB_MIGRATE_PINNED)"
 fi
 # A pin names the tag it was taken for. An IMAGE_TAG edited since asks for another version, but the files beside it are
 # the old version's, so it is said rather than followed or ignored.
@@ -5746,6 +5810,7 @@ if $FLAG_UPGRADE; then
   # Before the engine check, which reads the capabilities of the image this run will start.
   apply_requested_image_source
   apply_requested_image_repo
+  apply_requested_migrate_repo
   apply_requested_overrides "$_overrides_given"
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
@@ -5758,6 +5823,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   SKIP_WIZARD=true
   apply_requested_image_source
   apply_requested_image_repo
+  apply_requested_migrate_repo
   apply_requested_overrides "$_overrides_given"
   # The engine steps alone restart the app as it is. A bundle's own version does not move an install: that takes --upgrade.
   if ! $ENGINES_ONLY && [[ -z "$OFFLINE_BUNDLE" ]]; then apply_requested_tag; fi
@@ -6109,17 +6175,16 @@ if ! ${SKIP_WIZARD:-false}; then
       || info "Keeping MongoDB and the graph database: this project already has their data volumes."
     STORES_CHOICE=classic
   fi
-  # Asked, and applied, once the deployment type and the image source are known: eval and prebuilt images keep Neo4j unless asked.
+  # Asked, and applied, once the deployment type and the image are known: eval keeps Neo4j unless asked, and so does a
+  # release that has no migration image.
   _pg_default_ok=false
   [[ "$STORES_CHOICE" == classic ]] || ! $_stores_new || store_layout_override || _pg_default_ok=true
   # The store lines of the menu below: what the overrides set, else what a new install gets.
   _graph_label="Neo4j"; _eval_graph_label="Neo4j"; _kv_label="Redis"; _broker_label="Redis Streams"
   if pg_graph_override || { $_pg_default_ok && [[ "$STORES_CHOICE" == postgres ]]; }; then
     _graph_label="PostgreSQL"; _eval_graph_label="PostgreSQL"
-  elif $_pg_default_ok && { $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-}" == local ]]; }; then
-    _graph_label="PostgreSQL"
   elif $_pg_default_ok; then
-    _graph_label="PostgreSQL if built from source, else Neo4j"
+    _graph_label="PostgreSQL"
   fi
   if pg_only_override; then _kv_label="PostgreSQL"; _broker_label="PostgreSQL"; fi
   # A file of the operator's that sets the graph: what Compose hands the app, for the menu here and the graph server below.
@@ -6276,11 +6341,12 @@ if ! ${SKIP_WIZARD:-false}; then
       # Search on eval is proven on Neo4j only (ADVANCED_DEPLOYMENT.md); PIPESHUB_STORES=postgres asks for PostgreSQL anyway.
       STORES_CHOICE=classic
       info "Eval keeps MongoDB and Neo4j. PIPESHUB_STORES=postgres puts documents and graph on PostgreSQL."
-    elif [[ "$IMAGE_SOURCE" != local && -z "$STORES_CHOICE" ]]; then
-      # The migration job is always built from this checkout (pull_policy: build): under a released app image it would
-      # apply whatever schema the checkout holds.
+    elif [[ "$IMAGE_SOURCE" != local ]] && ! release_has_migrate_image; then
+      # Never built from a checkout instead: under a released app image it would apply whatever schema the checkout holds.
+      [[ "$STORES_CHOICE" != postgres ]] \
+        || die "PIPESHUB_STORES=postgres needs the migration image that goes with ${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}, and none was found. PipesHub releases from 2.0 have one (pipeshubai/pipeshub-migrate, under the app's tag). Pick such a release, build from source (--build), or name your own repository of it with PIPESHUB_MIGRATE_IMAGE."
       STORES_CHOICE=classic
-      info "Prebuilt images keep MongoDB and Neo4j. --build, or PIPESHUB_STORES=postgres, puts documents and graph on PostgreSQL."
+      info "No PostgreSQL migration image goes with ${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} (PipesHub releases from 2.0 have one), so this install keeps MongoDB and Neo4j."
     elif [[ -z "$STORES_CHOICE" ]]; then
       STORES_CHOICE=postgres
       if ! $FLAG_YES; then
@@ -6289,9 +6355,6 @@ if ! ${SKIP_WIZARD:-false}; then
         printf "  [2] classic  — Documents in MongoDB; graph in Neo4j or ArangoDB; vectors in Qdrant; KV store and broker in Redis.\n"
         prompt_choice STORES_CHOICE "Data stores?" postgres postgres classic
       fi
-    fi
-    if [[ "$STORES_CHOICE" == postgres && "$IMAGE_SOURCE" != local ]]; then
-      warn "The migration job is built from this checkout: check it out at the release the images run (${IMAGE_TAG:-latest}), or PostgreSQL gets the checkout's schema."
     fi
     if [[ "$STORES_CHOICE" == postgres ]]; then
       PIPESHUB_COMPOSE_OVERRIDES="$(merge_compose_overrides "$PG_STORES_OVERRIDES" "${PIPESHUB_COMPOSE_OVERRIDES:-}")"
@@ -6973,6 +7036,9 @@ ENVFILE
   if [[ -n "${PIPESHUB_IMAGE:-}" ]]; then
     printf 'PIPESHUB_IMAGE=%s\n' "$PIPESHUB_IMAGE" >> "$_ENV_STAGE"
   fi
+  if [[ -n "${PIPESHUB_MIGRATE_IMAGE:-}" ]]; then
+    printf 'PIPESHUB_MIGRATE_IMAGE=%s\n' "$PIPESHUB_MIGRATE_IMAGE" >> "$_ENV_STAGE"
+  fi
   if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
     printf 'PIPESHUB_COMPOSE_OVERRIDES=%s\n' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$_ENV_STAGE"
   fi
@@ -7301,11 +7367,6 @@ if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_EN
       export "${_ep_name}=${_ep_port}"
     fi
   done
-fi
-
-# The migration job is built from backend/db/Dockerfile, which only a repository checkout has (a curl-installed directory does not).
-if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-migrate,"* && ! -f "${SCRIPT_DIR}/../../backend/db/Dockerfile" ]]; then
-  warn "The postgres-migrate profile builds its job image from backend/db/Dockerfile, which is missing here (run from a repository checkout)."
 fi
 
 # On reuse/upgrade the wizard's interactive port scan was skipped. Confirm the
@@ -8755,11 +8816,11 @@ migrate_image_is_this_checkouts() {
 }
 
 # args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, for
-# the platform its service runs on (its own, else DOCKER_DEFAULT_PLATFORM, as Compose picks it), and the migration
-# image built from this checkout (each platform's, as one tag holds an image per platform), it builds none. Compose
-# rebuilds a pull_policy: build image (the migration job's) on every up, from the internet, which an offline host lacks,
-# so --no-build is passed only when every such image is the checked migration image. An image that is missing, from
-# another checkout or not checked is still pulled or built, as before.
+# the platform its service runs on (its own, else DOCKER_DEFAULT_PLATFORM, as Compose picks it), it builds none. An
+# override may set pull_policy: build, which Compose rebuilds on every up, from the internet, which an offline host lacks:
+# --no-build is then passed only when every such image is the migration image built from this checkout (each platform's,
+# as one tag holds an image per platform). The shipped files set none: the migration image is the app release's. An
+# image that is missing, or one of those from another checkout or not checked, is still pulled or built.
 no_build_when_images_cached() {
   _UP_ARGS=()
   [[ "$1" != true ]] || return 0
@@ -8773,7 +8834,7 @@ no_build_when_images_cached() {
     if ! image_on_host "$img" "$platform"; then missing+=" $key"; continue; fi
     [[ "$df" != - ]] || df=Dockerfile
     recipe=""; [[ "$ctx" == - ]] || recipe="$(resolved_path "$ctx" "$df")" || recipe=""
-    if [[ -n "$recipe" && "$recipe" == "$(resolved_path "$ctx" backend/db/Dockerfile)" ]]; then
+    if [[ "$pull" == build && -n "$recipe" && "$recipe" == "$(resolved_path "$ctx" backend/db/Dockerfile)" ]]; then
       # the migration job and its workers run one image: checked once per platform
       [[ " $checked " != *" $img@$platform "* ]] || continue
       checked+=" $img@$platform"
@@ -9032,22 +9093,6 @@ compose_up_with_mongo_heal() {
   return 1
 }
 
-# Decide whether to refresh the prebuilt image from the registry before starting.
-# Pure decision (no side effects) so it is unit-testable in isolation.
-# `docker compose up -d` only pulls an image that is ABSENT locally, so a cached
-# :latest is reused forever — that is how a host ends up on a weeks-old build.
-# Refreshing by default fixes that, with deliberate opt-outs for the cases where
-# someone wants their current/specific image instead.
-should_pull_image() { # args: use_build flag_no_pull env_no_pull -> "true"|"false"
-  local use_build="$1" flag_no_pull="$2" env_no_pull="$3"
-  # Local build owns the image; nothing to pull.
-  [[ "$use_build" == true ]] && { echo false; return; }
-  # Explicit opt-out: keep a known-good/old cached image, or air-gapped host.
-  [[ "$flag_no_pull" == true ]] && { echo false; return; }
-  case "$env_no_pull" in 1|true|yes) echo false; return ;; esac
-  echo true
-}
-
 # Version and commit of the checkout, as build args for the image. The running
 # container has no git history, so they are read here, on the host. The version
 # is the release tag on HEAD itself, empty for any other commit (the commit then
@@ -9178,12 +9223,24 @@ env_file_set() { # args: key value; written as persist_env_var writes it, mode 6
   export "${1?}"
 }
 
+# Checks the two PostgreSQL images as Compose will start them and prints the migration image's digest, to pin.
+check_pg_images() { # args: mode check(true|false)
+  local image pinned
+  image="$(app_service_config image pipeshub-migrate)"
+  pinned="$(pin_release_image migration "${image:-$(migrate_image)}" "$1" "$2")" || return 1
+  # An override that names its own migration image decides what runs, so there is no digest to save for it.
+  if [[ -z "$image" || "${image%%@*}" == "$(migrate_image)" ]]; then printf '%s\n' "$pinned"; fi
+  # Checked, not pinned: its tag names one revision of the image, which a release never publishes again.
+  image="$(app_service_config image postgres)"
+  [[ -z "$image" ]] || pin_release_image PostgreSQL "$image" "$1" "$2" >/dev/null
+}
+
 # Check the pulled images and pin their digests in .env. A run that did not
 # pull (--no-pull, air-gapped) pins what is cached; with --offline-bundle the
 # bundle's signature and image IDs were checked before the load. A local build
 # pins nothing.
 pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
-  local mode check="$1" app sandbox=""
+  local mode check="$1" app sandbox="" migrate=""
   mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"
   [[ "$mode" == off ]] && warn "Image signature checks are off (PIPESHUB_IMAGE_VERIFY=off)."
   [[ "$check" != true && "$mode" != off && -z "${OFFLINE_BUNDLE:-}" ]] && warn "Images were not pulled, so their signatures were not checked here."
@@ -9192,14 +9249,19 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
   if [[ "$2" == true ]]; then
     sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$mode" "$check")" || exit 1
   fi
+  if runs_migration_job; then
+    # ensure_pg_images fetches one that is absent on a --no-pull run too.
+    ! ${_PG_PULLED:-false} || check=true
+    migrate="$(check_pg_images "$mode" "$check")" || exit 1
+  fi
   rm -f "$_COSIGN_ERR"
   # Exported now, for Compose and the engine steps. Saved with the tag (persist_requested_image_source): a run that
   # stops before then must not leave one version's digest beside another's tag.
-  export PIPESHUB_APP_PINNED="$app" PIPESHUB_SANDBOX_PINNED="$sandbox"
+  export PIPESHUB_APP_PINNED="$app" PIPESHUB_SANDBOX_PINNED="$sandbox" PIPESHUB_MIGRATE_PINNED="$migrate"
   # These digests are the ones to keep: a pin queued to be cleared (a changed repository) would replace them at the save.
   local kv kept=()
   for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do [[ "$kv" == PIPESHUB_*_PINNED=* ]] || kept+=("$kv"); done
-  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"} "PIPESHUB_APP_PINNED=$app" "PIPESHUB_SANDBOX_PINNED=$sandbox")
+  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"} "PIPESHUB_APP_PINNED=$app" "PIPESHUB_SANDBOX_PINNED=$sandbox" "PIPESHUB_MIGRATE_PINNED=$migrate")
 }
 
 # ── Offline bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2) ───────────────────────────
@@ -9313,12 +9375,14 @@ _SANDBOX_IMAGE="${SANDBOX_DOCKER_IMAGE:-pipeshubai/pipeshub-sandbox:${IMAGE_TAG:
 _KEEP_VERSION=false
 if $ENV_EXISTS && ! $INSTALL_SEPARATE && ! $FLAG_UPGRADE && ! $_USE_BUILD && [[ -z "$OFFLINE_BUNDLE" \
     && -z "${CLI_VERSION}${PIPESHUB_VERSION:-}" && -n "$_PRE_TAG" && "$_PRE_TAG" == "${IMAGE_TAG:-}" \
-    && "${_PRE_IMAGE:-$DEFAULT_APP_IMAGE_REPO}" == "$APP_IMAGE_REPO" ]]; then
+    && "${_PRE_IMAGE:-$DEFAULT_APP_IMAGE_REPO}" == "$APP_IMAGE_REPO" \
+    && "${_PRE_MIGRATE_IMAGE:-$DEFAULT_MIGRATE_IMAGE_REPO}" == "${PIPESHUB_MIGRATE_IMAGE:-$DEFAULT_MIGRATE_IMAGE_REPO}" ]]; then
   _KEEP_VERSION=true
   _DO_PULL=false
   # A rewritten .env (--reconfigure) has no pins; the ones it had still name the images that run.
   [[ -z "$_PRE_APP_PIN" ]] || env_file_set PIPESHUB_APP_PINNED "$_PRE_APP_PIN"
   [[ -z "$_PRE_SANDBOX_PIN" ]] || env_file_set PIPESHUB_SANDBOX_PINNED "$_PRE_SANDBOX_PIN"
+  [[ -z "$_PRE_MIGRATE_PIN" ]] || env_file_set PIPESHUB_MIGRATE_PINNED "$_PRE_MIGRATE_PIN"
   info "Keeping the installed version (${IMAGE_TAG}). To move to a newer one: ./install.sh --upgrade"
 fi
 
@@ -9326,21 +9390,44 @@ if project_has_pinned_container_names; then
   warn_pinned_container_rename
 fi
 
-# The app image is neither pulled nor on this machine, so nothing could start: stop before its tag is saved and before
-# anything runs. A .env this run rewrote is put back, as is the digest an earlier run pinned. args: image
-refuse_missing_app_image() {
+# The app image, or another the start needs, is neither pulled nor on this machine, so nothing could start: stop before its
+# tag is saved and before anything runs. A .env this run rewrote is put back, as is the digest an earlier run pinned.
+refuse_missing_app_image() { # args: image [what it is]
   if [[ -n "${_backup:-}" ]]; then
     write_env_file "$ENV_FILE" <"$_backup" || die "Could not put ${ENV_FILE} back: copy ${_backup} over it."
     info "${ENV_FILE} is back as it was before this run."
   else
     env_file_set PIPESHUB_APP_PINNED "$_app_pin_before"
     env_file_set PIPESHUB_SANDBOX_PINNED "$_sandbox_pin_before"
+    env_file_set PIPESHUB_MIGRATE_PINNED "$_migrate_pin_before"
   fi
-  error "The app image $1 could not be pulled and is not on this machine."
+  error "The ${2:-app} image $1 could not be pulled and is not on this machine."
   error "This run started nothing; a stack that is already running keeps its version and your data is untouched."
   error "What to do: check the version and the network, then run ./install.sh --upgrade --version TAG."
   error "Tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags. On an air-gapped host, load the image first (docker load) and add --no-pull."
   exit 1
+}
+
+# The PostgreSQL images a prebuilt install starts are the release's. Left to `up`, one that is absent would be built from
+# whatever checkout is here, and the migration job would then apply that checkout's schema under a released app.
+ensure_pg_images() { # sets _PG_PULLED when it pulled one
+  local svc image
+  _PG_PULLED=false
+  runs_migration_job || return 0
+  for svc in pipeshub-migrate postgres; do
+    image="$(app_service_config image "$svc")"
+    [[ -n "$image" ]] && ! docker image inspect "$image" >/dev/null 2>&1 || continue
+    # A checkout ahead of the last release builds its own PostgreSQL revision: the tag names what is in it.
+    [[ "$svc" != postgres || ! -f "${SCRIPT_DIR}/postgres/Dockerfile" ]] || continue
+    # As for the app image: a rolling tag is the newest release's, whose schema the app that is here may not know.
+    if $_KEEP_VERSION && [[ "$image" == "$(migrate_image)" && "${IMAGE_TAG:-latest}" =~ ^(latest|slim)$ ]]; then
+      die "The migration image of this install (${image}) is no longer on this machine, and pulling '${IMAGE_TAG:-latest}' may give a newer release. Nothing was started. Run ./install.sh --upgrade, or ./install.sh --version X.Y.Z for a particular one."
+    fi
+    info "The ${svc} image ${image} is not on this machine; pulling it..."
+    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull "$svc" 2>&1 \
+      || refuse_missing_app_image "$image" "$svc"
+    _PG_PULLED=true
+  done
 }
 
 # Notes the release running now in .pipeshub-image-history before another one replaces it, so that rollback.sh can go
@@ -9459,8 +9546,8 @@ if $_USE_BUILD; then
   # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
   # build with the service's image, and a pinned digest there is a tag Docker refuses. Saved with the tag, once the run
   # can no longer be declined.
-  export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
-  _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
+  export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED="" PIPESHUB_MIGRATE_PINNED=""
+  _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED= PIPESHUB_MIGRATE_PINNED=)
   # The broker runs from the app image, and the CA bundle is cut from it, so build it before anything starts.
   if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
@@ -9487,11 +9574,12 @@ if $_USE_BUILD; then
 else
   _app_pin_before="$(env_unquoted PIPESHUB_APP_PINNED)"
   _sandbox_pin_before="$(env_unquoted PIPESHUB_SANDBOX_PINNED)"
+  _migrate_pin_before="$(env_unquoted PIPESHUB_MIGRATE_PINNED)"
   _KEEP_PINS=false
   if $_KEEP_VERSION && [[ -n "$_app_pin_before" ]]; then _KEEP_PINS=true; fi
   if ! $_KEEP_PINS; then
     # The pull must fetch the tag, not the digest an earlier run pinned.
-    export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
+    export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED="" PIPESHUB_MIGRATE_PINNED=""
   fi
   if [[ "$_DO_PULL" == true ]]; then
     info "Refreshing the PipesHub images ($_APP_IMAGE$([ "${DEPLOY_TYPE:-}" = "eval" ] || echo ", $_SANDBOX_IMAGE"))... (pass --no-pull to keep cached images)"
@@ -9502,6 +9590,7 @@ else
     # Eval does not start the sandbox profile, so skip that pull.
     _PULL_SERVICES=(pipeshub-ai)
     [[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && _PULL_SERVICES+=(sandbox-image)
+    ! runs_migration_job || _PULL_SERVICES+=(pipeshub-migrate postgres)
     if ! docker compose "${_PROGRESS[@]}" \
         "${COMPOSE_FILES[@]}" \
         -p "$PROJECT_NAME" \
@@ -9544,10 +9633,17 @@ else
         || refuse_missing_app_image "${_app_image_used:-$_APP_IMAGE}"
     fi
   fi
+  ensure_pg_images
   if ! $_KEEP_PINS; then
     pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
-  elif [[ "$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")" == require ]]; then
-    pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1
+  else
+    _verify_mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"
+    [[ "$_verify_mode" != require ]] || pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1
+    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]]; }; then
+      _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1
+      _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")
+      export_requested_image_source
+    fi
   fi
   # After the signature check, so the bundle is never cut from an image that failed it.
   ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"

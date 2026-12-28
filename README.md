@@ -256,10 +256,9 @@ cd pipeshub-ai
 Building local images from source requires this cloned-repo path (`./install.sh --build`);
 the one-command installer above always uses prebuilt images.
 
-A new install built from source (`./install.sh --build`) keeps documents and the graph in PostgreSQL,
-vectors in Qdrant, and the KV store and broker in Redis. The installer asks first;
-`PIPESHUB_STORES=classic ./install.sh --build` keeps MongoDB and Neo4j, as prebuilt images do. An existing
-install keeps its stores.
+A new install keeps documents and the graph in PostgreSQL, vectors in Qdrant, and the KV store and broker in
+Redis, whether it uses prebuilt images or builds them. The installer asks first; `PIPESHUB_STORES=classic ./install.sh`
+keeps MongoDB and Neo4j, as releases before 2.0 do. An existing install keeps its stores.
 
 #### Installer options
 
@@ -411,7 +410,7 @@ PipesHub has three parts:
 
 Those services call **AI models you bring**. An **embedding model** turns parsed text into vectors for search. An **LLM** writes the cited answer. Use any provider or a local model (Ollama); a local embedding server is the default.
 
-Data sits in a knowledge graph (Neo4j, ArangoDB or PostgreSQL), a vector store (Qdrant), and a document store (MongoDB or PostgreSQL). Prebuilt installs use Neo4j and MongoDB; `./install.sh --build` from a cloned repository puts the graph and documents in PostgreSQL. Redis is the cache. Files live on disk or object storage. Services hand work to each other over Redis on a local machine, or Kafka in a larger deployment. See the [system overview](https://docs.pipeshub.com/system-overview).
+Data sits in a knowledge graph (Neo4j, ArangoDB or PostgreSQL), a vector store (Qdrant), and a document store (MongoDB or PostgreSQL). A new install puts the graph and documents in PostgreSQL; `PIPESHUB_STORES=classic` uses Neo4j and MongoDB. Redis is the cache. Files live on disk or object storage. Services hand work to each other over Redis on a local machine, or Kafka in a larger deployment. See the [system overview](https://docs.pipeshub.com/system-overview).
 
 ### What is the Knowledge Graph Retrieval feature?
 
