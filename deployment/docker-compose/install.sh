@@ -4746,7 +4746,7 @@ pull_before_change() {
   images="$(new_compose config | awk '
     /^[^ ]/ { in_services = ($0 == "services:") }
     in_services && /^  [^ ]/ { if (image != "" && !skip) print image; skip = 0; image = "" }
-    in_services && /^    image: / { image = $2 }
+    in_services && /^    image: / { image = $2; gsub(/"/, "", image) }
     in_services && /^    [^ ]/ { in_deploy = ($0 == "    deploy:") }
     in_services && (/^    (pull_policy: build|scale: 0)$/ || (in_deploy && /^      replicas: 0$/)) { skip = 1 }
     END { if (image != "" && !skip) print image }')" \
