@@ -230,6 +230,7 @@ from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
     CONNECTOR_DELETE_STATEMENT_SECONDS,
+    ended_by_lock_or_limit,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
@@ -15462,6 +15463,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return (targets, True)
 
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_collect_isoftype_targets")
             return ([], False)
@@ -15823,6 +15826,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return (deleted_count, True)
 
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_nodes_by_connector_id", collection=collection)
             return (0, False)
@@ -15950,6 +15955,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 if len(rows) < _STAGE_STATE_DELETE_BATCH:
                     return (total, True)
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_stage_states_by_connector_id", connector_id=connector_id)
             return (total, False)

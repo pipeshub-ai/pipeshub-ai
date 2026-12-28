@@ -20,6 +20,7 @@ from app.services.graph_db.arango.arango_http_client import (
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.resource_governor.models import ParseTier
+from app.utils.error_class import classify_error, mark_error
 
 _logger = logging.getLogger("stage-state-provider")
 
@@ -463,6 +464,23 @@ class TestAConnectorsStageStatesGoInBoundedBatches:
         setattr(client, method, AsyncMock(side_effect=RuntimeError("down")))
 
         assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (0, False)
+
+    @pytest.mark.parametrize("provider", _providers(), ids=["arango", "neo4j"])
+    async def test_a_step_ended_by_a_lock_keeps_its_class(self, provider) -> None:
+        ended = RuntimeError("ended at its limit")
+        mark_error(ended, "timeout")
+        provider._drop_notes = AsyncMock()
+        for client, method in (("http_client", "execute_aql"), ("client", "execute_query")):
+            if getattr(provider, client, None) is not None:
+                setattr(getattr(provider, client), method, AsyncMock(side_effect=ended))
+        for step in (
+            provider._delete_stage_states_by_connector_id("txn1", "c1"),
+            provider._delete_nodes_by_connector_id("txn1", "c1", "syncPoints"),
+            provider._collect_isoftype_targets(None, "c1"),
+        ):
+            with pytest.raises(RuntimeError) as failed:
+                await step
+            assert classify_error(failed.value) == "timeout"
 
 
 class TestRecordContentRevs:
