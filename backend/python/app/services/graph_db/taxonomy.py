@@ -66,12 +66,10 @@ def hierarchy_edge_key(child_key: str, parent_key: str) -> str:
     return str(uuid.uuid5(_HIERARCHY_EDGE_NAMESPACE, f"{child_key}->{parent_key}"))
 
 
-# The edges a record's access is read from, whatever store holds them.
-RECORD_ACCESS_EDGE_COLLECTIONS: tuple[str, ...] = (
-    CollectionNames.PERMISSION.value,
-    CollectionNames.INHERIT_PERMISSIONS.value,
-    CollectionNames.BELONGS_TO.value,
-)
+# The edges a record's own access is read from, whatever store holds them: the grants into it, and its links to what it takes access from.
+# An ``inheritPermissions`` edge into a record is its child's, and says nothing about the record.
+RECORD_GRANT_EDGE_COLLECTIONS: tuple[str, ...] = (CollectionNames.PERMISSION.value,)
+RECORD_CONTAINER_EDGE_COLLECTIONS: tuple[str, ...] = (CollectionNames.INHERIT_PERMISSIONS.value, CollectionNames.BELONGS_TO.value)
 
 # Edges indexing enrichment writes from a record. Every record delete removes
 # these, so an edge never points at a record that is gone; a new enrichment edge

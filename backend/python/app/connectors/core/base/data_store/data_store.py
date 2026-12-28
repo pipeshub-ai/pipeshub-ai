@@ -360,8 +360,8 @@ class BaseDataStore(ABC):
 
     @abstractmethod
     async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
-        """Before those records are created: remove the access edges an earlier record of the same key left. One that
-        is stored keeps its edges. Returns how many went; raises when the delete fails."""
+        """Before those records are created, in the same transaction: remove the access edges an earlier record of the same key
+        left. One that is stored keeps its edges. Returns how many went; raises when the delete fails."""
 
     @abstractmethod
     async def create_edges_if_absent(self, edges: list[dict], collection: str) -> None:

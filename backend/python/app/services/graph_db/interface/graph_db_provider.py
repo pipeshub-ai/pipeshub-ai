@@ -3321,12 +3321,15 @@ class IGraphDBProvider(ABC):
         raise NotImplementedError
 
     async def delete_access_edges_of_missing_records(self, record_ids: list[str], *, transaction: str | None = None) -> int:
-        """Remove the ``permission``, ``inheritPermissions`` and ``belongsTo`` edges at either end of those of
-        ``record_ids`` that have no record stored; a record that is stored keeps every edge. That is checked in the
-        statement that deletes, so a record another writer has just committed keeps its access. For a record about to be
-        created: its access edges are the ones its source gives it now. A record that inherited from it inherits again once it
-        is written again, as after any delete. Returns how many went; a store whose edges cannot outlive their nodes
-        (Neo4j) has none.
+        """For records about to be created, in the transaction that creates them: remove the ``permission`` edges into, and
+        the ``inheritPermissions`` and ``belongsTo`` edges out of, those of ``record_ids`` that have no record stored. Their
+        access edges are then the ones their source gives them now. A record that is stored keeps every edge, and a child keeps
+        its link to a parent that is made again.
+
+        An edge another writer has written meanwhile stays, or the call fails as a write conflict. On ArangoDB the record is looked for
+        in the transaction's snapshot: one stored since then makes the caller's own write of that record conflict, which undoes this
+        too. That is why it belongs in the creating transaction. Returns how many went; a store whose edges cannot
+        outlive their nodes (Neo4j) has none.
 
         Raises:
             NotImplementedError: from a provider without it.
