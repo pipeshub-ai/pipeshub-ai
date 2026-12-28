@@ -6,9 +6,9 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.util.tool_summaries import (
-    as_text,
     bullet_list,
     parse_json_maybe,
+    result_text,
 )
 from app.models.entities import RecordType
 from app.utils.chat_helpers import image_dict_to_part
@@ -159,17 +159,6 @@ def tool_output(
 
     image_parts = [part for image in images if (part := image_dict_to_part(image)) is not None]
     return [TextPart(text=text), *image_parts]
-
-
-def result_text(content: object) -> str | None:
-    """The text of a tool result, whether a string or text and image parts."""
-    if isinstance(content, list):
-        texts = [
-            text for part in content
-            if isinstance(text := getattr(part, "text", None), str)
-        ]
-        return "\n".join(texts) if texts else None
-    return as_text(content)
 
 
 _RESULT_HEADER_RE = re.compile(r"^Top (\d+) blocks? from (\d+) records?", re.IGNORECASE | re.MULTILINE)
