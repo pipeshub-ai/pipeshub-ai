@@ -6,6 +6,10 @@ Custom sources need Neo4j or PostgreSQL as the graph store; ArangoDB is not supp
 `postgres` for the API and the Python services alike: without it they count as running on ArangoDB, and every push, new source and
 new credential is answered `not_supported_yet`.
 
+An organisation that already has a custom source on ArangoDB must delete that source before a user can be removed for good. Until
+then an email change that joins two accounts counts for sign-in only, and the graph keeps the old address: once the source is
+deleted, open the link of the change again, or ask for the change again if the link has expired.
+
 ## What is measured
 
 With `PIPESHUB_METRICS_ENABLED=true`, port 9091 serves the series `pipeshub_custom_source_*`: requests and their time by route,
@@ -27,6 +31,11 @@ the lines given to it. To find who owns a source, look its id up in the connecto
 ## Who sees the attributes of a source
 
 While the data explorer is switched on, an organization's admins see the attributes a custom source stored, with their names and values, and can filter on them there, as they can on every stored row; no other page, search or assistant of PipesHub shows them yet.
+
+## Accounts that are brought back
+
+An account brought back while its removal is still being cleaned up has no access in a source until the application sends its
+access lists again.
 
 ## Pausing one source
 
