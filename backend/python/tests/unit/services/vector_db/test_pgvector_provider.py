@@ -549,7 +549,7 @@ def lexical_rows(searcher, monkeypatch) -> SimpleNamespace:
     u = lambda n: (100 + n, str(__import__("uuid").UUID(int=n)))  # noqa: E731
     box = SimpleNamespace(answer=([u(3), u(4)], None), asked=[], u=u)
 
-    async def search(db, org, collection_id, sparse, scope, leg, t) -> tuple[list, str | None]:
+    async def search(db, org, collection_id, space_id, sparse, scope, leg, t, *, asked) -> tuple[list, str | None]:
         box.asked.append((org, collection_id, sparse.indices, leg))
         return box.answer
 
