@@ -8,12 +8,17 @@ written beside the edges; a connector whose set is not known to be exact yet
 (never backfilled, or backfilled under other person-role edge types) is
 queued for its backfill here, and its hits stay possible meanwhile.
 
-The backfill is background work, never part of the query that found the
-connector pending: one worker per process pages through the queued
-connectors in turn, one bounded page at a time with a pause between pages,
-outside any request's deadline. The graph keeps the cursor, so a backfill
-stopped by a restart or a failure resumes where it stopped, and a claim on
-the connector, so only one process pages it at a time.
+The backfill is background work: one worker per process pages through the
+queued connectors in turn, one bounded page at a time with a pause between
+pages, outside any request's deadline. The graph keeps the cursor, so a
+backfill stopped by a restart or a failure resumes where it stopped, and a
+claim on the connector, so only one process pages it at a time.
+
+One caller does not leave it to the worker: a question whether anyone holds a
+role ("which tickets have no assignee") cannot be decided without the set, and
+the first one asked of a connector would answer that nothing is known. It
+pages the connector itself for a few seconds (``wait_seconds``); what is left
+then is the worker's.
 """
 
 from __future__ import annotations
@@ -22,9 +27,11 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections import deque
 from typing import TYPE_CHECKING
 
 from app.core.org_context import for_org, spawn_detached
+from app.utils import clock
 from app.utils.loop_share import LoopShare
 
 if TYPE_CHECKING:
@@ -42,6 +49,8 @@ PAGE_PAUSE_SECONDS = 0.5
 RETRY_AFTER_SECONDS = 300.0
 # A connector another process is paging is not asked about again before this.
 HELD_ELSEWHERE_RETRY_SECONDS = 30.0
+# How long a question that waits looks again whether the process paging the connector is done.
+_HELD_ELSEWHERE_LOOK_SECONDS = 0.25
 _MAX_LOOP_PAUSE_SECONDS = 5.0
 
 
@@ -59,15 +68,20 @@ _backfills = _Backfills()
 
 
 async def known_role_carriers(
-    graph: IGraphDBProvider, org_id: str, app_ids: Iterable[str],
+    graph: IGraphDBProvider, org_id: str, app_ids: Iterable[str], *, wait_seconds: float = 0.0,
 ) -> dict[str, frozenset[str]]:
     """The exact pairs of each connector in ``app_ids`` that has them; one
-    left out decides nothing. Never raises: a failed read decides nothing."""
+    left out decides nothing. Never raises: a failed read decides nothing.
+    ``wait_seconds``: how long the caller waits for connectors not known yet,
+    paging them itself; 0 leaves them to the worker."""
     wanted = sorted({a for a in app_ids if a})
     if not wanted:
         return {}
     try:
         stored = await graph.get_role_carriers(org_id, wanted)
+        pending = [app_id for app_id, pairs in stored.items() if pairs is None]
+        if pending and wait_seconds > 0 and await _page_now(graph, org_id, pending, wait_seconds):
+            stored = {**stored, **await graph.get_role_carriers(org_id, pending)}
     except Exception as exc:  # every hit stays possible
         logger.info("role carriers: not read (%s) apps=%d", type(exc).__name__, len(wanted))
         return {}
@@ -75,6 +89,30 @@ async def known_role_carriers(
         if pairs is None:
             _queue_backfill(graph, org_id, app_id)
     return {app_id: pairs for app_id, pairs in stored.items() if pairs is not None}
+
+
+async def _page_now(graph: IGraphDBProvider, org_id: str, app_ids: list[str], seconds: float) -> bool:
+    """Pages the backfill of ``app_ids`` in turn, one page each, for at most ``seconds``, so a large connector never keeps a
+    small one waiting; whether any of them is complete now. A page another process holds is waited for. A failed page ends
+    that connector's turns: the worker takes it up."""
+    until, complete, waiting = clock.monotonic() + seconds, False, deque(app_ids)
+    while waiting and (left := until - clock.monotonic()) > 0:
+        app_id = waiting.popleft()
+        try:
+            # A page cut off here is read again: the cursor moves only when a page is written.
+            async with asyncio.timeout(left):
+                done = await graph.backfill_role_carriers(org_id, app_id, limit=PAGE_SIZE)
+                if done is None:
+                    await asyncio.sleep(_HELD_ELSEWHERE_LOOK_SECONDS)
+                    done = (await graph.get_role_carriers(org_id, [app_id])).get(app_id) is not None
+        except Exception as exc:  # TimeoutError too
+            logger.info("role carriers: page of a waiting question not finished app=%s (%s)", app_id, type(exc).__name__)
+            continue
+        if done:
+            complete = True
+        else:
+            waiting.append(app_id)
+    return complete
 
 
 def _queue_backfill(graph: IGraphDBProvider, org_id: str, app_id: str) -> None:

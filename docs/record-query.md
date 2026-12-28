@@ -332,17 +332,18 @@ minutes per process); with it off nothing is queued.
 ```text
 where:      Condition                     # optional; AND of the top-level list
   Condition = all_of[Condition] | any_of[Condition] | not(Condition)
-            | field in [values]           # value fields; case-insensitive
+            | field in [values]           # value fields; case-insensitive; the source's own words for a status or a priority
+            | container in [names | ids]  # a team, project, space, ... by name, key or id; "nested": false: not what lies inside it
             | field between from..to      # dates (inclusive days) and numbers
             | field missing               # carries no value: no property or an empty list
-            | person(role?, name | ids)   # a full name, an email or "me"; or person entity ids
+            | person(role?, name | ids)   # a name or a part of it, an email or "me"; or person entity ids
             | organization(ids)
             | linked_to(record ids, relation?)
             | attached_to(record ids)     # the files those records carry
             | entity(type, id)            # any entity find_records_by_entity takes
             | mentions(kind?, name?, amount?, quantity?, date?, percent?)  # a value in the text
 aggregate:  count | sum(field) | min(field) | max(field) | avg(field)
-group_by:   field | person(role?) | organization | month(date field)  # top N groups
+group_by:   field | person(role?) | organization | month(date field)  # top N groups; the tool also takes container
 sort:       newest (default) | oldest | "<date or number field> asc|desc"  # one key
 limit:      rows per page (default 20, max 50); cursor
 ```
@@ -352,20 +353,89 @@ carries no value for the field: no property, or an empty list. It is never
 unknown, and it is decided by the engine, never pushed into the scan.
 
 **A person by name** is resolved by the tool before the engine runs, as
-`find_records_by_person` resolves one (`people.match_people`): `me` is the
+`find_records_by_person` resolves one (`people.people_matching`): `me` is the
 user asking, an email or a full name goes through the provider's
-`find_users`, nodes sharing an email are one person, and the first five
-people found are probed with a one-record person listing in the condition's
-role. One person with a readable record: the condition takes all their
-nodes and the result says who they are. Several: the reply lists them to
-pick by email (while the install shows emails) or by the id shown with
-namesakes, never a guess; the query does not run. None, for a person
-every match needs (top level, or in `all_of` from there): the reply says so
-and points at search. None, inside `any_of` or `not`: the condition matches
-nothing (`NO_PERSON_ID`), the rest of the query runs, and the result says the
-name is no one linked to a readable record. A name no one has and one whose
-people share no readable record with the user read the same either way. A
-person is named back only through a record the user can read.
+`find_users` and `find_people`, and nodes sharing an email are one person.
+Someone the directory knows by a part of their name ("Ann", with the address
+ann.lee@...) is found by words instead: every word asked must be one of the
+words of their name or address, or the start of one (three letters or more).
+Such a match names the person when no one has the whole name; else, and when it
+is only close (the words written together, as in annlee7@...), it is told
+beside the count and never taken. Every person found is probed for a readable
+record in the condition's role; one without is not named, counted or hinted
+at. One person: the condition takes all their nodes and the result says who
+they are. Several, up to five (`record_words.MAX_COUNTED_PEOPLE`): the
+condition takes them all, and the result gives each one's number, or, where
+the name stands under `any_of` or `not`, says who was taken. More: the reply
+lists them to pick by email (while the install shows emails) or by the id
+shown with namesakes, and the query does not run. None: see the next section.
+
+### The words of a question
+
+A count over a word nobody uses is no fact about the records, yet "0, exact"
+is repeated as one. So the tool (`ops/record_words.py`) answers "I do not know
+...; known are ..." in place of a number for:
+
+- a name no person on a readable record has, wherever it stands (with the
+  people who hold the role and their numbers);
+- a container, by name or id, that is not among those the asker reaches (with
+  the containers there are), and a part of a name that fits several;
+- a source the asker has none of, a record type there is none of, and a role
+  that no record type of these connectors ever carries;
+- a `status`, a priority of the source's own, an item type, label, component,
+  release, iteration, milestone, project status or health that no readable
+  record has (with the values there are, the most used first). Every status
+  counts as a word here, a declared one too: "open" is what people call all
+  unfinished work, few sources have a status of that name, and the reply says
+  how to ask by `state_category`;
+- the id of a person, an organisation or an entity on no readable record, and
+  the id of a record the asker cannot open in `linked_to`, `inside`, `parent` or
+  `attached_to`, a ticket key passed as an id for example.
+
+A name, a container and a record id are looked at before the query runs; the
+rest when nothing matched, or when the word stands under a `not`, which would
+leave every record in without a word. The word itself is asked for, so the
+stores narrow the read to it; the list of known ones is advice, read for at
+most `ADVICE_SECONDS`, and without numbers when that was too short. A word is
+known whatever the dates the turn is limited to. What is said to be known
+comes from the containers the asker reaches and from admitted records alone,
+so a word, a name or an id that only records they cannot open hold gives the
+same reply, word for word, as one found nowhere; that a scan stopped among
+unreadable records changes nothing either. A declared value no record has
+(priority LOWEST) is a real zero. Beside other words the count stands, and
+"None of the matches has status "Blockd"" names the one without a match. The
+value of an attribute that no readable record holds is said in the total's own
+line, above the values there are.
+
+A 0 is called exact only when it is one. It is "not a confirmed zero" when
+records could not be judged, when the words could not be checked or not to the
+end, and when `state_category` was asked for `open` alone: that is only what a
+source calls open without saying whether work has started, so the unfinished
+rest is counted and named.
+
+A question on due dates that are over counts finished work too, and most people
+call only unfinished work overdue. When the question names no state of the work,
+the result says how many of its matches are done or cancelled, and how to leave
+them out.
+
+**The source's own words.** `status` also matches the source's name for it
+("Todo", "In Progress"; `source_status`), beside the stored value. A priority
+word is read as the value sync stores it under, by the table the connectors
+store with (`record_fields.stored_word`, from `ValueMapper`): "Urgent" is
+HIGHEST, "No priority" is UNKNOWN, which a ticket with no priority matches too;
+the result says how a word was read. A word with a digit (P0) is read as
+nothing: it is the most urgent to one team and none at all to another. An item
+type is matched as asked and as stored ("Sub-task", SUBTASK).
+
+**A source** is asked by its kind (`JIRA`), which is what a record carries, or
+by the name its connector has in the asker's list ("Jira EU"): then only that
+connector is read, and the result says so.
+
+**Containers** are told apart whenever a question names one: the asked one, each
+container inside it that holds a match, and "others" for those the asker cannot
+open, which are counted and never named. `group_by: {"field": "container"}`
+(or `describe`) gives the same for every container. The engine only counts by id
+(`by_container`); which containers may be named, the tool alone knows.
 
 **Mentions** are values named-entity extraction found in a record's text
 (`app/modules/named_entities`): `kind` (one or a list, any of them), `name`
@@ -456,7 +526,15 @@ there are.
   turning it on are listed beside that constant.
 - `not_exact`: fixed lines that withhold "exact" from a total that is not
   approximate (a hierarchy zero the source has not confirmed, a membership
-  awaiting a re-sync).
+  awaiting a re-sync, a connector not read through yet for the role a question
+  asks about; the tool adds those of the section above).
+- `by_container`: how many matches lie directly in each container, by id, for a
+  query that names a container or asks for a number per container. Never shown as
+  it is (above).
+- `words_without_match`: `{field: [words]}` of the words a query offers as
+  alternatives that no match holds.
+- `finished`: how many matches of a question on due dates that are over are done
+  or cancelled, when it names no state of the work.
 - `value`: the aggregate, over admitted rows only.
 - `groups`: `[{key, label, count, value}]`, top N by count; `groups_capped`
   when more distinct keys than `MAX_GROUP_KEYS` were met, and, for a grouping
@@ -506,8 +584,8 @@ there are.
   those whose classification failed. One record two conditions could not judge
   is counted under both.
 - `unjudged`: how many records those are in all, each counted once, admitted
-  records only; like every count, a lower bound when `approximate`. It is for
-  code that calls the engine: the tool's answer never states it.
+  records only; like every count, a lower bound when `approximate`. The tool
+  states it only for a total of 0, which is then no confirmed zero.
 - `rows`: a page, readable names first (title, type, source, status, people
   by role, dates, amount), with record ids for fetch. Where the request's
   policy has no people and companies (`KnowledgeGraphPolicy.people_and_companies`)
@@ -1156,6 +1234,12 @@ It is a bounded hybrid search beside the engine
   seconds; a stopped process's claim runs out. The worker is replaced
   when it died or runs on another loop, a connector it was paging goes
   back to the queue however it stopped, and the app's shutdown stops it.
+  One question does not leave it to the worker: whether anyone holds a role
+  ("which tickets have no assignee") cannot be decided without the set, and the
+  first one asked of a connector would find nothing known. It pages the pending
+  connectors itself, a page of each in turn, for at most five seconds and a
+  quarter of its time (`known_role_carriers(wait_seconds=...)`); what is left
+  then is the worker's, and the answer is "not exact yet".
   A failed page waits five minutes before a query can queue the connector
   again. Until the set is complete, and when the read fails,
   every hit stays possible: a pending backfill only
@@ -1389,9 +1473,10 @@ as a question needs it, in three steps:
    `describe: [field, ...]` returns, within the caller's permissions and
    current conditions, the fields present for the sources and record types
    in scope and each field's top values with counts (at most 20). Unbounded
-   fields (people, organisations, containers) are never enumerated; the
-   model resolves a name to an id with `search_entities`, which already
-   exists, and passes the id.
+   fields (people, organisations, containers) are never enumerated up front:
+   the tool takes a person or a container by name, an organisation by the id
+   `search_entities` gives, and a reply for one it does not know lists at most
+   20 known ones.
 3. **Results teach the next step.** A response echoes the conditions as
    applied (values as stored) and, when it is truncated or large, names at
    most three narrowing fields with their top values in the matched set.

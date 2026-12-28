@@ -58,8 +58,8 @@ def test_a_number_bound_that_is_not_a_finite_number_is_refused_before_the_scan()
 def test_a_query_names_only_declared_fields_values_and_roles() -> None:
     with pytest.raises(ValidationError, match="fields: amount"):
         q(where=[{"field": "colour", "in": ["red"]}])
-    with pytest.raises(ValidationError, match="values: NEW"):
-        q(where=[{"field": "status", "in": ["opened"]}])
+    with pytest.raises(ValidationError, match="values: not_started"):
+        q(where=[{"field": "state_category", "in": ["opened"]}])
     with pytest.raises(ValidationError, match="roles: assignee"):
         q(where=[{"person": {"role": "sponsor", "ids": ["p"]}}])
 

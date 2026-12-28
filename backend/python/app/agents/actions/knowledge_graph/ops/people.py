@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import replace
+import unicodedata
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
@@ -73,6 +74,12 @@ _MAX_READ_HINT_IDS = 8
 _USER_MATCH_LIMIT = 20
 # Non-members are fetched wider than they are shown: the one the user can reach must not be cut by namesakes they cannot.
 _PERSON_MATCH_LIMIT = 200
+# The directory read by one word of a name: a page of it, and how many pages one name reads.
+_WORD_PAGE, _WORD_PAGES = 1000, 3
+# How many people a name only comes close to are looked at, the closest first.
+_NEAR_LIMIT = 5
+# A word of a name shorter than this is matched whole, never as the start of a longer one.
+_MIN_PREFIX = 3
 NO_FURTHER_RECORDS_MSG = (
     "No further readable records for this person - the previous page was the last."
 )
@@ -216,10 +223,29 @@ async def _caller(state: "ChatState", graph: Any, context: EntityAccessContext) 
     return mine
 
 
+@dataclass(frozen=True)
+class Match:
+    """One person a name matches: their nodes, and the candidate offset of their newest record the user can read (None for
+    the caller). ``near``: the name comes close to them without naming them, so they are told, never taken."""
+
+    group: list[dict[str, Any]]
+    offset: int | None
+    near: bool = False
+
+
 async def match_people(
     state: "ChatState", graph: Any, context: EntityAccessContext, asked: str,  # noqa: ANN401
     *, edge_types: list[str], record_types: list[str] | None = None,
 ) -> list[tuple[list[dict[str, Any]], int | None]]:
+    """The people ``asked`` names as a whole, as ``people_matching`` finds them."""
+    found = await people_matching(state, graph, context, asked, edge_types=edge_types, record_types=record_types, by_words=False)
+    return [(m.group, m.offset) for m in found]
+
+
+async def people_matching(
+    state: "ChatState", graph: Any, context: EntityAccessContext, asked: str,  # noqa: ANN401
+    *, edge_types: list[str], record_types: list[str] | None = None, by_words: bool = True,
+) -> list[Match]:
     """The people ``asked`` names (``me``, a full name or an email; members
     as ``find_users`` matches them, non-members as ``find_people`` does) that
     the user may be shown, each with the candidate offset of their newest
@@ -227,23 +253,39 @@ async def match_people(
     always shown). Every match is decided in one batched probe; a match with
     no readable record, or one the probe ran out of time on, is left out and
     must not be named, counted or hinted at. ``find_records`` resolves a
-    person by name through this too."""
+    person by name through this too.
+
+    Those lookups take a name as a whole. Someone the directory knows by a part of their name ("Ann" with the address
+    ann.lee@...) is found by its words instead (``by_words``): named when no one is by the whole, else near."""
     if asked.casefold() in SELF_NAMES:
-        return [(await _caller(state, graph, context), None)]
-    # Both lookups always run, so a name that matches only a non-member costs the same as one that matches no one.
+        return [Match(await _caller(state, graph, context), None)]
+    # Every lookup always runs, so a name that matches only a non-member costs the same as one that matches no one.
     # A member's email is a match key only while the install shows emails; an email typed for a non-member stays one.
-    members, outsiders = await asyncio.gather(
+    members, outsiders, worded = await asyncio.gather(
         graph.find_users(
             context.org_id, asked, limit=_USER_MATCH_LIMIT, match_email=Viewer.of_install().shows_member_email,
         ),
         graph.find_people(context.org_id, asked, limit=_PERSON_MATCH_LIMIT),
+        _by_words(graph, context.org_id, asked if by_words else ""),
     )
-    people = _people([
+    named = [
         *({**u, "collection": CollectionNames.USERS.value} for u in members),
         *({**p, "collection": CollectionNames.PEOPLE.value} for p in outsiders),
-    ])
+    ]
+    # The best kind of word match names the person when nothing better does.
+    best = 0 if named else min((kind for kind, _ in worded), default=0)
+    taken = {(n["collection"], n["id"]) for n in named}
+    named += [node for kind, node in worded if kind == best and best]
+    taken |= {(n["collection"], n["id"]) for n in named}
+    near = [node for _, node in sorted(worded, key=lambda found: found[0]) if (node["collection"], node["id"]) not in taken]
+    people = _people([*named, *near])
     if not people:
         return []
+
+    def is_named(group: list[dict[str, Any]]) -> bool:
+        return any((u["collection"], u["id"]) in taken for u in group)
+
+    people = [*(g for g in people if is_named(g)), *[g for g in people if not is_named(g)][:_NEAR_LIMIT]]
     # A group of a member and a Person is probed as its two halves in the same batch, so
     # a member with no readable record of her own is told apart from one who has.
     halves = [
@@ -267,8 +309,50 @@ async def match_people(
         else:
             shown_group = group
         # Each half's offset counts its own candidates, which are never later than the union's.
-        shown.append((shown_group, min(readable)))
+        shown.append(Match(shown_group, min(readable), near=not is_named(group)))
     return shown
+
+
+def _words(text: object) -> list[str]:
+    """The words of a name or of the part of an address before the @: runs of letters and digits, case folded."""
+    folded = unicodedata.normalize("NFC", str(text or "")).casefold()
+    return "".join(c if c.isalnum() else " " for c in folded).split()
+
+
+async def _by_words(graph: Any, org_id: str, asked: str) -> list[tuple[int, dict[str, Any]]]:  # noqa: ANN401
+    """``(kind, node)`` of the people whose own words hold every word of ``asked``: 1 the words themselves, 2 words that
+    start with them, 3 the words written together, as an address does ("annlee7@..."). A member's words are those of
+    their name and, while the install shows emails, of their address; a non-member's those of their name alone. With emails
+    hidden a name that holds an address, as connectors store for a person without one, is none."""
+    words = _words(asked)
+    # The store compares lower case, which is not the case folding of every letter.
+    longest = max("".join(c if c.isalnum() else " " for c in asked.lower()).split(), key=len, default="")
+    if "@" in asked or len(longest) < _MIN_PREFIX:
+        return []
+    emails, out = Viewer.of_install().shows_member_email, []
+    after: tuple[str, str] | None = None
+    for _ in range(_WORD_PAGES):
+        page = await graph.find_named_nodes(org_id, longest, limit=_WORD_PAGE, after=after)
+        for node in page:
+            member = node.get("collection") != CollectionNames.PEOPLE.value
+            address = _words(str(node.get("email") or "").partition("@")[0]) if member and emails else []
+            names = [str(node.get(k) or "") for k in ("fullName", "firstName", "lastName")]
+            held = {*address, *(w for name in names if emails or "@" not in name for w in _words(name))}
+            if kind := _word_kind(words, held, address):
+                out.append((kind, {**node, "collection": node.get("collection") or CollectionNames.USERS.value}))
+        if len(page) < _WORD_PAGE:
+            break
+        after = (str(page[-1]["collection"]), str(page[-1]["id"]))
+    return out
+
+
+def _word_kind(words: list[str], held: set[str], address: list[str]) -> int:
+    if all(w in held for w in words):
+        return 1
+    if all(w in held or (len(w) >= _MIN_PREFIX and any(h.startswith(w) for h in held)) for w in words):
+        return 2
+    together = "".join(words)
+    return 3 if len(words) > 1 and any(a.startswith(together) for a in address) else 0
 
 
 def _people(users: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -389,4 +473,4 @@ def _continue_call(
     return f"knowledgegraph__find_records_by_person({', '.join(args)})"
 
 
-__all__ = ["ROLE_EDGES", "SELF_NAMES", "execute_find_records_by_person", "match_people"]
+__all__ = ["ROLE_EDGES", "SELF_NAMES", "Match", "execute_find_records_by_person", "match_people", "people_matching"]

@@ -134,6 +134,42 @@ def names_unseen(records: list[w.Record], tile: Tile, request: Request) -> bool:
     return False
 
 
+def _with_sign(where: Iterable[dict[str, Any]], negated: bool = False) -> Iterable[tuple[dict[str, Any], bool]]:
+    """Every single condition, and whether it stands under a not."""
+    for cond in where:
+        inner = cond.get("all_of") or cond.get("any_of")
+        if inner is not None or "not" in cond:
+            yield from _with_sign(inner or [cond["not"]], negated is not ("not" in cond))
+        else:
+            yield cond, negated
+
+
+def not_known(records: list[w.Record], tile: Tile, request: Request, *, total: int) -> bool:
+    """Whether find_records answers that it does not know something the question names, in place of a number. That is so of
+    every container and record above this request does not show the asker. A person, a status or a label is not known when no
+    record they can open has it; that is said when nothing matched, for then the zero would be told as a fact, and of what
+    stands under a not, which leaves every record in."""
+    openable = [r for r in in_scope(records, request) if w.readable(r, request.asker)]
+    ids = {r.id for r in openable}
+    held = {"status": {str(r.status).upper() for r in openable if r.kind == "TICKET"},
+            "labels": {label.upper() for r in openable if r.kind == "TICKET" for label in r.labels}}
+    for cond, negated in _with_sign(tile.where):
+        name, asked = cond.get("field"), cond.get("in", ())
+        if "inside" in cond and cond["inside"]["id"] not in ids or name == "parent" and any(i not in ids for i in asked):
+            return True
+        if name == "container" and any(not reaches_container(c, request) for c in asked):
+            return True
+        if total and not negated:
+            continue
+        if name in held and any(word.upper() not in held[name] for word in asked):
+            return True
+        if (named := cond.get("person", {}).get("ids")) and "me" not in named:
+            people = frozenset().union(*(w.same_person(i) for i in named))
+            if not any(p["id"] in people for r in openable for p in r.people):
+                return True
+    return False
+
+
 def needs_me(where: Iterable[dict[str, Any]], asker: str) -> bool:
     """Whether every match must be the asker's: not when "me" is only one branch of an any_of, or negated."""
     mine = {"me", *w.same_person(asker)}

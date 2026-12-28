@@ -22,7 +22,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from app.models.entities import pull_request_state_category
+from app.models.entities import Priority, pull_request_state_category
 from app.models.work_state import state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
 from app.modules.retrieval.carried_fields import Carries, carries
@@ -242,14 +242,22 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
     if cond.field == "container":
         # Only ever top level (RecordQuery checks), where the provider applies it
         # with nested groups included; a row knows only its own group.
-        return Verdict(True)
+        return Verdict(cond.nested is not False or str(row.get("recordGroupId") or "") in (cond.in_ or ()))
     value = field_value(row, cond.field)
     spec = field_spec(cond.field)
+    if own_words := cond.own_words if cond.field == "status" else ():
+        # A status the source names itself ("Todo") is matched by that name, whatever value it is stored under.
+        named = field_value(row, "source_status")
+        if named is not None and canonical_keyword(named, Case.UPPER) in keyword_set(own_words, Case.UPPER):
+            return Verdict(True)
     if value is None:
         if carries(cond.field, row) is Carries.NEVER:
             return Verdict(None, frozenset({_NEVER_CARRIED + cond.field}))
         if _not_written(spec, row):
             return Verdict(None, frozenset({cond.field}))
+        if cond.field == "priority" and Priority.UNKNOWN.value in (cond.in_ or ()):
+            # "No priority": some sources send a value for it, others send none.
+            return Verdict(True)
         # Sync writes these fields: a record that holds none has no value, so no value or range can match it.
         return Verdict(False, absent=frozenset({cond.field}))
     if cond.in_ is not None:

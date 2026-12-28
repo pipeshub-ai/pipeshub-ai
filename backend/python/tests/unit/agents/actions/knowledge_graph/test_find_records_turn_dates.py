@@ -43,7 +43,8 @@ def engine(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 def _ran(engine: AsyncMock) -> RecordQuery:
-    return engine.call_args.args[2]
+    """The question itself: of a zero the tool asks more, such as which words the records have at any date."""
+    return engine.call_args_list[0].args[2]
 
 
 async def test_a_dated_turn_bounds_a_query_that_names_no_date(engine: AsyncMock) -> None:

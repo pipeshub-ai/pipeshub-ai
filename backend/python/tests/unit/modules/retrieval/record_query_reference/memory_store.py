@@ -94,6 +94,13 @@ class GrantsProvider:
                 admitted.add(rid)
         return AccessCheck(node_ids=frozenset(admitted), node_ids_in_scope=frozenset())
 
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        """Containers by id or by app, whoever asks: which of them a person reaches, only ``get_entity_access_context`` says."""
+        self._maybe_fail("containers")
+        rows = [{"id": c, "groupName": c, "connectorId": w.CONTAINER_APPS.get(c, w.RECORD_LEVEL_APP), "connectorName": "TRACKER"}
+                for c in w.CONTAINERS]
+        return [r for r in rows if r.get(field) in values]
+
     async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str]]:
         """Every ticket of every app can have an assignee and a reporter, so one without has none."""
         return dict.fromkeys(app_ids, frozenset({f"TICKET:{w.ASSIGNEE}", f"TICKET:{w.REPORTER}"}))

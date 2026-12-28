@@ -106,7 +106,7 @@ async def test_me_still_resolves_with_email_hidden(listing) -> None:  # noqa: F8
 @pytest.mark.usefixtures("emails_hidden")
 def test_find_records_tells_namesakes_apart_by_an_id_its_person_condition_takes() -> None:
     from app.agents.actions.knowledge_graph.ops import people
-    from app.agents.actions.knowledge_graph.ops import record_query as find_records
+    from app.agents.actions.knowledge_graph.ops import record_words as find_records
 
     alex_a = [{"id": "u-a", "fullName": "Alex", "email": "a@x.io"}]
     alex_b = [{"id": "u-b", "fullName": "Alex", "email": "b@x.io"}]

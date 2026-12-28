@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.modules.retrieval.record_query import policy
 from tests.unit.modules.dashboards import find_records, worlds
 from tests.unit.modules.dashboards.find_records import ask
 from tests.unit.modules.dashboards.stand_in import groups_shown
@@ -73,10 +74,17 @@ async def _compare(case: t.Case, monkeypatch: pytest.MonkeyPatch) -> None:
         # Told under each condition they are open for: a record may be under several, and is under one at least.
         by_condition = result.unknown.values()
         assert max(by_condition, default=0) <= len(undecided) <= sum(by_condition), where
+        said = f"{where}\n{text}"
+        if t.not_known(case.records, case.tile, request, total=len(matched)):
+            assert text.startswith("I do not know ") and "Total:" not in text, said
+            continue
         # Of a ticket only the state category can be unsaid, when its status maps to none.
-        assert ("No state category: " in text) == any(r.kind == "TICKET" for r in undecided), f"{where}\n{text}"
-        assert f"Total: {result.total} matching records you can open (" in text, f"{where}\n{text}"
-        assert ("(not a confirmed zero" in text) == (not found.settled), f"{where}\n{text}"
+        assert ("No state category: " in text) == any(r.kind == "TICKET" for r in undecided), said
+        assert f"Total: {result.total} matching records you can open (" in text, said
+        assert (policy.UNDECLARED_ZERO in text) == (not found.settled), said
+        unjudged = policy.UNJUDGED_ZERO.format(n=len(undecided))
+        assert (unjudged in text) == bool(undecided and not matched), said
+        assert ("(exact)" in text.splitlines()[0]) <= (found.settled and bool(matched or not undecided)), said
 
 
 def test_some_worlds_are_compared() -> None:

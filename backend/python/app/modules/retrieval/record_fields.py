@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
+from app.connectors.utils.value_mapper import ValueMapper
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import DeliveryStatus, Priority, Status
 from app.models.work_state import StateCategory
@@ -170,6 +171,10 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="the external record ids of the ITERATION records a ticket's iterations name"),
 )}
 
+# Fields with declared values whose source can also keep a word of its own: sync stores a status or a priority it has
+# no value for as the source wrote it, and a status always has the source's name beside it (``source_status``).
+OWN_WORD_FIELDS: frozenset[str] = frozenset({"status", "priority"})
+
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
 ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal"}
 
@@ -252,6 +257,20 @@ def field(name: str) -> RecordField:
     return INTERNAL_FIELDS.get(key) or FIELDS[key]
 
 
+def stored_word(name: str, word: str) -> str | None:
+    """The value sync stores a source's own ``word`` under, by the table the connectors store with: a priority "Urgent" is
+    HIGHEST and "No priority" is UNKNOWN, an item type "Sub-task" is SUBTASK. None for a word the table does not hold, and
+    for a number: P0 is the most urgent to one team and none at all to another."""
+    key = " ".join(word.lower().split())
+    if any(c.isdigit() for c in key):
+        return None
+    found = _STORED_WORDS.get(name, {}).get(key)
+    return None if found is None else found.value
+
+
+_STORED_WORDS = {"priority": ValueMapper.DEFAULT_PRIORITY_MAPPINGS, "item_type": ValueMapper.DEFAULT_TYPE_MAPPINGS}
+
+
 def canonical_record_type(value: str) -> str:
     """A record type as stored: ``issue`` is ``TICKET``. The core's names win; then a domain pack's aliases."""
     key = value.strip().upper().replace(" ", "_").replace("-", "_")
@@ -292,6 +311,7 @@ __all__ = [
     "HIERARCHY_WORDS",
     "LIST_FIELDS",
     "ORGANIZATION_EDGES",
+    "OWN_WORD_FIELDS",
     "PERSON_EDGES",
     "PERSON_EDGES_FROM_PERSON",
     "PERSON_EDGES_TO_PERSON",
@@ -308,4 +328,5 @@ __all__ = [
     "canonical_role",
     "field",
     "role_edges",
+    "stored_word",
 ]

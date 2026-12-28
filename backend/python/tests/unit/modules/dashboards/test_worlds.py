@@ -242,14 +242,17 @@ async def test_a_record_shared_with_the_person_is_left_out_when_the_tile_names_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """How the record query works, and accepted: the container is answered as one that does not exist, though the person
-    can open a record in it. Without the container in the question they find the record."""
+    can open a record in it. Without the container in the question they find the record. The assistant is told that the
+    container is not known, not that it holds nothing."""
     records = worlds.tickets("shared", 1, container="c-break", inherits=True, direct=frozenset({w.RESTRICTED}))
     request, named = t.Request(w.RESTRICTED), {"field": "container", "in": ["c-break"]}
     for tile, total in ((worlds.COUNT, 1), (replace(worlds.COUNT, where=(worlds.TICKETS, named)), 0)):
         want = t.Shown("ok", value=1.0, total=1) if total else t.Shown("partial", "nothing_visible")
         assert t.expected(records, tile, request) == want
         assert await s.shown(records, tile, request) == want
-        assert (await ask(monkeypatch, records, tile, request))[1].total == total
+        text, result = await ask(monkeypatch, records, tile, request)
+        assert result.total == total
+        assert text.startswith("Total: 1 matching" if total else 'I do not know a container "c-break"')
 
 
 # --- what the generated worlds reach ---------------------------------------------------------------------------------

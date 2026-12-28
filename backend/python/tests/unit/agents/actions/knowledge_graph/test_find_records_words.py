@@ -1,0 +1,659 @@
+"""``find_records`` asked the way people talk (``docs/record-query.md``, "The words of a question"): a name, a status, a
+team or an id no record the asker can open has is said, never counted as 0; the source's own words, parts of names and the
+names of containers find what they mean; and nothing the answer says tells of a record they cannot open.
+
+The real tool and engine run over a small tracker held in memory: two sources, a team inside a team, two people of one
+name, and one ticket of a team, a person, a status, a label and a priority word that the asker cannot open."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.agents.actions.knowledge_graph.ops import people as people_op
+from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.agents.actions.knowledge_graph.ops import record_words
+from app.modules.retrieval import entity_permissions as access_module
+from app.modules.retrieval.entity_permissions import (
+    EntityAccessContext,
+    EntityAccessError,
+)
+from app.modules.retrieval.record_query import engine, policy, role_carriers
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+from app.services.graph_db.common.record_query_rows import (
+    CandidateKey,
+    RecordCandidates,
+    WalkEdge,
+    bounded_walk,
+)
+from tests.support.log_capture import assert_text_free
+from tests.unit.agents.actions.knowledge_graph.test_find_records_surface import (
+    FIND_RECORDS,
+    _build,
+)
+from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
+
+if TYPE_CHECKING:
+    from app.modules.retrieval.record_query.model import RecordQuery
+
+JIRA, LINEAR = "app-jira", "app-linear"
+TODAY = dt.date(2026, 12, 20)
+WEB, STORAGE, SUPPORT, SHOP, HIDDEN_TEAM = "g-web", "g-storage", "g-support", "g-shop", "g-hidden"
+# id: (name, key, connector, container above)
+CONTAINERS = {
+    WEB: ("Web platform", "WEB", LINEAR, None), STORAGE: ("Storage checks", "STO", LINEAR, WEB),
+    SUPPORT: ("Support desk", "SUP", LINEAR, None), SHOP: ("Shop (web)", "SHOP", JIRA, None), HIDDEN_TEAM: ("Acquisition", "ACQ", LINEAR, None),
+}
+PEOPLE = {
+    "u-ann": ("Ann Lee", "ann.lee@x.io"), "u-sam": ("Sam", "sam.taylor@x.io"), "u-dana": ("Dana", "dana.fox@x.io"),
+    "u-dana2": ("Dana", "danafox7@mail.io"), "u-benedict": ("Benedict", "benedict.rao@x.io"),
+    "u-omar": ("Omar Reyes", "omar@x.io"), "u-idle": ("Ida Idle", "ida@x.io"),
+}
+
+
+def _ms(day: dt.date | None) -> int | None:
+    return None if day is None else int(dt.datetime.combine(day, dt.time(9), tzinfo=dt.UTC).timestamp() * 1000)
+
+
+def _ticket(
+    n: int, group: str, words: tuple[str, str, str | None], priority: str | None, who: str | None, *, kind: str = "TASK",
+    labels: tuple[str, ...] = (), due: int | None = None, parent: str | None = None, created: int = 30,
+) -> dict[str, Any]:
+    """``words``: the status stored, the source's own name for it and its state category; ``due`` and ``created`` in days from
+    today, ``created`` back."""
+    connector = CONTAINERS[group][2]
+    made = _ms(TODAY - dt.timedelta(days=created))
+    return {
+        "_key": f"t{n}", "recordName": f"Ticket {n}", "recordType": "TICKET", "connectorName": connector.removeprefix("app-").upper(),
+        "connectorId": connector, "recordGroupId": group, "createdAt": made, "updatedAt": made + n, "sourceCreatedAtTimestamp": made,
+        "sourceLastModifiedTimestamp": made, "parentIds": [parent] if parent else [],
+        "extractionStatus": "COMPLETED", "indexingStatus": "COMPLETED",
+        "ticket": {"status": words[0], "sourceStatus": words[1], "stateCategory": words[2], "priority": priority, "type": kind,
+                   "labels": list(labels), "dueAt": _ms(None if due is None else TODAY + dt.timedelta(days=due)),
+                   "components": [], "fixVersions": [], "iterations": []},
+        "people": [{"role": "ASSIGNED_TO", "id": who, "collection": "users", "name": PEOPLE[who][0], "email": PEOPLE[who][1]}] if who else [],
+        "organizations": [], "links": [],
+    }
+
+
+TODO, BACKLOG, DOING = ("NEW", "Todo", "not_started"), ("NEW", "Backlog", "not_started"), ("IN_PROGRESS", "In Progress", "in_progress")
+DONE, DROPPED = ("DONE", "Done", "done"), ("CANCELLED", "Canceled", "cancelled")
+HIDDEN = "t9"
+
+
+def _tickets() -> list[dict[str, Any]]:
+    return [
+        _ticket(1, WEB, TODO, "HIGHEST", "u-ann", labels=("api",), due=-9),
+        _ticket(2, WEB, BACKLOG, "HIGH", "u-sam", due=-2),
+        _ticket(3, STORAGE, DOING, "HIGH", "u-sam", kind="BUG", due=-5),
+        _ticket(4, STORAGE, DONE, "MEDIUM", "u-ann", labels=("api",), due=-7),
+        _ticket(5, SUPPORT, TODO, "UNKNOWN", None),
+        _ticket(6, SHOP, ("NEW", "To Do", "not_started"), None, None, kind="SUBTASK", parent="t7"),
+        _ticket(7, SHOP, DOING, "LOW", "u-dana", due=3),
+        _ticket(8, SHOP, DONE, "HIGH", "u-dana2"),
+        _ticket(9, HIDDEN_TEAM, ("EMBARGOED", "Embargoed", None), "REGULATED", "u-omar", kind="DEEDS", labels=("secret",), due=-1),
+        _ticket(10, SHOP, DROPPED, "LOW", "u-benedict", due=-20, created=400),
+    ]
+
+
+class Tracker:
+    """The graph the tool asks. Only containers, walks and the people of a pushdown are applied to the candidates: the engine
+    decides every other condition on the rows."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows, self.readable = rows, {r["_key"] for r in rows} - {HIDDEN}
+        self.fail: set[str] = set()
+        # What the store knows of the roles each connector keeps; a connector named here is not read through yet, and
+        # has so many pages left.
+        self.unread_pages: dict[str, int] = {}
+        self.scans = 0
+
+    def _failing(self, step: str) -> None:
+        if step in self.fail:
+            raise ConnectionError("bolt://graph.internal:7687 down, query MATCH (secret)")
+
+    async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
+        self.scans += 1
+        self._failing("scan")
+        pushed = kw["pushdown"]
+        rows = sorted((r for r in self.rows if r["connectorId"] in kw["connector_ids"]), key=lambda r: (-r["updatedAt"], r["_key"]))
+        for named in pushed.get("containers") or ():
+            rows = [r for r in rows if _above(r["recordGroupId"]) & set(named)]
+        for people in pushed.get("people") or ():
+            rows = [r for r in rows if any(p["role"] in people["edges"] and p["id"] in people["ids"] for p in r["people"])]
+        if since := (pushed.get("updated") or [None])[0]:
+            rows = [r for r in rows if r["sourceLastModifiedTimestamp"] >= since]
+        walk, capped_walk = (), False
+        if "walk" in pushed:
+            roots = set(pushed["walk"]["ids"])
+            edges = [WalkEdge(r["_key"], parent, r["connectorId"]) for r in self.rows for parent in r["parentIds"] if parent in roots]
+            walk, capped_walk = bounded_walk(list(roots), edges, kw["scan_cap"])
+            rows = [r for r in rows if r["_key"] in {e.id for e in walk}]
+        capped = len(rows) >= kw["scan_cap"]
+        return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows[:kw["scan_cap"]]], capped=capped,
+                                walk=walk, walk_capped=capped_walk)
+
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        self._failing("rows")
+        return [dict(r) for r in self.rows if r["_key"] in admitted.ids]
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        self._failing("containers")
+        rows = [{"id": i, "groupName": name, "shortName": key, "connectorId": app, "connectorName": app.removeprefix("app-").upper()}
+                for i, (name, key, app, _) in CONTAINERS.items()]
+        return [r for r in rows if r.get(field) in values]
+
+    async def find_users(self, org_id: str, name: str, *, limit: int = 20, match_email: bool = True) -> list[dict[str, Any]]:
+        asked = name.strip().casefold()
+        return [_person(i) for i, (full, email) in PEOPLE.items() if asked in (full.casefold(), email.casefold())]
+
+    async def find_people(self, org_id: str, name: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        return []
+
+    async def find_named_nodes(self, org_id: str, text: str, *, limit: int, after: Any = None) -> list[dict[str, Any]]:  # noqa: ANN401
+        return [{**_person(i), "collection": "users"} for i, (full, email) in PEOPLE.items() if text in f"{full} {email}".lower()]
+
+    async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
+        return [{"id": i, "collection": "users", "name": PEOPLE[i][0], "email": PEOPLE[i][1]} for i in ids if i in PEOPLE]
+
+    async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        self._failing("roles")
+        return {a: None if self.unread_pages.get(a) else frozenset({"TICKET:ASSIGNED_TO"}) for a in app_ids}
+
+    async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int) -> bool | None:
+        self.unread_pages[app_id] -= 1
+        return not self.unread_pages[app_id]
+
+
+def _above(group: str) -> set[str]:
+    found: set[str] = set()
+    at: str | None = group
+    while at is not None:
+        found.add(at)
+        at = CONTAINERS[at][3]
+    return found
+
+
+def _person(i: str) -> dict[str, Any]:
+    return {"id": i, "fullName": PEOPLE[i][0], "email": PEOPLE[i][1]}
+
+
+CONTEXT = EntityAccessContext(
+    org_id="org", user_key="u-ann", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({JIRA, LINEAR}),
+    record_group_ids=frozenset({WEB, STORAGE, SUPPORT, SHOP}), app_names={JIRA: "Jira", LINEAR: "Linear"},
+    app_types={JIRA: "JIRA", LINEAR: "LINEAR"},
+)
+
+
+@pytest.fixture
+def tracker(monkeypatch: pytest.MonkeyPatch) -> Tracker:
+    graph = Tracker(_tickets())
+
+    async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
+        return frozenset(k for k in keys if k in graph.readable)
+
+    async def offsets(_graph: object, _context: object, people: list[list[tuple[str, str]]], *, edge_types: list[str], **_: Any) -> list[int | None]:  # noqa: ANN401
+        def reaches(nodes: list[tuple[str, str]]) -> bool:
+            return any(p["role"] in edge_types and (p["collection"], p["id"]) in nodes
+                       for r in graph.rows if r["_key"] in graph.readable for p in r["people"])
+        return [0 if reaches(nodes) else None for nodes in people]
+
+    monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
+    monkeypatch.setattr(people_op, "readable_person_offsets", offsets)
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=CONTEXT))
+    monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
+    monkeypatch.setattr(op, "remember_record_ids", MagicMock())
+    monkeypatch.setattr(op, "note_retrieved_by", MagicMock())
+    monkeypatch.setattr(role_carriers, "_queue_backfill", MagicMock())
+    return graph
+
+
+async def tell(graph: Tracker, *where: dict[str, Any], state: dict[str, Any] | None = None, **args: Any) -> str:  # noqa: ANN401
+    asked = {**_state(), "graph_provider": graph, "org_id": "org", "user_id": "ann", "user_email": "ann.lee@x.io",
+             "current_time": f"{TODAY}T12:00:00+00:00", "timezone": "UTC", **(state or {})}
+    ok, text = await op.execute_find_records(asked, **{"where": list(where), "limit": 50, **args})
+    assert ok, text
+    return text
+
+
+def field(name: str, *values: str, **more: Any) -> dict[str, Any]:  # noqa: ANN401
+    return {"field": name, "in": list(values), **more}
+
+
+def assignee(name: str) -> dict[str, Any]:
+    return {"person": {"role": "assignee", "name": name}}
+
+
+def listed(text: str) -> set[int]:
+    """The numbers of the tickets a page lists."""
+    return {int(json.loads(line[2:])["record_id"][1:]) for line in text.splitlines() if line.startswith("- {")}
+
+
+def ways(where: dict[str, Any]) -> list[dict[str, Any]]:
+    """The condition, and the condition under a not where it may stand under one."""
+    top_level_only = {"inside", "attached_to"} & where.keys() or where.get("field") in ("container", "parent")
+    return [where] if top_level_only else [where, {"not": where}]
+
+
+def is_no_count(text: str) -> bool:
+    return "Total:" not in text and "(exact)" not in text and text.splitlines()[-1] == policy.NOTHING_COUNTED
+
+
+# --- a word nobody uses is said, never counted as 0 ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("where", "said"), [
+    (field("status", "Parked"), 'I do not know status "Parked": no record you can open has it. Known status values here: '),
+    # People say "open" for all unfinished work; no source here has a status of that name.
+    (field("status", "OPEN"), 'I do not know status "OPEN": no record you can open has it. Known status values here: '),
+    (field("priority", "Severe"), 'I do not know priority "Severe": no record you can open has it. Known priority values here: HIGH (3), '),
+    (field("labels", "apis"), 'I do not know labels "apis": no record you can open has it. Known labels values here: api (2).'),
+    (field("item_type", "Chore"), 'I do not know item_type "Chore": no record you can open has it. Known item_type values here: '),
+    (field("iteration", "Sprint 9"), 'I do not know iteration "Sprint 9": no record you can open has it. Known iteration values here: none.'),
+    (field("record_type", "BUG"), 'I do not know a record_type "BUG". An issue, bug, story or task is record_type TICKET, told apart by item_type.'),
+    (field("source", "Asana"), 'I do not know a source "Asana". Yours: Jira, Linear.'),
+    (field("container", "Webb"), 'I do not know a container "Webb" (a team, project, space, channel or folder) among those you can open'),
+    (assignee("Zoe"), 'I do not know a person "Zoe" as assignee on the records you can open, so nothing was counted.'),
+    ({"person": {"role": "assignee", "ids": ["u-nobody"]}}, 'I do not know the id "u-nobody": no record you can open has it.'),
+    ({"organization": {"ids": ["o-nobody"]}}, 'I do not know the id "o-nobody": no record you can open has it.'),
+    ({"linked_to": {"ids": ["WEB-1"]}}, 'I do not know the record "WEB-1" among those you can open. This condition takes record ids: '),
+    ({"inside": {"id": "WEB-1"}}, 'I do not know the record "WEB-1" among those you can open.'),
+    (field("parent", "WEB-1"), 'I do not know the record "WEB-1" among those you can open.'),
+    ({"attached_to": {"ids": ["WEB-1"]}}, 'I do not know the record "WEB-1" among those you can open.'),
+])
+async def test_a_word_no_record_has_is_said_and_never_counted(tracker: Tracker, where: dict[str, Any], said: str) -> None:
+    """Under a not the unknown word would leave every record in, which reads as a fact as well."""
+    for asked in ways(where):
+        text = await tell(tracker, asked)
+        assert said in text.splitlines()[0]
+        if where.get("field") != "container" and where.get("person", {}).get("name") is None:
+            assert is_no_count(text)
+        assert "Total:" not in text and "Ticket" not in text
+
+
+async def test_the_reply_for_a_status_says_how_to_ask_for_open_work(tracker: Tracker) -> None:
+    text = await tell(tracker, field("status", "OPEN"))
+    assert "Known status values here: Done (2), In Progress (2), Todo (2), " in text
+    recipe = json.loads(re.search(r"open or not done is (\{.*\})\.", text).group(1))
+    assert listed(await tell(tracker, recipe)) == {1, 2, 3, 5, 6, 7}
+
+
+async def test_an_unknown_person_is_answered_with_the_people_who_hold_the_role(tracker: Tracker) -> None:
+    text = await tell(tracker, assignee("Zoe"))
+    [known] = [line for line in text.splitlines() if line.startswith("Known assignees here")]
+    assert known.startswith("Known assignees here, with their number of records: ")
+    for name in ("Ann Lee", "Sam", "Dana", "Benedict"):
+        assert name in known
+    assert "Omar" not in text  # holds only a record the asker cannot open
+
+
+@pytest.mark.parametrize("around", [
+    lambda c: {"any_of": [c, field("status", "Todo")]}, lambda c: {"not": c}, lambda c: {"all_of": [c, field("priority", "HIGH")]},
+])
+async def test_an_unknown_person_is_not_left_out_of_a_wider_condition_in_silence(tracker: Tracker, around: Any) -> None:  # noqa: ANN401
+    text = await tell(tracker, around(assignee("Zoe")))
+    assert text.startswith('I do not know a person "Zoe"') and "Total:" not in text
+
+
+async def test_a_known_word_that_no_ticket_fits_with_the_others_is_a_real_zero(tracker: Tracker) -> None:
+    for where in ([field("status", "Todo"), field("priority", "LOW")], [assignee("Ann Lee"), field("item_type", "BUG")],
+                  [field("priority", "LOWEST")], [field("labels", "api"), field("container", "Support desk")]):
+        text = await tell(tracker, *where)
+        assert "Total: 0 matching records you can open (exact)" in text.splitlines(), where
+
+
+async def test_a_word_beside_known_ones_that_no_match_has_is_named(tracker: Tracker) -> None:
+    text = await tell(tracker, field("status", "Todo", "Blockd"))
+    assert "Total: 2 matching records you can open (exact)" in text and 'None of the matches has status "Blockd".' in text
+    text = await tell(tracker, {"any_of": [field("status", "Todo"), field("labels", "apis")]})
+    assert listed(text) == {1, 5} and 'None of the matches has labels "apis".' in text
+
+
+async def test_what_is_known_does_not_depend_on_the_dates_of_the_turn(tracker: Tracker) -> None:
+    """The one cancelled ticket is older than the days the chat is limited to: its status is a word all the same."""
+    dated = {TURN_TIME_RANGE_STATE_KEY: {"source_updated_after_ms": _ms(TODAY - dt.timedelta(days=60))}}
+    assert listed(await tell(tracker, field("status", "Canceled"))) == {10}
+    text = await tell(tracker, field("status", "Canceled"), state=dated)
+    assert "Total: 0 matching records you can open (exact)" in text.splitlines()
+    text = await tell(tracker, field("status", "Parked"), state=dated)
+    # Their numbers would be those of other dates than the question's.
+    assert is_no_count(text) and "Canceled" in text and "(2)" not in text
+
+
+# --- and tells nothing of what the asker cannot open ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("hidden", "nowhere"), [
+    (field("status", "Embargoed"), field("status", "Embargoes")),
+    (field("priority", "Regulated"), field("priority", "Regulates")),
+    (field("labels", "secret"), field("labels", "secrex")),
+    (field("item_type", "Deeds"), field("item_type", "Deedx")),
+    (field("container", "Acquisition"), field("container", "Acquisitiox")),
+    (field("container", HIDDEN_TEAM), field("container", "g-hiddex")),
+    (assignee("Omar Reyes"), assignee("Omar Reyex")),
+    (assignee("Omar"), assignee("Omax")),
+    ({"person": {"role": "assignee", "ids": ["u-omar"]}}, {"person": {"role": "assignee", "ids": ["u-omax"]}}),
+    ({"linked_to": {"ids": [HIDDEN]}}, {"linked_to": {"ids": ["t0"]}}),
+    (field("parent", HIDDEN), field("parent", "t0")),
+    ({"inside": {"id": HIDDEN}}, {"inside": {"id": "t0"}}),
+])
+async def test_a_word_only_a_hidden_record_has_reads_as_one_found_nowhere(
+    tracker: Tracker, hidden: dict[str, Any], nowhere: dict[str, Any],
+) -> None:
+    def word(where: dict[str, Any]) -> str:
+        [value] = [v for k, v in where.items() if k != "field"]
+        return value[0] if isinstance(value, list) else value.get("name") or value.get("id") or value["ids"][0]
+
+    for one, other in zip(ways(hidden), ways(nowhere), strict=True):
+        told, elsewhere = await tell(tracker, one), await tell(tracker, other)
+        assert told.replace(word(hidden), "?") == elsewhere.replace(word(nowhere), "?")
+        assert "Total:" not in told
+        assert not any(of_hidden in told for of_hidden in ("Ticket 9", "omar@x.io", "ACQ"))
+
+
+async def test_no_list_of_known_words_holds_one_of_a_hidden_record(tracker: Tracker) -> None:
+    for where in (field("status", "x-1"), field("priority", "x-1"), field("labels", "x-1"), field("item_type", "x-1"),
+                  field("container", "x-1"), assignee("x-1")):
+        text = await tell(tracker, where)
+        assert not re.search(r"embargoed|regulated|secret|deeds|acquisition|omar", text, re.IGNORECASE), where
+    tracker.readable.add(HIDDEN)  # the same questions of someone who can open it
+    assert "Embargoed (1)" in await tell(tracker, field("status", "x-1"))
+    assert "Omar Reyes" in await tell(tracker, assignee("x-1"))
+
+
+async def test_a_container_that_only_holds_a_readable_record_is_counted_and_not_named(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ticket shared with the asker alone, in a team they cannot open: below the team they ask for, but its name is not
+    theirs to know."""
+    tracker.rows[2]["recordGroupId"] = "g-inner"
+    monkeypatch.setitem(CONTAINERS, "g-inner", ("Project Nightjar", "NJ", LINEAR, WEB))
+    text = await tell(tracker, field("container", "Web platform"))
+    assert "Counted by container: Web platform (Linear) 2; Storage checks (Linear) 1; others 1." in text
+    assert "Nightjar" not in text
+
+
+# --- a check that did not finish makes no fact -----------------------------------------------------------------------------
+
+
+async def test_a_word_check_that_did_not_read_every_record_leaves_no_exact_zero(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = op.run_record_query
+
+    async def short(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        result = await run(graph, context, query, **kw)
+        result.approximate = bool(query.describe)
+        return result
+
+    monkeypatch.setattr(op, "run_record_query", short)
+    text = await tell(tracker, field("status", "Parked"))
+    assert text.startswith('Total: 0 matching records you can open (not a confirmed zero: whether any record has status "Parked" was not checked to the end)')
+
+
+async def test_a_list_of_known_words_that_was_not_read_to_the_end_says_so_and_gives_no_numbers(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The word itself is asked for, so it is known to be unknown; the others are only advice, and get a part of the time."""
+    run, asked = op.run_record_query, []
+
+    async def short(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        result = await run(graph, context, query, **kw)
+        asked.append(kw["deadline_seconds"])
+        listing = bool(query.describe or query.group_by) and not any("in" in c.model_dump(by_alias=True, exclude_none=True) for c in query.where)
+        result.approximate = result.approximate or listing
+        return result
+
+    monkeypatch.setattr(op, "run_record_query", short)
+    text = await tell(tracker, field("status", "Parked"))
+    assert text.startswith('I do not know status "Parked"') and "Todo" in text and "(2)" not in text
+    assert ", among the records read in the time there was." in text.splitlines()[0]
+    assert asked[-1] == record_words.ADVICE_SECONDS < min(asked[:-1])
+    text = await tell(tracker, assignee("Zoe"))
+    assert "Known assignees here, with their number of records: " in text and "Ann Lee (ann.lee@x.io)" in text and "Ann Lee (ann.lee@x.io) 2" not in text
+
+
+async def test_a_word_check_that_failed_leaves_no_exact_zero_and_no_store_text(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    run = op.run_record_query
+
+    async def failing(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        if query.describe:
+            raise EntityAccessError("bolt://graph.internal:7687 down")
+        return await run(graph, context, query, **kw)
+
+    monkeypatch.setattr(op, "run_record_query", failing)
+    text = await tell(tracker, field("status", "Parked"))
+    assert text.startswith("Total: 0 matching records you can open (not a confirmed zero: whether any record holds the asked words could not be checked)")
+    assert "graph.internal" not in text
+    assert_text_free(caplog.records, "graph.internal")
+
+
+async def test_records_that_cannot_be_judged_make_the_zero_none(tracker: Tracker) -> None:
+    for row in tracker.rows:
+        row["ticket"].update(stateCategory=None, status="Parked")
+    text = await tell(tracker, field("state_category", "done"))
+    assert text.startswith("Total: 0 matching records you can open (not a confirmed zero: 9 records could not be judged, see the lines below)")
+
+
+# --- the first question about a role --------------------------------------------------------------------------------------
+
+
+NOBODY = {"person": {"role": "assignee", "missing": True}}
+
+
+async def test_the_first_question_for_nobody_assigned_is_as_right_as_the_second(tracker: Tracker) -> None:
+    """Which kinds of record a source keeps an assignee for is read once per connector, and a record is judged by it: the
+    first question used to find it unread, count 0 and call that exact."""
+    tracker.unread_pages = {JIRA: 3, LINEAR: 2}
+    first, second = await tell(tracker, NOBODY), await tell(tracker, NOBODY)
+    assert listed(first) == {5, 6} and first == second
+    assert first.startswith("Total: 2 matching records you can open (exact)")
+
+
+async def test_a_first_question_that_cannot_wait_long_enough_says_so(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker.unread_pages = {LINEAR: 1, JIRA: 10**9}
+    monkeypatch.setattr(engine, "ROLE_CARRIERS_WAIT_SECONDS", 0.05)
+    text = await tell(tracker, NOBODY)
+    # Linear is read, Jira is not yet: whether its one ticket without an assignee has none is no match and no miss.
+    assert listed(text) == {5} and "Not counted: 1 records whose source does not record a assignee" in text
+    assert text.startswith("Total: 1 matching records you can open (not exact yet: who holds the asked role is still being read")
+    text = await tell(tracker, NOBODY, field("source", "Jira"))
+    assert text.startswith("Total: 0 matching records you can open (not exact yet: ")
+    assert "not a confirmed zero: 1 records could not be judged, see the lines below)" in text.splitlines()[0]
+    tracker.unread_pages = {}
+    text = await tell(tracker, NOBODY)
+    assert listed(text) == {5, 6} and text.startswith("Total: 2 matching records you can open (exact)")
+
+
+# --- the words people use --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("where", "found"), [
+    (field("priority", "Urgent"), {1}), (field("priority", "urgent", "high"), {1, 2, 3, 8}),
+    (field("priority", "No priority"), {5, 6}),  # one source sends a value for it, the other none
+    (field("status", "Todo"), {1, 5}), (field("status", "todo", "backlog"), {1, 2, 5}), (field("status", "In Progress"), {3, 7}),
+    (field("status", "Canceled"), {10}), (field("status", "new"), {1, 2, 5, 6}),
+    (field("item_type", "Sub-task"), {6}), (field("item_type", "bug"), {3}),
+    ({"not": field("status", "Todo")}, {2, 3, 4, 6, 7, 8, 10}),
+])
+async def test_the_sources_own_words_find_the_records_they_mean(tracker: Tracker, where: dict[str, Any], found: set[int]) -> None:
+    assert listed(await tell(tracker, where)) == found
+
+
+async def test_a_word_read_as_a_stored_value_is_said(tracker: Tracker) -> None:
+    text = await tell(tracker, field("priority", "Urgent"))
+    assert 'The word "Urgent" is stored as priority HIGHEST.' in text
+    assert "is stored as" not in await tell(tracker, field("priority", "highest"))
+
+
+@pytest.mark.parametrize(("name", "found"), [
+    ("Ann Lee", {1, 4}), ("ann", {1, 4}), ("Lee", {1, 4}), ("ann.lee@x.io", {1, 4}), ("Lee, Ann", {1, 4}),
+    ("Sam", {2, 3}), ("Sam Taylor", {2, 3}),  # the directory knows only "Sam"; the address holds the rest
+    ("Ben", {10}), ("benedict rao", {10}), ("me", {1, 4}),
+])
+async def test_a_person_is_found_by_the_name_people_use(tracker: Tracker, name: str, found: set[int]) -> None:
+    text = await tell(tracker, assignee(name))
+    assert listed(text) == found and f'Person "{name}" is ' in text
+
+
+async def test_with_addresses_hidden_no_word_of_an_address_finds_a_person(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither of the address itself nor of a name that is one, as connectors store it for a person without a name."""
+    monkeypatch.setitem(PEOPLE, "u-benedict", ("benedict.rao@x.io", "benedict.rao@x.io"))
+    assert listed(await tell(tracker, assignee("Sam Taylor"))) == {2, 3} and listed(await tell(tracker, assignee("rao"))) == {10}
+    monkeypatch.setenv("HIDE_EMAIL", "true")
+    for name in ("Sam Taylor", "taylor", "rao", "benedict", "ben"):
+        text = await tell(tracker, assignee(name))
+        assert text.startswith(f'I do not know a person "{name}"') and "@" not in text, text
+    assert listed(await tell(tracker, assignee("Sam"))) == {2, 3} and listed(await tell(tracker, assignee("ann"))) == {1, 4}
+
+
+async def test_two_people_of_one_name_are_both_counted_and_told_apart(tracker: Tracker) -> None:
+    text = await tell(tracker, assignee("Dana"))
+    assert listed(text) == {7, 8} and text.startswith("Total: 2 matching")
+    assert ('The name "Dana" fits several people and the total counts all of them: Dana (dana.fox@x.io) 1; '
+            "Dana (danafox7@mail.io) 1.") in text
+
+
+async def test_a_full_name_that_fits_one_account_names_the_other_beside_the_count(tracker: Tracker) -> None:
+    """dana.fox@ is Dana Fox by its words; danafox7@ only comes close: not counted, and not kept quiet either."""
+    text = await tell(tracker, assignee("Dana Fox"))
+    assert listed(text) == {7}
+    assert 'Not in the total, other people with a name like "Dana Fox": Dana (danafox7@mail.io) 1.' in text
+
+
+async def test_under_a_not_every_person_of_the_name_is_left_out(tracker: Tracker) -> None:
+    text = await tell(tracker, {"not": assignee("Dana")})
+    assert listed(text) == {1, 2, 3, 4, 5, 6, 10}
+    assert 'The name "Dana" fits several people and the condition takes all of them' in text
+
+
+@pytest.mark.parametrize(("name", "found"), [
+    ("Web platform", {1, 2, 3, 4}), ("web platform", {1, 2, 3, 4}), ("WEB", {1, 2, 3, 4}), ("platform", {1, 2, 3, 4}),
+    ("Storage checks", {3, 4}), ("stor", {3, 4}), ("shop web", {6, 7, 8, 10}), (STORAGE, {3, 4}),
+])
+async def test_a_container_is_found_by_its_name_key_or_part_of_it(tracker: Tracker, name: str, found: set[int]) -> None:
+    assert listed(await tell(tracker, field("container", name))) == found
+
+
+async def test_what_lies_in_a_team_inside_is_counted_apart_and_can_be_left_out(tracker: Tracker) -> None:
+    text = await tell(tracker, field("container", "Web platform"))
+    assert "Counted by container: Web platform (Linear) 2; Storage checks (Linear) 2." in text and '"nested": false' in text
+    text = await tell(tracker, field("container", "Web platform", nested=False))
+    assert listed(text) == {1, 2} and "Counted by container: Web platform (Linear) 2." in text
+
+
+async def test_a_number_per_container_names_only_those_the_asker_can_open(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = await tell(tracker, group_by={"field": "container"}, limit=0)
+    assert "Total: 9 matching records you can open (exact)" in text
+    assert "Counted by container: Shop (web) (Jira) 4; Storage checks (Linear) 2; Web platform (Linear) 2; Support desk (Linear) 1." in text
+    assert text == await tell(tracker, describe=["container"], limit=0)
+    text = await tell(tracker, field("priority", "HIGH"), group_by={"field": "Container"}, limit=0)
+    assert "Counted by container: Shop (web) (Jira) 1; Storage checks (Linear) 1; Web platform (Linear) 1." in text
+    monkeypatch.setitem(CONTAINERS, "g-inner", ("Project Nightjar", "NJ", LINEAR, None))
+    tracker.rows[2]["recordGroupId"], tracker.rows[4]["recordGroupId"] = "g-inner", None
+    text = await tell(tracker, group_by={"field": "container"}, limit=0)
+    assert text.count("Counted by container: ") == 1 and "others 1; in no container 1." in text and "Nightjar" not in text
+
+
+async def test_a_sum_per_container_is_refused_and_not_guessed(tracker: Tracker) -> None:
+    state = {**_state(), "graph_provider": tracker, "org_id": "org"}
+    ok, text = await op.execute_find_records(state, group_by={"field": "container"}, aggregate={"op": "sum", "field": "points"})
+    assert not ok and text.startswith("group_by container counts records")
+
+
+async def test_a_role_the_source_does_not_keep_is_said_and_not_blamed_on_the_person(tracker: Tracker) -> None:
+    for name in ("Ann Lee", "Zoe"):
+        text = await tell(tracker, {"person": {"role": "reporter", "name": name}})
+        assert text.startswith("The records here keep no reporter, so nobody can be found by it. Roles they keep: assignee.")
+        assert is_no_count(text)
+
+
+async def test_a_source_is_found_by_its_kind_and_by_the_name_its_connector_has(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two connectors of one kind: records carry the kind alone, so asked by its own name a connector held nothing."""
+    second = "app-jira-2"
+    monkeypatch.setitem(CONTAINERS, "g-eu", ("Shop EU", "SEU", second, None))
+    eu = _ticket(11, "g-eu", TODO, "HIGH", "u-ann")
+    eu["connectorName"] = "JIRA"
+    tracker.rows.append(eu)
+    tracker.readable.add("t11")
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=replace(
+        CONTEXT, record_level_app_ids=CONTEXT.record_level_app_ids | {second}, record_group_ids=CONTEXT.record_group_ids | {"g-eu"},
+        app_names={**CONTEXT.app_names, second: "Jira EU"}, app_types={**CONTEXT.app_types, second: "JIRA"})))
+    assert listed(await tell(tracker, field("source", "jira"))) == {6, 7, 8, 10, 11}  # a kind: every connector of it
+    text = await tell(tracker, field("source", "Jira EU"))
+    assert listed(text) == {11} and '"Jira EU" is one of your connectors: only its records are counted' in text
+    assert listed(await tell(tracker, field("source", "Jira EU", "Linear"), field("priority", "HIGH"))) == {2, 3, 11}
+    text = await tell(tracker, {"not": field("source", "Jira EU")})
+    assert text.startswith('I do not know a source "Jira EU". Yours: Jira, Jira EU (JIRA), Linear.') and is_no_count(text)
+
+
+async def test_a_part_that_fits_several_containers_is_asked_about(tracker: Tracker) -> None:
+    text = await tell(tracker, field("container", "s"))
+    assert text.startswith('"s" fits several containers: Shop (web) (Jira), Storage checks (Linear), Support desk (Linear). Nothing was counted')
+    text = await tell(tracker, field("container", "s"), field("source", "Jira"))
+    assert listed(text) == {6, 7, 8, 10}
+
+
+async def test_past_due_alone_says_how_many_are_finished(tracker: Tracker) -> None:
+    """Most people call only unfinished work overdue, and the date alone does not say it."""
+    late, unfinished = {"field": "due", "to": "today-1d"}, {"not": field("state_category", "done", "cancelled")}
+    for where in (late, {"field": "due", "to": "2026-12-19"}):
+        text = await tell(tracker, where)
+        assert listed(text) == {1, 2, 3, 4, 10}
+        assert "Finished work is counted too: 2 of these are done or cancelled." in text
+        [advised] = re.findall(r"for that add (\{.*?\}\}), or say", text)
+        assert json.loads(advised) == unfinished
+    for where in ([late, unfinished], [late, field("state_category", "done")], [late, field("status", "Done", "Todo")],
+                  [{"field": "due", "to": "today"}], [{"field": "due", "from": "today"}], [late, field("priority", "HIGHEST")]):
+        assert "Finished work" not in await tell(tracker, *where), where
+    # "Today" is the asker's: just after their midnight the day before is over, though it still runs in UTC.
+    early = {"current_time": f"{TODAY + dt.timedelta(days=4)}T00:30:00+05:30", "timezone": "Asia/Kolkata"}
+    tracker.rows[6]["ticket"].update(status="DONE", sourceStatus="Done", stateCategory="done")  # due three days from now
+    text = await tell(tracker, late, state=early)
+    assert 7 in listed(text) and "Finished work is counted too: 3 of these" in text
+
+
+async def test_open_by_its_category_alone_says_what_it_leaves_out(tracker: Tracker) -> None:
+    text = await tell(tracker, field("state_category", "open"))
+    assert "(exact)" not in text.splitlines()[0]
+    assert "Unfinished too and not counted: 4 not_started, 2 in_progress." in text
+
+
+# --- what the tool says it can and cannot do --------------------------------------------------------------------------------
+
+
+def _description() -> str:
+    _, _, served = _build(record_query=True)
+    return next(t.description for t in served if t.name == FIND_RECORDS)
+
+
+async def test_the_ways_to_ask_that_the_description_names_give_what_they_promise(tracker: Tracker) -> None:
+    text = _description()
+    unfinished = json.loads(re.search(r"open or not done: (\{.*?\}\})", text).group(1))
+    no_due = json.loads(re.search(r"no due date: (\{.*?\})", text).group(1))
+    assert listed(await tell(tracker, unfinished)) == {1, 2, 3, 5, 6, 7}
+    assert listed(await tell(tracker, no_due)) == {5, 6, 8}
+    late = {"field": "due", "to": "today-1d"}
+    assert late == json.loads(re.search(r"past due is (\{.*?\})", text).group(1))
+    most = await tell(tracker, unfinished, late, sort="due asc", limit=2)
+    assert [json.loads(line[2:])["record_id"] for line in most.splitlines() if line.startswith("- {")] == ["t1", "t3"]
+    assert most.startswith("Total: 3 ")
+    each = await tell(tracker, unfinished, group_by={"person_role": "assignee"}, limit=0)
+    groups = [line for line in each.splitlines() if line.startswith("- ")]
+    assert [g.split(":")[0] for g in groups] == ["- Sam", "- Ann Lee", "- Dana (dana.fox@x.io)", "- (no assignee)"] or len(groups) == 4
+    assert listed(await tell(tracker, {"not": assignee("Sam")}, unfinished)) == {1, 5, 6, 7}
+
+
+def test_the_description_says_what_the_tool_cannot_tell() -> None:
+    text = _description()
+    assert "It cannot tell what a field held before, when or by whom it was changed, what comments say" in text
+    assert "never report it as none" in text

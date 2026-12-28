@@ -30,12 +30,14 @@ from app.modules.attributes.keys import KEY_SEPARATOR, is_well_formed
 from app.modules.retrieval.record_fields import (
     FIELDS,
     HIERARCHY_WORDS,
+    OWN_WORD_FIELDS,
     FieldKind,
     Store,
     canonical_field,
     canonical_record_type,
     canonical_role,
     field,
+    stored_word,
 )
 from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
 from app.modules.retrieval.record_query.relative_time import (
@@ -68,6 +70,11 @@ def _value_key(value: str) -> str:
     return value.strip().upper().replace(" ", "_").replace("-", "_")
 
 
+def is_declared_value(name: str, value: str) -> bool:
+    """Whether ``value`` is one of the declared values of the field ``name``, not a source's own word."""
+    return _value_key(value) in {_value_key(v) for v in field(name).values}
+
+
 def is_attribute_key(name: object) -> bool:
     """Whether ``name`` is an attribute catalog key (``<scope>/<field id>``, as ``describe`` prints it), not a declared field."""
     return isinstance(name, str) and KEY_SEPARATOR in name and is_well_formed(name)
@@ -97,7 +104,7 @@ def _role_named(name: str) -> str | None:
 
 
 def _person_condition_form(role: str) -> str:
-    return f'{{"person": {{"name": "<full name, email or me>", "role": "{role}"}}}}'
+    return f'{{"person": {{"name": "<name or part of it, email or me>", "role": "{role}"}}}}'
 
 
 def _group_by_role_form(role: str) -> str:
@@ -126,6 +133,10 @@ class FieldCondition(_Strict):
     Values of a value field match case-insensitively; date bounds are whole
     UTC days, both inclusive, or relative to now (``relative_time``); number bounds are inclusive.
 
+    A status or a priority also takes the source's own word. A priority word sync stores under a declared value is read as
+    that value ("Urgent" as HIGHEST); any other word is matched as the source wrote it, a status by the source's name for it
+    ("Todo"). Whether any record holds the word is the tool's to say (``ops/record_words.py``): it is never refused here.
+
     ``field`` may also be an attribute catalog key (``<scope>/<field id>``); its type is checked against the catalog
     when the query is bound (``attributes.bind``), since the catalog is not read while the query is parsed."""
 
@@ -136,7 +147,11 @@ class FieldCondition(_Strict):
     # ``{"field": name, "missing": true}``: the record carries no value for it
     # (no property, or an empty list); ``false``: it carries one. Decided by the engine, never pushed.
     missing: bool | None = None
+    # Of a container condition: False counts only what lies directly in it, not in the containers inside it.
+    nested: bool | None = None
     _anchor: TimeAnchor | None = PrivateAttr(default=None)
+    # The asked words that were read as a value they are stored under, for the answer to say.
+    _read_as: dict[str, str] = PrivateAttr(default_factory=dict)
 
     @field_validator("field", mode="before")
     @classmethod
@@ -148,8 +163,30 @@ class FieldCondition(_Strict):
         """Whether ``field`` is an attribute catalog key."""
         return is_attribute_key(self.field)
 
+    @property
+    def read_as(self) -> dict[str, str]:
+        return self._read_as
+
+    @property
+    def own_words(self) -> list[str]:
+        """The words of a status or priority condition that are the source's own, not declared values."""
+        if self.attribute or self.field not in OWN_WORD_FIELDS:
+            return []
+        return [v for v in self.in_ or () if not is_declared_value(self.field, v)]
+
+    def _as_stored(self, value: str) -> list[str]:
+        """An asked word as it is stored, noting a reading the answer has to name. An item type keeps the word too: a
+        connector may store its own type name."""
+        found = stored_word(self.field, value)
+        if found is None or _value_key(value) == found:
+            return [value]
+        self._read_as[value] = found
+        return [found] if self.field in OWN_WORD_FIELDS else [value, found]
+
     @model_validator(mode="after")
     def _matches_kind(self) -> FieldCondition:
+        if self.nested is not None and self.field != "container":
+            raise ValueError('"nested" goes with a container condition')
         if self.missing is not None:
             if self.in_ is not None or self.from_ is not None or self.to is not None:
                 raise ValueError(f"{self.field} takes \"missing\": true or false alone")
@@ -178,13 +215,17 @@ class FieldCondition(_Strict):
                 raise ValueError(f"{self.field} takes \"in\": [values]")
             if spec.values:
                 declared = {_value_key(v): v for v in spec.values}
-                unknown = {v for v in self.in_ if _value_key(v) not in declared}
-                if unknown:
+                asked = [declared.get(_value_key(v)) or v for v in self.in_]
+                if self.field in OWN_WORD_FIELDS:
+                    asked = [" ".join(w.split()) for v in asked for w in self._as_stored(v)]
+                elif unknown := {v for v in asked if v not in declared.values()}:
                     raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}")
                 # Echoed and evaluated as stored: "Not started" is not_started.
-                self.in_ = [declared[_value_key(v)] for v in self.in_]
+                self.in_ = list(dict.fromkeys(asked))
             elif self.field == "record_type":
                 self.in_ = [canonical_record_type(v) for v in self.in_]
+            elif self.field == "item_type":
+                self.in_ = list(dict.fromkeys(w for v in self.in_ for w in self._as_stored(v)))
         elif spec.kind in _RANGE_KINDS:
             if self.in_ is not None or (self.from_ is None and self.to is None):
                 raise ValueError(f"{self.field} takes \"from\" and/or \"to\"")
@@ -231,6 +272,11 @@ class FieldCondition(_Strict):
         start = self._bound_ms(self.from_, end=False, calendar=calendar) if self.from_ is not None else None
         end = self._bound_ms(self.to, end=True, calendar=calendar) if self.to is not None else None
         return start, end
+
+    @property
+    def is_over(self) -> bool:
+        """Whether a range of calendar dates ends before the asker's today."""
+        return self.to is not None and self._bound_ms(self.to, end=True, calendar=True) < self._bound_ms("today", end=False, calendar=True)
 
 
 class _People(_Strict):
@@ -655,6 +701,9 @@ class RecordQuery(_Strict):
     # Set by code that calls the engine (``keep_latest_months``), private for the same reason. So it is in no JSON, dump
     # or repr of the query: set it again after reading one back, and put it in any key made from the JSON.
     _latest_months: bool = PrivateAttr(default=False)
+    # Set by the tool: the result says how many matches lie in each container (``by_container``). A grouping names its
+    # groups, and which containers may be named only the tool knows, so ``group_by`` takes none.
+    _per_container: bool = PrivateAttr(default=False)
 
     @property
     def turn_window(self) -> dict[str, int] | None:
@@ -684,6 +733,13 @@ class RecordQuery(_Strict):
     def hold_to_turn_window(self, window: Mapping[str, int] | None) -> None:
         """Hold every date this query pushes down inside the turn's bounds."""
         self._turn_window = dict(window) if window else None
+
+    @property
+    def per_container(self) -> bool:
+        return self._per_container or any(isinstance(c, FieldCondition) and c.field == "container" for c in self.where)
+
+    def count_per_container(self) -> None:
+        self._per_container = True
 
     @property
     def latest_months(self) -> bool:
@@ -871,6 +927,14 @@ class RecordQueryResult(BaseModel):
     # Archived records the asker can open that matched and were left out (``policy.ARCHIVED_NOT_COUNTED``); a lower
     # bound when the answer is approximate.
     archived_not_counted: int = 0
+    # For a query on containers, or one counted per container: how many matches lie directly in each, by its id. Never
+    # rendered as they are: a container is named only to someone who can open it (``ops/record_words.py``).
+    by_container: dict[str, int] = Field(default_factory=dict, exclude=True)
+    # Of the matches of a question on due dates that are over, those already done or cancelled; 0 for a question that says
+    # which states of the work it means.
+    finished: int = 0
+    # Words asked beside others in one condition that no match holds, by field.
+    words_without_match: dict[str, list[str]] = Field(default_factory=dict)
     rows: list[dict[str, Any]] = Field(default_factory=list)
     # Where ``rows`` starts among the matches, for "records 21-40 of 57".
     offset: int = 0
@@ -944,6 +1008,7 @@ __all__ = [
     "TextPart",
     "day_start_ms",
     "is_attribute_key",
+    "is_declared_value",
     "walk_conditions",
     "walks_to_parent",
 ]

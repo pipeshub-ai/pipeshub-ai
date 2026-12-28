@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
+from app.agents.actions.knowledge_graph.ops import record_words
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
@@ -63,15 +64,14 @@ from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_b
 from app.modules.retrieval.record_fields import (
     FIELDS,
     LIST_FIELDS,
-    PERSON_EDGES,
     ROLE_EDGES,
     FieldKind,
     Store,
 )
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import judge as judge_module
+from app.modules.retrieval.record_query import policy as fixed
 from app.modules.retrieval.record_query.engine import (
-    NO_PERSON_ID,
     SELF_ID,
     QueryNotRunnable,
     is_archived,
@@ -90,8 +90,6 @@ from app.modules.retrieval.record_query.evaluate import (
 from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.judge import Candidate, JudgeOutcome, Verdict
 from app.modules.retrieval.record_query.model import (
-    AllOf,
-    Condition,
     EntityCondition,
     ExtensionCondition,
     FieldCondition,
@@ -323,12 +321,32 @@ def _resolve_ids(query: RecordQuery, state: ChatState) -> None:
             cond.in_ = [shortener.resolve(i) for i in cond.in_ or ()]
 
 
+def _takes_out_containers(raw: dict[str, Any]) -> bool:
+    """Whether a question asks for a number per container, by ``group_by`` or ``describe``: taken out of ``raw``, since the
+    engine counts them by id and only the tool knows which may be named."""
+    def is_container(name: object) -> bool:
+        return isinstance(name, str) and name.strip().lower() == "container"
+
+    group_by, describe = raw.get("group_by"), raw.get("describe")
+    grouped = isinstance(group_by, dict) and list(group_by) == ["field"] and is_container(group_by["field"])
+    if grouped:
+        del raw["group_by"]
+    described = isinstance(describe, list) and any(map(is_container, describe))
+    if described:
+        raw["describe"] = [name for name in describe if not is_container(name)]
+    return grouped or described
+
+
+CONTAINERS_COUNT_ONLY_MSG = "group_by container counts records; name one container at a time for another aggregate."
+
+
+# What the shapes a condition is not say of it: noise beside the reason the shape it is was refused for.
+_SHAPE_ERRORS = frozenset({"Field required", "Extra inputs are not permitted"})
+
+
 def _errors(exc: ValidationError) -> str:
-    seen: list[str] = []
-    for err in exc.errors():
-        msg = str(err.get("msg", "")).removeprefix("Value error, ")
-        if msg not in seen:
-            seen.append(msg)
+    seen = list(dict.fromkeys(str(err.get("msg", "")).removeprefix("Value error, ") for err in exc.errors()))
+    seen = [msg for msg in seen if msg not in _SHAPE_ERRORS] or seen
     text = "Invalid query: " + "; ".join(seen[:5])
     # A word with no field is a topic: the model retries with it as text, never drops it or reaches for a neighbouring field.
     if any(m.startswith("unknown field") or " has no value " in m for m in seen):
@@ -348,10 +366,15 @@ async def execute_find_records(
     if not state.get("graph_provider"):
         return False, "Graph provider not available."
     raw = {k: v for k, v in args.items() if v is not None}
+    per_container = _takes_out_containers(raw)
     try:
         query = RecordQuery.model_validate(raw)
     except ValidationError as exc:
         return False, _errors(exc)
+    if per_container:
+        if query.aggregate.op != "count":
+            return False, CONTAINERS_COUNT_ONLY_MSG
+        query.count_per_container()
     conditions = walk_conditions(query.where)
     by_people = any(isinstance(c, (PersonCondition, OrganizationCondition)) for c in conditions)
     if (by_people or (query.group_by and (query.group_by.organization or query.group_by.by_person
@@ -376,14 +399,26 @@ async def execute_find_records(
         context = await load_entity_access_context(state)
         # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
         note_unnamed(state)
-        refused, people = await resolve_person_names(state, context, query)
-        if refused:
-            return True, refused
-        apps = [s for s in sources or () if s in context.app_ids]
-        if sources and not apps:
-            query.where.append(FieldCondition.model_validate({"field": "container", "in": list(sources)}))
+        apps, source_lines = [s for s in sources or () if s in context.app_ids], []
+        if apps or not sources:
+            apps, source_lines = record_words.resolve_sources(context, query, apps)
         # The question, its holder checks included, answers within one deadline.
         deadline = question_deadline()
+        ask = record_words.asks(
+            run_record_query, state, context, apps=apps or None, anchor=anchor, correlation_id=qid, user_id=knowledge_user_id_of(state),
+            people_and_companies=policy.people_and_companies, deadline=deadline, turn_window=query.turn_window,
+        )
+        refused, containers = await record_words.resolve_containers(state, context, query)
+        if refused:
+            return True, refused
+        refused, people = await record_words.resolve_people(state, context, query, known=ask)
+        if refused:
+            return True, refused
+        if refused := await record_words.unknown_records(state, context, query, apps=apps or None):
+            return True, refused
+        asks_containers = query.per_container
+        if sources and not apps:
+            query.where.append(FieldCondition.model_validate({"field": "container", "in": list(sources)}))
         catalog, binding, attribute_lines = None, None, []
         if query.attribute_keys or query.attribute_lookups:
             try:
@@ -402,7 +437,8 @@ async def execute_find_records(
             except attr.AttributeQueryError as exc:
                 return False, str(exc)
         passages: dict[str, list[str]] = {}
-        names = _people_names(people)
+        # A name that fits several people is searched for as it was asked.
+        names = {**_people_names(people.labels), **{asked: asked for asked in people.counted}}
         remembered = _remembered_entities(state, query, names)
         # Beside the engine, so it adds no wait of its own; a pure describe has nothing to recall.
         recall_task = None if _no_recall(query) else start_search(
@@ -415,10 +451,24 @@ async def execute_find_records(
                                             people_and_companies=policy.people_and_companies,
                                             attributes=binding, anchor=anchor,
                                             deadline_seconds=max(0.0, deadline - clock.monotonic()))
+            if by_id and not result.total:
+                # An id whose records the user cannot read must read as an id that names nothing, here and in all that is
+                # said below: "approximate" would say the scan stopped among its unreadable candidates, and so would the
+                # stopped lines.
+                result.approximate = False
+                result.stopped_before_any = False
+                result.page_stopped = False
+            unknown, word_lines = await _words_said(
+                state, context, query, result, containers if asks_containers else None, people, ask)
+            if unknown:
+                if recall_task is not None:
+                    recall_task.cancel()
+                return True, unknown
+            word_lines = source_lines + word_lines
             caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
                                              people_and_companies=policy.people_and_companies)
             if catalog is not None:
-                attribute_lines += await _attribute_lines(state, context, catalog, binding, query, result,
+                attribute_lines += await _attribute_lines(state, context, catalog, binding, query, result, ask,
                                                           apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
         except BaseException:
             if recall_task is not None:
@@ -445,12 +495,6 @@ async def execute_find_records(
     except EntityAccessError:
         logger.warning("find_records failed", exc_info=True)
         return False, LOOKUP_FAILED_MSG
-    if by_id and not result.total:
-        # An id whose records the user cannot read must read as an id that names nothing:
-        # "approximate" would say the scan stopped among its unreadable candidates, and so would the stopped lines.
-        result.approximate = False
-        result.stopped_before_any = False
-        result.page_stopped = False
     recall = None if _no_recall(query) else await finish_recall(
         state["graph_provider"], context, result, recall_task, correlation_id=qid,
         people_and_companies=policy.people_and_companies, attributes=binding,
@@ -473,7 +517,7 @@ async def execute_find_records(
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
         try:
-            judged = await _judge(state, query, people, names, shown, passages, qid, context.app_names, binding)
+            judged = await _judge(state, query, people.labels, names, shown, passages, qid, context.app_names, binding)
         except Exception as exc:  # the judge is advisory: its failure never fails the call
             logger.warning("record query %s judge: did not run (%s)", qid, type(exc).__name__)
             judged = JudgeOutcome(error=type(exc).__name__)
@@ -491,9 +535,39 @@ async def execute_find_records(
         {r["record_id"]: row_facts(r) for r in [*result.rows, *ranked, *possible] if r.get("record_id")},
     )
     return True, render(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
-                        scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
+                        scope_note=limited_scope_note(context), people=people.labels, recall=recall, possible=possible,
+                        word_lines=word_lines,
                         judged=judged, caller_note=caller_note, attribute_lines=attribute_lines,
                         attributes=binding, anchor=anchor if attr.relative_bounds(query) else None)
+
+
+async def _words_said(
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult,
+    containers: Mapping[str, record_words.Container] | None, people: record_words.People,
+    ask: Callable[..., Awaitable[RecordQueryResult]],
+) -> tuple[str | None, list[str]]:
+    """What the answer says of the question's words: the reply to give in place of a count over a word no record holds, else
+    the lines beside the count (which people and containers it counted, what "open" left out). The count is finished: a line
+    whose read fails is left out, but a 0 whose words could not be checked is not called exact. ``containers`` is None for a
+    question that asks for none: the sources of an agent stand in the query as containers too."""
+    try:
+        if unknown := await record_words.unknown_words(state, context, query, result, ask=ask):
+            return unknown, []
+    except EntityAccessError as exc:
+        log_failure(logger, "record_query.words_not_checked", exc, level=logging.WARNING, include_error_text=False)
+        if not result.total:
+            result.not_exact.append(fixed.WORDS_NOT_CHECKED)
+    lines: list[str] = []
+    for read in (
+        lambda: record_words.person_lines(query, people, ask),
+        *([lambda: record_words.container_lines(state, context, query, result, containers)] if containers is not None else []),
+        lambda: record_words.open_line(query, result, ask),
+    ):
+        try:
+            lines += await read()
+        except EntityAccessError as exc:
+            log_failure(logger, "record_query.words_line_not_read", exc, level=logging.WARNING, include_error_text=False)
+    return None, lines
 
 
 async def _unread_answer(
@@ -517,11 +591,11 @@ async def _unread_answer(
 
 async def _attribute_lines(
     state: ChatState, context: EntityAccessContext, catalog: Any, binding: attr.AttributeBinding | None,  # noqa: ANN401
-    query: RecordQuery, result: RecordQueryResult, *, apps: list[str] | None, anchor: TimeAnchor, qid: str,
-    deadline: float,
+    query: RecordQuery, result: RecordQueryResult, ask: Callable[..., Awaitable[RecordQueryResult]], *,
+    apps: list[str] | None, anchor: TimeAnchor, qid: str, deadline: float,
 ) -> list[str]:
     """The lazy holder check of the keys the query reads, then ``describe``'s attribute lines and, when nothing matched,
-    the values each attribute condition could have matched."""
+    the values each attribute condition could have matched; a value that no record holds makes the 0 none."""
     if binding is not None:
         await check_visible(state, context, catalog, query, result.total, apps=apps, anchor=anchor, correlation_id=qid,
                             deadline=deadline)
@@ -532,6 +606,7 @@ async def _attribute_lines(
     if binding is not None and not result.total and not result.approximate:
         lines += await unmatched_value_lines(state, context, catalog, query, apps=apps, anchor=anchor,
                                              correlation_id=qid, deadline=deadline)
+        result.not_exact += await record_words.unheld_values(query, binding, ask)
     return lines
 
 
@@ -776,7 +851,7 @@ def _no_recall(query: RecordQuery) -> bool:
 
 def _people_names(people: Mapping[str, str]) -> dict[str, str]:
     """The people named back in this call, by the name asked."""
-    return {asked: label.split(" (", 1)[0] for asked, label in people.items() if label != NO_ONE_LABEL}
+    return {asked: label.split(" (", 1)[0] for asked, label in people.items()}
 
 
 def _remembered_entities(state: ChatState, query: RecordQuery, names: Mapping[str, str]) -> dict[str, tuple[str, str]]:
@@ -923,82 +998,6 @@ async def _judge_model(state: ChatState) -> tuple[Any, str]:
     return state.get("llm"), "chat"
 
 
-_AGAIN = 'Call knowledgegraph__find_records again with that person\'s email as person.name.'
-_IDS_HINT = "To pick a person shown with an id, call knowledgegraph__find_records again with that id in person.ids."
-NO_ONE_LABEL = "no one linked to a record you can open"
-
-
-def _required(conditions: list[Condition]) -> set[int]:
-    """The person conditions every match must meet: top level, or inside all_of down from it."""
-    out: set[int] = set()
-    for cond in conditions:
-        if isinstance(cond, PersonCondition):
-            out.add(id(cond))
-        elif isinstance(cond, AllOf):
-            out |= _required(cond.all_of)
-    return out
-
-
-async def resolve_person_names(
-    state: ChatState, context: EntityAccessContext, query: RecordQuery,
-) -> tuple[str | None, dict[str, str]]:
-    """Each person condition given by name gets the ids of the one person it
-    names, resolved as find_records_by_person resolves one (``match_people``):
-    ``me``, an email, or a full name. Returns a reply instead of running when
-    a name names several people who link to readable records (they are
-    listed to choose from, never guessed) or none: a name no one has and one
-    whose people the user shares no readable record with get the same
-    find_records_by_person no-match reply, so neither is run nor told
-    apart. That reply is for a person every match needs; one inside any_of
-    or not matches nothing (``NO_PERSON_ID``) and the query runs. Also
-    returns the label of each person named back, by the name asked."""
-    from app.agents.actions.knowledge_graph.ops import people as people_op
-
-    graph, labels = state["graph_provider"], {}
-    email = (state.get("user_email") or "").strip()
-    # One name in several conditions is one person: resolved once over the edges of every
-    # role asked for it, so "assignee or involved" is not refused for lacking an involved record.
-    required = _required(query.where)
-    by_name: dict[str, list[PersonCondition]] = {}
-    for cond in walk_conditions(query.where):
-        if isinstance(cond, PersonCondition) and not cond.person.ids and cond.person.name is not None:
-            by_name.setdefault(cond.person.name.casefold(), []).append(cond)
-    for conds in by_name.values():
-        asked = conds[0].person.name or ""
-        if asked.casefold() in people_op.SELF_NAMES or (email and asked.strip().casefold() == email.casefold()):
-            for cond in conds:
-                cond.person.ids = [SELF_ID]
-            label = people_op._label(await people_op._caller(state, graph, context))
-            labels[asked] = label if label.startswith("you") else f"you: {label}"
-            continue
-        roles = [c.person.role for c in conds]
-        edges = list(PERSON_EDGES) if None in roles else list(dict.fromkeys(e for r in roles for e in ROLE_EDGES[r]))
-        try:
-            shown = await people_op.match_people(state, graph, context, asked, edge_types=edges)
-        except ValueError as exc:
-            return str(exc), {}
-        except EntityAccessError:
-            raise
-        except Exception as exc:
-            raise EntityAccessError("person lookup failed") from exc
-        if len(shown) > 1:
-            note_unnamed(state)
-            return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN, ids_hint=_IDS_HINT), {}
-        if not shown and any(id(c) in required for c in conds):
-            return people_op._no_match(state, asked, context), {}
-        if not shown:
-            labels[asked] = NO_ONE_LABEL
-            for cond in conds:
-                cond.person.ids = [NO_PERSON_ID]
-            continue
-        group = shown[0][0]
-        labels[asked] = people_op._label(group)
-        for cond in conds:
-            cond.person.ids = [u["id"] for u in group]
-    logger.debug("find_records people by name resolved=%d", len(labels))
-    return None, labels
-
-
 def _applied(
     query: RecordQuery, binding: attr.AttributeBinding | None, *, judged_beside: Mapping[str, set[str]] | None = None,
 ) -> str:
@@ -1063,7 +1062,7 @@ def render(
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "", people: Mapping[str, str] | None = None,
     recall: RecallCheck | None = None, possible: list[dict[str, Any]] | None = None,
     judged: JudgeOutcome | None = None, caller_note: str = "", attribute_lines: list[str] | None = None,
-    attributes: attr.AttributeBinding | None = None, anchor: TimeAnchor | None = None,
+    attributes: attr.AttributeBinding | None = None, anchor: TimeAnchor | None = None, word_lines: list[str] | None = None,
 ) -> str:
     """Totals first, then what was computed, then a page of rows to cite."""
     cite_refs = cite_refs or {}
@@ -1073,10 +1072,11 @@ def render(
     if result.stopped_before_any:
         lines = [STOPPED_BEFORE_ANY_MSG]
     else:
-        lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not result.not_exact else []
+        doubts = [*result.not_exact, *([fixed.UNJUDGED_ZERO.format(n=result.unjudged)] if result.unjudged and not result.total else [])]
+        lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not doubts else []
         lines += [f"Total: {total} matching records you can open" + (
             _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate
-            else f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
+            else f" ({'; '.join(doubts)})" if doubts else f" ({exact})"
         )]
     unsearchable = result.no_searchable_text
     if unsearchable and query.text is None:
@@ -1094,6 +1094,13 @@ def render(
         lines.append(f"Relative dates read at {moment.isoformat(timespec='minutes')} (today is {moment.date().isoformat()}).")
     for asked, label in (people or {}).items():
         lines.append(f'Person "{asked}" is {label}.')
+    lines += [fixed.READ_AS.format(word=word, field=c.field, value=value) for c in walk_conditions(query.where)
+              if isinstance(c, FieldCondition) for word, value in c.read_as.items()]
+    lines += word_lines or []
+    lines += [fixed.WORDS_WITHOUT_MATCH.format(field=name, words=", ".join(f'"{w}"' for w in words))
+              for name, words in result.words_without_match.items()]
+    if result.finished:
+        lines.append(fixed.PAST_DUE_FINISHED.format(n=fixed.count_text(result.finished, complete=not result.approximate)))
     if caller_note:
         lines.append(caller_note)
     if any(isinstance(c, MentionCondition) for c in query.where):

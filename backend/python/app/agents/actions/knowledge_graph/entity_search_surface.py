@@ -212,10 +212,12 @@ _TAXONOMY_VARIANTS: dict[str, _Variant] = {
     ),
     FIND_RECORDS_TOOL_NAME: _Variant(
         description=(
-            _Edit('{"person": {"role": role, "name": full name, email or "me"}}, {"person": {"role": role, '
+            _Edit('{"person": {"role": role, "name": name or part of it, email or "me"}}, {"person": {"role": role, '
                   '"missing": true}} (nobody holds it: unassigned), {"organization": {"ids": [...]}}, ', ""),
             _Edit(f"\nRoles: {roles_guide()}.", ""),
-            _Edit("A person name matching several people lists them to pick by email. Get organization and entity "
+            _Edit(' a number per person: group_by={"person_role": "assignee"}, limit=0;', ""),
+            _Edit("all but some (not hers, not that label)", "all but some (not that label)"),
+            _Edit("A name that fits several people counts them all and gives each one's number. Get organization and entity "
                   "ids from search_entities.", "Get entity ids from search_entities."),
         ),
         parameters=(("group_by", (_Edit(', {"person_role": role}, {"by_person": true}, {"organization": true}', ""),)),),

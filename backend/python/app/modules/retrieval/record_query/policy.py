@@ -57,6 +57,67 @@ EITHER_DIRECTION = ("Counted in either direction: records with a {relation} link
 ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
                     "been checked for it yet: whether anyone holds it is unknown, neither a match nor a miss.")
 
+# A connector's records are read once for the roles they carry; until then nobody in a role is no fact there.
+ROLES_NOT_READ_YET = ("not exact yet: who holds the asked role is still being read for some of these records, ask again in a "
+                      "moment")
+
+# --- words no record holds --------------------------------------------------------------------------------------------
+
+# A count over a word nobody uses is no fact about the records: said, never counted as 0. What is listed as known is
+# from readable containers and admitted records only, so a word that only hidden records hold reads as one found nowhere.
+NOTHING_COUNTED = "Nothing was counted, so this is not a zero. Ask again with one that is known."
+UNKNOWN_WORD = "I do not know {field} {words}: no record you can open has it. Known {field} values here: {values}."
+NOT_ALL_READ = ", among the records read in the time there was"
+STATUS_BY_CATEGORY = ('For open, unfinished or finished work of every source ask state_category, not a status: open or not done is '
+                      '{"not": {"field": "state_category", "in": ["done", "cancelled"]}}.')
+UNKNOWN_IDS = ("I do not know the id {words}: no record you can open has it. Take an id from knowledgegraph__search_entities, or "
+               "give a person by name or email.")
+UNKNOWN_RECORDS = ("I do not know the record {words} among those you can open. This condition takes record ids: get the id of a "
+                   "ticket key, a name or an address from knowledgegraph__lookup_record.")
+UNHELD_VALUE = "not a confirmed zero: no record you can open has the asked value of {label}"
+WORD_NOT_CHECKED = "not a confirmed zero: whether any record has {field} {words} was not checked to the end"
+WORDS_NOT_CHECKED = "not a confirmed zero: whether any record holds the asked words could not be checked"
+UNKNOWN_SOURCE = "I do not know a source {words}. Yours: {names}."
+UNKNOWN_RECORD_TYPE = ("I do not know a record_type {words}. An issue, bug, story or task is record_type TICKET, told apart "
+                       "by item_type.")
+UNKNOWN_CONTAINER = ('I do not know a container "{asked}" (a team, project, space, channel or folder) among those you can '
+                     "open, so nothing was counted. Containers here: {names}. Ask again with one of these names. A project, "
+                     "an epic or a release that is itself a record is no container: count within it with inside.")
+SEVERAL_CONTAINERS = ('"{asked}" fits several containers: {names}. Nothing was counted: ask again with the full name of one, '
+                      "or with several of them.")
+UNKNOWN_PERSON = 'I do not know a person "{asked}"{role} on the records you can open, so nothing was counted.'
+NEAR_NAMES = "Close to that name: {names}."
+KNOWN_PEOPLE = "Known {role} here, with their number of records: {names}."
+ROLE_NOT_KEPT = "The records here keep no {roles}, so nobody can be found by it. Roles they keep: {kept}."
+
+# --- which people and containers a total counted --------------------------------------------------------------------
+
+SEVERAL_PEOPLE = "{n} people, each counted apart below"
+PEOPLE_COUNTED = ('The name "{asked}" fits several people and the total counts all of them: {names}. Say so, or ask again '
+                  "with the email of one.")
+PEOPLE_NEAR = 'Not in the total, other people with a name like "{asked}": {names}.'
+PEOPLE_TAKEN = 'The name "{asked}" fits several people and the condition takes all of them: {names}.'
+PEOPLE_BESIDE = 'Not part of the condition, other people with a name like "{asked}": {names}.'
+SOURCE_NAMED = '"{name}" is one of your connectors: only its records are counted, not those of others of its kind.'
+CONTAINERS_COUNTED = "Counted by container: {parts}."
+CONTAINERS_INSIDE = (' Containers inside the asked one are counted too; "nested": false on the container condition leaves '
+                     "them out.")
+
+# --- a zero that is none --------------------------------------------------------------------------------------------
+
+UNJUDGED_ZERO = "not a confirmed zero: {n} records could not be judged, see the lines below"
+ONLY_OPEN = "only the state category open, not everything unfinished: see below"
+OPEN_IS_NOT_UNFINISHED = (
+    "state_category open is only what a source calls open without saying whether work has started. Unfinished too and not "
+    'counted: {counts}. For all unfinished work use {{"not": {{"field": "state_category", "in": ["done", "cancelled"]}}}}.'
+)
+PAST_DUE_FINISHED = (
+    "Finished work is counted too: {n} of these are done or cancelled. Overdue means not done yet to most people: for that add "
+    '{{"not": {{"field": "state_category", "in": ["done", "cancelled"]}}}}, or say that finished ones are among them.'
+)
+READ_AS = 'The word "{word}" is stored as {field} {value}.'
+WORDS_WITHOUT_MATCH = "None of the matches has {field} {words}."
+
 # --- breakdowns -----------------------------------------------------------------------------------------------------
 
 OTHER_GROUP = "(other)"
@@ -139,26 +200,58 @@ __all__ = [
     "ARCHIVED_NOT_COUNTED_UNSURE",
     "ARCHIVED_NOT_LISTED",
     "ARCHIVED_NOUNS",
+    "CONTAINERS_COUNTED",
+    "CONTAINERS_INSIDE",
     "DEPTH_SENTENCE",
+    "EITHER_DIRECTION",
     "HIERARCHY_GUIDE",
     "INSIDE_NOT_OFFERED_MSG",
     "INSIDE_ZERO_GUARD",
+    "KNOWN_PEOPLE",
     "LINKED_ZERO_GUARD",
     "MAX_GROUP_KEYS",
     "MAX_ZERO_GUARD_ROOTS",
     "MIXED_MEMBERSHIP_MSG",
-    "PERSON_NOT_MEMBER_ZERO",
+    "NEAR_NAMES",
+    "NOTHING_COUNTED",
+    "NOT_ALL_READ",
     "NOT_A_CARRIER_MSG",
     "NO_READABLE_PARENT",
-    "EITHER_DIRECTION",
+    "ONLY_OPEN",
+    "OPEN_IS_NOT_UNFINISHED",
     "OTHER_GROUP",
+    "PAST_DUE_FINISHED",
+    "PEOPLE_BESIDE",
+    "PEOPLE_COUNTED",
+    "PEOPLE_NEAR",
+    "PEOPLE_TAKEN",
+    "PERSON_NOT_MEMBER_ZERO",
+    "READ_AS",
+    "ROLES_NOT_READ_YET",
+    "ROLE_NOT_KEPT",
     "ROLE_NOT_WRITTEN",
+    "SEVERAL_CONTAINERS",
+    "SEVERAL_PEOPLE",
+    "SOURCE_NAMED",
     "STALE_MEMBERSHIP",
+    "STATUS_BY_CATEGORY",
     "STOPPED_BEFORE_ANY_MSG",
     "TOP_GROUPS_CAPPED",
     "UNDECLARED_ROOT_MSG",
     "UNDECLARED_ZERO",
+    "UNHELD_VALUE",
+    "UNJUDGED_ZERO",
+    "UNKNOWN_CONTAINER",
+    "UNKNOWN_IDS",
+    "UNKNOWN_PERSON",
+    "UNKNOWN_RECORDS",
+    "UNKNOWN_RECORD_TYPE",
+    "UNKNOWN_SOURCE",
+    "UNKNOWN_WORD",
+    "WORDS_NOT_CHECKED",
     "WORDS_ONLY_RANKING",
+    "WORDS_WITHOUT_MATCH",
+    "WORD_NOT_CHECKED",
     "TextStep",
     "archived_not_counted",
     "archived_not_listed",

@@ -28,6 +28,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.models.content_state import ContentState
+from app.models.work_state import StateCategory
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     AttributeDefinition,
@@ -62,6 +63,7 @@ from app.modules.retrieval.record_query.evaluate import (
     aggregate_value,
     bounded_groups,
     evaluate,
+    evaluate_all,
     field_value,
     is_work_item,
     may_be_in_another_group,
@@ -145,9 +147,8 @@ DEADLINE_SECONDS = 20.0
 _SERVER_GRACE_SECONDS = 2.0
 # A person id that names the user asking.
 SELF_ID = "me"
-# Names no node: a node key never holds a space. A person condition whose name matched no one carries it, so it
-# matches nothing while the conditions around it are still evaluated.
-NO_PERSON_ID = "no person"
+# What a question whether anyone holds a role waits, at most, for a connector whose roles are not known yet.
+ROLE_CARRIERS_WAIT_SECONDS = 5.0
 # Records one query hands to classification on first use, as one search does.
 MAX_TO_CLASSIFY = 50
 _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "connectorName", "mimeType",
@@ -205,6 +206,7 @@ async def run_record_query(
     group_key_cap: int = policy.MAX_GROUP_KEYS,
     holders_only: bool = False,
     pointers: bool = True,
+    every_described_value: bool = False,
 ) -> RecordQueryResult:
     """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
     maps, with the resolved value of each bound key. ``anchor`` is the ``now`` relative date bounds are read at (the
@@ -217,7 +219,8 @@ async def run_record_query(
     ``holders_only`` (the holder probe) reads only records whose stored claims name an attribute key the conditions use
     (``pushdown``): the caller reads values and ``named`` alone, so ``unknown`` counts only among those records.
     ``pointers`` False leaves out the advice of a zero (``_zero_guards``) and its reads: for a caller that takes the result
-    as evidence and says none of its notes.
+    as evidence and says none of its notes. ``every_described_value``: ``described`` holds every value, not the top ones,
+    for a caller that asks whether a value exists.
 
     ``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
@@ -253,7 +256,7 @@ async def run_record_query(
                                      declarations=declarations, walk_node_cap=walk_node_cap, apps=apps_read)
     pushed = pushdown(query, attributes, holders_only=holders_only)
     parents = ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
-    carriers = await _role_carriers(graph_provider, context, query, connector_ids)
+    carriers = await _role_carriers(graph_provider, context, query, connector_ids, deadline=deadline)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
@@ -362,7 +365,9 @@ async def run_record_query(
     admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
-                     not_exact=_qualifiers(query, walk), stopped=stopped is not None)
+                     not_exact=[*_qualifiers(query, walk), *_roles_not_read(query, admitted_rows, carriers)],
+                     stopped=stopped is not None,
+                     every_described_value=every_described_value)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -574,6 +579,18 @@ def _resolve_context(
     return ResolveContext(context=context, read_rows=read_rows, query_id=query_id, declarations=declared)
 
 
+async def readable_records(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, ids: Iterable[str], *, apps: Iterable[str] | None = None,
+    timeout_seconds: float = DEADLINE_SECONDS,
+) -> frozenset[str]:
+    """Those of ``ids`` that name a record the asker can open, in the apps the request reads. A record they cannot open and
+    an id that names nothing are left out alike."""
+    asked = list(dict.fromkeys(ids))
+    ctx = _resolve_context(graph_provider, context, query_id="", deadline=clock.monotonic() + timeout_seconds,
+                           declarations=None, apps=apps)
+    return frozenset(str(row["_key"]) for row in (await ctx.read_rows(asked) if asked else ()))
+
+
 def _parents_as_walks(query: RecordQuery) -> RecordQuery:
     """``query`` with each ``parent in [ids]`` as the inside condition at depth 1 over those ids: one walk, so the
     two never answer differently."""
@@ -598,14 +615,16 @@ def _parents_as_walks(query: RecordQuery) -> RecordQuery:
 
 
 async def _role_carriers(
-    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str], *,
+    deadline: float,
 ) -> Mapping[str, frozenset[str]] | None:
     """For a query that asks whether anyone holds a role: the record types each connector writes each role for
     (``role_carriers``); None when the query asks no such thing. A connector whose set is not known decides nothing,
-    so its records are unknown for the condition."""
+    so its records are unknown for the condition: the first question waits for the set, a quarter of its time at most."""
     if not any(isinstance(c, PersonCondition) and c.asks_missing for c in walk_conditions(query.where)):
         return None
-    return await known_role_carriers(graph_provider, context.org_id, connector_ids)
+    wait = min(ROLE_CARRIERS_WAIT_SECONDS, max(0.0, deadline - clock.monotonic()) / 4)
+    return await known_role_carriers(graph_provider, context.org_id, connector_ids, wait_seconds=wait)
 
 
 def _qualifiers(query: RecordQuery, walk: HierarchyWalk | None) -> list[str]:
@@ -620,6 +639,15 @@ def _qualifiers(query: RecordQuery, walk: HierarchyWalk | None) -> list[str]:
             continue
         out.append(res.qualifier)
     return list(dict.fromkeys(out))
+
+
+def _roles_not_read(query: RecordQuery, admitted: list[Row], carriers: Mapping[str, frozenset[str]] | None) -> list[str]:
+    """The line that withholds "exact" while a connector has not been read through for the roles its records carry: one of
+    its records the user can open may still match."""
+    if carriers is None:
+        return []
+    undecided = any(ROLE_CARRIERS not in row and evaluate_all(query.where, row).value is None for row in admitted)
+    return [policy.ROLES_NOT_READ_YET] if undecided else []
 
 
 class ParentAdmission:
@@ -1096,7 +1124,7 @@ def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
     stop: SortKey | None = None, resume: SortKey | None = None, not_exact: Sequence[str] = (),
-    stopped: bool = False,
+    stopped: bool = False, every_described_value: bool = False,
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
@@ -1133,7 +1161,11 @@ def _result(
         other=other_group(query, to_group, grouped.shown) if _reconciles(query) else None,
         unassigned=unassigned(query, to_group), not_exact=list(not_exact),
         unknown=dict(found.unknown), unjudged=found.unjudged, lacking=dict(found.lacking),
-        never_carried=dict(sorted(found.never_carried.items())), included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
+        never_carried=dict(sorted(found.never_carried.items())), included_without_value=dict(found.included),
+        described=_described(query, matched, top=None if every_described_value else MAX_DESCRIBED_VALUES),
+        by_container=_by_container(query, matched), words_without_match=_words_without_match(query.where, matched),
+        finished=_finished(query, matched),
+        no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
         rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
@@ -1186,7 +1218,44 @@ def _first_use_doc(row: Row) -> dict[str, Any]:
     return {k: row.get(k) for k in _FIRST_USE_FIELDS}
 
 
-def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]:
+def _by_container(query: RecordQuery, matched: list[Row]) -> dict[str, int]:
+    if not query.per_container:
+        return {}
+    return dict(Counter(str(r["recordGroupId"]) for r in matched if r.get("recordGroupId")))
+
+
+_WORK_STATE_FIELDS = frozenset({STATE_CATEGORY, "status", "source_status", "resolved"})
+_FINISHED = frozenset({StateCategory.DONE.value, StateCategory.CANCELLED.value})
+
+
+def _finished(query: RecordQuery, matched: list[Row]) -> int:
+    """How many matches are finished, for a question on due dates that are over: "overdue" is what is not done yet to most
+    people, and the date alone does not say it. None are counted for a question that names a state of the work itself."""
+    fields = [c for c in walk_conditions(query.where) if isinstance(c, FieldCondition)]
+    if any(c.field in _WORK_STATE_FIELDS for c in fields) or not any(c.field == "due" and c.is_over for c in fields):
+        return 0
+    return sum(state_category(row) in _FINISHED for row in matched)
+
+
+def _words_without_match(conditions: Iterable[Condition], matched: list[Row]) -> dict[str, list[str]]:
+    """Of the words a query offers as alternatives, those no match holds: one of them may be misspelt, and the total does not
+    show it. A condition under a not asks for records without its words, so it tells nothing here."""
+    out: dict[str, list[str]] = {}
+    for cond in conditions if matched else ():
+        if isinstance(cond, AllOf | AnyOf):
+            for name, words in _words_without_match(cond.all_of if isinstance(cond, AllOf) else cond.any_of, matched).items():
+                out.setdefault(name, []).extend(words)
+        elif isinstance(cond, FieldCondition) and not cond.attribute and cond.in_ and cond.field not in ("container", "parent"):
+            for word in cond.in_ or ():
+                if word in cond.read_as or word in cond.read_as.values():
+                    continue
+                one = cond.model_copy(update={"in_": [word]})
+                if not any(evaluate(one, row).value for row in matched):
+                    out.setdefault(cond.field, []).append(word)
+    return {name: list(dict.fromkeys(words)) for name, words in out.items()}
+
+
+def _described(query: RecordQuery, matched: list[Row], *, top: int | None = MAX_DESCRIBED_VALUES) -> dict[str, list[Group]]:
     out: dict[str, list[Group]] = {}
     for name in query.describe:
         if name not in FIELDS or FIELDS[name].store is Store.PARENT:
@@ -1200,7 +1269,7 @@ def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]
                 counts.update(set(value))
             elif value is not None:
                 counts[str(value)] += 1
-        out[name] = [Group(key=k, label=k, count=n) for k, n in counts.most_common(MAX_DESCRIBED_VALUES)]
+        out[name] = [Group(key=k, label=k, count=n) for k, n in counts.most_common(top)]
     return out
 
 
@@ -1271,7 +1340,7 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
 
 
 __all__ = [
-    "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "NO_PERSON_ID", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
-    "HierarchyWalk", "ParentAdmission", "QueryNotRunnable", "is_archived", "leaves_out_archived", "prune_walk", "split_archived", "resolve_extensions", "resolve_mentions", "resolve_people",
+    "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
+    "HierarchyWalk", "ParentAdmission", "QueryNotRunnable", "is_archived", "leaves_out_archived", "prune_walk", "readable_records", "split_archived", "resolve_extensions", "resolve_mentions", "resolve_people",
     "row_view", "run_record_query",
 ]

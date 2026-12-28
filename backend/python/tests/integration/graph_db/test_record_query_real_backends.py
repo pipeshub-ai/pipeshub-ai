@@ -69,7 +69,6 @@ from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessCo
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
 from app.modules.retrieval.record_query import extensions, paging
 from app.modules.retrieval.record_query.engine import (
-    NO_PERSON_ID,
     prune_walk,
     run_record_query,
 )
@@ -994,15 +993,15 @@ async def test_a_person_condition_and_me_match_every_node_of_the_person(seeded: 
 
 
 async def test_a_person_who_is_no_one_matches_nothing_and_leaves_the_rest_to_decide(seeded: Graph) -> None:
-    g = seeded
-    assert await g.graph.get_person_nodes(g.org, [NO_PERSON_ID]) == []
+    g, no_one = seeded, "no person"  # names no node: a node key never holds a space
+    assert await g.graph.get_person_nodes(g.org, [no_one]) == []
     tickets = {g.rid(n) for n in ("t1", "t3", "t4", "t5")}  # the readable tickets; t2 is not readable
     either = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": [{"any_of": [
-        {"person": {"ids": [NO_PERSON_ID]}}, {"field": "record_type", "in": ["ticket"]},
+        {"person": {"ids": [no_one]}}, {"field": "record_type", "in": ["ticket"]},
     ]}], "limit": 50}), people_and_companies=True)
     assert {r["record_id"] for r in either.rows} == tickets
     neither = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": [
-        {"field": "record_type", "in": ["ticket"]}, {"not": {"person": {"ids": [NO_PERSON_ID]}}},
+        {"field": "record_type", "in": ["ticket"]}, {"not": {"person": {"ids": [no_one]}}},
     ], "limit": 50}), people_and_companies=True)
     assert {r["record_id"] for r in neither.rows} == tickets
 

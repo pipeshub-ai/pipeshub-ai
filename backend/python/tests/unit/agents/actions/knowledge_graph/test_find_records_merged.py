@@ -1,6 +1,6 @@
 """``find_records`` as the one listing tool (``docs/record-query.md``):
-people by name, email or ``me`` resolved as ``find_records_by_person``
-resolves them, the ``mentions`` gate, and the three merged tools' old names
+people by name, email or ``me`` found as ``find_records_by_person``
+finds them, the ``mentions`` gate, and the three merged tools' old names
 routed to the equivalent query."""
 
 from __future__ import annotations
@@ -25,15 +25,18 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphPolicy,
 )
 from app.modules.agents.privacy.sources_read import sources_read_of_state
-from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.entity_permissions import (
+    EntityAccessContext,
+    EntityAccessError,
+)
 from app.modules.retrieval.record_query.model import (
     AnyOf,
     FieldCondition,
+    Group,
     MentionCondition,
     PersonCondition,
     RecordQueryResult,
 )
-from app.modules.retrieval.record_query.recall import recall_terms
 from tests.support.settle import settle
 
 CONTEXT = EntityAccessContext(
@@ -49,6 +52,7 @@ def _state(users: list[dict] = (), *, named: bool = True, **extra: Any) -> dict[
     graph = MagicMock()
     graph.find_users = AsyncMock(return_value=list(users))
     graph.find_people = AsyncMock(return_value=[])
+    graph.find_named_nodes = AsyncMock(return_value=[])
     policy = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.FULL, named_entities=named, record_query=True)
     return {"graph_provider": graph, "org_id": "org", "user_email": "me@x.io",
             KNOWLEDGE_GRAPH_POLICY_STATE_KEY: policy, **extra}
@@ -96,15 +100,32 @@ async def test_a_name_naming_one_person_runs_with_every_node_of_their_email(
     assert people_op.readable_person_offsets.await_args.kwargs["edge_types"] == ["ASSIGNED_TO"]
 
 
-async def test_a_name_naming_several_people_lists_them_and_never_guesses(
+async def test_a_name_that_fits_several_people_counts_them_all_and_tells_each_apart(
     engine: AsyncMock, readable: dict[str, list[str]],
 ) -> None:
     readable["u-p"], readable["u-n"] = ["r1"], ["r2"]
-    state = _state([PRIYA, NAMESAKE])
+    each = {"u-p": 2, "u-n": 1}
+    engine.side_effect = lambda _graph, _context, query, **_: RecordQueryResult(
+        total=sum(each[i] for i in query.where[0].person.ids))
+    ok, text = await op.execute_find_records(_state([PRIYA, NAMESAKE]), where=[{"person": {"name": "Priya Nair"}}])
+    assert ok and text.startswith("Total: 3 matching records you can open (exact)")
+    assert ('The name "Priya Nair" fits several people and the total counts all of them: Priya Nair (priya@x.io) 2; '
+            "Priya Nair (pnair@y.io) 1.") in text
+    asked = [c.args[2] for c in engine.await_args_list]
+    assert [q.where[0].person.ids for q in asked] == [["u-p", "u-n"], ["u-p"], ["u-n"]]
+    assert [q.limit for q in asked[1:]] == [0, 0]
+
+
+async def test_a_name_that_fits_more_people_than_are_counted_lists_them_and_never_guesses(
+    engine: AsyncMock, readable: dict[str, list[str]],
+) -> None:
+    many = [{"id": f"u-{i}", "fullName": "Priya Nair", "email": f"priya{i}@x.io"} for i in range(6)]
+    readable.update({u["id"]: ["r1"] for u in many})
+    state = _state(many)
     ok, text = await op.execute_find_records(state, where=[{"person": {"name": "Priya Nair"}}])
     assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
     assert ok and "Several people match" in text
-    assert "priya@x.io" in text and "pnair@y.io" in text and "find_records again" in text
+    assert "priya0@x.io" in text and "priya5@x.io" in text and "find_records again" in text
     engine.assert_not_awaited()
 
 
@@ -117,51 +138,39 @@ async def test_a_namesake_with_nothing_readable_is_never_named(
     assert _ran(engine).where[0].person.ids == ["u-p"]
 
 
-async def test_a_name_naming_no_one_says_so_and_points_at_search(
+NOBODY = {"person": {"role": "assignee", "name": "Nobody Here"}}
+
+
+@pytest.mark.parametrize("where", [
+    [NOBODY],
+    [{"all_of": [{"field": "priority", "in": ["HIGHEST"]}, NOBODY]}],
+    # Run, these would count the records of the person who was meant, or drop them, without a word.
+    [{"any_of": [NOBODY, {"field": "priority", "in": ["HIGHEST"]}]}],
+    [{"not": NOBODY}],
+], ids=["alone", "beside another", "any_of", "not"])
+async def test_a_name_no_one_has_is_never_counted_wherever_it_stands(
+    engine: AsyncMock, readable: dict[str, list[str]], where: list[dict[str, Any]],
+) -> None:
+    engine.return_value = RecordQueryResult(total=9, groups=[Group(key="a", label="Ann Lee (ann@x.io)", count=7)], other_groups=2)
+    source = {"field": "source", "in": ["JIRA"]}
+    ok, text = await op.execute_find_records(_state([]), where=[source, *where])
+    lines = text.splitlines()
+    assert ok and lines[0] == ('I do not know a person "Nobody Here" as assignee on the records you can open, so nothing was '
+                               "counted.")
+    assert "Known assignees here, with their number of records: Ann Lee (ann@x.io) 7" in text and "Total:" not in text
+    assert "No readable records are linked to a person matching" in lines[-1]  # and where to look for the name instead
+    # The one query that ran asks who holds the role, among the sources and types asked about.
+    (asked,) = [c.args[2] for c in engine.await_args_list]
+    assert asked.limit == 0 and asked.group_by.person_role == "assignee"
+    assert [c.model_dump(by_alias=True, exclude_none=True) for c in asked.where] == [source]
+
+
+async def test_the_reply_for_an_unknown_name_stands_when_the_known_ones_cannot_be_read(
     engine: AsyncMock, readable: dict[str, list[str]],
 ) -> None:
-    ok, text = await op.execute_find_records(_state([]), where=[{"person": {"name": "Nobody Here"}}])
-    assert ok and "No readable records are linked to a person matching" in text
-    engine.assert_not_awaited()
-
-
-async def test_a_name_naming_no_one_inside_any_of_matches_nothing_and_the_rest_still_runs(
-    engine: AsyncMock, readable: dict[str, list[str]],
-) -> None:
-    ok, text = await op.execute_find_records(_state([]), where=[{"any_of": [
-        {"person": {"name": "Nobody Here"}}, {"field": "priority", "in": ["HIGHEST"]},
-    ]}])
-    assert ok and "No readable records are linked to a person matching" not in text
-    (cond,) = _ran(engine).where
-    person = cond.any_of[0]
-    assert isinstance(cond, AnyOf) and isinstance(person, PersonCondition)
-    assert person.person.ids == [op.NO_PERSON_ID]
-    assert f'Person "Nobody Here" is {op.NO_ONE_LABEL}.' in text
-
-
-async def test_a_name_naming_no_one_under_not_runs_and_matches_nothing(
-    engine: AsyncMock, readable: dict[str, list[str]],
-) -> None:
-    ok, _ = await op.execute_find_records(_state([]), where=[{"not": {"person": {"name": "Nobody Here"}}}])
-    assert ok and _ran(engine).where[0].not_.person.ids == [op.NO_PERSON_ID]
-
-
-async def test_a_name_naming_no_one_that_every_match_needs_still_says_so(
-    engine: AsyncMock, readable: dict[str, list[str]],
-) -> None:
-    ok, text = await op.execute_find_records(_state([]), where=[{"all_of": [
-        {"field": "priority", "in": ["HIGHEST"]}, {"person": {"name": "Nobody Here"}},
-    ]}, {"any_of": [{"person": {"name": "Nobody Here"}}, {"field": "status", "in": ["OPEN"]}]}])
-    assert ok and "No readable records are linked to a person matching" in text
-    engine.assert_not_awaited()
-
-
-async def test_a_person_that_matches_nothing_is_searched_for_by_the_name_asked() -> None:
-    query = op.RecordQuery.model_validate({"where": [{"any_of": [
-        {"person": {"name": "Nobody Here", "ids": [op.NO_PERSON_ID]}}, {"field": "status", "in": ["OPEN"]},
-    ]}]})
-    names = op._people_names({"Nobody Here": op.NO_ONE_LABEL})
-    assert "Nobody Here" in recall_terms(query, names)
+    engine.side_effect = EntityAccessError("Record query failed")
+    ok, text = await op.execute_find_records(_state([]), where=[NOBODY])
+    assert ok and text.startswith('I do not know a person "Nobody Here" as assignee') and "Known" not in text
 
 
 async def test_me_is_the_user_asking(engine: AsyncMock, readable: dict[str, list[str]]) -> None:

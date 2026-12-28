@@ -79,6 +79,7 @@ def _state(users: list[dict], candidates: dict[str, list[dict]], *, readable: tu
         if query.casefold() in (u["email"].casefold(), u["fullName"].casefold())
     ])
     graph.find_people = AsyncMock(return_value=[])
+    graph.find_named_nodes = AsyncMock(return_value=[])
     return {"org_id": "org-1", "user_id": "user-1", "user_email": "me@x.io", "graph_provider": graph}
 
 
@@ -273,7 +274,8 @@ def _same_but_id(text: str, other: str, ours: str, theirs: str) -> None:
 class TestFindRecordsPersonByName:
     """V3: the person-by-name path of find_records resolves names as
     find_records_by_person does, so a name whose people the user shares no
-    readable record with reads as a name no one has, and nothing is run."""
+    readable record with reads as a name no one has, and nothing is asked
+    of their records."""
 
     async def _nobody(self, where: list[dict]) -> tuple[bool, str]:
         return await record_query.execute_find_records(_query_state([], {}), where=where)
@@ -286,7 +288,9 @@ class TestFindRecordsPersonByName:
         assert reply == await self._nobody(where)
         assert "Total:" not in reply[1] and "Conditions as applied" not in reply[1]
         _no_leak(reply[1], asked)
-        state["graph_provider"].get_record_query_candidates.assert_not_awaited()
+        # The one thing read is who holds a role on the user's own records, for the reply to name them.
+        [listing] = state["graph_provider"].get_record_query_candidates.await_args_list
+        assert not listing.kwargs["pushdown"].get("people")
 
     async def test_many_unreadable_namesakes_read_as_no_one(self) -> None:
         many = [{"id": f"u-{i}", "fullName": "Alex Kim", "email": f"alex{i}@x.io"} for i in range(7)]
@@ -304,12 +308,13 @@ class TestFindRecordsPersonByName:
         _no_leak(text)
         assert "Others match" not in text and "Several people" not in text
 
-    async def test_readable_namesakes_past_the_old_probe_limit_are_offered_and_only_they(self) -> None:
+    async def test_readable_namesakes_past_the_old_probe_limit_are_counted_and_only_they(self) -> None:
         many = [{"id": f"u-{i}", "fullName": "Alex Kim", "email": f"alex{i}@x.io"} for i in range(7)]
         state = _query_state(many, {f"u-{i}": _rows(f"a{i}-", 2) for i in range(7)}, readable=("a5-1", "a6-0"))
         ok, text = await record_query.execute_find_records(state, where=[{"person": {"name": "Alex Kim"}}])
-        assert ok and text.splitlines()[0] == 'Several people match "Alex Kim":'
-        assert "alex5@x.io" in text and "alex6@x.io" in text
+        # The world's rows are not read here, so each of the two counts 0.
+        assert ok and ('The name "Alex Kim" fits several people and the total counts all of them: Alex Kim (alex5@x.io) 0; '
+                       "Alex Kim (alex6@x.io) 0.") in text
         assert not any(f"alex{i}@x.io" in text for i in range(5)) and "Others match" not in text
 
     async def test_the_merged_person_tool_reads_the_same_as_for_no_one(self) -> None:

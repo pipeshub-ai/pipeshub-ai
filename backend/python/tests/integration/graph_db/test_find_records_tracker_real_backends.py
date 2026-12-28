@@ -3,7 +3,8 @@ tool from the Labs flag, the tool resolves the person named, reads the store and
 
 One tracker of 250 tickets: five priorities (the source says "Urgent" where we store HIGHEST), due dates before, on and after today and none, "Backlog", "To Do", "In Progress" and
 "Done", labels, epics with sub-tickets, and assignees of whom two have nearly the same name and two nearly the same address, or nobody. Mira reads the whole project; Sam reads 80 of its
-tickets one by one. Every expected answer is counted from the list of tickets in plain Python, over the ones the asker may read.
+tickets one by one, and one that he does not read holds a label and an assignee no other ticket has. Every expected answer is counted from the list of tickets in plain Python, over the ones
+the asker may read. Nobody has asked anything of the tracker before a test does.
 
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
@@ -57,8 +58,8 @@ URGENT = "HIGHEST"      # what a sync stores for the source's "Urgent"
 PRIORITIES = (URGENT, "HIGH", "MEDIUM", "LOW", "LOWEST")
 STATUS = {"Backlog": ("NEW", "not_started"), "To Do": ("NEW", "not_started"), "In Progress": ("IN_PROGRESS", "in_progress"), "Done": ("DONE", "done")}
 NAMES = {"mira": ("Mira Novak", "mira.novak"), "dan": ("Dan Keller", "dan.keller"), "dann": ("Dan Kellner", "dan.kellner"), "doris": ("Doris Keller", "d.keller"),
-         "sam": ("Sam Ode", "sam.ode")}
-MEMBERS = ("mira", "dan", "doris", "sam")      # "dann" has no account: a person the tracker names
+         "sam": ("Sam Ode", "sam.ode"), "omar": ("Omar Reyes", "omar.reyes")}
+MEMBERS = ("mira", "dan", "doris", "sam", "omar")      # "dann" has no account: a person the tracker names
 
 
 @dataclass
@@ -99,6 +100,8 @@ def _tickets() -> list[Ticket]:
     assert len(asked) >= 3
     for t in asked[3:]:
         t.due = TODAY + dt.timedelta(days=30)
+    unseen = next(t for t in out if not t.to_sam and t.assignee is None and t.n >= 8)
+    unseen.assignee, unseen.labels = "omar", ("embargo",)
     return out
 
 
@@ -178,8 +181,6 @@ async def _seed(w: World) -> None:
     await graph.batch_create_entity_relations([
         {"_from": f"{records}/{tid[t.n]}", "_to": f"{users if t.assignee in MEMBERS else people}/{w.key(t.assignee)}", "edgeType": "ASSIGNED_TO", "createdAtTimestamp": 1}
         for t in TICKETS if t.assignee])
-    while not await graph.backfill_role_carriers(org, app):      # what the first question about nobody asks for in the background
-        pass
 
 
 async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
@@ -233,11 +234,16 @@ QUESTIONS: dict[str, tuple[list[dict[str, Any]], Callable[[Ticket], bool]]] = {
     "in progress": ([{"field": "state_category", "in": ["in_progress"]}], lambda t: t.source_status == "In Progress"),
     "backlog": ([{"field": "source_status", "in": ["Backlog"]}], lambda t: t.source_status == "Backlog"),
     "not started": ([{"field": "state_category", "in": ["not_started"]}], lambda t: t.source_status in ("Backlog", "To Do")),
-    "open and urgent": ([{"field": "priority", "in": ["highest"]}, NOT_DONE], lambda t: t.priority == URGENT and not t.done),
+    "open and urgent": ([{"field": "priority", "in": ["Urgent"]}, NOT_DONE], lambda t: t.priority == URGENT and not t.done),
+    "in the state To Do or the backlog": ([{"field": "status", "in": ["to do", "Backlog"]}], lambda t: t.source_status in ("Backlog", "To Do")),
+    "not in the backlog": ([{"not": {"field": "status", "in": ["Backlog"]}}], lambda t: t.source_status != "Backlog"),
     "urgent or about payroll": ([{"any_of": [{"field": "priority", "in": ["highest"]}, {"field": "labels", "in": ["payroll"]}]}], lambda t: t.priority == URGENT or "payroll" in t.labels),
     "neither done nor about the web": ([{"not": {"any_of": [{"field": "state_category", "in": ["done"]}, {"field": "labels", "in": ["web"]}]}}], lambda t: not t.done and "web" not in t.labels),
     "nobody has it": ([{"person": {"role": "assignee", "missing": True}}], lambda t: t.assignee is None),
     "no due date": ([{"field": "due", "missing": True}], lambda t: t.due is None),
+    "not Dan Keller's, open": ([{"not": assigned("Dan Keller")}, NOT_DONE], lambda t: t.assignee != "dan" and not t.done),
+    "Dan's, one or the other": ([assigned("Dan")], lambda t: t.assignee in ("dan", "dann")),
+    "Doris's": ([assigned("doris")], lambda t: t.assignee == "doris"),
     "mine": ([assigned("me")], lambda t: t.assignee == "mira"),
     "Dan Keller's": ([assigned("Dan Keller")], lambda t: t.assignee == "dan"),
     "Dan Kellner's": ([assigned("Dan Kellner")], lambda t: t.assignee == "dann"),
@@ -312,22 +318,69 @@ async def test_more_hits_than_a_page_are_counted_whole_and_paged_without_a_gap(w
     assert seen == done and cursor is None
 
 
-async def test_people_of_nearly_one_name_are_kept_apart_or_asked_about(world: World) -> None:
-    # A name that fits several is never guessed: the reply lists them, and says how to go on.
-    ok, text = await world.call(where=[assigned("Dan")], limit=50)
-    assert ok and "Dan Keller" in text and "Dan Kellner" in text and "Total:" not in text, text
+async def test_the_first_question_for_nobody_assigned_is_as_right_as_the_next(world: World) -> None:
+    """Which record types a connector writes an assignee for is read once, for the first question that needs it."""
+    right = numbers(t for t in TICKETS if t.assignee is None)
+    for _ in range(2):
+        total, listed, text = await world.ask(where=QUESTIONS["nobody has it"][0], limit=50)
+        assert (total, listed) == (len(right), right[:50]) and "Not counted" not in text, text
+
+
+async def test_people_of_nearly_one_name_are_counted_apart(world: World) -> None:
+    total, _, text = await world.ask(where=[assigned("Dan")], limit=0)
+    assert total == 82
+    [line] = [line for line in text.splitlines() if line.startswith('The name "Dan" fits several people and the total counts all of them: ')]
+    assert sorted(re.findall(r"(Dan Kell?n?er) \([^)]*\) (\d+)", line)) == [("Dan Keller", "62"), ("Dan Kellner", "20")], text
     # An address is one person, however like another's it is.
     for who, held in (("dan", 62), ("doris", 25)):
         total, listed, _ = await world.ask(where=[assigned(world.email(who))], limit=50)
         assert total == held and {t.assignee for t in TICKETS if t.n in listed} == {who}
 
 
-async def test_the_sources_own_word_is_told_apart_from_the_stored_one(world: World) -> None:
-    """The source's status is stored as it says it, its priority as ours: the refusal of another word names the ones there are."""
-    ok, text = await world.call(where=[{"field": "priority", "in": ["Urgent"]}])
-    assert not ok and "HIGHEST" in text, text
-    ok, text = await world.call(where=[{"field": "status", "in": ["Backlog"]}])
-    assert not ok and "NEW" in text, text
+UNKNOWN = {
+    "a status": {"field": "status", "in": ["Parked"]}, "open, as a status": {"field": "status", "in": ["OPEN"]}, "a priority": {"field": "priority", "in": ["Severe"]},
+    "a label": {"field": "labels", "in": ["embargx"]}, "a person": assigned("Omar Reyex"), "a project": {"field": "container", "in": ["Projecx"]},
+    "a ticket": {"field": "parent", "in": ["TICKET-1"]}, "a person's id": {"person": {"role": "assignee", "ids": ["no-one"]}},
+}
+
+
+async def test_a_word_no_ticket_has_is_said_and_never_counted(world: World) -> None:
+    for name, where in UNKNOWN.items():
+        ok, text = await world.call(where=[where])
+        assert ok and text.startswith("I do not know ") and "Total:" not in text, (name, text)
+    _, text = await world.call(where=[UNKNOWN["a status"]])
+    for word, n in Counter(t.source_status for t in TICKETS).items():
+        assert f"{word} ({n})" in text
+    _, text = await world.call(where=[UNKNOWN["a person"]])
+    assert "Mira Novak" in text and "Omar Reyes" in text
+    _, text = await world.call(where=[UNKNOWN["a project"]])
+    assert "Containers here: Project (Tracker)." in text
+
+
+async def test_what_only_an_unread_ticket_holds_reads_as_found_nowhere(world: World) -> None:
+    """Sam does not read the one ticket with the label and the assignee, and reaches the project through single tickets alone."""
+    pairs = ((lambda word: {"field": "labels", "in": [word]}, "embargo", "embargx"), (assigned, "Omar Reyes", "Omar Reyex"), (assigned, "Omar", "Omax"),
+             (lambda word: {"person": {"role": "assignee", "ids": [word]}}, world.key("omar"), world.key("omax")),
+             (lambda word: {"field": "container", "in": [word]}, "Project", "Projecx"), (lambda word: {"field": "container", "in": [word]}, world.key("project"), world.key("projecx")))
+    for where, there, nowhere in pairs:
+        for around in (lambda c: c, lambda c: {"not": c}):
+            if "container" in str(where(there)) and around(1) != 1:
+                continue        # a container condition stands at the top level alone
+            _, one = await world.call("sam", where=[around(where(there))])
+            _, other = await world.call("sam", where=[around(where(nowhere))])
+            assert one.replace(there, "?") == other.replace(nowhere, "?") and "Total:" not in one, one
+            assert "embargo" not in one.replace(there, "?") and "Omar" not in one.replace(there, "?")
+    total, listed, _ = await world.ask(where=[{"field": "labels", "in": ["embargo"]}])        # Mira reads it
+    assert total == 1 and [t.assignee for t in TICKETS if t.n in listed] == ["omar"]
+
+
+async def test_a_project_is_counted_by_its_name_and_named_only_to_who_reaches_it(world: World) -> None:
+    total, _, text = await world.ask(where=[{"field": "container", "in": ["project"]}, NOT_DONE], limit=0)
+    assert total == 140 and "Counted by container: Project (Tracker) 140." in text
+    total, _, text = await world.ask(group_by={"field": "container"}, limit=0)
+    assert total == 250 and "Counted by container: Project (Tracker) 250." in text
+    total, _, text = await world.ask("sam", group_by={"field": "container"}, limit=0)
+    assert total == len(world.readable("sam")) and f"Counted by container: others {total}." in text and "Project" not in text
 
 
 async def test_the_tickets_of_an_epic_are_the_ones_the_asker_may_read(world: World) -> None:

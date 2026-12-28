@@ -885,7 +885,7 @@ async def test_a_key_whose_coverage_is_building_answers_unknown_not_missing(worl
     world["coverage"]["states"] = {SEVERITY: BUILDING, POINTS: INDEXED}
     ok, text = await _find(world, where=[{"field": SEVERITY, "missing": True}], limit=0)
     # r005 holds no severity under a current stamp: while the key is being read that says nothing.
-    assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines()
+    assert ok and "Total: 0 matching records you can open (not a confirmed zero: 18 records could not be judged, see the lines below)" in text.splitlines()
     assert ("records whose Severity is not known yet (the source's values for it are still being read): neither a "
             "match nor a miss.") in text
     ok, text = await _find(world, where=[{"field": POINTS, "missing": True}], limit=0)
@@ -896,7 +896,7 @@ async def test_a_key_with_no_coverage_document_is_unknown(world: dict[str, Any])
     _current(world)
     world["coverage"]["states"] = {}
     ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}], limit=0)
-    assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines()
+    assert ok and "Total: 0 matching records you can open (not a confirmed zero: 18 records could not be judged, see the lines below)" in text.splitlines()
     assert "not known yet (the source's values for it are still being read)" in text
 
 
@@ -1049,7 +1049,7 @@ async def test_a_connector_with_more_fields_than_one_chunk_reads_no_chunk_from_i
     assert ok and text.splitlines()[0] == "Total: 1 matching records you can open (exact)"
     # The key first in catalog order is still being read: unknown on every record, never a value or a miss.
     ok, text = await _find(world, where=[{"field": first.key, "missing": True}], limit=0)
-    assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines()
+    assert ok and "Total: 0 matching records you can open (not a confirmed zero: 2 records could not be judged, see the lines below)" in text.splitlines()
     assert "Not counted: 2 records whose Field 0" in text
 
 

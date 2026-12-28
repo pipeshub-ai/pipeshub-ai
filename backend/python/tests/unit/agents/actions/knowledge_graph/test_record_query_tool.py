@@ -98,7 +98,7 @@ async def test_a_call_failing_after_the_engine_leaves_no_recall_search_error_unr
     unread: list[dict[str, Any]] = []
     asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
 
-    ok, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}])
+    ok, text = await op.execute_find_records(_state(), where=[{"field": "priority", "in": ["HIGH"]}])
     gc.collect()
 
     assert (ok, text) == (False, "too broad")

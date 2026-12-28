@@ -29,7 +29,8 @@ async def ask(
     monkeypatch: pytest.MonkeyPatch, records: list[w.Record], tile: t.Tile, request: t.Request, *,
     provider: Any = None, org: str = w.ORG,  # noqa: ANN401
 ) -> tuple[str, RecordQueryResult]:
-    """The text the assistant reads, and the result it was written from. Only the citations of listed rows are left out.
+    """The text the assistant reads, and what the record query counted. Only the citations of listed rows are left out. The
+    text may say that something the question names is not known, in place of the count: the count is given here all the same.
     ``provider`` and ``org``: a real store that holds the records in that org, in place of the one held in memory."""
     results: list[RecordQueryResult] = []
 
@@ -48,6 +49,10 @@ async def ask(
         patched.setattr(op, "run_record_query", run)
         patched.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
         ok, text = await op.execute_find_records(state, **query_args(tile))
-    assert ok, text
-    # A second run, when there is one, only asks whether the asker holds any role.
+        assert ok, text
+        if not results:  # a container or a record above that the asker is not shown is said before anything is counted
+            patched.setattr(op.record_words, "resolve_containers", AsyncMock(return_value=(None, {})))
+            patched.setattr(op.record_words, "unknown_records", AsyncMock(return_value=None))
+            await op.execute_find_records(state, **query_args(tile))
+    # The runs after the first only ask what the asker holds and which words their records have.
     return text, results[0]
