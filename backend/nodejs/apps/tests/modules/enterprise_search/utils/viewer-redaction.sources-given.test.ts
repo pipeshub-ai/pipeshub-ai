@@ -692,7 +692,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     }
     /** As a page reads them: its rows come without their labels. */
     const page = async (who: string, known: Readable, rows: Row[]) =>
-      (await view(who, known, ...rows.map(({ label: _label, ...m }) => m as Row))).filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+      (await view(who, known, ...rows.map((m) => Object.fromEntries(Object.entries(m).filter(([key]) => key !== 'label')) as Row))).filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: unknown }).answerHidden)
 
     it('follows it, and so does each answer after it, for everyone but their asker', async () => {
       // As the chat loop stores it, or a run that can't say all it was given.

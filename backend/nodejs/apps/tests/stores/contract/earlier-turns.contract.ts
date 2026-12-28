@@ -378,8 +378,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect(among(await shownTo(org, ann, theirs)), 'page').to.deep.equal([]);
           expect(among(await shownTo(org, ann, theirs, [READ])), 'page, open').to.deep.equal(NAMES);
           // His answers in a copy of hers, as one keeps them.
-          const copy = await chatWith(org, ann, undefined, kind, (rowsOf(bob, listed) as unknown as Array<Record<string, unknown>>).map(({ requestedBy: _by, authorUserId: _author, runId: _run, ...row }) =>
-            ({ ...row, copied: true, metadata: { partAuthorId: bob } }) as never));
+          const copy = await chatWith(org, ann, undefined, kind, (rowsOf(bob, listed) as unknown as Array<Record<string, unknown>>).map((row) =>
+            ({ ...Object.fromEntries(Object.entries(row).filter(([key]) => !['requestedBy', 'authorUserId', 'runId'].includes(key))), copied: true, metadata: { partAuthorId: bob } }) as never));
           expect(among(await shownTo(org, ann, copy)), 'copy').to.deep.equal([]);
           expect(among(await shownTo(org, ann, copy, [READ])), 'copy, open').to.deep.equal(NAMES);
           // A model is given nobody else's words in a chat that was handed over, and in a copy those its page shows.
