@@ -27,6 +27,7 @@ from app.services.graph_db.common.utils import (
     soft_delete_request_result,
 )
 from app.services.graph_db.deletion_log import SCOPE_CONNECTOR, SCOPE_ORG
+from app.services.graph_db.postgres import ingest_rows
 from app.services.graph_db.postgres.base import PgBase, _doc, _j
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS, _remove_records
 from app.services.graph_db.postgres.records import _TYPE_COLLS
@@ -773,6 +774,8 @@ class DeleteMixin(PgBase):
 
         async def go(tx: Tx) -> int:
             await _purge_scope(tx, org, SCOPE_ORG, None)
+            if (gone := await ingest_rows.erase_org_page(tx, org, limit)):     # the rows beside the graph, counted with its nodes
+                return gone
             rows = await tx.fetch("""/* pipeshub:graph.org_erase_page */ SELECT coll, id FROM graph.nodes WHERE org_id = $1
                 AND NOT (coll = $2 AND id = $1) ORDER BY coll, id LIMIT $3""", org, orgs, limit)
             if not rows:
@@ -842,10 +845,12 @@ class DeleteMixin(PgBase):
             WHERE org_id = $1 RETURNING 1) SELECT count(*) FROM d""", org), None, write=True) or 0)
 
     async def count_org_nodes(self, org_id: str) -> int:
-        """See the interface: the nodes left in the bound org's partition. Nodes only, as on every backend; the stray edges are
+        """See the interface: the nodes left in the bound org's partition. Nodes and the custom sources' rows; the stray edges are
         ``delete_org_data_page``'s to remove, and it answers 0 only when none is left."""
         org = current_org_id()
         if not org_id or org_id != org:
             raise ValueError("count_org_nodes counts the bound org only")
-        return int(await self._q(lambda tx: tx.fetchval("/* pipeshub:graph.org_nodes_left */ SELECT count(*) FROM graph.nodes WHERE org_id = $1", org),
-                                 None) or 0)
+        async def go(tx: Tx) -> int:
+            nodes = await tx.fetchval("/* pipeshub:graph.org_nodes_left */ SELECT count(*) FROM graph.nodes WHERE org_id = $1", org)
+            return int(nodes or 0) + await ingest_rows.count_org_rows(tx, org)
+        return await self._q(go, None)

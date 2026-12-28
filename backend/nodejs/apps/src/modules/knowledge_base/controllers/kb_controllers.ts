@@ -465,13 +465,13 @@ export const setDemoDataWorkspace =
               isOk(after) &&
               (after.data as { offForEveryone?: boolean } | undefined)
                 ?.offForEveryone === false;
-            if (stillOn) await setSampleAccountsSignIn(orgId, userId, true);
+            if (stillOn) await setSampleAccountsSignIn(orgId, userId, true, {}, appConfig);
           }
           throw saveError;
         }
         if (!isOk(response) && wasEnabled) {
           // The demo stays on, so its accounts go back to how they were.
-          await setSampleAccountsSignIn(orgId, userId, true);
+          await setSampleAccountsSignIn(orgId, userId, true, {}, appConfig);
         }
       } else {
         // On: save first; a failure after it leaves the accounts stopped, the safe side.
@@ -482,7 +482,7 @@ export const setDemoDataWorkspace =
           { enabled },
         );
         if (isOk(response)) {
-          await setSampleAccountsSignIn(orgId, userId, true);
+          await setSampleAccountsSignIn(orgId, userId, true, {}, appConfig);
         }
       }
       handleConnectorResponse(

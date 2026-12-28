@@ -351,6 +351,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     defaultEnabled: false,
     beta: true,
   },
+  {
+    key: 'ENABLE_CUSTOM_SOURCES',
+    label: 'Custom sources',
+    description:
+      'Accept content that your own programs push to a custom source, each with a credential that works for that source only. Disable to refuse every push.',
+    defaultEnabled: false,
+    beta: true,
+  },
 ];
 
 /** The Labs flags that exist only with the agent harness switched on (ADR-OPS-06). */

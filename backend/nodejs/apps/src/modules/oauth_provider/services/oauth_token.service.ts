@@ -1,3 +1,8 @@
+import {
+  carriesIngestScope,
+  INGEST_SCOPE_REFUSAL_MESSAGE,
+} from '../../../libs/utils/ingest-scope';
+import type { IngestAllowance } from '../../../libs/middlewares/ingest-token';
 import { injectable, inject } from 'inversify';
 import jwt, { Algorithm, Secret } from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
@@ -491,7 +496,14 @@ export class OAuthTokenService {
     }
   }
 
-  async verifyAccessToken(token: string): Promise<OAuthTokenPayload> {
+  /**
+   * `acceptsIngest` is what a route marked for the push scope passes
+   * (`acceptsIngestToken`); without it a token carrying that scope is refused.
+   */
+  async verifyAccessToken(
+    token: string,
+    acceptsIngest?: IngestAllowance,
+  ): Promise<OAuthTokenPayload> {
     try {
       // Personal access tokens and service tokens carry a display-only
       // prefix ahead of the underlying JWT so they're grep-able in
@@ -509,6 +521,13 @@ export class OAuthTokenService {
 
       if (parseScopeString(payload.scope).length === 0) {
         throw new InvalidTokenError('Token carries no scopes');
+      }
+
+      if (
+        carriesIngestScope(payload.scope) &&
+        !(acceptsIngest && (await acceptsIngest()))
+      ) {
+        throw new InvalidTokenError(INGEST_SCOPE_REFUSAL_MESSAGE);
       }
 
       // Check if token is revoked

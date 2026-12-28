@@ -138,7 +138,7 @@ export interface OrgAppListQuery extends OwnedAppListQuery {
 /**
  * "Owned" means: in the org, created by the user, not deleted, and not one of the
  * internal clients (the per-org personal-token and service-token apps, the
- * first-party device app, dynamically registered clients).
+ * first-party device app, dynamically registered clients, push clients).
  *
  * `client_id` to org for a caller that does not know the org yet goes through
  * `IdentityLookup.resolveClient`, not through this repository.
@@ -235,6 +235,17 @@ export interface OAuthAppRepository {
     orgId: string,
     dynamicClientOrgId: string,
   ): Promise<number>;
+  /** Client ids of the org's live push clients, which no list of apps shows. */
+  listIngestClientIds(orgId: string): Promise<string[]>;
+  /**
+   * Soft-deletes one push client of the org and clears its secret; the owned-app writes never reach it.
+   * Any other client, another org's, or an already deleted one is left as it is.
+   */
+  softDeleteIngestClient(
+    orgId: string,
+    clientId: string,
+    deletedBy: string | null,
+  ): Promise<void>;
   /** Client ids of live apps whose tokens act as the given user (a service account). */
   listClientIdsActingAs(userId: string): Promise<string[]>;
   /**

@@ -444,13 +444,21 @@ class PeopleMixin(IdentityMixin):
         return int(await self._q(go, transaction, write=True))
 
     async def get_record_people(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
-        """The users of ``org_id`` linked to the record of ``org_id`` by an ``entityRelations`` edge either way, each once, by id: ``{"id", "name", "email"}``."""
+        """The users and outside people (``person`` nodes) of ``org_id`` linked to the record of ``org_id`` by an ``entityRelations`` edge either way, each once, by id: ``{"id", "name", "email"}``."""
         if not record_id or not org_id or not self._mine(org_id):
             return []
-        rows = await self._id_rows("""/* pipeshub:graph.get_record_people */ WITH rec AS (SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2 AND doc->>'orgId' = $3),
-            linked AS (SELECT e.to_id AS id FROM graph.edges e JOIN rec ON e.from_id = rec.id WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.to_coll = 'users'
-                       UNION SELECT e.from_id FROM graph.edges e JOIN rec ON e.to_id = rec.id WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = 'records' AND e.from_coll = 'users')
-            SELECT u.id, u.doc FROM graph.nodes u JOIN linked l ON l.id = u.id WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'orgId' = $3 ORDER BY u.id COLLATE "C" """,
+        # The record's collection is k.coll, never the constant 'records': no partial index on records or on their edges
+        # then qualifies, and none is walked over the whole org for one record. The edges from it are asked for in the
+        # primary key's order, so the index led by to_id is not taken for them.
+        rows = await self._id_rows("""/* pipeshub:graph.get_record_people */ WITH rec AS MATERIALIZED (SELECT r.id, r.coll FROM (SELECT 'records'::text AS coll OFFSET 0) k
+                CROSS JOIN LATERAL (SELECT n.id, n.coll FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.coll AND n.id = $2
+                    AND n.doc->>'orgId' = $3 OFFSET 0) r),
+            linked AS (SELECT e.to_coll AS coll, e.to_id AS id FROM rec CROSS JOIN LATERAL (SELECT e.to_coll, e.to_id FROM graph.edges e
+                           WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = rec.coll AND e.from_id = rec.id AND e.to_coll IN ('users', 'person') ORDER BY e.to_id, e.to_coll, e.ekey OFFSET 0) e
+                       UNION SELECT e.from_coll, e.from_id FROM rec CROSS JOIN LATERAL (SELECT e.from_coll, e.from_id FROM graph.edges e
+                           WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = rec.coll AND e.to_id = rec.id AND e.from_coll IN ('users', 'person') OFFSET 0) e)
+            SELECT u.id, u.doc FROM linked l CROSS JOIN LATERAL (SELECT u.id, u.coll, u.doc FROM graph.nodes u
+                WHERE u.org_id = $1 AND u.coll = l.coll AND u.id = l.id AND u.doc->>'orgId' = $3 OFFSET 0) u ORDER BY u.id COLLATE "C", u.coll""",
                                    [current_org_id(), record_id, org_id], None)
         return [{"id": r["id"], "name": (d := _doc(r["doc"])).get("fullName"), "email": d.get("email")} for r in rows]
 

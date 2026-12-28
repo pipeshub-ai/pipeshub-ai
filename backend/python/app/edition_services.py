@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.connectors.core.registry.oauth_config_registry import (  # noqa: F401
         get_oauth_config_registry,
     )
+    from app.connectors.sources.custom_source.model import CustomSourceEdition
     from app.modules.record_rows.ext import RecordRowsExt
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider  # noqa: F401
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
@@ -208,6 +209,20 @@ async def scope_org_resources(app_container, data_store, org_id):
     OSS: global config + shared data store (org_id passed separately to factory).
     """
     return app_container.config_service(), data_store
+
+
+def custom_source_edition() -> "CustomSourceEdition":
+    """What this edition adds to a custom source. OSS: users only, so no capability and no group writer; every member of
+    the org may use a new source (what each may read is decided per item); one credential."""
+    from app.connectors.sources.custom_source.model import CustomSourceEdition
+
+    async def capabilities(org_id: str) -> frozenset[str]:
+        return frozenset()
+
+    async def on_create(graph_provider: "IGraphDBProvider", org_id: str, connector_id: str) -> None:
+        await graph_provider.ensure_team_app_edge(connector_id, org_id)
+
+    return CustomSourceEdition(capabilities=capabilities, on_create=on_create)
 
 
 def register_extra_connectors() -> None:

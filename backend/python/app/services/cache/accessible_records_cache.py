@@ -93,6 +93,9 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
     ENV_ENABLED = "PIPESHUB_ACCESSIBLE_RECORDS_CACHE"
     ENV_TTL = "PIPESHUB_ACCESSIBLE_RECORDS_CACHE_TTL"
     DEFAULT_TTL_SECONDS = 300
+    # About 8 MB of Redis. A person's list over this is computed on each search instead: with no limit one person
+    # in a source of a million items holds 80 MB.
+    MAX_CACHED_PER_PERSON = 100_000
     PG_STATE_TTL_SECONDS = 60   # REDIS_MODE=postgres: the longest an entry can outlive a lost notification
     OP_TIMEOUT_SECONDS = 2.0
     DOWN_BACKOFF_SECONDS = 30.0
@@ -429,6 +432,9 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         script or MULTI over both is refused. Two reads are enough because every
         bump is followed by a delete: a bump before the second read makes this
         write remove itself, and one after it is followed by a delete that does."""
+        # A shared map (``field`` None) is one copy per org, and uncached it would be read again by every search in turn.
+        if field is not None and len(value) > self.MAX_CACHED_PER_PERSON:
+            return
         written = False
         try:
             client = self._client()

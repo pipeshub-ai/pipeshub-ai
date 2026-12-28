@@ -138,6 +138,10 @@ class ClassifyIO(StageIO, Protocol):
         """Whether the stored record still carries a classification (a re-index rewrites it)."""
         ...
 
+    async def labels_lost(self, job: StageJob) -> bool:
+        """Whether a record on ``job.rev`` lost its labels since (``derived_data.labels_lost``)."""
+        ...
+
     async def restore_stored_metadata(
         self, job: StageJob, metadata: SemanticMetadata, *, still_current: Callable[[], Awaitable[bool]] | None = None
     ) -> None:
@@ -187,6 +191,12 @@ class ClassifyStage:
             input_digest=job.text_digest,
             config_digest=hashlib.sha256(config.encode("utf-8")).hexdigest()[:32],
         )
+
+    async def output_lost(self, job: StageJob, io: ClassifyIO, output: str | None) -> bool:
+        """Whether the graph no longer holds the labels ``output`` names, so that the stage has to run again. A text that gave
+        none stays finished. A department alone does not count: one the organization does not have is never written."""
+        kept = SemanticMetadata.model_validate_json(output) if output else None
+        return kept is not None and any((kept.topics, kept.categories, kept.languages)) and await io.labels_lost(job)
 
     async def output_present(self, job: StageJob, io: ClassifyIO) -> bool:
         """Whether this revision's classification is still in the stored record."""

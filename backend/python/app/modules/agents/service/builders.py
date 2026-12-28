@@ -18,9 +18,6 @@ from app.config.constants.ai_models import (
     validate_reasoning_effort,
 )
 from app.config.constants.arangodb import CollectionNames, Connectors
-from app.connectors.core.base.data_processor.permission_sync_gate import (
-    gated as gated_connector,
-)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
@@ -30,6 +27,7 @@ from app.core.org_context import bound_org_id
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.modules.agents.knowledge_scope import (
     UnreadableSourceLimitError,
+    open_to_everyone,
     read_source_limit,
 )
 from app.modules.agents.service.errors import AgentError, InvalidRequestError
@@ -1716,7 +1714,7 @@ async def _assert_service_account_knowledge(
             "bound to a service account."
         )
     gated = [] if bound else [
-        label(a) for a in apps if a.get("type") != kb and gated_connector(a)
+        label(a) for a in apps if a.get("type") != kb and not open_to_everyone(a)
     ]
     if not gated:
         return

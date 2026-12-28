@@ -56,6 +56,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
     CONFIG.ENABLE_ARTIFACT_WRITE: False,
     CONFIG.ENABLE_SEARCH_RERANK: False,
+    CONFIG.ENABLE_CUSTOM_SOURCES: False,
 }
 
 # Flags read here that the Labs page does not list (set in the platform settings directly), so Node's registry
@@ -516,6 +517,15 @@ async def is_kb_push_enabled(config_service: ConfigurationService | None = None)
         return False
     return await read_platform_feature_flag(
         CONFIG.ENABLE_KB_PUSH, config_service, use_cache=True,
+    )
+
+
+async def is_custom_sources_enabled(config_service: ConfigurationService | None = None) -> bool:
+    """Whether custom sources accept pushed content. Defaults to DISABLED."""
+    if config_service is None:
+        return False
+    return await read_platform_feature_flag(
+        CONFIG.ENABLE_CUSTOM_SOURCES, config_service, use_cache=True,
     )
 
 

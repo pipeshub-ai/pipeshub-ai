@@ -16,6 +16,7 @@ access rule a label could check: a member is named with their email only while t
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -79,6 +80,14 @@ class Viewer:
         return cls(shows_member_email=not emails_hidden())
 
 
+_ADDRESS = re.compile(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+")
+
+
+def is_address(name: str) -> bool:
+    """Whether a stored name is, or carries, an e-mail address: no name to list or label a non-member by."""
+    return bool(_ADDRESS.search(name))
+
+
 def _cut(name: str) -> str:
     return name if len(name) <= NAME_MAX_CHARS else name[: NAME_MAX_CHARS - 1] + "…"
 
@@ -88,6 +97,8 @@ def label_for(person: Person, viewer: Viewer, *, notes: Sequence[str] = ()) -> s
     they have no name). A non-member: their name and "not a member", never an email, whatever the node holds.
     ``notes`` tell people with the same label apart (``labels_for``)."""
     name = person.name.strip()
+    if not person.member and is_address(name):
+        name = ""
     email = person.email if person.member and viewer.shows_member_email else ""
     shown = [] if person.member else [NOT_A_MEMBER]
     if email and name:
@@ -169,6 +180,18 @@ async def people_of(graph: IGraphDBProvider, org_id: str, ids: Iterable[str]) ->
     return people
 
 
+async def non_members(graph: IGraphDBProvider, org_id: str, ids: Iterable[str]) -> set[str]:
+    """Those of ``ids`` not shown to belong to a member: no ``users`` node is among the nodes of their person. All of
+    them when that cannot be read."""
+    asked = set(ids)
+    try:
+        people = await people_of(graph, org_id, asked)
+    except Exception:
+        logger.warning("person identity org=%s: membership of %d people not read", org_id, len(asked), exc_info=True)
+        return asked
+    return asked - {i for p in people if p.member for i in p.ids}
+
+
 async def expand_person_nodes(graph: IGraphDBProvider, org_id: str, ids: Iterable[str]) -> list[tuple[str, str]]:
     """``(collection, id)`` of every node of the people ``ids`` name, the
     asked ones first. An id that names no node of the org stands for a
@@ -190,8 +213,10 @@ __all__ = [
     "Viewer",
     "expand_person_nodes",
     "group_people",
+    "is_address",
     "label_for",
     "labels_for",
+    "non_members",
     "people_of",
     "person_from_nodes",
     "person_key",

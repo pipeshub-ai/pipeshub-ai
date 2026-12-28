@@ -92,6 +92,8 @@ from app.connectors.services.vector_cleanup_events import (
     build_gone_connector_cleanup_events,
     log_cleanup_publish_failure,
 )
+from app.connectors.sources.custom_source.model import SOURCE_TYPE
+from app.connectors.sources.custom_source.removal import record_source_removal
 from app.connectors.sources.local_repo.cleanup import remove_mirror
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
 from app.connectors.sources.localKB.handlers.delete_lease import (
@@ -127,6 +129,10 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Bounded because this runs inline in the sync consumer loop: a longer wait
 # stalls every other connector's events behind one delete.
+
+
+# A custom source's name in an event, and as ``_stored_type`` answers it.
+_PUSH_CONNECTOR_NAME = SOURCE_TYPE.replace(" ", "").lower()
 
 
 def _stored_type(connector_doc: dict[str, Any] | None) -> str:
@@ -1065,6 +1071,13 @@ class EventService:
         # The stored type, not the event's (the resync route takes that from the request body).
         # Scoped here: a caller outside process_event must not keep it on its task (the consumer loop).
         with log_fields(connector_type=_stored_type(connector_doc) or None):
+            # A push source has nothing to sync, whoever asks: a resync button, a schedule, a resume. Ahead of the
+            # full-sync prep. The event's name too, for a read that answered nothing.
+            if _PUSH_CONNECTOR_NAME in (connector_name, _stored_type(connector_doc)):
+                self.logger.info(f"Skipping sync for {connector_id}: content is pushed into it, not synced")
+                await self._drop_queued_intent(connector_id, connector_doc)
+                return True, False
+
             # Ahead of _ensure_connector, which does OAuth and HTTP: no point paying
             # for an init on a connector the database has already disabled.
             if connector_doc and (
@@ -2287,6 +2300,7 @@ class EventService:
             await record_pending_late_write_sweep(
                 config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
             )
+            await record_source_removal(config_service, org_id=org_id, connector_id=connector_id, connector=current)
             self.logger.info(
                 f"Storage release intent recorded | org={org_id} connector={connector_id}"
             )

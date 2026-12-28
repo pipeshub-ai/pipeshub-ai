@@ -836,6 +836,32 @@ export const requireVectorStoreRebuild = (
     );
   };
 
+const explainLimiters = new WeakMap<Container, RequestHandler>();
+
+/** One limiter per container, so that every door to the access check counts an admin's checks together. */
+export function explainRateLimiter(container: Container): RequestHandler {
+  let limiter = explainLimiters.get(container);
+  if (!limiter) {
+    limiter = createKeyedRateLimiter(logger, {
+      prefix: 'permission-explain',
+      maxRequestsPerMinute: EXPLAIN_PER_ADMIN_PER_MINUTE,
+      message: 'Too many access checks. Try again in a minute.',
+    });
+    explainLimiters.set(container, limiter);
+  }
+  return limiter;
+}
+
+/**
+ * The same limiter, for a door mounted before the container exists: it is looked
+ * up when a request comes.
+ */
+export const explainRateLimiterOnceReady =
+  (container: () => Container): RequestHandler =>
+  (req, res, next): void => {
+    explainRateLimiter(container())(req, res, next);
+  };
+
 export function createConnectorRouter(
   container: Container,
   crawlingContainer: Container,
@@ -1035,11 +1061,7 @@ export function createConnectorRouter(
     (req, res, next) => authMiddleware.authenticate(req, res, next),
     requireScopes(OAuthScopeNames.CONNECTOR_READ),
     adminOrNotFound,
-    createKeyedRateLimiter(logger, {
-      prefix: 'permission-explain',
-      maxRequestsPerMinute: EXPLAIN_PER_ADMIN_PER_MINUTE,
-      message: 'Too many access checks. Try again in a minute.',
-    }),
+    explainRateLimiter(container),
     ValidationMiddleware.validate(explainPermissionSchema),
     explainPermission(config),
   );

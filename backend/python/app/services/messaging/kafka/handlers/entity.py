@@ -42,6 +42,7 @@ from app.connectors.core.base.data_processor.storage_cleanup import StorageClean
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
+    retry_on_deadlock,
 )
 from app.connectors.core.base.event_service.event_service import BaseEventService
 from app.connectors.core.base.user_access import delete_user_everywhere
@@ -213,6 +214,8 @@ class EntityEventService(BaseEventService):
         self.logger = logger
         self.graph_provider = graph_provider
         self.graph_data_store = GraphDataStore(logger, graph_provider)
+        # What retry_on_deadlock asks whether a failure is worth another attempt.
+        self.data_store_provider = self.graph_data_store
         self._link_state: dict[str, dict] = {}
         self.app_container = app_container
         # Erasure never reads the publications flag (C-14 rule), so no configuration is needed here.
@@ -719,6 +722,7 @@ class EntityEventService(BaseEventService):
             # letting a failed adoption bubble up would make Kafka redeliver forever while
             # the person still has no user.
             await self._adopt_existing_person(payload["email"], user_key, payload["orgId"])
+            await self._open_custom_sources(org_id, payload["userId"])
 
             if existed and payload.get("restored") is True:
                 await self._allow_answers(org_id, payload["userId"])
@@ -1023,11 +1027,20 @@ class EntityEventService(BaseEventService):
                 "isActive": False,
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             }
+            # An older release wrote accounts without the mark that tells them from a connector's stub (is_account_node):
+            # whoever gets the address next must not be given what this one had.
+            node = await self.graph_provider.get_document(existing_user_id, CollectionNames.USERS.value, raise_on_error=True)
+            if node and node.get("userId") == user_id and not node.get("kind"):
+                user_data["kind"] = "human"
 
             # Batch upsert user with isActive = False
             await self.graph_provider.batch_upsert_nodes(
                 [user_data], CollectionNames.USERS.value
             )
+            # A return through this release closes the doors to custom sources first; one through an older release does not. A
+            # suspension leaves them: whoever the directory brings back under the same id keeps what they had.
+            if user_id and payload.get("reason") != "suspend":
+                await self.graph_provider.close_push_doors(org_id, [user_id])
             # At once, before any awaited cleanup: until it moves, a scope read before the delete is still served.
             await notify_principals_changed(org_id)
             if user_id:
@@ -1530,6 +1543,19 @@ class EntityEventService(BaseEventService):
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING)  # message.end is the ERROR if dead-lettered
             raise
 
+    async def _open_custom_sources(self, org_id: str, user_id: str) -> None:
+        """Give the new account what custom sources list for its address, unless it is on hold. The janitor's pass does
+        what fails here."""
+        from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+        from app.connectors.sources.custom_source.doors import doors_for, has_source
+
+        try:
+            store = GraphDataStore(self.logger, self.graph_provider)
+            if await has_source(store, org_id):
+                await doors_for(store, self.app_container.config_service()).settle(org_id, [user_id])
+        except Exception as e:
+            error_class.log_failure(self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="open_custom_sources")
+
     async def _adopt_existing_person(self, email: str, user_key: str, org_id: str) -> None:
         """Move a pre-existing Person's collaborator edges onto the new user.
 
@@ -1539,11 +1565,16 @@ class EntityEventService(BaseEventService):
         see docs/external-user-support-plan.md, D4.
         """
         try:
-            mode = await self.graph_provider.migrate_person_to_user(email, user_key, org_id)
+            mode = await self._migrate_person(email, user_key, org_id)
             if mode:
                 self.logger.info("Adopted existing person for user %s (%s)", user_key, mode)
         except Exception as e:
             self.logger.error("Failed to adopt existing person for user %s: %s", user_key, error_text(e), exc_info=True)
+
+    @retry_on_deadlock()
+    async def _migrate_person(self, email: str, user_key: str, org_id: str) -> str | None:
+        # A write of one of the person's grants can be going on; ArangoDB then refuses the join, and nothing else sends it again.
+        return await self.graph_provider.migrate_person_to_user(email, user_key, org_id)
 
     async def _start_requeue_of_parked_records(self, connector_id: str) -> None:
         """Queue again, in the background, what was parked while the connector was off.
