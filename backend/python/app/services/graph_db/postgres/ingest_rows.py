@@ -93,23 +93,56 @@ _BY_ID = f"""SELECT l.* FROM unnest($3::text[]) w(id) CROSS JOIN LATERAL (
 _READ_ROWS = f"/* pipeshub:ingest.read_rows */ {_BY_ID}"
 _ANCESTOR_START = f"/* pipeshub:ingest.ancestor_start */ {_BY_ID}"
 
-# table, key: in the order a source or an org is emptied
-_TABLES = (("ingest_waiting", "ctid"), ("ingest_uploads", "upload_id"), ("ingest_sessions", "session_id"), ("ingest_details", "id"), ("ingest_ledger", "id"))
+# in the order a source or an org is emptied
+_TABLES = ("ingest_waiting", "ingest_uploads", "ingest_sessions", "ingest_details", "ingest_ledger")
+# what names a row within one org
+_KEYS = {"ingest_waiting": ("entry_id", "address"), "ingest_uploads": ("upload_id",), "ingest_sessions": ("connector_id", "session_id"),
+         "ingest_details": ("id",), "ingest_ledger": ("id",)}
+# A page of rows to delete. What it reads may not depend on the table's statistics, which may know nothing of the org or of the
+# source: so the page is a walk, in order, of the index that starts with what the statement filters on, its keys are read into
+# arrays, and the delete seeks them. "key IN (SELECT ... LIMIT)" is a join instead, which the planner may run as one scan of the
+# org's rows for each key.
+
+
+def _a_page(name: str, table: str, key: tuple[str, ...], outer: str, where: str, order: str) -> str:
+    """The statement that deletes the first $2 rows of ``where`` by ``order``, among those of ``outer``, and counts them."""
+    columns = ", ".join(key)
+    page = f"SELECT {columns} FROM ingest.{table} WHERE {where} ORDER BY {order} LIMIT $2"
+    if len(key) == 1:
+        read, condition = "", f"{columns} = ANY(ARRAY({page}))"
+    else:
+        # the arrays give the primary key's columns something to seek; the last key of the page keeps it to the page
+        read = f"p AS MATERIALIZED ({page}), "
+        seeks = "".join(f"{c} = ANY(ARRAY(SELECT {c} FROM p)) AND " for c in key if c != "address")
+        backwards = ", ".join(f"{c} DESC" for c in key)
+        condition = f"{seeks}({columns}) <= (SELECT {columns} FROM p ORDER BY {backwards} LIMIT 1)"
+    return (f"/* pipeshub:ingest.{name}_{table} */ WITH {read}d AS (DELETE FROM ingest.{table} WHERE {outer} AND {condition} RETURNING 1) "
+            "SELECT count(*) FROM d")
+
+
+def _of_a_source(table: str) -> str:
+    # A range, not "=": only an index that is in connector_id order can then walk it without a sort.
+    where = "org_id = $1 AND connector_id >= $3 AND connector_id <= $3"
+    key = _KEYS[table][-1:] if table == "ingest_sessions" else _KEYS[table]
+    walk = ", ".join(key)
+    if table == "ingest_ledger":
+        # the ledger's walk index is for statements that name its column (see the revision that creates it); "IS NOT NULL" would
+        # be dropped from the statement, the column being NOT NULL
+        where, walk = f"{where} AND entity >= ''", "entity, id"
+    return _a_page("delete_source", table, key, "org_id = $1 AND connector_id = $3", where, f"connector_id, {walk}")
+
 
 # Every statement is put together here, once, from names of ours: a call only binds parameters.
-_EMPTY_ORG = {table: f"""/* pipeshub:ingest.delete_{table} */ WITH d AS (DELETE FROM ingest.{table} WHERE org_id = $1
-    AND {key} IN (SELECT {key} FROM ingest.{table} WHERE org_id = $1 LIMIT $2) RETURNING 1) SELECT count(*) FROM d"""
-    for table, key in _TABLES}
-_EMPTY_SOURCE = {table: f"""/* pipeshub:ingest.delete_source_{table} */ WITH d AS (DELETE FROM ingest.{table}
-    WHERE org_id = $1 AND connector_id = $3 AND {key} IN (SELECT {key} FROM ingest.{table}
-    WHERE org_id = $1 AND connector_id = $3 LIMIT $2) RETURNING 1) SELECT count(*) FROM d""" for table, key in _TABLES}
+_EMPTY_ORG = {table: _a_page("delete", table, _KEYS[table], "org_id = $1", "org_id = $1", ", ".join(_KEYS[table])) for table in _TABLES}
+_EMPTY_SOURCE = {table: _of_a_source(table) for table in _TABLES}
 _COUNT = {table: f"/* pipeshub:ingest.count_{table} */ SELECT count(*) FROM ingest.{table} WHERE org_id = $1"
-          for table, _ in _TABLES}
+          for table in _TABLES}
 _LOCK_ROWS = f"""/* pipeshub:ingest.lock_rows */ {_SELECT_LEDGER}
     WHERE org_id = $1 AND {_OF_SOURCE} AND id = ANY($3::text[]) ORDER BY id FOR UPDATE"""
+# Every column of the details' source index is bound here, so it is as exact as the primary key. On the ledger it is not.
 _DELETE_ROWS = {table: f"""/* pipeshub:ingest.delete_rows_{table} */ WITH d AS (DELETE FROM ingest.{table}
-    WHERE org_id = $1 AND {_OF_SOURCE} AND id = ANY($3::text[]) RETURNING 1) SELECT count(*) FROM d"""
-    for table in ("ingest_details", "ingest_ledger")}
+    WHERE org_id = $1 AND {of_source} AND id = ANY($3::text[]) RETURNING 1) SELECT count(*) FROM d"""
+    for table, of_source in (("ingest_details", "connector_id = $2"), ("ingest_ledger", _OF_SOURCE))}
 _SOURCE_USES_ALL = f"""/* pipeshub:ingest.source_uses_all */ SELECT EXISTS (SELECT 1
     FROM ingest.ingest_ledger WHERE org_id = $1 AND connector_id = $2 AND {_USES_ALL})"""
 _MARK_UNRESOLVED = f"""/* pipeshub:ingest.mark_unresolved */ WITH u AS (
@@ -128,6 +161,11 @@ _MOVE_UPLOAD = f"""/* pipeshub:ingest.move_upload */ WITH m AS (UPDATE ingest.in
 _LOCK_SESSION = f"""/* pipeshub:ingest.lock_session */ SELECT {', '.join(_SESSION_COLS)}
     FROM ingest.ingest_sessions WHERE org_id = $1 AND connector_id = $2 AND state = 'open'
     ORDER BY created_at DESC, session_id LIMIT 1 FOR UPDATE"""
+
+
+# For a walk that one index gives in order. A planner that takes the source for a row or two finds "read them all by another index
+# and sort" just as cheap, and then reads every row of the org to return a page.
+_NO_SORT = {"enable_sort": "off"}
 
 
 def _scope(org_id: str, connector_id: str | None = None) -> str:
@@ -180,7 +218,7 @@ def _source_state(doc: Mapping) -> SourceState:
 async def _delete_some(tx: Tx, org: str, connector_id: str | None, limit: int) -> int:
     """Up to ``limit`` rows of the org, or of one source of it, from the tables."""
     removed = 0
-    for table, _ in _TABLES:
+    for table in _TABLES:
         if removed >= limit:
             break
         args = (org, limit - removed) if connector_id is None else (org, limit - removed, connector_id)
@@ -196,7 +234,7 @@ async def erase_org_page(tx: Tx, org: str, limit: int) -> int:
 async def count_org_rows(tx: Tx, org: str) -> int:
     """The rows ``erase_org_page`` still has to remove."""
     total = 0
-    for table, _ in _TABLES:
+    for table in _TABLES:
         total += await tx.fetchval(_COUNT[table], _scope(org))
     return total
 
@@ -232,8 +270,10 @@ class PostgresIngestRows:
     async def _in(self, tx: str, fn: Callable[[Tx], Awaitable[Any]]) -> Any:  # noqa: ANN401
         return await _in_tx(self._provider, tx, fn)
 
-    async def _own(self, fn: Callable[[Tx], Awaitable[Any]], *, write: bool = False) -> Any:  # noqa: ANN401
-        return await self._provider._q(fn, None, write=write)
+    async def _own(
+        self, fn: Callable[[Tx], Awaitable[Any]], *, write: bool = False, settings: Mapping[str, str] | None = None
+    ) -> Any:  # noqa: ANN401
+        return await self._provider._q(fn, None, write=write, settings=settings)
 
     # ---- the ledger --------------------------------------------------------------------------------------------------
 
@@ -306,9 +346,11 @@ class PostgresIngestRows:
 
     async def page(self, org_id: str, connector_id: str, entity: str, after: str | None, limit: int) -> Page[LedgerRow]:
         org = _scope(org_id, connector_id)
+        # One kind, written as a range of (entity, id): only the walk index gives that order. With "entity = $3 ORDER BY id"
+        # the primary key gives it too, and a planner with old statistics then reads the other sources' rows to get there.
         rows = await self._own(lambda t: t.fetch(f"""/* pipeshub:ingest.page */ {_SELECT_LEDGER}
-            WHERE org_id = $1 AND connector_id = $2 AND entity = $3 AND id > $4 ORDER BY id LIMIT $5""",
-                                                 org, connector_id, entity, after or "", limit + 1))
+            WHERE org_id = $1 AND connector_id = $2 AND (entity, id) > ($3, $4) AND entity <= $3 ORDER BY entity, id LIMIT $5""",
+                                                 org, connector_id, entity, after or "", limit + 1), settings=_NO_SORT)
         found = tuple(_ledger(r) for r in rows[:limit])
         return Page(found, found[-1].id if len(rows) > limit else None)
 
@@ -553,4 +595,4 @@ class PostgresIngestRows:
 
     async def delete_source_page(self, org_id: str, connector_id: str, limit: int) -> int:
         org = _scope(org_id, connector_id)
-        return await self._own(lambda t: _delete_some(t, org, connector_id, limit), write=True)
+        return await self._own(lambda t: _delete_some(t, org, connector_id, limit), write=True, settings=_NO_SORT)
