@@ -202,8 +202,9 @@ What this does not cover:
   A removed account is closed in the graph as soon as the connectors service of this release hears of the removal.
 - Turning the sample accounts of a demo workspace on or off stores no entry.
 
-A move to PostgreSQL is refused while an organisation that had a custom source, or may have had one, has such an entry open (`open_account_changes` in the preflight):
-keep this release running on MongoDB for a few minutes and try again.
+A move to PostgreSQL waits until such an organisation (one that had a custom source, or may have had one) has no such entry open and every
+address its accounts gave up is noted (`open_account_changes` in the preflight, and once more before the switch). Keep this release
+running on MongoDB for up to an hour, or restart the application, and try again.
 
 ## Purging a source
 

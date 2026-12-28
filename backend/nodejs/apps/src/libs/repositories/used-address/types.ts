@@ -40,7 +40,7 @@ export interface UsedAddressRepository {
     orgId: string,
     holders: ReadonlyMap<string, string>,
   ): Promise<void>;
-  /** The addresses of accounts that do not exist any more become used ones. */
+  /** The addresses of accounts that do not exist any more, or have another one now, become used ones. */
   noteErased(orgId: string): Promise<void>;
 }
 

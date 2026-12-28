@@ -22,6 +22,7 @@ import { JobState } from './state';
 import { appClients, describeClients } from './fence';
 import { outboxTableId } from './mapping/content';
 import { BACK_WITHOUT_CLOSING } from '../../libs/repositories/user/push-hold';
+import { rowsNotNoted } from '../../libs/repositories/used-address/mongo';
 import { ACCOUNT_CHANGES } from '../../libs/utils/userActivities.utils';
 import { schemaRequirements } from '../../libs/repositories/doc-store';
 import { schemaProblems } from '../../libs/db/schema-assert';
@@ -41,8 +42,9 @@ export interface PreflightReport {
 }
 
 /**
- * How many account changes of an older release are open in organisations that had a custom source, or may have had one (`older-changes.service.ts`). The copy
- * would lose that they are: the person would keep, on PostgreSQL, what the sources gave them before.
+ * How many account changes of an older release are open in organisations that had a custom source, or may have had one: entries of the
+ * activity log (`older-changes.service.ts`), and addresses that an account gave up and nobody has noted, for which that release stores no
+ * entry (`UserRepository.settleOlderWrites`, `UsedAddressRepository.noteErased`). The copy keeps neither.
  */
 export async function openAccountChanges(apiDb: Db): Promise<number> {
   const orgs = await apiDb
@@ -50,15 +52,29 @@ export async function openAccountChanges(apiDb: Db): Promise<number> {
     .find({ hadCustomSource: { $ne: false } }, { projection: { _id: 1 } })
     .toArray();
   if (orgs.length === 0) return 0;
-  return apiDb.collection('userActivities').countDocuments({
-    orgId: { $in: orgs.map((o) => o._id) },
+  const ids = orgs.map((o) => o._id);
+  const moved = await apiDb.collection('users').countDocuments({
+    orgId: { $in: ids },
+    kind: { $ne: 'service' },
+    pushAddress: { $type: 'string' },
+    email: { $type: 'string' },
+    $expr: { $ne: [{ $toLower: '$pushAddress' }, { $toLower: '$email' }] },
+  });
+  const left = await rowsNotNoted(
+    apiDb.collection('usedAddresses'),
+    'users',
+    ids,
+  );
+  const entries = await apiDb.collection('userActivities').countDocuments({
+    orgId: { $in: ids },
     holdsDone: null,
     activityType: { $gte: ACCOUNT_CHANGES.first, $lte: ACCOUNT_CHANGES.last },
   });
+  return entries + moved + left.length;
 }
 
 export const OPEN_CHANGES =
-  'account changes of an older release have not been looked at yet. Keep this release running on MongoDB, with the connectors service, for a few minutes and try again';
+  'account changes of an older release have not been looked at yet. Keep this release running on MongoDB, with the connectors service, for up to an hour, or restart the application, and try again';
 
 /** Collections larger than this are sampled for the census. */
 const FULL_CENSUS_UP_TO = 200_000;

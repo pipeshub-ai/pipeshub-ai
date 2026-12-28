@@ -702,6 +702,18 @@ describe('Identity repositories against a real MongoDB', function () {
       expect(await used.usedAmong(o, [u.email, next])).to.deep.equal([u.email]);
     });
 
+    it('an address that is noted for an account with another one now is a used one after the pass, and one it still has is not', async () => {
+      const [o, other] = [org(), org()];
+      const [gave, keeps] = [mail('gave'), mail('keeps')];
+      const [a, b] = [await older.create(o, gave), await older.create(o, keeps)];
+      await used.noteHolders(o, new Map([[gave, a], [keeps, b]]));
+      await older.move(a, mail('taken'));
+      await used.noteErased(other);
+      expect(await UsedAddress.collection.countDocuments({ orgId: new mongoose.Types.ObjectId(o), accountId: { $exists: true } })).to.equal(2);
+      await used.noteErased(o);
+      expect(await used.usedAmong(o, [gave, keeps], undefined, new Map([[gave, a], [keeps, b]]))).to.deep.equal([gave]);
+    });
+
     it('an account switched on between read and write is not switched to a removed one, and is held at the next pass', async () => {
       const o = org();
       const id = await older.create(o, mail('back'), { isDeleted: true });
