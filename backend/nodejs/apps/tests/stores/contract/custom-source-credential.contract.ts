@@ -246,6 +246,19 @@ export function describeSourceCredentials(world: SourceWorld): void {
       expect((await call(org, 'POST')).status).to.equal(409);
     });
 
+    it('makes every push client of a deleted account forget it, one revoked earlier too', async () => {
+      const revoked = await newKey();
+      const current = await newKey();
+      const actsAs = (key: Key) =>
+        world.inOrg(org, async () => (await getOAuthAppRepository().findByClientId(key.clientId))?.tokenIdentityUserId ?? null);
+      // Until then the revoked one still tells whose account it was.
+      expect(await actsAs(revoked)).to.equal(revoked.account);
+
+      await deleteAccount(revoked.account);
+
+      expect([await actsAs(revoked), await actsAs(current)]).to.deep.equal([null, null]);
+    });
+
     it('leaves the old key dead when a new one cannot be given to the source', async () => {
       const first = await newKey();
       await deleteAccount(first.account);
