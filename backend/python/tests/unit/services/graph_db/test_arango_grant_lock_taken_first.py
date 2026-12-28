@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -21,7 +20,9 @@ from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.grant_locks import retried_work, work
 from app.services.graph_db.conditions import EQ, Cond
+from app.utils import store_deadline as store_deadline_module
 from app.utils.store_deadline import store_deadline
+from harness_core.testing.clock import ManualClock
 from tests.support.log_capture import logged_line
 
 HELD = Exception('Query failed (status=409): {"errorNum":1200,"errorMessage":"AQL: timeout waiting to lock key"}')
@@ -428,16 +429,27 @@ async def test_a_cancelled_move_of_a_knowledge_base_gives_its_locks_back(provide
     provider.http_client.abort_transaction.assert_awaited_once_with("t1")
 
 
-async def test_a_held_connector_is_waited_for_no_longer_than_the_caller_has(provider: ArangoHTTPProvider) -> None:
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The clock of the wait and of the deadline: only a sleep moves it."""
+    clock = ManualClock()
+    for user in (module, store_deadline_module):
+        monkeypatch.setattr(user, "time", clock)
+    return clock
+
+
+async def test_a_held_connector_is_waited_for_no_longer_than_the_caller_has(
+    provider: ArangoHTTPProvider, clock: ManualClock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock(side_effect=clock.advance))
     provider.http_client.execute_aql = AsyncMock(side_effect=HELD)
     provider.http_client.begin_transaction = AsyncMock(return_value="t")
-    began = time.monotonic()
-    with store_deadline(began + 0.05), pytest.raises(Exception, match="1200"):
+    with store_deadline(15), pytest.raises(Exception, match="1200"):
         await provider.update_nodes_if("apps", {"kb": {"status": "DELETING"}}, [Cond("status", EQ, "IDLE")])
-    assert time.monotonic() - began < 5
+    assert 10 < clock.monotonic() < 20 < module._REQUEST_LOCK_WAIT_SECONDS
 
 
-async def test_a_transaction_waits_for_its_collections_no_longer_than_the_caller_has() -> None:
+async def test_a_transaction_waits_for_its_collections_no_longer_than_the_caller_has(clock: ManualClock) -> None:
     client = ArangoHTTPClient(base_url="http://localhost:8529", username="root", password="x", database="db", logger=MagicMock())
     response = MagicMock(status=201, json=AsyncMock(return_value={"result": {"id": "t"}}))
     session = MagicMock()
@@ -445,6 +457,6 @@ async def test_a_transaction_waits_for_its_collections_no_longer_than_the_caller
     client._get_session = AsyncMock(return_value=session)
     await client.begin_transaction([], ["apps"])
     assert "lockTimeout" not in session.post.call_args.kwargs["json"]
-    with store_deadline(time.monotonic() + 7):
+    with store_deadline(clock.monotonic() + 7):
         await client.begin_transaction([], ["apps"])
-    assert 6 < session.post.call_args.kwargs["json"]["lockTimeout"] <= 7
+    assert session.post.call_args.kwargs["json"]["lockTimeout"] == 7
