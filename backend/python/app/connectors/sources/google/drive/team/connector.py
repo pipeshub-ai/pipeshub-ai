@@ -3090,6 +3090,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         tracked_folder_ids: Optional[set],
         changes_ids: set,
         drive_data_source: GoogleDriveDataSource,
+        drive_reader: str | None = None,
     ) -> List[dict]:
         """
         Resolve one changed item against the folder scope, returning the metadata to sync.
@@ -3107,6 +3108,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # where it lives; a real move out shows its new parent in the owner's feed.
             if file_metadata.get("parents"):
                 await self._delete_on_scope_exit(file_id, file_name, tracked_folder_ids)
+                if drive_reader:  # the shared drive's own feed, as read by this person
+                    await self._settle_unfiled_outside_selection(file_metadata, drive_reader, drive_data_source)
             return []
 
         items = [file_metadata]
@@ -7197,6 +7200,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                                 tracked_folder_ids,
                                                 changes_ids,
                                                 user_drive_data_source,
+                                                drive_reader=user.email.lower(),
                                             ))
 
                                     # Process files using common helper method (only if there are files)

@@ -2689,6 +2689,32 @@ class GoogleDriveWorkspacePermissionsMixin:
             return False
         return True
 
+    async def _settle_unfiled_outside_selection(
+        self, metadata: dict, reader: str, source: GoogleDriveDataSource
+    ) -> None:
+        """An item somebody's removal took out of its stored folder (`_forget_place_the_reporter_contradicts`), now shown
+        outside the selected folders. No folder is stored to tell that it left them, so its removal here is settled as
+        for an item still to be filed: at once when this reader is asked for folders, else at the end of a run."""
+        if await self._copies_no_source_access():
+            return
+        drive_id = metadata.get("driveId")
+        record = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=metadata["id"], raise_on_error=True
+        )
+        if (
+            record is None or in_connector_trash(record) or record.parent_external_record_id
+            or record.external_record_group_id != drive_id
+            or await self.data_entities_processor.inheritance_when_unreadable(
+                CollectionNames.RECORDS.value, record.id, raise_on_error=True, written_back=False
+            )  # filed at the drive's root
+        ):
+            return
+        if not (
+            reader in await self._who_is_shown_folders(drive_id)
+            and await self._place_as_manager(record, drive_id, reader, source)
+        ):
+            await self._owe_place(record.external_record_id, drive_id, [])
+
     async def _is_below_a_selected_folder(
         self, folder_id: str, drive_id: str, source: GoogleDriveDataSource
     ) -> bool | None:
