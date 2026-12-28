@@ -16,7 +16,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.modules.parsers.code_parser.models import SINGLETON_MIXIN, STATIC, PendingEdgeFact, Relation
+from app.modules.parsers.code_parser.models import (
+    SINGLETON_MIXIN,
+    STATIC,
+    PendingEdgeFact,
+    Relation,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -142,14 +147,14 @@ def _walk(node: Node) -> list[Node]:
 
 # One file's bound names per scope, held with the source they were read from (compared by identity, so a reused
 # id() never serves another file's names). Replaced as a whole, so a parse in another thread never sees it half-built.
-_bound_cache: tuple[bytes, dict[tuple[int, int], frozenset[str]]] | None = None
+# A one-slot list, so the entry is swapped without a `global` rebinding.
+_bound_cache: list[tuple[bytes, dict[tuple[int, int], frozenset[str]]] | None] = [None]
 
 
 def _bound_in(scope: Node, src: bytes) -> frozenset[str]:
-    global _bound_cache
-    entry = _bound_cache
+    entry = _bound_cache[0]
     if entry is None or entry[0] is not src:
-        entry = _bound_cache = (src, {})
+        entry = _bound_cache[0] = (src, {})
     key = (scope.start_byte, scope.end_byte)
     found = entry[1].get(key)
     if found is None:

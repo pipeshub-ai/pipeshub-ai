@@ -9,7 +9,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.modules.parsers.code_parser.languages import c_family, csharp, kotlin, php, ruby, rust
+from app.modules.parsers.code_parser.languages import (
+    c_family,
+    csharp,
+    kotlin,
+    php,
+    ruby,
+    rust,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable

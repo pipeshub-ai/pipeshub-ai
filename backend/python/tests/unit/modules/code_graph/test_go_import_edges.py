@@ -4,7 +4,7 @@ import pytest
 
 from app.config.constants.arangodb import RecordRelations
 from app.modules.code_graph import deleted_files
-from app.modules.code_graph.edge_builder import build_code_graph_edges
+from app.modules.code_graph.edge_builder import EdgeBuildResult, build_code_graph_edges
 
 from .conftest import GROUP_ID, ORG_ID
 from .test_import_binding import _targets
@@ -12,27 +12,27 @@ from .test_import_binding import _targets
 IMPORTS_FROM = RecordRelations.IMPORTS_FROM.value
 
 
-async def _full(graph):
+async def _full(graph) -> EdgeBuildResult:
     return await build_code_graph_edges(graph_provider=graph, facts_source=graph, org_id=ORG_ID, record_group_id=GROUP_ID)
 
 
-async def _incremental(graph, touched, deleted=frozenset()):
+async def _incremental(graph, touched, deleted=frozenset()) -> EdgeBuildResult:
     return await build_code_graph_edges(graph_provider=graph, facts_source=graph, org_id=ORG_ID, record_group_id=GROUP_ID,
                                         touched_record_ids=set(touched), deleted_names=set(deleted))
 
 
-def _edges(graph):
+def _edges(graph) -> set[tuple[str, str, str]]:
     return {(e["_from"], e["_to"], e["relationshipType"]) for e in graph.code_edges()}
 
 
-async def _world(graph, index_file, files):
+async def _world(graph, index_file, files) -> None:
     graph.code_files["gomod"] = "go.mod"
     for record_id, (path, src) in files.items():
         await index_file(record_id, path, src, "go")
     await _full(graph)
 
 
-async def _same_as_full(graph):
+async def _same_as_full(graph) -> None:
     incremental = _edges(graph)
     await _full(graph)
     assert incremental == _edges(graph)
