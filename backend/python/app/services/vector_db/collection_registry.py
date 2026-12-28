@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.core.org_context import for_org, spawn_detached, spawn_in_request
+from app.services.vector_db.pgvector.scope import ambient_org
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_epoch import Fence
@@ -114,6 +115,12 @@ def sets_ollama_dimension(config: dict[str, Any]) -> bool:
     until an explicit rebuild (``CollectionRegistry.resolve_embedding_config``); no other model needs that.
     """
     return config.get("provider") == "ollama" and (config.get("configuration") or {}).get("dimensions") not in (None, "", 0)
+
+
+def width_scope(vector_db_service: IVectorDBService) -> str | None:
+    """The org whose width a collection read reports, for a provider with one embedding space per org; None elsewhere."""
+    capabilities = vector_db_service.get_capabilities()
+    return ambient_org() if getattr(capabilities, "spaces_per_org", False) is True else None
 
 
 @dataclass(frozen=True)
@@ -347,7 +354,8 @@ class CollectionRegistry:
         # no other reason to know what the provider supports.
         self._max_collections_advisory = max_collections_advisory
         self._existence = _ExistenceCache()
-        self._resolved_dimension: tuple[float, int | None] | None = None
+        # Per org where each org has its own embedding space, else under None (see width_scope).
+        self._resolved_dimensions: dict[str | None, tuple[float, int | None]] = {}
         # One slow-path run per collection and width at a time (see ensure_collection), and the refreshes kept running behind
         # the callers that were served from an expired entry.
         self._flights: dict[tuple[str, int, str | None, str | None, int], asyncio.Future[str]] = {}
@@ -426,48 +434,57 @@ class CollectionRegistry:
         Memoised for a short time so a search does not read every collection;
         a rebuild in this process clears it, and one in another process is seen
         within ``_RESOLVED_DIMENSION_TTL`` seconds. A collection whose info
-        cannot be read is skipped with a warning while another one is readable (it does
+        cannot be read is logged and skipped while another one is readable (it does
         not decide the width, and a later write to it still meets the dimension guard);
         when none is readable the read error is raised, never the configured width. Two readable
         collections that disagree raise.
         """
-        cached = self._resolved_dimension
-        now = time.monotonic()
-        if cached is not None and now - cached[0] < _RESOLVED_DIMENSION_TTL:
-            return cached[1]
+        org = width_scope(self._vector_db_service)
+        while True:
+            # A rebuild in this process replaces the dict, so a scan it overtook is neither returned nor kept.
+            resolutions = self._resolved_dimensions
+            now = time.monotonic()
+            cached = resolutions.get(org)
+            if cached is not None and now - cached[0] < _RESOLVED_DIMENSION_TTL:
+                return cached[1]
+            try:
+                resolved = await self._scan_records_dimension()
+            except Exception:
+                if resolutions is self._resolved_dimensions:
+                    raise
+                continue
+            if resolutions is self._resolved_dimensions:
+                for key in [k for k, (at, _) in resolutions.items() if now - at >= _RESOLVED_DIMENSION_TTL]:
+                    del resolutions[key]
+                resolutions[org] = (now, resolved)
+                return resolved
+
+    async def _scan_records_dimension(self) -> int | None:
         managed = await self.list_managed_collections(fresh=True, strict=True)
         dimensions: set[int] = set()
-        unreadable: list[str] = []
-        last_error: Exception | None = None
+        unreadable: list[tuple[str, Exception]] = []
         for entry in managed:
             if entry.collection_type != CollectionType.RECORDS.value:
                 continue
             try:
                 dimension = await self._existing_dimension(entry.name)
             except Exception as exc:  # One unreadable collection must not block the others
-                self._logger.warning(
-                    "Could not read the dimension of collection '%s' (%s); "
-                    "it is left out of the Ollama dimension resolution while another one is readable",
-                    entry.name,
-                    type(exc).__name__,
-                )
-                unreadable.append(entry.name)
-                last_error = exc
+                unreadable.append((entry.name, exc))
                 continue
             if dimension is not None:
                 dimensions.add(dimension)
         if unreadable and not dimensions:
             # Nothing readable to follow: the configured width could contradict the
             # unreadable collections, so do not guess (and do not memoise the guess).
-            raise last_error
+            raise unreadable[-1][1]
+        for name, exc in unreadable:
+            log_failure(self._logger, "collection.dimension.read_failed", exc, include_error_text=False, collection=name)
         if len(dimensions) > 1:
             raise VectorStoreError(
                 "Existing Ollama collections have different dimensions; "
                 "complete an explicit embedding rebuild before continuing."
             )
-        resolved = next(iter(dimensions), None)
-        self._resolved_dimension = (now, resolved)
-        return resolved
+        return next(iter(dimensions), None)
 
     async def list_managed_collections(
         self, *, fresh: bool = False, strict: bool = False
@@ -1492,7 +1509,7 @@ class CollectionRegistry:
         ``embedding_model`` is the model the rebuilt collections are for, recorded on each of them: the outgoing
         model would refuse every search and write of the new one. None records no model, which the first write names.
         """
-        self._resolved_dimension = None
+        self._resolved_dimensions = {}
         await self.drop_memory_collections()
         managed = await self.list_managed_collections(fresh=True, strict=True)
         recreated: list[str] = []
@@ -1532,7 +1549,7 @@ class CollectionRegistry:
             # Marked only once the manifest holds it, as in ensure_collection.
             self._existence.mark(entry.name, dimension=records_dimension, embedding_model=embedding_model)
             recreated.append(entry.name)
-        self._resolved_dimension = None
+        self._resolved_dimensions = {}
         return recreated
 
 

@@ -4627,6 +4627,9 @@ class RetrievalService:
         attempt_timeout, deadline = self._query_embed_bounds()
         # Read with it: the config the vectors below come from, the key they are cached under.
         config_hash = getattr(self, "_cached_embedding_config_hash", None)
+        # A rebuild changes an Ollama client's width under the same settings; the old width's vectors must not answer for it.
+        if config_hash is not None and (width := getattr(self, "_cached_embedding_dimensions", None)) is not None:
+            config_hash = f"{config_hash}:{width}"
 
         sparse_embedder = await self._ensure_sparse_embedder()
 

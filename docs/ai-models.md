@@ -141,8 +141,10 @@ entity index also keeps its current width.
 Embedding clients cached before a rebuild are replaced without a restart: the
 indexing and query services compare the width of the existing records
 collections (re-read at most every 30 seconds) with the one their client was
-built with. Keep indexing and queries stopped during the migration anyway, so no
-document is written while the collections are being recreated. All record
+built with, and entity stores do the same with the entity index. Keep indexing
+and queries stopped during the migration, so no document is written while the
+collections are being recreated, and for at least 30 seconds after it: until
+then another process can still embed at the old width. All record
 collections must agree on their dimension; conflicting widths require
 completing the migration before indexing or querying can resume. A collection
 whose width cannot be read is left out of that comparison while another one is

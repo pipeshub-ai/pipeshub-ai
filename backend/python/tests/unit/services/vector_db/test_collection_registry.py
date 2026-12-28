@@ -209,8 +209,38 @@ class TestOllamaUpgradeDimensions:
 
         registry._vector_db_service.get_collection_info = AsyncMock(side_effect=info)
         config = {"provider": "ollama", "configuration": {"dimensions": 512}}
-        effective = await registry.resolve_embedding_config(config)
+        with patch("app.services.vector_db.collection_registry.log_failure") as log:
+            effective = await registry.resolve_embedding_config(config)
         assert effective["configuration"]["dimensions"] == 768
+        log.assert_called_once()
+        assert log.call_args.kwargs == {"include_error_text": False, "collection": "records_b"}
+
+    async def test_a_scan_overtaken_by_a_rebuild_is_not_used(self) -> None:
+        registry = _make_registry()
+        widths = [768]
+
+        async def scan() -> int:
+            width = widths[0]
+            if width == 768:  # a rebuild finishes while this read is in flight
+                widths[0] = 512
+                registry._resolved_dimensions = {}
+            return width
+
+        registry._scan_records_dimension = scan
+        assert await registry._existing_records_dimension() == 512
+        assert await registry._existing_records_dimension() == 512
+
+    async def test_the_width_of_one_org_space_does_not_answer_for_another(self, monkeypatch) -> None:
+        registry = _make_registry()
+        registry._vector_db_service.get_capabilities = MagicMock(return_value=MagicMock(spaces_per_org=True))
+        org = [None]
+        monkeypatch.setattr("app.services.vector_db.collection_registry.ambient_org", lambda: org[0])
+        widths = {None: None, "a": 768, "b": 512}
+        registry._scan_records_dimension = AsyncMock(side_effect=lambda: widths[org[0]])
+        for _ in range(2):
+            for org[0], width in widths.items():
+                assert await registry._existing_records_dimension() == width
+        assert registry._scan_records_dimension.await_count == 3  # one read per org
 
     async def test_rebuild_requests_the_configured_width(self) -> None:
         registry = _make_registry(_make_vdb(exists=True, dimension=768))
