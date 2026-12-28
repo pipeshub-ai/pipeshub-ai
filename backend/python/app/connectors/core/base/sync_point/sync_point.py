@@ -1,6 +1,6 @@
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
@@ -150,13 +150,12 @@ class SyncPoint(ISyncPoint):
         return decrypted_data
 
     @contextlib.asynccontextmanager
-    async def _writing(self, *, unless_synced: bool) -> AsyncIterator[TransactionStore]:
+    async def _writing(self, *, unless_synced: bool, explicit: bool = False) -> AsyncIterator[TransactionStore]:
         """The transaction of one write. With ``unless_synced`` a re-index's write is refused like its other writes once a
         sync has run (``unless_synced_since``): for what a later run acts on, which the re-index read before that sync did.
-        The check comes first and locks the app until the block ends, so no sync starts before what is written in it has
-        landed: a compare-and-set commits on its own."""
+        The check comes first and locks the app until the block ends, so no sync starts before what is written has landed."""
         stamp = current_reindex_stamp() if unless_synced else None
-        async with self.data_store_provider.transaction(**({"explicit": True} if stamp else {})) as tx_store:
+        async with self.data_store_provider.transaction(**({"explicit": True} if stamp or explicit else {})) as tx_store:
             if stamp:
                 await stamp.check(tx_store)
             yield tx_store
@@ -216,22 +215,38 @@ class SyncPoint(ISyncPoint):
             progress.touch()
         return result
 
-    async def update_sync_point_if(self, sync_point_key: str, expected: dict[str, Any], sync_point_data: dict[str, Any], *, unless_synced: bool = False) -> bool:
+    async def rewrite_sync_point(
+        self, sync_point_key: str, change: Callable[[dict[str, Any]], dict[str, Any]], *, unless_synced: bool = False,
+    ) -> dict[str, Any]:
+        """Write what ``change`` makes of the stored point (``{}``: there is none), and return it. One transaction, whose
+        first write locks the point, so two writers, of two processes too, each see what the other wrote. The caller
+        retries a write conflict (``retry_on_deadlock``). Like ``update_sync_point_if``, not for a point that holds a
+        listing judgement; nothing is encrypted."""
+        key = self._get_full_sync_point_key(sync_point_key)
+        point = {"orgId": self.org_id, "connectorId": self.connector_id, "syncPointKey": key,
+                 "syncDataPointType": self.sync_data_point_type.value}
+        async with self._writing(unless_synced=unless_synced, explicit=True) as tx_store:
+            await tx_store.update_sync_point(key, dict(point))
+            data = change(await tx_store.get_sync_point(key, raise_on_error=True) or {})
+            await tx_store.update_sync_point(key, {**point, **data})
+        return data
+
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict[str, Any], sync_point_data: dict[str, Any]) -> bool:
         """Compare-and-set: write ``sync_point_data`` only if every ``expected`` field of the stored point still holds
         its value (``None`` matches a missing field). False when it does not, or the point does not exist yet (create it
         with ``create_sync_point_if_absent`` first). A ``None`` in the data removes that field."""
         # This path does not go through ``create_sync_point``, so it skips that method's ``settle_listings(hold=True)``.
-        # That is harmless for a point that moves no run past a listing (the GitLab deleted-item check's state, the checks
-        # Drive owes): nothing here is a listing to settle. Do not use it for a point that does.
+        # That is harmless for the point it exists for (the GitLab deleted-item check's state), which holds no listing
+        # judgement: nothing here is a listing to settle. Do not use it for a point that does.
         full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
-        async with self._writing(unless_synced=unless_synced) as tx_store:
+        async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.update_sync_point_if(full_sync_point_key, expected, sync_point_data)
 
-    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict[str, Any], *, unless_synced: bool = False) -> bool:
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict[str, Any]) -> bool:
         """Create the point only when there is none; True for the one caller that created it. Like
         ``update_sync_point_if``, not for a point that holds a listing judgement."""
         full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
-        async with self._writing(unless_synced=unless_synced) as tx_store:
+        async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.create_sync_point_if_absent(full_sync_point_key, {
                 "orgId": self.org_id, "connectorId": self.connector_id, "syncPointKey": full_sync_point_key,
                 "syncDataPointType": self.sync_data_point_type.value, **sync_point_data})
