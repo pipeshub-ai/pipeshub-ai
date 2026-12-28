@@ -1371,7 +1371,18 @@ class GoogleDriveWorkspacePermissionsMixin:
         entry = f"{file_id}:{(reader_email or '').lower()}{':moved' if changed_drive else ''}"  # Drive ids never contain ":"
         await self._change_owed_checks(owed={entry})
 
-    async def _change_owed_checks(self, *, owed: set[str] | None = None, answered: set[str] | None = None) -> None:
+    async def _owe_checks_of_refused_writes(self, file_ids: set[str]) -> None:
+        """A sync has run beside a re-index, so what the re-index read of these files is not written. That sync may not
+        have met them, and no feed may report them again: the next run asks Drive anew who can open them. A plain check:
+        it takes away only what Drive then denies, so nothing that sync stored rightly goes, and who can't be asked stays."""
+        try:
+            await self._change_owed_checks(owed={f"{file_id}:" for file_id in file_ids}, unless_synced=False)
+        except Exception as e:
+            self.logger.warning(f"No check could be noted for {len(file_ids)} item(s) of a re-index ({type(e).__name__})")
+
+    async def _change_owed_checks(
+        self, *, owed: set[str] | None = None, answered: set[str] | None = None, unless_synced: bool = True,
+    ) -> None:
         """Every write of the list, on what it holds now: a check that came to be owed meanwhile stays on it. None
         leaves it while no access is written: what was answered, or read, is then not in the stored grants."""
         if answered and await self._copies_no_source_access():
@@ -1381,7 +1392,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             items = [str(x) for x in stored.get("items") or []]
             if (left := sorted({*items, *(owed or ())} - (answered or set()))) != items:
                 await self.drive_delta_sync_point.update_sync_point(
-                    HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left, "keepOnFullSync": True}, unless_synced=True
+                    HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left, "keepOnFullSync": True}, unless_synced=unless_synced
                 )
             self._owed_after_move = {x for x in left if x.endswith(":moved")}
 

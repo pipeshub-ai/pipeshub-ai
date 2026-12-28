@@ -7674,6 +7674,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
         notes = _reindex_notes.set(_ItemNotes())
+        unwritten: set[str] = set()  # the files read here whose writes a refusal leaves out
         try:
             self._notes.access_written = not await self._copies_no_source_access()
             # Folder sharing may have changed since an earlier call cached it.
@@ -7704,6 +7705,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 non_updated_records = []
                 unreadable: list[Record] = []
                 for record in records:
+                    unwritten = {*(r.external_record_id for r, _ in updated_records), record.external_record_id}
                     try:
                         updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
                         if updated_record_data:
@@ -7729,6 +7731,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                 # Update DB only for records that changed at source
                 if updated_records:
+                    unwritten = {r.external_record_id for r, _ in updated_records}
                     await self._store_new_records(updated_records)
                     self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
@@ -7736,6 +7739,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
                 self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
+        except ReindexSuperseded:
+            await self._owe_checks_of_refused_writes(unwritten)
+            raise
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
             raise
