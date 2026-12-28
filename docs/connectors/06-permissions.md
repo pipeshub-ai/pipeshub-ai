@@ -154,8 +154,8 @@ A record with `parent_external_record_id` inherits from its parent record, so at
 **A record made again.** Before the processor creates records, it calls the store's `delete_access_edges_of_missing_records` in the transaction that creates them, then writes them and their access.
 
 - **Which keys:** those the slice read as not stored, in one call. A record that is deleted after that read gets a call of its own before it is written.
-- **What goes:** the grants into the record, and its `inheritPermissions` and `belongsTo` edges.
-- **What stays:** every edge of a record that is stored, also in the trash or as a placeholder, and the link of a child to a parent that is made again.
+- **What goes:** the `permission`, `inheritPermissions` and `belongsTo` edges at either end of the missing record. A child that inherited from it inherits again once the child is written again, as after any delete.
+- **What stays:** every edge of a record that is stored, also in the trash or as a placeholder.
 - **When it fails:** the error is raised and the transaction is undone, so no record is stored without its clean start.
 - **Limit:** a record deleted while a sync is updating it, or a grant written while its record is deleted, is put right by the next full sync.
 
