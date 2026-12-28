@@ -2768,6 +2768,15 @@
           "noManualWork": "不再需要手動邀請和移除使用者"
         }
       },
+      "webhooks": {
+        "heading": "Webhook 功能僅在企業版中提供",
+        "message": "在工作區事件發生時，將其即時傳送到您自己的系統。",
+        "benefits": {
+          "endpoints": "將事件傳送到任何 HTTPS 端點",
+          "events": "為每個 Webhook 選擇要接收的事件",
+          "delivery": "負載附有簽章，支援重試和傳送記錄"
+        }
+      },
       "auditLogs": {
         "heading": "稽核記錄功能僅在企業版中提供",
         "message": "查看工作區中誰在何時做了什麼。",
@@ -2921,6 +2930,10 @@
           "scim": {
             "name": "SCIM 佈建",
             "description": "透過 Okta 或 Microsoft Entra ID 自動佈建和取消佈建使用者。"
+          },
+          "webhooks": {
+            "name": "Webhook",
+            "description": "在工作區事件發生時，將其即時傳送到您自己的系統。"
           },
           "collaborativeChat": {
             "name": "協作聊天",
@@ -3841,6 +3854,7 @@
         "users": "使用者",
         "groups": "群組",
         "scim": "SCIM",
+        "webhooks": "Webhook",
         "auditLogs": "稽核記錄",
         "usage": "用量和帳單",
         "teams": "團隊",

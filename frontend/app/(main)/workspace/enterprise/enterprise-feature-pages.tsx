@@ -55,6 +55,19 @@ export const ENTERPRISE_FEATURES = {
       'workspace.enterprise.scim.benefits.noManualWork',
     ],
   },
+  webhooks: {
+    section: 'overview',
+    icon: 'webhook',
+    route: '/workspace/enterprise/webhooks',
+    labelKey: 'workspace.sidebar.nav.webhooks',
+    headingKey: 'workspace.enterprise.webhooks.heading',
+    messageKey: 'workspace.enterprise.webhooks.message',
+    benefitKeys: [
+      'workspace.enterprise.webhooks.benefits.endpoints',
+      'workspace.enterprise.webhooks.benefits.events',
+      'workspace.enterprise.webhooks.benefits.delivery',
+    ],
+  },
   // One page for the Enterprise usage, credits, billing and credit settings pages.
   usage: {
     section: 'usageAndCredits',
@@ -142,6 +155,10 @@ export function TenantsPlaceholderPage() {
 
 export function ScimPlaceholderPage() {
   return <EnterpriseFeaturePage feature="scim" />;
+}
+
+export function WebhooksPlaceholderPage() {
+  return <EnterpriseFeaturePage feature="webhooks" />;
 }
 
 export function UsagePlaceholderPage() {

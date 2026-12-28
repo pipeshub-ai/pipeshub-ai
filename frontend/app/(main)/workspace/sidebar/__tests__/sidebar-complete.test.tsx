@@ -97,7 +97,7 @@ const FLAGGED = {
 
 const ADMIN_WORKSPACE = [
   '/workspace/general', '/workspace/labs', '/workspace/users', '/workspace/teams',
-  '/workspace/groups', '/workspace/tenants', '/workspace/enterprise/scim',
+  '/workspace/groups', '/workspace/tenants', '/workspace/enterprise/scim', '/workspace/enterprise/webhooks',
   '/workspace/ai-models', ...FLAGGED.ai, '/workspace/prompts', '/workspace/web-search',
   '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots',
   '/workspace/authentication', '/workspace/service-accounts', '/workspace/mcp-access',

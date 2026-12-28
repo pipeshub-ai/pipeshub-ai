@@ -2927,6 +2927,15 @@
           "noManualWork": "Žádné ruční zvaní a odebírání uživatelů"
         }
       },
+      "webhooks": {
+        "heading": "Webhooky jsou k dispozici v edici Enterprise",
+        "message": "Posílejte události z pracovního prostoru do vlastních systémů hned, jak nastanou.",
+        "benefits": {
+          "endpoints": "Události na libovolný koncový bod HTTPS",
+          "events": "U každého webhooku vyberete, které události dostává",
+          "delivery": "Podepsaná data, opakované pokusy a záznam doručení"
+        }
+      },
       "auditLogs": {
         "heading": "Protokoly auditu jsou k dispozici v edici Enterprise",
         "message": "Podívejte se, kdo co ve vašem pracovním prostoru udělal a kdy.",
@@ -3080,6 +3089,10 @@
           "scim": {
             "name": "Zřizování SCIM",
             "description": "Automatické zřizování a rušení uživatelů z Okta nebo Microsoft Entra ID."
+          },
+          "webhooks": {
+            "name": "Webhooky",
+            "description": "Posílejte události z pracovního prostoru do vlastních systémů hned, jak nastanou."
           },
           "collaborativeChat": {
             "name": "Společný chat",
@@ -4011,6 +4024,7 @@
         "users": "Uživatelé",
         "groups": "Skupiny",
         "scim": "SCIM",
+        "webhooks": "Webhooky",
         "auditLogs": "Protokoly auditu",
         "usage": "Využití a fakturace",
         "teams": "Týmy",

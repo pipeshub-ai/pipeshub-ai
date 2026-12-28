@@ -2768,6 +2768,15 @@
           "noManualWork": "더 이상 사용자를 직접 초대하거나 제거하지 않아도 됩니다"
         }
       },
+      "webhooks": {
+        "heading": "웹훅은 Enterprise Edition에서 사용할 수 있습니다",
+        "message": "워크스페이스 이벤트가 발생하는 즉시 자체 시스템으로 보냅니다.",
+        "benefits": {
+          "endpoints": "모든 HTTPS 엔드포인트로 이벤트 전송",
+          "events": "웹훅마다 받을 이벤트 선택",
+          "delivery": "서명된 페이로드, 재시도 및 전송 기록 제공"
+        }
+      },
       "auditLogs": {
         "heading": "감사 로그는 Enterprise Edition에서 사용할 수 있습니다",
         "message": "워크스페이스에서 누가 언제 무엇을 했는지 확인하세요.",
@@ -2921,6 +2930,10 @@
           "scim": {
             "name": "SCIM 프로비저닝",
             "description": "Okta 또는 Microsoft Entra ID에서 사용자 프로비저닝과 해제를 자동화합니다."
+          },
+          "webhooks": {
+            "name": "웹훅",
+            "description": "워크스페이스 이벤트가 발생하는 즉시 자체 시스템으로 보냅니다."
           },
           "collaborativeChat": {
             "name": "협업 채팅",
@@ -3841,6 +3854,7 @@
         "users": "사용자",
         "groups": "그룹",
         "scim": "SCIM",
+        "webhooks": "웹훅",
         "auditLogs": "감사 로그",
         "usage": "사용량 및 결제",
         "teams": "팀",

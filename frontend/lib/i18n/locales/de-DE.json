@@ -2781,6 +2781,15 @@
           "noManualWork": "Kein manuelles Einladen und Entfernen von Benutzern mehr"
         }
       },
+      "webhooks": {
+        "heading": "Webhooks sind in der Enterprise Edition verfügbar",
+        "message": "Senden Sie Ereignisse aus Ihrem Workspace in Echtzeit an Ihre eigenen Systeme.",
+        "benefits": {
+          "endpoints": "Ereignisse an jeden HTTPS-Endpunkt senden",
+          "events": "Für jeden Webhook festlegen, welche Ereignisse er erhält",
+          "delivery": "Signierte Payloads, mit Wiederholungen und Zustellprotokoll"
+        }
+      },
       "auditLogs": {
         "heading": "Audit-Protokolle sind in der Enterprise Edition verfügbar",
         "message": "Sehen Sie, wer in Ihrem Workspace was getan hat und wann.",
@@ -2934,6 +2943,10 @@
           "scim": {
             "name": "SCIM-Bereitstellung",
             "description": "Benutzer automatisch aus Okta oder Microsoft Entra ID provisionieren und deprovisionieren."
+          },
+          "webhooks": {
+            "name": "Webhooks",
+            "description": "Senden Sie Ereignisse aus Ihrem Workspace in Echtzeit an Ihre eigenen Systeme."
           },
           "collaborativeChat": {
             "name": "Gemeinsamer Chat",
@@ -3763,6 +3776,7 @@
         "users": "Benutzer",
         "groups": "Gruppen",
         "scim": "SCIM",
+        "webhooks": "Webhooks",
         "auditLogs": "Audit-Logs",
         "usage": "Nutzung & Abrechnung",
         "teams": "Teams",
