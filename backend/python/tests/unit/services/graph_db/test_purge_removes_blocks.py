@@ -118,3 +118,31 @@ class TestArango:
         args = provider._delete_blocks_where.await_args
         assert "FILTER r._key == block.recordId LIMIT 1 RETURN 1) == 0" in args.args[0]
         assert args.kwargs == {"raise_edge_errors": True}
+
+
+class TestPostgres:
+    async def test_a_run_for_one_org_reads_and_deletes_in_that_org_only(self) -> None:
+        """Every statement of an org-A run gets org A as $1, which binds each graph table it names, so org B's orphan blocks are never seen or deleted."""
+        from app.services.graph_db.postgres.codegraph import CodeGraphMixin
+
+        calls: list[tuple[str, tuple]] = []
+
+        class Tx:
+            async def fetch(self, sql: str, *args: object) -> list[dict]:
+                calls.append((sql, args))
+                return [{"id": "b1", "rid": "gone"}] if "orphan_blocks_page" in sql else []
+
+            async def fetchval(self, sql: str, *args: object) -> int:
+                calls.append((sql, args))
+                return 1
+
+        async def q(fn: object, _txn: object, **_k: object) -> object:
+            return await fn(Tx())  # type: ignore[operator]
+
+        pg = CodeGraphMixin.__new__(CodeGraphMixin)
+        pg._q = q  # type: ignore[method-assign]
+        for dry_run in (True, False):
+            await pg.delete_orphan_blocks("org-A", after=None, limit=10, older_than_ms=0, dry_run=dry_run)
+        assert len(calls) == 6 and any("delete_orphan_blocks" in sql for sql, _ in calls)
+        for sql, args in calls:
+            assert args[0] == "org-A" and "$1" in sql, sql      # test_postgres_org_predicates checks each table binds $1

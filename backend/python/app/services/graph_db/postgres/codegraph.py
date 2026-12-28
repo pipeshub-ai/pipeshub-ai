@@ -332,13 +332,13 @@ CODE_FILE_SCOPE_FILL_SQL = """/* pipeshub:graph.backfill_code_file_scope_page */
 # ``NOT EXISTS`` a record with the id, in any state. One DELETE of edges: an edge with both ends in b (blocks of one file, a
 # self-loop) must not be the target of two sub-statements.
 DELETE_BLOCKS_FOR_RECORDS_SQL = """/* pipeshub:graph.delete_blocks_for_records */ WITH b AS (
-  SELECT id FROM graph.nodes n0 WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])),
+  SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])),
   de AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND ((e.from_coll = 'blocks' AND e.from_id IN (SELECT id FROM b))
          OR (e.to_coll = 'blocks' AND e.to_id IN (SELECT id FROM b))) RETURNING 1),
   d AS (DELETE FROM graph.nodes n USING b WHERE n.org_id = $1 AND n.coll = 'blocks' AND n.id = b.id RETURNING 1)
   SELECT count(*) FROM d"""
 DELETE_BLOCKS_OF_GONE_RECORDS_SQL = """/* pipeshub:graph.delete_blocks_for_records */ WITH b AS (
-  SELECT id FROM graph.nodes n0 WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])
+  SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])
     AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = n0.doc->>'recordId')),
   de AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND ((e.from_coll = 'blocks' AND e.from_id IN (SELECT id FROM b))
          OR (e.to_coll = 'blocks' AND e.to_id IN (SELECT id FROM b))) RETURNING 1),
@@ -351,11 +351,11 @@ ORPHAN_BLOCKS_PAGE_SQL = """/* pipeshub:graph.orphan_blocks_page */ SELECT id, d
 ORPHAN_BLOCKS_RECORDS_SQL = """/* pipeshub:graph.orphan_blocks_records */ SELECT id FROM graph.nodes
   WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])"""
 ORPHAN_BLOCKS_COUNT_SQL = """/* pipeshub:graph.orphan_blocks_count */ SELECT count(*) FROM (
-  SELECT id FROM graph.nodes n0 WHERE org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[])
+  SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[])
     AND doc->>'recordId' = ANY($3::text[]) AND coalesce((doc->>'updatedAtTimestamp')::bigint, 0) < $4
     AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = n0.doc->>'recordId')) s"""
 ORPHAN_BLOCKS_DELETE_SQL = """/* pipeshub:graph.delete_orphan_blocks */ WITH b AS (
-  SELECT id FROM graph.nodes n0 WHERE org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[])
+  SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[])
     AND doc->>'recordId' = ANY($3::text[]) AND coalesce((doc->>'updatedAtTimestamp')::bigint, 0) < $4
     AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = n0.doc->>'recordId')),
   de AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND ((e.from_coll = 'blocks' AND e.from_id IN (SELECT id FROM b))
