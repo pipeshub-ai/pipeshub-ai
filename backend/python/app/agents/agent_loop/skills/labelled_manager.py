@@ -115,10 +115,11 @@ class LabelledSkillManager:
     async def _unchanged(self, name: str, before: Skill) -> None:
         """After a file of ``before`` is read: refuses it when the skill was edited, or made again under its name, in
         between. The file can then be of a version neither read saw, whose sources nothing would name. What the skill
-        is by now isn't noted: the run was not given it."""
+        is by now is noted only with the file: a pin by version can serve another skill made again at that version."""
         after = await self._manager.activate_skill(name)
         if (after.metadata.created_at, after.metadata.version) != (before.metadata.created_at, before.metadata.version):
             raise RegistryError(skill_files_refusal_text(name, None))
+        await self._note(after)
 
     async def load_resource(self, name: str, path: str) -> str | bytes:
         before = await self.activate_skill(name)

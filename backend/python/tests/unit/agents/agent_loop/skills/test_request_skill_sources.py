@@ -7,7 +7,6 @@ import logging
 import threading
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
@@ -38,6 +37,7 @@ from app.agents.agent_loop.section_order import (
     given_part,
 )
 from app.agents.agent_loop.skills import provenance as provenance_module
+from app.agents.agent_loop.skills.bundle_source import PinnedSkills
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from app.agents.agent_loop.skills.graph_tracker import GraphUsageTracker
 from app.agents.agent_loop.skills.labelled_manager import (
@@ -49,6 +49,7 @@ from app.agents.agent_loop.skills.ledger_manager import (
     LedgerSkillManager,
     SkillOrigins,
 )
+from app.agents.agent_loop.skills.pinned_manager import PinnedSkillManager
 from app.agents.agent_loop.skills.provenance import (
     SHOWN_SKILLS_STATE,
     UNKNOWN_LABEL,
@@ -64,6 +65,7 @@ from app.harness.assembly.assembler import _ListedSkills
 from app.harness.labels import MAX_LABEL_SOURCES, SessionSourceLedger
 from app.harness.supply_chain.skills import with_imported_source
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
+from harness_core.skills import legacy_skill_pin_digest
 from harness_core.testing.contracts.durable_ports import journal_event
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
@@ -557,15 +559,38 @@ async def test_a_file_of_a_skill_nobody_changed_adds_nothing(durable: bool) -> N
 
 @pytest.mark.parametrize("read", ["one", "all"])
 @pytest.mark.parametrize("durable", [False, True])
-async def test_a_file_of_a_skill_nobody_changed_names_its_sources_with_one_note(read: str, durable: bool) -> None:
+async def test_a_file_of_a_skill_nobody_changed_names_its_sources_once(read: str, durable: bool) -> None:
     state, graph = {**_state(), SKILL_LABELS_STATE: []}, FakeGraphProvider()
     await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN, resources={"a.md": "text"})
     manager = (LabelledSkillManager if durable else RequestSkillManager)(_Files(GraphSkillStore(graph, ORG, "u1")), state, HELD)
-    with patch.object(manager, "_note", wraps=manager._note) as note:
-        _ = await (manager.load_resource(NAME, "a.md") if read == "one" else manager.get_resources(NAME))
-    assert note.await_count == 1
-    named = state[SKILL_LABELS_STATE][0]["label"]["sources"] if durable else [{"recordId": r} for r in answer_sources_read(state)["recordIds"]]
-    assert [s["recordId"] for s in named] == ["rec-1"]
+    _ = await (manager.load_resource(NAME, "a.md") if read == "one" else manager.get_resources(NAME))
+    labels = [entry["label"] for entry in state[SKILL_LABELS_STATE]] if durable else manager._named
+    assert [[s["recordId"] for s in label["sources"]] for label in labels] == [["rec-1"]]
+
+
+@pytest.mark.parametrize("read", ["one", "all"])
+@pytest.mark.parametrize("can_note", [True, False])
+async def test_a_pin_by_version_names_the_sources_of_the_skill_whose_files_it_gives(read: str, can_note: bool) -> None:
+    """Such a pin names no content: a skill made again at its version is served in the place of the one pinned."""
+    state, graph = {**_state(), **({SKILL_LABELS_STATE: []} if can_note else {})}, FakeGraphProvider()
+    by_hand = GraphSkillStore(graph, ORG, "u1")
+    await by_hand.create_skill(NAME, BY_HAND, resources={"a.md": "before"})
+    pins = PinnedSkills(graph, ORG, None, viewers=("u1",))  # type: ignore[arg-type]
+    pinned = PinnedSkillManager(_Manager(by_hand), pins, {NAME: legacy_skill_pin_digest(NAME, "1.0.0")})
+    await pinned.prime()
+    await by_hand.delete_skill(NAME)
+    await _run_store(graph, _state("rec-2")).create_skill(NAME, BY_A_RUN, resources={"a.md": "after"})
+    manager = LabelledSkillManager(pinned, state, HELD)  # type: ignore[arg-type]
+
+    async def given() -> str | bytes:
+        return await manager.load_resource(NAME, "a.md") if read == "one" else (await manager.get_resources(NAME))["a.md"]
+
+    if not can_note:
+        with pytest.raises(RegistryError, match="can't be used until"):
+            _ = await given()
+        return
+    assert await given() == "after"
+    assert [[s["recordId"] for s in entry["label"]["sources"]] for entry in state[SKILL_LABELS_STATE]] == [["rec-2"]]
 
 
 @pytest.mark.parametrize(("parts", "whole"), [
