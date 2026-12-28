@@ -187,15 +187,15 @@ jobs:
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 51 \
                 --expect-suite 'docstore-migrate: CLI end to end=51' ;;
             reverse)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 37 \
-                --expect-suite 'docstore-migrate: rollback and the reverse copy=37' ;;
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 41 \
+                --expect-suite 'docstore-migrate: rollback and the reverse copy=41' ;;
             switchover)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 59 \
-                --expect-suite 'docstore-migrate: offline and online switch-over=36' \
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 61 \
+                --expect-suite 'docstore-migrate: offline and online switch-over=38' \
                 --expect-suite 'docstore-migrate: follow, drain, reset and schema=23' ;;
             rest)
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" "$T/docstore-fence-junit.xml" "$T/mongo-fence-single-junit.xml" --allow "timing" --min-tests 100 \
-                --expect-suite 'docstore-migrate: identity collections=8' \
+                --expect-suite 'docstore-migrate: identity collections=9' \
                 --expect-suite 'docstore-migrate: organisations=1' \
                 --expect-suite 'docstore-migrate: bulk copy=3' \
                 --expect-suite 'docstore-migrate: conversation collections=6' \
@@ -215,7 +215,7 @@ jobs:
                 --expect-suite 'Mongo store fence deadline=2' \
                 --expect-suite 'store fence against PostgreSQL=15' \
                 --expect-suite 'Mongo store fence against a real MongoDB=18' \
-                --expect-suite 'docstore-migrate: pre-flight checks=16' \
+                --expect-suite 'docstore-migrate: pre-flight checks=19' \
                 --expect-suite 'docstore-migrate: command line gates=6' \
                 --expect-suite 'docstore-migrate: the application loses MongoDB writes at the switch=5' ;;
           esac
