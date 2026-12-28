@@ -488,6 +488,39 @@ class TestADeleteThatMayHaveRemovedSomething:
         svc.graph_provider.batch_upsert_nodes.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_delete_whose_pushed_files_are_in_use_leaves_the_consumer_and_goes_on_in_the_background(self, monkeypatch) -> None:
+        stubs = self._intents(monkeypatch, earlier=[None, {"connectorId": "c1"}, {"connectorId": "c1"}])
+        monkeypatch.setattr(f"{MODULE}._BUSY_DELETE_RETRY_SECONDS", (0.0, 0.0, 0.0))
+        svc = _service({"success": True})
+        svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "DELETING", "createdBy": "u1"})
+        removed = AsyncMock(side_effect=[event_service.MirrorBusy(), event_service.MirrorBusy(), True])
+
+        with patch(f"{MODULE}.get_coordinator", return_value=None), patch(f"{MODULE}.remove_mirror", removed), \
+                patch(f"{MODULE}.reindex_task_manager", MagicMock(cancel_by_prefix=AsyncMock())):
+            # The event is settled at once: tried without a wait, with the intent that lets the finisher complete it recorded.
+            assert await svc._handle_delete(
+                "localrepository", {"orgId": "o1", "connectorId": "c1", "connectorType": "Local Repository"},
+            ) is True
+            assert removed.await_args.kwargs == {"wait": 0, "raise_busy": True}
+            stubs["record_pending_storage_release"].assert_awaited_once()
+            svc.graph_provider.delete_connector_instance.assert_not_awaited()
+            await asyncio.gather(*event_service._storage_release_tasks)
+
+        assert removed.await_count == 3
+        svc.graph_provider.delete_connector_instance.assert_awaited_once()
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_busy_delete_that_was_finished_or_put_back_meanwhile_is_not_run_again(self, monkeypatch) -> None:
+        monkeypatch.setattr(f"{MODULE}._BUSY_DELETE_RETRY_SECONDS", (0.0,))
+        svc = _service({"success": True})
+        svc._delete_connector = AsyncMock()
+        for app in (None, {"id": "c1", "orgId": "o1", "status": None}):
+            svc.graph_provider.get_document = AsyncMock(return_value=app)
+            await svc._retry_busy_delete("localrepository", {"orgId": "o1", "connectorId": "c1"})
+        svc._delete_connector.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_connector_whose_pushed_files_went_is_not_put_back(self, monkeypatch) -> None:
         self._intents(monkeypatch, earlier=[None])
         monkeypatch.setattr(f"{MODULE}.connector_record_ids", AsyncMock(side_effect=ConnectionError("graph down")))

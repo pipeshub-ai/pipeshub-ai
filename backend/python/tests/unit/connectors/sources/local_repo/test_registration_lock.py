@@ -232,6 +232,16 @@ async def test_the_deletion_cleanup_gives_up_soon_and_leaves_the_files(repo, mon
     assert await cleanup.remove_mirror(config, logging.getLogger("t"), "org1", "u1", "c1") is True and not repo.dir.exists()
 
 
+async def test_the_deletion_event_does_not_wait_for_a_registration_and_is_told_it_is_busy(repo):
+    repo.save_meta(name="x", connectorId="c1")
+    config = SimpleNamespace(get_config=AsyncMock(return_value={"sync": {store.REPO_KEY: KEY}}))
+    ask = lambda: cleanup.remove_mirror(config, logging.getLogger("t"), "org1", "u1", "c1", wait=0, raise_busy=True)  # noqa: E731
+    with _held(_lock_file(repo)), pytest.raises(cleanup.MirrorBusy):
+        await asyncio.wait_for(ask(), 2)
+    assert repo.exists()
+    assert await ask() is True and not repo.dir.exists()
+
+
 async def test_taking_and_leaving_the_lock_leaves_no_descriptor_open(repo, tmp_path):
     for _ in range(3):
         async with store.registration_lock(repo.dir.parent, 1):

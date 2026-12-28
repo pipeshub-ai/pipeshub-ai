@@ -84055,7 +84055,7 @@ paths:
         - oauth2: [code:write]
       responses:
         '202':
-          description: Deletion started, or a repository registered under the key since the request arrived was left in place, or the deletion was already under way. In the last case this request removes nothing; if that deletion fails the connector and the files are kept, and the DELETE can be sent again.
+          description: Deletion started, or a repository registered under the key since the request arrived was left in place, or the deletion was already under way. In the last case this request removes nothing; if that deletion could not be started, the connector and the files are kept, and the DELETE can be sent again. A deletion that was started runs in the background: the files may be gone before the connector is, so a repeated DELETE can then answer 404.
         '401':
           description: Unauthorized
         '403':

@@ -92,7 +92,7 @@ from app.connectors.services.vector_cleanup_events import (
     build_gone_connector_cleanup_events,
     log_cleanup_publish_failure,
 )
-from app.connectors.sources.local_repo.cleanup import remove_mirror
+from app.connectors.sources.local_repo.cleanup import MirrorBusy, remove_mirror
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
 from app.connectors.sources.localKB.handlers.delete_lease import (
     finisher_holds,
@@ -334,6 +334,8 @@ _storage_release_tasks: set[asyncio.Task] = set()
 _LOCK_RELEASE_RETRIES = 4
 _LOCK_RELEASE_RETRY_DELAY = 0.1
 
+# How long after each other a delete whose pushed files another request held is tried again, outside the consumer's loop.
+_BUSY_DELETE_RETRY_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 # How long after each other a connector left DELETING without an intent has one recorded (``_record_owed_delete``).
 _OWED_DELETE_RETRY_SECONDS = (5.0, 30.0, 120.0, 600.0, 1800.0)
 
@@ -2176,6 +2178,38 @@ class EventService:
         return app, app is not None and await held_by_another_org(self.graph_provider, connector_id, app, org_id)
 
     async def _handle_delete(self, connector_name: str, payload: dict[str, Any]) -> bool:
+        """The deletion event. One whose pushed files another request holds is done here and goes on in the background: the
+        consumer's loop is every connector's, and a redelivery would hold its partition. The storage-release intent is
+        recorded by then, so the finisher completes the delete if this process does not."""
+        try:
+            return await self._delete_connector(connector_name, payload)
+        except MirrorBusy:
+            connector_id = str(payload["connectorId"])
+            self.logger.info("Connector delete goes on in the background: its pushed files are in use | connector=%s", connector_id)
+            task = spawn_in_request(self._retry_busy_delete(connector_name, payload), name=f"busy_delete_{connector_id}")
+            _storage_release_tasks.add(task)
+            task.add_done_callback(_storage_release_tasks.discard)
+            return True
+
+    async def _retry_busy_delete(self, connector_name: str, payload: dict[str, Any]) -> None:
+        """Run the delete again until its pushed files are free. Each try is what a redelivery would do; past the last one,
+        or after any other failure, the finisher has it."""
+        org_id, connector_id = str(payload["orgId"]), str(payload["connectorId"])
+        for delay in _BUSY_DELETE_RETRY_SECONDS:
+            await asyncio.sleep(delay)
+            try:
+                app, foreign = await self._app_to_delete(connector_id, org_id)
+                if app is None or foreign or app.get("status") != "DELETING":
+                    return
+                await self._delete_connector(connector_name, payload)
+                return
+            except MirrorBusy:
+                continue
+            except Exception as e:
+                self.logger.warning("Connector delete not retried yet | org=%s connector=%s error=%s", org_id, connector_id, type(e).__name__)
+        self.logger.warning("Connector delete left to the finisher | org=%s connector=%s", org_id, connector_id)
+
+    async def _delete_connector(self, connector_name: str, payload: dict[str, Any]) -> bool:
         """
         Handle the async connector deletion event.
 
@@ -2186,6 +2220,9 @@ class EventService:
            asked is told it was kept, so a redelivery must not delete it
         4. On failure once data may have gone, in this attempt or an earlier one: leave it DELETING and return False, so a
            redelivery finishes it
+
+        ``MirrorBusy``: another request holds a local repository's pushed files. The connector stays DELETING, with its
+        intents recorded.
         """
         org_id = payload.get("orgId")
         connector_id = payload.get("connectorId")
@@ -2300,7 +2337,9 @@ class EventService:
                     # without the owner the files cannot be found. A record that really has no owner is answered by a search on the connector id.
                     owner_id = ((await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)) or {}).get("createdBy")
                 may_be_part_deleted = True
-                if not await remove_mirror(self.app_container.config_service(), self.logger, org_id, owner_id, connector_id):
+                if not await remove_mirror(
+                    self.app_container.config_service(), self.logger, org_id, owner_id, connector_id, wait=0, raise_busy=True,
+                ):
                     raise RuntimeError(f"the pushed files of connector {connector_id} could not be removed")
 
             # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
@@ -2403,6 +2442,8 @@ class EventService:
             self.logger.info(f"Async deletion complete for connector {connector_id}")
             return True
 
+        except MirrorBusy:
+            raise
         except Exception as e:
             self.logger.error(
                 f"Async deletion failed for connector {connector_id}: {e}",

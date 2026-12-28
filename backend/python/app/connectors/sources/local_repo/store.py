@@ -473,7 +473,8 @@ def _wait_from_env(name: str, default: float) -> float:
 
 # How long a request waits for a user's registration lock: well inside the gateway's timeout, with a repository lock's wait still to come.
 REGISTRATION_LOCK_WAIT_SECONDS = _wait_from_env("PIPESHUB_LOCAL_REPO_REGISTRATION_LOCK_WAIT_SECONDS", 10)
-# The deletion cleanup runs inside a message consumer's loop and is retried, so it gives up sooner.
+# The background pass that finishes a deletion is retried, so it gives up sooner. The deletion event does not wait at all: it runs inside a message
+# consumer's loop, where waiting for one user's registration would hold up every other connector's events.
 EVENT_LOCK_WAIT_SECONDS = 5.0
 
 _T = TypeVar("_T")
