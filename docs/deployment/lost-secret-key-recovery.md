@@ -53,11 +53,11 @@ with the same environment and network:
 
 ```bash
 docker compose stop pipeshub-ai
-docker compose run --rm --no-deps -u 1000:1000 -w /app/python pipeshub-ai python -m app.config.recover_main list
+docker compose run --rm --no-deps -u 1000:1000 -w /app/python --entrypoint python pipeshub-ai -m app.config.recover_main list
 ```
 
-Run each command below the same way, then `docker compose start pipeshub-ai`. Reports go to standard output and logs to
-standard error.
+Keep `--entrypoint python`: without it the container starts the whole app instead of `recover`. Run each command below the
+same way, then `docker compose start pipeshub-ai`. Reports go to standard output and logs to standard error.
 
 With a PostgreSQL key-value store (`KV_STORE_TYPE=postgres`), run `recover` with the **Node API's login**: set
 `PG_CORE_URL` (and `PG_RUNTIME_SERVICE`) to the Node API's values in the environment of the command above (`-e` on `docker compose run`). When the
