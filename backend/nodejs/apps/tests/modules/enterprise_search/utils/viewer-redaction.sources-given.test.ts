@@ -693,8 +693,9 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       return labels
     }
     /** As a page reads them: its rows come without their labels. */
+    const unlabelled = (rows: Row[]) => rows.map((m) => Object.fromEntries(Object.entries(m).filter(([key]) => key !== 'label')) as Row)
     const page = async (who: string, known: Readable, rows: Row[]) =>
-      (await view(who, known, ...rows.map((m) => Object.fromEntries(Object.entries(m).filter(([key]) => key !== 'label')) as Row))).filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+      (await view(who, known, ...unlabelled(rows))).filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: unknown }).answerHidden)
 
     it('follows it, and so does each answer after it, for everyone but their asker', async () => {
       // As the chat loop stores it, or a run that can't say all it was given.
@@ -786,7 +787,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
           return { statusCode: 200, data: { accessible: idsOf(this), accessibleUrls: [], unmatchedUrls: [] } } as never
         })
         accessCheckBreakers.reset()
-        const seen = await redactMessagesFor({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's' } as never, viewerOf(CAROL, ORG), rows.slice(from, to).map(({ label: _label, ...m }) => m as Row), ownerOf, { known: newReadable(), whole: true })
+        const seen = await redactMessagesFor({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's' } as never, viewerOf(CAROL, ORG), unlabelled(rows.slice(from, to)), ownerOf, { known: newReadable(), whole: true })
         expect(seen.some((m) => (m as { answerHidden?: unknown }).answerHidden !== undefined)).to.equal(false)
         const ids = post.thisValues.flatMap(idsOf).sort()
         post.restore()
@@ -808,7 +809,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         const known = newReadable()
         const began = Date.now()
         let took: number | undefined
-        const read = redactMessagesFor({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's' } as never, viewerOf(CAROL, ORG), rows.map(({ label: _label, ...m }) => m as Row), ownerOf, { known, whole: true, timeoutMs: 5_000 })
+        const read = redactMessagesFor({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's' } as never, viewerOf(CAROL, ORG), unlabelled(rows), ownerOf, { known, whole: true, timeoutMs: 5_000 })
           .then((seen) => { took = Date.now() - began; return seen })
         await clock.tickAsync(30_000)
         expect(((await read)[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNCONFIRMED)

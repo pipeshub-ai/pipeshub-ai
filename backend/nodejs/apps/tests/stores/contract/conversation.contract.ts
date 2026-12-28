@@ -2032,7 +2032,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const answer = (over: object) => ({ messageType: 'bot_response', content: 'SECRET-TEXT', ...over }) as unknown as NewMessage;
       const rows = written(
         await repo.appendMessages(s._id, org, [
-          userMsg('q'), answer({ label }), answer({ label: { complete: true, sources: [] } }), answer({}),
+          userMsg('q'), answer({ label }), answer({ label: { complete: true, sources: [] } }), answer(lists),
           answer({ label, ...lists }), answer({ label, messageType: 'error' }), answer({ label }),
         ]),
         7,

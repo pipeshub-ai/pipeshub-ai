@@ -2318,7 +2318,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
 ): Promise<M[]> => {
   const { timeoutMs, fresh } = opts;
   const known = opts.known ?? newReadable();
-  // One time for the whole read, the labels it reads first included. Not kept on `known`, which a later read may share.
+  // The labels, what an agent can open and the access check share one time. Not kept on `known`, which a later read may
+  // share.
   const began = Date.now();
   const left = (budget: number): number =>
     Math.max(0, began + budget - Date.now());

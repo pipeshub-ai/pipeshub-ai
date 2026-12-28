@@ -3136,6 +3136,9 @@ export class MongoConversationRepository implements ConversationRepository {
       !mongoose.isValidObjectId(sessionId)
     )
       return [];
+    const besideLabel = (list: string): object => ({
+      $cond: [{ $eq: [{ $ifNull: ['$label', null] }, null] }, '$$REMOVE', list],
+    });
     const rows = await ChatSessionMessage.find(
       asQueryFilter<IChatSessionMessageDocument>({
         orgId: oid(orgId),
@@ -3144,7 +3147,14 @@ export class MongoConversationRepository implements ConversationRepository {
         messageType: { $in: ['bot_response', 'error'] },
       }),
     )
-      .select('-_id seq labelVer label sourcesRead sourcesGiven')
+      .select({
+        _id: 0,
+        seq: 1,
+        labelVer: 1,
+        label: 1,
+        sourcesRead: besideLabel('$sourcesRead'),
+        sourcesGiven: besideLabel('$sourcesGiven'),
+      })
       .sort({ seq: 1 })
       .lean()
       .exec();

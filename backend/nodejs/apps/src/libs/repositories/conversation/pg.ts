@@ -3936,7 +3936,8 @@ export class PgConversationRepository
         sources_given: unknown;
       }>(
         `/* pipeshub:conversation.list_labelled_answers */ SELECT m.seq, m.label_ver, m.label,
-            m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given
+            CASE WHEN m.label IS NOT NULL THEN m.harness->'sourcesRead' END AS sources_read,
+            CASE WHEN m.label IS NOT NULL THEN m.harness->'sourcesGiven' END AS sources_given
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
             AND m.seq <= $3

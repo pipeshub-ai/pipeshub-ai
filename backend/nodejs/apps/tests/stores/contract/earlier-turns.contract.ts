@@ -442,6 +442,38 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         sinon.restore();
       });
 
+    // Its asker lets others read an answer as it is, of which they can't open the source.
+    for (const [whom, agents] of [["the agent's users", [AGENT]], ['everyone', undefined]] as const)
+      for (const [names, answer] of [
+        ['nothing', lists],
+        ['its source beside its list', { ...reads(READ), label: label(READ) }],
+        ['its source alone', { ...lists, label: label(READ) }],
+      ] as const)
+        it(`an answer shared with ${whom}, whose label names ${names}, is shown to whom the share covers and to no one else`, async () => {
+          const org = fx.newId(), bob = fx.newId(), eve = fx.newId(), dan = fx.newId();
+          visibility.configureVisibility({
+            appConfig: () => appConfig, labelRule: async () => true, switchAt: async () => Date.now() - 86_400_000,
+            canUseAgent: async (who, key) => key === AGENT && who.userId !== dan,
+            sharedText: (text) => text,
+          });
+          const direct = { records: [READ], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] };
+          const [asked, answered] = turnOf(bob, 'wren', { ...answer, parts: [{ type: 'text', content: 'wren answered' }], provenance: { v: 5, direct, parents: [], complete: true, tagset: 1, pub: false } });
+          const kept = agents && { agentUsersOnly: [...agents] };
+          const chat = await chatWith(org, bob, undefined, {}, [{ ...asked!, ...kept } as NewMessage, { ...answered!, ...kept } as NewMessage]);
+          await inOrg(org, () => repo.setSharing({ kind: 'chat' }, chat.chatId, { isShared: true, sharedWith: [eve, dan].map((userId) => ({ userId, accessLevel: 'read' as const })), orgId: org }), bob);
+          const shownIn = async (user: string, open: string[] = []) => (await shownTo(org, user, chat, open)).map((row) => row.answerHidden?.reason ?? row.content);
+          const whole = ['wren answered'];
+          expect(await shownIn(eve), 'can not open its source').to.not.deep.equal(whole);
+          expect(await shownIn(eve, [READ]), 'can').to.deep.equal(whole);
+          expect(await shownIn(dan, [READ]), 'can, but not use the agent').to.deep.equal(agents ? [] : whole);
+          const { labelVer } = (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), bob)).at(-1)!.dto as { labelVer: string };
+          const consent = { by: bob, at: new Date(), ver: labelVer, scope: 'everyone' as const, ...(agents && { agents: [...agents] }) };
+          await inOrg(org, () => repo.setAnswerConsent({ orgId: org, sessionId: chat.chatId, messageId: chat.lastAnswer }, { labelVer, expected: null, consent, covers: 'everyone' }), bob);
+          expect(await shownIn(eve), 'shared').to.deep.equal(whole);
+          expect(await shownIn(dan), 'shared, but can not use the agent').to.deep.equal(agents ? [] : whole);
+          expect(await shownIn(bob), 'its asker').to.deep.equal(whole);
+        });
+
     it('one stored before its version was goes by its label as any other', async () => {
       const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
       const chat = await chatOf(org, bob, ann, {}, true);

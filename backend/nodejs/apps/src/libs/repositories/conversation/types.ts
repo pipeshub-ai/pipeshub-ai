@@ -462,7 +462,7 @@ export interface LabelledAnswerRow {
   seq: number;
   /** The version of the answer all this is of. */
   labelVer?: string;
-  /** Left out for an answer that keeps none. */
+  /** Left out for an answer that keeps none, and so are its lists. */
   label?: unknown;
   sourcesRead?: unknown;
   sourcesGiven?: unknown;
