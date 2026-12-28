@@ -482,12 +482,14 @@ def status_page_sql(p: Params, app_id: str, states: str, boundary: dict[str, Any
 
 def status_tally_sql(p: Params, viewer: dict[str, Any], app_id: str, states: str, boundary: dict[str, Any] | None, mark: str, *, read: bool) -> str:
     """:func:`tally_sql` of a window of :func:`status_page_sql`, by the rows' types: those the viewer's classes open and ``mark`` keeps, a condition on the columns :data:`_PATHED`, or (``read``) on the row
-    itself. Each record's row is looked up in records_list_updated_path, which is in the order of the window: one part of it is read, not the table. By its id the few that are not there: a
+    itself. Each record's row is looked up in records_list_updated_path, which is in the order of the window: one part of it is read, not the table. As the first at or after its id, as
+    :func:`keyed_rows`: as an equality any index on the connector looked as cheap for one of few rows by the statistics, and each record read all of them. By its id the few that are not there: a
     deleted one, one whose time kg does not hold alike (by that key alone: with the connector beside it, the plan for one of few rows by the statistics read all of its rows for each)."""
     cols = "r.*" if read else _PATHED
     window = (f"SELECT s.id, s.updated_ms, r.kind, r.folder, coalesce((({opens_sql(p, viewer)}) OR r.id = ANY({p.add(sorted(viewer['walked']))}::text[])) AND ({mark}), false) AS hit "
               f"FROM {_status_rows(p, app_id, states, boundary)} s LEFT JOIN LATERAL ("
-              f"(SELECT {cols} FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND {LIVE} AND r.kind = 3 AND r.updated_ms = s.updated_ms AND r.id COLLATE \"C\" = s.id LIMIT 1) UNION ALL "
+              f"(SELECT {cols} FROM (SELECT * FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND {LIVE} AND r.kind = 3 AND r.updated_ms = s.updated_ms AND r.id COLLATE \"C\" >= s.id "
+              f"ORDER BY r.id COLLATE \"C\" LIMIT 1) r WHERE r.id = s.id) UNION ALL "
               f"(SELECT {cols} FROM (SELECT * FROM kg.records k WHERE k.org_id = $1 AND k.coll = 3 AND k.id = s.id LIMIT 1) r WHERE r.app_sk = $2 AND {LIVE}) LIMIT 1) r ON true")
     return tally_sql(window, "w.id, w.updated_ms", order("updatedAt", "DESC", "prev", "w"), by_path=False)
 

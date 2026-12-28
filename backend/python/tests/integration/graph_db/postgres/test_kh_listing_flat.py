@@ -1025,15 +1025,14 @@ async def test_the_total_of_a_status_seeks_each_records_row_and_what_lies_below_
     status, below, cut, stops = (kgl.Params([org, app_sk, 101]) for _ in range(4))
     tops = {app_sk: lo[0]}
     states = status.add(["COMPLETED"])
-    statements = {"status": (kgl.status_tally_sql(status, viewer, "app1", states, None, "true", read=False), status, r"updated_ms = .*\bid\b.* = |coll = 3.*\bid = "),
+    statements = {"status": (kgl.status_tally_sql(status, viewer, "app1", states, None, "true", read=False), status, r"updated_ms = .*\bid\b.* >= |coll = 3.*\bid = "),
                   "below": (kgl.near_tally_sql(below, viewer, (lo, [-1], hi), "true", "true", read=False), below, r"ROW\((r\.)?path, .*path < "),
                   "cut": (kgl.near_cut_sql(cut, viewer, tops, ""), cut, r"path >= .*path < "),
                   "stops": (kgl.near_stops_sql(stops, viewer, tops, kgl.before_sql(stops, [{"path": lo[0], "sk": 1}])), stops, r"path >= .*path < .*ROW\((r\.)?path, .* < ROW"),
                   "linked": (kgl.LINKED_BELOW, kgl.Params([org, app_sk, [app_sk], lo, hi, 101]), r"path >= .*path < |path IS NULL|\bsk = |\(org_id = [^)]*\)$")}
     for name, (sql, q, key) in statements.items():
         async def explain(tx, sql: str = sql, q: kgl.Params = q) -> object:
-            await tx.execute("SET LOCAL enable_seqscan = off")      # the planner's guess at a table this small is a scan
-            return json.loads(await tx.fetchval("EXPLAIN (FORMAT JSON) " + sql, *q.values))
+            return json.loads((await kh_listing.indexed_fetch(tx, "EXPLAIN (FORMAT JSON) " + sql, *q.values))[0][0])      # with the settings the page reads it with
         with ctx(org):
             plan = await pg_db.run(explain, custom_plan=True)
         assert plan_gate.scans(plan, "records") and not (loose := plan_gate.unkeyed(plan, "records", key)), f"{name}: {loose}"
