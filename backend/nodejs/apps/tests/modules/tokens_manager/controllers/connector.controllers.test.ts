@@ -44,7 +44,7 @@ import {
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
-import { answerScheduleRepairs, scheduleRepairsRead } from '../../../helpers/schedule-repairs'
+import { answerScheduleRepairs, idleScheduler, scheduleRepairsRead } from '../../../helpers/schedule-repairs'
 
 describe('tokens_manager/controllers/connector.controllers', () => {
   let mockAppConfig: any
@@ -471,7 +471,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should update connector config for valid request', async () => {
-      const handler = updateConnectorInstanceConfig(mockAppConfig)
+      const handler = updateConnectorInstanceConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'c1' }
       req.body = { auth: { type: 'oauth' }, sync: { interval: 60 } }
       sinon.stub(UserGroups, 'find').returns({
@@ -561,7 +561,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should update filters-sync config when sync is provided', async () => {
-      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
+      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'c1' }
       req.body = { sync: { interval: 30 } }
       sinon.stub(UserGroups, 'find').returns({
@@ -2149,7 +2149,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should succeed when only sync is provided', async () => {
-      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
+      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'conn-1' }
       req.body = { sync: { interval: 60 } }
       sinon.stub(UserGroups, 'find').returns({
