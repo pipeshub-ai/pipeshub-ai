@@ -812,6 +812,8 @@ Two checks keep a release from skipping a step:
   StatefulSet now names the newer image and the check refuses the step back as a downgrade: pass
   `--set qdrant.storageGuard.checkRunningImage=false` for that one upgrade. The init container still checks the
   volume itself.
+  With `--reset-then-reuse-values` the `false` stays stored: add `--set qdrant.storageGuard.checkRunningImage=true` to the
+  next upgrade.
 
   Recovery mode (`QDRANT__STORAGE__RECOVERY_MODE` in `qdrant.env`, or `QDRANT_ALLOW_RECOVERY_MODE: "true"`, with
   which the image's entrypoint enters it on its own after an out-of-memory kill during start-up) reports the pod

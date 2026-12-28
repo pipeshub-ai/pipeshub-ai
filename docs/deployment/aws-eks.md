@@ -628,10 +628,12 @@ Only the dashboard is public by default. Add a second host on port 8088 only if 
 
 Both hosts share one load balancer. If it is internal, a provider on the internet cannot deliver webhooks to the second host. An OAuth callback works there for users who can open the dashboard, because their browser makes the request.
 
+After the quick install, set `NAMESPACE` (`pipeshub` by default) and `PIPESHUB_HOST` (the dashboard's host name) first. The command stops if one is missing.
+
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
-  -n "$NAMESPACE" --reset-then-reuse-values \
-  --set "ingress.hosts[0].host=${PIPESHUB_HOST}" \
+  -n "${NAMESPACE:?set it to the namespace of the install, pipeshub by default}" --reset-then-reuse-values \
+  --set "ingress.hosts[0].host=${PIPESHUB_HOST:?set it to the host name of the dashboard}" \
   --set 'ingress.hosts[0].paths[0].path=/' \
   --set 'ingress.hosts[0].paths[0].pathType=Prefix' \
   --set 'ingress.hosts[1].host=connect.example.com' \
@@ -730,7 +732,7 @@ Set the new app and sandbox versions, then upgrade:
 
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
-  -n "$NAMESPACE" --reset-then-reuse-values \
+  -n "${NAMESPACE:?set it to the namespace of the install, pipeshub by default}" --reset-then-reuse-values \
   --set image.tag=1.3.0-slim \
   --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:1.3.0 \
   --wait --timeout 30m
