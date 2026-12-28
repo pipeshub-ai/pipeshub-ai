@@ -54,7 +54,11 @@ from app.utils.streaming import (
     answer_error_class,
     invoke_with_structured_output_and_reflection,
 )
-from app.utils.user_errors import provider_error_code
+from app.utils.user_errors import (
+    ENRICHMENT_TOO_LARGE,
+    provider_error_code,
+    refused_as_too_large,
+)
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
@@ -386,6 +390,15 @@ class ExtractionContentFilteredError(ExtractionLLMError):
         super().__init__("The AI provider's content filter refused this document, so it was not classified")
 
 
+class ExtractionTooLargeError(ExtractionLLMError):
+    """The provider refused the request for its size, as it would on every retry."""
+
+    code = "LLM_REQUEST_TOO_LARGE"
+
+    def __init__(self) -> None:
+        super().__init__(ENRICHMENT_TOO_LARGE)
+
+
 # The machine codes only: a provider's message, or a model answer quoted in a schema error, can hold the document's text.
 _CONTENT_FILTER_CODES = frozenset({"content_filter", "content_policy_violation", "responsibleaipolicyviolation"})
 
@@ -393,6 +406,8 @@ _CONTENT_FILTER_CODES = frozenset({"content_filter", "content_policy_violation",
 def _call_failed(call: str, exc: Exception) -> ExtractionLLMError:
     if (error_class.provider_code(exc) or "").lower() in _CONTENT_FILTER_CODES:
         return ExtractionContentFilteredError()
+    if refused_as_too_large(exc):
+        return ExtractionTooLargeError()
     return ExtractionLLMError(f"{call} call failed: {exc}")
 
 

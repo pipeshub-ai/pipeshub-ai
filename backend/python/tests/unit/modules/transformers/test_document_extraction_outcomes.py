@@ -9,10 +9,12 @@ import io
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import openai
 import pytest
 from botocore.exceptions import ClientError
 from google.genai import errors as genai_errors
+from langchain_openai.chat_models.base import OpenAIAPIContextOverflowError
 
 from app.models.blocks import Block, BlockType, DataFormat, SemanticMetadata
 from app.modules.transformers.document_extraction import (
@@ -20,6 +22,7 @@ from app.modules.transformers.document_extraction import (
     DocumentExtraction,
     ExtractionContentFilteredError,
     ExtractionLLMError,
+    ExtractionTooLargeError,
     SubCategories,
 )
 from app.services.llm_gateway.gateway import ProviderUnavailableError
@@ -551,4 +554,79 @@ async def test_a_content_filter_refusal_of_a_code_file_is_its_own_error() -> Non
     ), patch(
         f"{_MODULE}.invoke_with_structured_output_and_reflection", AsyncMock(side_effect=_filtered("content_filter"))
     ), pytest.raises(ExtractionContentFilteredError):
+        await extraction.process_code_document([], summary)
+
+
+def _provider_400(message: str) -> openai.APIStatusError:
+    return openai_error(400, {"message": message, "type": "invalid_request_error", "param": None, "code": None})
+
+
+def _refused_with(status: int, message: str) -> openai.APIStatusError:
+    response = httpx.Response(status, request=httpx.Request("POST", "http://model/v1/chat/completions"))
+    return openai.APIStatusError(message, response=response, body=None)
+
+
+# One refusal per provider SDK or wording: what each really answers for a request over its limit.
+_TOO_LARGE_REFUSALS = {
+    "openai-code": lambda: openai_error(400, {
+        "message": f"This model's maximum context length is 128000 tokens. {MARK}", "type": "invalid_request_error",
+        "param": "messages", "code": "context_length_exceeded"}),
+    "azure": lambda: _provider_400("Your input exceeds the context window of this model."),
+    "openai-string-limit": lambda: _provider_400("Invalid 'messages[1].content': string too long. Expected a string with maximum length 10485760"),
+    "anthropic": lambda: _provider_400("prompt is too long: 215000 tokens > 200000 maximum"),
+    "anthropic-with-output": lambda: _provider_400("input length and `max_tokens` exceed context limit: 199000 + 8192 > 200000"),
+    "xai": lambda: _provider_400("This model's maximum prompt length is 131072 but the request contains 140000 tokens."),
+    "llama-cpp": lambda: _provider_400("the request exceeds the available context size, try increasing it"),
+    "gemini": lambda: genai_errors.ClientError(400, {"error": {
+        "code": 400, "status": "INVALID_ARGUMENT",
+        "message": "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576)."}}),
+    "gemini-bytes": lambda: genai_errors.ClientError(400, {"error": {
+        "code": 400, "status": "INVALID_ARGUMENT", "message": "Request payload size exceeds the limit: 20971520 bytes."}}),
+    "bedrock": lambda: ClientError(
+        {"Error": {"Code": "ValidationException", "Message": "Input is too long for requested model."},
+         "ResponseMetadata": {"HTTPStatusCode": 400}}, "Converse"),
+    "mistral-httpx": lambda: httpx_error(400, "Prompt contains 40000 tokens, too large for model with 32768 maximum context length"),
+    "groq-413": lambda: _refused_with(413, "Request too large for model on tokens per minute (TPM): rate_limit_exceeded"),
+    "proxy-413": lambda: _refused_with(413, "Request Entity Too Large"),
+    "openai-stream": lambda: OpenAIAPIContextOverflowError(
+        "Your input exceeds the context window of this model.",
+        request=httpx.Request("POST", "http://model/v1/responses"), body=None),
+}
+
+
+@pytest.mark.parametrize("refusal", list(_TOO_LARGE_REFUSALS.values()), ids=list(_TOO_LARGE_REFUSALS))
+@pytest.mark.asyncio
+async def test_a_refusal_for_size_is_its_own_error(refusal) -> None:
+    raised = await _classify_error(refusal())
+    assert isinstance(raised, ExtractionTooLargeError)
+    assert not any(sentinel in str(raised) for sentinel in SENTINELS)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        lambda: openai_error(429, {"message": "Rate limit reached on tokens per min: maximum context length", "type": "tokens",
+                                   "param": None, "code": "rate_limit_exceeded"}),
+        lambda: _refused_with(503, "maximum context length"),
+        lambda: TimeoutError("maximum context length"),
+        lambda: ValueError("the document says: maximum context length exceeded, request too large"),
+        lambda: _provider_400("Unsupported parameter: temperature"),
+    ],
+    ids=["rate-limit", "server-error", "timeout", "text-mentioning-it", "other-400"],
+)
+@pytest.mark.asyncio
+async def test_a_passing_fault_or_another_refusal_is_not_a_refusal_for_size(error) -> None:
+    assert not isinstance(await _classify_error(error()), ExtractionTooLargeError)
+
+
+@pytest.mark.asyncio
+async def test_a_code_file_refused_for_size_is_its_own_error() -> None:
+    extraction = _extraction()
+    summary = MagicMock(data={"file_path": "a.py"}, code_metadata=None)
+    with patch(f"{_MODULE}.get_llm_for_role", _llm_role()), patch.object(
+        extraction, "_prepare_code_content", MagicMock(return_value="def f(): ...")
+    ), patch(
+        f"{_MODULE}.invoke_with_structured_output_and_reflection",
+        AsyncMock(side_effect=_provider_400("prompt is too long: 215000 tokens > 200000 maximum")),
+    ), pytest.raises(ExtractionTooLargeError):
         await extraction.process_code_document([], summary)

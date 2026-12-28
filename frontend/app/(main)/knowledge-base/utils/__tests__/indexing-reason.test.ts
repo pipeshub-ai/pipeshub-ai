@@ -95,3 +95,13 @@ describe('indexingReasonFor, with indexing stopped by hand', () => {
     expect(server).toContain(`INDEXING_STOPPED = "${stored}"`);
   });
 });
+
+describe('indexingReasonFor, with a file too large for the AI model', () => {
+  it("reads in the reader's language, in the server's words", () => {
+    // The key's English text is what the server stores, whose lines are wrapped in the source.
+    const stored = enUS.kb.indexingStatus.tooLargeForModel;
+    expect(indexingReasonFor(stored, t)).toBe('t(kb.indexingStatus.tooLargeForModel)');
+    const server = readFileSync(join(process.cwd(), '../backend/python/app/utils/user_errors.py'), 'utf8');
+    expect(server.replace(/"\n\s*"/g, '')).toContain(`"${stored}"`);
+  });
+});

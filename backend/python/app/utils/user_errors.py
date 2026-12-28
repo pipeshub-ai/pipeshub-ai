@@ -130,6 +130,13 @@ ENRICHMENT_FAILED = (
     "This file is searchable, but PipesHub couldn't add extra details such as its "
     "topics and categories. Try Reindex to add them."
 )
+# The model refused the classify request for its size. What is sent is cut to the model's configured context length, so
+# lowering that, or a smaller file, is what makes it fit; the same file sent again never does.
+ENRICHMENT_TOO_LARGE = (
+    "This file is searchable, but it is too large for the AI model to add extra details such as its topics and "
+    "categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file. "
+    "Splitting it into smaller files also helps."
+)
 RECOVERY_REQUEUED = "Indexing was interrupted and has been queued to run again."
 RECOVERY_RETRY = "Indexing was interrupted and will be retried automatically."
 STORED_CONTENT_MISSING = (
@@ -743,7 +750,19 @@ _PASSWORD_ERROR_TYPES = frozenset({
     "msoffcrypto.exceptions.InvalidKeyError", "msoffcrypto.exceptions.DecryptionError",
 })
 _TOO_LARGE_HINTS = ("file too large", "file is too large", "file size exceeds", "exceeds the maximum")
-_TOO_LARGE_FOR_MODEL_HINTS = ("context length", "context_length", "maximum context", "too many tokens", "token limit")
+_TOO_LARGE_FOR_MODEL_HINTS = (
+    "context length", "context_length", "maximum context", "too many tokens", "token limit",
+    "context window",  # Azure OpenAI, MiniMax
+    "string too long", "string_above_max_length",  # OpenAI, one message over its character limit
+    "prompt is too long", "exceed context limit",  # Anthropic, Fireworks
+    "maximum number of tokens allowed", "payload size exceeds",  # Gemini, by tokens and by bytes
+    "input is too long",  # Bedrock
+    "maximum prompt length",  # xAI
+    "available context size", "exceed_context_size",  # llama.cpp, LM Studio
+)
+
+
+_TOO_LARGE_TYPE_NAMES = ("ContextWindow", "ContextLength", "ContextOverflow")
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
@@ -884,7 +903,7 @@ def _provider_code(chain: list[BaseException]) -> str:
             return "quota_exceeded" if is_quota_exhausted(e) else "rate_limit"
         if "Authentication" in name or "PermissionDenied" in name:
             return "auth_error"
-        if "ContextWindow" in name or "ContextLength" in name:
+        if any(part in name for part in _TOO_LARGE_TYPE_NAMES):
             return "request_too_large"
         if "BadRequest" in name:
             return _bad_request_code(e)
@@ -943,6 +962,24 @@ def provider_error_code(exc: BaseException) -> str:
 def provider_response_status(exc: BaseException) -> int | None:
     """The HTTP status of the response an AI provider sent, or ``None`` when no response arrived."""
     return next((status for e in _chain(exc) if not _ours(e) and (status := _status_code(e)) is not None), None)
+
+
+def refused_as_too_large(exc: BaseException) -> bool:
+    """Whether an AI provider refused the request for its size, as it would every time.
+
+    Its answer has to say so, by status or by error type: the words alone can be a document's, quoted in another error.
+    """
+    if provider_error_code(exc) != "request_too_large":
+        return False
+    return provider_response_status(exc) in (400, 413, 422) or any(
+        part in type(e).__name__ for e in _chain(exc) for part in _TOO_LARGE_TYPE_NAMES
+    )
+
+
+def enrichment_failed_reason(stage_reason: str | None) -> str:
+    """What a searchable record shows when its classification failed. The stage's own reason can quote the document,
+    so only the one written for people is passed on."""
+    return ENRICHMENT_TOO_LARGE if stage_reason == ENRICHMENT_TOO_LARGE else ENRICHMENT_FAILED
 
 
 def provider_denied_model(exc: BaseException) -> bool:
