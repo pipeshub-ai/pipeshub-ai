@@ -44,23 +44,29 @@ class _TagKeepingLoader(yaml.SafeLoader):
     the ``tag:yaml.org,2002:`` namespace and stays rejected.
     """
 
+    # One loader reads every document of a file, and they are walked and serialised together, so they share one budget.
+    _alias_expansion = 0
+
     def construct_document(self, node: yaml.Node) -> Any:  # noqa: ANN401
-        _refuse_alias_bomb(node)
+        self._alias_expansion += _alias_expansion_of(node)
+        if self._alias_expansion > _MAX_ALIAS_EXPANSION:
+            raise ParseError(ParseErrorCode.INVALID_INPUT, "YAML content uses aliases that expand to too much data")
         return super().construct_document(node)
 
 
-# What aliases may add to a document, in units of one node or 64 characters of text. A file without aliases adds nothing.
+# What aliases may add to a file, in units of one node or 64 characters of text. A file without aliases adds nothing.
 _MAX_ALIAS_EXPANSION = 1_000_000
 _UNIT_CHARS = 64
 # Sizes stop growing here, far over any document that fits in memory: a chain of aliases doubles them without end.
 _SIZE_CEILING = 1 << 60
 
 
-def _refuse_alias_bomb(root: yaml.Node) -> None:
-    """Raise ``ParseError`` when following every alias of *root* would make it far larger than it is written.
+def _alias_expansion_of(root: yaml.Node) -> int:
+    """How much larger than it is written *root* becomes when every alias in it is followed.
 
     The loaded data shares an aliased node, but everything after it (merge keys, the walk, ``json.dumps``) visits it once
-    per reference, so a few lines of aliases to aliases can stand for billions of nodes.
+    per reference, so a few lines of aliases to aliases can stand for billions of nodes. Raises ``ParseError`` for an
+    alias that contains itself, which has no size.
     """
     sizes: dict[int, int] = {}
     open_nodes: set[int] = set()
@@ -87,8 +93,7 @@ def _refuse_alias_bomb(root: yaml.Node) -> None:
         written += 1
         stack.append((node, True))
         stack.extend((child, False) for child in children)
-    if sizes[id(root)] - written > _MAX_ALIAS_EXPANSION:
-        raise ParseError(ParseErrorCode.INVALID_INPUT, "YAML content uses aliases that expand to too much data")
+    return sizes[id(root)] - written
 
 
 def _keep_tag(loader: yaml.SafeLoader, suffix: str, node: yaml.Node) -> dict[str, Any]:
