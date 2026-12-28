@@ -530,15 +530,15 @@ class TestSearchEntitiesForUser:
 
         assert {h.entity_id for h in hits} == ({"u-bob", "p-amy"} if lookup == "answers" else {"p-amy"})
 
-    def test_a_slow_membership_read_ends_with_the_search_and_keeps_the_other_hits(self, monkeypatch) -> None:
+    @pytest.mark.parametrize("other_hit", [True, False])
+    def test_a_slow_membership_read_ends_with_the_search_and_says_so(self, monkeypatch, other_hit: bool) -> None:
+        """The person stays unlisted, and the answer isn't a complete one: it says incomplete, or timed out when no hit is left."""
         monkeypatch.setattr(ep, "SEARCH_DEADLINE_SECONDS", 0.2)
         monkeypatch.setattr(ep, "PROBE_MIN_SECONDS", 0.2)
         monkeypatch.setattr(ep, "NAME_LOOKUP_MIN_SECONDS", 0.1)
-        store = _store([{**_hit(i, "person", 0.9), "name": n, "canonicalName": n}
-                        for i, n in {"p-zed": "zed@else.com", "p-amy": "Amy"}.items()])
-        graph = _graph(
-            candidates=lambda refs, org, **k: {i: [_row("r1", "conf-1")] for i in ("p-zed", "p-amy")}, permitted={"r1"},
-        )
+        named = {"p-zed": "zed@else.com"} | ({"p-amy": "Amy"} if other_hit else {})
+        store = _store([{**_hit(i, "person", 0.9), "name": n, "canonicalName": n} for i, n in named.items()])
+        graph = _graph(candidates=lambda refs, org, **k: {i: [_row("r1", "conf-1")] for i in named}, permitted={"r1"})
 
         async def _slow(*args: object, **kwargs: object) -> list:
             await asyncio.sleep(60)
@@ -548,8 +548,12 @@ class TestSearchEntitiesForUser:
 
         async def main() -> float:
             started = asyncio.get_running_loop().time()
-            hits = await search_entities_for_user(store, graph, _context(), "ann", top_k=10)
-            assert [h.entity_id for h in hits] == ["p-amy"]
+            if other_hit:
+                hits = await search_entities_for_user(store, graph, _context(), "ann", top_k=10)
+                assert ([h.entity_id for h in hits], hits.incomplete) == (["p-amy"], True)
+            else:
+                with pytest.raises(EntitySearchTimedOut):
+                    await search_entities_for_user(store, graph, _context(), "ann", top_k=10)
             return asyncio.get_running_loop().time() - started
 
         assert _on_virtual_time(monkeypatch, main) <= 0.4
