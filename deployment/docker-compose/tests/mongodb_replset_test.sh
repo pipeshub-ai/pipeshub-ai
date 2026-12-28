@@ -91,6 +91,7 @@ success() { printf '    + %s\n' "$*"; }
 warn()    { printf '    ! %s\n' "$*"; }
 error()   { printf '    x %s\n' "$*" >&2; }
 die()     { error "$*"; exit 1; }
+mark_started() { :; }   # no upgrade wrapper to tell here
 BOLD="" RESET=""
 FLAG_YES=true
 PROJECT_NAME="$project"

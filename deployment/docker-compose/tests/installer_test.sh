@@ -635,7 +635,7 @@ echo "== In-tree installer: a start from cached images builds nothing =="
 _pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
   "$COMPOSE_DIR"/docker-compose*.yml)"
 check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
-for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
+for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up _compose_start stop_if_interrupted \
   migrate_image_is_this_checkouts resolved_path; do
   eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
 done

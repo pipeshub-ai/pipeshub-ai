@@ -7304,12 +7304,17 @@ mongo_counts_js() {
   const pass = process.env.MONGO_INITDB_ROOT_PASSWORD;
   if (pass) db.getSiblingDB("admin").auth(process.env.MONGO_INITDB_ROOT_USERNAME, pass);
   const lines = [];
+  // MongoDB deletes expired documents by itself, and a capped collection drops its oldest: a lower count there is no
+  // loss, so these are only listed.
+  const shrinks = (info, coll) => Boolean(info.options.capped) || info.options.expireAfterSeconds !== undefined
+    || coll.getIndexes().some((index) => index.expireAfterSeconds !== undefined);
   for (const info of db.adminCommand({listDatabases: 1, nameOnly: true}).databases) {
     if (info.name === "local" || info.name === "config") continue;
     const target = db.getSiblingDB(info.name);
     for (const coll of target.getCollectionInfos({type: "collection"})) {
       if (coll.name.startsWith("system.") && coll.name !== "system.users") continue;
-      lines.push(info.name + "." + coll.name + " " + target.getCollection(coll.name).countDocuments({}));
+      const data = target.getCollection(coll.name);
+      lines.push(info.name + "." + coll.name + " " + (shrinks(coll, data) ? "*" : data.countDocuments({})));
     }
   }
   print(lines.sort().join("\n"));
@@ -7478,6 +7483,8 @@ migrate_mongo_to_replset() {
 
   info "Starting MongoDB as replica set rs0..."
   local started=0
+  # From here MongoDB runs with this release's files: a failure or a cut must not put the earlier ones back.
+  mark_started
   "${compose_cmd[@]}" up -d mongodb || started=$?
   (( started != 0 )) || wait_for_converted_mongo || started=1
   stop_if_interrupted "$started"
@@ -7489,7 +7496,7 @@ migrate_mongo_to_replset() {
     || die "Could not count MongoDB documents after converting."
   missing="$(printf '%s\n' "$before" | grep -Fxv -f <(printf '%s\n' "$after") || true)"
   if [[ -n "$missing" ]]; then
-    error "These collections differ after the conversion (db.collection count before):"
+    error "These collections differ after the conversion (db.collection count before; * not counted):"
     printf '%s\n' "$missing" >&2
     die "Stop here and restore ${backup:-from your own backup} before using PipesHub."
   fi
@@ -8185,15 +8192,28 @@ mark_started() {
   [[ -z "${PIPESHUB_STARTED_MARK:-}" ]] || : >"$PIPESHUB_STARTED_MARK"
 }
 
-# The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
+# Every start goes through here, so none can take a stopped one (Ctrl-C, or TERM) for a failed one and carry on.
+# --quiet, first: Compose's output is thrown away, and what is said about a stopped start is not.
 compose_up() {
+  local rc=0
+  if [[ "${1:-}" == --quiet ]]; then
+    shift
+    _compose_start "$@" >/dev/null 2>&1 || rc=$?
+  else
+    _compose_start "$@" || rc=$?
+  fi
+  stop_if_interrupted "$rc"
+  return "$rc"
+}
+# The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
+_compose_start() {
   mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
   mark_started
   local progress=("${_PROGRESS[@]}")
   # On a terminal Compose redraws its display, and nothing can be said beside it. So the images and containers come
   # first, with that display, and the start itself, which is what waits, prints line by line. A `create` that fails
   # leaves `up` as it was, to report the failure itself. Compose handles Ctrl-C itself and exits 130, so the shell goes
-  # on: that status ends the start here.
+  # on: compose_up ends the run on that status.
   if [[ "${_PROGRESS[*]}" == *tty* ]]; then
     local rc=0
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" create ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@" || rc=$?
@@ -8487,9 +8507,10 @@ with_store_watch() { # args: command...
   "$@" || rc=$?
   if [[ -n "$watch" ]]; then
     # The guard first: it has nothing left to guard.
-    kill -KILL "$guard" 2>/dev/null || true
+    # Waited for at once, or bash 5 can report the kill on the screen while stop_watch runs.
+    { kill -KILL "$guard"; wait "$guard"; } 2>/dev/null || true
     stop_watch "$watch"
-    wait "$guard" "$watch" 2>/dev/null || true
+    wait "$watch" 2>/dev/null || true
   fi
   return "$rc"
 }
@@ -8526,15 +8547,12 @@ stop_if_interrupted() { # args: status of a start
 compose_up_with_mongo_heal() {
   local label="$1"; shift
   compose_up "$@" && return 0
-  stop_if_interrupted $?
 
   local mongo_tuned=false
   if apply_mongo_rseq_tunable; then
     if compose_up "$@"; then
       success "Startup recovered after applying the MongoDB rseq tunable."
       return 0
-    else
-      stop_if_interrupted $?
     fi
     # A damaged Redis log may be what still stops it, so that repair is offered before giving up.
     mongo_tuned=true
@@ -8544,8 +8562,6 @@ compose_up_with_mongo_heal() {
     if compose_up "$@"; then
       success "Startup recovered after repairing Redis's append-only log."
       return 0
-    else
-      stop_if_interrupted $?
     fi
     error "docker compose up failed again after repairing Redis's append-only log."
     compose_logs_tail
@@ -9206,7 +9222,7 @@ while (( ELAPSED < HEALTH_WAIT_SECS )); do
     if [[ -n "$_CRASH_REPORT" ]] && apply_mongo_rseq_tunable; then
       # Full `up -d`, not `--force-recreate mongodb`: dependents that never
       # started will not appear just because mongodb was recreated.
-      if compose_up >/dev/null 2>&1; then
+      if compose_up --quiet; then
         _CRASH_REPORT=""
         # Extend the deadline, never shorten it: at t=90 a bare ELAPSED+180
         # would cut the default 420s wait down to 270.
@@ -9264,7 +9280,7 @@ if $CONTAINER_HEALTHY; then
   _mongo_restarts="$(mongo_restart_delta)"
   if (( _mongo_restarts > 0 )); then
     if apply_mongo_rseq_tunable; then
-      if compose_up >/dev/null 2>&1; then
+      if compose_up --quiet; then
         # The restart drops the stack briefly. Do not let the banner claim ready
         # while it is still coming back.
         _heal_wait=0

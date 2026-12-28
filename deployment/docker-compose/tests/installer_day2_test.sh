@@ -585,7 +585,7 @@ check_exact "and the question is gone" "$([[ -s "$TMP_ROOT/asked" ]] && echo ask
 echo "== A start on a terminal =="
 terminal_script="$TMP_ROOT/terminal.sh"
 { printf 'set -euo pipefail\n'
-  fn_text compose_up
+  for f in compose_up _compose_start stop_if_interrupted; do fn_text "$f"; done
   printf '%s\n' 'with_store_watch() { echo "watched: $*"; "$@"; }' 'mark_started() { :; }' 'warn() { echo "! $*"; }' "SCRIPT_DIR=$TMP_ROOT/terminal" \
     'docker() { echo "docker $*"; [[ " $* " != *" create "* ]] || return "${CREATE_RC:-0}"; return "${UP_RC:-0}"; }' \
     '_PROGRESS=(--progress "${MODE:-tty}"); _UP_ARGS=(--no-build); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e' \
@@ -598,8 +598,9 @@ check_exact "images and containers with Compose's display, then a start that can
 check_exact "a create that fails leaves the start as it was, to report it" \
   "$(CREATE_RC=1 UP_RC=3 bash "$terminal_script" 2>&1 | grep -v '^! ')" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=3' "$base" "$base" "$base")"
 check "and says why it is tried again" "$(CREATE_RC=1 bash "$terminal_script" 2>&1)" "Trying once more as part of the start"
+rc=0; out="$(CREATE_RC=143 bash "$terminal_script" 2>&1)" || rc=$?
 check_exact "a create stopped with TERM is not followed by a start" \
-  "$(CREATE_RC=143 bash "$terminal_script" 2>&1)" "$(printf 'docker %s create --no-build\nrc=143' "$base")"
+  "$rc $(grep -v '^! ' <<<"$out")" "$(printf '143 docker %s create --no-build' "$base")"
 check_exact "captured output: no create" \
   "$(MODE=plain bash "$terminal_script" 2>&1)" "$(printf 'watched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$plain" "$plain")"
 
@@ -620,7 +621,7 @@ if verb == os.environ["STOP_AT"]:
 FAKE
 chmod +x "$int/bin/docker"
 { printf 'set -euo pipefail\n'
-  for f in compose_up compose_up_with_mongo_heal stop_if_interrupted with_store_watch watch_stores stop_watch; do fn_text "$f"; done
+  for f in compose_up _compose_start compose_up_with_mongo_heal stop_if_interrupted with_store_watch watch_stores stop_watch; do fn_text "$f"; done
   printf '%s\n' 'mark_started() { :; }; report_waiting_stores() { :; }; compose_logs_tail() { :; }' \
     'warn() { echo "! $*"; }; error() { echo "x $*"; }; success() { :; }' \
     'apply_mongo_rseq_tunable() { echo REPAIR; return 1; }; repair_redis_aof() { echo REPAIR; return 1; }' \
@@ -662,6 +663,39 @@ for step in create up; do
   refute "and the run does not go on (${step})" "$got" "WENT-ON"
 done
 
+echo "== A stopped start ends the installer, whichever step started it =="
+stopped="$TMP_ROOT/stopped.sh"
+{ printf 'set -euo pipefail\n'
+  for f in compose_up _compose_start stop_if_interrupted migrate_sandbox_to_broker; do fn_text "$f"; done
+  printf '%s\n' 'mark_started() { :; }; with_store_watch() { "$@"; }; docker() { echo "compose output"; return "${UP_RC:-0}"; }' \
+    'info() { :; }; success() { :; }; warn() { echo "! $*"; }; wait_service_healthy() { return 0; }' \
+    'persist_env_var() { echo "saved $1=$2"; }; sync_docker_proxy_app_token() { :; }; remove_legacy_socket_proxies() { :; }' \
+    "SCRIPT_DIR=$TMP_ROOT/stopped; _PROGRESS=(--progress plain); _UP_ARGS=(); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e" \
+    "COMPOSE_FILES_SHOWN='-f c.yml'; SANDBOX_BROKER_WAIT_SECS=1; RELEASED_NOTE='a container was removed'" \
+    '"$@"; echo "WENT-ON"'
+} >"$stopped"
+for code in 130 143; do
+  rc=0; out="$(UP_RC=$code bash "$stopped" migrate_sandbox_to_broker 2>&1)" || rc=$?
+  check_exact "the move to the sandbox broker, stopped with ${code}: that status" "$rc" "$code"
+  refute "no setting is saved and nothing goes on (${code})" "$out" "saved SANDBOX_MODE"
+  refute "nothing goes on (${code})" "$out" "WENT-ON"
+  rc=0; out="$(UP_RC=$code bash "$stopped" compose_up --quiet 2>&1)" || rc=$?
+  check_exact "a quiet restart, stopped with ${code}: that status" "$rc" "$code"
+  check "and it still says what was removed (${code})" "$out" "a container was removed"
+  refute "without Compose's output (${code})" "$out" "compose output"
+done
+check_exact "a quiet restart that fails is only a failure" "$(UP_RC=1 bash "$stopped" eval 'compose_up --quiet || echo failed' 2>&1)" "$(printf 'failed\nWENT-ON')"
+check_exact "nobody throws away what compose_up says" "$(grep -cE 'compose_up[^|&;]*>' "$INSTALLER" || true)" 0
+
+echo "== The watch beside a quick start leaves nothing on the screen =="
+quick="$TMP_ROOT/quick.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch guard_watch stop_watch; do fn_text "$f"; done
+  printf '%s\n' 'watch_stores() { while :; do sleep 1; done; }' \
+    'for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do with_store_watch true --progress plain; done'
+} >"$quick"
+check_exact "twenty quick starts: nothing on stderr" "$(bash "$quick" 2>&1)" ""
+
 echo "== A MongoDB conversion is given longer than other starts =="
 conv="$TMP_ROOT/convert"; mkdir -p "$conv"
 { printf 'set -euo pipefail\n'
@@ -671,7 +705,7 @@ conv="$TMP_ROOT/convert"; mkdir -p "$conv"
     'info() { echo "> $*"; }; success() { echo "+ $*"; }; warn() { echo "! $*"; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }' \
     'external_store_override() { return 1; }; volume_exists() { return 0; }; project_has_mongodb() { return 0; }' \
     'mongo_probe_name() { echo probe; }; start_mongo_probe() { return 0; }; stop_mongo_probe() { :; }' \
-    'mongo_container_ids() { echo c1; }; sleep() { SECONDS=$((SECONDS + $1)); }' \
+    'mongo_container_ids() { echo c1; }; sleep() { SECONDS=$((SECONDS + $1)); }; mark_started() { echo MARKED; }' \
     'docker() { case "$*" in' \
     '  "inspect -f {{join"*) echo mongod ;;' \
     '  "inspect -f {{.State.Status}}"*) if (( SECONDS < ${HEALTHY_AT:-0} )); then echo "${STATE:-running unhealthy 0}"; else echo "running healthy 0"; fi ;;' \
@@ -679,7 +713,7 @@ conv="$TMP_ROOT/convert"; mkdir -p "$conv"
     '  *mongodump*) echo dump ;;' \
     '  "exec probe mongosh"*) printf "db.a 3\n" ;;' \
     '  *"config --images"*) echo mongo:8 ;;' \
-    '  *" up -d mongodb") return "${UP_RC:-0}" ;;' \
+    '  *" up -d mongodb") echo STARTING; return "${UP_RC:-0}" ;;' \
     '  *"exec -T mongodb"*) printf "db.a 3\n" ;;' \
     '  esac; }' \
     'migrate_mongo_to_replset'
@@ -695,9 +729,27 @@ check "and says so" "$out" "did not become a writable replica-set primary"
 converting HEALTHY_AT=100000 STATE="exited unhealthy 0"
 check "one that has exited fails at once" "$rc:$out" "1:"
 refute "without the wait" "$out" "Waiting for MongoDB"
+converting UP_RC=1
+check "MongoDB was marked as started before it was started, so a failure keeps the new files" \
+  "$(grep -oE 'MARKED|STARTING' <<<"$out" | tr '\n' ' ')" "MARKED STARTING "
 converting UP_RC=130
 check_exact "Ctrl-C while Compose starts it: status 130" "$rc" 130
 refute "and no failure is reported" "$out" "did not become"
+
+# The counting script itself, against a stand-in for mongosh's db.
+counts() { # args: documents in the collection with a TTL index
+  { printf '%s\n' "const n = $1;" 'const coll = (idx, c) => ({getIndexes: () => idx, countDocuments: () => c});' \
+      'const all = {plain: coll([{key: {_id: 1}}], 3), sessions: coll([{key: {_id: 1}}, {expireAfterSeconds: 0}], n), ring: coll([], n), clustered: coll([], n)};' \
+      'const infos = [{name: "plain", options: {}}, {name: "sessions", options: {}}, {name: "ring", options: {capped: true}}, {name: "clustered", options: {expireAfterSeconds: 60}}];' \
+      'const db = {adminCommand: () => ({databases: [{name: "app"}]}), getSiblingDB: () => ({auth() {}, getCollectionInfos: () => infos, getCollection: (x) => all[x]})};' \
+      'const process_ = process; const print = (t) => console.log(t);'
+    fn_text mongo_counts_js | sed '1,/<<.JS./d; /^JS$/,$d'
+  } >"$conv/counts.js"
+  MONGO_INITDB_ROOT_PASSWORD= node "$conv/counts.js"
+}
+check_exact "expiring and capped collections are listed without a count" "$(counts 7)" \
+  "$(printf 'app.clustered *\napp.plain 3\napp.ring *\napp.sessions *')"
+check_exact "so documents that expire during the wait are no difference" "$(counts 7)" "$(counts 0)"
 
 # On a terminal, ^C reaches the installer while it sleeps between two questions.
 sed 's/sleep() { SECONDS=$((SECONDS + $1)); }; *//; s/sleep() { SECONDS=$((SECONDS + $1)); }/:/' "$conv/run.sh" >"$conv/tty.sh"
