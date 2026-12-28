@@ -10,7 +10,7 @@ import dataclasses
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import pytest
@@ -54,6 +54,9 @@ from tests.unit.modules.retrieval.test_record_query_attributes import (
 from tests.unit.modules.retrieval.test_record_query_attributes import (
     readable as readable,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 CONN = "conn-sf-1"
 ORG = "org-sf-1"
@@ -361,7 +364,7 @@ class TestQueryLength:
         base = connector._with_attribute_fields("Task", await connector._readable_soql("59.0", "Task", TASK_SOQL))
         asked: list[str] = []
 
-        async def _pages(api_version: str, q: str, queryAll: bool = False):  # noqa: N803
+        async def _pages(api_version: str, q: str, queryAll: bool = False) -> AsyncIterator[list[Any]]:
             asked.append(q)
             yield []
 
@@ -377,7 +380,7 @@ class TestQueryLength:
         connector = _connector(_Describes())
         asked: list[str] = []
 
-        async def _pages(api_version: str, q: str, queryAll: bool = False):  # noqa: N803
+        async def _pages(api_version: str, q: str, queryAll: bool = False) -> AsyncIterator[list[Any]]:
             asked.append(q)
             yield []
 
@@ -531,13 +534,25 @@ class _Org:
         return _Fake(**kw)
 
 
-async def _full_sync(fake: Any) -> Any:  # noqa: ANN401
+async def _full_sync(fake: Any, checkpoints: frozenset[str] = frozenset()) -> Any:  # noqa: ANN401
+    """A sync through the partial-sync harness; ``checkpoints``: the record steps that already have one."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from tests.unit.connectors.sources.test_salesforce_partial_sync import (
+        NOW_MS,
+        _run,
+    )
     from tests.unit.connectors.sources.test_salesforce_partial_sync import (
         _connector as _sync_connector,
     )
-    from tests.unit.connectors.sources.test_salesforce_partial_sync import _run
 
     connector = _sync_connector(fake, [])
+    if checkpoints:
+        async def _point(key: str) -> dict[str, Any]:
+            return {"lastSyncTimestamp": NOW_MS - 3_600_000} if key in checkpoints else {}
+
+        connector.records_sync_point.read_sync_point = AsyncMock(side_effect=_point)
+        connector.data_entities_processor.full_sync_running = MagicMock(return_value=False)
     connector.connector_id = CONN
     connector.config_service = InMemoryConfigService()
     connector.data_entities_processor.org_id = ORG
@@ -557,5 +572,13 @@ async def test_a_full_sync_selects_the_fields_and_marks_them_indexed(values_on) 
 
 async def test_a_sync_that_could_not_read_cases_leaves_every_key_building(values_on) -> None:
     connector = await _full_sync(_Org.make(fail=("Case", 503, "SERVER_UNAVAILABLE")))
+    states = await CoverageStore(connector.config_service).load(ORG, CONN)
+    assert states and set(states.values()) == {BUILDING}
+
+
+async def test_a_run_whose_cases_and_tasks_read_from_their_checkpoints_leaves_every_key_building(values_on) -> None:
+    # No deals checkpoint makes the run a full one for deals; cases and tasks still page from their own checkpoints, so
+    # an unchanged case or task is not read again with its custom fields.
+    connector = await _full_sync(_Org.make(), checkpoints=frozenset({"cases", "tasks"}))
     states = await CoverageStore(connector.config_service).load(ORG, CONN)
     assert states and set(states.values()) == {BUILDING}

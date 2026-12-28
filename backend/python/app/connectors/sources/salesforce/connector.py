@@ -313,7 +313,7 @@ class ChatterElement(BaseModel):
 class _CustomFieldsRow(BaseModel):
     """A row whose custom field (``__c``) values are kept apart: None when the query selected none of them."""
 
-    sf_custom_fields: Optional[Dict[str, Any]] = Field(default=None, exclude=True)
+    sf_custom_fields: dict[str, Any] | None = Field(default=None, exclude=True)
 
     @model_validator(mode="before")
     @classmethod
@@ -2790,7 +2790,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._attribute_fields_read = True
 
     @staticmethod
-    def _fetched_within_query_limit(fetched: Dict[str, Any]) -> dict[str, Any]:
+    def _fetched_within_query_limit(fetched: dict[str, Any]) -> dict[str, Any]:
         """The fetched fields each object's record query can carry within the URI limit (``soql_fields``), in the
         kit's order. One left out is read like a field past the fetched window: no value, and ``building``."""
         kept: dict[str, Any] = {}
@@ -2807,7 +2807,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             return soql
         return with_fields(soql, salesforce_attributes.selected_fields(self._attribute_fields, sobject))
 
-    def _custom_attributes(self, sobject: str, custom: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    def _custom_attributes(self, sobject: str, custom: dict[str, Any] | None) -> dict[str, Any] | None:
         """A record's custom field values by catalog key; empty clears what it holds. None, which keeps what it
         holds, when this sync reads no values or the row's query selected no custom field (the reindex check)."""
         if not self._attribute_fields_read or custom is None:
@@ -2956,6 +2956,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     or not deals_point.get("lastSyncTimestamp")
                 )
                 self._full_run_parents = set() if full_run else None
+                # Deals, cases and tasks each page from their own checkpoint, so only a run with none of them (or a
+                # full sync, which clears them) reads every record with its custom fields.
+                cases_point = await self.records_sync_point.read_sync_point(CASES_SYNC_POINT_KEY) or {}
+                tasks_point = await self.records_sync_point.read_sync_point(TASKS_SYNC_POINT_KEY) or {}
+                reads_every_record = self.data_entities_processor.full_sync_running(self.connector_id) or not any(
+                    point.get("lastSyncTimestamp") for point in (deals_point, cases_point, tasks_point)
+                )
                 await self._load_attribute_fields(api_version)
                 attribute_steps_ok: list[bool] = []
                 # Deals, cases and tasks whose record group changed this run: their files move too.
@@ -3324,7 +3331,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
                 # A date filter reads only part of the records, so such a run never completes a values chunk.
                 await self._record_attribute_coverage(complete=bool(
-                    full_run and all(attribute_steps_ok) and self._read_everything and not self._failed_steps
+                    reads_every_record and all(attribute_steps_ok) and self._read_everything and not self._failed_steps
                     and not any((opp_case_created_after_ms, opp_case_created_before_ms,
                                  opp_case_updated_after_ms, opp_case_updated_before_ms))
                 ))
