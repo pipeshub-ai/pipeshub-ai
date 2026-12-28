@@ -1406,7 +1406,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         that does not answer, or times out on every one of several files, holds the page however often it was tried: that
         is no fault of a file."""
         try:
-            await self._save_and_count_refused(records)
+            await self._save_and_count_refused(records, sent_again_if_failed=not hold_page_on_failure)
             return
         except Exception as e:
             if hold_page_on_failure:
@@ -1428,9 +1428,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
             self._pass_over_record(record)
 
-    async def _save_and_count_refused(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
+    async def _save_and_count_refused(
+        self, records: list[tuple[FileRecord, list[Permission]]], *, sent_again_if_failed: bool = False,
+    ) -> None:
         """Save new files. One the schema refuses is left out without an error, so it is passed over here."""
-        refused = set((await self.data_entities_processor.on_new_records(records, report=True)).quarantined)
+        refused = set((await self.data_entities_processor.on_new_records(
+            records, report=True, sent_again_if_failed=sent_again_if_failed,
+        )).quarantined)
         for record, _ in records:
             if record.id in refused:
                 self._pass_over_record(record)

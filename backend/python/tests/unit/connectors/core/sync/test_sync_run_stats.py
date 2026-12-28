@@ -31,6 +31,11 @@ from app.connectors.core.sync.run_context import (
 )
 from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.core.sync.sync_runner import join_cleanup_tasks, run_sync_task
+from app.connectors.sources.microsoft.onedrive.connector import (
+    DrivePageIncompleteError,
+    OneDriveConnector,
+)
+from app.schema.node_validator import SchemaValidationError
 from app.utils.error_class import log_skipped_part
 from app.utils.logger import log_record_fields
 from tests.unit.connectors.core.test_data_source_entities_processor import (
@@ -191,6 +196,42 @@ class TestNoteBackoffWait:
             assert stats.backoff_wait_s == 0.75
         finally:
             reset_run_stats(token)
+
+
+class TestABatchSentAgainFileByFile:
+    @pytest.mark.parametrize("held", [False, True], ids=["file by file", "page held"])
+    async def test_a_failed_onedrive_file_counts_once(self, held: bool) -> None:
+        """Two files the store refuses, one the schema refuses and one that saves, in one delta page."""
+        proc = _processor()
+        write = proc._write_records_slice
+
+        async def refuse(batch: list, *args: object, **kwargs: object) -> object:
+            names = {record.external_record_id for record, _ in batch}
+            if "schema" in names:
+                raise SchemaValidationError("records", "refused")
+            if names & {"bad-1", "bad-2"}:
+                raise RuntimeError("the store refused it")
+            return await write(batch, *args, **kwargs)
+
+        proc._write_records_slice = refuse
+        connector = OneDriveConnector.__new__(OneDriveConnector)
+        connector.logger, connector.data_entities_processor = _log(), proc
+        passed_over = connector._pass_over_record = MagicMock()
+        page = [(_make_record(external_record_id=name), []) for name in ("schema", "bad-1", "bad-2", "good")]
+
+        stats = SyncRunStats()
+        token = bind_run_stats(stats)
+        try:
+            if held:
+                with pytest.raises(DrivePageIncompleteError):
+                    await connector._save_new_records(page, hold_page_on_failure=True)
+            else:
+                await connector._save_new_records(page, hold_page_on_failure=False)
+        finally:
+            reset_run_stats(token)
+
+        assert (stats.records[RecordOutcome.FAILED], stats.records[RecordOutcome.NEW]) == ((4, 0) if held else (3, 1))
+        assert passed_over.call_count == (0 if held else 3), "what the notice to people counts"
 
 
 class TestCountsOnTheEndLine:
