@@ -17,6 +17,7 @@ import {
   internalListenerConfig,
 } from '../../../src/modules/agent-harness/transport/internal-listener';
 import {
+  allowLongRequest,
   boundedServer,
   HttpReadLimits,
   PUBLIC_READ_LIMITS,
@@ -197,8 +198,175 @@ describe('SEC-DOS-04 (C6.40): request-read bounds on the harness listeners', () 
   it('SEC-DOS-04 C6.40 the public listener bounds a request read, with room for long uploads', () => {
     const server = boundedServer(listener(express()), PUBLIC_READ_LIMITS);
     expect(server.headersTimeout).to.equal(66_000);
-    expect(server.requestTimeout).to.equal(300_000);
+    // Node's bound is the upload routes' hour; every other request is held to 5 minutes (C24).
+    expect(PUBLIC_READ_LIMITS.requestTimeoutMs).to.equal(300_000);
+    expect(server.requestTimeout).to.equal(3_600_000);
     expect(server.keepAliveTimeout).to.equal(65_000);
     expect(server.headersTimeout).to.be.greaterThan(server.keepAliveTimeout);
+  });
+});
+
+/**
+ * Bug-bash row C24: an upload that took longer than the public request bound (5 minutes) ended with
+ * an empty 408, so on a 1 MB/s link files over about 300 MB could not be uploaded. An upload route
+ * now gets the long bound; every other request keeps the ordinary one, answered as Node answers it.
+ */
+describe('C24: a longer request bound for upload routes only', () => {
+  const LIMITS: HttpReadLimits = {
+    headersTimeoutMs: 300,
+    requestTimeoutMs: 400,
+    longRequestTimeoutMs: 1_500,
+    keepAliveTimeoutMs: 5_000,
+    checkIntervalMs: 50,
+  };
+
+  const app = (): express.Express => {
+    const a = express();
+    const readBody: express.RequestHandler = (req, res) => {
+      let n = 0;
+      req.on('data', (c: Buffer) => {
+        n += c.length;
+      });
+      req.on('end', () => res.send(`got ${n}`));
+    };
+    a.post(
+      '/upload',
+      (req, _res, next) => {
+        allowLongRequest(req);
+        next();
+      },
+      readBody,
+    );
+    a.post('/other', readBody);
+    return a;
+  };
+
+  /** Sends a 10-byte body one byte every `everyMs` (stopping after `stopAfter` bytes); resolves what came back and when. */
+  const slowPost = (port: number, path: string, everyMs: number, stopAfter = 10): Promise<{ sent: string; ms: number }> =>
+    new Promise((resolve, reject) => {
+      const started = Date.now();
+      let received = '';
+      let written = 0;
+      let tick: NodeJS.Timeout | undefined;
+      const socket = net.connect(port, '127.0.0.1', () => {
+        socket.write(`POST ${path} HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n`);
+        tick = setInterval(() => {
+          if (written >= stopAfter || socket.destroyed) return clearInterval(tick);
+          socket.write('a');
+          written += 1;
+        }, everyMs);
+      });
+      const hang = setTimeout(() => {
+        socket.destroy();
+        reject(new Error(`the connection was still open after ${HANG_MS} ms`));
+      }, HANG_MS); // wall-clock-ok: a hang detector
+      socket.on('data', (chunk) => {
+        received += chunk.toString();
+        if (/\r\n\r\ngot \d+$/.test(received)) socket.end();
+      });
+      socket.on('error', () => undefined);
+      socket.on('close', () => {
+        clearTimeout(hang);
+        clearInterval(tick);
+        resolve({ sent: received, ms: Date.now() - started });
+      });
+    });
+
+  it('C24 an upload route keeps receiving a body past the ordinary bound', async function () {
+    this.timeout(HANG_MS + 5_000);
+    const server = boundedServer(listener(app()), LIMITS);
+    const port = await listen(server);
+    try {
+      // About 1 s to send: past the 400 ms ordinary bound, within the 1.5 s long one.
+      const r = await slowPost(port, '/upload', 100);
+      expect(r.sent).to.match(/^HTTP\/1\.1 200 /);
+      expect(r.sent).to.match(/got 10$/);
+      expect(r.ms).to.be.greaterThan(LIMITS.requestTimeoutMs);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('C24 any other route still answers 408 at the ordinary bound', async function () {
+    this.timeout(HANG_MS + 5_000);
+    const server = boundedServer(listener(app()), LIMITS);
+    const port = await listen(server);
+    try {
+      const r = await slowPost(port, '/other', 100);
+      expect(r.sent).to.match(REQUEST_TIMEOUT_ANSWER);
+      expect(r.ms).to.be.at.least(LIMITS.requestTimeoutMs);
+      expect(r.ms).to.be.lessThan(LIMITS.longRequestTimeoutMs!);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('C24 an upload whose body stops arriving is still closed at the long bound', async function () {
+    this.timeout(HANG_MS + 5_000);
+    const server = boundedServer(listener(app()), LIMITS);
+    const port = await listen(server);
+    try {
+      const r = await slowPost(port, '/upload', 50, 3);
+      expect(r.sent).to.match(REQUEST_TIMEOUT_ANSWER);
+      expect(r.ms).to.be.at.least(LIMITS.longRequestTimeoutMs!);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('C24 an upgraded connection (a WebSocket) outlives the ordinary bound', async function () {
+    this.timeout(HANG_MS + 5_000);
+    const server = boundedServer(listener(app()), LIMITS);
+    const errors: Error[] = [];
+    const upgraded: net.Socket[] = [];
+    server.on('upgrade', (_req, socket: net.Socket) => {
+      upgraded.push(socket);
+      socket.on('error', (e) => errors.push(e));
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n');
+      socket.on('data', (d) => socket.write(d));
+    });
+    const port = await listen(server);
+    try {
+      const echoed = await new Promise<string>((resolve, reject) => {
+        let got = '';
+        const socket = net.connect(port, '127.0.0.1', () => {
+          // Upgraded, then quiet until past the ordinary bound.
+          socket.write('POST /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n');
+          setTimeout(() => socket.write('ping'), LIMITS.requestTimeoutMs + 300);
+        });
+        socket.on('data', (d) => {
+          got += d.toString();
+          if (got.endsWith('ping')) {
+            socket.destroy();
+            resolve(got);
+          }
+        });
+        socket.on('error', reject);
+        socket.on('close', () => reject(new Error(`closed early: ${JSON.stringify(got)}`)));
+      });
+      expect(echoed).to.match(/^HTTP\/1\.1 101 /);
+      expect(echoed).to.not.include(' 408 ');
+      expect(errors).to.deep.equal([]);
+    } finally {
+      // The server no longer tracks an upgraded socket, so close() would wait on it.
+      upgraded.forEach((s) => s.destroy());
+      await close(server);
+    }
+  });
+
+  it('C24 a request with no body is never cut by the ordinary bound', async () => {
+    const a = express();
+    a.get('/stream', (_req, res) => {
+      res.write('a');
+      setTimeout(() => res.end('b'), LIMITS.requestTimeoutMs + 300);
+    });
+    const server = boundedServer(listener(a), LIMITS);
+    const port = await listen(server);
+    try {
+      const body = await (await fetch(`http://127.0.0.1:${port}/stream`)).text();
+      expect(body).to.equal('ab');
+    } finally {
+      await close(server);
+    }
   });
 });
