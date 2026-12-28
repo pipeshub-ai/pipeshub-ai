@@ -339,3 +339,13 @@ async def test_a_link_given_just_before_the_last_day_ends_is_waited_for() -> Non
     world.now += 20 * MINUTE
     await sweep(world)
     assert world.states() == [] and world.storage.files() == 0
+
+
+def test_the_run_reads_storage_from_the_services_settings_not_from_where_data_retention_is_read() -> None:
+    settings, raw = object(), object()
+    ctx = SimpleNamespace(config_service=settings, raw_config_service=raw, graph_provider=object(), logger=logging.getLogger("test"))
+    cleanup = "app.connectors.sources.custom_source.cleanup."
+    with patch(cleanup + "UploadStorage") as storage, patch(cleanup + "Content") as content, patch(cleanup + "ingest_rows_for"):
+        CustomSourceCleanupTask()._built(ctx)
+    assert storage.call_args.args[0] is raw
+    assert content.call_args.args[3] is raw
