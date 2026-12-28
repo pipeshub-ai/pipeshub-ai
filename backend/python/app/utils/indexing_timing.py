@@ -396,16 +396,18 @@ def begin_record(
     broker: str | None = None,
     topic: str = "",
     published_at_ms: object = None,
+    not_before: object = None,
 ) -> tuple[RecordTimeline, Token]:
     """Open a timeline and make it current for this task and the tasks it spawns.
 
     ``connector``: the message's connector type, for the stage events. ``broker`` (kafka, redis), ``topic`` and the
-    broker's own timestamp of the message: given them, the end of the record is also announced as ``message.consumed``."""
+    broker's own timestamp of the message: given them, the end of the record is also announced as ``message.consumed``.
+    ``not_before``: the payload's ``_retry_not_before``, so that a planned wait does not count as delivery lag."""
     timeline = RecordTimeline(record_id, event_type, tier, started=started)
     timeline.connector = connector
     timeline.broker = broker
     timeline.topic = topic
-    timeline.lag_ms = broker_events.lag_ms(published_at_ms)
+    timeline.lag_ms = broker_events.lag_ms(published_at_ms, not_before)
     if graph_call_metrics.metrics_enabled():
         timeline._graph_token = graph_call_metrics.bind_counters(timeline.graph)
     return timeline, _current.set(timeline)

@@ -61,12 +61,17 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     SavedRecords,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.core.registry.filters import FilterCollection, IndexingFilterKey
+from app.connectors.core.registry.filters import (
+    FilterCollection,
+    FilterSettingsUnavailableError,
+    IndexingFilterKey,
+)
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
+    reindex_withhold_scope,
     unread_parts,
 )
 from app.connectors.core.sync.sync_runner import run_sync_task
@@ -366,6 +371,19 @@ def perms(db: FakeRecordsDb, item_id: str) -> set[tuple]:
     return {(p.entity_type, p.external_id, p.email, p.type) for p in db.record_permissions[item_id]}
 
 
+# How a stored plan.docx leaves the sync's scope: the saved filters, and what its item then says.
+OUT_OF_SCOPE: list[tuple[dict[str, Any], dict[str, Any]]] = [
+    ({}, {"name": "plan"}),
+    ({"file_extensions": {"operator": "in", "value": ["docx"], "type": "multiselect"}}, {"name": "plan.txt"}),
+    (
+        {"modified": {"operator": "is_before", "type": "datetime",
+                      "value": {"start": None, "end": int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)}}},
+        {"name": "plan.docx", "modified": "2024-07-01T10:00:00Z"},
+    ),
+]
+OUT_OF_SCOPE_IDS = ["no extension", "excluded extension", "date outside the filter"]
+
+
 class TestRealClientsAndTokens:
     async def test_setup_signs_in_with_the_client_secret_and_uses_the_real_graph_sdk(self, cloud, tenant, db, checkpoints) -> None:
         connector = await ready_connector(db, checkpoints)
@@ -584,6 +602,98 @@ class TestDriveDeltaSync:
 
         assert db.deleted == [stored_id]
         assert db.records == {}
+
+    @pytest.mark.parametrize(("filters", "left"), OUT_OF_SCOPE, ids=OUT_OF_SCOPE_IDS)
+    async def test_a_stored_file_that_leaves_the_syncs_scope_is_removed_with_its_grants(
+        self, cloud, tenant, db, checkpoints, filters, left,
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "plan.docx"), drive_item("f2", "two.docx")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f1", etag="v2", **left)], delta_link=delta_link("u-ana", "D2"))
+        owner = user_grant("u-ana", "ana@acme.com", "owner")
+        tenant.share("f1", [owner, user_grant("u-ben", "ben@acme.com", "write")])
+        connector = await ready_connector(db, checkpoints, filters=filters)
+        await connector.run_sync()
+        stored_id = db.records["f1"].id
+        tenant.share("f1", [owner])
+
+        await connector.run_sync()
+
+        assert db.deleted == [stored_id]
+        assert sorted(db.records) == ["f2"] and "f1" not in db.record_permissions
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    async def test_an_out_of_scope_file_that_was_never_stored_is_passed_over(self, cloud, tenant, db, checkpoints) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "README"), drive_item("f2", "two.pdf")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+
+        await connector.run_sync()
+
+        assert db.deleted == [] and sorted(db.records) == ["f2"]
+
+    async def test_an_out_of_scope_file_whose_lookup_fails_is_read_again(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "plan.docx")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f1", "plan", etag="v2")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        async def store_busy(*_: object, raise_on_error: bool = False) -> None:
+            # As the store: a failed read answers None unless asked to raise.
+            if raise_on_error:
+                raise TimeoutError("the graph store did not answer")
+
+        with monkeypatch.context() as busy:
+            busy.setattr(db, "get_record_by_external_id", store_busy)
+            await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1"), "the change is not passed over"
+
+        await connector.run_sync()
+
+        assert db.records == {}
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    async def test_an_out_of_scope_file_that_cannot_be_removed_ends_the_last_attempt_partial(
+        self, cloud, tenant, db, checkpoints, monkeypatch
+    ) -> None:
+        """The page is read again up to the limit; the run that goes on without the removal counts it as left out."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "plan.docx")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f1", "plan", etag="v2")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        monkeypatch.setattr(connector.data_entities_processor, "on_record_deleted", AsyncMock(side_effect=TimeoutError("busy")))
+
+        for _ in range(MAX_PAGE_ATTEMPTS - 1):
+            await connector.run_sync()
+            assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert "f1" in db.records and unread_parts() == 1
+
+    async def test_a_file_renamed_back_into_scope_returns_from_the_trash_with_its_access_now(self, cloud, tenant, db, checkpoints) -> None:
+        db.keep_trash()
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "plan.docx")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f1", "plan", etag="v2")], delta_link=delta_link("u-ana", "D2"))
+        feed.by_token["D2"] = page([drive_item("f1", "plan.docx", etag="v3")], delta_link=delta_link("u-ana", "D3"))
+        owner = user_grant("u-ana", "ana@acme.com", "owner")
+        tenant.share("f1", [owner, user_grant("u-ben", "ben@acme.com")])
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        stored_id = db.records["f1"].id
+        await connector.run_sync()
+        assert "f1" not in db.records and "f1" in db.trash
+        tenant.share("f1", [owner])
+
+        await connector.run_sync()
+
+        assert db.records["f1"].id == stored_id and db.trash == {}
+        assert db.records["f1"].rewrite_permissions is True, "the grants from before are replaced"
+        assert perms(db, "f1") == {(EntityType.USER, "u-ana", "ana@acme.com", PermissionType.OWNER)}
 
     async def test_a_renamed_and_moved_file_is_updated_in_place(self, cloud, tenant, db, checkpoints) -> None:
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
@@ -1824,6 +1934,53 @@ class TestReindexAndDownload:
         assert db.records["f1"].record_name == "one-renamed.pdf"
         assert db.records["f1"].id == stored[0].id
         assert [r.external_record_id for r in db.reindexed] == ["f2"]
+
+    @pytest.mark.parametrize(("filters", "left"), OUT_OF_SCOPE, ids=OUT_OF_SCOPE_IDS)
+    async def test_reindex_removes_a_file_that_left_the_syncs_scope(self, cloud, tenant, db, checkpoints, filters, left) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "plan.docx"), drive_item("f2", "two.docx")], delta_link=delta_link("u-ana", "D1"))
+        await (await ready_connector(db, checkpoints, filters=filters)).run_sync()
+        stored = [db.records["f1"], db.records["f2"]]
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f1", drive_item("f1", etag="v2", **left))
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", drive_item("f2", "two.docx"))
+        # Another process: it has not synced, so only the saved config holds the filters.
+        connector = await ready_connector(db, checkpoints, filters=filters)
+
+        await connector.reindex_records(stored)
+
+        assert db.deleted == [stored[0].id] and sorted(db.records) == ["f2"]
+        assert "f1" not in [r.external_record_id for r in db.reindexed]
+
+    async def test_reindex_stops_when_the_saved_filters_cannot_be_read(self, cloud, tenant, db, checkpoints) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "plan.docx")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f1", drive_item("f1", "plan.docx"))
+        connector.config_service.get_config = AsyncMock(side_effect=RuntimeError("store down"))
+
+        with reindex_withhold_scope() as withheld, pytest.raises(FilterSettingsUnavailableError):
+            await connector.reindex_records([db.records["f1"]])
+
+        assert db.deleted == [] and db.reindexed == []
+        assert withheld == {db.records["f1"].id}, "the batch's recovery must not send it as stored"
+
+    @pytest.mark.parametrize("failing", ["get_record_by_external_id", "on_record_deleted"])
+    async def test_reindex_never_sends_a_file_out_of_scope_while_the_store_is_busy(
+        self, cloud, tenant, db, checkpoints, monkeypatch, failing
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "plan.docx")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        stored = db.records["f1"]
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f1", drive_item("f1", "plan", etag="v2"))
+        monkeypatch.setattr(connector.data_entities_processor, failing, AsyncMock(side_effect=TimeoutError("busy")))
+
+        with reindex_withhold_scope() as withheld:
+            await connector.reindex_records([stored])
+
+        assert db.reindexed == [] and withheld == {stored.id}
 
     async def test_opening_a_file_uses_a_fresh_download_link(self, cloud, tenant, db, checkpoints) -> None:
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
