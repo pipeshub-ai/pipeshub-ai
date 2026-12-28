@@ -416,3 +416,31 @@ class TestArticleThatDoesNotLoad:
 
         after = store.by_external_id["urn:post-1"]
         assert (after.source_created_at, after.source_updated_at) == (0, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_third_feed_cannot_take_over_an_id_left_for_its_own_feed(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post"))
+        failing, readable = "https://failing.example.com/rss", "https://readable.example.com/rss"
+        feeds = {
+            failing: _feed(_entry("Failing feed's title", link="https://failing.example.com/post-1")),
+            readable: _feed(_entry("Readable feed's title", link="https://readable.example.com/post-1")),
+            FEED: _feed(_entry("Retitled")),
+        }
+
+        async def article(url: str, **_: object) -> str:
+            if url.startswith("https://readable."):
+                return "Another text."
+            raise HTTPException(status_code=404)
+
+        conn.processed_urls.clear()
+        with patch.object(conn, "_fetch_article_content", side_effect=article), \
+             patch.object(conn, "create_record_group", new_callable=AsyncMock), \
+             patch.object(conn, "_fetch_and_parse_feed", new_callable=AsyncMock,
+                          side_effect=lambda url, *a, **k: feeds[url]):
+            for url in (failing, readable, FEED):
+                await conn._process_feed(url, [])
+
+        after = store.by_external_id["urn:post-1"]
+        assert (after.record_name, after.external_record_group_id) == ("Retitled", FEED)
+        assert store.content_writes == []

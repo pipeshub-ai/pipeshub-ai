@@ -210,6 +210,8 @@ class RSSConnector(BaseConnector):
 
         # Tracking state
         self.processed_urls: Set[str] = set()
+        # Entry ids whose article did not load for another feed, by the feed their record is from.
+        self._ids_left_for_owner: dict[str, str] = {}
         # (site, reason) -> new articles saved without their page's text that the owner is not told of yet.
         self._unread_pages: Counter[tuple[str, str]] = Counter()
         # Record id at the source -> (site, reason), for batches whose save did not finish: which are stored is not known yet.
@@ -405,6 +407,7 @@ class RSSConnector(BaseConnector):
         # The instance outlives a sync (scheduled syncs reuse it), so a set left
         # from the last run would skip every entry and no change would be indexed.
         self.processed_urls.clear()
+        self._ids_left_for_owner.clear()
 
         if self.scope == ConnectorScope.TEAM.value:
             await self.data_entities_processor.ensure_team_app_edge(
@@ -827,6 +830,8 @@ class RSSConnector(BaseConnector):
         entry_key = self._entry_external_id(entry, feed_url)
         if entry_key in self.processed_urls:
             return None
+        if self._ids_left_for_owner.get(entry_key, feed_url) != feed_url:
+            return None
         self.processed_urls.add(entry_key)
         article_url = self._article_link(entry)
 
@@ -915,8 +920,9 @@ class RSSConnector(BaseConnector):
             # An id that is a URL or URN is shared by every feed of the connector; only the
             # feed the record was synced from may change it without reading its article.
             if stored.external_record_group_id != feed_url:
-                # Left for the record's own feed, which may come later in this sync.
+                # Left for the record's own feed alone, which may come later in this sync.
                 self.processed_urls.discard(entry_key)
+                self._ids_left_for_owner[entry_key] = stored.external_record_group_id
             elif metadata_updates is not None and self._feed_metadata_changed(file_record, stored):
                 metadata_updates.append(file_record)
             return None
@@ -1292,6 +1298,7 @@ class RSSConnector(BaseConnector):
             await self.session.close()
             self.session = None
         self.processed_urls.clear()
+        self._ids_left_for_owner.clear()
         self.logger.info("✅ RSS connector cleanup completed")
 
     async def reindex_records(self, record_results: list[Record]) -> None:
