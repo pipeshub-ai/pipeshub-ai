@@ -14,10 +14,12 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.config.constants.arangodb import UNSEARCHABLE_STATUSES
 from app.connectors.sources.custom_source import admin_router, rules
 from app.connectors.sources.custom_source.model import SOURCE_TYPE, LedgerRow
 from app.core.org_context import for_org
+from app.services.featureflag.platform_settings import is_custom_sources_enabled
 from app.services.janitor.node_call import NodeCallError
 from tests.support.log_capture import assert_not_logged, logged_line
 
@@ -74,6 +76,7 @@ class Graph:
         self.raced = False
         self.open = 0
         self.failed: list[str] = []
+        self.documents: dict[str, list[dict]] = {}
         self.asked: list[dict] = []
         self.users = {"dana@acme.com": SimpleNamespace(id="k-dana", email="dana@acme.com")}
 
@@ -95,6 +98,13 @@ class Graph:
         self.asked.append(filters)
         status = filters["indexingStatus"]
         return [{"_key": key, "indexingStatus": status} for key in sorted(self.failed) if status == "FAILED"]
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *_: object, **__: object) -> list[dict]:
+        """As the stores answer: the documents that match every filter; none unless a test put some in."""
+        return [dict(d) for d in self.documents.get(collection, []) if all(d.get(k) == v for k, v in filters.items())]
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list, *_: object, **__: object) -> list[dict]:
+        return [dict(d) for d in self.documents.get(collection, []) if d.get(field) in values]
 
     async def begin_transaction(self, **_: object) -> str:
         self.open += 1
@@ -257,6 +267,26 @@ def test_with_the_flag_off_a_source_is_still_read_and_revoked_but_not_changed(wo
         assert off.status_code == 404 and world.graph.writes == []
     else:
         assert (off.status_code, off.json()) == (on.status_code, on.json())
+
+
+@pytest.mark.parametrize(("method", "path", "body"), [r for r in ROUTES if (r[0], r[1]) in CHANGES],
+                         ids=[f"{m} {p}" for m, p, _ in ROUTES if (m, p) in CHANGES])
+def test_with_the_flag_unreadable_a_change_is_a_503_and_writes_nothing(
+    world, monkeypatch: pytest.MonkeyPatch, method, path, body,
+) -> None:
+    class Unreadable:
+        async def get_config(self, *_args: object, **_kwargs: object) -> object:
+            raise ConfigStoreUnavailable("/services/platform/settings", read=True)
+
+    monkeypatch.setattr(admin_router, "is_custom_sources_enabled", is_custom_sources_enabled)
+    world.app.container.config_service = lambda: Unreadable()
+    world.rows.add(row("item", "a"))
+
+    answer = world.call(method, path, body, headers=with_etag(method, path))
+
+    assert answer.status_code == 503, answer.text
+    assert "Retry-After" in answer.headers
+    assert world.graph.writes == []
 
 
 def test_a_non_admin_is_refused_before_the_body_is_looked_at(world) -> None:

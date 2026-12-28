@@ -4,14 +4,18 @@ CI: permission-conformance, graph shard 2 (a missing store fails the shard's no-
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from tests.permissions.layers import arango_layer, neo4j_layer
-from tests.support.record_rows_stores import SEEDS, prepare_layer, store_conformance
+from tests.support.record_rows_stores import prepare_layer, store_conformance
 
 from .conftest import _neo4j_settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
+
+SEEDS = [0, 1, 2, int(os.environ.get("RECORD_ROWS_SEED") or os.environ.get("GITHUB_RUN_ID") or 3)]
 
 
 async def test_rows_on_store_neo4j(neo4j_provider: object) -> None:

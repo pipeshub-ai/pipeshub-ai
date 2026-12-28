@@ -32,6 +32,10 @@ FINISH_PATH = "/api/v1/conversations/internal/records/finish"
 MAX_RECORD_IDS_PER_CALL = 200
 # Record ids read back from the graph in one call.
 GRAPH_PAGE = 1000
+# What an answer's list of what its run read names beside records: a tool that shows a container, or a record's place in
+# one, lists the container's id too (``app.modules.agents.privacy.ledger.note_named``). A kind of node that joins that
+# list belongs here, or the deleted-record sweep takes its ids for deleted records.
+CONTAINER_COLLECTIONS = (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)
 
 
 def _unique(record_ids: Iterable[str]) -> list[str]:
@@ -90,14 +94,54 @@ async def redact_record_text(
     return changed
 
 
-async def gone_record_ids(graph: IGraphDBProvider, record_ids: Iterable[str]) -> list[str]:
-    """The ids the graph does not hold (a trashed record is still held). A failed read raises: an outage is not a
-    deletion."""
-    ids = _unique(record_ids)
+async def _held(graph: IGraphDBProvider, collection: str, ids: list[str]) -> set[str]:
     held: set[str] = set()
     for i in range(0, len(ids), GRAPH_PAGE):
-        held |= await graph.get_existing_keys(CollectionNames.RECORDS.value, ids[i:i + GRAPH_PAGE])
+        held |= await graph.get_existing_keys(collection, ids[i:i + GRAPH_PAGE])
+    return held
+
+
+async def gone_record_ids(graph: IGraphDBProvider, record_ids: Iterable[str]) -> list[str]:
+    """The ids that are no record of the graph (a trashed record is still one). A failed read raises: an outage is not a
+    deletion. An id that was never known to be a record's can be a container's: ask ``container_ids`` too."""
+    ids = _unique(record_ids)
+    held = await _held(graph, CollectionNames.RECORDS.value, ids)
     return [r for r in ids if r not in held]
 
 
-__all__ = ["MAX_RECORD_IDS_PER_CALL", "REDACT_PATH", "gone_record_ids", "redact_record_text"]
+async def container_ids(graph: IGraphDBProvider, ids: Iterable[str]) -> set[str]:
+    """Those of ``ids`` that are a record group or an app of the graph. A failed read raises."""
+    asked = _unique(ids)
+    found: set[str] = set()
+    for collection in CONTAINER_COLLECTIONS:
+        found |= await _held(graph, collection, [i for i in asked if i not in found])
+    return found
+
+
+async def gone_container_ids(graph: IGraphDBProvider, ids: Iterable[str]) -> list[str]:
+    """Those of ``ids``, each once a record group's or an app's, that the graph holds as neither. A failed read raises."""
+    asked = _unique(ids)
+    held = await container_ids(graph, asked)
+    return [i for i in asked if i not in held]
+
+
+async def connector_container_ids(graph: IGraphDBProvider, connector_id: str) -> list[str]:
+    """What an answer can name of a connector or knowledge base beside its records: itself and its record groups. For a
+    delete, before the graph rows go. A failed read raises."""
+    ids, after = [connector_id], ""
+    while True:
+        page = await graph.get_documents_paginated(
+            CollectionNames.RECORD_GROUPS.value, limit=GRAPH_PAGE, filters={"connectorId": connector_id}, sort_field="_key",
+            after_key=after, return_fields=["_key"], raise_on_error=True,
+        )
+        keys = [str(row["_key"]) for row in page]
+        ids += keys
+        if len(keys) < GRAPH_PAGE:
+            return ids
+        after = keys[-1]
+
+
+__all__ = [
+    "CONTAINER_COLLECTIONS", "MAX_RECORD_IDS_PER_CALL", "REDACT_PATH", "connector_container_ids", "container_ids",
+    "gone_container_ids", "gone_record_ids", "redact_record_text",
+]

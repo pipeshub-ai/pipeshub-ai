@@ -430,8 +430,9 @@ class FakeEntitiesProcessor:
     # lookups
     @staticmethod
     def _plain(record: Record) -> Record:
-        """Both graph stores answer these lookups with a plain Record, never a FileRecord."""
-        return Record.model_validate(record.model_dump(include=set(Record.model_fields)))
+        """Both graph stores answer these lookups with a plain Record, never a FileRecord, and with what is saved of one:
+        whether it inherits is not (`inheritance_when_unreadable`)."""
+        return Record.from_arango_base_record(record.to_arango_base_record())
 
     async def get_record_by_external_id(
         self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False

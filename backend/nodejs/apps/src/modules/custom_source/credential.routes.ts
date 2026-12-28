@@ -48,6 +48,7 @@ interface Account {
 interface Client {
   orgId: unknown;
   name?: string;
+  tokenIdentityUserId?: unknown;
   createdAt?: Date | string;
 }
 
@@ -76,7 +77,10 @@ export interface CredentialDeps {
     clientId: string;
     revokedBy: string | null;
   }) => Promise<void>;
-  listClientIds: (orgId: string) => Promise<string[]>;
+  listClientIds: (
+    orgId: string,
+    options?: { removed?: boolean },
+  ) => Promise<string[]>;
   findClient: (clientId: string) => Promise<Client | null>;
 }
 
@@ -142,13 +146,53 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
   const bound = async (req: Request): Promise<string[]> =>
     (await source<{ clientIds: string[] }>(req, HttpMethod.GET)).clientIds;
 
-  /** The source's own account. One of the same name that was not made for it is not. */
+  const isOfSource = (
+    client: Client | null,
+    orgId: string,
+    connectorId: string,
+  ): client is Client =>
+    client !== null &&
+    String(client.orgId) === orgId &&
+    client.name === clientName(connectorId);
+
+  /** Every client made for the source, whichever account it acts as, a removed one included. */
+  const clientsOf = async (
+    orgId: string,
+    connectorId: string,
+    removed = false,
+  ): Promise<Array<[string, Client]>> => {
+    const found: Array<[string, Client]> = [];
+    for (const clientId of await deps.listClientIds(orgId, { removed })) {
+      const client = await deps.findClient(clientId);
+      if (isOfSource(client, orgId, connectorId)) {
+        found.push([clientId, client]);
+      }
+    }
+    return found;
+  };
+
+  /**
+   * Whether the account of the source's name is its own: made for it, or acted as by one of its clients, which only
+   * these routes make, revoked ones included. The second holds after an admin renames the account.
+   */
+  const isOwnAccount = async (
+    account: Account,
+    orgId: string,
+    connectorId: string,
+  ): Promise<boolean> =>
+    account.fullName === accountName(connectorId) ||
+    (await clientsOf(orgId, connectorId, true)).some(
+      ([, client]) => String(client.tokenIdentityUserId) === account.id,
+    );
+
   const accountOf = async (
     connectorId: string,
     orgId: string,
   ): Promise<Account | null> => {
     const account = await deps.findAccount(orgId, slugOf(connectorId));
-    return account?.fullName === accountName(connectorId) ? account : null;
+    return account && (await isOwnAccount(account, orgId, connectorId))
+      ? account
+      : null;
   };
 
   /** Makes the account if there is none; a name held by anything else is refused. */
@@ -164,34 +208,10 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
         fullName: accountName(connectorId),
       });
     }
-    if (held.fullName !== accountName(connectorId)) {
+    if (!(await isOwnAccount(held, orgId, connectorId))) {
       throw new ConflictError(`The name ${slug} is already in use.`);
     }
     return held.id;
-  };
-
-  const isOfSource = (
-    client: Client | null,
-    orgId: string,
-    connectorId: string,
-  ): client is Client =>
-    client !== null &&
-    String(client.orgId) === orgId &&
-    client.name === clientName(connectorId);
-
-  /** Every client made for the source, whichever account it acts as, a removed one included. */
-  const clientsOf = async (
-    orgId: string,
-    connectorId: string,
-  ): Promise<Array<[string, Client]>> => {
-    const found: Array<[string, Client]> = [];
-    for (const clientId of await deps.listClientIds(orgId)) {
-      const client = await deps.findClient(clientId);
-      if (isOfSource(client, orgId, connectorId)) {
-        found.push([clientId, client]);
-      }
-    }
-    return found;
   };
 
   /** Clients of the source that it does not accept: what a killed process leaves. */
@@ -304,8 +324,9 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
         return;
       }
       (async (): Promise<void> => {
-        await revokeAll(orgId, connectorId, null);
+        // Told before the clients go: they may be what shows that a renamed account is the source's.
         const account = await accountOf(connectorId, orgId);
+        await revokeAll(orgId, connectorId, null);
         if (account) await deps.removeAccount(orgId, account.id);
         res.status(204).end();
       })().catch(next);

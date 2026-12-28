@@ -64,6 +64,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
 from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
+from app.connectors.sources.google.drive.utils.drive_returned import read_returned, returns_unconfirmed
 from app.connectors.sources.google.drive.utils.drive_run_report import (
     DriveRunReport,
     message_for_connection_failure,
@@ -544,16 +545,21 @@ class GoogleDriveIndividualConnector(BaseConnector):
             existing_record = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, file_id
             )
+            if returns_unconfirmed(existing_record, metadata):
+                now = await read_returned(self.drive_data_source, metadata, DRIVE_PERSONAL_SYNC_FILE_RESOURCE_FIELDS)
+                return now and await self._process_drive_item(
+                    now, user_id, user_email, drive_id, bypass_folder_filter=bypass_folder_filter,
+                    permission_type=permission_type, sharing_optional=sharing_optional,
+                )
 
             # Detect changes
-            # A file back from Drive's trash is written as new: only that write takes its record out of ours.
-            is_new = existing_record is None or in_connector_trash(existing_record)
+            is_new = existing_record is None
             is_updated = False
             metadata_changed = False
             content_changed = False
             permissions_changed = False
 
-            if not is_new:
+            if existing_record:
                 if existing_record.record_name != metadata.get("name", "Untitled"):
                     metadata_changed = True
                     is_updated = True
@@ -631,10 +637,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 is_shared=is_shared,
             )
             held = held_metadata(existing_record)
-            fields_changed = apply_source_metadata(
-                file_record, existing_record, self._drive_metadata.fields_for(metadata, held)
-            )
-            if fields_changed and not is_new:
+            if apply_source_metadata(file_record, existing_record, self._drive_metadata.fields_for(metadata, held)):
                 is_updated = True
                 metadata_changed = True
 
@@ -660,7 +663,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 file_record.shared_with = None
             set_drive_people(file_record, people)
 
-            if not is_new and not content_changed:
+            if existing_record and not content_changed:
                 self.logger.debug(f"No content change for file {file_record.record_name} setting indexing status as prev value")
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status
@@ -672,6 +675,9 @@ class GoogleDriveIndividualConnector(BaseConnector):
 
             # Compare permissions
             old_permissions = []
+
+            if in_connector_trash(existing_record):
+                is_new, is_updated = True, False
 
             return RecordUpdate(
                 record=file_record,

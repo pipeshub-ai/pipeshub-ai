@@ -409,7 +409,7 @@ if [[ ! "$_plane" =~ ^[0-9]+$ ]] || (( _plane < SANDBOX_PLANE_VERSION )); then
 
   To keep code execution, roll back with ${TARGET}'s own files:
     1. Get deployment/docker-compose as of ${TARGET}, e.g.
-         git checkout v${TARGET} -- deployment/docker-compose
+         git checkout v${TARGET%-slim} -- deployment/docker-compose
        or from that release's page on GitHub.
     2. Copy this .env into that folder and run there:
          ./install.sh --yes --upgrade

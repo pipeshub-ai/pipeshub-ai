@@ -93,6 +93,7 @@ if TYPE_CHECKING:
     from harness_core.effects.types import ApprovalPolicy
     from harness_core.journal.types import JournalEvent
     from harness_core.kernel.durable.ports import DeltaKind, ModelCall
+    from harness_core.repos.hand_off import HandedCopy
     from harness_core.security.labels import SourceLedger
     from harness_core.testing.engines.script import ChatMessage
     from harness_core.testing.sandbox.fake import FakeSandboxHandle
@@ -139,7 +140,7 @@ class _Shelf:
     def fetched(self, address: str) -> None:
         self.relay.fetched(address)
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
         data = b"".join([chunk async for chunk in archive])
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             names = {m.name.split("/", 1)[0] for m in tar.getmembers()}

@@ -90,7 +90,7 @@ class Standin:
         self.store_down = 0
         self.settings: dict[str, Json] = {}
         self.agents: dict[str, Json] = {}
-        self.leak: set[str] = set()  # search, open, chat, mcp, browse, hint, stale, old, inherit, other org, agent, comes back, names, not listed
+        self.leak: set[str] = set()  # search, open, chat, mcp, browse, hint, stale, old, inherit, other org, agent, comes back, names, not listed, no text
         self.combine_all = True
         self.index_seconds = 0.03
         self.port = 0
@@ -380,7 +380,7 @@ class Standin:
         extra = [t for _word, t in BASELINE.values() if user["org"] == next(iter(self.orgs)) and body["query"].lower() in t.lower()]
         if not self.readable(user, "search") and not extra and "hint" not in self.leak:
             raise Stop(404, None, "Nothing in your selection is available to search")
-        found = [{"content": self.text(h), "metadata": {"recordId": h["record"], "recordName": h["title"], "webUrl": h["url"]}} for h in hits]
+        found = [{"content": h["title"] if "no text" in self.leak else self.text(h), "metadata": {"recordId": h["record"], "recordName": h["title"], "webUrl": h["url"]}} for h in hits]
         found += [{"content": t, "metadata": {"recordId": digest(t)[:12], "recordName": "baseline"}} for t in extra]
         about = {"hidden": [r["url"] for r in self.all_rows() if r["title"] == body["query"]]} if "hint" in self.leak else {}
         return 200, {"searchResponse": {"searchResults": found, "records": [], **about}}, {}

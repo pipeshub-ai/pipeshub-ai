@@ -56,10 +56,14 @@ CREATE TABLE ingest.ingest_ledger (
   PRIMARY KEY (org_id, id)
 ) WITH (fillfactor = 50, autovacuum_vacuum_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02);
 
--- the walk of one source; these columns never change
-CREATE INDEX ingest_ledger_by_source ON ingest.ingest_ledger (org_id, connector_id, entity, id);
+-- the walk of one source; these columns never change.
+-- The predicates of this index and the next are true of every row. They are there so that only a statement that names the
+-- column can use them: rows found by id then have the primary key and nothing else. Without them a planner that takes an
+-- organization for small (its statistics are older than its rows) reads every row the organization has to find a few.
+CREATE INDEX ingest_ledger_by_source ON ingest.ingest_ledger (org_id, connector_id, entity, id) WHERE entity IS NOT NULL;
 -- a row named by the caller's id (a pending place); an external id is at most 2,400 bytes, which fits an index entry
-CREATE INDEX ingest_ledger_by_external_id ON ingest.ingest_ledger (org_id, connector_id, entity, external_id);
+CREATE INDEX ingest_ledger_by_external_id ON ingest.ingest_ledger (org_id, connector_id, entity, external_id)
+  WHERE external_id IS NOT NULL;
 -- unfinished and expiring rows only
 CREATE INDEX ingest_ledger_deleting ON ingest.ingest_ledger (org_id, connector_id, id) WHERE state = 'deleting';
 CREATE INDEX ingest_ledger_list_job ON ingest.ingest_ledger (org_id, connector_id, id) WHERE list_job IS NOT NULL;

@@ -128,6 +128,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
 from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
+from app.connectors.sources.google.drive.utils.drive_returned import read_returned, returns_unconfirmed
 from app.connectors.sources.google.drive.utils.drive_run_report import (
     DriveRunReport,
     message_for_connection_failure,
@@ -578,9 +579,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._manager_sources: dict[str, GoogleDriveDataSource] = {}
         # (item id, None for a member of its drive, else the reader): the item's list read as a Manager, this run.
         self._manager_reads: dict[tuple[str, str | None], tuple | None] = {}
-        # Per run: item id -> its folder as a drive member who is shown it sees it; None when nobody asked is.
-        self._manager_parents: dict[str, list[str] | None] = {}
+        # Per run and item: its drive, its folder as last seen in this run, and whether what is stored needs someone to
+        # confirm it: the drive's people were asked for the folder, and Google did not refuse them all for good. Last, the
+        # reader who was shown that folder, or None when it was asked for.
+        self._manager_parents: dict[str, tuple[str, list[str] | None, bool, str | None]] = {}
         self._manager_read_locks: dict[tuple[str, str | None], asyncio.Lock] = {}
+        # Per run: those Google refuses every read for good, so nobody asks them for a folder again.
+        self._not_asked_for_folders: set[str] = set()
         # This run: drives listed again once (STAND_IN_CLEANUP_SYNC_POINT_KEY), and per drive the folders that turned
         # limited (every limited folder of a drive listed again once).
         self._upgrade_drives: set[str] = set()
@@ -590,6 +595,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._empty_list_runs: dict[str, int] | None = None
         self._empty_list_counted: set[str] = set()
         self._empty_list_lock = asyncio.Lock()
+        self._places_owed_lock = asyncio.Lock()
+        # `_owed_places`, once read in this run.
+        self._places_owed: tuple[dict[str, list[str]], set[str]] | None = None
+        # Folder -> the one it is in, as read in this run (`_is_below_a_selected_folder`).
+        self._folders_above_read: dict[str, str] = {}
         self._empty_list_readers: dict[str, set[str]] = {}
         # Drives with a member group the directory will not list: who else can open their files is unknown.
         self._drive_members_unread: set[str] = set()
@@ -599,6 +609,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._drive_sharers_unread: set[str] = set()
         # Shared drives whose record group could not be written this run, so it holds the members of an earlier one.
         self._stale_drives: set[str] = set()
+        # Groups whose members could not be read this run, so the stored ones are those of an earlier run.
+        self._stale_groups: set[str] = set()
         # Per shared drive, this run: its restrictions, and the people and groups that are members.
         self._drive_restrictions: dict[str, dict[str, bool]] = {}
         self._assumed_restrictions: set[str] = set()
@@ -943,6 +955,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._manager_reads = {}
         self._manager_parents = {}
         self._manager_read_locks = {}
+        self._not_asked_for_folders = set()
         self._upgrade_drives = set()
         self._limited_subtrees = {}
         self._empty_list_runs = None
@@ -971,6 +984,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._sharing_read = set()
         self._holder_sources = {}
         self._listed_to_end = set()
+        self._places_owed = None
+        self._folders_above_read = {}
         self._asked_files = {}
         self._asking_ended = False
         self._relist_checked = set()
@@ -1025,6 +1040,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         await self._clear_cut_out_grants_below_limited_folders()
         await self._check_stored_root_items_once()
         await self._recheck_unvisited_undecided_removals()
+        await self._place_owed_items()
         try:
             await self._recheck_parked_holders()
         except Exception as e:
@@ -2081,6 +2097,19 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             found.append(metadata)
         return found
 
+    def _wait_in_trash(self, file_id: str, unread: str, *, in_drive: bool) -> None:
+        """Leave an item in our trash and have the next run read it again by id. That alone is no failure: the feed and
+        the clean-up move on. In a shared drive these take half the room for ids, so the drive is never listed again in
+        full for them; the ones past it come back with a full sync."""
+        waiting = _failed_items.get()
+        if waiting is None:
+            raise _ItemReadFailed(f"{unread} could not be read, and no list keeps the item to read again")
+        if in_drive and len(waiting) >= MAX_FAILED_ITEMS // 2:
+            self.logger.warning(f"Item {file_id} stays in the trash until a full sync can read {unread}: too many wait")
+            return
+        waiting.add(file_id)
+        self.logger.warning(f"Item {file_id} stays in the trash until a run can read {unread}")
+
     def _too_many_failed(self, failed: set[str]) -> bool:
         if failed:
             self.logger.warning(f"{len(failed)} item(s) could not be read; they are read again on the next runs")
@@ -2143,12 +2172,22 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 await self.drive_delta_sync_point.delete_sync_point(f"{key}_g{old_gen}_part{part}")
 
     async def _keep_failed_items(self, key: str, failed: set[str]) -> bool:
-        """False when too many items failed to keep by id: the checkpoint is then dropped, and its listing is read
-        again in full next run."""
+        """False when too many items failed to keep by id: the drive is then listed again in full next run."""
         if not self._too_many_failed(failed):
             return True
-        await self.drive_delta_sync_point.delete_sync_point(key)
+        await self._drop_drive_token(key)
         return False
+
+    async def _drop_drive_token(self, key: str) -> None:
+        """Have a user list a shared drive from the start. Only a dropped token loses removals; a check still owed from
+        an earlier relist is kept. One write, so a run that stops here leaves the token or the check."""
+        stored = await self.drive_delta_sync_point.read_sync_point(key) or {}
+        if stored.get("pageToken") or stored.get(DRIVE_RELISTED):
+            await self.drive_delta_sync_point.update_sync_point(
+                key, {"pageToken": "", FAILED_ITEMS: [], HELD_REMOVED_CHANGES: [], DRIVE_RELISTED: True,
+                      **released(stored)})
+        else:
+            await self.drive_delta_sync_point.delete_sync_point(key)
 
     def _reseed_fields(self, failed: set[str], *, asked: bool) -> dict[str, object]:
         """What a complete shared-with-me read saves on the user's checkpoint. While an item failed the mark is set:
@@ -2168,11 +2207,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         kept, so removals their feed reports still apply."""
         for user in self.synced_users:
             key = generate_record_sync_point_key(RecordType.DRIVE.value, "drives", f"{user.source_user_id}_{drive_id}")
-            stored = await self.drive_delta_sync_point.read_sync_point(key) or {}
-            await self.drive_delta_sync_point.delete_sync_point(key)
-            # Only a dropped token loses removals; a check still owed from an earlier relist is kept.
-            if stored.get("pageToken") or stored.get(DRIVE_RELISTED):
-                await self.drive_delta_sync_point.update_sync_point(key, {DRIVE_RELISTED: True})
+            await self._drop_drive_token(key)
             if reseed:
                 # Cost: one shared-with-me listing per synced user, on a change of the limits, which is rare. Ids
                 # left to retry are dropped: only a whole listing answers for a change of the limits.
@@ -3037,7 +3072,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 f"Item {file_name} outside folder filter and has no tracked record; nothing to do"
             )
             return
+        await self._delete_outside_selection(existing_record)
 
+    async def _delete_outside_selection(self, existing_record: Record) -> None:
         if existing_record.mime_type in FOLDER_MIME_TYPES:
             self.logger.debug(
                 "📁 Folder %s exited folder-filter scope; deleting folder and descendants",
@@ -3060,7 +3097,25 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             await self.data_entities_processor.on_record_deleted(
                 record_id=existing_record.id
             )
-        _record_withdrawal(file_id, _Withdrawal.DELETED, folder=existing_record.mime_type in FOLDER_MIME_TYPES)
+        _record_withdrawal(
+            existing_record.external_record_id, _Withdrawal.DELETED, folder=existing_record.mime_type in FOLDER_MIME_TYPES
+        )
+
+    async def _is_above_a_selected_folder(self, folder: Record) -> bool:
+        """Whether a selected folder lies below this one, as stored."""
+        if folder.mime_type not in FOLDER_MIME_TYPES:
+            return False
+        for seed_id in self._folder_seed_ids:
+            folder_id, seen = seed_id, set()
+            while folder_id and folder_id not in seen:
+                seen.add(folder_id)
+                record = await self.data_entities_processor.get_record_by_external_id(
+                    connector_id=self.connector_id, external_record_id=folder_id
+                )
+                folder_id = record and record.parent_external_record_id
+            if folder.external_record_id in seen:
+                return True
+        return False
 
     async def _handle_removed_change(
         self,
@@ -4523,23 +4578,34 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 connector_id=self.connector_id,
                 external_record_id=file_id
             )
-
+            if returns_unconfirmed(existing_record, metadata):
+                now = await read_returned(
+                    drive_data_source or self.drive_data_source, metadata, DRIVE_WORKSPACE_FILE_GET_FIELDS
+                )
+                return now and await self._process_drive_item(
+                    now, user_id, user_email, drive_id, is_shared_drive, drive_data_source, tracked_folder_ids,
+                    bypass_folder_filter=bypass_folder_filter, force_shared_with_me=force_shared_with_me,
+                    raise_on_failure=raise_on_failure,
+                )
             if in_connector_trash(existing_record) and metadata.get("driveId") in self._stale_drives:
-                # It inherits the drive, whose stored members may be out by now. Failed, it is read again by id.
-                raise _ItemReadFailed(f"it waits in the trash until the members of shared drive {metadata['driveId']} can be read")
+                # It inherits the drive, whose stored members may be out by now.
+                self._wait_in_trash(file_id, f"the members of shared drive {metadata['driveId']}", in_drive=is_shared_drive)
+                self._sync_ledger.fail_item(file_id)
+                return None
 
-            if parents := await self._parents_as_drive_manager(metadata):
+            told_its_folder = bool(metadata.get("parents"))
+            if parents := await self._parents_as_drive_manager(metadata, user_email, existing_record):
                 metadata = {**metadata, "parents": parents}
 
             # Detect changes
-            is_new = existing_record is None or in_connector_trash(existing_record)
+            is_new = existing_record is None
             is_updated = False
             metadata_changed = False
             content_changed = False
             permissions_changed = False
             parent_changed = False
 
-            if not is_new:
+            if existing_record:
 
                 if existing_record.record_name != metadata.get("name", "Untitled"):
                     metadata_changed = True
@@ -4629,7 +4695,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 is_updated = True
                 metadata_changed = True
 
-            if not is_new and not content_changed:
+            if existing_record and not content_changed:
                 self.logger.debug(f"No content change for file {file_record.record_name} setting indexing status as prev value")
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status
@@ -4693,7 +4759,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 new_permissions, individually_shared_emails, permissions_changed, access_updated, access_metadata_changed,
             ) = await self._read_item_access(
                 file_id, metadata, file_record, existing_record, user_email, drive_data_source, owner_emails,
-                folder_unknown=folder_unknown,
+                folder_unknown=folder_unknown, told_its_folder=told_its_folder,
             )
             is_updated = is_updated or access_updated
             metadata_changed = metadata_changed or access_metadata_changed
@@ -4728,10 +4794,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             file_record.shared_with_me_record_group_ids = shared_with_me_record_group_ids
 
-            if is_new:
-                # A file back from Drive's trash too, whatever changed: only the write of a new record takes it out of
-                # ours, and it stores the grants given here alone, even when this user could not read the whole list.
-                is_updated = False
+            if in_connector_trash(existing_record):
+                if await self._stale_group_over(file_record, new_permissions):
+                    self._wait_in_trash(file_id, "the members of a group that opens it", in_drive=is_shared_drive)
+                    return None
+                file_record.rewrite_permissions = True  # not the grants it had when it went
+                is_new, is_updated = True, False
 
             return RecordUpdate(
                 record=file_record,
@@ -6809,10 +6877,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, hold)
                             if hold is None and not await self._keep_failed_items(sync_point_key, drive_failed):
                                 hold = {}  # too many to keep by id: the drive is listed in full again
-                                if (sync_point or {}).get(DRIVE_RELISTED):  # the unseen-item check is still owed
-                                    await self.drive_delta_sync_point.update_sync_point(
-                                        sync_point_key, {DRIVE_RELISTED: True}
-                                    )
                             if not listing_finished or search_incomplete or hold is not None:
                                 if not listing_finished or search_incomplete:
                                     self._sync_ledger.note_skipped_drive()
@@ -7638,9 +7702,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
         try:
-            # Folder sharing may have changed since an earlier call cached it.
+            # Folder sharing, and where a file is, may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
             self._grant_emails_this_run = {}
+            self._manager_parents = {}
+            self._not_asked_for_folders = set()
+            self._holders_checked = set()
             if not records:
                 self.logger.debug("No records to reindex")
                 return

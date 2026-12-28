@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import random
 import time
 from typing import TYPE_CHECKING, Any
@@ -32,7 +31,10 @@ from tests.support.record_rows_world import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tests.permissions.layers import GraphCheckLayer
+    from tests.permissions.model import World
 
 
 def prepare_layer(layer: GraphCheckLayer, *, org_app_links: bool) -> None:
@@ -66,8 +68,6 @@ async def store_ask(provider: Any, ns: Namespace, user: str, body: dict[str, Any
 
 
 OWN_PAGE = record_page("")
-
-SEEDS = [0, 1, 2, int(os.environ.get("RECORD_ROWS_SEED") or os.environ.get("GITHUB_RUN_ID") or 3)]
 
 # The viewer of a seed with the most hidden records has at least this many of the 60 asked for. ``with_crowd`` leaves out
 # those the viewer could open: over 1,620 seeds the most was 60 nearly always and never below 7; single viewers have none.
@@ -126,14 +126,19 @@ def store_bodies(ns: Namespace) -> list[dict[str, Any]]:
     ]
 
 
-async def store_conformance(provider: Any, layer: Any, seeds: list[int], *, crowd: int = 60, ask: Any = store_ask) -> dict[str, int]:  # noqa: ANN401
+def seeded_world(seed: int) -> World:
+    return random_world(random.Random(seed))
+
+
+async def store_conformance(provider: Any, layer: Any, seeds: list[int], *, crowd: int = 60, ask: Any = store_ask,  # noqa: ANN401
+                            draw: Callable[[int], World] = seeded_world) -> dict[str, int]:
     """For each seed and viewer: the rows equal the oracle's documents (each the oracle's cited copy), never one more and
     never one fewer, and a twin with a hidden crowd answers the same, page by page. A twin without a hidden record
     proves nothing and is not counted; every seed needs a viewer with ``HIDDEN_FLOOR`` of them. Returns how many documents
     were checked, and how many answers were held to a twin (``twins``; ``twins_with_rows``: those that had a row)."""
     stats = {"checked": 0, "twins": 0, "twins_with_rows": 0}
     for seed in seeds:
-        world = random_world(random.Random(seed))
+        world = draw(seed)
         twins = {u: with_crowd(world, u, crowd) for u in world.users()}
         hidden = {u: len(t.nodes) - len(world.nodes) for u, t in twins.items()}
         assert max(hidden.values()) >= HIDDEN_FLOOR, f"seed {seed}: too few hidden records to prove anything: {hidden}"

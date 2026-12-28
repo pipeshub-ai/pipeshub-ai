@@ -35,6 +35,7 @@ class Stores:
         self.rows = {r.id: r for r in rows}
         self.failed = set(failed)
         self.ready: set[str] = set()
+        self.documents: dict[str, list[dict]] = {}
         self.open = 0
 
     async def page_problems(self, org_id: str, connector_id: str, after: str | None, limit: int) -> Page:
@@ -54,6 +55,13 @@ class Stores:
         keys = sorted(k for k in self.failed if k > (after_key or "")) if status == "FAILED" else []
         return [{"_key": k, "recordName": "Payroll 2026", "indexingStatus": status, "reason": "no text in the file"}
                 for k in keys[:limit]]
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *_: object, **__: object) -> list[dict]:
+        """As the stores answer: the documents that match every filter; none unless a test put some in."""
+        return [dict(d) for d in self.documents.get(collection, []) if all(d.get(k) == v for k, v in filters.items())]
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list, *_: object, **__: object) -> list[dict]:
+        return [dict(d) for d in self.documents.get(collection, []) if d.get(field) in values]
 
     async def read_rows(self, _tx: str, org_id: str, connector_id: str, ids: list[str]) -> dict[str, LedgerRow]:
         assert (org_id, connector_id) == (ORG, SOURCE)

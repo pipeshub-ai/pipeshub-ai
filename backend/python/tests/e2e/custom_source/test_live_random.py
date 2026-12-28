@@ -54,6 +54,8 @@ class RandomLife:
 
     def rewrite(self) -> list[Entry]:
         entry = self.entry()
+        for name in sorted(self.crm.readers(entry.id)):
+            self.world.answers.learn(name, entry)  # the old text is there, so that it goes says something
         old = self.crm.rewrite(entry)
         self.push.entries(entry)
         self.world.answers.old_words_are_gone(old, entry, chat=False)

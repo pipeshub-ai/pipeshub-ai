@@ -97,7 +97,7 @@ async def _source(request: Request, connector_id: str, *, changes: bool = False)
     # With the feature off, what exists can still be read and revoked, but not changed.
     if changes:
         entrance.refuse_where_not_offered()
-    if changes and not await is_custom_sources_enabled(request.app.container.config_service()):
+    if changes and not await is_custom_sources_enabled(request.app.container.config_service(), on_unreadable="raise"):
         raise HTTPException(status_code=404, detail="Not Found")
     if not _CONNECTOR_ID.match(connector_id):
         raise _refuse("not_found")
@@ -365,6 +365,8 @@ async def list_problems(connector_id: str, request: Request) -> dict:
         )
     except problems.BadQuery as bad:
         raise _refuse("invalid_request", bad.message) from None
+    except problems.ShownUnreadable:
+        raise _refuse("server_busy") from None
 
 
 # ---------------------------------------------------------------- what needs background jobs

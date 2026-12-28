@@ -236,4 +236,43 @@ describe("the custom sources switch is asked for the caller's organization", () 
     expect(await push(pushToken())).to.equal(401);
     expect(reached).to.deep.equal([]);
   });
+
+  const unreadable: Array<[string, () => void]> = [
+    ['no store can be read yet', () => setCustomSourcesSettingsSource(() => null)],
+    [
+      'the store gives no answer',
+      () =>
+        setCustomSourcesSettingsSource(() => ({
+          store: async () => ({
+            get: async () => {
+              throw new Error('Command timed out');
+            },
+          }),
+        })),
+    ],
+  ];
+  for (const [what, make] of unreadable) {
+    it(`answers 503 to send again, not a refusal of the caller, where ${what}`, async () => {
+      make();
+      const asked: Array<[string, string, string]> = [
+        ['POST', `/api/v1/connectors/${SOURCE}/ingest/items`, pushToken()],
+        ['POST', `${ADMIN_BASE}/credentials`, ORG],
+        ['PUT', `${ADMIN_BASE}/settings`, ORG],
+      ];
+      for (const [method, path, bearer] of asked) {
+        const res = await fetch(`${base}${path}`, {
+          method,
+          headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+          body: '{"items":[]}',
+        });
+        const body = (await res.json()) as { error: { code?: string; metadata?: Record<string, unknown> } };
+        expect(res.status, `${method} ${path} ${JSON.stringify(body)}`).to.equal(503);
+        expect(res.headers.get('retry-after'), path).to.equal('1');
+        expect(JSON.stringify(body), path).to.contain('server_busy');
+      }
+      expect(reached).to.deep.equal([]);
+      // A caller without a token is refused as always.
+      expect(await push()).to.equal(401);
+    });
+  }
 });

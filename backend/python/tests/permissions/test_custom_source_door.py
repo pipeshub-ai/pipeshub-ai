@@ -34,13 +34,16 @@ async def _load(layer, world: World):  # noqa: ANN202
 
 
 async def _compare(layer, world: World, states: tuple[str, ...] = door.STATES) -> list[str]:
-    custom = door.as_custom(world, door.source_apps(world))
-    ns, twin_ns = await _load(layer, custom), await _load(layer, world)
+    apps = door.source_apps(world)
+    worlds = [door.as_custom(world, apps), world, door.without(world, apps)]
+    spaces = [await _load(layer, w) for w in worlds]
     try:
-        return await door.door_findings(door.InOrg(layer._provider, [ns, twin_ns]), world, ns, twin_ns, states,
-                                       exact=layer.name != "neo4j")
+        # Both stores list what retrieval then checks record by record, not exactly what the viewer may read. ArangoDB lists such
+        # records of other connectors with or without this source, and the comparison holds the closed source to the world that
+        # never had it: a record listed only because of the closed source is a finding here too.
+        return await door.door_findings(door.InOrg(layer._provider, spaces), world, *spaces, states, exact=False)
     finally:
-        await layer.release([custom, world])
+        await layer.release(worlds)
 
 
 @pytest.mark.parametrize(("limit", "model"), door.LIMITS, ids=["unlimited", "creator", "org"])

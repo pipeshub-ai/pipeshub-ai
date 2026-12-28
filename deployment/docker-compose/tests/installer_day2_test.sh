@@ -64,6 +64,7 @@ case "$*" in
     under="${STORE_DIR:-/data/pipeshub}"; under="${under#/data/pipeshub}"
     [[ "$2" == *":/data${under}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
 esac
+[[ -z "${UP_SECS:-}" || " $* " != *" up "* ]] || sleep "$UP_SECS"
 [[ -z "${UP_ECHO:-}" || " $* " != *" up "* ]] || echo "UP-CALLED" >&2
 [[ -z "${FLAG_PROBE:-}" || " $* " != *" up "* ]] || echo "env FLAG_NO_PULL=${FLAG_NO_PULL-unset}" >>"${DOCKER_LOG:-/dev/null}"
 if [[ -n "${COPIES:-}" && " $* " == *" up "* ]]; then printf 'format=1\nkey-value=redis\n' >"$STORE_RECORD"; fi
@@ -397,13 +398,16 @@ UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;redis=running healthy 0 0" 
 check_exact "the run fails" "$rc" 1
 check "naming the slow store" "$out" "neo4j is not ready yet"
 check "saying nothing was deleted" "$out" "Nothing was deleted"
-check "and to run the same command again" "$out" "run the same command again"
+check "and to run the same command again" "$out" "run the same command again: it carries on from here"
+check "ending with that" "$out" "Run the same command again once they show healthy."
+refute "not with an error to fix" "$out" "Fix the error above"
 check "with the command that shows its progress" "$out" "logs -f neo4j"
 refute "a healthy store is not named" "$out" "redis is not ready"
 refute "and it is not called a crash" "$out" "keeps stopping"
 UP_FAILS=1 STORE_STATES="neo4j=running starting 0 0;mongodb=restarting starting 4 14" run_in "$work" --yes
 check "a store in a restart loop is named with its exit code" "$out" "mongodb keeps stopping (restarted 4 times, last exit code 14)"
 check "as a failure, not slowness" "$out" "not only slow"
+check "with an error to fix, though another is only slow" "$out" "Fix the error above and re-run install.sh."
 refute "and is not told to just wait" "$out" "mongodb is not ready yet"
 UP_FAILS=1 STORE_STATES="redis=running starting 2 0" run_in "$work" --yes
 check "one that is running again after restarts too" "$out" "redis keeps stopping (restarted 2 times)"
@@ -423,10 +427,13 @@ check "a paused one too, whatever its last health was" "$out" "etcd is paused"
 check "with the command that resumes it" "$out" "unpause etcd"
 refute "neither is called slow" "$out" "is not ready yet"
 refute "nor a crash" "$out" "keeps stopping"
+check "and there is something to fix" "$out" "Fix the error above"
+UP_FAILS=1 STORE_STATES="neo4j=running starting 0 0" run_in "$work" --yes
+check "a store still starting is not what failed the start" "$out" "Fix the error above"
 : >"$DOCKER_LOG"
 UP_FAILS=1 run_in "$work" --yes
-check "before the start: how long a database may take" "$out" "up to 10 minutes"
-check "and how to follow it" "$out" "To follow it: docker compose -f $(printf '%q' "$(cd "$work" && pwd)/docker-compose.yml") -p pxh-day2-test --env-file"
+check "before the start: how long a database may take" "$out" "up to 4 minutes"
+check "that a crash is reported sooner" "$out" "one that crashes is reported sooner"
 spaced="$TMP_ROOT/slow store"; new_install "$spaced"
 UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;mongodb=exited unhealthy 0 1" run_in "$spaced" --yes
 quoted="$(printf '%q' "$(cd "$spaced" && pwd)/.env")"
@@ -438,7 +445,7 @@ UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0" run_in "$built" --build --
 check_exact "a source build that cannot start: status 1" "$rc" 1
 check "it was a build" "$(cat "$DOCKER_LOG")" " up -d --build"
 check "it names the slow store" "$out" "neo4j is not ready yet"
-check "and says how long one may take" "$out" "up to 10 minutes"
+check "and says how long one may take" "$out" "up to 4 minutes"
 # Containers from before the run keep a lifetime count of restarts.
 work="$TMP_ROOT/old-restarts"; new_install "$work"
 UP_FAILS=1 BASE_STATES="neo4j=3 true t1" STORE_STATES="neo4j=running unhealthy 3 0 t1" run_in "$work" --yes
@@ -451,12 +458,491 @@ check "a container that was stopped counts from its start" "$out" "neo4j keeps s
 # The broker switch and MongoDB's fixes start containers too, and wait for stores.
 PIPESHUB_AGENT_HARNESS=on UP_ECHO=1 UP_FAILS=1 run_in "$work" --upgrade --yes
 check "a start before the main one happens here" "$out" "Starting the sandbox broker"
-refute "and the wait is announced before anything starts" "${out%%up to 10 minutes*}" "UP-CALLED"
+refute "and the wait is announced before anything starts" "${out%%up to 4 minutes*}" "UP-CALLED"
+
+echo "== While a start waits for a store =="
+# The installer speaks every 30 seconds; a copy with 1 s is what the stand-in can wait for.
+soon() { sed 's/local after=30 every=30 /local after=1 every=1 /' "$1/install.sh" >"$1/i" && mv "$1/i" "$1/install.sh"; }
+waiting="neo4j=running starting 0 0 t1;redis=running healthy 0 0 t1;mongodb=restarting starting 2 1 t1;etcd=paused healthy 0 0 t1"
+work="$TMP_ROOT/waiting"; new_install "$work"; soon "$work"
+check_exact "the copy is the quick one" "$(grep -c 'local after=1 every=1 ' "$work/install.sh")" 1
+UP_SECS=4 UP_FAILS=1 STORE_STATES="$waiting" run_in "$work" --yes
+check_exact "the status of the start is unchanged" "$rc" 1
+check "a store that is not healthy is named, with how long of how long" "$out" "Waiting for neo4j: 0m0"
+check "with the limit" "$out" "of up to 4m00s"
+check "and the command for its log" "$out" "logs -f neo4j"
+check_exact "said once for it" "$(grep -c 'Its log: .* logs -f neo4j' <<<"$out")" 1
+check "a restarting one as such" "$out" "Waiting for mongodb: it keeps restarting (restarted 2 times"
+check "a paused one as such" "$out" "etcd is paused"
+refute "a healthy one is not named" "$out" "Waiting for redis"
+refute "no log line is printed" "$out" "log line for neo4j"
+refute "no cursor control" "$(grep 'Waiting for' <<<"$out")" $'\033['"[0-9;]*[A-HJK]"
+UP_SECS=4 HEALTHY=1 STORE_STATES="neo4j=running starting 0 0 t1" run_in "$work" --yes
+check_exact "a start that succeeds still exits 0" "$rc" 0
+check "having said what it waited for" "$out" "Waiting for neo4j: "
+work="$TMP_ROOT/waiting-short"; new_install "$work"
+UP_SECS=3 UP_FAILS=1 STORE_STATES="$waiting" run_in "$work" --yes
+refute "a start under 30 seconds is quiet" "$out" "Waiting for "
+refute "about every store" "$out" "keeps restarting"
+
+# The words, at the times they are said.
+words="$TMP_ROOT/words.sh"
+fn_text() { awk -v start="$1() {" 'index($0, start) == 1 { on = 1; if (/}$/) { print; exit } } on { print } on && /^}/ { exit }' "$INSTALLER"; }
+{ printf 'set -euo pipefail\n'
+  grep '^STORE_START_SECONDS=' "$INSTALLER"
+  fn_text duration_shown; fn_text report_waiting_stores
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }' 'warn() { echo "! $*"; }' 'info() { echo "> $*"; }' \
+    'store_states() { printf "%s\n" "neo4j running starting 0 0" "kafka-1 ${KAFKA} 0 0"; }' \
+    'for at in 30 90 240 270; do KAFKA="created none"; (( at < 240 )) || KAFKA="running starting"; echo "@$at"; report_waiting_stores "$at"; done'
+} >"$words"
+got="$(bash "$words" 2>&1)" || true
+check_exact "each store's own time, the log command once, and no promise of when it ends" "$got" "@30
+! Waiting for neo4j: 0m30s of up to 4m00s
+>   Its log: docker compose logs -f neo4j
+@90
+! Waiting for neo4j: 1m30s of up to 4m00s
+@240
+! Waiting for neo4j: 4m00s, over its 4m00s. The start will fail soon unless it answers.
+! Waiting for kafka-1: 2m30s of up to 4m00s
+>   Its log: docker compose logs -f kafka-1
+@270
+! Waiting for neo4j: 4m30s, over its 4m00s. The start will fail soon unless it answers.
+! Waiting for kafka-1: 3m00s of up to 4m00s"
+
+echo "== The watch on a start leaves nothing behind =="
+watch_script="$TMP_ROOT/watched.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch watch_stores stop_watch guard_watch; do fn_text "$f" | sed 's/local after=30 every=30 /local after=1 every=1 /'; done
+  printf '%s\n' 'report_waiting_stores() { echo "waiting ${1}s"; [[ -z "${PROBE_FAILS:-}" ]] || { false; exit 9; }; }' \
+    'rc=0; with_store_watch bash -c "$UP" -- --progress "${MODE:-plain}" || rc=$?' \
+    'echo "rc=$rc jobs=$(jobs -p)"'
+} >"$watch_script"
+# Without pgrep every "nothing is left" below would pass unseen.
+command -v pgrep >/dev/null || fail "pgrep is needed to check what a watch leaves behind"
+left() { sleep 2; pgrep -f "$watch_script" | tr '\n' ' '; }
+got="$(UP='sleep 3; echo from-up; exit 7' bash "$watch_script" 2>"$TMP_ROOT/watch.err")"
+check_exact "status and output are the command's own" "$got" "$(printf 'from-up\nrc=7 jobs=')"
+check "what it says goes to stderr" "$(cat "$TMP_ROOT/watch.err")" "waiting "
+check_exact "and nothing is left" "$(left)" ""
+got="$(PROBE_FAILS=1 UP='sleep 3; echo ok' bash "$watch_script" 2>/dev/null)"
+check_exact "a probe that fails changes nothing" "$got" "$(printf 'ok\nrc=0 jobs=')"
+got="$(MODE=tty UP='sleep 3; echo ok' bash "$watch_script" 2>&1)"
+check_exact "nothing is printed into Compose's redrawn display" "$got" "$(printf 'ok\nrc=0 jobs=')"
+# Ctrl-C goes to the whole process group; the watch, a background job, ignores it and has to see the script gone.
+set -m
+UP='sleep 30' bash "$watch_script" >/dev/null 2>&1 &
+group=$!
+set +m
+sleep 2; kill -INT -- "-$group" 2>/dev/null; wait "$group" 2>/dev/null || true
+check_exact "after Ctrl-C nothing is left" "$(left)" ""
+set -m
+UP='sleep 30' bash "$watch_script" >/dev/null 2>&1 &
+group=$!
+set +m
+sleep 2; kill -KILL "$group" 2>/dev/null; wait "$group" 2>/dev/null || true
+check_exact "and after the script is killed the watch ends too" "$(left)" ""
+kill -KILL -- "-$group" 2>/dev/null || true   # the stand-in's own sleep, started here
+
+# A start that ends at once stops the watch before it has settled; it must not run what the script does on exit.
+quick="$TMP_ROOT/quick.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch watch_stores stop_watch guard_watch; do fn_text "$f"; done
+  printf '%s\n' 'report_waiting_stores() { :; }' "trap 'echo left >>\"$TMP_ROOT/quick.log\"' EXIT" \
+    'for i in {1..100}; do with_store_watch true --progress plain; done'
+} >"$quick"
+: >"$TMP_ROOT/quick.log"
+bash "$quick" 2>"$TMP_ROOT/quick.err"
+check_exact "the script's own exit work runs once, however fast the starts end" "$(grep -c left "$TMP_ROOT/quick.log")" 1
+check_exact "and stopping the watch says nothing" "$(cat "$TMP_ROOT/quick.err")" ""
+
+# The start ends while the watch is waiting for Docker to answer: the question ends with the watch, so that nothing holds
+# the output of whoever called the installer. Nothing else the script started is touched.
+slow="$TMP_ROOT/slow-probe.sh"
+{ printf 'set -euo pipefail\n'
+  grep '^STORE_START_SECONDS=' "$INSTALLER"
+  for f in duration_shown store_states restarts_this_run report_waiting_stores stop_watch guard_watch with_store_watch watch_stores; do
+    fn_text "$f" | sed 's/local after=30 every=30 /local after=1 every=1 /'
+  done
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }; warn() { :; }; info() { :; }' \
+    "docker() { bash -c 'echo \$\$ >>\"$TMP_ROOT/asked\"; exec sleep 20'; }" \
+    'COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e' 'sleep 30 >/dev/null 2>&1 &' 'other=$!' \
+    'with_store_watch bash -c "sleep 3" -- --progress plain' \
+    'kill -0 "$other" && echo "the other one runs"' 'kill "$other"'
+} >"$slow"
+: >"$TMP_ROOT/asked"
+began=$SECONDS
+got="$(bash "$slow" 2>&1)"
+check_exact "a Docker that does not answer holds nothing of the caller's" "$(( SECONDS - began < 12 )) [$got]" "1 [the other one runs]"
+running=""; for p in $(cat "$TMP_ROOT/asked"); do kill -0 "$p" 2>/dev/null && running+="$p "; done
+check_exact "Docker was asked, and no question is left" "$([[ -s "$TMP_ROOT/asked" ]] && echo asked) [$running]" "asked []"
+# The installer itself is killed while the watch waits for Docker: nothing of it is left to hold the caller's output.
+sed 's/^with_store_watch bash -c .*/with_store_watch bash -c "exec sleep 15 >\/dev\/null 2>\&1" -- --progress plain/' "$slow" >"$TMP_ROOT/killed.sh"
+: >"$TMP_ROOT/asked"
+began=$SECONDS
+got="$(bash "$TMP_ROOT/killed.sh" 2>&1 >/dev/null & script=$!; sleep 4; kill -KILL "$script" 2>/dev/null; wait "$script" 2>/dev/null)" || true
+check_exact "killed while Docker does not answer: the caller's output closes" "$(( SECONDS - began < 12 ))" 1
+running=""; for p in $(cat "$TMP_ROOT/asked"); do kill -0 "$p" 2>/dev/null && running+="$p "; done
+check_exact "and the question is gone" "$([[ -s "$TMP_ROOT/asked" ]] && echo asked) [$running]" "asked []"
+
+echo "== A start on a terminal =="
+terminal_script="$TMP_ROOT/terminal.sh"
+{ printf 'set -euo pipefail\n'
+  for f in compose_up _compose_start stop_if_interrupted; do fn_text "$f"; done
+  printf '%s\n' 'with_store_watch() { echo "watched: $*"; "$@"; }' 'mark_started() { :; }' 'warn() { echo "! $*"; }' "SCRIPT_DIR=$TMP_ROOT/terminal" \
+    'docker() { echo "docker $*"; [[ " $* " != *" create "* ]] || return "${CREATE_RC:-0}"; return "${UP_RC:-0}"; }' \
+    '_PROGRESS=(--progress "${MODE:-tty}"); _UP_ARGS=(--no-build); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e' \
+    'rc=0; compose_up || rc=$?; echo "rc=$rc"'
+} >"$terminal_script"
+base="compose --progress tty -f c.yml -p p --env-file e"
+plain="compose --progress plain -f c.yml -p p --env-file e"
+check_exact "images and containers with Compose's display, then a start that can be spoken beside" \
+  "$(bash "$terminal_script" 2>&1)" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$base" "$plain" "$plain")"
+check_exact "a create that fails leaves the start as it was, to report it" \
+  "$(CREATE_RC=1 UP_RC=3 bash "$terminal_script" 2>&1 | grep -v '^! ')" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=3' "$base" "$base" "$base")"
+check "and says why it is tried again" "$(CREATE_RC=1 bash "$terminal_script" 2>&1)" "Trying once more as part of the start"
+rc=0; out="$(CREATE_RC=143 bash "$terminal_script" 2>&1)" || rc=$?
+check_exact "a create stopped with TERM is not followed by a start" \
+  "$rc $(grep -v '^! ' <<<"$out")" "$(printf '143 docker %s create --no-build' "$base")"
+check_exact "captured output: no create" \
+  "$(MODE=plain bash "$terminal_script" 2>&1)" "$(printf 'watched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$plain" "$plain")"
+
+echo "== Ctrl-C during a start =="
+# On a real terminal, with a `docker` that handles the signal itself and exits 130, as Compose does: the shell then
+# goes on, unless the installer looks at the status.
+int="$TMP_ROOT/interrupt"; mkdir -p "$int/bin"
+cat >"$int/bin/docker" <<'FAKE'
+#!/usr/bin/env python3
+import os, signal, subprocess, sys, time
+verb = next(a for a in sys.argv[1:] if a in ("create", "up"))
+with open(os.environ["CALLS"], "a") as calls:
+    calls.write(verb + "\n")
+if verb == os.environ["STOP_AT"]:
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(int(os.environ.get("STOP_STATUS", "130"))))
+    time.sleep(1)
+    # ps, not pgrep: macOS leaves the caller's ancestors, the script itself among them, out of pgrep.
+    running = subprocess.run(["ps", "-A", "-o", "command="], capture_output=True, text=True).stdout.splitlines()
+    with open(os.environ["CALLS"] + ".shells", "w") as shells:
+        shells.write("%d\n" % running.count("bash " + os.environ["SCRIPT"]))
+    print("WORKING", flush=True)
+    time.sleep(60)
+FAKE
+chmod +x "$int/bin/docker"
+{ printf 'set -euo pipefail\n'
+  for f in compose_up _compose_start compose_up_with_mongo_heal stop_if_interrupted with_store_watch watch_stores stop_watch guard_watch; do fn_text "$f"; done
+  printf '%s\n' 'mark_started() { :; }; report_waiting_stores() { :; }; compose_logs_tail() { :; }' \
+    'warn() { echo "! $*"; }; error() { echo "x $*"; }; success() { :; }' \
+    'apply_mongo_rseq_tunable() { echo REPAIR; return 1; }; repair_redis_aof() { echo REPAIR; return 1; }' \
+    "SCRIPT_DIR=$int; _PROGRESS=(--progress tty); _UP_ARGS=(); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e" \
+    'compose_up_with_mongo_heal up || true; echo "WENT-ON"'
+} >"$int/run.sh"
+ctrl_c() { # args: the step it is pressed in
+  : >"$int/calls"
+  PATH="$int/bin:$PATH" CALLS="$int/calls" SCRIPT="$int/run.sh" STOP_AT="$1" python3 -I - "$int/run.sh" <<'PTY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen, sent, deadline = b"", False, time.time() + 30
+while time.time() < deadline:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+    if not sent and b"WORKING" in seen:
+        os.write(fd, b"\x03")
+        sent = True
+else:
+    os.killpg(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+print(seen.decode(errors="replace").replace("\r", ""))
+print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PTY
+}
+for step in create up; do
+  got="$(ctrl_c "$step")"
+  check "Ctrl-C in ${step} ends the run with its status" "$got" "status=130"
+  check_exact "and nothing is started after it (${step})" "$(tr '\n' ' ' <"$int/calls")" "$([[ $step == create ]] && echo 'create ' || echo 'create up ')"
+  refute "no repair is tried (${step})" "$got" "REPAIR"
+  refute "and the run does not go on (${step})" "$got" "WENT-ON"
+  got="$(STOP_STATUS=1 ctrl_c "$step")"
+  check "Ctrl-C in ${step} that Docker answers with another status still stops the run" "$got" "status=130"
+  check_exact "with nothing started after it (${step})" "$(tr '\n' ' ' <"$int/calls")" "$([[ $step == create ]] && echo 'create ' || echo 'create up ')"
+  refute "and no retry or repair (${step})" "$got" "REPAIR"
+  # The script itself, and during the start the watch and its guard: none of them outlives it.
+  check_exact "the watch and its guard run beside the start only (${step})" \
+    "$(cat "$int/calls.shells")" "$([[ $step == create ]] && echo 1 || echo 3)"
+  sleep 3
+  check_exact "and neither is left after Ctrl-C (${step})" "$(ps -A -o command= | grep -cxF "bash $int/run.sh" || true)" 0
+done
+
+echo "== A stopped start ends the installer, whichever step started it =="
+stopped="$TMP_ROOT/stopped.sh"
+{ printf 'set -euo pipefail\n'
+  for f in compose_up _compose_start stop_if_interrupted migrate_sandbox_to_broker; do fn_text "$f"; done
+  printf '%s\n' 'mark_started() { :; }; with_store_watch() { "$@"; }; docker() { echo "compose output"; return "${UP_RC:-0}"; }' \
+    'info() { :; }; success() { :; }; warn() { echo "! $*"; }; wait_service_healthy() { return 0; }' \
+    'persist_env_var() { echo "saved $1=$2"; }; sync_docker_proxy_app_token() { :; }; remove_legacy_socket_proxies() { :; }' \
+    "SCRIPT_DIR=$TMP_ROOT/stopped; _PROGRESS=(--progress plain); _UP_ARGS=(); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e" \
+    "COMPOSE_FILES_SHOWN='-f c.yml'; SANDBOX_BROKER_WAIT_SECS=1; RELEASED_NOTE='a container was removed'" \
+    '"$@"; echo "WENT-ON"'
+} >"$stopped"
+for code in 130 143; do
+  rc=0; out="$(UP_RC=$code bash "$stopped" migrate_sandbox_to_broker 2>&1)" || rc=$?
+  check_exact "the move to the sandbox broker, stopped with ${code}: that status" "$rc" "$code"
+  refute "no setting is saved and nothing goes on (${code})" "$out" "saved SANDBOX_MODE"
+  refute "nothing goes on (${code})" "$out" "WENT-ON"
+  rc=0; out="$(UP_RC=$code bash "$stopped" compose_up --quiet 2>&1)" || rc=$?
+  check_exact "a quiet restart, stopped with ${code}: that status" "$rc" "$code"
+  check "and it still says what was removed (${code})" "$out" "a container was removed"
+  refute "without Compose's output (${code})" "$out" "compose output"
+done
+check_exact "a quiet restart that fails is only a failure" "$(UP_RC=1 bash "$stopped" eval 'compose_up --quiet || echo failed' 2>&1)" "$(printf 'failed\nWENT-ON')"
+check_exact "nobody throws away what compose_up says" "$(grep -cE 'compose_up[^|&;]*>' "$INSTALLER" || true)" 0
+
+echo "== The watch beside a quick start leaves nothing on the screen =="
+quick="$TMP_ROOT/quick.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch guard_watch stop_watch; do fn_text "$f"; done
+  printf '%s\n' 'watch_stores() { while :; do sleep 1; done; }' \
+    'for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do with_store_watch true --progress plain; done'
+} >"$quick"
+check_exact "twenty quick starts: nothing on stderr" "$(bash "$quick" 2>&1)" ""
+
+echo "== The watch and what it runs are ended on a machine without ps =="
+if [[ -r /proc/self/stat ]]; then
+  nops="$TMP_ROOT/nops.sh"
+  { printf 'set -euo pipefail\n'; fn_text stop_watch
+    printf '%s\n' 'ps() { return 127; }' '( sleep 30 & echo $! >"$1"; wait ) &' 'tree=$!; sleep 1; stop_watch "$tree"; sleep 1' \
+      'kill -0 "$(cat "$1")" 2>/dev/null && echo left || echo gone'
+  } >"$nops"
+  check_exact "the command the watch was waiting for is gone too" "$(bash "$nops" "$TMP_ROOT/nops.pid" 2>/dev/null)" gone
+else
+  echo "  skip - no /proc here (macOS always has ps)"
+fi
+
+echo "== After a failed start, a store that only waited is told apart from one Docker could not start =="
+unready="$TMP_ROOT/unready.sh"
+{ printf 'set -euo pipefail\n'
+  for f in report_unready_stores start_failed_advice; do fn_text "$f"; done
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }; store_states() { printf "%s\n" "kafka-1 created none 0 ${KAFKA_CODE}" "zookeeper running unhealthy 0 0"; }' \
+    'warn() { echo "! $*"; }; error() { echo "x $*"; }; STORE_START_SECONDS=240; PROJECT_NAME=p' \
+    'report_unready_stores; start_failed_advice'
+} >"$unready"
+# Exit code 0: it waited. 128, as Docker records a published port that is taken: Docker could not start it.
+got="$(KAFKA_CODE=0 bash "$unready" 2>&1)"
+check "slow store and one waiting for it: run the same command again" "$(tail -1 <<<"$got")" "once they show healthy"
+check "the waiting one is said to have waited" "$got" "kafka-1 was created but never started: it was waiting"
+refute "not that Docker could not start it" "$got" "Docker could not start"
+got="$(KAFKA_CODE=128 bash "$unready" 2>&1)"
+check "slow store and one Docker could not start: fix the error" "$(tail -1 <<<"$got")" "Fix the error above"
+check "which is named as such, with the code" "$got" "Docker could not start kafka-1 (exit code 128)"
+refute "and not said to have waited" "$got" "it was waiting"
+
+echo "== A MongoDB conversion is given longer than other starts =="
+conv="$TMP_ROOT/convert"; mkdir -p "$conv"
+{ printf 'set -euo pipefail\n'
+  for f in migrate_mongo_to_replset wait_for_converted_mongo stop_if_interrupted mongo_counts_js; do fn_text "$f"; done
+  printf '%s\n' "ENV_FILE=$conv/.env; PROJECT_NAME=p; COMPOSE_FILE=c.yml; COMPOSE_FILES=(-f c.yml); COMPOSE_FILES_SHOWN='-f c.yml'; FLAG_YES=true" \
+    "MONGO_BACKUP_DIR=$conv/backups; BOLD=''; RESET=''; MONGO_CONVERT_WAIT_SECS=\${WAIT:-660}" \
+    'info() { echo "> $*"; }; success() { echo "+ $*"; }; warn() { echo "! $*"; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }' \
+    'external_store_override() { return 1; }; volume_exists() { return 0; }; project_has_mongodb() { return 0; }' \
+    'mongo_probe_name() { echo probe; }; start_mongo_probe() { return 0; }; stop_mongo_probe() { :; }' \
+    'mongo_container_ids() { echo c1; }; sleep() { SECONDS=$((SECONDS + $1)); }; mark_started() { echo MARKED; }' \
+    "date() { if [[ \"\$1\" == +%s && -n \"\${DATE_JUMPS:-}\" && -e $conv/counted ]]; then echo \$(( \$(command date +%s) + 86400 )); else command date \"\$@\"; fi; }" \
+    'docker() { case "$*" in' \
+    '  "inspect -f {{join"*) echo mongod ;;' \
+    '  "inspect -f {{.State.Status}}"*) if (( SECONDS < ${HEALTHY_AT:-0} )); then echo "${STATE:-running unhealthy 0}"; else echo "running healthy 0"; fi ;;' \
+    '  *replset.countDocuments*) echo 0 ;;' \
+    '  *mongodump*) echo dump ;;' \
+    "  \"exec probe mongosh\"*) node $conv/mongosh.js \"\${!#}\" \"\${BEFORE:-$conv/base.json}\" ;;" \
+    '  *"config --images"*) echo mongo:8 ;;' \
+    '  *" up -d mongodb") echo STARTING; [[ -z "${HOLD_UP:-}" ]] || python3 -I -c "$HOLD_UP"; return "${UP_RC:-0}" ;;' \
+    "  *\"exec -T mongodb\"*) : >$conv/counted; node $conv/mongosh.js \"\${!#}\" \"\${AFTER:-$conv/base.json}\" ;;" \
+    '  esac; }' \
+    'migrate_mongo_to_replset'
+} >"$conv/run.sh"
+# mongosh's db over a JSON file of collections, matching as MongoDB's documentation says: $lte on a date matches a date,
+# or an array holding one, and never a missing field; a TTL index expires by the earliest date of an array.
+cat >"$conv/mongosh.js" <<'JS'
+const [, , script, file] = process.argv;
+const data = JSON.parse(require("fs").readFileSync(file, "utf8"));
+const at = (v) => v && typeof v === "object" && "ago" in v ? new Date(Date.now() - v.ago * 1000) : v;
+const match = (doc, q) => Object.entries(q).every(([k, want]) => {
+  if (k === "$nor") return !want.some((sub) => match(doc, sub));
+  if (k === "$and") return want.every((sub) => match(doc, sub));
+  const got = [].concat(doc[k] === undefined ? [] : doc[k]).map(at);
+  if (want && want.$lte instanceof Date) return got.some((v) => v instanceof Date && v <= want.$lte);
+  return got.includes(want);
+});
+const collection = (c) => ({
+  getIndexes: () => c.indexes || [],
+  countDocuments: (q = {}) => c.docs.filter((d) => match(d, q)).length,
+});
+const database = (name) => ({
+  auth() {},
+  getCollectionInfos: () => Object.keys(data).filter((n) => n.startsWith(name + "."))
+    .map((n) => ({name: n.slice(name.length + 1), options: data[n].options || {}})),
+  getCollection: (coll) => collection(data[name + "." + coll]),
+});
+const db = {
+  adminCommand: () => ({databases: [...new Set(Object.keys(data).map((n) => n.split(".")[0]))].map((name) => ({name}))}),
+  getSiblingDB: database,
+};
+new Function("db", "print", script)(db, (text) => console.log(text));
+JS
+# A state of the database: the base one, changed. Ages are in seconds; the outbox keeps published events 7 days.
+state() { # args: file python-statements-on-d
+  python3 -I -c '
+import json, sys
+day = 86400
+ttl = lambda field, seconds, **more: dict({"key": {field: 1}, "expireAfterSeconds": seconds}, **more)
+d = {
+    "app.users": {"docs": [{"n": 1}, {"n": 2}, {"n": 3}]},
+    "app.outboxevents": {
+        "indexes": [ttl("publishedAt", 7 * day, partialFilterExpression={"status": "published"})],
+        "docs": [{"status": "pending"}, {"status": "failed"},
+                 {"status": "published", "publishedAt": {"ago": day}},
+                 {"status": "published", "publishedAt": {"ago": 7 * day - 120}}]},
+    "app.sessions": {"indexes": [ttl("expiresAt", 0)], "docs": [{"expiresAt": {"ago": -30 * day}}, {"expiresAt": {"ago": -60}}]},
+    "app.seen": {"options": {"expireAfterSeconds": 3600}, "docs": [{"_id": {"ago": 0}}, {"_id": {"ago": 3500}}]},
+    "app.ring": {"options": {"capped": True}, "docs": [{"n": 1}, {"n": 2}]},
+}
+exec(sys.argv[2])
+json.dump(d, open(sys.argv[1], "w"))
+' "$conv/$1" "$2"
+}
+state base.json ""
+converting() { rm -f "$conv/counted"; rc=0; out="$(env "$@" bash "$conv/run.sh" 2>&1)" || rc=$?; }
+compared() { state after.json "$1"; converting AFTER="$conv/after.json"; }
+compared ""
+check_exact "nothing changed: verified" "$rc $(grep -c '5 collections verified' <<<"$out")" "0 1"
+compared 'del d["app.outboxevents"]["docs"][3]; del d["app.sessions"]["docs"][1]; del d["app.seen"]["docs"][1]'
+check_exact "documents that expired during the wait are no difference" "$rc" 0
+compared 'del d["app.outboxevents"]["docs"][0]'
+check_exact "a lost pending outbox event fails" "$rc $(grep -c '^app.outboxevents 3' <<<"$out")" "1 1"
+compared 'del d["app.outboxevents"]["docs"][2]'
+check_exact "a lost published event far from its expiry fails" "$rc" 1
+compared 'del d["app.sessions"]["docs"][0]'
+check_exact "so does a lost session with a month left" "$rc" 1
+compared 'del d["app.users"]["docs"][0]'
+check_exact "a lost document where nothing expires fails" "$rc" 1
+compared 'del d["app.ring"]["docs"][0]'
+check_exact "a lost document of a capped collection fails: nothing writes to it here" "$rc" 1
+compared 'del d["app.sessions"]'
+check_exact "a collection that is gone fails" "$rc $(grep -c '^app.sessions 1' <<<"$out")" "1 1"
+# The count ran past the moment the documents were counted up to: what expires may be gone by expiry.
+late() { state after.json "$1"; converting AFTER="$conv/after.json" DATE_JUMPS=1; }
+late 'del d["app.outboxevents"]["docs"][2]'
+check_exact "counted too late: an expiring collection is not reported as a loss" "$rc" 0
+check "but as one that could not be compared" "$out" "could not be compared"
+check "and it is not counted as verified" "$out" "4 collections verified"
+check "by name" "$out" "app.outboxevents"
+late 'del d["app.users"]["docs"][0]'
+check_exact "a collection without expiry is still compared" "$rc" 1
+late 'del d["app.outboxevents"]'
+check_exact "and an expiring one that is gone is still a loss" "$rc" 1
+converting HEALTHY_AT=500
+check_exact "healthy after 8 minutes: converted" "$rc" 0
+check "and the collections are compared" "$out" "5 collections verified"
+check "saying meanwhile how long it has waited" "$out" "Waiting for MongoDB"
+converting HEALTHY_AT=100000
+check "never healthy: the run fails once the time is up" "$rc:$out" "1:"
+check "and says so" "$out" "did not become a writable replica-set primary"
+converting HEALTHY_AT=100000 STATE="exited unhealthy 0"
+check "one that has exited fails at once" "$rc:$out" "1:"
+refute "without the wait" "$out" "Waiting for MongoDB"
+converting UP_RC=1
+check "MongoDB was marked as started before it was started, so a failure keeps the new files" \
+  "$(grep -oE 'MARKED|STARTING' <<<"$out" | tr '\n' ' ')" "MARKED STARTING "
+converting UP_RC=130
+check_exact "Ctrl-C while Compose starts it: status 130" "$rc" 130
+refute "and no failure is reported" "$out" "did not become"
+
+# ^C while `up` itself runs, answered as Docker does before its plugins are loaded: an error, and status 1.
+hold='import signal,sys,time
+signal.signal(signal.SIGINT, lambda *_: sys.exit(1))
+print("WORKING", flush=True)
+time.sleep(30)'
+got="$(HOLD_UP="$hold" python3 -I - "$conv/run.sh" <<'PY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen, began, sent = b"", time.time(), False
+while time.time() - began < 25:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+    if not sent and b"WORKING" in seen:
+        os.write(fd, b"\x03")
+        sent = True
+else:
+    os.killpg(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+print(seen.decode(errors="replace").replace("\r", ""))
+print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PY
+)"
+check "Ctrl-C as the conversion's start begins, answered with status 1: still 130" "$got" "status=130"
+refute "and no failed primary is reported" "$got" "did not become"
+
+# On a terminal, ^C reaches the installer while it sleeps between two questions.
+sed 's/sleep() { SECONDS=$((SECONDS + $1)); }; *//; s/sleep() { SECONDS=$((SECONDS + $1)); }/:/' "$conv/run.sh" >"$conv/tty.sh"
+got="$(HEALTHY_AT=100000 python3 - "$conv/tty.sh" <<'PY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen, began, sent = b"", time.time(), False
+while time.time() - began < 25:
+    if not sent and time.time() - began > 4:
+        os.write(fd, b"\x03"); sent = True
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+done, status = os.waitpid(pid, os.WNOHANG)
+if not done:
+    os.kill(pid, signal.SIGKILL); _, status = os.waitpid(pid, 0)
+code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
+print(code, "failure-reported" if b"did not become" in seen else "quiet")
+PY
+)"
+check_exact "Ctrl-C in the conversion's wait: status 130, no failure text" "$got" "130 quiet"
+
+echo "== No .env line reaches what the installer works out for itself =="
+inject="$TMP_ROOT/inject"; mkdir -p "$inject"
+printf '%s\n' "_NOT_STARTED=' neo4j=BASH_VERSINFO[\$(touch\${IFS}$inject/ran)0]'" '_LOG_SHOWN=x' '_PRIVATE=1' 'KEPT=yes' >"$inject/.env"
+{ printf 'set -euo pipefail\n'
+  sed -n '/^# ── Reading \.env/,/^# The one-line installer and rollback.sh ask this/p' "$INSTALLER"
+  grep '^STORE_START_SECONDS=' "$INSTALLER"
+  for f in duration_shown report_waiting_stores; do fn_text "$f"; done
+  printf '%s\n' 'compose_shown() { echo c; }; warn() { echo "$*"; }; info() { :; }' 'store_states() { echo "neo4j running starting 0 0 -"; }' \
+    'load_env_file "$1"' 'echo "private=${_PRIVATE-unset} not_started=${_NOT_STARTED-unset} kept=${KEPT-unset}"' 'report_waiting_stores 5'
+} >"$inject/run.sh"
+out="$(bash "$inject/run.sh" "$inject/.env" 2>&1)" || true
+check "a name of the installer's own is not taken from .env" "$out" "private=unset not_started=unset kept=yes"
+[[ ! -e "$inject/ran" ]] && pass "so nothing in one is run" || fail "so nothing in one is run"
+check "and the report is made" "$out" "Waiting for neo4j"
 
 echo "== The report after a Redis log repair =="
 repaired_report() { # args: service cut backup -> what the report says, the store running and not ready
   (
-    eval "$(for f in compose_shown restarts_this_run report_unready_stores; do
+    eval "$(grep '^STORE_START_SECONDS=' "$INSTALLER")"
+    eval "$(for f in compose_shown restarts_this_run store_states report_unready_stores; do
       awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /}$/ && (/^}/ || index($0, start) == 1) { exit }' "$INSTALLER"; done)"
     COMPOSE_FILES=(-f x.yml) COMPOSE_FILES_SHOWN="-f x.yml" PROJECT_NAME=p ENV_FILE=.env
     _RESTART_BASELINE="" _REDIS_AOF_CUT="$2" _REDIS_AOF_BACKUP="$3" only="$1"

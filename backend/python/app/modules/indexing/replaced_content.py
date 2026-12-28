@@ -13,7 +13,7 @@ from app.config.constants.arangodb import CollectionNames, Connectors, ProgressS
 from app.core.org_context import bound_org_id, org_of
 from app.exceptions.indexing_exceptions import IndexingError
 from app.modules.indexing import run_copy
-from app.modules.indexing.connector_off_events import run_revision
+from app.modules.indexing.connector_off_events import run_life, run_revision
 from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
 from app.services.graph_db.common.push_door import is_custom_source
 from app.services.graph_db.common.record_visibility import (
@@ -50,7 +50,9 @@ def same_content_conditions(record_id: str, connector_name: object, revision: st
         return []
     noted, read = run_revision(record_id)
     revision = read if noted else revision
-    return [Cond("externalRevisionId", EQ, revision or "")]
+    life = run_life(record_id)
+    born = [] if life is None else [Cond("createdAtTimestamp", EQ, life)]
+    return [Cond("externalRevisionId", EQ, revision or ""), *born]
 
 
 def without_a_copy() -> dict[str, object]:
@@ -80,7 +82,8 @@ async def settle_refused_run(
     release: Callable[[str, str], Awaitable[object]] | None = None,
 ) -> bool:
     """After the write that ends a run was refused. False when the record is gone or trashed, which is the ordinary
-    deletion; True when its content changed. ``made`` is the copy the run wrote, released when the content is gone.
+    deletion; True when its content changed, or the record under the id is another one than the run read. ``made`` is the
+    copy the run wrote, released when no record is to keep it.
 
     Nothing is changed or released for a record that does not belong to the organization the job is bound to."""
     record = await graph.get_document(record_id, _RECORDS, raise_on_error=True)
@@ -89,7 +92,12 @@ async def settle_refused_run(
     org_id = bound_org_id()
     if not org_id or org_of(record) != org_id:
         return True
-    if not record.get("storageDocumentId") and await remove_from_search(graph, record_id) and made and release:
+    life = run_life(record_id)
+    if life is not None and record.get("createdAtTimestamp") != life:  # nothing of this record is this run's to take
+        unused = True
+    else:
+        unused = not record.get("storageDocumentId") and await remove_from_search(graph, record_id)
+    if unused and made and release:
         await release(org_id, made)
     return True
 
@@ -129,7 +137,9 @@ def _as_read(record: Mapping[str, object], *names: str) -> list[Cond]:
 def names_another_text(record_id: str, record: Mapping[str, object]) -> bool:
     """Whether the record names another revision than the run of it read. False outside a run."""
     noted, read = run_revision(record_id)
-    return noted and (record.get("externalRevisionId") or None) != read
+    life = run_life(record_id)
+    another_life = life is not None and record.get("createdAtTimestamp") != life
+    return noted and (another_life or (record.get("externalRevisionId") or None) != read)
 
 
 def _on_run_copy(run: run_copy.RunCopy | None) -> list[Cond]:
