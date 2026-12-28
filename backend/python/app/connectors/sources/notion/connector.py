@@ -2040,17 +2040,19 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             record.source_attributes = {}
 
     async def _write_row_values(self, records: list[Record]) -> None:
-        """Values chunk 1 of rows just saved, as claims. A failed write is logged by the kit; the rows' values stay
-        unknown until a later read writes them."""
+        """Values chunk 1 of rows just saved, as claims, and the claims of pages that are no longer rows cleared. A
+        failed write is logged by the kit; the rows' values stay unknown until a later read writes them."""
         if self._per_user or not (entities.writes_claims(self.connector_name) and self._property_defs_read):
             return
-        # A page that is not a row writes no claims: its upsert's version already makes any old ones stale.
-        rows = [r for r in records if r.record_type == RecordType.WEBPAGE
-                and r.parent_record_type == RecordType.DATASOURCE and r.source_attributes is not None]
-        if not rows:
+        pages = [r for r in records if r.record_type == RecordType.WEBPAGE and r.source_attributes is not None]
+        if not pages:
             return
-        reads = [ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0))
-                 for r in rows]
+        # A row moved out of its data source may keep its last_edited_time, so its upsert's version can equal the
+        # stamp of the claims it holds from there: they are cleared, not left current. A page that never held claims
+        # is not written.
+        reads = [ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0),
+                           clears=r.parent_record_type != RecordType.DATASOURCE)
+                 for r in pages]
         await self._property_kit().write_first_chunk(
             self.data_entities_processor.data_store_provider, self._property_defs.fetched.values(), reads, self.logger,
         )

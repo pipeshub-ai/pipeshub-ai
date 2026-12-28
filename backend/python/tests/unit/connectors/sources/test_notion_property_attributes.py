@@ -26,8 +26,16 @@ from app.models import entities
 from app.models.entities import RecordType, WebpageRecord
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.claims import (
+    ATTR_REV,
+    SOURCE_ATTRIBUTES,
+    SOURCE_VERSION,
+    VALUES_AS_OF,
+    encode_map,
+)
 from app.modules.attributes.coverage import CoverageStore
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
+from app.modules.attributes.values_pass import chunk_is_current, write_chunk
 from app.modules.record_index.catalog import AttributeCatalog
 from app.modules.retrieval.record_query.attributes import UnknownAttribute, bind
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -361,8 +369,102 @@ async def test_a_row_moved_out_of_its_data_source_does_not_keep_its_values_as_cu
     else:
         assert "sourceAttributes" in stored and stored["sourceAttributes"] is None, "an empty map removes the field"
     await connector._write_row_values([record])
-    # Its upsert's version makes the old claims stale: a plain page costs no claim write.
-    connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
+    write = connector.data_entities_processor.data_store_provider.write_claim_chunk
+    if claims:
+        # A move may leave last_edited_time as it was, so the upsert's version alone need not make them stale.
+        assert [(r.record_id, r.clears) for r in write.await_args.args[3]] == [(record.id, True)]
+    else:
+        write.assert_not_awaited()
+
+
+class _ClaimGraph:
+    """Record nodes in memory, CAS on attrRev as the providers do."""
+
+    def __init__(self, nodes: dict[str, dict[str, Any]]) -> None:
+        self.nodes = nodes
+
+    async def get_nodes_to_compare_and_set(self, collection: str, values: list[str]) -> list[dict]:
+        return [dict(self.nodes[k]) for k in values if k in self.nodes]
+
+    async def compare_and_set_nodes(self, collection: str, field: str, rows: list[tuple[str, dict, object]]) -> list[str]:
+        done = []
+        for key, updates, expected in rows:
+            node = self.nodes.get(key)
+            if node is None or node.get(field) != expected:
+                continue
+            for k, v in updates.items():
+                if v is None:
+                    node.pop(k, None)
+                else:
+                    node[k] = v
+            node[ATTR_REV] = node.get(ATTR_REV, 0) + 1
+            done.append(key)
+        return done
+
+
+def _claimed_node(record: WebpageRecord, values: dict[str, Any]) -> dict[str, Any]:
+    """The node of ``record`` as a read at its own minute left it: claims stamped at the version the upsert wrote."""
+    version = record.source_updated_at
+    return {"_key": record.id, ATTR_REV: 3, SOURCE_VERSION: version,
+            SOURCE_ATTRIBUTES: encode_map(values), VALUES_AS_OF: encode_map({"1": version})}
+
+
+def _route_claims_to(connector: NotionConnector, graph: _ClaimGraph) -> None:
+    async def write(connector_id: str, chunk: int, chunk_keys: Any, reads: Any) -> Any:  # noqa: ANN401
+        return await write_chunk(graph, "records", chunk, chunk_keys, reads, connector_id=connector_id)
+    connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(side_effect=write)
+
+
+async def test_a_move_out_of_a_data_source_that_keeps_the_timestamp_clears_the_former_claims(writing: None) -> None:
+    """Notion rounds last_edited_time down to the minute and a move need not change it, so the upsert writes the very
+    version the row's claims were stamped at. Without a clear, its old values stay current on a plain page."""
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    row = world.ROWS[0]
+    graph = _ClaimGraph({})
+    as_row = _row_record(row)
+    graph.nodes[as_row.id] = _claimed_node(as_row, _values(row))
+    moved_page = {**row, "parent": {"type": "workspace", "workspace": True}}
+    moved = _row_record(moved_page)
+    moved.id = as_row.id
+    connector._set_row_values(moved, moved_page)
+    _route_claims_to(connector, graph)
+    await connector._write_row_values([moved])
+    node = graph.nodes[as_row.id]
+    assert node[SOURCE_VERSION] == moved.source_version
+    assert SOURCE_ATTRIBUTES not in node, "the former row's values are gone"
+    assert chunk_is_current(node, 1), "its keys read as absent, not unknown"
+
+
+async def test_a_page_that_never_was_a_row_is_not_written_on_each_save(writing: None) -> None:
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    page = world.ROWS[4]
+    record = _row_record(page)
+    graph = _ClaimGraph({record.id: {"_key": record.id, ATTR_REV: 3, SOURCE_VERSION: record.source_updated_at}})
+    connector._set_row_values(record, page)
+    _route_claims_to(connector, graph)
+    await connector._write_row_values([record])
+    assert graph.nodes[record.id][ATTR_REV] == 3
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "Needs a version that tells two reads in one source minute apart; the version a connector stamps is a "
+    "stored-format decision left to the owner"))
+async def test_a_failed_claim_write_after_an_unchanged_timestamp_read_leaves_no_old_value_current(
+        writing: None) -> None:
+    """Two reads inside one Notion minute carry one last_edited_time. If the second read's claim write fails, the
+    first read's values must read as unknown, not as the row's current values."""
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    row = world.ROWS[0]
+    record = _row_record(row)
+    graph = _ClaimGraph({record.id: _claimed_node(record, {"stale": "value"})})
+    connector._set_row_values(record, row)
+    graph.nodes[record.id][SOURCE_VERSION] = record.source_version  # the upsert
+    connector.data_entities_processor.data_store_provider.write_claim_chunk.side_effect = RuntimeError("down")
+    await connector._write_row_values([record])
+    assert not chunk_is_current(graph.nodes[record.id], 1)
 
 
 async def test_a_per_user_run_sets_no_row_values(writing: None) -> None:
