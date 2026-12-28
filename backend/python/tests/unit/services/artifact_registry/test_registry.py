@@ -11,9 +11,13 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import ArtifactType, ArtifactVisibility
+from app.modules.agents.context.told_files import ToldFiles
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
-from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.services.artifact_registry.registry import (
+    ArtifactLookupError,
+    ArtifactRegistryService,
+)
 from app.services.artifact_registry.signed_urls import GrantVerificationError
 
 from .fakes import FakeBlobStore, FakeGraphProvider
@@ -199,8 +203,8 @@ class TestVersionRaces:
 
         real_resolve_by_logical_name = service.resolve_by_logical_name
 
-        async def _stale_resolve_by_logical_name(actor, name, *, conversation_id, writing=False):
-            result = await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing)
+        async def _stale_resolve_by_logical_name(actor, name, *, conversation_id, writing=False, **more):
+            result = await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing, **more)
             return result.model_copy(update={"version": 1}) if result is not None else None
 
         with patch.object(service, "resolve_by_logical_name", side_effect=_stale_resolve_by_logical_name):
@@ -228,13 +232,13 @@ class TestVersionRaces:
 
         real_resolve_by_logical_name = service.resolve_by_logical_name
 
-        async def _always_stale_resolve_by_logical_name(actor, name, *, conversation_id, writing=False):
-            result = await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing)
+        async def _always_stale_resolve_by_logical_name(actor, name, *, conversation_id, writing=False, **more):
+            result = await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing, **more)
             return result.model_copy(update={"version": 999}) if result is not None else None
 
-        async def _always_stale_resolve(*, actor, ref, conversation_id=None, writing=False):
+        async def _always_stale_resolve(*, actor, ref, conversation_id=None, writing=False, **more):
             metadata = await ArtifactRegistryService.resolve(
-                service, actor=actor, ref=ref, conversation_id=conversation_id, writing=writing,
+                service, actor=actor, ref=ref, conversation_id=conversation_id, writing=writing, **more,
             )
             return metadata.model_copy(update={"version": 999})
 
@@ -260,7 +264,7 @@ class TestVersionRaces:
         real_resolve_by_logical_name = service.resolve_by_logical_name
         winner_holder: dict[str, Any] = {}
 
-        async def _resolve_with_delayed_winner(actor, name, *, conversation_id, writing=False):
+        async def _resolve_with_delayed_winner(actor, name, *, conversation_id, writing=False, **more):
             if "winner" not in winner_holder:
                 # First call is register_output's pre-create check — both
                 # racers must see `existing is None` here.
@@ -269,7 +273,7 @@ class TestVersionRaces:
                     mime_type="application/pdf", content=b"winner-v1", conversation_id=conversation_id,
                 )
                 return None
-            return await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing)
+            return await real_resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=writing, **more)
 
         with patch.object(service, "resolve_by_logical_name", side_effect=_resolve_with_delayed_winner):
             metadata, version = await service.register_output(
@@ -453,6 +457,78 @@ class TestListForConversation:
 
         results = await service.list_for_conversation(actor=actor, conversation_id="conv-1")
         assert [r.name for r in results] == ["a.pdf"]
+
+    @pytest.mark.parametrize("visible", [None, ArtifactVisibility.VISIBLE])
+    async def test_a_turn_kept_to_its_own_files_lists_them_among_many(self, visible: ArtifactVisibility | None) -> None:
+        service, graph, _ = _make_service()
+        reads = 0
+        page = graph.get_documents_paginated
+
+        async def counted(collection: str, **more: object) -> list[dict]:
+            nonlocal reads
+            reads += 1
+            return await page(collection, **more)
+
+        graph.get_documents_paginated = counted
+        ids: list[str] = []
+        for n in range(20):
+            made = await service.register(
+                actor=Actor(org_id=ORG, user_id=USER, run_id="earlier"), name=f"{n}.pdf", artifact_type=ArtifactType.OTHER,
+                mime_type="application/pdf", content=b"x", conversation_id="conv-1",
+            )
+            ids.append(made.artifact_id)
+        # Its own is the last of them in every order a store may have.
+        artifacts = graph.nodes[CollectionNames.ARTIFACTS.value]
+        last = max(ids)
+        artifacts[last] = {**artifacts.pop(last), "runId": "this-run"}
+        told = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))
+        listed = await service.list_for_conversation(
+            actor=Actor(org_id=ORG, user_id=USER, run_id="this-run"), conversation_id="conv-1", limit=2,
+            visibility_filter=visible, told=told,
+        )
+        assert [r.artifact_id for r in listed] == [last]
+        # A chat of any size costs a bounded number of reads.
+        with (
+            patch("app.services.artifact_registry.registry._LIST_PAGES", 2),
+            patch("app.services.artifact_registry.registry._NAME_PAGE", 2),
+        ):
+            reads = 0
+            _ = await service.list_for_conversation(
+                actor=Actor(org_id=ORG, user_id=USER, run_id="this-run"), conversation_id="conv-1", limit=2, told=told,
+            )
+        assert reads == 2
+
+    @pytest.mark.parametrize("page", [1, 2, 100])
+    async def test_a_turn_kept_to_its_own_files_lists_a_live_one_behind_those_it_discarded(self, page: int) -> None:
+        service, graph, _ = _make_service()
+        actor = Actor(org_id=ORG, user_id=USER, run_id="this-run")
+        ids = sorted([
+            (await service.register(
+                actor=actor, name=f"{n}.pdf", artifact_type=ArtifactType.OTHER, mime_type="application/pdf",
+                content=b"x", conversation_id="conv-1",
+            )).artifact_id
+            for n in range(6)
+        ])
+        for gone in ids[:4]:
+            graph.nodes[CollectionNames.RECORDS.value][gone]["isDeleted"] = True
+        told = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))
+        with patch("app.services.artifact_registry.registry._NAME_PAGE", page):
+            for limit in (1, 2, 5):
+                listed = await service.list_for_conversation(actor=actor, conversation_id="conv-1", limit=limit, told=told)
+                assert [r.artifact_id for r in listed] == ids[4:][:limit]
+
+    @pytest.mark.parametrize("told", [None, ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))])
+    async def test_files_that_cannot_be_read_are_not_an_empty_list(self, told: ToldFiles | None) -> None:
+        service, graph, _ = _make_service()
+
+        async def away(*_: object, raise_on_error: bool = False, **__: object) -> list[dict]:
+            if raise_on_error:
+                raise ConnectionError("the graph is away")
+            return []
+
+        graph.get_documents_paginated = away
+        with pytest.raises(ArtifactLookupError):
+            await service.list_for_conversation(actor=Actor(org_id=ORG, user_id=USER), conversation_id="conv-1", told=told)
 
     async def test_visibility_filter_keeps_artifacts_written_before_the_field_existed(self) -> None:
         """An artifact doc predating `visibility` has no such field, so an

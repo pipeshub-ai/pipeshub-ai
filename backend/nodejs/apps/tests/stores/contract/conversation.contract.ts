@@ -4,7 +4,11 @@
  * behaviour: ordering and ties, soft deletes, write-member checks, populate,
  * the run lease, seq allocation, and the inputs the archive/redaction views use.
  */
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { expect } from 'chai';
+import { shownTitle } from '../../../src/libs/utils/quoted-selection';
+import { typedQuestion } from '../../../src/libs/utils/thread-text';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { earlierFileOwnersOf, earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
@@ -244,6 +248,128 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const page = await repo.listSessions(q(org, user, { sort: { [key]: -1 } }));
         expect(page.rows.map((r) => r._id).sort(), key).to.deep.equal([a._id, b._id].sort());
       }
+    });
+
+    // The four a list can hold: two titled by their Slack thread's words (one a copy), shown as "Untitled", and two not.
+    const block = 'The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is 40';
+    const threadChats = async (org: string, owner: string, member: string, over: Partial<NewSession> = {}) => {
+      const made: Record<string, string> = {};
+      const titles = { lines: 'Slack thread context:\nBob: The price is 40.', copy: `Fork of Fork of ${block}`, price: 'The price is 41', zebra: 'Zebra' };
+      for (const [name, title] of Object.entries(titles)) {
+        const s = await open(org, owner, { title, lastActivityAt: 100, ...over });
+        await repo.setSharing(over.agentKey ? agent(over.agentKey) : CHAT, s._id, { isShared: true, sharedWith: [{ userId: member, accessLevel: 'read' }] });
+        made[s._id] = name;
+      }
+      return (rows: Array<{ _id: string }>) => rows.map((r) => made[r._id]);
+    };
+
+    it('searches and orders by the titles as they are shown: the words of a Slack thread are none of them', async () => {
+      const org = fx.newId(), owner = fx.newId(), member = fx.newId();
+      for (const scope of [CHAT, agent('k1')]) {
+        const kind: Partial<NewSession> = scope === CHAT ? {} : { sessionType: 'agent', agentKey: 'k1', conversationSource: 'agent_chat' };
+        const names = await threadChats(org, owner, member, kind);
+        const seen = (over: Partial<SessionListQuery>) => repo.listSessions(q(org, member, { scope, owned: false, shared: true, sharedAccess: 'read', ...over }));
+        for (const [search, found] of [['price is 4', ['price']], ['price is 40', []], ['slack', []], ['Fork', []], ['below is 40', []], ['zeb', ['zebra']]] as const) {
+          const page = await seen({ search, limit: 1 });
+          expect([names(page.rows), page.total], search).to.deep.equal([found, found.length]);
+          expect((await seen({ search, skip: 1, limit: 1 })).rows, search).to.deep.equal([]);
+        }
+        const untitled = await seen({ search: 'UNTITL', sort: { title: 1, _id: 1 } });
+        expect([names(untitled.rows), untitled.total]).to.deep.equal([['lines', 'copy'], 2]);
+        const ordered = names((await seen({ sort: { title: 1, _id: 1 } })).rows);
+        expect(ordered).to.deep.equal(['price', 'lines', 'copy', 'zebra']);
+        expect(names((await seen({ sort: { title: -1, _id: -1 } })).rows)).to.deep.equal([...ordered].reverse());
+        expect(names((await seen({ sort: { title: 1, _id: 1 }, skip: 1, limit: 2 })).rows)).to.deep.equal(['lines', 'copy']);
+        if (scope !== CHAT) {
+          const mine = await repo.listAgentSharedWithMe({ orgId: org, userId: member, agentKey: 'k1', sort: { title: 1 }, skip: 0, limit: 3 });
+          expect(names(mine)).to.deep.equal(['price', 'lines', 'copy']);
+        }
+      }
+    });
+
+    it('a search finds a question by the words it is read with, and a chat by the title it is shown with, and by no others', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const { cases } = JSON.parse(readFileSync(join(__dirname, '../../../../../../contracts/harness/vectors/thread-text.json'), 'utf-8')) as { cases: Array<{ text: string }> };
+      const marks = '\n\nCurrent slack message/query: '.repeat(3000);
+      const texts = [...cases.map(({ text }) => text), `Slack thread context:\nBob: far${marks}near`, `Slack thread context:\nBob: ${'x'.repeat(200_000)}`,
+        // Not as the bot writes it: read whole, so found by all its words.
+        'Slack thread context: Bob: needle', '\nSlack  thread context:\nBob: near', 'The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and a tail'];
+      const made: Array<{ id: string; text: string; title: string }> = [];
+      for (const text of texts) {
+        const title = text.slice(0, 100);
+        const s = await open(org, user, { title }, userMsg(text));
+        made.push({ id: s._id, text, title });
+      }
+      for (const word of ['And now?', 'and NOW', '40', 'Bob', 'needle', 'tail', 'First.', 'then?', 'why?', 'message', 'untrusted', 'see:', 'far', 'near', 'Untitled', 'title', 'context']) {
+        const has = (shown: string | null | undefined): boolean => (shown ?? '').toLowerCase().includes(word.toLowerCase());
+        const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const { ids } = await repo.findIdsByContent(org, user, escaped);
+        expect([...ids].sort(), `words: ${word}`).to.deep.equal(made.filter(({ text }) => has(typedQuestion(text))).map(({ id }) => id).sort());
+        const { rows, total } = await repo.listSessions(q(org, user, { search: escaped, limit: 100 }));
+        const titled = made.filter(({ title }) => has(shownTitle(title))).map(({ id }) => id).sort();
+        expect([rows.map((r) => r._id).sort(), total], `titles: ${word}`).to.deep.equal([titled, titled.length]);
+      }
+    });
+
+    it("a reader's own chat beside them is placed by what they show, whatever it is named", async () => {
+      const org = fx.newId(), owner = fx.newId(), member = fx.newId();
+      const names = await threadChats(org, owner, member);
+      const own = await open(org, member, { title: 'mine', lastActivityAt: 100 });
+      const order = async (title: string, direction: 1 | -1) => {
+        await repo.replaceTitle(own._id, org, (await repo.findById(own._id))!.title ?? '', title);
+        const { rows } = await repo.listSessions(q(org, member, { shared: true, sort: { title: direction, _id: direction } }));
+        return names(rows).map((name) => name ?? 'own');
+      };
+      for (const direction of [1, -1] as const) {
+        const [low, high] = [await order('Slack thread context: Bob: The price is 3', direction), await order('Slack thread context: Bob: The price is 5', direction)];
+        expect(low).to.deep.equal(high);
+        expect(await order('Slack', direction)).to.deep.equal(await order('Sxxxx', direction));
+        expect(await order('The', direction)).to.deep.equal(await order('The block between [C', direction));
+      }
+    });
+
+    it('a list with its pins first, and the archive, search and order by those titles too', async () => {
+      const org = fx.newId(), owner = fx.newId(), member = fx.newId();
+      const names = await threadChats(org, owner, member);
+      const list = (over: object) =>
+        repo.listConversations({
+          scope: { access: { kind: 'chat', owned: true, shareRows: true, projectIds: [] } },
+          archived: 'no', orgId: org, userId: member, sort: { title: 1, _id: 1 }, skip: 0, limit: 50, countCap: 0, ...over,
+        } as Parameters<ConversationRepository['listConversations']>[0]);
+      const all = await list({});
+      expect([names(all.rows), all.total]).to.deep.equal([['price', 'lines', 'copy', 'zebra'], 4]);
+      const lines = all.rows[1]!._id;
+      // PostgreSQL refuses pins of shared chats, as it does an access policy's own conditions.
+      if (fx.editionPolicies) {
+        const pinned = await list({ ownPinIds: [lines], skip: 0, limit: 3 });
+        expect(names(pinned.rows)).to.deep.equal(['lines', 'price', 'copy']);
+      }
+      const none = await list({ search: { escaped: 'price is 40', contentMatchIds: [] } });
+      expect([none.rows, none.total]).to.deep.equal([[], 0]);
+      // Found by what its own person wrote in it, whatever its title.
+      expect(names((await list({ search: { escaped: 'price is 40', contentMatchIds: [lines] } })).rows)).to.deep.equal(['lines']);
+
+      const project = fx.newId();
+      const inProject = await threadChats(org, owner, fx.newId(), { projectId: project, projectVisibility: 'project' });
+      const ofProject = (over: object) =>
+        list({
+          scope: { access: { kind: 'chat', owned: true, shareRows: true, projectIds: [project] } },
+          projectFilter: { kind: 'project', id: project }, ...over,
+        });
+      expect(inProject((await ofProject({})).rows)).to.deep.equal(['price', 'lines', 'copy', 'zebra']);
+      expect(inProject((await ofProject({ sort: { title: -1, _id: -1 }, skip: 1, limit: 2 })).rows)).to.deep.equal(['copy', 'lines']);
+      const inIt = await ofProject({ search: { escaped: 'price is 4', contentMatchIds: [] }, limit: 1 });
+      expect([inProject(inIt.rows), inIt.total]).to.deep.equal([['price'], 1]);
+
+      for (const row of all.rows) await repo.setArchived(CHAT, row._id, org, { by: owner });
+      const put = await repo.listSessions(q(org, member, { owned: false, shared: true, archived: 'only', sort: { title: 1, _id: 1 } }));
+      expect(names(put.rows)).to.deep.equal(['price', 'lines', 'copy', 'zebra']);
+      const archived = (escapedSearch: string) =>
+        repo.searchArchived({ orgId: org, userId: member, escapedSearch, contentMatchIds: [], deletedAgentKeys: null, skip: 0, limit: 10 });
+      const hit = await archived('price is 4');
+      expect([names(hit.rows), hit.assistantCount]).to.deep.equal([['price'], 1]);
+      const miss = await archived('price is 40');
+      expect([miss.rows, miss.assistantCount, miss.agentCount]).to.deep.equal([[], 0, 0]);
     });
 
     it('paginates with skip and limit, and the total ignores them', async () => {

@@ -243,7 +243,7 @@ from app.services.graph_db.common.chunk_budget import (
     arango_budget_bytes,
     chunk_keys,
 )
-from app.services.graph_db.common.containment import containment_param
+from app.services.graph_db.common.containment import containment_param, walk_containment
 from app.services.graph_db.common.grant_locks import log_reaped, work
 from app.services.graph_db.common.name_match import (
     aql_file_name,
@@ -28408,7 +28408,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         rows = await self.execute_query(
             self._walk_query(str(spec.get("link_direction") or "any")),
             bind_vars={"roots": roots, "org_id": org_id, "record_types": list(spec["record_types"]),
-                       "containment": containment_param(),
+                       "containment": walk_containment(spec),
                        "links": list(spec["link_relations"]), "levels": walk_levels(pushed),
                        "root_children": bool(spec.get("root_children", True)),
                        "limit": limit, "visits": visits, "parents_read": WALK_PARENTS_PER_RECORD + 1},

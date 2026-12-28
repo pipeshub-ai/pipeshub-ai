@@ -11,6 +11,12 @@
  * parameters. Author-only message columns (tools, reasoning, parts, reference data) are projected per row inside
  * SQL, so another viewer's copy is never read from the table.
  */
+import {
+  shownTitle,
+  THREAD_TITLE,
+  UNTITLED_CHAT,
+} from '../../../libs/utils/quoted-selection';
+import { THREAD_FORMS } from '../../../libs/utils/thread-text';
 import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
@@ -327,6 +333,15 @@ const INITIATOR_OR_WRITER = `(s.user_id = $5::text AND (s.initiator = $5::text O
 const AGENT_READ = `(s.user_id = $5::text OR (s.is_shared AND NOT s.is_archived AND ${IS_MEMBER}))`;
 const AGENT_WRITE = `(s.user_id = $5::text OR (s.is_shared AND NOT s.is_archived AND ${IS_WRITER}))`;
 
+const quotedSql = (text: string): string => `'${text.replace(/'/g, "''")}'`;
+/** A row's words as they are read (`asTyped`): of a question kept with what its thread said, the typed ones. */
+const TYPED_WORDS = `CASE ${THREAD_FORMS.map(
+  ({ open, mark }) =>
+    `  WHEN m.content ~ ${quotedSql(`^${open}`)} AND m.content ~ ${quotedSql(mark)} THEN regexp_replace(m.content, ${quotedSql(`^.*${mark}`)}, '')`,
+).join(
+  '\n',
+)} ${THREAD_FORMS.map(({ open }) => `WHEN m.content ~ ${quotedSql(`^${open}`)} THEN ''`).join(' ')} ELSE m.content END`;
+
 const MACROS = {
   S: `${SESSION_COLS}, ${SHARED_WITH}`,
   SC: SESSION_COLS,
@@ -342,6 +357,7 @@ const MACROS = {
   MEM: IS_MEMBER,
   WRITER: ROW_WRITER,
   HANDED: HANDED_OVER,
+  TYPED: TYPED_WORDS,
 };
 const SQL = (text: string, extra: Record<string, string> = {}): string =>
   fill(text, { ...extra, ...MACROS });
@@ -400,6 +416,15 @@ const SORT_COLUMNS: Record<string, string> = {
   _id: 'id',
 };
 
+/** Whether a title is a Slack thread's words, and the title as it is shown (`shownTitle`), which a list goes by. */
+const isThreadTitle = (alias: string): string =>
+  `COALESCE(${alias}title ~ '${THREAD_TITLE}', false)`;
+/** Whether a title holds the words `like` matches, as it is shown: a stored one is read through its index. */
+const titleLikeSql = (alias: string, like: string): string =>
+  `((${alias}title ILIKE ${like} AND NOT ${isThreadTitle(alias)}) OR ('${UNTITLED_CHAT}' ILIKE ${like} AND ${isThreadTitle(alias)}))`;
+const shownTitleSql = (alias: string): string =>
+  `CASE WHEN ${isThreadTitle(alias)} THEN '${UNTITLED_CHAT}' ELSE ${alias}title END`;
+
 /** Ties follow the first sort key's direction (descending when there is none): equal timestamps keep creation order. */
 const tieDirection = (sort: Record<string, 1 | -1>): 'ASC' | 'DESC' =>
   Object.values(sort)[0] === 1 ? 'ASC' : 'DESC';
@@ -410,7 +435,7 @@ function orderBy(sort: Record<string, 1 | -1>, alias: string): string {
     .filter(([key]) => Object.hasOwn(SORT_COLUMNS, key))
     .map(
       ([key, dir]) =>
-        `${alias}${SORT_COLUMNS[key]} ${dir === 1 ? 'ASC NULLS FIRST' : 'DESC NULLS LAST'}`,
+        `${key === 'title' ? shownTitleSql(alias) : `${alias}${SORT_COLUMNS[key]}`} ${dir === 1 ? 'ASC NULLS FIRST' : 'DESC NULLS LAST'}`,
     );
   if (!('_id' in sort)) parts.push(`${alias}id ${tieDirection(sort)}`);
   return parts.join(', ');
@@ -499,7 +524,7 @@ export function planOf(q: PlanQuery, p: Params): Plan {
       `s.project_id = ${p.add(oidOf(q.projectFilter.id) ?? '')}::text`,
     );
   if (q.search !== undefined) {
-    const title = `s.title ILIKE ${p.add(likeOf(q.search))}`;
+    const title = titleLikeSql('s.', p.add(likeOf(q.search)));
     const ids = oidsOf(q.contentMatchIds ?? []);
     common.push(
       ids.length ? `(${title} OR s.id = ANY(${p.add(ids)}::text[]))` : title,
@@ -1609,7 +1634,7 @@ export class PgConversationRepository
       assertOrg(k, q.orgId);
       const m = {
         BASE: `s.org_id = $1 AND NOT s.is_deleted AND s.is_archived AND NOT s.is_temporary AND (s.archived_by IS NOT NULL OR 'archived_by' = ANY(s.nulls))
-          AND (s.title ILIKE $3 OR s.id = ANY($4::text[]))`,
+          AND (${titleLikeSql('s.', '$3')} OR s.id = ANY($4::text[]))`,
         CHATS: `(s.session_type = 'chat' AND (s.user_id = $2::text OR (s.is_shared AND EXISTS (SELECT 1 FROM conversation.chat_session_members w
           WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $2::text))))`,
         AGENTS: `(s.session_type = 'agent' AND s.user_id = $2::text AND ($5::text[] IS NULL OR NOT COALESCE(s.agent_key = ANY($5::text[]), false)))`,
@@ -1794,7 +1819,7 @@ export class PgConversationRepository
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
             AND (m.sender_id IS NULL OR m.sender_id = $3::text)
-            AND m.message_type NOT IN ('tool_call', 'bot_response', 'error') AND m.content ILIKE $4
+            AND m.message_type NOT IN ('tool_call', 'bot_response', 'error') AND m.content ILIKE $4 AND @{TYPED} ILIKE $4
             AND @{NAMED}
           LIMIT $5`),
         [k.orgId, ids, owner, like, limits.sessions + 1],
@@ -1815,7 +1840,7 @@ export class PgConversationRepository
             WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
               AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
               AND (m.sender_id IS NULL OR m.sender_id = $3::text)
-              AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
+              AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4 AND @{TYPED} ILIKE $4
               AND @{NAMED} AND @{NOT_OTHERS_TURN}
           ) a WHERE a.nth <= $6 ORDER BY a.id DESC LIMIT $5`),
         [
@@ -1926,7 +1951,7 @@ export class PgConversationRepository
       const { rows } = await k.query<{ session_id: string }>(
         SQL(`/* pipeshub:conversation.search_content */ SELECT m.session_id FROM conversation.chat_messages m
           JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
-          WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3
+          WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3 AND @{TYPED} ILIKE $3
             AND (m.author_user_id IS NULL OR m.author_user_id = $2::text) AND (m.requested_by IS NULL OR m.requested_by = $2::text)
             AND (m.sender_id IS NULL OR m.sender_id = $2::text) AND m.removed_at IS NULL
             AND @{NAMED} AND @{NOT_OTHERS_TURN}
@@ -5511,7 +5536,7 @@ export class PgConversationRepository
           WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted`,
         [k.orgId, want],
       );
-      for (const row of rows) found.set(row.id, row.title ?? '');
+      for (const row of rows) found.set(row.id, shownTitle(row.title) ?? '');
       return found;
     });
   }

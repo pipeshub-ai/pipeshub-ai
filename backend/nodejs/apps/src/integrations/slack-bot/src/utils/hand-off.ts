@@ -36,6 +36,12 @@ export function handOffText(
       `${open} I've added your message; it will be read once this goes on, and I'll post the answer here.`,
     ].join('\n');
   }
+  if (handOff.refused === true) {
+    return [
+      `This is still waiting for an approval${named}.`,
+      `${open} I haven't added your message, so please send it again once that is decided.`,
+    ].join('\n');
+  }
   return [
     `This needs an approval before I can go on${named}.`,
     `${open} I'll post the answer here once it goes on.`,
