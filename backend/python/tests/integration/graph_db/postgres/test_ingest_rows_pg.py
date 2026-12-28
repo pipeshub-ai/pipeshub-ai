@@ -523,6 +523,64 @@ async def test_a_few_rows_are_found_without_reading_the_org_whatever_the_statist
             await admin.execute(f"ALTER TABLE {table} RESET (autovacuum_enabled)")
 
 
+_SORTING = "SELECT current_setting('enable_sort')"
+
+
+@pytest.mark.parametrize("before", ["on", "off"])
+async def test_the_erase_page_leaves_sorting_as_it_was_for_the_rest_of_the_transaction(
+    harness: PgHarness, pg_db: KernelDB, before: str,
+) -> None:
+    """It switches sorting off for its own statements, in a transaction of its caller."""
+    h = harness
+    await put(h, await h.source(), key())
+
+    async def erased(t: uow.Tx) -> str:
+        await t.execute(f"SET LOCAL enable_sort = {before}")
+        assert await erase_org_page(t, h.org, 10) == 1
+        return await t.fetchval(_SORTING)
+
+    with h.scope(h.org):
+        assert await pg_db.run(erased, write=True) == before
+
+
+@pytest.mark.parametrize("ending", ["the statement fails", "the call is cancelled"])
+async def test_an_erase_page_that_does_not_finish_takes_its_setting_with_it(
+    harness: PgHarness, pg_db: KernelDB, ending: str,
+) -> None:
+    """The setting is the transaction's own, and the transaction ends: no later unit of the pool sees it."""
+    h = harness
+    await put(h, await h.source(), key())
+    holder, watcher = [await asyncpg.connect(os.environ["PG_ADMIN_URL"]) for _ in range(2)]
+    try:
+        with h.scope(h.org):
+            async with holder.transaction():
+                await holder.execute("LOCK TABLE ingest.ingest_waiting IN ACCESS EXCLUSIVE MODE")
+                erase = asyncio.create_task(pg_db.run(lambda t: erase_org_page(t, h.org, 10), write=True))
+                waiting = None
+                for _ in range(500):
+                    waiting = await watcher.fetchval("""SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                        AND datname = current_database() AND query LIKE '%pipeshub:ingest.delete_ingest_waiting%'
+                        AND pid <> pg_backend_pid()""")
+                    if waiting:
+                        break
+                    await asyncio.sleep(0.01)
+                assert waiting, "the erase page never came to the held table"
+                if ending == "the call is cancelled":
+                    erase.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await erase
+                else:
+                    await watcher.execute("SELECT pg_cancel_backend($1)", waiting)
+                    with pytest.raises(Exception, match="cancel"):
+                        await erase
+            # more units at once than one connection can serve
+            seen = await asyncio.gather(*[pg_db.run(lambda t: t.fetchval(_SORTING), write=True) for _ in range(12)])
+        assert set(seen) == {"on"}
+    finally:
+        await holder.close()
+        await watcher.close()
+
+
 # --- removing a source and erasing an org ------------------------------------------------------------------------------
 
 _KEYS = {"ingest_ledger": "id", "ingest_details": "id", "ingest_sessions": "session_id", "ingest_uploads": "upload_id",

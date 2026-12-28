@@ -101,8 +101,8 @@ _KEYS = {"ingest_waiting": ("entry_id", "address"), "ingest_uploads": ("upload_i
 # A page of rows to delete. The table's statistics may know nothing of the org or of the source, and what a page reads should not
 # depend on them: the page is a walk in key order (for a source, of the index that starts with what the statement filters on),
 # its keys are read into arrays, and the delete seeks them. "key IN (SELECT ... LIMIT)" is a join instead, which the planner
-# may run as one scan of the org's rows for each key. For a source the page then stays bounded. For an org erase it is the rows
-# that stay bounded: with such statistics PostgreSQL may still walk all of the org's entries of an index to find them.
+# may run as one scan of the org's rows for each key. The page stays bounded, for a source and for an org erase, when the walk
+# may not be replaced by a sort (_NO_SORT).
 
 
 def _a_page(name: str, table: str, key: tuple[str, ...], outer: str, where: str, order: str) -> str:
@@ -167,6 +167,8 @@ _LOCK_SESSION = f"""/* pipeshub:ingest.lock_session */ SELECT {', '.join(_SESSIO
 # For a walk that one index gives in order. A planner that takes the source for a row or two finds "read them all by another index
 # and sort" just as cheap, and then reads every row of the org to return a page.
 _NO_SORT = {"enable_sort": "off"}
+_SORTING = "/* pipeshub:kernel.settings */ SELECT current_setting('enable_sort')"
+_SET_SORTING = "/* pipeshub:kernel.settings */ SELECT set_config('enable_sort', $1, true)"
 
 
 def _scope(org_id: str, connector_id: str | None = None) -> str:
@@ -227,9 +229,21 @@ async def _delete_some(tx: Tx, org: str, connector_id: str | None, limit: int) -
     return removed
 
 
+async def _unsorted(tx: Tx, run: Callable[[], Awaitable[Any]]) -> Any:  # noqa: ANN401
+    """``run``, whose statements are walks in index order, with _NO_SORT inside a transaction that goes on with statements of
+    its own: the setting is the transaction's own, and what it was before is put back. A statement that failed needs nothing
+    put back: the transaction, or the savepoint it ran in, is rolled back, and the setting with it."""
+    was = await tx.fetchval(_SORTING)
+    await tx.execute(_SET_SORTING, _NO_SORT["enable_sort"])
+    result = await run()
+    await tx.execute(_SET_SORTING, was)
+    return result
+
+
 async def erase_org_page(tx: Tx, org: str, limit: int) -> int:
     """Part of the org erase (``delete_org_data_page``): up to ``limit`` rows of the bound org; 0 when none is left."""
-    return await _delete_some(tx, _scope(org), None, limit)
+    org = _scope(org)
+    return await _unsorted(tx, lambda: _delete_some(tx, org, None, limit))
 
 
 async def count_org_rows(tx: Tx, org: str) -> int:
