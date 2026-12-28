@@ -106,8 +106,10 @@ def mail_addresses(raw: str | Iterable[str] | None) -> list[str]:
     if raw is None:
         return []
     header = raw if isinstance(raw, str) else ", ".join(entry for entry in raw if entry)
-    header = unicodedata.normalize("NFC", header).strip()
-    if not header or header.startswith("/"):
+    # A legacy DN entry is dropped before parsing: the parser reads its "(...)" as a comment and its words as an address.
+    entries = [e for e in split_address_header(unicodedata.normalize("NFC", header)) if not e.startswith("/")]
+    header = ", ".join(entries)
+    if not header:
         return []
     found: list[str] = []
     seen: set[str] = set()
