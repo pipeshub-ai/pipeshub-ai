@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from app.config.constants.arangodb import ProgressStatus
 from app.connectors.sources.custom_source import writer
 from app.connectors.sources.custom_source.model import Content, DeleteTarget
 from tests.integration.graph_db.test_custom_source_writer import (
@@ -31,7 +32,7 @@ STEPS = ["at once", "content", "access", "titles", "events", "forget"]
 #: The steps a write has nothing to do at, so that nothing can go wrong there.
 NOTHING_TO_DO = {
     "move": {"content"},
-    "new text": {"access", "titles", "events"},
+    "new text": {"access", "titles", "events", "forget"},
     "delete item": {"content", "access"},
     "delete container": {"content", "access", "events"},
 }
@@ -143,7 +144,12 @@ async def test_what_a_write_owes_is_told_after_a_refusal_or_a_kill(
     await after.send_unsent(s.org, s.conn)
     told |= _told(s.sent())
 
-    assert due <= told, f"never told: {due - told}"
+    if what == "new text" and step in ("at once", "content"):
+        # New content is not owed on the entry's row: the record waits as not started, which the stranded-record sweep sends.
+        assert not due & told
+        assert (await s.record("doc"))["indexingStatus"] == ProgressStatus.NOT_STARTED.value
+    else:
+        assert due <= told, f"never told: {due - told}"
     assert await after.send_unsent(s.org, s.conn) == 0, "and nothing is owed any more"
     assert s.sent() == []
 

@@ -119,14 +119,14 @@ async def test_a_push_that_commits_while_the_node_is_removed_leaves_a_waiting_ro
     await d.settle("ann")
     await d.push(box(), doc("before", "ann"))
     async with stopped_before_commit(d, lambda: d.push(doc("late", "ann"))) as push:
-        asked, lock_nodes = asyncio.Event(), d.provider.lock_nodes
+        asked, claim = asyncio.Event(), d.doors._claim
 
-        async def noting_the_lock(collection: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            if collection == C.USERS.value:
-                asked.set()
-            return await lock_nodes(collection, *args, **kwargs)
+        async def noting_the_claim(*args: Any) -> Any:  # noqa: ANN401
+            asked.set()
+            return await claim(*args)
 
-        d.provider.lock_nodes = noting_the_lock     # undone with the others when the block ends
+        # The removal's first locked step: it takes the entries it empties, which the push holds.
+        d.doors._claim = noting_the_claim
         removal = asyncio.create_task(d.doors.remove(d.org, d.people["ann"][0]))
         async with asyncio.timeout(30):
             await asked.wait()
