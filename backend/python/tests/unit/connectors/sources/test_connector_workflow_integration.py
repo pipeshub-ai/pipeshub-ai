@@ -69,6 +69,7 @@ from app.services.graph_db.common.record_visibility import (
 )
 from app.services.graph_db.common.utils import TRASHED_EXTERNAL_ID_PREFIX
 from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
+from app.services.graph_db.taxonomy import RECORD_ACCESS_EDGE_COLLECTIONS
 
 pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
 
@@ -619,6 +620,14 @@ class MockTransactionStore:
     async def batch_create_entity_relations(self, edges: List[Dict]) -> None:
         for edge in edges:
             self._s.add_edge(CollectionNames.ENTITY_RELATIONS.value, edge)
+
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        records = CollectionNames.RECORDS.value
+        missing = [k for k in record_ids if self._s.get_node(records, k) is None]
+        return sum(
+            self._s.delete_edges_to(collection, k, records) + self._s.delete_edges_from(collection, k, records)
+            for collection in RECORD_ACCESS_EDGE_COLLECTIONS for k in missing
+        )
 
     async def delete_edges_to(self, to_id: str, to_collection: str, collection: str) -> int:
         return self._s.delete_edges_to(collection, to_id, to_collection)

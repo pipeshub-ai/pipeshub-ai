@@ -133,6 +133,7 @@ HARMLESS = frozenset("""
 
 STRUCTURAL = frozenset("""
     delete_orphan_nodes delete_org_data_page delete_nodes_if delete_edges_of_nodes delete_dangling_edges
+    delete_access_edges_of_missing_records
     backfill_hierarchy batch_create_edges batch_delete_edges batch_upsert_node_relations batch_upsert_record_groups
     batch_upsert_record_permissions batch_upsert_records create_edges_if_absent create_inherit_permissions_relation_record_group
     create_record_group_relation create_record_groups_relation create_record_relation delete_all_edges_for_node

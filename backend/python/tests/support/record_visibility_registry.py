@@ -280,6 +280,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "upsert_record_under_parent": (Rule.WRITE, "moves a record the caller resolved under another parent"),
     "delete_records_and_relations": (Rule.WRITE, ""),
     "delete_record": (Rule.WRITE, ""),
+    "delete_access_edges_of_missing_records": (Rule.WRITE, "a record in the trash is stored, so it keeps its edges"),
     "delete_record_by_external_id": (Rule.WRITE, "looks the record up with ALL; LIVE for a soft delete"),
     "remove_user_access_to_record": (Rule.WRITE, "looks the record up with ALL"),
     "remove_grants_on_records_owned_by": (Rule.WRITE, "takes the grants off trashed records too, so a restored one stays closed"),

@@ -15429,6 +15429,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See :meth:`IGraphDBProvider.delete_edges_of_nodes`."""
         return await self._delete_all_edges_for_nodes(transaction or "", node_ids, edge_collections)
 
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str], *, transaction: str | None = None) -> int:
+        """See :meth:`IGraphDBProvider.delete_access_edges_of_missing_records`: a relationship cannot outlive its nodes here."""
+        return 0
+
     async def delete_dangling_edges(
         self, *, after: list[str] | None, limit: int, older_than_ms: int, dry_run: bool,
     ) -> dict[str, Any]:

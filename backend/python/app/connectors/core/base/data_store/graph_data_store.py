@@ -2280,6 +2280,10 @@ class GraphTransactionStore(TransactionStore):
         """The ``keys`` that exist in ``collection``, as this transaction sees them; raises when the read fails."""
         return await self.graph_provider.get_existing_keys(collection, keys, transaction=self.txn)
 
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        """See the abstract method."""
+        return await self.graph_provider.delete_access_edges_of_missing_records(record_ids, transaction=self.txn)
+
     async def remove_nodes_by_field(self, collection: str, field: str, value) -> int:
         """Remove nodes matching field value"""
         return await self.graph_provider.remove_nodes_by_field(
@@ -2944,6 +2948,9 @@ _HARMLESS_WRITERS = frozenset({
     "lock_nodes",
     # topics, languages, named entities and values read out of a text: never a hierarchy, group, inherit or grant edge
     "drop_derived_data",
+    # edges at records that are not stored: the upsert that creates each record is noted itself. A stored record that inherited from
+    # one is not: it is as after a delete of that record, which sweeps the same edge
+    "delete_access_edges_of_missing_records",
     # a record's link references and the keys it can be found at: link keys, their edges and the record's digests
     "replace_record_refs", "attach_link_keys",
     # a custom source's own rows and counters (services/graph_db/ingest_rows.py): no graph node or edge

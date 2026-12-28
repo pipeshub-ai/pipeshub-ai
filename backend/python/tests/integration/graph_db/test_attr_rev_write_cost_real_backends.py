@@ -156,6 +156,9 @@ async def _postgres_work(provider: object, org: str, keys: list[str], monkeypatc
         # upsert sends it depends on how long ago the last one was, not on the switch. With no gap each upsert sends it.
         patch.setattr(flush, "WAKE_GAP_S", 0.0)
         patch.setattr(Tx, "_run", recorded)
+        # A unit that wrote the graph also wakes the projection worker, at most once per WAKE_GAP_S per process: with a gap, whether an
+        # upsert's count holds that statement depends on how long ago the one before it ran. Without one, every upsert sends it.
+        patch.setattr(flush, "WAKE_GAP_S", 0.0)
         await _upsert(provider, org, keys, caller_txn=caller_txn, name=name)
     assert sent, "the upsert sent no statement"
     work: list[int] = []

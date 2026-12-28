@@ -42,6 +42,7 @@ NOT_LOGGED: dict[str, str] = {
     "_sweep_orphan_type_docs_for_org": "type documents (files, mails, tickets, ...): their record is logged where it is removed",
     "batch_delete_edges": _EDGES,
     "delete_all_edges_for_node": _EDGES,
+    "delete_access_edges_of_missing_records": _EDGES,
     "delete_dangling_edges": _EDGES,
     "delete_edge": _EDGES,
     "delete_edges_between_collections": _EDGES,
