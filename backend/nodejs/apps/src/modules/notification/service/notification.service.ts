@@ -21,6 +21,7 @@ import {
   findSessionRefusal,
   findSessionRefusals,
 } from '../../../libs/utils/user-session.utils';
+import { shownNotice } from '../../../libs/utils/shown-notice';
 import { isNotYetVisible } from '../../../libs/repositories/notification/dates';
 import type {
   IRedisConnectionProvider,
@@ -654,7 +655,10 @@ export class NotificationService {
     if (!this.io) {
       return false;
     }
-    this.io.to(userId).emit(event, data);
+    // One held since before may still name its chat by the stored title.
+    this.io
+      .to(userId)
+      .emit(event, event === 'newNotification' ? shownNotice(data) : data);
     return true;
   }
 

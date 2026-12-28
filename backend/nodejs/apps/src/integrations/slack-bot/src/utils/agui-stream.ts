@@ -71,6 +71,8 @@ export interface SlackHandOff {
   waitingOn: Array<{ toolName: string; displayName?: string }>;
   /** R35SLACK-FU-3: the person's new message joined the parked run; it is read once the run goes on. */
   queued?: boolean;
+  /** The person's new message was not added to the parked run. */
+  refused?: boolean;
 }
 
 /** The hand-off a finished frame's `result` carries, or null when the run ended. */
@@ -88,6 +90,7 @@ export function handOffOf(result: unknown): SlackHandOff | null {
       ? { link: m.link }
       : {}),
     ...(m.queued === true ? { queued: true } : {}),
+    ...(m.refused === true ? { refused: true } : {}),
     waitingOn: Array.isArray(m.waitingOn)
       ? m.waitingOn.flatMap((w: unknown) => {
           const call =

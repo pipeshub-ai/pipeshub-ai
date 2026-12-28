@@ -5,6 +5,7 @@
  */
 import { test, expect } from '../fixtures/base.fixture';
 import {
+  answerText,
   buildAguiAskUserQuestionSseBody,
   buildAguiConversation,
   buildAguiSseBody,
@@ -583,7 +584,7 @@ test.describe('Ask user question — journeys', () => {
     await serveOpenSseStream(
       page,
       `/api/v1/conversations/${id}/messages/stream`,
-      buildAguiPartialSseBody(id, 'Working on EU…'),
+      buildAguiPartialSseBody(id, answerText('Working on EU…')),
     );
     await page.locator('[role="radio"]').first().click();
     await submitBtn(page).first().click();

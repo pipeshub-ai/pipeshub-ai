@@ -88,7 +88,7 @@ describe('card replies carry option ids', () => {
   })
 
   describe('the AI-service request', () => {
-    const context = { conversationId: 'c1', previousConversations: [], isNewConversation: false, measurementFrames: false }
+    const context = { conversationId: 'c1', previousConversations: [], isNewConversation: false, inProject: false, measurementFrames: false }
 
     for (const [name, target, body] of [
       ['a search chat', { kind: 'assistant' }, { chatMode: 'internal_search' }],

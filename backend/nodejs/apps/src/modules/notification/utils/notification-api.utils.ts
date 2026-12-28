@@ -1,5 +1,6 @@
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { isValidId } from '../../../libs/repositories/ids';
+import { shownNotice } from '../../../libs/utils/shown-notice';
 import type {
   NotificationRow,
   NotificationScope,
@@ -92,12 +93,14 @@ const NOT_THE_CHAT = new Set([
 
 /**
  * The row as a token without `conversation:read` may see it: a notice that leads to a chat keeps what happened and when,
- * without the chat's title, id, link or text. Every other row, and every row for any other caller, is returned as stored.
+ * without the chat's title, id, link or text. Every other row, and every row for any other caller, is returned whole, as
+ * it is shown (`shownNotice`).
  */
 export function rowForToken(
   user: Record<string, unknown> | undefined,
-  row: NotificationRow,
+  stored: NotificationRow,
 ): NotificationRow {
+  const row = shownNotice(stored);
   if (buildTokenScopeFilter(user).hideChatNotices !== true) return row;
   const fields = Object.keys(row.payload ?? {});
   const aboutAChat =
@@ -162,7 +165,10 @@ export function decodeCursor(raw: string): NotificationCursor {
 }
 
 export function toIdString(value: unknown): string | null {
-  if (value == null || typeof (value as { toString?: () => string }).toString !== 'function') {
+  if (
+    value == null ||
+    typeof (value as { toString?: () => string }).toString !== 'function'
+  ) {
     return null;
   }
   const asString = String(value);
@@ -189,8 +195,7 @@ export function paginateResults<T>(
   const hasMore = rows.length > limit;
   const notifications = hasMore ? rows.slice(0, limit) : rows;
   const last = notifications[notifications.length - 1] as
-    | { createdAt?: unknown; _id?: unknown }
-    | undefined;
+    { createdAt?: unknown; _id?: unknown } | undefined;
   const createdAt = last ? toDate(last.createdAt) : null;
   const objectId = last ? toIdString(last._id) : null;
   const cursor =

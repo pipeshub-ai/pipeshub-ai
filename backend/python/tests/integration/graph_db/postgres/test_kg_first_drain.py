@@ -116,7 +116,7 @@ async def test_the_first_drain_of_a_large_connector_commits_with_no_statistics_u
 
     async def marks(tx) -> tuple[int, int, int]:
         app = await tx.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
-        rows = await tx.fetch(grant_marks.BY_APP, org, app, 0, 0, "", 100_000)
+        rows = await grant_marks.app_page(tx, org, app, (0, 0, ""), 100_000)      # as the fill and the verify read them
         wrong = sum((r["parent_held"], r["node_group"]) != (r["want_held"], r["want_group"]) for r in rows)
         return len(rows), sum(r["parent_held"] for r in rows), wrong
     with ctx(org):

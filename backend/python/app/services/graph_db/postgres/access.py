@@ -158,18 +158,20 @@ PREFETCH_MAX = 5_000        # nodes one check's prefetch reads up the hierarchy 
 # What the walks up of one check (``_up``: ``_parents``, ``_info``, ``_inherit_pairs``, ``Grants.see``) read, read once for every node above the check's starts: each start and
 # everything above it over hierarchy edges (the starts' own record groups too), and per node what each of those reads asks of it, read the same way (each a seek on a key,
 # fenced by OFFSET 0, as ``CHILDREN`` reads going down). The recursion keeps a node once (a cycle ends there); the outer LIMIT stops it at PREFETCH_MAX + 1 nodes.
+# An edge is read as a range of one id in its index's order, under kg.reader.seeks: as an equality, on an org the statistics do not know yet (just loaded), the planner took
+# whichever index of the org was the shallowest and read all the org's edges for each node, 9.5 million rows for 300 records of a group of 6,300.
 PREFETCH = """/* pipeshub:graph.access_prefetch */ WITH RECURSIVE s(c, i) AS (SELECT * FROM unnest($2::text[], $3::text[])
         UNION SELECT 'recordGroups', b.to_id FROM unnest($2::text[], $3::text[]) AS q(c, i) CROSS JOIN LATERAL (SELECT b.to_id FROM graph.edges b WHERE b.org_id = $1
-          AND b.coll = 'belongsTo' AND b.from_coll = q.c AND b.from_id = q.i AND b.to_coll = 'recordGroups' OFFSET 0) b),
+          AND b.coll = 'belongsTo' AND b.from_id >= q.i AND b.from_id <= q.i AND b.from_coll = q.c AND b.to_coll = 'recordGroups' ORDER BY b.from_id OFFSET 0) b),
     up(c, i) AS (SELECT c, i FROM s
         UNION SELECT e.from_coll, e.from_id FROM up u CROSS JOIN LATERAL (SELECT e.from_coll, e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-          AND e.to_id = u.i AND e.doc->>'relationshipType' = ANY($4::text[]) OFFSET 0) e),
+          AND e.to_id >= u.i AND e.to_id <= u.i AND e.doc->>'relationshipType' = ANY($4::text[]) ORDER BY e.to_id OFFSET 0) e),
     n AS MATERIALIZED (SELECT c, i FROM up LIMIT $7)
 SELECT n.c, n.i, x.cid, x.deleted, x.rule, x.model,
-    (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll)), '[]')::text FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-       AND e.to_id = n.i AND e.doc->>'relationshipType' = ANY($4::text[])) AS parents,
-    (SELECT coalesce(json_agg(json_build_array(h.from_coll, h.to_coll, h.to_id)), '[]')::text FROM graph.edges h WHERE h.org_id = $1 AND h.coll = 'inheritPermissions'
-       AND h.from_id = n.i) AS inherits,
+    (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll)), '[]')::text FROM (SELECT * FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
+       AND e.to_id >= n.i AND e.to_id <= n.i AND e.doc->>'relationshipType' = ANY($4::text[]) ORDER BY e.to_id OFFSET 0) e) AS parents,
+    (SELECT coalesce(json_agg(json_build_array(h.from_coll, h.to_coll, h.to_id)), '[]')::text FROM (SELECT * FROM graph.edges h WHERE h.org_id = $1 AND h.coll = 'inheritPermissions'
+       AND h.from_id >= n.i AND h.from_id <= n.i ORDER BY h.from_id OFFSET 0) h) AS inherits,
     CASE WHEN $5::text[] IS NOT NULL THEN (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type')), '[]')::text FROM graph.edges e
        WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_id = n.i AND e.from_id = ANY($5::text[]) AND e.from_coll = ANY($6::text[])
          AND e.to_coll IN ('records', 'recordGroups')) END AS grants
@@ -200,7 +202,8 @@ async def _prefetch(tx: Tx, org: str, starts: list[Node], holders: list[str] | N
     """Read :data:`PREFETCH` for the starts, in a snapshot unit only (a unit reading at each statement reads each level at its own commit, as the walks always did)."""
     if not starts or PREFETCH_MAX <= 0 or not getattr(tx, "snapshot", False):
         return None
-    rows = await tx.fetch(PREFETCH, org, [c for c, _ in starts], [i for _, i in starts], _HIER_TYPES, holders, HOLDER_COLLS, PREFETCH_MAX + 1)
+    async with seeks(tx):
+        rows = await tx.fetch(PREFETCH, org, [c for c, _ in starts], [i for _, i in starts], _HIER_TYPES, holders, HOLDER_COLLS, PREFETCH_MAX + 1)
     if len(rows) > PREFETCH_MAX:
         return None
     pf = Prefetch(tx, holders)

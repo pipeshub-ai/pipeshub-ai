@@ -115,6 +115,8 @@ async def build_chat_environment(
         "query": run.query,
         "limit": 50,
         "previous_conversations": previous_conversations,
+        # A host that gives the turn none of the chat's earlier turns has it told of none of their files either.
+        "thisRunFilesOnly": run.history_pinned and not run.previous_conversations,
         # The turn's people and types narrow inside the pinned knowledge.
         "filters": {**requested_filters(run.knowledge), **run.turn_filters},
         "retrievalMode": "HYBRID",

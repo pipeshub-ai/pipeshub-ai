@@ -909,7 +909,7 @@ export class InMemoryChatStore {
     sinon.stub(ChatSession, 'findById').callsFake(((id: unknown) =>
       new FakeQuery((state) => one(store.session(id), state))) as never)
     sinon.stub(ChatSession, 'find').callsFake(((filter: Filter) =>
-      new FakeQuery((state) => shape(store.findSessions(filter), state, copies))) as never)
+      Object.assign(new FakeQuery((state) => shape(store.findSessions(filter), state, copies)), { cast: () => filter })) as never)
     sinon.stub(ChatSession, 'countDocuments').callsFake(((filter: Filter) =>
       new FakeQuery(() => store.findSessions(filter).length)) as never)
     const asUpdated = (doc: SessionDoc | MessageDoc | undefined, filter: Filter, update: Doc, options: UpdateOptions): FakeQuery<unknown> => {

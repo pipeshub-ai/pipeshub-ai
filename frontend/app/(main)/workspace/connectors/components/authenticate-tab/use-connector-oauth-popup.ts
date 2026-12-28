@@ -9,6 +9,7 @@ import { isConnectorConfigAuthenticated } from '../../utils/auth-helpers';
 import { desktopIntegrationErrorMessage, isElectron, runDesktopIntegrationOAuth } from '@/lib/electron';
 import { parseConnectorOAuthCallbackPayload } from '@/app/(main)/connectors/oauth/connector-oauth-callback-response';
 import { toast } from '@/lib/store/toast-store';
+import { webUrlOrThrow } from '@/lib/utils/web-url';
 
 // ── Constants — match toolset OAuth timing exactly ───────────────────
 /** Success screen on the OAuth callback popup before `window.close` (opener is notified immediately). */
@@ -354,8 +355,9 @@ export function useConnectorOAuthPopup(options?: ConnectorOAuthPopupOptions) {
         return;
       }
 
+      const target = webUrlOrThrow(authorizationUrl);
       oauthPopupRef.current = popup;
-      popup.location.href = authorizationUrl;
+      popup.location.href = target;
       popup.focus();
 
       // Poll for popup closure — same guard as toolset (`statusChecked` / `oauthCompletionHandledRef`)

@@ -7,8 +7,9 @@ meaning. Each hit passes the same graph permission check as any entity hit
 (``entity_permissions.search_entities_for_user``); this module only keeps the
 ones whose content is not readable yet and shapes them for the model and for
 the public search response, labelled with ``utils.not_indexed``. The indexed
-records named exactly as the query are reported beside them (``NameMatches.exact``),
-for a caller that puts their passages first.
+records the query names are reported beside them (``NameMatches.exact``), for a caller
+that puts their passages first: those named exactly so, or else the few whose name has
+the query as a part of it.
 """
 from __future__ import annotations
 
@@ -37,7 +38,8 @@ if TYPE_CHECKING:
 # kept, so the vector search reads more than the caller shows.
 TITLE_SEARCH_TOP_K = 25
 MAX_UNINDEXED_MATCHES = 10
-# Many records can share a name ("README"); more of them would leave a page no other results.
+# Many records can share a name ("README"); more of them would leave a page no other results. Words that more names have
+# say little about any of them ("contract"), and those records are left to normal ranking.
 MAX_EXACT_NAMES = 5
 # Cosine of the query to a record name below which the record is not a match.
 # Measured with text-embedding-3-small: meaning matches 0.50-0.95 ("staff policy
@@ -87,7 +89,7 @@ class UnindexedMatch:
 
 class NameMatches(list[UnindexedMatch]):
     """The unindexed matches, and in ``exact`` the virtual record ids of the indexed
-    records whose name is the query, best first."""
+    records the query names (``named_records``), best first."""
 
     def __init__(self, matches: Iterable[UnindexedMatch] = (), *, exact: tuple[str, ...] = ()) -> None:
         super().__init__(matches)
@@ -126,16 +128,41 @@ def is_named(name: object, mime_type: object, query: str) -> bool:
     return kind is not None and not (kind.grammar or kind.code_language) and stem == typed
 
 
-def exact_names(hits: Iterable[EntityHit], query: str) -> tuple[str, ...]:
-    """The virtual record ids of the indexed record hits named exactly as ``query``, best first."""
+def _words(text: str) -> str:
+    """The words of ``text``, each between spaces; a number with a point, as in "v1.2", is one word. A combining mark, such as
+    a Hindi vowel sign, belongs to its word, though ``\\w`` leaves it out."""
+    plain = _plain_name(text)
+    kept = (
+        c if c.isalnum() or unicodedata.category(c).startswith("M")
+        or (c == "." and plain[i - 1:i].isdigit() and plain[i + 1:i + 2].isdigit()) else " "
+        for i, c in enumerate(plain)
+    )
+    return f" {' '.join(''.join(kept).split())} "
+
+
+def is_in_name(name: object, mime_type: object, query: str) -> bool:
+    """Whether the words of ``query`` stand next to each other in ``name``, however the name joins them: "zanzibar 77" is a part
+    of "Protocollo_Zanzibar_77". The extension is no word of a name, and the name of a source file is matched whole only."""
+    stem, kind, _ = _without_extension(_plain_name(str(name or "")))
+    # An uploaded source file is stored without its extension: only its type tells what it is.
+    kinds = (kind, file_types.by_mime(mime_type) if isinstance(mime_type, str) else None)
+    if any(k is not None and (k.grammar or k.code_language) for k in kinds):
+        return False
+    typed = _words(query)
+    return bool(typed.strip()) and typed in _words(stem)
+
+
+def named_records(hits: Iterable[EntityHit], query: str) -> tuple[str, ...]:
+    """The virtual record ids of the indexed record hits named exactly as ``query``, best first; without one, those of the
+    records that have it in their name, unless more than ``MAX_EXACT_NAMES`` do."""
     ranked = sorted(hits, key=lambda h: (-h.score, h.entity_id))
     rows = [h.records[0] for h in ranked if h.entity_type == RECORD_ENTITY_TYPE and h.indexed and h.records]
-    vids = [
-        row["virtualRecordId"] for row in rows
-        if row.get("virtualRecordId") and row.get("mimeType") not in FOLDER_MIME_TYPES
-        and is_named(row.get("recordName"), row.get("mimeType"), query)
-    ]
-    return tuple(dict.fromkeys(vids))[:MAX_EXACT_NAMES]
+    rows = [row for row in rows if row.get("virtualRecordId") and row.get("mimeType") not in FOLDER_MIME_TYPES]
+    exact = dict.fromkeys(row["virtualRecordId"] for row in rows if is_named(row.get("recordName"), row.get("mimeType"), query))
+    if exact:
+        return tuple(exact)[:MAX_EXACT_NAMES]
+    part = dict.fromkeys(row["virtualRecordId"] for row in rows if is_in_name(row.get("recordName"), row.get("mimeType"), query))
+    return tuple(part) if len(part) <= MAX_EXACT_NAMES else ()
 
 
 def _one_line(name: str) -> str:
@@ -178,9 +205,11 @@ async def find_unindexed_matches(
     query: str,
     *,
     limit: int = MAX_UNINDEXED_MATCHES,
+    by_part: bool = False,
 ) -> NameMatches:
     """Permitted records matching ``query`` by name whose content is not indexed,
-    and beside them the indexed ones named exactly so (``NameMatches.exact``).
+    and beside them the indexed ones it names (``NameMatches.exact``). With ``by_part``
+    a record that has the query in its name matches however low its cosine is.
 
     Raises what ``search_entities_for_user`` raises: ``EntitySearchTimedOut``
     and ``EntityAccessError``. Callers add a gap note; content results stand.
@@ -191,15 +220,20 @@ async def find_unindexed_matches(
         allowed_types=frozenset({RECORD_ENTITY_TYPE}),
     )
     candidates = unindexed_matches(hits, context, TITLE_SEARCH_TOP_K)
-    exact = exact_names(hits, query)
+    exact = named_records(hits, query)
     if not candidates:
         return NameMatches(exact=exact)
     # The hit scores are rank fused (the best hit scores the same for any query),
     # so relevance is the dense cosine of the query to the name.
     cosines = await store.dense_similarities(query, [m.name for m in candidates])
+    # Asked of the stored names: a match carries its name cut for display.
+    parts = {
+        h.entity_id for h in hits if by_part and h.records
+        and is_in_name(h.records[0].get("recordName"), h.records[0].get("mimeType"), query)
+    }
     matches = [
         m for m, cosine in zip(candidates, cosines)
-        if cosine >= MIN_TITLE_COSINE
+        if cosine >= MIN_TITLE_COSINE or m.record_id in parts
     ]
     return NameMatches(matches[:limit], exact=exact)
 

@@ -167,3 +167,38 @@ describe('FilterDropdown server search: a search still waiting for its pause', (
     }
   });
 });
+
+describe('FilterDropdown options from the keyboard', () => {
+  const open = (props: Partial<React.ComponentProps<typeof FilterDropdown>> = {}) => {
+    const onChange = vi.fn();
+    render(
+      <Theme>
+        <FilterDropdown label="Type" options={OPTIONS} selectedValues={[]} onSelectionChange={onChange} {...props} />
+      </Theme>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Type/ }));
+    return onChange;
+  };
+  const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+
+  it('arrow keys walk the named checkboxes, from the search field too, and Enter ticks one', () => {
+    const onChange = open({ searchable: true });
+    screen.getByRole('textbox').focus();
+    press('Enter');
+    expect(onChange).not.toHaveBeenCalled();
+    press('ArrowDown');
+    expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'PDF' }));
+    press('ArrowDown');
+    press('ArrowDown');      // stays on the last one
+    expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'Email' }));
+    press('Enter');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(['email']);
+    press('ArrowUp');
+    expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'PDF' }));
+  });
+
+  it('a row is as tall as its wrapped name, so it never runs over the next one', () => {
+    open();
+    expect(screen.getByRole('checkbox', { name: 'PDF' }).parentElement!.style.flexShrink).toBe('0');
+  });
+});

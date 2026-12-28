@@ -229,7 +229,7 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
-from app.services.graph_db.common.containment import containment_param
+from app.services.graph_db.common.containment import containment_param, walk_containment
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
@@ -1887,7 +1887,7 @@ def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], n
     same keys in another order are another text."""
     conditions = []
     for i, (field, value) in enumerate(expected.items()):
-        parameters[f"f{i}"] = field
+        parameters[f"f{i}"] = "id" if field == "_key" else field  # the key is stored as ``id`` here
         if value is None:
             conditions.append(f"{node}[$f{i}] IS NULL")
         else:
@@ -2786,6 +2786,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         indexes.append(
             "CREATE INDEX mail_thread IF NOT EXISTS "
             "FOR (n:Mail) ON (n.threadId, n.conversationIndex)"
+        )
+        # SINGLE: threadId. A thread's mails (mail_thread) are looked up by it alone, which a composite index does not serve.
+        indexes.append(
+            "CREATE INDEX mail_thread_id IF NOT EXISTS "
+            "FOR (n:Mail) ON (n.threadId)"
         )
 
         # ==================== MESSAGE INDEXES (Medium Priority) ====================
@@ -4049,6 +4054,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         fields: dict[str, Any],
         now: int | None = None,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """See :meth:`IGraphDBProvider.write_attempt_start`."""
         collection = CollectionNames.RECORDS.value
@@ -4061,11 +4068,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         }
         if rev is not None:
             parameters["rev"] = rev
+        conditions = ["true", *_cypher_expectations(expected or {}, parameters)]
         rows = await self.client.execute_query(
             f"""
             MATCH (n:{collection_to_label(collection)} {{id: $key}})
             SET n.{_MATCH_LOCK} = true
             REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE {" AND ".join(conditions)}
             {run_with}
             SET n += {run_patch}, n += $updates
             {_cypher_kh_state_for("n", collection_to_label(collection), updates)}
@@ -7512,7 +7522,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             params.append({
                 "key": key,
                 "updates": neo4j_updates,
-                "fields": list(expected),
+                "fields": ["id" if field == "_key" else field for field in expected],
                 "values": [_as_stored(value) for value in expected.values()],
             })
         # Expected values travel as parallel lists: a null inside a map
@@ -17690,9 +17700,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "success": False,
                     "code": 400,
                     "reason": (
-                        "Records from GitHub and GitLab cannot be reindexed individually "
-                        "because they belong to a repository-wide code graph. "
-                        "Run a connector sync instead."
+                        "A file of a code repository cannot be reindexed on its own, because the repository's files "
+                        "form one code graph. Reindex the whole repository instead: a connector sync only "
+                        "picks up files that changed."
                     ),
                 }
 
@@ -31435,7 +31445,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 self._walk_first_level(root_children=root_children, direction=str(spec.get("link_direction") or "any"))
                 if linked else self._WALK_LEVEL,
                 parameters={"frontier": frontier, "org_id": org_id, "record_types": list(spec["record_types"]),
-                            "containment": containment_param(),
+                            "containment": walk_containment(spec),
                             "links": list(spec["link_relations"]), "limit": budget - len(edges) + 1},
                 **options,
             )
@@ -33808,6 +33818,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         transaction: str | None = None,
         *,
         include_service_accounts: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -33892,6 +33903,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return converted_results if converted_results else [], total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_organization_users")
             return [], 0

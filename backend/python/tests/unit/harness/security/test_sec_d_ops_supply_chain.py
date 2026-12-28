@@ -101,6 +101,12 @@ def test_sec_d_04_installer_verifies_images() -> None:
     assert "${PIPESHUB_APP_PINNED:-" in COMPOSE.read_text(encoding="utf-8")
 
 
+def test_sec_d_04_the_parsing_service_runs_the_pinned_digest() -> None:
+    """The installer verifies one digest: a service that named the tag alone could run an image it never checked."""
+    services = yaml.safe_load((COMPOSE.parent / "docker-compose.parsing.yml").read_text(encoding="utf-8"))["services"]
+    assert services["parsing"]["image"].startswith("${PIPESHUB_APP_PINNED:-")
+
+
 def test_sec_d_04_helm_pins_first_party_images() -> None:
     values = _values()
     assert values["image"]["tag"] != "latest"

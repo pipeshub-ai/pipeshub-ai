@@ -135,6 +135,8 @@ class ToolExecution:
     read_hosts: tuple[str, ...] = ()
     # The addresses it connected to for that page (``ToolOutput.read_addresses``). Not journaled.
     read_addresses: tuple[str, ...] = ()
+    # A hook refused the call: it never ran. Not journaled; a failed call that does not say so may have run.
+    refused: bool = False
 
     @property
     def public(self) -> bool:

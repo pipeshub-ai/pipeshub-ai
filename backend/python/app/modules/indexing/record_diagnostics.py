@@ -215,7 +215,9 @@ def _revision_bound_fields() -> frozenset[str]:
     return REVISION_BOUND_FIELDS
 
 
-async def write_with_revision_rule(graph: Any, record_id: str, collection: str, fields: dict[str, Any]) -> bool:  # noqa: ANN401
+async def write_with_revision_rule(
+    graph: Any, record_id: str, collection: str, fields: dict[str, Any], expected: dict[str, Any] | None = None,  # noqa: ANN401
+) -> bool:
     """``update_node`` for ``fields`` that may set ``contentRev``: the page count is dropped unless the store still holds that revision.
 
     The rule of ``write_attempt_start`` (a count belongs to the content it was taken from) for every other writer of the revision. Every
@@ -223,22 +225,27 @@ async def write_with_revision_rule(graph: Any, record_id: str, collection: str, 
     revision being the one written (the count is then kept). If that matches nothing, the stored revision is read and the write that drops
     the count is made conditional on that very revision (``None`` for none), so it applies only to the revision it was decided for. A record
     that moved in between refuses it, and the decision is taken again from the new revision: a count another writer has since stored with the
-    revision written here is never cleared. A record that keeps moving past ``_REVISION_RULE_TRIES`` rounds is reported as not written."""
+    revision written here is never cleared. A record that keeps moving past ``_REVISION_RULE_TRIES`` rounds is reported as not written.
+
+    ``expected``: fields that must also hold their value for any of these writes to apply (``None`` for absent)."""
+    expected = expected or {}
     revision = fields.get("contentRev")
     if revision is None:
+        if expected:
+            return bool(await graph.update_node_fields_if_match(record_id, collection, fields, dict(expected)))
         return bool(await graph.update_node(record_id, collection, fields))
     for _ in range(_REVISION_RULE_TRIES):
-        if await graph.update_node_fields_if_match(record_id, collection, fields, {"contentRev": revision}):
+        if await graph.update_node_fields_if_match(record_id, collection, fields, {**expected, "contentRev": revision}):
             return True
         stored = await graph.get_document(record_id, collection)
-        if stored is None:
+        if stored is None or any(stored.get(name) != value for name, value in expected.items()):
             return False
         held = stored.get("contentRev")
         if held == revision:
             continue  # it caught up with the revision written: the first statement now keeps the count
         # Every revision-bound field goes with the revision, in the same statement (a field the write itself sets is kept).
         cleared = {name: None for name in _revision_bound_fields() if name not in fields}
-        if await graph.update_node_fields_if_match(record_id, collection, {**fields, **cleared}, {"contentRev": held}):
+        if await graph.update_node_fields_if_match(record_id, collection, {**fields, **cleared}, {**expected, "contentRev": held}):
             return True
     return False
 

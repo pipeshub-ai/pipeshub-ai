@@ -12,10 +12,14 @@ is new to the session and goes through the store's ``register_output``.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from harness_core.artifacts.errors import (
+    ArtifactNotFinished,
+    ArtifactNotReadable,
+    ArtifactOfAnotherTurn,
     ArtifactPublishRefused,
     ArtifactVersionConflict,
 )
@@ -129,7 +133,8 @@ class WorkspaceArtifactPublisher:
                 result = await self._publish_one(
                     ledger, version, output, intent_id, draft=draft, derivation=derivation, sources=sources
                 )
-            except ArtifactPublishRefused as exc:
+            except (ArtifactPublishRefused, ArtifactNotFinished) as exc:
+                # One not finished keeps its intent open: the same save again finishes it.
                 refusal = _refusal(output, exc)
                 refused.append(refusal)
                 log.warning(
@@ -184,19 +189,29 @@ class WorkspaceArtifactPublisher:
         return await self.publish_changes(binding, version, pending, draft=draft, derivation=derivation)
 
     async def finalize(self, binding: RunBinding, *, keep_drafts: frozenset[str] = frozenset()) -> SettleReport:
+        log = self._bound(binding)
         history = await self._log.history(binding)
         settled: list[ArtifactCard] = []
+        refused: list[PublishRefusal] = []
         for run in history.open_drafts():
             if run.last.name in keep_drafts:
                 continue
-            current = await self._current_or_none(binding, run.last.artifact_id)
-            if current is not None and current.version == run.last.version:
-                await self._store.set_lifecycle(binding, current.artifact_id, "final")
+            try:
+                current = await self._current_or_none(binding, run.last.artifact_id)
+                if current is not None and current.version == run.last.version:
+                    # Not finished: it is final already, and could not be read back.
+                    with contextlib.suppress(ArtifactNotFinished):
+                        await self._store.set_lifecycle(binding, current.artifact_id, "final")
+            except ArtifactPublishRefused as exc:
+                # Its draft stays open, with no card that says it is final.
+                refused.append(_unsettled(run, exc))
+                log.warning("artifacts.finalize_refused", reason=exc.reason_code, artifactId=run.last.artifact_id)
+                continue
             card = run.last.with_lifecycle("final")
             await self._log.presented(binding, card)
             settled.append(card)
-        self._bound(binding).info("artifacts.drafts_settled", action="finalize", settled=len(settled), refused=0)
-        return SettleReport(tuple(settled))
+        log.info("artifacts.drafts_settled", action="finalize", settled=len(settled), refused=len(refused))
+        return SettleReport(tuple(settled), tuple(refused))
 
     async def discard_drafts(self, binding: RunBinding) -> SettleReport:
         log = self._bound(binding)
@@ -206,15 +221,8 @@ class WorkspaceArtifactPublisher:
         for run in history.open_drafts():
             try:
                 settled.extend(await self._discard(binding, run))
-            except ArtifactPublishRefused as exc:
-                refusal = PublishRefusal(
-                    path=run.last.name,
-                    reason_code=exc.reason_code,
-                    artifact_id=run.last.artifact_id,
-                    expected_version=run.last.version,
-                    current_version=exc.current if isinstance(exc, ArtifactVersionConflict) else None,
-                )
-                refused.append(refusal)
+            except (ArtifactPublishRefused, ArtifactNotFinished) as exc:
+                refused.append(_unsettled(run, exc))
                 log.warning("artifacts.discard_refused", reason=exc.reason_code, artifactId=run.last.artifact_id)
         log.info("artifacts.drafts_settled", action="discard", settled=len(settled), refused=len(refused))
         return SettleReport(tuple(settled), tuple(refused))
@@ -247,18 +255,25 @@ class WorkspaceArtifactPublisher:
             await ledger.intent(intent)
         lifecycle: ArtifactLifecycle = "draft" if draft else "final"
         target = output.edit_of or ledger.history.last_written(output.path)
-        stored: StoredArtifact
-        outcome: PublishOutcome
+        written: tuple[StoredArtifact, PublishOutcome] | None = None
         if target is not None:
-            stored, outcome = await self._edit(
-                binding, target, content, output.mime_type, intent.content.sha256, lifecycle
-            )
-        else:
-            stored, outcome = await self._store.register_output(
-                binding, artifact_id=intent.artifact_id, name=output.path, mime_type=output.mime_type,
-                content=content, lifecycle=lifecycle,
-            )
+            try:
+                written = await self._edit(
+                    ledger, target, content, output.mime_type, intent.content.sha256, lifecycle
+                )
+            except ArtifactOfAnotherTurn:
+                # The run's own file of this name is not its own any more: the output becomes a separate one.
+                if output.edit_of is not None:
+                    raise
+        stored, outcome = written or await self._store.register_output(
+            binding, artifact_id=intent.artifact_id, name=output.path, mime_type=output.mime_type,
+            content=content, lifecycle=lifecycle,
+        )
         wrote = outcome != "unchanged" or retry
+        if retry and outcome == "unchanged" and lifecycle == "final" and stored.lifecycle == "draft":
+            # The earlier attempt stored this content and stopped before its state. Never the other way round.
+            await self._store.set_lifecycle(binding, stored.artifact_id, lifecycle)
+            stored = replace(stored, lifecycle=lifecycle)
         if wrote:
             await self._store.record_provenance(
                 binding, stored.artifact_id, stored.version, _provenance(binding, version, derivation, sources)
@@ -282,21 +297,27 @@ class WorkspaceArtifactPublisher:
 
     async def _edit(
         self,
-        binding: RunBinding,
+        ledger: _Ledger,
         target: ArtifactVersionRef,
         content: bytes,
         mime_type: str,
         sha256: str,
         lifecycle: ArtifactLifecycle,
     ) -> tuple[StoredArtifact, PublishOutcome]:
+        binding, history = ledger.binding, ledger.history
         current = await self._store.current(binding, target.artifact_id)
         if current.sha256 == sha256:
             return current, "unchanged"
-        if current.version != target.version:
+        # A newer version is the run's own when it holds what a save of the run stored and could not finish.
+        if current.version != target.version and not any(
+            intent.artifact_id == target.artifact_id and intent.content.sha256 == current.sha256
+            and history.publication(intent.intent_id) is None
+            for intent in history.intents
+        ):
             raise ArtifactVersionConflict(target.artifact_id, expected=target.version, current=current.version)
         return await self._store.add_version(
             binding, target.artifact_id, content=content, mime_type=mime_type,
-            expected_version=target.version, lifecycle=lifecycle,
+            expected_version=current.version, lifecycle=lifecycle,
         )
 
     async def _discard(self, binding: RunBinding, run: DraftRun) -> list[ArtifactCard]:
@@ -344,6 +365,9 @@ class WorkspaceArtifactPublisher:
     async def _current_or_none(self, binding: RunBinding, artifact_id: str) -> StoredArtifact | None:
         try:
             return await self._store.current(binding, artifact_id)
+        except ArtifactNotReadable:
+            # Not gone: a card shown as final over a draft that stays one would never be put right.
+            raise
         except ArtifactPublishRefused:
             return None
 
@@ -374,7 +398,17 @@ def _shown_lifecycle(history: PublicationHistory, artifact_id: str, version: int
     return "final"
 
 
-def _refusal(output: OutputFile, exc: ArtifactPublishRefused) -> PublishRefusal:
+def _unsettled(run: DraftRun, exc: ArtifactPublishRefused | ArtifactNotFinished) -> PublishRefusal:
+    return PublishRefusal(
+        path=run.last.name,
+        reason_code=exc.reason_code,
+        artifact_id=run.last.artifact_id,
+        expected_version=run.last.version,
+        current_version=exc.current if isinstance(exc, ArtifactVersionConflict) else None,
+    )
+
+
+def _refusal(output: OutputFile, exc: ArtifactPublishRefused | ArtifactNotFinished) -> PublishRefusal:
     if isinstance(exc, ArtifactVersionConflict):
         return PublishRefusal(output.path, exc.reason_code, exc.artifact_id, exc.expected, exc.current)
     target = output.edit_of

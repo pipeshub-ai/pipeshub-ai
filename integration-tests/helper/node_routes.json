@@ -712,6 +712,7 @@
     "requireScopes",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "authorize",
     "runLease"
@@ -725,6 +726,7 @@
     "requireScopes",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "<anonymous>",
     "refuseNonOwnerTurn",
     "keepChatScopeForMcp",
@@ -1011,6 +1013,7 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
+    "requireAppSession",
     "requireScopes",
     "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
@@ -1036,6 +1039,7 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
+    "requireAppSession",
     "requireScopes",
     "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
@@ -1291,6 +1295,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "<anonymous>",
     "<anonymous>",
     "authorize",
@@ -1324,6 +1329,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "caller",
     "<anonymous>",
     "<anonymous>"
@@ -3622,6 +3628,7 @@
     "handler",
     "requireScopes",
     "validateRequest",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "<anonymous>",
     "authorize",
@@ -3636,6 +3643,7 @@
     "requireScopes",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "keepChatScopeForMcp",
     "<anonymous>",
@@ -3953,6 +3961,7 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
+    "requireAppSession",
     "requireScopes",
     "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
@@ -3978,6 +3987,7 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
+    "requireAppSession",
     "requireScopes",
     "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
@@ -4245,6 +4255,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "authorize",
     "runLease"
    ]
@@ -4257,6 +4268,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "<anonymous>",
     "<anonymous>",
     "authorize",
@@ -4290,6 +4302,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "caller"
    ]
   },
@@ -4366,6 +4379,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "caller",
     "<anonymous>",
     "<anonymous>"
@@ -6916,6 +6930,7 @@
     "<anonymous>",
     "requireSamlAvailable",
     "initialize",
+    "<anonymous>",
     "<anonymous>"
    ]
   },

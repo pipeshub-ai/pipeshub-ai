@@ -8,7 +8,7 @@ import re
 import asyncpg
 import pytest
 
-from app.core.db import DbConfig, KernelDB
+from app.core.db import DbConfig, DbTimeout, KernelDB, UowUsageError
 from app.core.db.uow import Tx
 
 
@@ -122,3 +122,37 @@ async def test_a_swallowed_error_in_a_discarded_block_is_rolled_back_and_recover
             await tx.fetch("SELECT boom")
     assert _plain(con.sent)[-1] == "ROLLBACK TO SAVEPOINT kg_read; RELEASE SAVEPOINT kg_read"
     assert not tx.failed and tx.owed is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owed", ["a rollback", "settings"])
+async def test_a_refused_prelude_leaves_what_is_owed_for_the_next_statement(owed: str) -> None:
+    tx, con = _tx(read_only=True)
+    if owed == "settings":
+        tx.owed = ("SET LOCAL enable_seqscan TO DEFAULT", ())
+    else:
+        async with tx.savepoint("kg_read", discard=True):
+            await tx.fetch("SELECT 1")
+    before = tx.owed
+    with pytest.raises(UowUsageError):
+        async with tx.savepoint("kg_read", prelude="COMMIT", discard=True):
+            pytest.fail("the block must not start")
+    assert tx.owed == before and not tx.failed
+    await tx.fetch("SELECT 2")
+    assert con.sent[-2:] == [before[0], "SELECT 2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent_with", ["a statement", "a savepoint", "a savepoint and its prelude"])
+async def test_a_rollback_that_failed_puts_no_limit_back(sent_with: str) -> None:
+    tx, con = _tx(read_only=True, fail_on="ROLLBACK TO")
+    tx.statement_limit_ms = 5_000
+    async with tx.savepoint("s1", discard=True):
+        await tx.fetch("SELECT set_config('statement_timeout', '20s', true)")
+    with pytest.raises(DbTimeout):
+        if sent_with == "a statement":
+            await tx.fetch("SELECT 2")
+        else:
+            async with tx.savepoint("s2", prelude="SELECT 2" if "prelude" in sent_with else None, discard=True):
+                pytest.fail("the block must not start")
+    assert tx.failed and tx.statement_limit_ms is None

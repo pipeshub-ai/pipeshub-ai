@@ -19,8 +19,8 @@ listed in ``row_security_index_use.json``: some are the fallback a vetted read h
 rest still read the org. The list holds, for each tag and table, how many of the tag's texts read that table past an index (a tag
 can name several texts). It only shrinks: a count above the list fails, and so does one below it (lower the list).
 
-Limits: statements built at run time (f-strings, ``${...}``) and ones the planner cannot type without values are not planned; a
-condition that joins two tables, an OR of conditions and a predicate the statement implies without stating it are not judged. Needs
+Limits: statements built at run time (f-strings, ``${...}``, ``@{...}`` other than ``SHARED_CONDITIONS`` and ``TYPED``) and ones the planner
+cannot type without values are not planned; a condition that joins two tables, an OR of conditions and a predicate the statement implies without stating it are not judged. Needs
 a migrated database and PG_ADMIN_URL (a superuser, to plan as each role).
 """
 from __future__ import annotations
@@ -45,6 +45,11 @@ LISTED = Path(__file__).with_name("row_security_index_use.json")
 # Service roles under the org policy; a statement is planned as the first one allowed to run it (every one has the same policy).
 ROLES = ("pipeshub_connectors", "pipeshub_query", "pipeshub_indexing", "pipeshub_node", "pipeshub_kv")
 TAG = re.compile(r"/\*\s*pipeshub:([A-Za-z0-9_.]+)\s*\*/")
+# The conditions the statements of the chat search share, as ``@{NAME}``: the constant of ``conversation/`` each stands for.
+SHARED_CONDITIONS = {"NAMED": "NAMED_OR_OWNERS", "NAMED_OR_OWNERS": "NAMED_OR_OWNERS", "NOT_OTHERS_TURN": "NOT_OTHERS_TURN"}
+# ``@{TYPED}`` is built at run time (``TYPED_WORDS``): a stand-in that reads the same column. No index holds either.
+TYPED_WORDS = "CASE WHEN m.content ~ '^Slack thread context:' THEN '' ELSE m.content END"
+CONVERSATION = APPS[1] / "libs" / "repositories" / "conversation"
 MIN_PLANNED = 1000          # far fewer means the harvest broke, not that the code got better
 ORG = "0" * 24
 OPS = (" = ANY ", " <> ", " <= ", " >= ", " = ", " < ", " > ", " @> ", " <@ ", " && ", " ~~* ", " ~~ ", " !~~ ", " % ", " ?| ", " ?& ",
@@ -62,6 +67,7 @@ def statements() -> dict[str, list[str]]:
     """Each distinct tagged SELECT, WITH, UPDATE or DELETE written as a constant, by tag (a tag can name several texts): Python string
     constants, and Node string and template literals (without ``${``)."""
     found: dict[str, dict[str, None]] = {}
+    shared = shared_conditions()
     for root in APPS:
         for f in sorted(root.rglob("*.py" if root.name == "app" else "*.ts")):
             if re.search(r"\.(test|spec|itest)\.ts$", f.name):
@@ -72,12 +78,24 @@ def statements() -> dict[str, list[str]]:
             else:
                 texts = [m.group(1) for m in re.finditer(r"`(/\*\s*pipeshub:[^`]*)`", src) if "${" not in m.group(1)]
                 texts += [js_string(m.group(2)) for m in NODE_STRING.finditer(src)]
-            for text in texts:
+            for raw in texts:
+                text = re.sub(r"@\{([A-Z_]+)\}", lambda m: shared.get(m[1], m[0]), raw)
                 tag = TAG.search(text)
                 body = TAG.sub("", text).strip().lower()
                 if tag and text.lstrip().startswith("/*") and body.startswith(("select", "with", "update", "delete")):
                     found.setdefault(tag.group(1), {})[text] = None
     return {tag: list(texts) for tag, texts in found.items()}
+
+
+def shared_conditions() -> dict[str, str]:
+    """The text of each ``SHARED_CONDITIONS`` marker, from the constants of the conversation store."""
+    src = "\n".join(f.read_text(encoding="utf-8") for f in sorted(CONVERSATION.rglob("*.ts")))
+    constants = {m[1]: m[2] or m[3] for m in re.finditer(r"^(?:export )?const ([A-Z_]+) = (?:`([^`]*)`|'([^']*)');", src, re.M)}
+
+    def text(name: str) -> str:
+        return re.sub(r"\$\{([A-Z_]+)\}", lambda m: text(m[1]), constants[name])
+    found = {marker: text(name) for marker, name in SHARED_CONDITIONS.items() if name in constants}
+    return {**found, "TYPED": TYPED_WORDS} if "@{TYPED}" in src else found
 
 
 def js_string(body: str) -> str:
@@ -348,6 +366,13 @@ def test_every_text_of_a_tag_and_quoted_node_statements_are_planned() -> None:
     found = statements()
     assert len(found["graph.get_waiting_split_page"]) == 3
     assert found["conversation.message_chat"][0].startswith("/* pipeshub:conversation.message_chat */ SELECT m.session_id")
+
+
+@pytest.mark.timeout(300)
+def test_the_chat_search_is_planned_with_the_conditions_its_statements_share() -> None:
+    for tag in ("search_content", "content_candidate_words", "content_candidate_answers"):
+        texts = statements()[f"conversation.{tag}"]
+        assert texts and all("jsonb_array_elements" in t and "@{" not in t for t in texts), tag
 
 
 # Each value is what Node 24 gives for the same literal.

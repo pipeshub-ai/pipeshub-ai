@@ -21,6 +21,12 @@ import {
   StoredId,
 } from '../types/conversation.interfaces';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { joinLabels } from '../../agent-harness/domain/turn-labels';
+import { withUnnamedWords } from '../../agent-harness/domain/sources-given';
+import {
+  isThreadTurn,
+  repeatsThread,
+} from '../services/conversation/http/thread-turn';
 import { conversationGrantOf } from '../services/conversation/http/conversation-context';
 import {
   inShortTransaction,
@@ -185,6 +191,7 @@ export async function appendPlainFollowUp(
       ...(input.gate.beside && { beside: true }),
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
+      ...(repeatsThread(req) && { unnamedWords: true as const }),
       ...sentRunId(body),
     },
   };
@@ -258,15 +265,23 @@ export async function plainFollowUpContext(
       ownerProjectOptions(req, deps, conversation._id),
     ),
   ]);
-  const turns = formatPreviousConversations(history, historyCardAccess(known));
+  // A thread's turn is given none of them, nor their files. What the thread says can still repeat them, so its answer
+  // is labelled as made from them, and of more than they name.
+  const unnamedWords = repeatsThread(req);
+  if (unnamedWords) label = joinLabels([label ?? null, null]);
+  const fromThread = isThreadTurn(req);
+  const turns = fromThread ? [] : formatPreviousConversations(history, historyCardAccess(known));
   return {
     // In a chat others read, the earlier answers' text only: what their tools returned is never given again.
     previousConversations: readByOthers(conversation)
       ? answersOnlyTurns(turns)
       : turns,
     ...(label !== undefined ? { historyLabel: label } : {}),
-    sourcesGiven,
-    project,
+    sourcesGiven: unnamedWords ? withUnnamedWords(sourcesGiven) : sourcesGiven,
+    // Its access and scope hold; what its people wrote for its chats is no part of the thread.
+    project:
+      fromThread && project ? { ...project, instructions: undefined } : project,
+    ...(fromThread && { aiPayload: { thisRunFilesOnly: true } }),
   };
 }
 

@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../libs/utils/quoted-selection';
 import { asMongoSession } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
 import { ClientSession, Types } from 'mongoose';
@@ -95,7 +96,7 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
       audience: owner ? 'owner' : 'shared',
       ...(owner && takenOver(session) ? { takenOver: true } : {}),
       ...(owner && typeof session.title === 'string'
-        ? { title: session.title }
+        ? { title: shownTitle(session.title) }
         : {}),
     };
   }

@@ -105,6 +105,7 @@ def _make_tx_store():
     tx_store.get_user_by_email = AsyncMock(return_value=None)
     tx_store.get_user_group_by_external_id = AsyncMock(return_value=None)
     tx_store.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1", "id": "org-1"}])
+    tx_store.get_existing_keys = AsyncMock(side_effect=lambda _collection, keys: set(keys))
     tx_store.delete_edges_to = AsyncMock(return_value=0)
     tx_store.delete_edges_from = AsyncMock(return_value=0)
     tx_store.delete_parent_child_edge_to_record = AsyncMock()

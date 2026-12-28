@@ -1,4 +1,5 @@
 import { Logger } from '../../../libs/services/logger.service';
+import { CHAT_NOTICES, chatNotice } from '../../../libs/utils/shown-notice';
 import { getNotificationRepository } from '../../../libs/repositories/notification';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { NotificationContainer } from '../../notification/container/notification.container';
@@ -83,7 +84,7 @@ export const notifyChatShared = async ({
     const kind = agentKey ? 'an agent chat' : 'a chat';
     const title = `${sharer} shared ${kind} with you`;
     const message = chatTitle?.trim()
-      ? `You can now open "${chatTitle.trim()}".`
+      ? chatNotice(CHAT_NOTICES.opened, chatTitle.trim())
       : 'You can now open it from "Shared with me".';
     const redirectLink = sharedChatLink(
       conversationId,

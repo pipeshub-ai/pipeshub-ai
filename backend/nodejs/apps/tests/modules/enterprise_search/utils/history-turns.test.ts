@@ -404,7 +404,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
     it('a chat the harness wrote it in is imported once without them, and is then up to date', () => {
       const rows = [{ ...asked, seq: 1 } as IMessage & { seq: number }, said({ parts: steps('jira__search') })]
       const written = harnessLedgerAfter(EMPTY_LEDGER, 0, rows)
-      const history = { messages: rows.map(asHistory), lastSeq: 2, ledger: written }
+      const history = { messages: rows.map((row) => asHistory(row)), lastSeq: 2, ledger: written }
       const { plan, ledger } = planSessionImport(history, true)
       expect(plan?.replacesHistory).to.equal(true)
       expect(plan?.turns.map((t) => t.content)).to.deep.equal([asked.content, 'It is so.'])

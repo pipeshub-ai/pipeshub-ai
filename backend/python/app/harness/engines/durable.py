@@ -151,6 +151,7 @@ from app.harness.workspace.node_store import (
 )
 from app.harness.write_identity.ports import write_identity_port
 from app.harness.write_identity.settings import use_write_identity
+from app.modules.agents.context.told_files import own_files_only
 from app.services.artifact_registry.models import Actor
 from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
@@ -1128,12 +1129,18 @@ class PipesHubEngineAssembler:
             steps=steps,
             given=(lambda: citations_for(None)) if claim.input_artifacts or citations.unsaid else None,
         )
-        actor = Actor(org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "")
+        told = own_files_only(env.context.tool_state)
+        actor = Actor(
+            org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "",
+            # A run kept to its own files knows them by it.
+            run_id=env.context.run_id if told is not None else None,
+        )
         publisher = WorkspaceArtifactPublisher(
             RegistryArtifactStore(
                 env.context.artifact_registry, actor,
                 read_as_agent=reads_as_agent,
                 read_back=lambda: noted_inputs(env.context.tool_state),
+                told=told,
             ),
             TaskCardPublicationLog(attempt, presenter),
             objects,
