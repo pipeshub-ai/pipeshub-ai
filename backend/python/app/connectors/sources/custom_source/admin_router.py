@@ -365,6 +365,8 @@ async def list_problems(connector_id: str, request: Request) -> dict:
         )
     except problems.BadQuery as bad:
         raise _refuse("invalid_request", bad.message) from None
+    except problems.ShownUnreadable:
+        raise _refuse("server_busy") from None
 
 
 # ---------------------------------------------------------------- what needs background jobs
