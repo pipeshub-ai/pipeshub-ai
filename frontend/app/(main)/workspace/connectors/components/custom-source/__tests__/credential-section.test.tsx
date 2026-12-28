@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -135,6 +136,13 @@ describe('CredentialSection', () => {
 });
 
 describe('sampleRequests', () => {
+  it('pushes with the token the first request answered', () => {
+    // A stand-in curl: the token request answers one, the push prints the headers it was given.
+    const curl = `curl() { case "$*" in *client_credentials*) printf '{"access_token":"tok.en-1","token_type":"Bearer"}';; *) printf '%s\\n' "$@";; esac; }`;
+    const said = execFileSync('sh', ['-c', `${curl}\n${sampleRequests('src-1', 'cl_1')}`], { encoding: 'utf8' });
+    expect(said).toContain('Authorization: Bearer tok.en-1');
+  });
+
   it('reads the secret from the environment and keeps ids inside quotes', () => {
     const sample = sampleRequests('src-1', "cl'; rm -rf /");
     expect(sample).toContain('client_secret="$CLIENT_SECRET"');
