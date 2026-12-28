@@ -57,6 +57,18 @@ def belonging(world: World, apps: set[str]) -> set[str]:
     return apps | {n.id for n in world.nodes if n.connector in apps}
 
 
+def without(world: World, apps: set[str]) -> World:
+    """The world in which the sources were never connected: none of their nodes, and nothing that names one."""
+    gone = belonging(world, apps)
+    nodes = tuple(
+        replace(n, parents=tuple(p for p in n.parents if p.id not in gone), inherits=tuple(i for i in n.inherits if i not in gone),
+                belongs=tuple(b for b in n.belongs if b not in gone))
+        for n in world.nodes if n.id not in gone)
+    return replace(world, nodes=nodes, grants=tuple(g for g in world.grants if g.node not in gone),
+                   gates=tuple(g for g in world.gates if g.app not in gone),
+                   links=tuple(k for k in world.links if k.connector not in gone))
+
+
 class InOrg:
     """The provider, each call under the org of the world its ids name, as a request binds it: a comparison reads two."""
 
@@ -174,7 +186,8 @@ def _unread_names(world: World, got: dict, twin: dict, *, exact: bool) -> list[s
     return [f"search: names {sorted(unread)}, which the viewer may not read"] if unread else []
 
 
-def _closed_findings(world: World, apps: set[str], got: dict, twin: dict, *, exact: bool = True) -> list[str]:
+def _closed_findings(world: World, apps: set[str], got: dict, twin: dict, absent: set[str], *, exact: bool = True) -> list[str]:
+    """``absent``: the virtual ids search lists for the viewer in the world ``without`` the sources."""
     hidden = belonging(world, apps)
     records: dict[str, set[str]] = {}       # virtual id -> the records that have it
     for n in world.nodes:
@@ -192,8 +205,12 @@ def _closed_findings(world: World, apps: set[str], got: dict, twin: dict, *, exa
             found += _unread_names(world, got, twin, exact=exact)
             continue
         lost = twin[reader] - hidden - seen
-        if reader == "search_vrids":        # one that a closed record shares stays only through a record still open here
-            lost = {v for v in lost if not records[v] & hidden or records[v] - hidden & twin["check"]}
+        if reader == "search_vrids":        # one that a closed record shares is listed as if that record were not there
+            shared = {v for v in records if records[v] & hidden}
+            open_here = {v for v in lost & shared if exact and records[v] - hidden & twin["check"]}
+            lost = lost - shared | open_here | (absent & shared) - seen
+            if only := seen & shared - absent:
+                found.append(f"{reader}: lists {sorted(only)}, not listed without the source")
         if lost:
             found.append(f"{reader}: loses {sorted(lost)} of other connectors")
         if extra := seen - twin[reader]:
@@ -202,16 +219,18 @@ def _closed_findings(world: World, apps: set[str], got: dict, twin: dict, *, exa
 
 
 async def door_findings(
-        provider, world: World, custom_ns: Namespace, twin_ns: Namespace, states: tuple[str, ...] = STATES, *,
-        exact: bool = True) -> list[str]:
+        provider, world: World, custom_ns: Namespace, twin_ns: Namespace, absent_ns: Namespace, states: tuple[str, ...] = STATES,
+        *, exact: bool = True) -> list[str]:
     """Every disagreement over every viewer and door state. ``custom_ns`` holds ``as_custom(world, ...)``, ``twin_ns`` the
-    world as it is; the caller has linked both to their orgs and binds nothing that the provider needs per call. ``exact``: see
-    ``_unread_names``."""
+    world as it is, ``absent_ns`` the one ``without`` the sources; the caller has linked each to its org and binds nothing that
+    the provider needs per call. ``exact``: see ``_unread_names``."""
     apps = source_apps(world)
     custom = as_custom(world, apps)
     found: list[str] = []
     # the twin is no custom source, so no door state changes what it answers
     twins = {viewer: await answers(provider, world, twin_ns, viewer, apps) for viewer in world.users()}
+    absent = {viewer: _ids(absent_ns, await provider.get_accessible_virtual_record_ids(
+        absent_ns.id(viewer), absent_ns.org, raise_on_error=True)) for viewer in world.users()}
     for state in states:
         await set_door(provider, custom, custom_ns, state)
         for viewer in world.users():
@@ -221,7 +240,7 @@ async def door_findings(
                 bad = [f"{r}: {sorted(got[r])} not {sorted(twin[r])}" for r in got if got[r] != twin[r] and r != "search"]
                 bad += _unread_names(world, got, twin, exact=exact)
             else:
-                bad = _closed_findings(world, apps, got, twin, exact=exact)
+                bad = _closed_findings(world, apps, got, twin, absent[viewer], exact=exact)
             found += [f"{state} {viewer} {b}" for b in bad]
     # A node that names no account is closed even where the two empty values are equal (``userId`` is never stored null).
     for viewer in world.users():

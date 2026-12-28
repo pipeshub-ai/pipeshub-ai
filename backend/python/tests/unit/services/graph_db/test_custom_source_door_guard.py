@@ -459,12 +459,41 @@ def test_the_closed_door_comparison_notices_what_search_lost() -> None:
     """Also for a virtual id that a record of the closed source shares with a record the viewer still reads."""
     records = (("closed", "S", "both"), ("open", "O", "both"), ("alone", "O", None))
     world = SimpleNamespace(nodes=[SimpleNamespace(id=i, connector=c, vrid=v, kind="record") for i, c, v in records])
-    twin = {"check": {"closed", "open", "alone"}, "search": {"closed", "alone"}, "search_vrids": {"both", "v-alone"}}
+    twin = {"check": {"closed", "open", "alone"}, "search": {"closed", "alone"}, "search_vrids": {"both", "v-alone"},
+            "search_copies": {"closed", "open", "alone"}}
     kept = {"check": {"open", "alone"}, "search": {"open", "alone"}, "search_vrids": {"both", "v-alone"}}
     nothing = {"check": {"open", "alone"}, "search": set(), "search_vrids": set()}
 
-    assert sweep._closed_findings(world, {"S"}, kept, twin) == []
-    assert sweep._closed_findings(world, {"S"}, nothing, twin) == ["search_vrids: loses ['both', 'v-alone'] of other connectors"]
+    lost = ["search_vrids: loses ['both', 'v-alone'] of other connectors"]
+    listed = {"both", "v-alone"}            # without the source search lists both
+    assert sweep._closed_findings(world, {"S"}, kept, twin, listed) == []
+    for exact in (True, False):
+        assert sweep._closed_findings(world, {"S"}, nothing, twin, listed, exact=exact) == lost
+
+
+def test_content_a_closed_source_shares_is_listed_as_without_the_source() -> None:
+    """A store whose walks never reach the open copy lists the content through the source alone: closed, it lists it no more. One
+    whose list is exact names every record the viewer may open, whatever its walks do without the source."""
+    records = (("closed", "S", "both"), ("open", "O", "both"))
+    world = SimpleNamespace(nodes=[SimpleNamespace(id=i, connector=c, vrid=v, kind="record") for i, c, v in records])
+    twin = {"check": {"closed", "open"}, "search": {"closed"}, "search_vrids": {"both"}, "search_copies": {"closed"}}
+    unlisted = {"check": {"open"}, "search": set(), "search_vrids": set()}
+    listed = {"check": {"open"}, "search": {"open"}, "search_vrids": {"both"}}
+
+    assert sweep._closed_findings(world, {"S"}, unlisted, twin, set(), exact=False) == []
+    assert sweep._closed_findings(world, {"S"}, unlisted, twin, set()) == ["search_vrids: loses ['both'] of other connectors"]
+    assert sweep._closed_findings(world, {"S"}, listed, twin | {"search": {"open"}}, set()) == [
+        "search_vrids: lists ['both'], not listed without the source"]
+
+
+def test_a_world_without_its_source_names_nothing_of_it() -> None:
+    for world in (sweep.link_world(None, None), *sweep.generated_worlds()):
+        apps = sweep.source_apps(world)
+        gone, rest = sweep.belonging(world, apps), sweep.without(world, apps)
+        assert gone and {n.id for n in rest.nodes} == {n.id for n in world.nodes} - gone
+        named = {p.id for n in rest.nodes for p in n.parents} | {i for n in rest.nodes for i in (*n.inherits, *n.belongs)}
+        named |= {g.node for g in rest.grants} | {g.app for g in rest.gates} | {k.connector for k in rest.links}
+        assert not named & gone and rest.principals == world.principals and rest.memberships == world.memberships
 
 
 @pytest.mark.parametrize("model", [None, "APP_LEVEL"])
@@ -476,7 +505,7 @@ def test_a_name_the_viewer_may_not_read_is_excused_only_where_the_walks_reach_it
     twin = {"check": set(), "search": {"reached"}, "search_copies": {"closed", "reached"}}
 
     def found(name: str, *, exact: bool) -> list[str]:
-        return sweep._closed_findings(world, {"S"}, {"check": set(), "search": {name}}, twin, exact=exact)
+        return sweep._closed_findings(world, {"S"}, {"check": set(), "search": {name}}, twin, set(), exact=exact)
 
     refused = "search: names ['{}'], which the viewer may not read"
     assert found("reached", exact=False) == ([] if model is None else [refused.format("reached")])
