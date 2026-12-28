@@ -10,11 +10,19 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app.connectors.api.artifacts_router import artifacts_router, get_graph_provider
+from app.connectors.api.artifacts_router import (
+    artifacts_router,
+    get_blob_store,
+    get_graph_provider,
+)
+from app.models.entities import ArtifactType
 from app.modules.authz.chat_content_access import NoChatContentAccess
+from app.services.artifact_registry.models import Actor
+from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.janitor.node_call import NodeCallError
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.shared_chats import SharedChats
+from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 
 @pytest.fixture
@@ -101,3 +109,35 @@ def test_a_chat_file_whose_chat_could_not_be_checked_is_a_503(
     assert response.status_code == 503
     assert response.json() == {"detail": DATABASE_UNREACHABLE}
     assert response.headers["Retry-After"] == "5"
+
+
+@pytest.mark.parametrize("read", ["get_user_by_user_id", "get_document"])
+@pytest.mark.parametrize("route", ["share", "unshare", "delete", "delete the files of a chat"])
+async def test_a_read_that_fails_before_a_file_is_changed_is_a_503(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str, read: str,
+) -> None:
+    """The user or the file's record cannot be read for a moment: neither "not found" nor done, and nothing changes."""
+    world, blob = FakeGraphProvider(), FakeBlobStore()
+    world.add_user("auth-user", key="user-key")
+    made = await ArtifactRegistryService(world, blob).register(
+        actor=Actor(org_id="org-1", user_id="auth-user"), name="a.pdf", artifact_type=ArtifactType.OTHER,
+        mime_type="application/pdf", content=b"x", conversation_id="conv-1",
+    )
+    client.app.dependency_overrides |= {get_graph_provider: lambda: world, get_blob_store: lambda: blob}
+    method, path, body = {
+        "share": ("POST", f"{made.artifact_id}/permissions", {"userIds": ["u-2"]}),
+        "unshare": ("DELETE", f"{made.artifact_id}/permissions", {"userIds": ["u-2"]}),
+        "delete": ("DELETE", made.artifact_id, None),
+        "delete the files of a chat": ("DELETE", "conversations/conv-1", None),
+    }[route]
+
+    async def away(*_: object, raise_on_error: bool = False, **__: object) -> None:
+        if raise_on_error:
+            raise ConnectionError("graph down")
+
+    with monkeypatch.context() as down:
+        down.setattr(world, read, away)
+        response = client.request(method, f"/api/v1/artifacts/{path}", json=body)
+    assert (response.status_code, response.headers.get("Retry-After")) == (503, "5")
+    assert response.json() == {"detail": DATABASE_UNREACHABLE}
+    assert made.artifact_id in world.nodes["records"] and made.artifact_id in world.nodes["artifacts"]

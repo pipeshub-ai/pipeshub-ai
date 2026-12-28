@@ -27,6 +27,11 @@ import type {
 import type { ConversationRepository } from '../../../libs/repositories/conversation';
 import { partsWithoutToolResults } from '../../../libs/repositories/conversation/record-redaction';
 import { sessionOf } from '../../../libs/repositories/mongo';
+import {
+  FORK_TITLE_PREFIX,
+  UNTITLED_CHAT,
+  shownTitle,
+} from '../../../libs/utils/quoted-selection';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   IMessage,
@@ -98,7 +103,7 @@ import {
 const logger = Logger.getInstance({ service: 'ForkConversation' });
 
 export const FORK_TITLE_MAX_LENGTH = 200;
-export const FORK_TITLE_PREFIX = 'Fork of ';
+export { FORK_TITLE_PREFIX };
 export const FORK_COPY_BATCH_SIZE = 200;
 
 const MESSAGE_COPY_OMIT = new Set([
@@ -122,7 +127,7 @@ export function buildForkTitle(
   originalTitle?: string | null,
   ordinal = 1,
 ): string {
-  const base = (originalTitle ?? '').trim() || 'Untitled';
+  const base = (shownTitle(originalTitle) ?? '').trim() || UNTITLED_CHAT;
   const suffix = ordinal > 1 ? ` (${ordinal})` : '';
   return (
     `${FORK_TITLE_PREFIX}${base}`.slice(
@@ -1034,7 +1039,10 @@ export async function resolveForkOrigin(
     return {
       conversationId,
       messageId,
-      title: original && !original.isArchived ? (original.title ?? '') : null,
+      title:
+        original && !original.isArchived
+          ? (shownTitle(original.title) ?? '')
+          : null,
       ...(atRow && { atMessageId: atRow.dto._id }),
     };
   } catch (error) {
@@ -1074,7 +1082,13 @@ export async function resolveForks(
     return forks.flatMap((fork) => {
       const fromMessageId = metaOf(fork).forkedFromMessageId;
       return typeof fromMessageId === 'string'
-        ? [{ conversationId: fork._id, title: fork.title ?? '', fromMessageId }]
+        ? [
+            {
+              conversationId: fork._id,
+              title: shownTitle(fork.title) ?? '',
+              fromMessageId,
+            },
+          ]
         : [];
     });
   } catch (error) {

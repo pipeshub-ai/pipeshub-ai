@@ -313,6 +313,20 @@ export function sourcesGivenToRun(
   };
 }
 
+/**
+ * `given` for a run whose question repeats words of others, whose sources nobody names. Its asker, who was shown those
+ * words, reads the answer as before; to anyone else, and for a file it makes, what it was given is not known in full.
+ */
+export function withUnnamedWords(given: SourcesGiven): SourcesGiven {
+  const joined = joinSourcesGiven([
+    given,
+    { recordIds: [], readCut: true, complete: true },
+  ]);
+  const { memories, ...rest } = joined;
+  // Nor whether a memory came with them.
+  return memories === false ? rest : joined;
+}
+
 /** The records of `given` its asker could open when the turn started, those the answers used first. */
 export function openedByAsker(given: SourcesGiven): string[] {
   const lack = new Set(given.mayLack ?? []);

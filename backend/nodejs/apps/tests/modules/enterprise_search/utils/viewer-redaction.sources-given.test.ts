@@ -121,6 +121,16 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, { sourcesGiven: undefined }))).to.deep.equal(LOST)
   })
 
+  it("a copy of an answer whose question keeps what its Slack thread said is not known, whatever it lists", async () => {
+    const asked = { ...ask(1), content: 'Slack thread context:\nBob: 40.\n\nCurrent slack message/query: which?', copied: true, authorUserId: undefined }
+    for (const over of [{}, { sourcesGiven: undefined }]) {
+      const rows = await redactMessagesFor(
+        appConfig, viewerOf(DANA, ORG), [asked, answer(2, inCopy(CAROL, over))], () => DANA, { known: settled('rec-1', 'rec-2'), whole: true },
+      )
+      expect((rows[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNNAMED)
+    }
+  })
+
   describe('an answer after a copied one that is not shown', () => {
     const shownBy = async (known: Readable, rows: Row[], opts: object = { whole: true }) =>
       (await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known, ...opts })).map((m) => (m as { answerHidden?: unknown }).answerHidden)

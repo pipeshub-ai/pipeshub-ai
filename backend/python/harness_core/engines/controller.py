@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from harness_core.access.types import ModelApi
+from harness_core.artifacts.errors import ArtifactNotFinished
 from harness_core.artifacts.types import Derivation, OutputFile, PublishedArtifact
 from harness_core.budget.run_budget import (
     Allowance,
@@ -1249,6 +1250,9 @@ class _Turn:
             derivation=self.run.derivation(),
         )
         self.published.extend(report.published)
+        # Told as stored and not finished before: a version of it is, now.
+        done = {OutputRefusal(p.path, ArtifactNotFinished.reason_code) for p in report.published}
+        self.refused, self._seen_refusals = [r for r in self.refused if r not in done], self._seen_refusals - done
         # The publisher logs its own refusals.
         self.record_refusals(OutputRefusal(r.path, r.reason_code) for r in report.refused)
         await afailpoint("engine.turn.after_publish")
