@@ -37,6 +37,7 @@ class Stalled(http.server.BaseHTTPRequestHandler):
 class TestCheckoutStall(unittest.TestCase):
     def test_git_gives_up_on_a_stalled_fetch(self) -> None:
         env = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["env"]
+        self.assertGreater(int(env["GIT_HTTP_LOW_SPEED_TIME"]), 0, "0 turns the limit off, and the test below sets its own time")
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stalled)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
