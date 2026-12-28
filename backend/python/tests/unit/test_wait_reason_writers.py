@@ -165,6 +165,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'None'): 1,  # clears the wait text when a hold ends
     ('modules/indexing/rate_limit_deferral.py', 'keyword', "''"): 1,  # the same clearing: replaced by None before it is written
+    ('modules/indexing/replaced_content.py', 'dict', 'None'): 1,  # cleared when a record's text was taken away
     ('modules/indexing/scope_sweep_loop.py', 'dict', "'graph_store_has_no_stamp_graph'"): 1,  # a log field: why the scope sweep did not start
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
@@ -409,6 +410,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'fields_only'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'folder'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'in_trash'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_content'"): 1,  # the run note of an event whose record has no content, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_stage_state'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_virtual_record_id'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'not_found'"): 1,
@@ -427,7 +429,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 2,  # a terminal FAILED reason, never shown queued
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 3,  # a terminal FAILED reason, never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'file_too_large_to_read(extension)'): 1,
     # a stream 413: the record's AUTO_INDEX_OFF reason and the parse-now marker's FILE_TYPE_NOT_SUPPORTED reason; never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'too_large'): 2,

@@ -91,12 +91,12 @@ async def release_queued_copies(
     virtual_record_id = record.get("virtualRecordId")
     # Read before the promotion, which arms the flag afresh.
     had_pending = bool(record.get(DUPLICATE_RECONCILE_PENDING_FIELD))
+    org_id = record.get("orgId")
     promoted_ids: list[str] = []
-    promoted = await _promote(graph, record_id, record, steps, entities_owed=entities_owed, promoted_ids=promoted_ids)
+    promoted = await _promote(graph, record_id, record, org_id, steps, entities_owed=entities_owed, promoted_ids=promoted_ids)
     if promoted < 0:
         raise QueuedCopiesNotReleasedError(record_id)
     if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
-        org_id = record.get("orgId")
         await notify_record_indexed(
             connector_name=record.get("connectorName"),
             connector_id=record.get("connectorId"),
@@ -117,7 +117,7 @@ async def release_queued_copies(
 
 
 async def _promote(
-    graph: IGraphDBProvider, record_id: str, record: dict, steps: ReleaseSteps, *, entities_owed: bool, promoted_ids: list[str],
+    graph: IGraphDBProvider, record_id: str, record: dict, org_id: str | None, steps: ReleaseSteps, *, entities_owed: bool, promoted_ids: list[str],
 ) -> int:
     """Hand the record's result to its waiting copies: the index only when the stored copy is of their content (``copy_is_of``).
 
@@ -138,9 +138,9 @@ async def _promote(
     promoted = 0
     # Under the guard from the look to the write, like an attach: no run stores other content under the id in between.
     try:
-        async with guard_virtual_record(f"promote:{record_id}", record.get("orgId"), virtual_record_id):
+        async with guard_virtual_record(f"promote:{record_id}", org_id, virtual_record_id):
             try:
-                shown = await copy_is_of(steps.sink, record.get("orgId"), virtual_record_id, md5)
+                shown = await copy_is_of(steps.sink, org_id, virtual_record_id, md5)
             except Exception as e:
                 raise QueuedCopiesNotReleasedError(record_id) from e
             if shown:
