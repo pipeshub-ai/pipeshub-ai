@@ -3897,9 +3897,10 @@ describe('Enterprise Search Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      expect(next.called).to.be.false
+      expect(res.status.calledOnceWithExactly(200)).to.be.true
+      expect(res.json.calledOnce).to.be.true
+      expect(res.json.firstCall.args[0]).to.include({ _id: VALID_OID, isShared: true })
     })
 
     it('should call next when search not found', async () => {
