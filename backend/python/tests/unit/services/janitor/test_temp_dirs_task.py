@@ -14,6 +14,7 @@ from app.services.janitor.state import AttemptLedger, TaskState
 from app.services.janitor.task import JanitorContext, JanitorTask
 from app.services.janitor.temp_dirs import TempDirsTask, startup_temp_sweep
 from app.utils.temp_sweep import SweepResult
+from tests.support.log_capture import logged_line
 
 log = logging.getLogger("test-temp-dirs")
 
@@ -86,9 +87,9 @@ async def test_startup_sweep_warns_about_unread_settings_only_after_setup(monkey
     with caplog.at_level(logging.INFO, logger=log.name):
         assert await startup_temp_sweep(MagicMock(), log) == SweepResult()
 
-    (line,) = [r for r in caplog.records if r.name == log.name]
-    assert line.levelno == level
-    assert line.getMessage().startswith("Temp sweep at startup uses the default window")
+    records = [r for r in caplog.records if r.name == log.name]
+    assert len(records) == 1
+    logged_line(records, level, "Temp sweep at startup uses the default window")
     sweep.assert_called_once_with(24 * 3600.0, dry_run=True)
 
 

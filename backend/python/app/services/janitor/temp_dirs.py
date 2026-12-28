@@ -5,7 +5,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.services.janitor.settings import JanitorNotSetUpError, RetentionSettings, load_retention_settings
+from app.services.janitor.settings import (
+    JanitorNotSetUpError,
+    RetentionSettings,
+    load_retention_settings,
+)
 from app.services.janitor.task import BatchResult, JanitorContext
 from app.utils.error_class import error_text
 from app.utils.temp_sweep import SweepResult, sweep_temp_root
