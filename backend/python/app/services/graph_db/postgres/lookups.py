@@ -10,6 +10,8 @@ import json
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
+import msgspec
+
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     CollectionNames,
@@ -119,7 +121,7 @@ def _typed(rec_raw: Any, typ_raw: Any) -> Record:  # noqa: ANN401
 
 
 def _doc_list(v: Any) -> list:  # noqa: ANN401
-    return json.loads(v) if isinstance(v, str) else list(v or [])
+    return msgspec.json.decode(v) if isinstance(v, str) else list(v or [])
 
 
 def _vis_code(v: RecordVisibility) -> int:

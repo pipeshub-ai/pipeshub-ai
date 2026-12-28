@@ -94,7 +94,7 @@ async def test_a_change_to_a_record_of_another_connector_waits_for_the_worker(pg
     p, org = await world(pg_db, across=True)
     await stop_after_the_folder(p, org, monkeypatch)
     with ctx(org):
-        named = await p._q(lambda tx: tx.fetchval("SELECT count(*) FROM kg.graph_changes WHERE org_id = $1 AND app_id = '' AND '3:s1' = ANY(ends)", org), None)
+        named = await p._q(lambda tx: tx.fetchval("SELECT count(*) FROM kg.graph_changes WHERE org_id = $1 AND app_id = 'stays' AND '3:s1' = ANY(ends)", org), None)
         assert named == 1 and (await p.delete_connector_instance("gone", org))["success"] is True
     await drain_org(pg_db, org)
     assert await difference_lines(p, org) == []          # s1 has no parent any more
