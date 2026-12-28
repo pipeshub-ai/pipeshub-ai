@@ -410,7 +410,9 @@ async def _node_batch(tx: Tx, org: str, connector_id: str, coll: str, after: str
 
 
 async def _label_batch(tx: Tx, org: str, coll: str, keys: list[str], stash_id: str) -> None:
-    """``_remove_unlinked_labels``, counted on the stash row the labels are from: the answer counts what every run of the delete removed."""
+    """``_remove_unlinked_labels``, counted on the stash row the labels are from: the answer counts what every run of the delete removed. The row is locked first: another
+    run that holds one of the labels is waited for, or this one would pass over the label and end the delete before that run has counted it, or given it up."""
+    await tx.execute("/* pipeshub:graph.connector_delete_label_turn */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, _HANDLES, stash_id)
     if n := await _remove_unlinked_labels(tx, org, coll, keys):
         await tx.execute("""/* pipeshub:graph.connector_delete_label_count */ UPDATE graph.nodes SET doc = doc || jsonb_build_object('removed', coalesce((doc->>'removed')::int, 0) + $4::int)
             WHERE org_id = $1 AND coll = $2 AND id = $3""", org, _HANDLES, stash_id, n)

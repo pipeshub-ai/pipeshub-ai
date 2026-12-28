@@ -9,6 +9,7 @@ from typing import Any
 from app.connectors.sources.atlassian.jira.custom_attributes import (
     SOURCE as JIRA_SOURCE,
 )
+from app.connectors.sources.github.issue_labels import SOURCE as GITHUB_SOURCE
 from app.connectors.sources.linear.label_groups import (
     GUEST,
     MEMBER,
@@ -21,6 +22,7 @@ from app.connectors.sources.notion.property_attributes import (
 from app.connectors.sources.salesforce.custom_fields import SOURCE as SALESFORCE_SOURCE
 from app.connectors.sources.zendesk.custom_fields import SOURCE as ZENDESK_SOURCE
 from tests.unit.connectors.attributes import (
+    github_world,
     notion_world,
     salesforce_world,
     zendesk_world,
@@ -135,6 +137,12 @@ LINEAR = ConformanceCase(
     connector_id="linear-workspace-1", connector_name="LINEAR",
 )
 
+GITHUB = ConformanceCase(
+    name="github", source=GITHUB_SOURCE, definitions=github_world.REPOSITORIES, records=github_world.ISSUES,
+    attribute_ids=github_world.ATTRIBUTE_IDS, renamed=github_world.renamed, twin=github_world.twin,
+    hidden=github_world.HIDDEN, connector_id="github-personal-1", connector_name="GITHUB",
+)
+
 SALESFORCE = ConformanceCase(
     name="salesforce", source=SALESFORCE_SOURCE, definitions=salesforce_world.DESCRIBE_FIELDS,
     records=salesforce_world.ROWS, attribute_ids=salesforce_world.ATTRIBUTE_IDS, renamed=salesforce_world.renamed,
@@ -158,6 +166,7 @@ ZENDESK = ConformanceCase(
 CASES: dict[str, ConformanceCase] = {
     "JiraAttributeSource": JIRA,
     "LinearAttributeSource": LINEAR,
+    "GitHubLabelsSource": GITHUB,
     "SalesforceAttributeSource": SALESFORCE,
     "NotionAttributeSource": NOTION,
     "ZendeskAttributeSource": ZENDESK,

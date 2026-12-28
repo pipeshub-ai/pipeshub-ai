@@ -73,7 +73,8 @@ Dockerfiles, CI and the dev setup install them. It runs in four steps:
 2. It installs the set's lock with `pip install --require-hashes --no-deps --no-build-isolation`. The four packages
    that ship only a source archive (talon, nats-py, uuid, and html-to-markdown on aarch64) build with the locked
    backends. No unhashed backend is fetched.
-3. It installs `vcs.lock` with `--no-deps`.
+3. It installs `vcs.lock` with `--no-deps`. It skips this when the locked commits are already installed, as they are
+   in the published base image, so an image build does not need github.com for them.
 4. It installs the project itself, if `--project` is given.
 
 In GitHub Actions the `runtime` and `dev` sets are installed by uv instead of pip, from the same locks with the same

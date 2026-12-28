@@ -180,6 +180,39 @@ async def test_labels_that_cannot_be_removed_stay_and_the_connector_goes(w: Worl
     assert line["step"] == "unlinked_labels" and line["connector_id"] == "c1"
 
 
+@pytest.mark.parametrize("first_one", ["commits", "stops"])
+async def test_a_delete_does_not_finish_past_a_label_that_another_run_of_it_is_removing(w: World, monkeypatch: pytest.MonkeyPatch, first_one: str) -> None:
+    """The first run has removed the label and not committed when the second one gets there. Whichever of them answers counts the label, and it is gone, also when the first
+    run stops there: its transaction is rolled back, and nothing else would remove the label once the connector and its stash are gone."""
+    await two_connectors(w)
+    real = delete_module._remove_unlinked_labels
+    held, go_on, pids = asyncio.Event(), asyncio.Event(), []
+
+    async def holds(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
+        removed = await real(tx, org, coll, keys)
+        if not pids:
+            pids.append(await tx.fetchval("SELECT pg_backend_pid()"))
+            held.set()
+            await go_on.wait()
+        return removed
+    monkeypatch.setattr(delete_module, "_remove_unlinked_labels", holds)
+    first = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+    await held.wait()
+    second = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+
+    async def there() -> bool:
+        return second.done() or await w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pids[0]), None)
+    reached = await until(there, timeout=4)
+    if first_one == "stops":
+        first.cancel()
+    else:
+        go_on.set()
+    got = await asyncio.gather(first, second, return_exceptions=True)
+    assert reached and isinstance(got[0], asyncio.CancelledError) is (first_one == "stops"), got
+    won = [g for g in got if isinstance(g, dict) and g["success"]]
+    assert len(won) == 1 and (won[0]["deleted_orphan_taxonomy_count"], await topics_left(w)) == (1, {"mine"}), got
+
+
 async def test_nodes_a_build_adds_that_describe_only_the_connectors_records_go_with_it(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """``extra_record_describing_nodes``: the links run from such a node to the records it describes. Teams stand in for one here."""
     await two_connectors(w)

@@ -970,12 +970,14 @@ class TestDeleteKnowledgeBase:
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is True
-        assert calls[:4] == [
+        assert calls[:3] == [
             "intent:/services/entityCleanup/pending/org1/kb1/r",
             "intent:/services/storageRelease/pending/org1/kb1/r",
             "intent:/services/lateWriteSweep/pending/org1/kb1/r",
-            "graph-delete",
         ]
+        # The knowledge base itself, which answers name too.
+        assert calls[3].startswith("intent:/services/janitor/conversationRecordRedaction/pending/org1/kb1/")
+        assert calls[4] == "graph-delete"
 
     @pytest.mark.asyncio
     async def test_the_late_write_intent_keeps_the_kbs_record_group(self, service, mock_config_service) -> None:
@@ -1161,10 +1163,11 @@ class TestDeleteKBStorageCleanup:
             await service.delete_knowledge_base("kb1", "user1", "org1")
             mock_asyncio.create_task.call_args[0][0].close()
 
+        redaction = [c for c in calls if c.startswith("/services/janitor/conversationRecordRedaction/pending/org1/kb1/")]
         assert calls == [
             "/services/entityCleanup/pending/org1/kb1/r", "/services/storageRelease/pending/org1/kb1/r",
-            "/services/lateWriteSweep/pending/org1/kb1/r", "delete",
-        ]
+            "/services/lateWriteSweep/pending/org1/kb1/r", *redaction, "delete",
+        ] and len(redaction) == 1
 
     @pytest.mark.asyncio
     async def test_a_failed_graph_delete_leaves_its_intent_to_the_reconciler(self, service, mock_config_service):
