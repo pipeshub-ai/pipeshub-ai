@@ -539,8 +539,7 @@ async def _turn_scope(
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
     if not filters.get("kb") and not universal:
         filters["kb"] = [NO_KB_SELECTED]
-    # As main's agent route, for every service agent: with no source left it reads nothing, not everything its
-    # knowledge identity can read.
+    # As main's agent route, for every service agent, so that both paths follow one rule.
     if run.knowledge.strict_scope or service:
         filters["strictScope"] = True
     return filters, _filter_knowledge_by_enabled_sources(knowledge, filters)
