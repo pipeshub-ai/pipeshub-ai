@@ -100,6 +100,10 @@ _OWN_TOOLS = (
 )
 
 
+# What the capability summary says of tools that didn't load: with names and words people gave them.
+_NOT_LOADED = ("mcp_tool_load_failures", "toolset_load_failures", "toolset_misconfigurations")
+
+
 def _only_own_tools(runtime: AgentRuntime) -> bool:
     """Whether every tool the run has or can load is one of the platform's own."""
     registry = runtime.tool_registry
@@ -1272,10 +1276,10 @@ class PipesHubPromptBuilder:
 
         context, state = self._context, self._context.tool_state
         own_tools = _only_own_tools(runtime) and not (surfaces.mcp_servers or state.get("mcp_server_instructions"))
-        # The intent call reads an agent's tools as they were saved with it, what each does included.
-        tools_described = not state.get("is_placeholder_agent") and any(
-            tool.get("description") for toolset in context.agent_toolsets for tool in toolset.get("tools") or []
-        )
+        # The intent call also reads an agent's tools as they were saved with it, and the files of earlier turns.
+        own_goal = (
+            bool(state.get("is_placeholder_agent")) or not any(toolset.get("tools") for toolset in context.agent_toolsets)
+        ) and not any(turn.get("attachments") for turn in context.previous_conversations)
         own = {
             # The assistant's own configuration is fixed text, which `is_custom_agent_system_prompt` doesn't know.
             "identity": bool(state.get("is_placeholder_agent")) or not is_custom_agent_system_prompt(context.system_prompt),
@@ -1283,9 +1287,9 @@ class PipesHubPromptBuilder:
             # The chat route names connector types; an agent's sources have names people gave them.
             "knowledge_sources": not ids_named,
             "available_tools": own_tools,
-            "capability_summary": own_tools and not state.get("mcp_tool_load_failures"),
-            "request_interpretation": not tools_described,
-            "goal_brief": not tools_described,
+            "capability_summary": own_tools and not any(state.get(failed) for failed in _NOT_LOADED),
+            "request_interpretation": own_goal,
+            "goal_brief": own_goal,
             # An upfront search's records are counted; a file's name, an earlier file or a tool's result is not known.
             "request_context": goal is None or all(
                 c == RETRIEVED_IMAGES_NOTE or c.startswith(PREFETCHED_CONTEXT) for c in goal.constraints

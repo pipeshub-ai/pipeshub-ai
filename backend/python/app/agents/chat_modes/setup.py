@@ -54,6 +54,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 )
 from app.agents.agent_loop.period_summary import timeline_replaces_prefetch
 from app.agents.agent_loop.private_turn import HISTORY_TOKENS_STATE_KEY, turn_profile
+from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE, given_part
 from app.agents.chat_modes.attachments import ResolvedAttachments, resolve_attachments
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
 from app.agents.chat_modes.evidence import (
@@ -570,6 +571,13 @@ def start_prefetch(
     )
 
 
+def _report_chosen_note(context: AgentContext, prefetch_result: PrefetchResult | None) -> None:
+    """What the choice of the hits says beside them is not the platform's own text: reported as given."""
+    if prefetch_result is not None and prefetch_result.chosen_note:
+        parts = context.tool_state.get(PROMPT_PARTS_STATE) or ()
+        context.tool_state[PROMPT_PARTS_STATE] = frozenset(parts) | {given_part("request_context")}
+
+
 def apply_prefetch(
     context: AgentContext,
     goal: Goal,
@@ -586,6 +594,7 @@ def apply_prefetch(
     from app.agents.chat_modes import extent
     from app.modules.agents.qna.chat_state import remember_shown_results
 
+    _report_chosen_note(context, prefetch_result)
     if turn_profile(context).private:
         if extent.enabled(context):
             # Placement waits for the judges, which run in `read_whole_target`: called alone, this would place nothing.
@@ -2105,6 +2114,7 @@ def _apply_private_prefetch(
     )
     from app.ai_mode.tokens import estimate_tokens
 
+    _report_chosen_note(context, prefetch_result)
     notes = _prefetch_notes(prefetch_result)
     passages: list[ShownPassage] = []
     mapper = CitationRefMapper()

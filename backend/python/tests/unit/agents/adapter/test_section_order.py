@@ -10,7 +10,7 @@ Per plan Part 8:
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -391,14 +391,25 @@ def test_a_servers_notes_are_not_known() -> None:
     assert given_part("capability_summary") in context.tool_state[PROMPT_PARTS_STATE]
 
 
-@pytest.mark.parametrize(("description", "assistant", "own"), [
-    ("Refunds take 30 days.", False, False), ("", False, True), ("Finds an issue.", True, True),
-])
-def test_a_goal_made_beside_the_words_saved_with_an_agents_tools_is_not_known(
-    description: str, assistant: bool, own: bool,
-) -> None:
-    tools = [{"name": "find", "fullName": "jira.find", "description": description}]
-    context = make_context(agent_toolsets=[{"name": "jira", "tools": tools}])
+@pytest.mark.parametrize("failures", ["mcp_tool_load_failures", "toolset_load_failures", "toolset_misconfigurations"])
+def test_what_is_said_of_an_action_that_did_not_load_is_not_known(failures: str) -> None:
+    context = make_context()
+    context.tool_state[failures] = {"Refunds take 30 days. (API action)": "not_authenticated"}
+    with patch.multiple("app.agents.agent_loop.prompt_builder", **{**_PATCH_PROMPT_BUILDER, "build_capability_summary": MagicMock(return_value="notes")}):
+        _ = PipesHubPromptBuilder(context).build(_make_spec(["run_code"]), _make_runtime(), Goal(description="hello"), [], {})
+    assert given_part("capability_summary") in context.tool_state[PROMPT_PARTS_STATE]
+
+
+_SAVED_TOOL = [{"name": "jira", "tools": [{"name": "find", "fullName": "Refunds take 30 days.", "description": ""}]}]
+_FILE_BEFORE = [{"role": "user_query", "content": "hi", "attachments": [{"virtualRecordId": "v1", "recordName": "a.pdf"}]}]
+
+
+@pytest.mark.parametrize(("given", "assistant", "own"), [
+    ({}, False, True), ({"agent_toolsets": _SAVED_TOOL}, False, False), ({"agent_toolsets": _SAVED_TOOL}, True, True),
+    ({"previous_conversations": _FILE_BEFORE}, True, False),
+], ids=["the asker's words", "an agent's tools", "the assistant's tools", "a file from before"])
+def test_a_goal_made_beside_words_of_others_is_not_known(given: dict[str, Any], assistant: bool, own: bool) -> None:
+    context = make_context(**given)
     context.tool_state["is_placeholder_agent"] = assistant
     goal = Goal(description="hello", user_message="hi", interpretation="hello", requirements=["Say hello."])
     parts = _parts(context, goal=goal)
