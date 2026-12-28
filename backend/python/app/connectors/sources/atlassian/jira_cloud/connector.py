@@ -143,7 +143,6 @@ from app.connectors.sources.atlassian.core.people import (
     ticket_people,
 )
 from app.connectors.sources.atlassian.core.project_access import (
-    is_back_from_trash,
     with_stored_groups,
 )
 from app.connectors.sources.atlassian.core.read_outcome import (
@@ -1977,17 +1976,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         return kept
 
     async def _left_and_returned(self, group: RecordGroup) -> bool:
-        """Whether the project left the sync and is listed again. One still in the sync can have every issue in the trash
-        too, deleted one by one in Jira. Only leaving marks the project itself as gone, and ``_delete_project`` drops its
-        checkpoint before anything else, which tells the two apart where a removal was cut short before the mark."""
-        if not await is_back_from_trash(self.data_entities_processor, self.connector_id, group):
-            return False
+        """Whether the project left the sync and is listed again: leaving marks the project itself as gone. Its records say
+        nothing, since the issues of one still in the sync can all be deleted in Jira too. ``_delete_project`` drops the
+        stored access first, so one whose removal stopped before the mark has none to keep; those removed by an earlier
+        version may still hold theirs."""
         try:
             stored = await self.data_entities_processor.get_record_group_by_external_id(
                 self.connector_id, str(group.external_group_id))
-            return bool(stored and stored.is_deleted_at_source) or not await self._get_project_sync_checkpoint(group.short_name)
         except Exception as e:
             raise StoredAccessReadError(f"Could not read whether project {group.short_name} had left the sync: {e}") from e
+        return stored is not None and stored.is_deleted_at_source
 
     async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
         """What was read of a project's access, plus every group already stored on it."""
@@ -2227,7 +2225,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _delete_project(self, project_id: str, project_key: str) -> bool:
         """Delete a project's records (placeholders included) and the project; True when it is gone."""
-        # Cleared first, so a project that comes back is read in full.
+        # The stored access goes before anything else: however far the removal gets, a project that comes back while Jira
+        # does not share its access then has none left from before. A failure stops the removal, and the next sync retries.
+        stored = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, project_id)
+        if stored is not None:
+            await self.data_entities_processor.on_new_record_groups([(stored, [])])
+        # Cleared before the records, so a project that comes back is read in full.
         await self.issues_sync_point.delete_sync_point(f"project_{project_key}")
         await self.issues_sync_point.delete_sync_point(versions_sync_point_key(project_id))
         record_ids: list[str] = []

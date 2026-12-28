@@ -171,8 +171,14 @@ class StoredGrantLists:
     record_group_permissions: dict[str, list[Any]]
     fail_stored_grant_lists = False
 
-    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> SimpleNamespace:
-        return SimpleNamespace(id=external_id)
+    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> Any:  # noqa: ANN401
+        """The stored group under its external id, which the grants are kept by here."""
+        from app.models.entities import RecordGroup
+
+        group = self.record_groups.get(external_id)
+        if isinstance(group, RecordGroup):
+            return group.model_copy(update={"id": external_id})
+        return SimpleNamespace(id=external_id, external_group_id=external_id, is_deleted_at_source=False)
 
     async def get_groups_with_permission_to_node(
         self, node_id: str, collection: str, *, raise_on_error: bool = False
