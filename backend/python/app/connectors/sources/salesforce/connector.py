@@ -2822,10 +2822,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             hidden |= await security.hidden(lender, hideable, on=sobject, plain=listed - hideable)
         for other, said in _SAID_OF_OTHERS.get(sobject, {}).items():
             asked |= said
-            described = await self._unless_refused(self._describe(api_version, other, required=True))
-            if described is None:
-                hidden |= said
-                continue
+            described = await self._unless_refused(self._describe(api_version, other, required=True)) or {"fields": []}
+            # Not listed: the connected user may not see it. A post in the feed can say it all the same.
+            hidden |= said - {f"{other}.{f['name']}".lower() for f in described["fields"]}
             # Whoever opens ``sobject`` reads this text, also who may not read ``other``. Asked for all fields of ``other``,
             # as its own step does: one list serves both.
             hidden |= said & await security.hidden(other, fields_with_rights(other, described), on=sobject, plain=said)

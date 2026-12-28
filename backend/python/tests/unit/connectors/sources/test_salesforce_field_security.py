@@ -904,6 +904,21 @@ class TestWhatADiscussionSays:
         assert "lawsuit" not in text, "the name of a task of the deal"
         assert world.trash.row(TASK)["recordName"] == "Call about the lawsuit", "whoever reads tasks sees it"
 
+    @pytest.mark.parametrize("record", [DEAL, CASE])
+    @pytest.mark.parametrize(("unseen", "out", "still"), [("Subject", "Call Bo", "He is cross"), ("Description", "He is cross", "Call Bo")])
+    async def test_a_field_the_connected_user_may_not_see_stays_out_of_a_logged_call(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch, record: str, unseen: str, out: str, still: str,
+    ) -> None:
+        """Salesforce does not list it among the fields of a task then. Everybody who opens the record may see it."""
+        monkeypatch.delitem(FIELDS["Task"], unseen)
+        world.org.feed[record] = [_logged_call()]
+
+        await world.sync()
+
+        text = await world.text(record)
+        assert out not in text
+        assert still in text
+
     async def test_somebody_who_opens_no_deals_does_not_count_for_what_a_deal_says_of_its_tasks(self, world: _World) -> None:
         world.org.sets["warehouse"] = _Set(reads=("Product2",), shows=EVERY_FIELD - {"Task.Subject"})
         world.org.held[GUS] = ["warehouse"]
