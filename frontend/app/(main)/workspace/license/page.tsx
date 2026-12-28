@@ -11,7 +11,7 @@ import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { LicenseApi, licenseErrorReason } from './api';
-import type { InstallResult, LicenseStatusView, LicenseView } from './types';
+import type { InstallResult, LicenseStatusView, LicenseView, UnpaidSeats } from './types';
 import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow, type RefusedSeats, type SubscriptionState } from './procurement-flows';
 import { installErrorMessage, SALES_EMAIL, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
 import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
@@ -82,6 +82,8 @@ export default function LicensePage() {
   const [subscriptionRead, setSubscriptionRead] = useState<{ licenseId?: string; state: SubscriptionState } | null>(null);
   // A seat change refused as the count paid for had changed, for the subscription panel the newer key opens anew.
   const [refusedSeats, setRefusedSeats] = useState<RefusedSeats>();
+  // More seats not paid for yet, kept for that panel too: an older billing service does not name them when read.
+  const [unpaidSeats, setUnpaidSeats] = useState<UnpaidSeats | null>(null);
   // Bumped by every edit and file pick, so a file read that finishes late never replaces newer input.
   const inputGeneration = useRef(0);
 
@@ -315,6 +317,8 @@ export default function LicensePage() {
               seatsUsed={view?.seatLimit?.used}
               onInstalled={installed}
               refused={refusedSeats}
+              unpaid={unpaidSeats}
+              onUnpaid={setUnpaidSeats}
               onKeyUpdated={renewed}
               onRead={(state) => setSubscriptionRead({ licenseId: view?.license?.licenseId, state })}
             />

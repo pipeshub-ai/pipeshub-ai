@@ -1144,7 +1144,7 @@ components:
         people:
           type: integer
           nullable: true
-          description: Accounts that would hold a seat, counted with or without a license. Null when they could not be counted.
+          description: Accounts that would hold a seat, counted with or without a license. Null when they could not be counted and nothing limits seats; with a seat limit, a failed count fails the request.
         seatLimit:
           type: object
           nullable: true

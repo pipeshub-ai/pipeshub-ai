@@ -305,8 +305,9 @@ export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; peopl
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<Plan>('business_annual');
-  // Starts at the fewest it can be, so the total shows at once.
-  const [seats, setSeats] = useState(people ? String(people) : '');
+  // Until the admin types a count, the fewest it can be, so the total shows at once. Read late, or again, it follows.
+  const [typed, setTyped] = useState<string | null>(null);
+  const seats = typed ?? (people ? String(people) : '');
   // While the address is checked and the checkout opens: the order sent is the one on screen.
   const [submitting, setSubmitting] = useState(false);
   usePageRestored(() => setSubmitting(false));
@@ -352,7 +353,7 @@ export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; peopl
             aria-label={t('workspace.license.procurement.seatsLabel')}
             placeholder={t('workspace.license.procurement.seatsLabel')}
             value={seats}
-            onChange={(e) => setSeats(e.target.value)}
+            onChange={(e) => setTyped(e.target.value)}
             disabled={submitting}
           />
           <TooFewSeats count={count} people={people} />
@@ -554,6 +555,8 @@ export function SubscriptionPanel({
   seatsUsed,
   onInstalled,
   refused,
+  unpaid,
+  onUnpaid,
   onKeyUpdated,
   onRead,
 }: {
@@ -566,6 +569,9 @@ export function SubscriptionPanel({
   onInstalled: Installed;
   /** What `onKeyUpdated` was given: the newer key opens this panel anew, and the admin still sees what was refused. */
   refused?: RefusedSeats;
+  /** More seats whose charge waits to be paid. Held by the page: a newer key opens this panel anew. */
+  unpaid: UnpaidSeats | null;
+  onUnpaid: (unpaid: UnpaidSeats | null) => void;
   onKeyUpdated: (refused?: RefusedSeats) => void;
   /** Called each time the subscription is read, or could not be. */
   onRead?: (state: SubscriptionState) => void;
@@ -578,7 +584,6 @@ export function SubscriptionPanel({
   const [busy, setBusy] = useState<'seats' | 'portal' | 'payment' | null>(null);
   const [error, setError] = useState<string | null>(refused?.error ?? null);
   const [confirming, setConfirming] = useState(false);
-  const [unpaid, setUnpaid] = useState<UnpaidSeats | null>(null);
 
   const show = (read: SubscriptionAnswer, refusal?: RefusedSeats) => {
     setAnswer(read);
@@ -589,7 +594,7 @@ export function SubscriptionPanel({
     // Paid: the page loads the license again, also when another visit already installed the new key.
     const paid = !!unpaid && (shown?.seats ?? 0) >= unpaid.seats;
     // An older billing service does not say whether a charge waits: the link stays until its seats are paid.
-    if (paid || !shown || shown.unpaidSeats !== undefined) setUnpaid(shown?.unpaidSeats ?? null);
+    if (paid || !shown || shown.unpaidSeats !== undefined) onUnpaid(shown?.unpaidSeats ?? null);
     if (read.keyUpdated || paid) onKeyUpdated(refusal);
   };
   const readFailed = (failure: unknown) => {
@@ -657,11 +662,12 @@ export function SubscriptionPanel({
       if ('paymentUrl' in result) {
         // A read that started before the change knows nothing of this charge.
         asked.current += 1;
-        setUnpaid({ paymentUrl: result.paymentUrl, seats: count });
+        onUnpaid({ paymentUrl: result.paymentUrl, seats: count });
         return;
       }
       asked.current += 1;
-      show({ subscription: result.subscription, revoked: false, keyUpdated: false });
+      // A change that went through replaces a charge still open, also when an older billing service does not say so.
+      show({ subscription: { unpaidSeats: null, ...result.subscription }, revoked: false, keyUpdated: false });
       onInstalled(result, seatsGoDown(result.subscription) ?? t('workspace.license.procurement.seatsChanged'));
     } catch (failure) {
       const refusal = { seats: String(count), error: errorText(failure) };

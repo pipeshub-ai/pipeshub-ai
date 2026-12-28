@@ -425,7 +425,7 @@ export const licenceSignInGate = (
 export type LicenseStatusWithSeats = LicenseStatusView & {
   /** Null when nothing limits seats: no license in force, or `unlimited` seats. */
   seatLimit: SeatLimit | null;
-  /** People who need a seat here, so the buy form can say how many; null when they could not be counted. */
+  /** People who need a seat here, so the buy form can say how many; null when they could not be counted and nothing limits seats. */
   people: number | null;
   /** What support needs to move a subscription here; null until this install first talks to the billing service. */
   installId: string | null;
