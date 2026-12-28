@@ -736,7 +736,12 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
 done
 ```
 
-Use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
+On EKS, for a release that `deploy.sh` or `install.sh` installed, use `FLAGS=(--reset-then-reuse-values)` (Helm 3.14 or
+later). The scripts also set values that are in no file, and `values-eks.yaml` alone would undo
+`values-eks-single-az.yaml`, which keeps the load balancer internal. The two `qdrant.image` values then stay stored:
+clear them after the last step with `--set qdrant.image.tag=null --set qdrant.image.digest=null` on the next upgrade.
+
+Otherwise use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
 so settings this chart added are missing (Helm 3.14+ has `--reset-then-reuse-values`, which keeps them). After the
 last step, later upgrades need no `qdrant.image` flags. The app is upgraded at the first step and runs against each
 release in between; it reads the server's version and uses only what that release supports.
