@@ -261,13 +261,14 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   const answersOf = (all: Array<{ content: string }>, turnName: string): string[] =>
     all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
 
-  /** The answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
-  const shownTo = async (org: string, user: string, chat: ToldChat, open: string[] = [], limit = 100): Promise<Array<{ content: string; answerHidden?: { reason?: string } }>> => {
+  type PageRow = { messageType: string; content: string; answerHidden?: { reason?: string } };
+  /** The questions and answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
+  const pageShownTo = async (org: string, user: string, chat: ToldChat, open: string[] = [], limit = 100): Promise<PageRow[]> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
     ai.replyWith(/\/chat\/records\/access/, access(open));
-    const out: { body?: { conversation?: { messages?: Array<{ messageType: string; content: string }> } }; error?: unknown } = {};
+    const out: { body?: { conversation?: { messages?: PageRow[] } }; error?: unknown } = {};
     const res = { status: () => res, json: (body: object) => ((out.body = body), res), end: () => res, setHeader: () => res };
     await inOrg(
       org,
@@ -290,8 +291,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(out.error, 'the page').to.equal(undefined);
     // Whom a copied row's note names is the server's alone.
     expect(JSON.stringify(out.body)).to.not.contain('partAuthorId');
-    return out.body!.conversation!.messages!.filter((m) => m.messageType === 'bot_response');
+    return out.body!.conversation!.messages!;
   };
+  /** The answers of that page. */
+  const shownTo = async (...of: Parameters<typeof pageShownTo>): Promise<PageRow[]> =>
+    (await pageShownTo(...of)).filter((m) => m.messageType === 'bot_response');
 
   it('a model is given no answer the page leaves out; what the page shows beside is copied rows nobody is known to have said', async () => {
     const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
@@ -1242,7 +1246,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           user,
         );
         sinon.restore();
-        if (out.error) throw out.error;
+        if (out.error) throw out.error instanceof Error ? out.error : new Error(String(out.error));
         return out.body!;
       };
 
@@ -1262,7 +1266,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
               realGuards(),
               'send',
               ((req: never, response: never, next: never) => {
-                if ('slackThread' in body) threadTurn(req, response, (() => undefined) as never);
+                if ('slackThread' in body) void threadTurn(req, response, (() => undefined) as never);
                 return handler(req, response, next);
               }) as never,
               kindOf(chat),
@@ -1339,8 +1343,10 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         };
         const pageOf = async () => named(await shownTo(org, user, chat));
         const page = await pageOf();
-        const quotes = (rows: ReadonlyArray<{ content?: unknown }>): string[] => (rows.some((row) => String(row.content).includes('threaded answered')) ? ['threaded'] : []);
-        const pageQuotes = quotes(await shownTo(org, user, chat));
+        /** Whether a view holds the thread's answer anywhere, the question that quotes it included. */
+        const quotes = (view: unknown): string[] => (JSON.stringify(view).includes('threaded answered') ? ['threaded'] : []);
+        const pageQuotes = quotes(await pageShownTo(org, user, chat));
+        const newestQuotes = quotes(await pageShownTo(org, user, chat, [], 2));
         const newest = named(await shownTo(org, user, chat, [], 1));
         const viewer = viewerOf(user, org);
         const reading = async <T>(read: () => Promise<T>): Promise<T> => {
@@ -1394,7 +1400,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         const ofCopy: Record<string, string[]> = Array.isArray(copy)
           ? { 'a copy': copy }
           : await (async () => {
-              const shown = await shownTo(org, user, copy);
+              const shown = await pageShownTo(org, user, copy);
               const next = named(await told('follow-up', org, user, copy));
               sinon.restore();
               const sent = JSON.stringify(await sentFor('follow-up', org, user, copy, { query: 'Quoted excerpt:\n"""\nplover answered\n"""\n\nwhat of it' }));
@@ -1415,7 +1421,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           page, 'page of the newest': newest, 'stored rows': named(stored as never[]), 'one stored row': one,
           'end of a run': named((ended as { messages: never[] }).messages), "a turn's frame": named((frame as { messages: never[] }).messages),
           search: found, ...ofCopy, 'search of the archive': archive, 'an archived page': archivedPage,
-          'the quote on the page': pageQuotes,
+          'the quote on the page': pageQuotes, 'the quote on the newest page': newestQuotes,
+          'the quote at the end of a run': quotes(ended), "the quote in a turn's frame": quotes(frame),
           'the chat list': history, 'the archive list': archivedList, 'in the lists': listed.map(String),
         };
       };
@@ -1431,6 +1438,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
               expect(own[view], view).to.deep.equal(NAMES);
               expect(other[view], view).to.deep.equal(['plover']);
             }
+            for (const view of Object.keys(own).filter((name) => name.startsWith('the quote')))
+              expect(own[view], view).to.deep.equal(['threaded']);
             for (const [view, names] of Object.entries(other)) {
               expect(names, view).to.not.include('threaded');
               expect(names, view).to.not.include('following');
