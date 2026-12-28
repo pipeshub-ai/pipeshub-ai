@@ -513,14 +513,8 @@ async def test_a_per_user_run_sets_no_row_values(writing: None) -> None:
     assert record.source_attributes is None and record.source_version is None
 
 
-async def test_a_reindexed_row_that_changed_writes_its_version_and_claims(
-        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A reindex saves a row Notion changed since the sync. Without its version the upsert keeps the last sync's, and
-    the claims read at that version stay current although the row's values changed."""
-    from app.connectors.sources.notion import connector as connector_module
-
-    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
-    await connector._load_property_definitions()
+def _reindexing(connector: NotionConnector, monkeypatch: pytest.MonkeyPatch) -> tuple[WebpageRecord, WebpageRecord]:
+    """A stored row and the fresh record a reindex makes of it after Notion changed the row since the sync."""
     page = world.ROWS[0]
     stored = _row_record(page, revision="2026-01-01T00:00:00.000Z")
     fresh = _row_record(page, revision="2026-02-01T00:00:00.000Z")
@@ -530,14 +524,57 @@ async def test_a_reindexed_row_that_changed_writes_its_version_and_claims(
     connector._transform_to_webpage_record = AsyncMock(return_value=fresh)
     connector._get_fresh_datasource.return_value.retrieve_page = AsyncMock(return_value=SimpleNamespace(
         success=True, error=None, data=SimpleNamespace(status=200, json=lambda: page)))
-    saved = AsyncMock()
-    monkeypatch.setattr(connector_module, "save_synced_records", saved)
+    monkeypatch.setattr(connector_module, "save_synced_records", AsyncMock())
     connector.data_entities_processor.reindex_existing_records = AsyncMock()
+    return stored, fresh
+
+
+async def test_a_reindexed_row_that_changed_writes_its_version_and_claims(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reindex saves a row Notion changed since the sync. Without its version the upsert keeps the last sync's, and
+    the claims read at that version stay current although the row's values changed."""
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    stored, fresh = _reindexing(connector, monkeypatch)
     await connector.reindex_records([stored])
-    saved.assert_awaited_once()
-    assert fresh.source_version == CAPPED and fresh.source_attributes == _values(page)
+    connector_module.save_synced_records.assert_awaited_once()
+    assert fresh.source_version == CAPPED and fresh.source_attributes == _values(world.ROWS[0])
     write = connector.data_entities_processor.data_store_provider.write_claim_chunk
     assert [r.record_id for r in write.await_args.args[3]] == [fresh.id]
+
+
+async def test_a_fresh_instances_reindex_of_a_changed_row_writes_its_claims(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reindex can run on an instance that never synced. Without the definitions the row saves its new version and
+    no claims, so its values read as unknown until a later sync."""
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    stored, fresh = _reindexing(connector, monkeypatch)
+    await connector.reindex_records([stored])
+    assert connector._property_defs_read
+    assert fresh.source_version == CAPPED and fresh.source_attributes == _values(world.ROWS[0])
+    write = connector.data_entities_processor.data_store_provider.write_claim_chunk
+    assert [r.record_id for r in write.await_args.args[3]] == [fresh.id]
+
+
+async def test_a_reindex_whose_definitions_read_fails_writes_no_claims(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As in the walk: the row stores only the version read, so its values read as unknown, never stale."""
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
+    stored, fresh = _reindexing(connector, monkeypatch)
+    await connector.reindex_records([stored])
+    assert connector._get_fresh_datasource.return_value.search.await_count == 1, "the definitions were read"
+    assert not connector._property_defs_read
+    assert fresh.source_version == CAPPED and fresh.source_attributes == {}
+    connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
+
+
+async def test_a_reindex_keeps_the_definitions_a_sync_already_read(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    stored, _fresh = _reindexing(connector, monkeypatch)
+    await connector.reindex_records([stored])
+    assert connector._get_fresh_datasource.return_value.search.await_count == 1
 
 
 async def test_a_promoted_placeholder_row_writes_its_version_and_claims(writing: None) -> None:

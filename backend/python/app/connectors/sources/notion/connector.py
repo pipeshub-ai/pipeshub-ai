@@ -3018,6 +3018,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._ensure_workspace_from_bot()
             if not self._bot_ids_complete:  # a reindex before a complete user sync: a page's untyped bot must not read as a person
                 await self._load_bot_user_ids()
+            # A fresh instance has read no properties, so a changed row would save its new version with no claims and
+            # its values would read as unknown. A sync's definitions on a live instance are kept: reading again here
+            # would reset them under that sync.
+            if not self._property_defs_read and any(r.record_type == RecordType.WEBPAGE for r in records):
+                await self._load_property_definitions()
 
             updated_records: list[tuple[Record, list[Permission], Record]] = []
             non_updated_records: List[Record] = []
