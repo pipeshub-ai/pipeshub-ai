@@ -203,8 +203,9 @@ def redact_url(url: str) -> str:
 
 # What ends an address inside a path, raw or percent-encoded. A quote inside a name (`o'brien`) or before the @ does not.
 _PATH_TOKEN_END = re.compile(
-    r"""([/"(),;:]|%2[289CF]|%3[AB]|(?<![A-Za-z0-9])(?:'|%27)|(?:'|%27)(?![A-Za-z0-9@]|%(?:25)*40))""", re.IGNORECASE
+    r"""([/"(),;:]|%2[289C]|%3[AB]|(?<![A-Za-z0-9])(?:'|%27)|(?:'|%27)(?![A-Za-z0-9@]|%(?:25)*40))""", re.IGNORECASE
 )
+_ENCODED_SLASH = re.compile(r"(%(?:25)*2F)", re.IGNORECASE)
 _AT_SIGN = re.compile(r"@|%(?:25)*40")  # raw, or percent-encoded once or more
 _ENCODED_DOT = re.compile(r"%(?:25)*2E", re.IGNORECASE)
 
@@ -216,6 +217,19 @@ def _holds_email(token: str) -> bool:
     return any(bool(domain and last and not last[0].isdigit()) for domain, _, last in names) and bool(before or len(after) > 1)
 
 
+def _mask_addresses(token: str) -> str:
+    """The name of an address may hold an encoded slash, so what stands before one is masked with it; a slash after the
+    address ends it."""
+    pieces = _ENCODED_SLASH.split(token)  # text at even places, the slashes between
+    shown: list[str] = []
+    start = 0
+    for i in range(0, len(pieces), 2):
+        if _holds_email(pieces[i]):
+            shown += [REDACTED, *pieces[i + 1:i + 2]]
+            start = i + 2
+    return "".join(shown + pieces[start:])
+
+
 def redact_url_for_request_log(url: str) -> str:
     """``redact_url`` with each email address in the path masked too, for the log line of a request: Microsoft Graph and
     Google name a mailbox or a calendar by its address there. Not part of ``redact_url``, whose result is also shown to
@@ -225,7 +239,7 @@ def redact_url_for_request_log(url: str) -> str:
     host, slash, path = rest.partition("/")
     if not _AT_SIGN.search(path):
         return shown
-    masked = "".join(REDACTED if _holds_email(token) else token for token in _PATH_TOKEN_END.split(path))
+    masked = "".join(_mask_addresses(token) for token in _PATH_TOKEN_END.split(path))
     return f"{scheme}{separator}{host}{slash}{masked}"
 
 

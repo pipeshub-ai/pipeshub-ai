@@ -58,6 +58,12 @@ class TestRedactUrlForRequestLog:
         (f"{H}/users('ana@acme.example')/x", f"{H}/users('[REDACTED]')/x"),
         (f"{H}/users(%27ana%40acme.example%27)/x", f"{H}/users(%27[REDACTED]%27)/x"),
         (f"{H}/f/ana@acme.example,bo@acme.example", f"{H}/f/[REDACTED],[REDACTED]"),
+        (f"{H}/users/bob%2Fana%40acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/bob%2fj%2Fana@acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/bob%252Fana%2540acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana%40acme.example%2Fmessages%2F7/x", f"{H}/users/[REDACTED]%2Fmessages%2F7/x"),
+        (f"{H}/users/ana%2540acme.example%252Fmessages", f"{H}/users/[REDACTED]%252Fmessages"),
+        (f"{H}/f/ana@acme.example%2Fbob%2Fbo@acme.example%2Fx", f"{H}/f/[REDACTED]%2F[REDACTED]%2Fx"),
     ])
     def test_an_address_in_the_path_is_masked(self, url: str, shown: str) -> None:
         assert redact_url_for_request_log(url) == shown
@@ -70,7 +76,7 @@ class TestRedactUrlForRequestLog:
     def test_any_other_url_reads_as_redact_url_shows_it(self, url: str) -> None:
         assert redact_url_for_request_log(url) == redact_url(url)
 
-    @pytest.mark.parametrize("piece", ["@", "%40", "%25", "'", "a@", "a@b.c", ".", "a@b.c/", "%"])
+    @pytest.mark.parametrize("piece", ["@", "%40", "%25", "'", "a@", "a@b.c", ".", "a@b.c/", "%", "%2F", "a%2F", "a@b.c%2F"])
     def test_a_long_odd_path_takes_linear_time(self, piece: str) -> None:
         url = f"{H}/x@y.z/" + piece * (200_000 // len(piece))
         with thread_cpu() as used:
