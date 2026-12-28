@@ -218,6 +218,10 @@ async def test_a_removal_is_gone_from_the_lists_on_a_redis_of_their_own_while_th
     pushed = wired.p
     await pushed.boxes({"id": "shelf", "version": 1, "access": access(1, "ann")})
     await pushed.item(2, container="shelf", access=access(2, "ann"))
+    # What those pushes still drop a little later must not be taken for the removal's own drop.
+    async with asyncio.timeout(60):
+        while hooks.get_accessible_records_invalidator()._settling:  # noqa: ASYNC110
+            await asyncio.sleep(0.1)
     assert await wired.reads() == {"search": True, "link": True, "listing": True}
     saved = [key async for key in wired.redis.scan_iter("*:cusr:*")]
     # Only this class answers a search from saved lists: a class that builds on it, and the other stores, read it live.
