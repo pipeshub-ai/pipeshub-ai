@@ -7,7 +7,7 @@ import asyncio
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -963,9 +963,11 @@ async def test_the_next_label_read_gives_each_group_its_visibility_again() -> No
     linear = _Linear(_workspace(), a=["s1"])
     connector, _ = _world(linear)
     await _sync(connector)
-    before = {k: d.visibility for k, d in (await _definitions(connector)).items()}
+    stored = await _definitions(connector)
+    before = {k: d.visibility for k, d in stored.items()}
     linear.failing = True
     await _sync(connector)
+    assert _unconfirmed(await _definitions(connector), stored)
     linear.failing = False
     await _sync(connector)
     assert {k: d.visibility for k, d in (await _definitions(connector)).items()} == before
@@ -1102,3 +1104,31 @@ async def test_repeated_cancels_during_the_finally_restrict_wait_for_it() -> Non
         await asyncio.wait_for(run, timeout=5)
     assert restricted.is_set()
     assert _unconfirmed(await _definitions(connector), before)
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_narrowing_save_whose_collect_fails_is_still_the_runs_own_to_restrict() -> None:
+    # Severity is made team-only and Area deleted: the narrowing save closes Severity alone, and its collect fails
+    # after the swap. The restriction must be made over that generation, or Area stays open.
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    assert (await _definitions(connector))[AREA].visibility is Visibility.RECORD
+    linear.labels = [*(x for x in _workspace() if x["id"] not in ("g-area", "web")),
+                     _label("s9", "Secret", parent="g-sev", team="team-1")]
+    real = GenerationalCatalogStore.collect
+    failed = False
+
+    async def fails_once(store: GenerationalCatalogStore, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise ConnectionError("collect down")
+        return await real(store, *args, **kwargs)
+
+    with patch.object(GenerationalCatalogStore, "collect", fails_once):
+        await _sync(connector)
+    assert failed
+    stored = await _definitions(connector)
+    assert stored[SEVERITY].visibility is Visibility.RESTRICTED
+    assert stored[AREA].visibility is Visibility.RESTRICTED

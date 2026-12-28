@@ -231,9 +231,12 @@ async def test_a_field_list_read_that_fails_serves_no_field_under_its_old_visibi
 async def test_the_next_field_list_read_in_full_gives_each_field_its_visibility_again() -> None:
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
-    before = {d.key: d.visibility for d in await _stored(connector)}
+    stored = await _stored(connector)
+    before = {d.key: d.visibility for d in stored}
+    await connector._read_attribute_scope_generation()  # the next run starts
     connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(500, FIELD_LIST))
     await connector._load_attribute_fields()
+    assert _unconfirmed(await _stored(connector), stored)
     connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
     assert {d.key: d.visibility for d in await _stored(connector)} == before
@@ -349,3 +352,29 @@ async def test_repeated_cancels_during_the_finally_restrict_wait_for_it_and_skip
     assert restricted.is_set()
     connector._stop_values_passes.assert_awaited_once()
     assert _unconfirmed(await _stored(connector), before)
+
+
+@pytest.mark.asyncio
+async def test_a_registration_whose_collect_fails_after_the_swap_keeps_what_it_confirmed() -> None:
+    # The new generation came from a full read: every field in it has the visibility Jira shows now, so the failure
+    # after the swap restricts nothing of it.
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    before = {d.key: d.visibility for d in await _stored(connector)}
+    await connector._read_attribute_scope_generation()  # the next run starts
+    renamed = [{**FIELD_LIST[0], "name": "Story points"}, *FIELD_LIST[1:]]  # a new generation, not an unchanged save
+    connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, renamed))
+    real, failed = GenerationalCatalogStore.collect, []
+
+    async def fails_once(store: GenerationalCatalogStore, *args: object, **kwargs: object) -> object:
+        if not failed:
+            failed.append(True)
+            raise ConnectionError("collect down")
+        return await real(store, *args, **kwargs)
+
+    with patch.object(GenerationalCatalogStore, "collect", fails_once):
+        await connector._load_attribute_fields()
+    assert failed and not connector._attribute_fields_read
+    assert "Story points" in await _labels(connector)
+    assert {d.key: d.visibility for d in await _stored(connector)} == before
+    assert any(v is not Visibility.RESTRICTED for v in before.values())

@@ -5009,6 +5009,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._attribute_definitions = ()
         self._attribute_chunks_carried = frozenset()
         self._attribute_fields_read = False
+        if self._attribute_scope_generation is None:
+            # The run-start read failed; the lease is still this run's, so the pass can read it before it may restrict.
+            await self._read_attribute_scope_generation()
         try:
             response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
             if response.status != HttpStatusCode.OK.value:

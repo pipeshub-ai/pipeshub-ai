@@ -354,10 +354,13 @@ class TestDefinitionsPass:
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         await zendesk_connector._load_ticket_fields()
         config = zendesk_connector.config_service
-        before = {d.key: d.visibility for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)}
+        stored = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        before = {d.key: d.visibility for d in stored}
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         _wire(zendesk_connector, [_fields_page([*zendesk_world.TICKET_FIELDS, None], None)])
         zendesk_connector.config_service = config
         await zendesk_connector._load_ticket_fields()
+        assert _unconfirmed(await GenerationalCatalogStore(config).load_scope(ORG, CONN), stored)
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         zendesk_connector.config_service = config
         await zendesk_connector._load_ticket_fields()

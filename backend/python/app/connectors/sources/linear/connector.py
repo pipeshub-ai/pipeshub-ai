@@ -2028,6 +2028,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         stored visibility: Linear may have moved a group to one team or deleted it since, and that change moves no issue,
         so every stored group is restricted until a read registers them, unless this run registered them already."""
         self._group_of_label = None
+        if self._label_scope_generation is None:
+            # The run-start read failed; the lease is still this run's, so the pass can read it before it may restrict.
+            await self._read_label_scope_generation()
         self._label_group_team_ids = tuple(team_ids)
         config, org_id = self.config_service, self.data_entities_processor.org_id
         writes = entities.writes_claims(self.connector_name)
@@ -2106,8 +2109,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         narrowed = [replace(d, visibility=restricted[d.key]) if d.key in restricted and not d.fails_closed else d
                     for d in stored]
         if narrowed != list(stored):
-            # This run's own save: a restriction later in the run is made over it.
-            self._label_scope_generation = await catalog.save_scope(org_id, self.connector_id, narrowed)
+            # This run's own save: a restriction later in the run is made over it, even when the seal or collect after
+            # the swap fails.
+            await catalog.save_scope(org_id, self.connector_id, narrowed,
+                                     on_published=lambda generation: setattr(self, "_label_scope_generation", generation))
 
     async def _label_groups_retired(self, writes: bool) -> bool:
         """Close the groups while values are not written, or when an earlier sync should have and could not. False when they

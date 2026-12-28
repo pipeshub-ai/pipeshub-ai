@@ -750,6 +750,19 @@ async def test_a_save_over_a_generation_the_scope_moved_past_is_refused() -> Non
     assert [d.key for d in await store.load_scope(ORG, CONNECTOR)] == [current[0].key]
 
 
+@pytest.mark.asyncio
+async def test_a_save_reports_the_generation_it_published_before_what_follows_the_swap_fails() -> None:
+    config = InMemoryConfigService()
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    await _kit().register(config, ORG, _site(2))  # type: ignore[arg-type]
+    published: list[str] = []
+    with patch.object(GenerationalCatalogStore, "collect", side_effect=ConnectionError("collect down")), \
+            pytest.raises(ConnectionError):
+        await store.save_scope(ORG, CONNECTOR, (await store.load_scope(ORG, CONNECTOR))[:1],
+                               on_published=published.append)
+    assert published == [await store.generation(ORG, CONNECTOR)]
+
+
 # A store call can run in a worker thread that a cancel does not stop: a stopping run drains it, never abandons it.
 
 @pytest.mark.asyncio

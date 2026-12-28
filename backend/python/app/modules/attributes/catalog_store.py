@@ -419,7 +419,7 @@ class GenerationalCatalogStore:
     # ---- writes ------------------------------------------------------------------------------------------------
 
     async def save_scope(self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition], *,
-                         only_over: str | None = None) -> str:
+                         only_over: str | None = None, on_published: Callable[[str], None] | None = None) -> str:
         """Store the scope as a new generation and swap the pointer to it, then seal its v1 directory; a save whose
         definitions did not change on a sealed scope writes nothing but ``collect``'s deletes of generations past their
         grace. A definition whose key is over
@@ -429,7 +429,9 @@ class GenerationalCatalogStore:
         With ``only_over`` (from ``generation``, or the return of an earlier save), the save is made only while the
         pointer still names that generation (for ``NO_GENERATION``, while the scope still has none; that first save
         seals v1 as any first save does), checked in the same compare-and-set as the swap, and raises
-        ``CatalogScopeMoved`` otherwise."""
+        ``CatalogScopeMoved`` otherwise. ``on_published`` is called with the new generation as soon as the pointer names
+        it, before the seal and ``collect``: a caller that fences later writes on its own saves still learns a
+        generation it published when what follows the swap raises or is cancelled."""
         kept = self._admitted(org_id, scope, definitions)
         rows = sorted((definition_to_row(d) for d in kept), key=lambda r: str(r["key"]))
         if len({r["key"] for r in rows}) != len(rows):
@@ -499,6 +501,8 @@ class GenerationalCatalogStore:
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,
                           definitions=len(rows), pages=len(pages), attempt=attempt + 1)
+                if on_published is not None:
+                    on_published(gen)
                 break
             # Lost to another writer or to a collect's fence: this generation is never pointed at; collect takes it.
             await asyncio.sleep(0)

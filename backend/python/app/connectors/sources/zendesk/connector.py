@@ -966,6 +966,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
         self._ticket_values_unwritten = False
+        if self._ticket_fields_generation is None:
+            # The run-start read failed; the lease is still this run's, so the walk can read it before it may restrict.
+            await self._read_ticket_fields_generation()
         try:
             datasource = await self._get_fresh_datasource()
             fields, complete = await self._fetch_paginated_list_checked(

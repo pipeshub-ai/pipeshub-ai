@@ -248,9 +248,9 @@ sync rather than only when the record stage runs: a skipped pass leaves a field 
 of the records that hold its values. A stop cancels the run, and `CancelledError` passes every `except Exception`, so
 mark the pass settled only once `register` or `restrict_stored` came back, and restrict from the run's `finally` while
 it is not. Read the scope's generation when the run starts (`AttributeKit.scope_generation`) and pass it as
-`restrict_stored(only_over=...)`, or the generation the run's own later save returned: the scope is restricted only while
+`restrict_stored(only_over=...)`, or the generation the run's own later save published (`save_scope(on_published=...)`, called before the seal and `collect`, so a failure after the swap does not lose it): the scope is restricted only while
 it still names that generation, checked again in the swap's compare-and-set, so a run that lost its lease leaves a scope
-another run saved since as it is. With no generation read, do not restrict. Await the restriction in the `finally` through
+another run saved since as it is. If the run-start read failed, read it again when the pass starts, while the lease is still the run's; with none read, do not restrict. Await the restriction in the `finally` through
 `finish_despite_cancel` (`kit.py`): a store call may run in a worker thread a cancel does not stop, so it is drained,
 bounded by the store client's own timeout, before the run ends and its lease is released. A scope only v1 holds is
 restricted too, since readers fall back to it. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
