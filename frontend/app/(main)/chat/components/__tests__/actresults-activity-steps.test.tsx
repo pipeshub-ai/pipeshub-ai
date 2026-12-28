@@ -513,7 +513,8 @@ describe('WP115-FU-1: an engine run opened in the panel lists its own tool steps
     expect(api.get.mock.calls[0]![0]).toContain(`/runs/${RUN.runId}/timeline`);
     const names = screen.getAllByTestId('activity-tool-name').map((node) => node.textContent);
     expect(names[0]).toBe('E2Esaas · Lookup note');
-    expect(names[1]).toContain('Read a page');
+    // Held for approval, it has not run: its action is said as under way.
+    expect(names[1]).toContain('Reading a page');
     expect(document.body.textContent).not.toContain('mcp_e2esaas');
   });
 

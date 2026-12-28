@@ -12,6 +12,7 @@ import { setSlackUserLinkRepository } from '../../../../src/libs/repositories/sl
 import { SLACK_LINK_REQUIRED_MESSAGE } from '../../../../src/modules/enterprise_search/utils/scoped-request'
 import { InMemorySlackUserLinks } from '../../../support/slack/in-memory-slack-links'
 import { chatListScope, withCallerScope, withListScope } from '../helpers/list-scope'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -19,6 +20,8 @@ import { Project } from '../../../../src/modules/projects/schema/project.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { testAcl } from '../helpers/test-extensions'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { NotificationContainer } from '../../../../src/modules/notification/container/notification.container'
+import { CHAT_SECTION_CHANGED_EVENT } from '../../../../src/modules/enterprise_search/utils/chat-section-change'
 
 const chatList = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope)
 
@@ -53,7 +56,9 @@ async function call<T = Record<string, unknown>>(
   const res = new FakeSSEResponse()
   const next = sinon.stub()
   const req = withOwnerGrant({ headers: { authorization: 'Bearer token' }, params, query, body, user, context: { requestId: 'req-list' } })
-  await handler(req as never, res as never, next as never)
+  // As the auth middleware runs it: in the org of the signed-in user, whose ids arrive as strings.
+  const signedIn = user?.orgId ? { userId: String(user.userId), orgId: String(user.orgId) } : undefined
+  await asRequestUser(signedIn, () => handler(req as never, res as never, next as never))
   await settle()
   return { status: res.statusCode, body: res.jsonBody as T, error: next.firstCall?.args[0] as Outcome<T>['error'] }
 }
@@ -322,6 +327,36 @@ describe('es_controller listing and paging', () => {
       expect(changed.body).to.deep.include({ projectVisibility: 'project' })
       expect(store.session(session._id)?.projectVisibility).to.equal('project')
       expect(bump.calledOnce).to.equal(true)
+    })
+
+    it("tells the owner's open sidebars when the chat becomes readable by the project or private again, with ids only", async () => {
+      const { store } = fresh()
+      const projectId = oid()
+      const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, projectId, title: 'Secret plan' })
+      const params = { conversationId: String(session._id) }
+      sinon.stub(Project, 'findOne').returns({ lean: () => Promise.resolve(null) } as never)
+      const emitted: Array<{ room: string; event: string; data: unknown }> = []
+      sinon.stub(NotificationContainer, 'getNotificationService').returns({
+        emitToRoom: (room: string, event: string, data: unknown) => {
+          emitted.push({ room, event, data })
+          return true
+        },
+      } as never)
+      const setTo = (visibility: 'private' | 'project') =>
+        call(behindGuard(realGuards(), 'linkProject', controller.setConversationProjectVisibility as JsonHandler), {
+          params,
+          body: { visibility },
+        })
+      const told = { room: String(OWNER), event: CHAT_SECTION_CHANGED_EVENT, data: { conversationId: String(session._id), projectId: String(projectId) } }
+
+      expect((await setTo('project')).body).to.deep.include({ projectVisibility: 'project' })
+      expect(emitted).to.deep.equal([told])
+      // Unchanged: nothing moves, nobody is told.
+      expect((await setTo('project')).body).to.deep.include({ projectVisibility: 'project' })
+      expect(emitted).to.have.length(1)
+      expect((await setTo('private')).body).to.deep.include({ projectVisibility: 'private' })
+      expect(emitted).to.deep.equal([told, told])
+      expect(JSON.stringify(emitted)).to.not.include('Secret')
     })
   })
 

@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Dialog, Flex, IconButton, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Dialog, Flex, IconButton, Text, VisuallyHidden } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { formatPasteCount } from '../utils/paste-attachment';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const COPY_FEEDBACK_MS = 2000;
 
@@ -254,12 +255,12 @@ export function TextPreviewDialog({
           }}
         >
           {loading && (
-            <Flex align="center" justify="center" gap="2" style={{ padding: 'var(--space-7)' }}>
-              <Spinner size="2" />
-              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
-                {t('chat.attachments.loadingPreview', { defaultValue: 'Loading…' })}
-              </Text>
-            </Flex>
+            <ListSkeleton
+              variant="sidebar-row"
+              rowHeight={24}
+              count={10}
+              statusLabel={t('chat.attachments.loadingPreview', { defaultValue: 'Loading…' })}
+            />
           )}
 
           {!loading && error && (

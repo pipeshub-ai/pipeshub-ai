@@ -105,7 +105,7 @@ class TestDownloadLink:
             patch("app.services.record_content.TieredRecordAuthorizer.authorize", AsyncMock()),
             patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())),
         ):
-            ok, _ = await ArtifactManager(state).get_record_download_url("rec-deck")
+            ok = (await ArtifactManager(state).get_record_download_url("rec-deck")).success
 
         assert ok and ledger.records == {"rec-deck"}
 
@@ -124,7 +124,7 @@ class TestDownloadLink:
                 AsyncMock(side_effect=RecordAccessDeniedError("no")),
             ),
         ):
-            ok, _ = await ArtifactManager(state).get_record_download_url("rec-deck")
+            ok = (await ArtifactManager(state).get_record_download_url("rec-deck")).success
 
         assert not ok and ledger.records == set()
 
@@ -265,11 +265,12 @@ class TestArtifactRegistry:
         assert ledger.unrun == [("art-1", "conv-1", 3_000)]
 
     async def test_an_artifact_the_reader_may_not_open_is_not_named(self) -> None:
+        from app.services.artifact_registry.access import AccessDeniedError
         from app.services.artifact_registry.registry import ArtifactRegistryService
 
         registry = ArtifactRegistryService(MagicMock(), MagicMock())
         registry._access = MagicMock()
-        registry._access.authorize_version = AsyncMock(side_effect=PermissionError("no"))
+        registry._access.authorize_version = AsyncMock(side_effect=AccessDeniedError("no"))
         ledger = _Recording()
         with bind_ledger(ledger):
             assert await registry._authorized_record(MagicMock(), {"_key": "art-1"}) is None
@@ -288,15 +289,15 @@ class TestArtifactReadById:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=ConnectionError("graph down")) if fails else AsyncMock(return_value=artifact_doc)
-        registry = ArtifactRegistryService(graph, MagicMock())
+        blob = MagicMock(
+            get_record_stream_url=AsyncMock(return_value="https://app.example/file"),
+            get_document_version_history=AsyncMock(return_value=[]),
+        )
+        registry = ArtifactRegistryService(graph, blob)
         registry._access = MagicMock()
         registry._access.authorize_version = AsyncMock(
             return_value=({"externalRecordId": "blob-1", "version": 1, "orgId": "org-1"}, 1),
         )
-        # The file's owner, who is given the signed link.
-        registry._access.opens_every_version = AsyncMock(return_value=True)
-        registry._urls = MagicMock()
-        registry._urls.get_download_url = AsyncMock(return_value="https://files.example/signed")
         return registry
 
     @staticmethod
@@ -384,7 +385,7 @@ class TestCoMentions:
         monkeypatch.setattr(co_mentions, "resolve_frontend_url", AsyncMock(return_value=None))
         monkeypatch.setattr(
             co_mentions, "list_accessible_entity_records",
-            AsyncMock(return_value=EntityRecordPage(records=records, next_cursor=None)),
+            AsyncMock(return_value=EntityRecordPage(records=records, next_offset=None)),
         )
         monkeypatch.setattr(co_mentions, "record_line", lambda record, *_: f"- {record['_key']}")
         graph = MagicMock()

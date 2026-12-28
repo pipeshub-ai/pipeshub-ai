@@ -48,7 +48,8 @@ from app.services.base_client import (
     ServiceUnavailableError,
 )
 from app.services.extraction.client import ExtractionClientError
-from app.services.llm_gateway.gateway import current_pause_fields
+from app.services.llm_gateway.gateway import current_job_trace, current_pause_fields
+from app.services.llm_gateway.wire import refused_by_allowance
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
@@ -61,6 +62,21 @@ CLASSIFY_PROMPT_VERSION = 3
 #: The extra top-level key a classification output carries (additive: an older release parses the
 #: same JSON with ``SemanticMetadata`` and ignores it).
 RESOLUTION_SNAPSHOT_KEY = "resolutionSnapshot"
+
+
+def _paused_with_sends_used(classified: str) -> StageResult:
+    """The pause of a save that had a request (an embedding) refused before it left: the run has used the failed sends its
+    pause budget allows, so nothing more of it can be sent. The job waits for its next run like one whose model call was
+    refused the same way, with the run's own counts, and keeps the classification already paid for so that run only saves
+    it. Raised instead, the delivery was retried from the model call."""
+    trace = current_job_trace()
+    if trace is not None:
+        trace.note_unavailable(None, None, None)  # the sends were used: the pause carries the run's counts
+    paused = StageResult.paused_for(
+        None, "Classification save deferred: this job has used the sends its pause budget allows",
+        traced=current_pause_fields(),
+    )
+    return paused.model_copy(update={"output": classified})
 
 
 def classification_output(metadata: SemanticMetadata, snapshot: dict[str, Any] | None) -> str:
@@ -265,6 +281,9 @@ class ClassifyStage:
         except RecordBusy as exc:
             return StageResult(outcome=StageOutcome.RETRY, reason=str(exc))
         except EntityLookupStoreUnavailableError as exc:
+            if refused_by_allowance(exc):
+                # The names' embedding failed at the model provider and the lookup's second try was refused: no store is down.
+                return _paused_with_sends_used(classified)
             # The vector or graph store is down or timing out, not the document: wait with the stage's growing delay
             # and spend no attempt. Retried at once, every job ran the same slow searches against the failing store again.
             # The model call answered, so this outcome is not a send (failed requests before it are the worker's to commit
@@ -275,11 +294,18 @@ class ClassifyStage:
                 waited_for="vector or graph database", output=classified,
             )
         except EntityLookupUnavailableError as exc:
+            if is_budget_refusal(exc):
+                # The lookup embeds the names first, and the gateway refused that call for budget (``run_lookup`` raises
+                # this error from the refusal). A retry is refused the same way and spends an attempt: wait for the budget
+                # as below, keeping the classification already paid for.
+                return StageResult.paused_for_budget(output=classified)
             # Nothing is written yet; resolution runs again on the retry.
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")
         except StoredRecordMissing:
             return StageResult(outcome=StageOutcome.RETRY, reason="the stored record is not readable yet")
         except Exception as exc:
+            if refused_by_allowance(exc):
+                return _paused_with_sends_used(classified)
             if not is_budget_refusal(exc):
                 raise
             # Entity resolution called the model during the save and the gateway refused: wait for the budget, keeping the

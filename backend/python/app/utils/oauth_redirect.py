@@ -5,6 +5,8 @@ from urllib.parse import urlparse
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import DefaultEndpoints
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +24,10 @@ async def _read_configured_frontend_base_url(config_service: ConfigurationServic
             frontend_url = (endpoints.get("frontend") or {}).get("publicEndpoint")
             if frontend_url:
                 return frontend_url.rstrip("/")
+    except SecretUnavailable:
+        raise
     except Exception as e:
-        logger.debug(f"Could not resolve configured frontend endpoint: {e}")
+        logger.debug(f"Could not resolve configured frontend endpoint: {error_text(e)}")
     return None
 
 

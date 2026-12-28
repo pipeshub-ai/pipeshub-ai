@@ -38,7 +38,7 @@ from app.agents.mcp.models import MCPCamelModel
 from app.agents.mcp.service import credential_owner_id, is_personal
 from app.config.configuration_service import delete_config_or_raise
 from app.utils.env_utils import env_int
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from app.agents.mcp.models import MCPServerConfig, MCPToolInfo
@@ -204,7 +204,7 @@ async def read(
             if catalog is not None:
                 return CacheHit(catalog=catalog, pointer=pointer, owner_key=key)
     except Exception as e:
-        logger.warning(f"MCP tool cache: couldn't read the cached tools of {config.id}: {e}")
+        logger.warning(f"MCP tool cache: couldn't read the cached tools of {config.id}: {error_text(e)}")
     return None
 
 
@@ -300,7 +300,7 @@ async def write(
             await forget(config_service, instance_id=config.id, owner_key=PUBLIC_OWNER)
         return pointer
     except Exception as e:
-        logger.warning(f"MCP tool cache: couldn't save the tools of {config.id}: {e}")
+        logger.warning(f"MCP tool cache: couldn't save the tools of {config.id}: {error_text(e)}")
         return None
 
 
@@ -325,7 +325,7 @@ async def forget(config_service: "ConfigurationService", *, instance_id: str, ow
         if await config_service.get_config(path, default=None, use_cache=False, keep_in_cache=False) is not None:
             await config_service.delete_config(path)
     except Exception as e:
-        logger.warning(f"MCP tool cache: couldn't forget the cached tools of {instance_id}: {e}")
+        logger.warning(f"MCP tool cache: couldn't forget the cached tools of {instance_id}: {error_text(e)}")
 
 
 def _refused_path(instance: dict[str, Any], owner_id: str, auth: dict[str, Any]) -> str:
@@ -353,7 +353,7 @@ async def set_refused(
         return True
     try:
         # A store that answers False without raising is logged by set_config itself.
-        return await config_service.set_config(path, {"refused": True}, keep_in_cache=False, raise_on_error=True)
+        return await config_service.update_config(path, lambda _current: {"refused": True}, keep_in_cache=False)
     except Exception as e:
         # No error text: a store's can carry what it was writing.
         log_failure(

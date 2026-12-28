@@ -3,7 +3,10 @@ import {
   JournalEvent,
   PreparedJournalAppend,
 } from '../../../../modules/agent-harness/domain/journal';
-import { JournalStore } from '../../../../modules/agent-harness/ports/journal-store';
+import {
+  JournalStore,
+  RunReadOptions,
+} from '../../../../modules/agent-harness/ports/journal-store';
 import type { Tx } from '../../uow';
 import {
   decodeDoc,
@@ -45,7 +48,7 @@ export class PgJournalStore implements JournalStore<Tx> {
       stamps.set(batch.streamId, ts);
       const { rows } = await k.query<{ last_seq: string }>(
         `/* pipeshub:harness.stream_counter_allocate */ INSERT INTO harness.stream_counters AS c
-           (org_id, stream_id, last_seq, ts, region) VALUES ($1, $2, $3, $4, $5)
+           (org_id, stream_id, last_seq, ts, region, refs_indexed) VALUES ($1, $2, $3, $4, $5, true)
          ON CONFLICT (org_id, stream_id) DO UPDATE SET last_seq = c.last_seq + excluded.last_seq, ts = excluded.ts
          RETURNING last_seq::text`,
         [batch.orgId, batch.streamId, count, ts, rowRegion()],
@@ -139,12 +142,22 @@ export class PgJournalStore implements JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx>,
   ): Promise<JournalEvent[]> {
+    if (options?.types !== undefined)
+      return this.read(
+        orgId,
+        `/* pipeshub:harness.session_events_run_types */ SELECT doc FROM harness.session_events
+          WHERE org_id = $1 AND run_id = $2 AND seq > $3 AND doc->>'type' = ANY($5::text[]) ORDER BY seq LIMIT $4`,
+        [orgId, runId, afterSeq, limit, [...options.types]],
+        options.tx,
+      );
     return this.read(
       orgId,
       `/* pipeshub:harness.session_events_run */ SELECT doc FROM harness.session_events
         WHERE org_id = $1 AND run_id = $2 AND seq > $3 ORDER BY seq LIMIT $4`,
       [orgId, runId, afterSeq, limit],
+      options?.tx,
     );
   }
 
@@ -152,8 +165,9 @@ export class PgJournalStore implements JournalStore<Tx> {
     orgId: string,
     text: string,
     values: unknown[],
+    tx?: Tx,
   ): Promise<JournalEvent[]> {
-    return orgUnit(undefined, orgId, { write: false }, async (k) => {
+    return orgUnit(tx, orgId, { write: false }, async (k) => {
       const { rows } = await k.query<{ doc: unknown }>(text, values);
       return rows.map((row) =>
         toEvent(decodeDoc<SessionEventDocument>(row.doc)),

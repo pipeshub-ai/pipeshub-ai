@@ -22,10 +22,10 @@ from app.modules.transformers.vectorstore import (
     code_documents_for_record,
 )
 from app.services.vector_db.code_scope import (
-    BLOCK_TYPE_FIELD,
-    NON_CODE_BLOCK_TYPES,
+    CODE_UNIT_KINDS,
     summary_only_for_code,
 )
+from app.services.vector_db.const.const import UNIT_KIND_FIELD
 from app.services.vector_db.filters import build_filter_expression
 from app.services.vector_db.models import FieldCondition, FilterExpression, FilterMode
 from app.services.vector_db.pgvector.errors import PgVectorUnsupportedError
@@ -88,10 +88,18 @@ def _mirrored_points() -> list[dict]:
     ]
 
 
+def _legacy_points() -> list[dict]:
+    """Points written before ``blockType`` and ``unitKind`` were recorded: they carry neither."""
+    return [
+        {"virtualRecordId": "vr-legacy-text", "blockId": "old-text", "blockIndex": 0, "orgId": ORG, "isBlock": True, "isBlockGroup": False},
+        {"virtualRecordId": "vr-legacy-text", "blockId": "old-text-2", "blockIndex": 1, "orgId": ORG, "isBlock": True, "isBlockGroup": False},
+    ]
+
+
 def _all_points() -> list[dict]:
     other_org = {"virtualRecordId": OTHER_ORG_VRID, "blockId": f"{OTHER_ORG_VRID}_summary", "orgId": OTHER_ORG,
                  "isRecordSummary": True, "blockType": BlockType.RECORD_SUMMARY.value}
-    return [*_code_points(), *_text_points(), *_mirrored_points(), other_org]
+    return [*_code_points(), *_text_points(), *_mirrored_points(), *_legacy_points(), other_org]
 
 
 POINTS = _all_points()      # once: block ids are generated, and two searches must see the same points
@@ -101,6 +109,10 @@ def _kind(meta: dict) -> str:
     if meta["virtualRecordId"] != CODE_VRID:
         return "other"
     return "summary" if meta.get("blockType") == BlockType.RECORD_SUMMARY.value else "code-unit"
+
+
+def _is_legacy_text(meta: dict) -> bool:
+    return meta["virtualRecordId"] == "vr-legacy-text"
 
 
 def _filter(scope: str | None, *, vrids: list[str] | None = None) -> FilterExpression:
@@ -126,26 +138,26 @@ async def _search(scope: str | None, *, vrids: list[str] | None = None) -> list[
 
 def test_the_fixture_has_every_kind_of_code_point_the_indexer_writes() -> None:
     metas = _code_points()
-    kinds = {m.get("unitKind", "block" if "blockIndex" in m else "summary") for m in metas}
-    assert {"class", "residue", "block", "summary"} <= kinds
+    kinds = {m.get("unitKind", "summary") for m in metas}
+    assert {"class", "residue", "symbol", "summary"} <= kinds
     assert sum(1 for m in metas if _kind(m) == "code-unit") >= 4
 
 
-def test_only_the_summary_point_of_a_code_file_carries_a_block_type() -> None:
-    """The invariant the flag stands on: a code unit, class header or residue point has no ``blockType``; its summary point has one."""
+def test_every_unit_point_of_a_code_file_carries_a_unit_kind_and_nothing_else_does() -> None:
+    """The invariant the flag stands on: a symbol, class header or residue point has a ``unitKind``; the summary point and every other
+    record's point (whatever its ``blockType``, or none) have none."""
     for meta in _code_points():
         if _kind(meta) == "summary":
-            assert meta["blockType"] in NON_CODE_BLOCK_TYPES
+            assert "unitKind" not in meta
         else:
-            assert "blockType" not in meta, meta
-    for meta in [*_text_points(), *_mirrored_points()]:
-        assert meta["blockType"] in NON_CODE_BLOCK_TYPES, meta
+            assert meta["unitKind"] in CODE_UNIT_KINDS, meta
+    assert {m["unitKind"] for m in _code_points() if _kind(m) == "code-unit"} == set(CODE_UNIT_KINDS)
+    for meta in [*_text_points(), *_mirrored_points(), *_legacy_points()]:
+        assert "unitKind" not in meta, meta
 
 
-def test_the_allowed_block_types_are_every_one_but_code() -> None:
-    assert BlockType.CODE.value not in NON_CODE_BLOCK_TYPES
-    assert {b.value for b in BlockType if b is not BlockType.CODE} <= set(NON_CODE_BLOCK_TYPES)
-    assert {"sql_table", "sql_view", "record_summary"} <= set(NON_CODE_BLOCK_TYPES)
+def test_the_unit_kinds_are_the_ones_the_indexer_writes() -> None:
+    assert set(CODE_UNIT_KINDS) == {"symbol", "class", "residue"}
 
 
 @pytest.mark.parametrize("scope", [None, "units"])
@@ -154,13 +166,13 @@ def test_the_default_scope_returns_the_same_filter_object(scope: str | None) -> 
     assert summary_only_for_code(expr, scope) is expr
 
 
-def test_summary_adds_one_must_condition_and_leaves_the_rest() -> None:
+def test_summary_adds_one_must_not_condition_and_leaves_the_rest() -> None:
     expr = _filter(None, vrids=["a", "b"])
     narrowed = summary_only_for_code(expr, "summary")
-    assert narrowed is not expr and len(expr.must) == len(narrowed.must) - 1     # the input is not mutated
-    assert narrowed.must[:-1] == expr.must
-    assert narrowed.must[-1] == FieldCondition(BLOCK_TYPE_FIELD, values=list(NON_CODE_BLOCK_TYPES))
-    assert dataclasses.replace(narrowed, must=expr.must) == expr
+    assert narrowed is not expr and expr.must_not == []     # the input is not mutated
+    assert narrowed.must == expr.must
+    assert narrowed.must_not == [FieldCondition(UNIT_KIND_FIELD, values=list(CODE_UNIT_KINDS))]
+    assert dataclasses.replace(narrowed, must_not=[]) == expr
 
 
 def test_another_scope_is_refused() -> None:
@@ -178,6 +190,7 @@ async def test_units_returns_every_point_of_the_org() -> None:
 async def test_summary_returns_the_code_summary_and_every_non_code_point_and_no_code_unit() -> None:
     default, summary_only = await _search("units"), await _search("summary")
     assert [m for m in summary_only if _kind(m) == "code-unit"] == []
+    assert sum(1 for m in summary_only if _is_legacy_text(m)) == 2      # a point with no blockType and no unitKind is kept
     by_block = lambda ms: sorted((m["virtualRecordId"], m["blockId"]) for m in ms)      # noqa: E731
     assert by_block(m for m in summary_only if _kind(m) == "summary") == by_block(m for m in default if _kind(m) == "summary") != []
     assert by_block(m for m in summary_only if _kind(m) == "other") == by_block(m for m in default if _kind(m) == "other")
@@ -200,17 +213,18 @@ async def test_summary_only_ever_narrows_and_never_leaves_the_org_or_the_record_
 
 # --- pgvector ---------------------------------------------------------------------------------------------------------------------
 
-def test_pgvector_search_accepts_the_condition_and_compiles_it_to_a_primary_key_probe() -> None:
+def test_pgvector_search_accepts_the_exclusion_and_compiles_it_to_a_primary_key_probe_a_missing_value_does_not_trip() -> None:
     expr = summary_only_for_code(
         FilterExpression(must=[FieldCondition("metadata.orgId", ORG), FieldCondition("metadata.virtualRecordId", values=["r1"])],
                          should=[FieldCondition("connectorIds", values=["c1"])]), "summary")
     scope = scope_of(expr)
     assert scope.must_vrids == ["r1"] and scope.apps == ["c1"]
-    assert scope.extra is not None and scope.extra.must == [expr.must[-1]]
+    assert scope.extra is not None and scope.extra.must_not == expr.must_not and scope.extra.must == []
     sql, params = scope.extra_sql(first_param=13)
-    assert sql == (" AND ((EXISTS (SELECT 1 FROM retrieval.point_text px WHERE px.org_id = $1 AND px.point_sk = p.point_sk "
-                   "AND px.payload #>> $13::text[] = ANY($14::text[]))))")
-    assert params == [["metadata", "blockType"], list(NON_CODE_BLOCK_TYPES)]
+    # NOT over a boolean that is never NULL (an EXISTS) and is coalesced anyway: a point with no ``unitKind`` is kept, not dropped as NULL is
+    assert sql == (" AND (NOT coalesce((EXISTS (SELECT 1 FROM retrieval.point_text px WHERE px.org_id = $1 AND px.point_sk = p.point_sk "
+                   "AND px.payload #>> $13::text[] = ANY($14::text[]))), false))")
+    assert params == [["metadata", "unitKind"], list(CODE_UNIT_KINDS)]
     # no join: the search statements read ``points`` alone
     assert compile_filter(scope.extra, first_param=13).needs_text is False
 
@@ -225,17 +239,17 @@ def test_pgvector_search_still_refuses_other_payload_keys() -> None:
     expr = FilterExpression(must=[FieldCondition("metadata.orgId", ORG), FieldCondition("metadata.isBlock", True)])
     with pytest.raises(PgVectorUnsupportedError):
         scope_of(expr)
-    with pytest.raises(PgVectorUnsupportedError):                         # a probed key under must_not or SHOULD is not a narrowing
-        scope_of(FilterExpression(must=[FieldCondition("metadata.orgId", ORG)], must_not=[FieldCondition(BLOCK_TYPE_FIELD, "code")]))
-    with pytest.raises(PgVectorUnsupportedError):
-        scope_of(FilterExpression(must=[FieldCondition("metadata.orgId", ORG)], should=[FieldCondition(BLOCK_TYPE_FIELD, "text")]))
+    with pytest.raises(PgVectorUnsupportedError):                         # an unprobed payload key under must_not
+        scope_of(FilterExpression(must=[FieldCondition("metadata.orgId", ORG)], must_not=[FieldCondition("metadata.isBlock", True)]))
+    with pytest.raises(PgVectorUnsupportedError):                         # a probed key under SHOULD is not a narrowing
+        scope_of(FilterExpression(must=[FieldCondition("metadata.orgId", ORG)], should=[FieldCondition(UNIT_KIND_FIELD, "symbol")]))
 
 
 def test_pgvector_scope_cache_key_differs_with_the_condition() -> None:
     assert Scope().key() != Scope(extra=summary_only_for_code(FilterExpression(), "summary")).key()
 
 
-# Redis: a search may only filter on a field its index holds, so ``metadata.blockType`` is one of the payload indexes -------------
+# Redis: a search may only filter on a field its index holds, so ``metadata.unitKind`` is one of the payload indexes -------------
 
 def _redis_info(*names: str) -> list:
     attributes = [[b"identifier", n.encode(), b"attribute", n.encode(), b"type", b"TAG"] for n in names]
@@ -258,10 +272,10 @@ def _summary_query() -> str:
     return filter_expression_to_redis_query(summary_only_for_code(FilterExpression(must=[FieldCondition("metadata.orgId", ORG)]), "summary"))
 
 
-def test_block_type_is_a_payload_keyword_index() -> None:
+def test_unit_kind_is_a_payload_keyword_index() -> None:
     from app.services.vector_db.const.const import PAYLOAD_KEYWORD_INDEXES
 
-    assert (BLOCK_TYPE_FIELD, {"type": "keyword"}) in PAYLOAD_KEYWORD_INDEXES
+    assert (UNIT_KIND_FIELD, {"type": "keyword"}) in PAYLOAD_KEYWORD_INDEXES
 
 
 async def test_redis_accepts_the_summary_condition_on_an_index_made_from_the_payload_indexes() -> None:
@@ -275,7 +289,7 @@ async def test_redis_still_refuses_the_summary_condition_on_an_index_that_lacks_
     from app.services.vector_db.const.const import PAYLOAD_KEYWORD_INDEXES
     from app.services.vector_db.redis.errors import FilterFieldNotIndexed
 
-    old = [f.replace(".", "_") for f, _ in PAYLOAD_KEYWORD_INDEXES if f != BLOCK_TYPE_FIELD]
+    old = [f.replace(".", "_") for f, _ in PAYLOAD_KEYWORD_INDEXES if f != UNIT_KIND_FIELD]
     with pytest.raises(FilterFieldNotIndexed):
         await _redis_service(*old)._require_indexed("c_idx", _summary_query())
 

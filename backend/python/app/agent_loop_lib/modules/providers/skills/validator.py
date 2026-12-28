@@ -101,7 +101,7 @@ class SkillValidator:
             raise SkillFormatError("SKILL.md frontmatter requires a non-empty 'name'")
         if len(name) > MAX_NAME_LENGTH:
             raise SkillFormatError(f"Skill name {name!r} exceeds the {MAX_NAME_LENGTH}-character limit")
-        if not _NAME_RE.match(name):
+        if not _NAME_RE.fullmatch(name):
             raise SkillFormatError(
                 f"Skill name {name!r} must be lowercase alphanumeric with single hyphens "
                 "only (no leading/trailing/consecutive hyphens)"
@@ -119,7 +119,7 @@ class SkillValidator:
     def validate_category(self, category: str | None) -> None:
         if category is None:
             return
-        if len(category) > MAX_CATEGORY_LENGTH or not _CATEGORY_RE.match(category):
+        if len(category) > MAX_CATEGORY_LENGTH or not _CATEGORY_RE.fullmatch(category):
             raise SkillFormatError(
                 f"Category {category!r} must be lowercase alphanumeric with single hyphens only "
                 f"(max {MAX_CATEGORY_LENGTH} chars)"

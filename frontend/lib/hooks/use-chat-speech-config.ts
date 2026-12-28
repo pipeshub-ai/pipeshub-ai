@@ -4,6 +4,7 @@ import useSWR from 'swr';
 
 import { apiClient } from '@/lib/api';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
+import { usePageSettled } from '@/lib/utils/page-opening';
 
 interface SpeechCapabilitySummary {
   provider: string;
@@ -44,6 +45,11 @@ export interface ChatSpeechConfig {
   isLoading: boolean;
   /** Error from the capabilities endpoint, if any. */
   error: unknown;
+  /**
+   * True when the check failed and nothing is known: neither "configured" nor
+   * "not configured". The check is asked again by itself (CHECK_RETRY).
+   */
+  checkFailed: boolean;
 }
 
 const CAPABILITIES_ENDPOINT = '/api/v1/chat/speech/capabilities';
@@ -61,19 +67,36 @@ async function silentCapabilitiesFetcher(): Promise<SpeechCapabilitiesResponse> 
 // Under the model-config namespace: adding or removing a TTS/STT model refreshes it.
 const CAPABILITIES_KEY = [SWR_NS.aiModelConfig, 'speech'] as const;
 
+// A failed check is asked again a few times, further apart each time (SWR's backoff on
+// errorRetryInterval), while the tab is visible. Without it the session kept the failure:
+// sessionStable does not retry, so one 503 at sign-in left voice input off until a reload.
+// A 401 is still not retried (the root SWRConfig's rule: apiClient owns sign-out).
+const CHECK_RETRY = {
+  shouldRetryOnError: (error: unknown) => (error as { statusCode?: number } | null)?.statusCode !== 401,
+  errorRetryCount: 4,
+  errorRetryInterval: 10_000,
+} as const;
+
 /**
  * Fetches the server's configured TTS/STT providers so the chat UI can pick
  * between server-backed and browser speech APIs.
  *
- * A failed fetch (network / auth / backend down) is treated as "unconfigured"
- * so the UX always falls back to the browser's Web Speech API rather than
- * breaking the mic / speaker button.
+ * A failed fetch (network / auth / backend down) leaves `hasStt` and `hasTts`
+ * false, so the UX falls back to the browser's Web Speech API rather than
+ * breaking the mic / speaker button. It is not the same as "unconfigured":
+ * `checkFailed` says the answer is unknown, for the UI that must not then tell
+ * the user to configure a model.
+ *
+ * It only picks what plays or listens once a button is pressed, so a page that
+ * opens asks once it has settled. `shown`: a button looks different until it is
+ * known (a browser that cannot listen by itself), so it is asked at once.
  */
-export function useChatSpeechConfig(): ChatSpeechConfig {
+export function useChatSpeechConfig({ shown = false }: { shown?: boolean } = {}): ChatSpeechConfig {
+  const settled = usePageSettled();
   const { data, error, isLoading } = useSWR<SpeechCapabilitiesResponse>(
-    CAPABILITIES_KEY,
+    shown || settled ? CAPABILITIES_KEY : null,
     silentCapabilitiesFetcher,
-    SWR_POLICY.sessionStable,
+    { ...SWR_POLICY.sessionStable, ...CHECK_RETRY },
   );
 
   const tts = data?.tts ?? null;
@@ -86,5 +109,6 @@ export function useChatSpeechConfig(): ChatSpeechConfig {
     stt,
     isLoading,
     error,
+    checkFailed: Boolean(error) && data === undefined,
   };
 }

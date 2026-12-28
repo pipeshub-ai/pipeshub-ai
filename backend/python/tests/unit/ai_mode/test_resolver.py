@@ -584,8 +584,8 @@ class CachingConfig(FakeConfig):
         return document
 
     def cached_at(self, key: str) -> float | None:
-        assert key == AI_MODELS
-        return self.fetched[0] if self.fetched is not None else None
+        # The one document under whatever prefix the build reads it; nothing else is cached.
+        return self.fetched[0] if key.endswith(AI_MODELS) and self.fetched is not None else None
 
 
 async def test_a_cloud_reading_expires_with_the_document_it_came_from(clock: Clock) -> None:
@@ -602,6 +602,25 @@ async def test_a_cloud_reading_expires_with_the_document_it_came_from(clock: Clo
     assert modes.last_private(ORG) is None
     assert (await modes.resolve(ORG)).private
     assert modes.last_private(ORG) is True
+
+
+async def test_the_age_kept_is_the_one_the_edition_reports_for_the_org_resolved(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A build that keeps a document per org knows the age of the one it read for this org, not of another's."""
+    from app import edition_services
+
+    config = CachingConfig(clock, doc("cloud"), feed_live=False)
+    modes = resolver(config, clock)
+    start = clock.now
+    ages = AsyncMock(return_value=start - 4)
+    monkeypatch.setattr(edition_services, "effective_ai_models_cached_at", ages)
+
+    assert not (await modes.resolve("org-2")).private
+
+    ages.assert_awaited_once_with(config, "org-2")
+    clock.now = start + 1.5
+    assert modes.last_private("org-2") is None
 
 
 async def test_a_reading_of_unknown_age_is_read_again_before_a_blocking_send(clock: Clock) -> None:

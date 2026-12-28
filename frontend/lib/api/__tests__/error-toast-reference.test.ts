@@ -4,15 +4,17 @@ import deDE from '@/lib/i18n/locales/de-DE.json';
 import { ErrorType, type ProcessedError } from '../api-error';
 
 const errorToast = vi.fn(() => 'toast-1');
+const renewToast = vi.fn();
 const openToasts: Array<{ id: string; isExiting: boolean }> = [];
 
 vi.mock('@/lib/store/toast-store', () => ({
-  toast: { error: (...args: unknown[]) => errorToast(...args) },
+  toast: { error: (...args: unknown[]) => errorToast(...args), renew: (...args: unknown[]) => renewToast(...args) },
   useToastStore: { getState: () => ({ toasts: openToasts }) },
   isToastActive: (id: string) => openToasts.some((t) => t.id === id && !t.isExiting),
 }));
 
 import { asSentence, showErrorToast } from '../error-toast';
+import { claimStoredSettingsError, registerStoredSettingsSurface } from '../stored-settings-error';
 
 beforeEach(() => {
   errorToast.mockClear();
@@ -79,10 +81,56 @@ describe('the toast title', () => {
     expect(errorToast.mock.calls[0][0]).toBe('Server error');
   });
 
+  it.each([
+    'unreachable', 'timeout', 'refused', 'error', 'auth_expired', 'dcr_failed', 'sign_in_address_invalid', 'pkce_unsupported',
+  ])('names the connected service for a 400 whose reason is %s', (reasonCode) => {
+    showErrorToast(serverError({ type: ErrorType.VALIDATION_ERROR, statusCode: 400, requestId: 'ref-5', reasonCode }));
+
+    expect(errorToast.mock.calls[0][0]).toBe('Problem with a connected service');
+  });
+
+  it.each([undefined, 'NAME_TAKEN'])('calls any other 400 an invalid request (reason %s)', (reasonCode) => {
+    showErrorToast(serverError({ type: ErrorType.VALIDATION_ERROR, statusCode: 400, reasonCode }));
+
+    expect(errorToast.mock.calls[0][0]).toBe('Invalid request');
+  });
+
   it('asks for a retry when the server is busy', () => {
     showErrorToast(serverError({ statusCode: 503 }));
 
     expect(errorToast.mock.calls[0][0]).toBe('The server is busy');
+  });
+
+  it('does not ask for a retry when stored settings cannot be read (it never helps)', () => {
+    vi.useFakeTimers();
+    showErrorToast(serverError({ statusCode: 503, details: { error: { code: 'CONFIG_UNREADABLE' } } }));
+    vi.runAllTimers();
+    vi.useRealTimers();
+
+    expect(errorToast.mock.calls[0][0]).toBe("Stored settings can't be read");
+  });
+
+  it('says nothing when the screen claimed the error to show it in place, so the error is not said twice', async () => {
+    const error = serverError({ statusCode: 503, details: { error: { code: 'CONFIG_UNREADABLE' } } });
+    showErrorToast(error);
+    // The caller's catch runs before the deferred toast does.
+    await Promise.resolve();
+    expect(claimStoredSettingsError(error)).toBe('unreadable');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it('says nothing while a screen that shows every such error in place is mounted, and toasts again after', async () => {
+    const unregister = registerStoredSettingsSurface();
+    showErrorToast(serverError({ statusCode: 409, details: { error: { code: 'CONFIG_CONFLICT' } } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errorToast).not.toHaveBeenCalled();
+
+    unregister();
+    showErrorToast(serverError({ statusCode: 503, details: { error: { code: 'CONFIG_UNREADABLE' } } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errorToast).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -127,6 +175,7 @@ describe('an error toast that is already open', () => {
     showErrorToast(smtpFailure('ref-d'));
 
     expect(errorToast).toHaveBeenCalledTimes(1);
+    expect(renewToast).toHaveBeenCalledWith('smtp-1', { description: expect.stringContaining('ref-d') });
   });
 });
 

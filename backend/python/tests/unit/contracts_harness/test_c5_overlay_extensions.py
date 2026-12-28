@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from .support import CONTRACTS, CONTROL_PLANE, REPO, generator
+from .support import CODEGEN_TIMEOUT_S, CONTRACTS, CONTROL_PLANE, REPO, generator
 from .test_c5_codegen_drift import _skip_or_fail, _ts_unavailable
 
 if TYPE_CHECKING:
@@ -107,6 +107,7 @@ def test_an_overlay_adds_dimension_rows_and_refuses_a_repeated_one(tmp_path: Pat
 
 
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
+@pytest.mark.timeout(CODEGEN_TIMEOUT_S)
 def test_python_models_accept_what_an_extension_adds(tmp_path: Path) -> None:
     overlay = tmp_path / "overlay"
     rules_id = "https://schemas.example.test/overlay/core/policy/edition-rules.schema.json"
@@ -271,6 +272,7 @@ def test_an_overlay_adds_error_codes_and_refuses_a_repeated_one(tmp_path: Path) 
 
 
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
+@pytest.mark.timeout(CODEGEN_TIMEOUT_S)
 def test_python_catalog_holds_an_overlay_event(tmp_path: Path) -> None:
     overlay = tmp_path / "overlay"
     _edition_event(overlay)

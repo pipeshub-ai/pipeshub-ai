@@ -45,7 +45,8 @@ function world(options: { allowed?: Array<'in_app' | 'email' | 'slack'>; failing
       },
     },
     channels: { notifyChannels: async () => options.allowed ?? ['in_app', 'email', 'slack'] },
-    titles: { titles: async (_org, ids) => new Map(ids.map((id) => [id, `Title of ${id}`])) },
+    // Read as the run's person may read it: someone added "From now on" isn't named a title made from earlier turns.
+    titles: { titles: async (_org, ids, viewerId) => new Map(ids.map((id) => [id, viewerId === 'late' ? '' : `Title of ${id}`])) },
     noticed: (_org, userId) => recounted.push(userId),
     now: () => NOW,
   });
@@ -70,6 +71,12 @@ describe('G2 finished-run notices (ADR-INBOX-01 §Finished runs)', () => {
       },
     ]);
     expect(recounted).to.deep.equal(['ana']);
+  });
+
+  it('IBX-N1b: the chat is named as the run\'s person may read its title (BUG-H1)', async () => {
+    const { service, told } = world();
+    await service.runEnded(run({ actorId: 'late' }));
+    expect(told[0]).to.deep.include({ userId: 'late', chatTitle: '' });
   });
 
   it('IBX-N2: a run that fails says it could not finish; an agent chat names its agent', async () => {

@@ -278,6 +278,8 @@ def _outage_types() -> tuple[type[BaseException], ...]:
     """Errors that only say a model provider or one of PipesHub's own stores could not serve: never what a file holds."""
     from neo4j.exceptions import (
         ConnectionAcquisitionTimeoutError,
+        ForbiddenOnReadOnlyDatabase,
+        NotALeader,
         ServiceUnavailable,
         SessionExpired,
     )
@@ -293,6 +295,7 @@ def _outage_types() -> tuple[type[BaseException], ...]:
         LLMUnavailableError,
         StorageLookupUnavailableError, TransientStorageError,
         GraphUnavailableError, Neo4jUnavailableError, ServiceUnavailable, SessionExpired, ConnectionAcquisitionTimeoutError,
+        NotALeader, ForbiddenOnReadOnlyDatabase,  # a leader election: the statement was refused before it ran
         ConnectionLost, PoolTimeout, CommitOutcomeUnknown,
     )
 
@@ -444,7 +447,9 @@ class MessageErrorClassifier:
             from app.services.parsing.client import ParsingClientError
             from app.services.parsing.interface import ParseErrorCode
 
-            for chain_exc in chain:
+            # The wall that ended the waiting wraps the refusal it ended on: that record is failed, not waited for again.
+            walled = any(isinstance(link, ProviderRateLimitedTooLongError) for link in chain)
+            for chain_exc in () if walled else chain:
                 if isinstance(chain_exc, ParsingClientError):
                     if chain_exc.code == ParseErrorCode.PARSE_BACKPRESSURE:
                         return MessageErrorType.TRANSIENT

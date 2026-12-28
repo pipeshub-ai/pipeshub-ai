@@ -10,9 +10,9 @@ from app.core import org_context
 from app.modules.retrieval.filter_schema import validate_request_filters
 from app.modules.retrieval.retrieval_service import _graph_filters
 from tests.unit.services.graph_db.test_accessible_records_provider_routing import (
-    APP_LEVEL_CONNECTOR,
     KB_APP,
     ORG,
+    RECORD_LEVEL_CONNECTOR,
     USER,
     RecordingCache,
     _provider,
@@ -40,11 +40,11 @@ def test_other_keys_are_kept_beside_them() -> None:
 
 async def test_a_people_and_types_request_still_reads_the_cache() -> None:
     cache = RecordingCache()
-    provider = _provider(cache, apps=[APP_LEVEL_CONNECTOR, KB_APP])
+    # App-level connectors are always read live, so only a connector that uses the cache can show it was not skipped.
+    provider = _provider(cache, apps=[RECORD_LEVEL_CONNECTOR, KB_APP])
 
     with org_context.for_org(ORG, job="test"):
         await provider.get_accessible_virtual_record_ids(USER, ORG, filters=_graph_filters(_people_and_types()))
 
-    assert cache.routes, "a request with only people skipped the accessible-records cache"
-    provider._get_virtual_ids_for_connector.assert_not_called()
+    assert ("cusr", "conn-rec") in cache.routes, "a request with only people skipped the accessible-records cache"
     assert EMAIL not in repr(provider.logger.mock_calls).lower()

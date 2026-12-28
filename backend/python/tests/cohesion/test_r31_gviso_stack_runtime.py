@@ -30,18 +30,21 @@ def _function(path: Path, name: str) -> str:
     return text[start : text.index("\n}\n", start) + 3]
 
 
-def _runtime_env(runtime: str | None, *, runtimes: str = '{"runc":{},"runsc":{}}', **env: str) -> subprocess.CompletedProcess[str]:
+def _runtime_env(
+    runtime: str | None, *, runtimes: str = '{"runc":{},"runsc":{}}', path_dir: Path | None = None, **env: str
+) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory() as bin_dir:
         fake = Path(bin_dir) / "docker"
         fake.write_text(f"#!/bin/sh\necho '{runtimes}'\n", encoding="utf-8")
         fake.chmod(0o755)
         script = "\n".join(
             ("set -euo pipefail", 'die() { echo "$*" >&2; exit 1; }', "TEST_TRUST_MOUNT=/run/pipeshub/test-trust",
-             _function(RUN_SH, "sandbox_runtime_env"), _function(RUN_SH, "acp_profiles_env"), "sandbox_runtime_env")
+             _function(RUN_SH, "sandbox_runtime_env"), _function(RUN_SH, "acp_profiles_env"),
+             _function(RUN_SH, "daemon_runsc_release"), "sandbox_runtime_env")
         )
         return subprocess.run(
             ["bash", "-c", script],
-            env={"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", **({"E2E_SANDBOX_RUNTIME": runtime} if runtime else {}),
+            env={"PATH": ":".join((*([str(path_dir)] if path_dir else []), bin_dir, os.environ.get("PATH", ""))), **({"E2E_SANDBOX_RUNTIME": runtime} if runtime else {}),
                  **env},
             capture_output=True,
             text=True,
@@ -57,13 +60,13 @@ SIGNED = ["E2E_ACP_PROFILES=signed", "E2E_ACP_PROFILES_UNSIGNED=false", "E2E_TES
 @pytest.mark.parametrize(
     ("runtime", "env", "lines"),
     [
-        (None, {}, ["E2E_SANDBOX_RUNTIME=auto", "E2E_ENGINES_WITHOUT_GVISOR=true", "E2E_WITHHOLD_RUNTIMES=", *UNSIGNED]),
+        (None, {}, ["E2E_SANDBOX_RUNTIME=auto", "E2E_ENGINES_WITHOUT_GVISOR=true", "E2E_WITHHOLD_RUNTIMES=", "E2E_RUNSC_RELEASE=", *UNSIGNED]),
         ("auto", {"E2E_ENGINES_WITHOUT_GVISOR": "false"},
-         ["E2E_SANDBOX_RUNTIME=auto", "E2E_ENGINES_WITHOUT_GVISOR=false", "E2E_WITHHOLD_RUNTIMES=", *UNSIGNED]),
-        ("runsc", {}, ["E2E_SANDBOX_RUNTIME=runsc", "E2E_ENGINES_WITHOUT_GVISOR=false", "E2E_WITHHOLD_RUNTIMES=", *SIGNED]),
+         ["E2E_SANDBOX_RUNTIME=auto", "E2E_ENGINES_WITHOUT_GVISOR=false", "E2E_WITHHOLD_RUNTIMES=", "E2E_RUNSC_RELEASE=", *UNSIGNED]),
+        ("runsc", {}, ["E2E_SANDBOX_RUNTIME=runsc", "E2E_ENGINES_WITHOUT_GVISOR=false", "E2E_WITHHOLD_RUNTIMES=", "E2E_RUNSC_RELEASE=", *SIGNED]),
         # runc ignores a caller's override value: below gVisor the override is what lets engines run at all.
         ("runc", {"E2E_ENGINES_WITHOUT_GVISOR": "false"},
-         ["E2E_SANDBOX_RUNTIME=runc", "E2E_ENGINES_WITHOUT_GVISOR=true", "E2E_WITHHOLD_RUNTIMES=runsc", *UNSIGNED]),
+         ["E2E_SANDBOX_RUNTIME=runc", "E2E_ENGINES_WITHOUT_GVISOR=true", "E2E_WITHHOLD_RUNTIMES=runsc", "E2E_RUNSC_RELEASE=", *UNSIGNED]),
     ],
 )
 def test_gvs7_each_runtime_writes_its_floor_into_the_stack_env(
@@ -72,6 +75,33 @@ def test_gvs7_each_runtime_writes_its_floor_into_the_stack_env(
     done = _runtime_env(runtime, **env)
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == lines
+
+
+def test_gvs7_the_stack_records_the_daemons_runsc_release_for_the_engine_floor(tmp_path: Path) -> None:
+    """Docker does not report a runtime's version: the stack reads the registered runsc as install.sh does, and the
+    broker repeats it, so a runsc lane on a gVisor of a refused release refuses engines as an install would."""
+    runsc = tmp_path / "runsc"
+    runsc.write_text('#!/bin/sh\necho "runsc version release-20261130.0"\necho "spec: 1.1.0"\n', encoding="utf-8")
+    runsc.chmod(0o755)
+    done = _runtime_env("runsc", runtimes=f'{{"runc":{{}},"runsc":{{"path":"{runsc}","runtimeArgs":[]}}}}')
+    assert done.returncode == 0, done.stderr
+    assert "E2E_RUNSC_RELEASE=20261130.0" in done.stdout.splitlines()
+    broker = compose_services(E2E_COMPOSE)["sandbox-broker"]["environment"]
+    assert broker["SANDBOX_RUNSC_RELEASE"] == "${E2E_RUNSC_RELEASE:-}"
+    assert compose_services(BASE_COMPOSE)["sandbox-broker"]["environment"]["SANDBOX_RUNSC_RELEASE"] == "${SANDBOX_RUNSC_RELEASE:-}"
+
+
+def test_gvs7_a_runsc_registered_by_name_is_found_on_path(tmp_path: Path) -> None:
+    """Docker takes a runtime's path as an executable name too: the stack reads that runsc's release from PATH."""
+    runsc = tmp_path / "runsc"
+    runsc.write_text('#!/bin/sh\necho "runsc version release-20261130.0"\n', encoding="utf-8")
+    runsc.chmod(0o755)
+    done = _runtime_env("runsc", runtimes='{"runc":{},"runsc":{"path":"runsc","runtimeArgs":[]}}', path_dir=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "E2E_RUNSC_RELEASE=20261130.0" in done.stdout.splitlines()
+    missing = _runtime_env("runsc", runtimes='{"runc":{},"runsc":{"path":"no-such-runsc","runtimeArgs":[]}}')
+    assert missing.returncode == 0, missing.stderr
+    assert "E2E_RUNSC_RELEASE=" in missing.stdout.splitlines()
 
 
 def test_gvs7_runsc_on_a_daemon_without_it_stops_before_a_stack_comes_up() -> None:

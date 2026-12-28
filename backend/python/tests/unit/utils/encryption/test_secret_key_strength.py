@@ -15,6 +15,7 @@ import pytest
 from app.utils.encryption.encryption_service import EncryptionService
 from app.utils.encryption.secret_key_ring import (
     SecretKeyRingError,
+    embedding_server_key,
     hashed_secret,
     platform_cipher_key,
     secret_key_ring,
@@ -58,6 +59,12 @@ def test_platform_cipher_key_vector() -> None:
     # The same vector as Node's secret-key-strength.test.ts: both languages derive alike.
     assert platform_cipher_key(STRONG) == "3f9d988e2f25dc0fedd5e25858e5a67fbd3f6b2a3f77501607406e48fa940cec"
     assert platform_cipher_key(STRONG) != hashed_secret(STRONG)
+
+
+def test_embedding_server_key_vector() -> None:
+    # The same vector as Node's secret-key-strength.test.ts: the server checks the key Node sends.
+    assert embedding_server_key(STRONG) == "5d825b28262544bebcdd96fb687c1b23e1ddc19b31ef330661784873d050a68c"
+    assert embedding_server_key(STRONG) != platform_cipher_key(STRONG)
 
 
 def test_cipher_ring_order_and_rolling_upgrade_switch() -> None:

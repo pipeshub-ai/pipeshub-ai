@@ -34,6 +34,8 @@ interface SendMailParams {
   deliverAsync?: boolean;
   /** Fills `templateData.link` with a set-password link, minted at send time. */
   passwordResetLinkFor?: PasswordResetLinkTarget;
+  /** Queued only: an org without SMTP skips the mail quietly instead of reporting a failed send. */
+  ifSmtpConfigured?: boolean;
 }
 
 const SEND_MAIL_TIMEOUT_MS = 30_000;
@@ -87,6 +89,7 @@ export class MailService {
     ccEmails,
     deliverAsync,
     passwordResetLinkFor,
+    ifSmtpConfigured,
   }: SendMailParams): Promise<SendMailResponse> {
     try {
       this.logger.debug('sending mail ...');
@@ -123,7 +126,12 @@ export class MailService {
         await this.mailProducer.publishEvent({
           eventType: MailEventType.SendMailEvent,
           timestamp: Date.now(),
-          payload: { mail: data, orgId: initiator.orgId, passwordResetLinkFor },
+          payload: {
+            mail: data,
+            orgId: initiator.orgId,
+            passwordResetLinkFor,
+            ...(ifSmtpConfigured && { ifSmtpConfigured }),
+          },
         });
         return {
           statusCode: 200,

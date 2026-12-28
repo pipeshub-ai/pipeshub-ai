@@ -69,3 +69,33 @@ async def test_cloud_metadata_stays_refused(simulator_url: str, url: str) -> Non
     del simulator_url
     with pytest.raises(AddressNotAllowedError):
         _session().get(url)
+
+
+def test_the_schema_check_takes_an_integer_group_parent_id_and_rejects_a_string() -> None:
+    """A subgroup's ``parent_id`` is an integer on a real GitLab; the vendor spec says string."""
+    from tests.integration.gitlab_simulated.glsim import spec
+
+    schema = spec.response_schema("/api/v4/groups/{id}")
+    base = spec.make("API_Entities_GroupDetail", id=2, name="n", path="n", full_path="a/n", parent_id=1)
+    assert spec.validate(schema, base) == []
+    assert spec.validate(schema, {**base, "parent_id": "1"})
+
+
+@pytest.mark.parametrize(("path", "web_path"), [
+    # Live gitlab.com rows (2026-12-11, SOURCES.md).
+    ("Config Change.md", "Config%20Change.md"),
+    ("encoding/テスト.txt", "encoding/%E3%83%86%E3%82%B9%E3%83%88.txt"),
+    ("mergerequests#show-get_diffs_batch.json", "mergerequests%23show-get_diffs_batch.json"),
+    ("C++.gitlab-ci.yml", "C++.gitlab-ci.yml"),
+    ("__mocks__/@cubejs-client", "__mocks__/@cubejs-client"),
+    ("AST Signature Inaccuracy (FP).md", "AST%20Signature%20Inaccuracy%20(FP).md"),
+    ("R&D Interlock Epic.md", "R&D%20Interlock%20Epic.md"),
+    ("libsample0_1.2.3~alpha2_amd64.deb", "libsample0_1.2.3~alpha2_amd64.deb"),
+    # Rails escape_path, not seen live.
+    ("100%.md", "100%25.md"),
+    ("q?.md", "q%3F.md"),
+])
+def test_tree_web_paths_are_percent_encoded_as_gitlab_does(path: str, web_path: str) -> None:
+    from tests.integration.gitlab_simulated.glsim.gql import escape_path
+
+    assert escape_path(path) == web_path

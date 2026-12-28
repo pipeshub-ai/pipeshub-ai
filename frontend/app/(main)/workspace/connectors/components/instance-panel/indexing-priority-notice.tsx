@@ -18,7 +18,7 @@ export function IndexingPriorityNotice() {
       <Text size="1" style={{ color: 'var(--slate-11)' }}>
         {t('workspace.connectors.indexPriorityNotice')}
       </Text>
-      <EnterpriseBadge tooltip={t('workspace.connectors.indexPriorityNoticeEnterprise')} />
+      <EnterpriseBadge availableIn="enterprise" tooltip={t('workspace.connectors.indexPriorityNoticeEnterprise')} />
     </Flex>
   );
 }

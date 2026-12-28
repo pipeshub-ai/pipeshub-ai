@@ -156,7 +156,14 @@ describe('ADR-KEY-01: rotate-secret-key on the replica set and Redis', function 
     const dry = await cli('dry-run');
     expect(dry.code, dry.err.join('\n')).to.equal(0);
     const previous = Object.fromEntries((dry.result.steps ?? []).map((s) => [s['step'], s['previous']]));
-    expect(previous).to.deep.equal({ 'data-keys': 4, 'egress-state': 0, 'sync-points': 0, 'config-store': 2, 'oauth-client-secrets': 2 });
+    expect(previous).to.deep.equal({
+      'data-keys': 4,
+      'egress-state': 0,
+      'sync-points': 0,
+      'config-store': 2,
+      'oauth-client-secrets': 2,
+      'key-fence': 0, // no fence is stored here
+    });
     expect((await cli('retire')).code).to.equal(1);
 
     // The CLI closes the connection it opened, so the lease is taken and released around it.

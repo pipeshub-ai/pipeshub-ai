@@ -13,6 +13,10 @@ import { labelContentHash } from '../../../src/modules/enterprise_search/service
 import { LEGACY_LABEL_VER } from '../../../src/modules/enterprise_search/services/conversation/privacy/label.types'
 import type { NewMessage } from '../../../src/libs/repositories/conversation/types'
 import { InMemoryChatStore } from '../../modules/enterprise_search/controller/chat-test-harness'
+import { asRequestUser } from '../../helpers/request-org-context'
+
+/** Runs `fn` as a request of `orgId` does: the store acts only for the org the call runs as. */
+const inOrg = <T>(orgId: unknown, fn: () => T): T => asRequestUser({ orgId: String(orgId) }, fn)
 
 type Row = Record<string, unknown>
 
@@ -83,6 +87,8 @@ class FakeKernel {
       }
       return { rows: [this.returned(text, row)], rowCount: 1 }
     }
+    // Each write's change row, in its unit.
+    if (/pipeshub:platform\.outbox_append/.test(text)) return { rows: [], rowCount: 1 }
     throw new Error(`unexpected statement: ${text.slice(0, 80)}`)
   }
 
@@ -144,7 +150,7 @@ describe('conversation repository: answer labels', () => {
       const before = { ...(kernel.rows.get(first?._id as string) as Row) }
       const replaced = await repo.replaceMessage(first?._id as string, ORG, labelled('Two.'), unitOf(kernel))
       const row = kernel.rows.get(first?._id as string) as Row
-      expect(row.label_history).to.deep.equal([{ ver: before.label_ver, provenance: before.provenance }])
+      expect(row.label_history).to.deep.equal([{ ver: before.label_ver, provenance: before.provenance, steps: [{ type: 'text' }] }])
       expect(row.label_ver).to.not.equal(before.label_ver)
       expect((row.provenance as Row).ver).to.equal(row.label_ver)
       expect(replaced).to.not.have.any.keys('provenance', 'labelHistory')
@@ -209,10 +215,10 @@ describe('conversation repository: answer labels', () => {
       const repo = new MongoConversationRepository()
       const [first] = await repo.appendMessages(String(session._id), String(session.orgId), [labelled('One.')])
       const before = { ...(store.messagesOf(session._id)[0] as Row) }
-      const replaced = await repo.replaceMessage(first?._id as string, String(session.orgId), labelled('Two.'))
+      const replaced = await inOrg(session.orgId, () => repo.replaceMessage(first?._id as string, String(session.orgId), labelled('Two.')))
       expect(replaced).to.not.have.any.keys('provenance', 'labelHistory')
       const after = store.messagesOf(session._id)[0] as Row
-      expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance }])
+      expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance, steps: [{ type: 'text' }] }])
       expect((after.provenance as Row).ver).to.equal(after.labelVer)
     })
 
@@ -235,7 +241,7 @@ describe('conversation repository: answer labels', () => {
       expect(tokens.filter((t) => t.startsWith('-'))).to.deep.equal([])
       const names = tokens.map((t) => t.replace(/^\+/, ''))
       expect(names).to.have.members([...MESSAGE_LABEL_FIELDS])
-      expect(names).to.include.members(['content', 'parts', 'labelVer', 'provenance', 'labelHistory', 'requestedBy', 'authorUserId', 'sessionId'])
+      expect(names).to.include.members(['content', 'parts', 'labelVer', 'provenance', 'labelHistory', 'requestedBy', 'authorUserId', 'senderId', 'sessionId'])
       for (const unread of ['citations', 'referenceData', 'attachments', 'reasoning', 'tools', 'feedback', 'followUpQuestions', 'modelInfo', 'mentions', 'shareRequests']) {
         expect(names, unread).to.not.include(unread)
       }

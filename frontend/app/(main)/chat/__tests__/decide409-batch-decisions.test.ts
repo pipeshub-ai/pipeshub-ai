@@ -3,8 +3,11 @@
  * once and they raced on the run. Now "Allow all" is one request, a transient refusal is retried once, and an
  * interaction someone already decided shows that decision instead of an error.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { useAuthStore } from '@/config';
 import { apiClient } from '@/lib/api';
+import { fakeApi } from '@/lib/api/__tests__/fake-api';
+import { jsonResponse, jwtExpiringIn } from '@/lib/api/__tests__/sse-response';
 import { approvalStreamCallbacks, decideApproval, decideApprovals } from '../approvals';
 import { useChatStore } from '../store';
 import type { PendingApproval } from '../types';
@@ -87,5 +90,41 @@ describe('DECIDE409: deciding a batch', () => {
     await decideApprovals(SLOT, cards(), 'denied');
     expect(post).toHaveBeenCalledTimes(1);
     expect(cards().every((c) => c.status === 'pending' && c.errorCode === 'HTTP_AGENT_HARNESS_RUN_ENDED')).toBe(true);
+  });
+
+  describe('a sign-in from before the server marked the app’s own (the API client renews it)', () => {
+    const REFUSED = { status: 403, data: { error: { code: 'APP_SESSION_REQUIRED', message: 'Only in the app' } } };
+    const token = (n: string) => jwtExpiringIn(3600, { userId: 'u1', orgId: 'o1', n });
+    const decisions = `POST ${BASE}/decisions`;
+    const adapter = apiClient.defaults.adapter;
+    let refresh: MockInstance<typeof fetch>;
+    beforeEach(() => {
+      useAuthStore.getState().setTokens(token('old'), 'refresh-1');
+      refresh = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(200, { accessToken: token('new') }));
+    });
+    afterEach(() => {
+      apiClient.defaults.adapter = adapter;
+      useAuthStore.getState().logout();
+    });
+
+    it('is renewed once, and the same decision sent again', async () => {
+      const receipt = { receipt: {}, interactions: IDS.map((interactionId) => ({ interactionId, decision: 'approved' })) };
+      const api = fakeApi({ [decisions]: [REFUSED, { status: 200, data: receipt }] });
+      await decideApprovals(SLOT, cards(), 'approved');
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(api.count(decisions)).toBe(2);
+      expect(api.sent[1].body).toEqual(api.sent[0].body);
+      expect(cards()).toHaveLength(IDS.length);
+      expect(cards().every((c) => c.status === 'approved' && c.errorCode === null)).toBe(true);
+    });
+
+    it('refused again after the renewal is not renewed or sent a third time', async () => {
+      const api = fakeApi({ [decisions]: REFUSED });
+      await decideApprovals(SLOT, cards(), 'approved');
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(api.count(decisions)).toBe(2);
+      expect(cards()).toHaveLength(IDS.length);
+      expect(cards().every((c) => c.status === 'pending' && c.errorCode === 'APP_SESSION_REQUIRED')).toBe(true);
+    });
   });
 });

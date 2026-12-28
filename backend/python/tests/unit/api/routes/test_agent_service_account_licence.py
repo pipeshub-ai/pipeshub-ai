@@ -30,7 +30,7 @@ async def _check(ids: list[str], *, bound: bool, licensed: bool) -> None:
 
 
 async def test_unlicensed_unbound_agent_is_refused_a_gated_connector() -> None:
-    with pytest.raises(InvalidRequestError, match="Without a licence key.*Drive"):
+    with pytest.raises(InvalidRequestError, match="Without a license key.*Drive"):
         await _check(["drive", "s3"], bound=False, licensed=False)
 
 

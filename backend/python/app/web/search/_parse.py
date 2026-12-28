@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 from app.web.errors import UpstreamError
 from app.web.models import WebResult
+from app.web.titles import plain_title
 
 _WEB = ("http://", "https://")
 
@@ -18,7 +19,7 @@ def text(value: object) -> str:
 
 
 def web_result(source: str, url: object, title: object, snippet: object, published: object = None) -> WebResult:
-    return WebResult(url=text(url), title=text(title), snippet=text(snippet), source=source, published=text(published) or None)
+    return WebResult(url=text(url), title=plain_title(text(title)), snippet=text(snippet), source=source, published=text(published) or None)
 
 
 def collect(

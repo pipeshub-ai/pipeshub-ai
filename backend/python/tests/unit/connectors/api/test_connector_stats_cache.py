@@ -84,4 +84,15 @@ async def test_the_cache_is_bounded_oldest_first(clock: list[float], monkeypatch
     g = Graph()
     for c in ("c1", "c2", "c3", "c4"):
         await cache.connector_stats(g, "o1", c)
-    assert list(cache._entries[g]) == [("o1", "c2"), ("o1", "c3"), ("o1", "c4")]
+    assert list(cache._entries[g]) == [("o1", "c2", None), ("o1", "c3", None), ("o1", "c4", None)]
+
+
+async def test_two_people_never_share_an_answer(clock: list[float]) -> None:
+    # A count can depend on who asks, and a shared count runs in the first caller's context.
+    gate = asyncio.Event()
+    g = Graph(gate)
+    calls = [asyncio.ensure_future(cache.connector_stats(g, "o1", "c1", v)) for v in ("u1", "u2", "u1")]
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(*calls)
+    assert g.calls == [("o1", "c1"), ("o1", "c1")]

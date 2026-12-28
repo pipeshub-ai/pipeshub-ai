@@ -19,6 +19,8 @@ from app.services.artifact_registry.sharing import (
 )
 from app.services.notification.types import NotificationType
 
+from .fakes import stored_provenance
+
 ARTIFACT_ID = "art-1"
 
 
@@ -40,7 +42,10 @@ class FakeGraph:
             ("key-owner", ARTIFACT_ID): {"role": "OWNER", "type": "USER", "createdAtTimestamp": 1},
             **(edges or {}),
         }
-        self.artifact = artifact if artifact is not None else {"name": "report.pdf", "artifactType": "DOCUMENT"}
+        self.artifact = artifact if artifact is not None else {
+            # Made from no record, so its name can be told to whoever it is shared with.
+            "name": "report.pdf", "artifactType": "DOCUMENT", "provenance": stored_provenance([]),
+        }
         self.created = []
         self.deleted = []
 
@@ -52,6 +57,10 @@ class FakeGraph:
         if collection == CollectionNames.USERS.value:
             return next((u for u in self.users.values() if u["_key"] == key), None)
         return None
+
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, **_) -> list[dict]:
+        found = collection == CollectionNames.ARTIFACTS.value and ARTIFACT_ID in field_values
+        return [{"_key": ARTIFACT_ID, **self.artifact}] if found else []
 
     async def get_user_by_user_id(self, user_id, org_id=None, *, raise_on_error=False) -> dict | None:
         return self.users.get(user_id)
@@ -228,6 +237,33 @@ class TestUnshare:
         assert [(e["from_id"], e["to_id"]) for e in graph.deleted] == [("key-bob", ARTIFACT_ID)]
         assert ("key-carol", ARTIFACT_ID) in graph.edges
         assert graph.edges[("key-owner", ARTIFACT_ID)]["role"] == "OWNER"
+
+    @pytest.mark.asyncio
+    async def test_only_readers_who_lose_access_are_told(self) -> None:
+        graph = FakeGraph(
+            edges={
+                ("key-bob", ARTIFACT_ID): {"role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT},
+                ("key-carol", ARTIFACT_ID): {"role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT, "chatGranted": True},
+            }
+        )
+        notifications = AsyncMock()
+
+        await _service(graph, notifications).unshare(_actor(), ARTIFACT_ID, ["bob", "carol", "owner"])
+
+        kwargs = notifications.publish_notification.await_args.kwargs
+        assert kwargs["type"] is NotificationType.ARTIFACT_UNSHARED
+        assert kwargs["recipient_user_ids"] == ["bob"]
+        assert kwargs["message"] == "report.pdf"
+        assert kwargs.get("redirect_link") is None
+
+    @pytest.mark.asyncio
+    async def test_unsharing_someone_without_a_direct_share_tells_no_one(self) -> None:
+        graph = FakeGraph(edges={("key-carol", ARTIFACT_ID): {"role": "READER"}})
+        notifications = AsyncMock()
+
+        await _service(graph, notifications).unshare(_actor(), ARTIFACT_ID, ["carol", "bob"])
+
+        notifications.publish_notification.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_reader_cannot_unshare(self) -> None:

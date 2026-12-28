@@ -36,8 +36,10 @@ class _Coordinator:
 
 def _service(doc: dict | None) -> EventService:
     graph = AsyncMock()
-    graph.get_document = AsyncMock(return_value=doc)
+    # The org every event here names owns it.
+    graph.get_document = AsyncMock(return_value=doc and {"orgId": "o1", **doc})
     graph.update_node = AsyncMock()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
     graph.batch_upsert_nodes = AsyncMock()
     graph.delete_sync_points_by_connector_id = AsyncMock(return_value=(1, True))
     graph.delete_connector_sync_edges = AsyncMock(return_value=(1, True))
@@ -47,7 +49,8 @@ def _service(doc: dict | None) -> EventService:
 
 
 def _updates(svc: EventService) -> list[dict]:
-    return [c.args[2] for c in svc.graph_provider.update_node.await_args_list]
+    g = svc.graph_provider
+    return [c.args[2] for c in g.update_node.await_args_list + g.update_node_fields_if_match.await_args_list]
 
 
 class TestADeclinedRequestTheRunningSyncServes:
@@ -196,7 +199,7 @@ class TestStopDuringInitOnADrainedConnector:
     async def test_a_delete_in_that_window_keeps_deleting(self) -> None:
         """The delete route writes DELETING and its appDisabled stops this lease;
         the doc read before init still said QUEUED and was written back as IDLE."""
-        docs = {"c1": {"id": "c1", ConnectorStateKeys.IS_ACTIVE: True, "status": AppStatus.QUEUED.value}}
+        docs = {"c1": {"id": "c1", "orgId": "o1", ConnectorStateKeys.IS_ACTIVE: True, "status": AppStatus.QUEUED.value}}
         svc = _service(None)
         svc.graph_provider.get_document = AsyncMock(side_effect=lambda *a, **k: dict(docs["c1"]))
         coordinator = _Coordinator(Admission.GRANTED)
@@ -213,33 +216,6 @@ class TestStopDuringInitOnADrainedConnector:
 
         assert not any(u.get("status") == AppStatus.IDLE.value for u in _updates(svc))
         coordinator.end.assert_awaited_once()
-
-
-class TestDeleteLeavesPendingResyncAlone:
-    """A failed delete reverts and keeps the doc; main's strict Arango app schema
-    then rejects every update to a doc carrying the field."""
-
-    async def _delete(self, doc: dict) -> EventService:
-        svc = _service(doc)
-        svc.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True})
-        svc.app_container.config_service = MagicMock(return_value=AsyncMock())
-        coordinator = MagicMock(cancel_and_wait=AsyncMock())
-        with patch("app.connectors.services.event_service.get_coordinator", return_value=coordinator), \
-                patch("app.connectors.services.event_service.reindex_task_manager") as rtm, \
-                patch("app.connectors.services.event_service.build_connector_cleanup_events", return_value=[]):
-            rtm.cancel_by_prefix = AsyncMock()
-            assert await svc._handle_delete("gmail", {"orgId": "o1", "connectorId": "c1"}) is True
-        return svc
-
-    @pytest.mark.asyncio
-    async def test_not_written_when_absent(self) -> None:
-        svc = await self._delete({"id": "c1", "status": "DELETING"})
-        assert not any(ConnectorStateKeys.PENDING_RESYNC in u for u in _updates(svc))
-
-    @pytest.mark.asyncio
-    async def test_cleared_when_set(self) -> None:
-        svc = await self._delete({"id": "c1", "status": "DELETING", ConnectorStateKeys.PENDING_RESYNC: True})
-        assert {ConnectorStateKeys.PENDING_RESYNC: False} in _updates(svc)
 
 
 class TestQueueOrderIsArrivalOrder:

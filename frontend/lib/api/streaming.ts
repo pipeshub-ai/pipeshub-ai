@@ -44,12 +44,15 @@ import {
   accountChanged,
   sessionOver,
 } from './token-refresh';
+import { quietStop, renewForRefusedStream } from './app-session-renewal';
+import { captureSession } from './session-cache';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { streamingFetch, isElectron } from '@/lib/electron';
 import { generateRequestId } from '@/lib/utils/request-id';
 import { uiLanguageHeader } from './ui-language';
 import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
+import { noteSettingsSaved, watchSetupResponse } from './setup-required';
 import { sessionUnavailableMessage } from './session-notice';
 
 /**
@@ -149,8 +152,8 @@ async function readUploadHttpError(response: Response): Promise<UploadHttpError>
  * Returns the token (possibly refreshed), or `{ sessionExpired: true }` when
  * the refresh failed (the person has been signed out) or the session ended
  * while it was out. Caller should `onError` and bail. Throws an `AbortError`
- * (a quiet stop) when the refresh handed over another account's token: the
- * stream is never sent as them.
+ * (a quiet stop) when the refresh handed over another account's token, or the
+ * session ended just after it: the stream is never sent as them.
  */
 async function ensureFreshToken(): Promise<
   { token: string | null; sessionExpired: false } | { token: null; sessionExpired: true }
@@ -161,15 +164,17 @@ async function ensureFreshToken(): Promise<
   }
 
   if (isRefreshInProgress() || isTokenExpired(token)) {
+    const current = captureSession();
     const outcome = await refreshOrSignOut(token);
     if (sessionOver(outcome)) {
       return { token: null, sessionExpired: true };
     }
     // No answer keeps the token we have; one that has run out fails this stream, not the session.
     if (outcome === 'unreachable' && isTokenExpired(token, 0)) throw new StreamError(sessionUnavailableMessage());
-    // Read and checked in one step: the store may have changed since refreshOrSignOut checked it.
+    // Read and checked in one step: since refreshOrSignOut checked, the store may have changed, and the session
+    // may have ended, also when the same person signed in again.
     const refreshed = useAuthStore.getState().accessToken;
-    if (outcome === 'account-changed' || accountChanged(token, refreshed)) {
+    if (outcome === 'account-changed' || !current() || accountChanged(token, refreshed)) {
       const stop = new Error('The signed-in account changed.');
       stop.name = 'AbortError';
       throw stop;
@@ -179,6 +184,24 @@ async function ensureFreshToken(): Promise<
 
   return { token, sessionExpired: false };
 }
+
+/**
+ * Throws what `renewForRefusedStream` said about a refused stream; returns for any other refusal. Not
+ * async, and called in the step the renewal ends in, so a sign-out cannot come between the check of
+ * `live` and the caller hearing it. The words are shown as they are (`serverText`), without the
+ * refusal's code, which screens word as "sign in again".
+ */
+function throwIfRenewed(
+  message: string | null,
+  live: () => boolean,
+  asError: (message: string) => Error,
+): void {
+  if (!message) return;
+  throw live() ? asError(message) : quietStop();
+}
+
+const renewedStreamError = (status: number) => (message: string): Error =>
+  new StreamError(message, status, undefined, { serverText: true });
 
 export interface StreamingOptions {
   onChunk: (chunk: string) => void;
@@ -203,6 +226,7 @@ export async function streamRequest(
 
   let responseStarted = false;
   try {
+    const current = captureSession();
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
       onError(sessionExpiredError());
@@ -226,8 +250,12 @@ export async function streamRequest(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
+      await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
+    noteSettingsSaved(url, body);
     responseStarted = true;
 
     const reader = response.body?.getReader();
@@ -401,7 +429,9 @@ export async function streamSSERequest<T = unknown>(
   const { onEvent, onError, onResponse, onChunk, onRequest, signal, method = 'POST' } = options;
 
   let responseStarted = false;
+  let offline = false;
   try {
+    const current = captureSession();
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
       onError(sessionExpiredError());
@@ -423,11 +453,17 @@ export async function streamSSERequest<T = unknown>(
     };
 
     onRequest?.();
+    // Sent all the same: a server on this very machine answers without any connection.
+    offline = navigator.onLine === false;
     const response = isElectron()
       ? await streamingFetch(`${getApiBaseUrl()}${url}`, requestInit)
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
+      // A regenerate or an answer to a card can be refused for missing setup too.
+      await watchSetupResponse(response);
       throw await streamHttpError(response, CHAT_STREAM_ERROR_MESSAGES);
     }
     responseStarted = true;
@@ -472,7 +508,7 @@ export async function streamSSERequest<T = unknown>(
     if (error instanceof Error && error.name === 'AbortError') {
       return;
     }
-    onError(streamFailure(error, responseStarted, CHAT_STREAM_ERROR_MESSAGES));
+    onError(streamFailure(error, responseStarted, CHAT_STREAM_ERROR_MESSAGES, offline));
   }
 }
 
@@ -567,6 +603,7 @@ export async function streamSSEUpload<T = unknown>(
   };
 
   try {
+    const current = captureSession();
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
       onError(sessionExpiredError());
@@ -599,10 +636,16 @@ export async function streamSSEUpload<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live,
+        (message) => new UploadHttpError({ status: response.status, message }));
       // Rate limit / payload-too-large / 5xx arrive as a normal JSON response
       // (the rate limiter short-circuits before the SSE handler). Surface the
       // server's exact error so the user knows the real cause.
-      throw await readUploadHttpError(response);
+      const refused = await readUploadHttpError(response.clone());
+      // `fetch` skips the API client, so the setup card is opened here.
+      await watchSetupResponse(response);
+      throw refused;
     }
 
     responseStarted = true;
@@ -685,6 +728,7 @@ export async function streamSSEGet<T = unknown>(
 
   let responseStarted = false;
   try {
+    const current = captureSession();
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
       onError(sessionExpiredError());
@@ -708,6 +752,9 @@ export async function streamSSEGet<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
+      await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
     responseStarted = true;

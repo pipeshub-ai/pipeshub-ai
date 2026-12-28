@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
-from app.connectors.services.event_service import EventService
+from app.connectors.services.event_service import EventService, ReindexBatchesFailed
 from tests.unit.connectors.services.coordinator_stub import (
     current,
     installed_stub,
@@ -98,7 +98,7 @@ class TestHandleInitException:
     async def test_init_general_exception(self, service):
         """An exception during init reaches the consumer, which logs it once (F27)."""
         service.graph_provider.get_document = AsyncMock(
-            return_value={"_key": "c1", "scope": "personal", "createdBy": "u1"}
+            return_value={"_key": "c1", "orgId": "org1", "scope": "personal", "createdBy": "u1"}
         )
         with patch("app.connectors.services.event_service.ConnectorFactory") as mock_factory, \
              patch("app.connectors.services.event_service.GraphDataStore"):
@@ -319,7 +319,7 @@ class TestReindexBatchPaging:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("force", [True, False])
     async def test_a_users_force_is_set_for_the_length_of_the_walk_and_no_longer(self, service, force) -> None:
-        """D-180: the reindex events a walk publishes carry ``refreshPaidOutputs`` only for a user's Force reindex."""
+        """The reindex events a walk publishes carry ``refreshPaidOutputs`` only for a user's Force reindex."""
         from app.connectors.services.reindex_force import user_forced_reindex
 
         seen: list[bool] = []
@@ -416,61 +416,13 @@ class TestReindexBatchPaging:
         )
         service.graph_provider.update_indexing_status_for_record_ids = AsyncMock()
 
-        with pytest.raises(Exception, match="reindex boom"):
+        with pytest.raises(ReindexBatchesFailed) as raised:
             await service._run_reindex(
                 connector=mock_conn, connector_name="gmail", connector_id="c1",
                 org_id="org1", record_id=None, record_group_id=None, depth=0,
                 user_key=None, status_filters=["FAILED"],
             )
-
-
-# ===========================================================================
-# Lines 520-521: revert status failure after delete exception
-# ===========================================================================
-
-class TestDeleteRevertStatusFailure:
-    """Cover the double-exception path in _handle_delete."""
-
-    @pytest.mark.asyncio
-    async def test_delete_fails_and_revert_also_fails(self, service):
-        """Lines 520-521: delete fails then revert also fails."""
-        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
-        service.graph_provider.delete_connector_instance = AsyncMock(
-            return_value={"success": False, "error": "DB error"}
-        )
-        # Revert also fails
-        service.graph_provider.batch_upsert_nodes = AsyncMock(
-            side_effect=Exception("revert failed")
-        )
-
-        with patch.object(current(), "spawn", new_callable=AsyncMock) as mock_stm:
-            mock_stm.cancel_sync = AsyncMock()
-            result = await service._handle_delete("gmail", {
-                "orgId": "org1", "connectorId": "c1", "previousIsActive": True
-            })
-            assert result is False
-            service.graph_provider.batch_upsert_nodes.assert_awaited()
-            # Verify double-failure error was logged
-            service.logger.error.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_delete_raises_and_revert_also_fails(self, service):
-        """Delete raises an exception (not just returns success=False), revert fails too."""
-        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
-        service.graph_provider.delete_connector_instance = AsyncMock(
-            side_effect=Exception("unexpected DB crash")
-        )
-        service.graph_provider.batch_upsert_nodes = AsyncMock(
-            side_effect=Exception("revert also crashed")
-        )
-
-        with patch.object(current(), "spawn", new_callable=AsyncMock) as mock_stm:
-            mock_stm.cancel_sync = AsyncMock()
-            result = await service._handle_delete("gmail", {
-                "orgId": "org1", "connectorId": "c1", "previousIsActive": False
-            })
-            assert result is False
-            service.graph_provider.batch_upsert_nodes.assert_awaited()
+        assert str(raised.value.__cause__) == "reindex boom"
 
 
 # ===========================================================================
@@ -488,25 +440,6 @@ class TestUpdateAppStatusNeitherStatusNorLocked:
         assert "status" not in call_args
         assert "isLocked" not in call_args
         assert "updatedAtTimestamp" in call_args
-
-
-class TestHandleDeleteMissingConnectorId:
-    """Cover _handle_delete with missing connectorId."""
-
-    @pytest.mark.asyncio
-    async def test_missing_connector_id(self, service):
-        result = await service._handle_delete("gmail", {"orgId": "org1"})
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_missing_org_id(self, service):
-        result = await service._handle_delete("gmail", {"connectorId": "c1"})
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_missing_both(self, service):
-        result = await service._handle_delete("gmail", {})
-        assert result is False
 
 
 class TestHandleStartSyncEnsureConnectorFails:

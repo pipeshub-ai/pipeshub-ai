@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
 
 from app.modules.agents.qna.chat_state import ChatState
+from app.sources.client.config_error import ClientConfigError
 
 
 class ToolsetAuthError(Exception):
@@ -26,12 +27,10 @@ class ToolsetAuthError(Exception):
         self.title = title
 
 
-class ToolsetMisconfiguredError(ValueError):
+class ToolsetMisconfiguredError(ClientConfigError):
     """Raised by a toolset client factory when the toolset's saved settings can never build a
     client (a Jira Cloud site URL that is not an Atlassian site). Only an administrator can fix
     it, so callers name the toolset with ``str(error)``, which the factory writes for the admin."""
-
-    log_error_class = "misconfigured"
 
 
 class ClientFactory(ABC):

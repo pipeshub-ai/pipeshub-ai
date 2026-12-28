@@ -54,6 +54,7 @@ export function kvLeaseFactory(
   return (task, owner) => {
     const key = leaseKey(task);
     const write = (raw: string | null, value: Held): Promise<boolean> =>
+      // secret-writes: not a configuration key (a janitor task's lease, plain text by the key registry, never a secret)
       kv.compareAndSet<string>(key, raw, JSON.stringify(value));
     return {
       async tryAcquire() {

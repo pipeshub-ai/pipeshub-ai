@@ -54,11 +54,15 @@ export interface CredentialRepository {
     orgId: string,
     maxAttempts: number,
   ): Promise<CredentialDto | null>;
-  /** Resets the counter to zero only while it still reads `reservedCount` and the credential is not locked. */
+  /**
+   * Sets the counter to `to` (zero when not given) only while it still reads `reservedCount` and the credential is not
+   * locked. `reservedCount - 1` gives back the one attempt and keeps the ones before it.
+   */
   releaseAttempt(
     userId: string,
     orgId: string,
     reservedCount: number,
+    to?: number,
   ): Promise<void>;
   incrementWrongCount(
     userId: string,
@@ -82,13 +86,18 @@ export interface CredentialRepository {
     hashedPassword: string,
     ipAddress?: string,
   ): Promise<void>;
-  /** Creates a credential with a starting password. */
+  /**
+   * Stores a starting password for an account just saved. `'created'`: this password is now the account's, in a
+   * new credential or in one that held no password (a sign-in code requested for the address). `'existing'`: the
+   * account already has a password, nothing is written and it is never replaced. A throw means it is not known
+   * whether anything was written: the caller must then discard nothing.
+   */
   createWithPassword(input: {
     userId: string;
     orgId: string;
     hashedPassword: string;
     ipAddress: string | undefined;
-  }): Promise<void>;
+  }): Promise<'created' | 'existing'>;
   /** Records the sign-in on refresh, creating the credential if missing. */
   touchOnRefresh(
     userId: string,
@@ -99,13 +108,28 @@ export interface CredentialRepository {
   unblock(userId: string, orgId: string): Promise<boolean>;
   /** Ids of locked people in the organisation, optionally among these. */
   blockedUserIds(orgId: string, among?: string[]): Promise<string[]>;
+  /** The hash of the password stored for an account, removed or not; undefined when it has none. */
+  storedPasswordHash(
+    userId: string,
+    orgId: string,
+    email: string,
+  ): Promise<string | undefined>;
   /**
    * The account at this address was removed (mark it removed first): its password goes
-   * once no live account is left at the address.
+   * once no live account is left at the address. With `storedHash`, only while that is still the stored password: one
+   * saved since stays.
    */
-  clearPassword(userId: string, email: string): Promise<void>;
+  clearPassword(
+    userId: string,
+    email: string,
+    storedHash?: string,
+  ): Promise<void>;
   /** The removed account's credential is dropped too (sample accounts). */
   deleteForUser(userId: string, email: string): Promise<void>;
-  /** Undoes the one credential written for an account whose creation did not finish (remove the account first). */
+  /**
+   * Undoes the credential `createWithPassword` reported `'created'` for an account whose creation did not finish
+   * (remove the account first: the row, a sign-in code it held included, then belongs to no account). Never called
+   * for an `'existing'` one.
+   */
   discardForUser(userId: string, email: string): Promise<void>;
 }

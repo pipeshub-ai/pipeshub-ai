@@ -114,6 +114,42 @@ async def test_a_failed_reflection_call_is_logged_with_its_attempt(log) -> None:
     assert_text_free(log.records, *SENTINELS)
 
 
+async def test_reflections_that_all_hit_a_refused_key_end_with_a_warning(log) -> None:
+    # The first answer does not parse; each reflection call is then refused on the key.
+    llm = _structured_llm(AIMessage(content="not json"), openai_error(401), openai_error(401))
+
+    assert await _structured(llm, max_retries=2) is None
+
+    ends = ("structured_llm.failed", "All 2 reflection attempts for _Answer failed")
+    lines = [(r.getMessage(), r.levelno) for r in log.records if r.getMessage() in ends]
+    assert lines == [
+        ("structured_llm.failed", logging.ERROR),    # the org's first refusal this hour
+        ("structured_llm.failed", logging.WARNING),
+        ("All 2 reflection attempts for _Answer failed", logging.WARNING),  # the refusals already alerted
+    ]
+
+
+async def test_the_summary_is_a_warning_and_each_attempt_keeps_its_own_level(log) -> None:
+    # Most callers fall back on None: the alert, when there is one, is the failed attempt's own line.
+    llm = _structured_llm(AIMessage(content="not json"), openai_error(401), AIMessage(content='{"wrong": 1}'))
+
+    assert await _structured(llm, max_retries=2) is None
+
+    lines = [(r.getMessage(), r.levelno) for r in log.records if r.levelno >= logging.WARNING]
+    assert ("structured_llm.failed", logging.ERROR) in lines
+    assert lines[-1] == ("All 2 reflection attempts for _Answer failed", logging.WARNING)
+
+
+async def test_a_first_reply_that_does_not_parse_is_noted_without_its_text(log) -> None:
+    llm = _structured_llm(AIMessage(content=f"not json {MARK}"), _Answer(answer="ok"))
+
+    assert await _structured(llm) == _Answer(answer="ok")
+
+    (note,) = [r for r in log.records if "did not parse" in r.getMessage()]
+    assert note.levelno == logging.WARNING and "_Answer" in note.getMessage()
+    assert_text_free(log.records, *SENTINELS)
+
+
 async def test_a_reflection_answer_that_does_not_fit_stays_a_warning_without_it(log) -> None:
     llm = _structured_llm(AIMessage(content="not json"), AIMessage(content=f'{{"wrong": "{MARK}"}}'))
 

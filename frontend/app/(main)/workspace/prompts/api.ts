@@ -33,8 +33,7 @@ const DEFAULT_MCP_PROMPT_MAX_CHARS = 500;
 export const PromptsApi = {
   /**
    * GET /api/v1/configurationManager/prompts/system
-   * Returns the currently stored custom system prompts, or null when they
-   * could not be read: a save then would overwrite them with blanks.
+   * Returns the currently stored custom system prompts.
    */
   async getSystemPrompts(): Promise<StoredSystemPrompts> {
     const { data } = await apiClient.get<Partial<StoredSystemPrompts>>(PROMPTS_URL);

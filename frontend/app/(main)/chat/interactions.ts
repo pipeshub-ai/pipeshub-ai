@@ -4,7 +4,7 @@
  * drawn at the same row, in the same order, while the run works and after it ends.
  */
 import { approvalFromPart } from './durable-run-ui';
-import { approvalAskRules } from '@/config';
+import { approvalAskRules, chatExtension } from '@/config';
 import { EXTERNAL_POLICY_RULE, isPlanApproval } from './interaction-wording';
 import { askedKey, askedQuestionOf, isAskUserQuestionTool, isRefusedQuestion } from './utils/tool-display';
 import type { AskUserQuestionPayload, ChatSlot, MessagePart, PendingApproval } from './types';
@@ -45,12 +45,14 @@ export const openCalls = (group: ApprovalGroup): number => group.items.filter(is
  * The calls "Allow all" may cover together: the same run, child, batch (model turns before it and, WP-113, the asks
  * decided before it: only calls that waited together), tool and rule.
  * A card without its batch (an older server), an unknown effect, an ask of the org's policy webhook (G-40: decided
- * one call at a time) or of an edition rule decided on its own card, a connect pause (G-12), the run's plan (G-04: read on its
+ * one call at a time) or of an edition rule decided on its own card, an ask approving can't make run (8f), a connect pause (G-12), the run's plan (G-04: read on its
  * own plan card), or one already decided when the group formed is its own card.
  */
 function batchKey(a: PendingApproval): string | null {
   const ownCard =
     a.reason?.rule === EXTERNAL_POLICY_RULE ||
+    // 8f: an ask nobody may approve is never in an "Allow all".
+    a.reason?.notApprovable !== undefined ||
     (a.reason !== undefined && approvalAskRules.ownCard(a.reason)) ||
     isPlanApproval(a);
   if (a.afterTurns === undefined || a.kind === 'unknown_effect' || a.kind === 'connect' || ownCard) return null;
@@ -216,10 +218,10 @@ export function waitsInScope(slots: Record<string, ChatSlot>, conversationId: st
   );
 }
 
-/** The slot's question still waits: open, and on the newest reply; a newer turn skipped it (D6). */
+/** The slot's question still waits for this person: open, and on the newest reply; a newer turn skipped it (D6). */
 export function questionWaits(slot: Partial<Pick<ChatSlot, 'pendingAskUserQuestion' | 'messages'>>): boolean {
   const question = slot.pendingAskUserQuestion;
-  if (question?.status !== 'pending') return false;
+  if (question?.status !== 'pending' || !chatExtension.slot.asksViewer(question)) return false;
   const newest = [...(slot.messages ?? [])].reverse().find((row) => row.role === 'assistant');
   return !newest || newest.id === question.assistantMessageId;
 }

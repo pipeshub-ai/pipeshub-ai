@@ -47,19 +47,25 @@ test.describe('Connect a data source (Web connector)', () => {
     // "+ Setup" on a fresh stack; "+" (add another instance) once one exists.
     await card.getByTestId('connector-setup').or(card.getByTestId('connector-add-instance')).click();
 
+    // A team connector without permissions asks first: everyone will find what it syncs.
+    await page
+      .getByRole('dialog', { name: 'Everyone in your organization will see this data' })
+      .getByRole('button', { name: 'Continue with team connector' })
+      .click();
+
     // Authenticate step: the Web connector needs no credentials, only a name.
     await expect(page.getByText('No authentication required for this connector')).toBeVisible();
-    await page.getByPlaceholder('e.g. Production Slack').fill(instanceName);
-    await page.getByRole('button', { name: 'Next' }).click();
+    await page.getByPlaceholder(/^e\.g\. Production /).fill(instanceName);
+    await page.getByRole('button', { name: 'Create connector' }).click();
 
-    // Next creates the instance; keep its id so teardown can remove it.
+    // That creates the instance; keep its id so teardown can remove it.
     await expect
       .poll(async () => {
         const res = await apiContext.get('/api/v1/connectors', { params: { scope: 'team', limit: 100 } });
         const body = (await res.json()) as { connectors?: ConnectorSummary[] };
         connectorId = body.connectors?.find((c) => c.name === instanceName)?._key;
         return connectorId;
-      }, { message: 'the instance created by "Next" was not listed', timeout: 30_000 })
+      }, { message: 'the instance created by "Create connector" was not listed', timeout: 30_000 })
       .toBeTruthy();
 
     // Configure step: point it at the fixture site and save.

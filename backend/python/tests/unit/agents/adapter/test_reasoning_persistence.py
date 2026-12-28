@@ -24,7 +24,7 @@ def _reload_module_after_each_test():
 
 
 class TestReasoningPersistenceEnabled:
-    def test_defaults_to_enabled_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_defaults_to_enabled_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("PIPESHUB_PERSIST_REASONING", raising=False)
 
         assert rp.reasoning_persistence_enabled() is True

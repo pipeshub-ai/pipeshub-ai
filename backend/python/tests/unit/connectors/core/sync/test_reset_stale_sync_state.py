@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.core import org_context
 from tests.support.org_partitioned_graph import ArangoLikeGraph, FakeGraph, PgLikeGraph
 
@@ -38,9 +39,10 @@ def _graph(stuck=(), locked=()) -> AsyncMock:
     return gp
 
 
-def _manager(*, live=(), reports_liveness=True, peek_raises=False) -> MagicMock:
+def _manager(*, live=(), reports_liveness=True, peek_raises=False, running_here=()) -> MagicMock:
     m = MagicMock()
     m.reports_liveness = reports_liveness
+    m.is_running_here = MagicMock(side_effect=lambda cid: cid in running_here)  # a run alive in this process (its lease or task)
     m.peek_many = AsyncMock(
         side_effect=RuntimeError("redis down") if peek_raises else None,
         return_value=set(live),
@@ -229,11 +231,11 @@ class TestOrgByOrg:
     async def test_one_orgs_failure_is_an_error_naming_it_and_the_next_org_is_still_reset(self, graph_cls, caplog) -> None:
         graph = _two_orgs(graph_cls, raising_orgs=frozenset({"a"}))
         await _detached_sweep(graph)
-        assert _errors(caplog) == ["Startup sweep for stale sync state failed org=a: unexpected"]
+        assert _errors(caplog) == ["Startup sweep for stale sync state failed org=a: RuntimeError: unexpected"]
         assert _reset(graph) == [("b", "full-b"), ("b", "syncing-b")]
 
     @pytest.mark.parametrize(("graph_cls", "expected"), [
-        (PgLikeGraph, "Startup sweep for stale sync state failed: db down"),
+        (PgLikeGraph, "Startup sweep for stale sync state failed: RuntimeError: db down"),
         (ArangoLikeGraph, "Get all orgs failed: db down"),
     ])
     async def test_an_org_list_failure_is_one_error_and_nothing_is_written(self, graph_cls, expected, caplog) -> None:
@@ -285,7 +287,7 @@ class TestOrgByOrg:
             return set()
         manager.peek_many = AsyncMock(side_effect=peek)
         await _detached_sweep(graph, manager)
-        assert _errors(caplog) == ["Startup sweep could not read sync leases: redis down"]
+        assert _errors(caplog) == ["Startup sweep could not read sync leases: RuntimeError: redis down"]
         assert _reset(graph) == [("b", "full-b"), ("b", "syncing-b")]
 
     async def test_no_org_is_left_bound_after_the_sweep(self) -> None:
@@ -340,6 +342,26 @@ class TestAnotherAppReplicaMaySyncIt:
         assert apps["c1"]["lastSyncOutcome"] == "failed"
 
     @pytest.mark.asyncio
+    async def test_an_interrupted_incremental_sync_is_owed_a_resume_and_not_a_full_one(self) -> None:
+        """The boot resume skips a connector whose peer left a marker unless the connector is flagged: every interrupted run
+        is flagged, as the start-up sweep does, and only a full sync also owes the full cleanup."""
+        apps = self._apps(c1=31 * 60_000)
+        assert apps["c1"]["status"] == AppStatus.SYNCING.value
+        await _sweep(self._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["pendingResync"] is True
+        assert not apps["c1"].get("pendingFullSync")
+
+    @pytest.mark.asyncio
+    async def test_a_sync_a_person_stopped_is_not_flagged_for_a_resume(self) -> None:
+        from app.connectors.core.sync.sync_runner import repair_stale_sync
+
+        gp = MagicMock()
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        doc = {"status": AppStatus.SYNCING.value, "updatedAtTimestamp": 1}
+        assert await repair_stale_sync(gp, "c1", doc, 10, owe_resync=False)
+        assert "pendingResync" not in gp.update_node_fields_if_match.await_args.args[2]
+
+    @pytest.mark.asyncio
     async def test_a_sync_with_a_recent_heartbeat_is_left_running(self) -> None:
         apps = self._apps(c1=60_000)
         gp = self._graph_over(apps)
@@ -381,6 +403,242 @@ class TestAnotherAppReplicaMaySyncIt:
         assert stale_sync_after_ms() == 1_800_000
 
 
+class TestARolloutSurgePodMaySyncIt:
+    """One app pod rolled surge-first: the new pod starts while the old one still syncs. The chart counts that pod in
+    PIPESHUB_APP_MAX_PODS, so the new pod's start-up sweep leaves a sync with a recent heartbeat running."""
+
+    @pytest.fixture(autouse=True)
+    def _one_replica_and_a_surge_pod(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "1")
+        monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", "2")
+        monkeypatch.setenv("CONNECTOR_SYNC_STALE_AFTER_SEC", "1800")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pod", [None, "app-old-pod"])
+    async def test_the_old_pods_running_sync_is_left_running(self, pod: str | None) -> None:
+        """Started by the old pod, or by a process on an earlier version that wrote no pod."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=60_000)
+        apps["c1"][SYNC_RUN_POD] = pod
+        gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
+        await _sweep(gp, _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["status"] == "SYNCING"
+        gp.batch_upsert_nodes.assert_not_awaited()
+        gp.update_node_fields_if_match.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_run_this_pods_crashed_process_left_is_repaired_on_boot(self) -> None:
+        """The only pod's container restarted after a crash, its heartbeat still inside the stale window: the run is this pod's,
+        and the one process here is not running it, so it is marked failed and owed a resume now, not after 30 minutes."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD, this_pod
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=60_000, c2=60_000)
+        apps["c1"][SYNC_RUN_POD] = this_pod()
+        apps["c2"][SYNC_RUN_POD] = "app-old-pod"
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["status"] == AppStatus.IDLE.value
+        assert apps["c1"]["lastSyncOutcome"] == "failed"
+        assert apps["c1"][ConnectorStateKeys.PENDING_RESYNC] is True
+        assert apps["c2"]["status"] == "SYNCING"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("workers", "external"), [(2, False), (1, True)])
+    async def test_this_pods_run_is_left_when_another_process_here_may_run_it(self, workers: int, external: bool) -> None:
+        """A second worker in this pod, or the sync executor, may be running it."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD, this_pod
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=60_000)
+        apps["c1"][SYNC_RUN_POD] = this_pod()
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False), workers=workers, external=external)
+        assert apps["c1"]["status"] == "SYNCING"
+
+    @pytest.mark.asyncio
+    async def test_this_pods_run_that_this_process_is_running_is_left(self) -> None:
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD, this_pod
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=60_000)
+        apps["c1"][SYNC_RUN_POD] = this_pod()
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False, running_here=("c1",)), workers=1)
+        assert apps["c1"]["status"] == "SYNCING"
+
+    @pytest.mark.asyncio
+    async def test_this_pods_run_that_started_again_since_the_read_keeps_its_status(self) -> None:
+        """The repair is fenced on the run that was read: a sync another pod started since keeps the row."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD, this_pod
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=60_000)
+        apps["c1"][SYNC_RUN_POD] = this_pod()
+        gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
+        read = gp.get_nodes_by_field_in.side_effect
+
+        async def _then_a_new_run(*args: object) -> list[dict]:
+            docs = await read(*args)
+            apps["c1"][ConnectorStateKeys.LAST_SYNC_STARTED_AT] = 2000
+            return docs
+
+        gp.get_nodes_by_field_in = AsyncMock(side_effect=_then_a_new_run)
+        await _sweep(gp, _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["status"] == "SYNCING"
+
+    @pytest.mark.asyncio
+    async def test_a_run_a_replaced_pod_left_is_repaired_on_boot_once_its_heartbeat_stood_five_minutes(self) -> None:
+        """The only pod was replaced without a clean shutdown: the new pod has a new name, so the row names the old one. A live
+        run there would have moved its heartbeat within the minute; one that stood for five is the old pod's, and that pod is
+        gone. Repaired at boot then, not after the 30-minute window. A heartbeat from a minute ago may still be the old pod's
+        live run during a surge, so it is left."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(gone=6 * 60_000, surging=60_000)
+        apps["gone"][SYNC_RUN_POD] = "app-old-pod"
+        apps["surging"][SYNC_RUN_POD] = "app-old-pod"
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["gone"]["status"] == AppStatus.IDLE.value
+        assert apps["gone"][ConnectorStateKeys.LAST_SYNC_OUTCOME] == SyncRunOutcome.FAILED.value
+        assert apps["gone"][ConnectorStateKeys.PENDING_RESYNC] is True
+        assert apps["surging"]["status"] == "SYNCING"
+
+    @pytest.mark.asyncio
+    async def test_the_periodic_check_repairs_a_replaced_pods_run_after_five_minutes(self) -> None:
+        """A pod that booted while the old pod's heartbeat was still recent catches the run on a later pass."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+        from app.connectors_main import repair_stale_syncs
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(gone=6 * 60_000, surging=60_000)
+        apps["gone"][SYNC_RUN_POD] = "app-old-pod"
+        apps["surging"][SYNC_RUN_POD] = "app-old-pod"
+        gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
+        with patch("app.connectors_main.get_coordinator", return_value=_manager(reports_liveness=False)), \
+                patch("app.connectors_main.max_connector_workers", return_value=1), \
+                patch("app.connectors_main.sync_executor_enabled", return_value=False), \
+                patch("app.connectors_main._wake_queued_start", AsyncMock()):
+            await repair_stale_syncs(gp, _LOG)
+            await asyncio.sleep(0)
+        assert apps["gone"]["status"] == AppStatus.QUEUED.value
+        assert apps["surging"]["status"] == "SYNCING"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("replicas", "workers", "external", "pod"), [
+        ("2", 1, False, "app-old-pod"),  # several replicas: another live pod may be running it
+        ("1", 2, False, "app-old-pod"),  # another worker may be running it
+        ("1", 1, True, "app-old-pod"),  # the sync executor runs it
+        ("1", 1, False, None),  # started by a process on an earlier version: no pod to judge
+    ])
+    async def test_a_replaced_pods_run_waits_for_the_stale_window_where_another_process_may_run_it(
+        self, replicas: str, workers: int, external: bool, pod: str | None, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", replicas)
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=6 * 60_000)
+        apps["c1"][SYNC_RUN_POD] = pod
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False), workers=workers, external=external)
+        assert apps["c1"]["status"] == "SYNCING"
+
+    @pytest.mark.asyncio
+    async def test_a_sync_with_no_heartbeat_for_the_stale_window_is_still_marked_failed(self) -> None:
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=31 * 60_000)
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["status"] == AppStatus.IDLE.value
+
+
+class TestAStopAPersonAskedFor:
+    """Stop could not halt or repair a run another process may hold, so it recorded the stop on that run
+    (``SYNC_STOP_REQUESTED_FOR``). The later repair of that run leaves the connector stopped: no resync flag, not queued."""
+
+    @pytest.fixture(autouse=True)
+    def _two_replicas(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "2")
+        monkeypatch.setenv("CONNECTOR_SYNC_STALE_AFTER_SEC", "1800")
+
+    @staticmethod
+    def _stopped_apps(**heartbeat_age_ms: int) -> dict[str, dict]:
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+        from app.connectors.core.sync.sync_runner import SYNC_STOP_REQUESTED_FOR
+
+        apps = TestAnotherAppReplicaMaySyncIt._apps(**heartbeat_age_ms)
+        for doc in apps.values():
+            doc[SYNC_RUN_POD] = "app-old-pod"
+            doc[SYNC_STOP_REQUESTED_FOR] = doc[ConnectorStateKeys.LAST_SYNC_STARTED_AT]
+        return apps
+
+    @pytest.mark.asyncio
+    async def test_the_periodic_check_marks_a_stopped_run_failed_without_queueing_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.connectors_main import repair_stale_syncs
+
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "1")
+        monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", "2")
+        apps = self._stopped_apps(c1=6 * 60_000)
+        gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
+        wake = AsyncMock()
+        with patch("app.connectors_main.get_coordinator", return_value=_manager(reports_liveness=False)), \
+                patch("app.connectors_main.max_connector_workers", return_value=1), \
+                patch("app.connectors_main.sync_executor_enabled", return_value=False), \
+                patch("app.connectors_main._wake_queued_start", wake):
+            await repair_stale_syncs(gp, _LOG)
+            await asyncio.sleep(0)
+        assert apps["c1"]["status"] == AppStatus.IDLE.value
+        assert apps["c1"]["lastSyncOutcome"] == "failed"
+        assert ConnectorStateKeys.PENDING_RESYNC not in apps["c1"]
+
+    @pytest.mark.asyncio
+    async def test_the_boot_repair_of_a_stopped_run_owes_no_resync(self) -> None:
+        apps = self._stopped_apps(c1=31 * 60_000)
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["status"] == AppStatus.IDLE.value
+        assert ConnectorStateKeys.PENDING_RESYNC not in apps["c1"]
+
+    @pytest.mark.asyncio
+    async def test_a_stop_recorded_on_an_earlier_run_does_not_excuse_this_one(self) -> None:
+        from app.connectors.core.sync.sync_runner import SYNC_STOP_REQUESTED_FOR
+
+        apps = self._stopped_apps(c1=31 * 60_000)
+        apps["c1"][SYNC_STOP_REQUESTED_FOR] = 500   # a run before the one the row shows (started at 1000)
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["c1"][ConnectorStateKeys.PENDING_RESYNC] is True
+
+    @pytest.mark.asyncio
+    async def test_the_single_process_sweep_owes_a_stopped_run_no_resync(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "1")
+        from app.connectors.core.sync.sync_runner import SYNC_STOP_REQUESTED_FOR
+
+        gp = _graph()
+        gp.get_nodes_by_field_in = AsyncMock(side_effect=lambda collection, field, values, fields: (
+            [{"id": "c1", "orgId": "o1", "status": "SYNCING", ConnectorStateKeys.LAST_SYNC_STARTED_AT: 7, SYNC_STOP_REQUESTED_FOR: 7},
+             {"id": "c2", "orgId": "o1", "status": "SYNCING", ConnectorStateKeys.LAST_SYNC_STARTED_AT: 7}]
+            if field == "status" else []))
+        await _sweep(gp, _manager(reports_liveness=False), workers=1)
+        written = {n["id"]: n for n in _written(gp)}
+        assert ConnectorStateKeys.PENDING_RESYNC not in written["c1"]
+        assert written["c2"][ConnectorStateKeys.PENDING_RESYNC] is True
+
+
+def test_the_sweep_reads_the_stop_a_person_asked_for() -> None:
+    from app.connectors.core.sync.sync_runner import SYNC_STOP_REQUESTED_FOR
+    from app.connectors_main import _STALE_CHECK_FIELDS
+
+    assert SYNC_STOP_REQUESTED_FOR in _STALE_CHECK_FIELDS
+
+
+def test_the_sweep_reads_the_pod_that_started_each_run() -> None:
+    """A store returns only the fields asked for: without the pod, no run is ever taken for this pod's."""
+    from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+    from app.connectors_main import _STALE_CHECK_FIELDS
+
+    assert SYNC_RUN_POD in _STALE_CHECK_FIELDS
+
+
+@pytest.mark.parametrize(("replicas", "pods", "count"), [("1", "", 1), ("1", "2", 2), ("3", "2", 3), ("", "4", 4), ("1", "two", 2)])
+def test_the_count_includes_a_rollouts_surge_pods(replicas: str, pods: str, count: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.core.sync.sync_coordinator import app_max_replicas
+
+    monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", replicas)
+    monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", pods)
+    assert app_max_replicas() == count
+
+
 @pytest.mark.parametrize(("raw", "replicas"), [("", 1), ("1", 1), ("3", 3), ("two", 2), ("\u00b2", 2), ("-1", 2)])
 def test_an_unreadable_replica_count_counts_as_more_than_one(raw: str, replicas: int, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail closed: a count that is not a whole number must not let a sweep assume it is the only process."""
@@ -412,10 +670,15 @@ class TestThePeriodicCheck:
             if passes > 2:
                 raise asyncio.CancelledError
 
-        with pytest.raises(asyncio.CancelledError):
+        with patch("app.connectors_main._wake_queued_start", AsyncMock()) as wake, pytest.raises(asyncio.CancelledError):
             await repair_stale_syncs_forever(gp, _LOG, sleep=sleep)
+        await asyncio.sleep(0)
 
-        assert apps["dead"]["status"] == AppStatus.IDLE.value
+        # Queued for the drain, which this pass wakes: no boot follows a periodic repair, and the drain re-issues only a QUEUED row.
+        assert apps["dead"]["status"] == AppStatus.QUEUED.value
+        assert apps["dead"][ConnectorStateKeys.PENDING_RESYNC] is True
+        assert apps["dead"][ConnectorStateKeys.LAST_SYNC_OUTCOME] == SyncRunOutcome.FAILED.value
+        assert [c.args[2:] for c in wake.await_args_list] == [(["dead"], "o1")]
         assert apps["running"]["status"] == "SYNCING"
         # One repair: the second pass finds the dead one repaired and leaves the running one alone.
         assert gp.update_node_fields_if_match.await_count == 1
@@ -443,10 +706,14 @@ class TestThePeriodicCheck:
         gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
         gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
 
-        with patch("app.connectors_main.get_coordinator", return_value=_manager(live=())):
+        with patch("app.connectors_main.get_coordinator", return_value=_manager(live=())), \
+                patch("app.connectors_main._wake_queued_start", AsyncMock()) as wake:
             await repair_stale_syncs(gp, _LOG)
+            await asyncio.sleep(0)
 
-        assert apps["dead"]["status"] == AppStatus.IDLE.value
+        assert apps["dead"]["status"] == AppStatus.QUEUED.value
+        assert apps["dead"][ConnectorStateKeys.PENDING_RESYNC] is True
+        wake.assert_awaited_once()
         assert apps["running"]["status"] == "SYNCING"
 
     async def test_a_failing_pass_is_logged_and_the_next_one_still_runs(self) -> None:

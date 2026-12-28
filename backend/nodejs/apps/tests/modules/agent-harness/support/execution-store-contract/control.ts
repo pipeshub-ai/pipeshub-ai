@@ -584,6 +584,77 @@ export function describeControlCases(
       expect((await tail(offered)).slice(-1)).to.deep.equal(['interaction.resolved']);
     });
 
+    /** 8f: an ask the worker explained as one approving can't make run (a shared chat that read restricted sources). */
+    const notApprovableHold = async (notApprovable: unknown, ix = 'ix-a') => {
+      const admitted = await h.admit(agentRun);
+      const { run } = await claimAs(admitted.run, 'worker-a');
+      const explainedAsk = workerEvent(
+        'interaction.explained',
+        {
+          interactionId: ix,
+          rule: 'flow_external_write',
+          toolId: 'jira@default/create_issue',
+          conversationGrant: false,
+          ...(notApprovable !== undefined ? { notApprovable } : {}),
+        },
+        { critical: false },
+      );
+      await commit(run, 'worker-a', 'worker-a:ask:1', [explainedAsk, requested(ix)]);
+      return run;
+    };
+
+    it('8f: an approval of an ask the worker says approving cannot make run is refused at decision time; nothing is written', async () => {
+      const run = await notApprovableHold('shared_sources');
+      const refused = await resolve(run, 'ix-a', 'decide-a').then(
+        () => null,
+        (error: unknown) => error as HarnessConflictError,
+      );
+      expect(refused?.code).to.equal('APPROVAL_NOT_POSSIBLE');
+      expect(refused?.message).to.contain("can't run here");
+      // The reason names neither a source nor a person.
+      expect(refused?.message).not.to.match(/rec-|Q3|@/);
+      expect(await tail(run)).to.deep.equal(['interaction.explained', 'interaction.requested']);
+      // An edited approval, and one for the conversation, are refused the same way.
+      const edited = resolver().resolve({
+        orgId: run.orgId,
+        runId: run.runId,
+        interactionId: 'ix-a',
+        decision: 'approved',
+        channel: 'web',
+        by: principalRefFor(run.actorId),
+        commandId: 'decide-edit',
+        edits: { summary: 'Other' },
+      });
+      expect(await conflictCode(edited)).to.equal('APPROVAL_NOT_POSSIBLE');
+      expect(await conflictCode(forConversation(run, 'ix-a', 'decide-conversation'))).to.equal(
+        'APPROVAL_NOT_POSSIBLE',
+      );
+      expect(await tail(run)).to.deep.equal(['interaction.explained', 'interaction.requested']);
+      // Denying it still ends the ask.
+      await resolve(run, 'ix-a', 'decide-deny', 'denied');
+      expect((await tail(run)).slice(-1)).to.deep.equal(['interaction.resolved']);
+    });
+
+    it('8f: the journal takes only the reasons the contract lists; an ask with none is approved as before', async () => {
+      const refused = await notApprovableHold('Q3 plan, owned by bob').then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+      expect(refused?.message).to.contain('notApprovable');
+      const plain = await notApprovableHold(undefined);
+      await resolve(plain, 'ix-a', 'decide-b');
+      expect((await tail(plain)).slice(-1)).to.deep.equal(['interaction.resolved']);
+    });
+
+    it('8f: the refusal reads the journal as it is at decision time, never a card', async () => {
+      const run = await notApprovableHold('shared_answer');
+      expect([...(await h.service.notApprovableAsks(run))]).to.deep.equal([['ix-a', 'shared_answer']]);
+      await resolve(run, 'ix-a', 'decide-deny', 'denied');
+      // Once decided it is no longer open, so no card lists it.
+      expect((await h.service.notApprovableAsks(run)).size).to.equal(0);
+      expect((await h.service.notApprovableAsks({ ...run, harnessMajor: 1 } as HarnessRun)).size).to.equal(0);
+    });
+
     it('NR-5: two people deciding at once resolve it exactly once', async () => {
       const run = await holding();
       const outcomes = await Promise.allSettled([

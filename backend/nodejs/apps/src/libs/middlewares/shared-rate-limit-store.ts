@@ -7,7 +7,7 @@ import {
 import { ICacheService } from '../services/cache/cacheService.interface';
 import { withTimeout } from '../services/cache/fail-fast-cache';
 import { Logger } from '../services/logger.service';
-import { recordRateLimitStoreFallback } from '../services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../platform-events';
 
 let sharedCache: ICacheService | undefined;
 
@@ -63,7 +63,9 @@ export class SharedRateLimitStore implements Store {
     const cache = sharedCache;
     if (!cache) return this.fallback.increment(key);
     if (this.now() < this.skipSharedUntil || this.probing) {
-      recordRateLimitStoreFallback(this.limiterName);
+      emitPlatformEvent('http.rate_limit.store_fallback', {
+        limiter: this.limiterName,
+      });
       return this.fallback.increment(key);
     }
     // After a failure one hit tries the cache again, so an outage costs one timeout per window, not one per request.
@@ -111,7 +113,9 @@ export class SharedRateLimitStore implements Store {
   }
 
   private noteFailure(error: unknown): void {
-    recordRateLimitStoreFallback(this.limiterName);
+    emitPlatformEvent('http.rate_limit.store_fallback', {
+      limiter: this.limiterName,
+    });
     const now = this.now();
     this.skipSharedUntil = now + RATE_LIMIT_STORE_RETRY_MS;
     if (now - this.lastWarnAt < WARN_INTERVAL_MS) return;

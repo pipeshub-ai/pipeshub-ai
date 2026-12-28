@@ -1,7 +1,8 @@
-import axios, { AxiosError, InternalAxiosRequestConfig, isAxiosError } from 'axios';
-import { useAuthStore, logoutAndRedirect } from '@/config';
+import axios, { AxiosError, AxiosRequestConfig, InternalAxiosRequestConfig, isAxiosError } from 'axios';
+import { useAuthStore } from '@/config';
 import { ErrorType, extractApiErrorMessage, processError, ProcessedError } from './api-error';
 import { showErrorToast } from './error-toast';
+import { endFailureNotices, markFailedRequest, nextMoment } from './error-description';
 import {
   refreshOrSignOut,
   sessionOver,
@@ -9,9 +10,13 @@ import {
   isTokenExpired,
   isRefreshInProgress,
   REFRESH_TOKEN_ENDPOINT,
+  signOutExpired,
 } from './token-refresh';
+import { renewForAppSession } from './app-session-renewal';
 import { captureSession } from './session-cache';
+import { requestKeyOf } from './request-fingerprint';
 import { sessionUnavailableMessage } from './session-notice';
+import { missingSetupOf, watchSetupRequired } from './setup-required';
 import { i18n } from '@/lib/i18n';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { applyElectronOverrides } from '@/lib/electron';
@@ -30,6 +35,8 @@ declare module 'axios' {
      * arrives after it ended is dropped. Do not set it or copy it into another request.
      */
     sessionCurrent?: () => boolean;
+    /** @internal Set by apiClient itself: when the request was sent, to order it against failures. */
+    sentAt?: number;
   }
 }
 
@@ -55,11 +62,18 @@ const sessionUnavailable = (error?: AxiosError): ProcessedError => ({
   originalError: error,
 });
 
-/** What a request made as one account gets instead of being sent as another: a quiet cancel (no toast). */
-const cancelledForAccount = (): Promise<never> => {
+/**
+ * A quiet cancel (no toast): what a request made as one account gets instead of being sent as another,
+ * and one its caller stopped while the session was renewed.
+ */
+const cancelledQuietly = (): Promise<never> => {
   const cancelled: ProcessedError = { type: ErrorType.REQUEST_CANCELLED, message: i18n.t('apiError.cancelled') };
   return Promise.reject(cancelled);
 };
+
+/** Axios looks at the signal only when it sends: a request that is not sent again has to be asked here. */
+const stoppedByCaller = (config: Pick<InternalAxiosRequestConfig, 'signal'> | undefined): boolean =>
+  config?.signal?.aborted === true;
 
 /** Safe methods (RFC 9110 9.2.1): sending one again cannot repeat a change. */
 const REPLAYABLE_METHODS = new Set(['get', 'head', 'options']);
@@ -104,13 +118,17 @@ export async function decodeErrorBody(data: unknown): Promise<unknown> {
   }
 }
 
+/** Which request this is, for the notices about it. No body is kept: see `requestKeyOf`. */
+const keyOf = (config: AxiosRequestConfig) => requestKeyOf(config, apiClient.getUri(config));
+
 function rejectShown(
   processedError: ProcessedError,
-  config: { suppressErrorToast?: boolean | ((error: ProcessedError) => boolean) } | undefined,
+  config: AxiosRequestConfig | undefined,
 ): Promise<never> {
+  if (config) markFailedRequest(processedError, keyOf(config), config.sessionCurrent ?? (() => true));
   const suppress = config?.suppressErrorToast;
   const suppressed = typeof suppress === 'function' ? suppress(processedError) : suppress;
-  if (!suppressed) {
+  if (!suppressed && missingSetupOf(processedError) === null) {
     showErrorToast(processedError);
   }
   return Promise.reject(processedError);
@@ -152,6 +170,8 @@ apiClient.interceptors.request.use(
   async (config) => {
     // Kept on the 401 retry, which passes the same config back in.
     config.sessionCurrent ??= captureSession();
+    // Set on every send, the 401 retry included.
+    config.sentAt = nextMoment();
     config.baseURL = getApiBaseUrl();
     applyElectronOverrides(config);
 
@@ -178,16 +198,18 @@ apiClient.interceptors.request.use(
       // handlers may write into the reset stores.
       const outcome = await refreshOrSignOut(accessToken);
       if (sessionOver(outcome)) return dropped();
-      if (outcome === 'account-changed') return cancelledForAccount();
+      if (outcome === 'account-changed' || stoppedByCaller(config)) return cancelledQuietly();
       if (outcome === 'refreshed') {
         // Read and checked in one step: the store may have changed since refreshOrSignOut checked it.
         const refreshed = useAuthStore.getState().accessToken;
-        if (accountChanged(accessToken, refreshed)) return cancelledForAccount();
+        if (accountChanged(accessToken, refreshed)) return cancelledQuietly();
         accessToken = refreshed;
       }
       // No answer: send with the token we have and let the server decide, unless it has run out.
-      // The "Reconnecting…" notice says it already, and one toast shows at a time: no error toast in its place.
+      // The "Reconnecting…" notice says it already: no error toast beside it.
       else if (isTokenExpired(accessToken, 0)) return Promise.reject(sessionUnavailable());
+      // It leaves only now: its success also answers a failure that came during the wait.
+      config.sentAt = nextMoment();
     }
 
     if (accessToken) {
@@ -207,7 +229,14 @@ apiClient.interceptors.request.use(
 // All concurrent 401s collapse onto the same in-flight refresh via the
 // shared lock in `token-refresh.ts`.
 apiClient.interceptors.response.use(
-  (response) => (sessionEnded(response.config) ? dropped() : response),
+  (response) => {
+    if (sessionEnded(response.config)) return dropped();
+    // A caller may accept another status as an answer, which is not the request succeeding: an error, or a 304, which
+    // says that a kept copy is still good and downloads nothing.
+    const { sentAt } = response.config;
+    if (response.status < 300 && sentAt !== undefined) endFailureNotices(keyOf(response.config), sentAt);
+    return response;
+  },
   async (error: AxiosError) => {
     // A rejection from the request interceptor lands here too, with no
     // request config; it is already the error the caller should see.
@@ -230,7 +259,7 @@ apiClient.interceptors.response.use(
     if (error.response?.status === 401 && extractApiErrorMessage(error.response.data) === SESSION_EXPIRED_LOGOUT_MESSAGE) {
       localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
       sessionStorage.clear();
-      logoutAndRedirect();
+      signOutExpired();
       return dropped();
     }
 
@@ -242,8 +271,9 @@ apiClient.interceptors.response.use(
       const sentAuth = originalRequest.headers?.Authorization;
       const sentWith = typeof sentAuth === 'string' && sentAuth.startsWith('Bearer ') ? sentAuth.substring(7) : null;
       const outcome = await refreshOrSignOut(sentWith);
+      if (!sessionOver(outcome) && stoppedByCaller(originalRequest)) return cancelledQuietly();
       if (outcome === 'unreachable') return Promise.reject(sessionUnavailable(error));
-      if (outcome === 'account-changed') return cancelledForAccount();
+      if (outcome === 'account-changed') return cancelledQuietly();
       if (outcome !== 'refreshed') return dropped();
       // A write is never sent twice: the server may have acted on it before it answered 401.
       if (!REPLAYABLE_METHODS.has(originalRequest.method ?? 'get')) {
@@ -251,11 +281,25 @@ apiClient.interceptors.response.use(
       }
       const newToken = useAuthStore.getState().accessToken;
       // Read and checked in one step: the store may have changed since refreshOrSignOut checked it.
-      if (accountChanged(sentWith, newToken)) return cancelledForAccount();
+      if (accountChanged(sentWith, newToken)) return cancelledQuietly();
       if (newToken) {
         originalRequest.headers.Authorization = `Bearer ${newToken}`;
       }
       return apiClient(originalRequest);
+    }
+
+    // Only a renewal is waited for: an ordinary failure goes on in the same step as the check above.
+    const renewing = renewForAppSession(error);
+    const renewal = renewing && (await renewing);
+    if (renewal?.step === 'drop') return dropped();
+    if (renewal?.step === 'cancel') return cancelledQuietly();
+    // The session can have ended, or the caller stopped the request, while that was waited for.
+    if (sessionEnded(error.config)) return dropped();
+    if (renewing && stoppedByCaller(originalRequest)) return cancelledQuietly();
+    if (renewal) {
+      if (renewal.step === 'unavailable') return Promise.reject(sessionUnavailable(error));
+      if (renewal.step === 'repeat') return apiClient(renewal.request);
+      return rejectShown({ ...processError(error), ...renewal.shown }, originalRequest);
     }
 
     // A 401 here came back with the token the refresh just issued, so it is not about the session.
@@ -263,6 +307,8 @@ apiClient.interceptors.response.use(
     return rejectShown(processed, originalRequest);
   },
 );
+
+watchSetupRequired(apiClient);
 
 // `isRefreshInProgress` is exported for callers that want to coordinate with
 // the shared lock without triggering a new refresh themselves.

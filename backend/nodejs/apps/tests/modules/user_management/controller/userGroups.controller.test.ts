@@ -1042,6 +1042,53 @@ describe('UserGroupController', () => {
   });
 
   describe('getUsersInGroup', () => {
+    describe('HIDE_EMAIL', () => {
+      const saved = process.env.HIDE_EMAIL;
+      afterEach(() => {
+        if (saved === undefined) delete process.env.HIDE_EMAIL;
+        else process.env.HIDE_EMAIL = saved;
+      });
+
+      for (const [hide, shown] of [
+        ['true', false],
+        ['false', true],
+      ] as const) {
+        it(`members ${shown ? 'keep' : 'lose'} their email when it is ${hide}`, async () => {
+          process.env.HIDE_EMAIL = hide;
+          req.params.groupId = 'g1';
+          req.query = { page: '1', limit: '25' };
+          const id = new mongoose.Types.ObjectId();
+          sinon.stub(UserGroups, 'findOne').returns({
+            lean: sinon.stub().returns({
+              exec: sinon.stub().resolves({ _id: 'g1', users: [id] }),
+            }),
+          } as any);
+          sinon.stub(Users, 'find').returns({
+            select: sinon.stub().returns({
+              skip: sinon.stub().returns({
+                limit: sinon.stub().returns({
+                  lean: sinon.stub().returns({
+                    exec: sinon.stub().resolves([{ _id: id, fullName: 'Alice', email: 'alice@test.com' }]),
+                  }),
+                }),
+              }),
+            }),
+          } as any);
+          sinon.stub(Users, 'countDocuments').resolves(1);
+          sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
+          sinon.stub(UserDisplayPicture, 'find').returns({
+            lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+          } as any);
+
+          await controller.getUsersInGroup(req, res);
+
+          const [user] = res.json.firstCall.args[0].users;
+          expect(user.fullName).to.equal('Alice');
+          expect(Object.prototype.hasOwnProperty.call(user, 'email')).to.equal(shown);
+        });
+      }
+    });
+
     it('should return paginated users with profilePicture', async () => {
       req.params.groupId = 'g1';
       req.query = { page: '1', limit: '25' };

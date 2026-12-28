@@ -143,6 +143,34 @@ async def test_records_admitted_since_the_last_memory_sample_stay_owed_on_every_
 
 
 @pytest.mark.asyncio
+async def test_the_first_pool_sized_in_a_tick_is_reserved_against_both_pools_new_records(rig_factory) -> None:  # noqa: F811
+    """Each memory read reserves every index pool. Heavy is sized first, so heavy's read must already hold light's admissions of the same tick,
+    or heavy can grow against a shared reserve that is short by light's in-flight records."""
+    rig = rig_factory()
+    await _warm(rig)
+    asked: list[tuple[Pool, dict[Pool, int]]] = []
+    tick = rig.governor._record
+    inner = tick._memory
+
+    class Recording:
+        def observe(self, sample) -> None:
+            inner.observe(sample)
+
+        def read(self, pool: Pool, unlanded: dict[Pool, int]) -> object:
+            asked.append((pool, dict(unlanded)))
+            return inner.read(pool, unlanded)
+
+    tick._memory = Recording()
+    await rig.backlog(HEAVY, 4, land=False)
+    await rig.backlog(LIGHT, 5, land=False)
+    await rig.tick()
+    by_pool = dict(asked)
+    assert set(by_pool) == {HEAVY, LIGHT}
+    assert by_pool[HEAVY].get(LIGHT, 0) > 0, "heavy's read was sized without light's records admitted this tick"
+    assert by_pool[HEAVY] == by_pool[LIGHT], "every pool is read against the same owed map"
+
+
+@pytest.mark.asyncio
 async def test_a_raise_by_the_tick_stays_within_what_the_shared_ramp_allows(rig_factory, tmp_path) -> None:  # noqa: F811
     runtime.reset_for_tests()
     rig = rig_factory()

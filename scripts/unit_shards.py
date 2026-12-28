@@ -83,11 +83,16 @@ SHARDS: dict[str, tuple[str, ...]] = {
     ),
     # The Microsoft connectors' suites.
     "connectors-ms": ("tests/unit/connectors/sources/microsoft",),
-    # web, localKB and the smaller connector directories, and the graph modules' suites.
+    # web, localKB and the smaller connector directories.
     "connectors-b": (
         "tests/unit/connectors/sources",
-        "tests/unit/modules/named_entities",
+    ),
+    # The code graph's edge builder, bounded build and their equivalence suites, the dashboards' reference worlds, and the
+    # graph modules' suites (out of connectors-b, which outgrew the bound).
+    "code-graph": (
         "tests/unit/modules/code_graph",
+        "tests/unit/modules/dashboards",
+        "tests/unit/modules/named_entities",
         "tests/unit/modules/graph_view",
         "tests/unit/modules/retrieval",
     ),
@@ -96,59 +101,86 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
     ),
-    # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.
+    # The git-host connectors' suites (GitHub and GitLab, out of connectors-b, which outgrew the bound). They start many git
+    # processes; beside connectors-c they slowed its whole-tree scans past the 60 s test limit. And box and the result cache, out
+    # of agents.
+    "git-hosts": (
+        "tests/unit/connectors/sources/test_github_teams",
+        "tests/unit/connectors/sources/test_gitlab",
+        "tests/unit/connectors/sources/gitlab_behaviour",
+        "tests/unit/connectors/sources/box",
+        "tests/unit/services/paid_cache",
+    ),
+    # The record consumer's replay and sweep suites, the deployment checks, the parsing service and the indexing module.
     "messaging": (
         "tests/unit/services/messaging",
-        "tests/unit/connectors/core",
         "tests/unit/deployment",
         "tests/unit/services/parsing",
+        "tests/unit/modules/indexing",
+    ),
+    # The connector core, out of messaging, and the index admission's world simulations (about 13 min), out of pipeline.
+    "connectors-core": (
+        "tests/unit/connectors/core",
+        "tests/unit/services/resource_governor/test_committed_memory_worlds.py",
+        "tests/unit/services/resource_governor/test_committed_memory_rsim_worlds.py",
     ),
     # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
     "sharepoint": (
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
         "tests/unit/schema",
     ),
-    # agents, the agent loop library, the result cache, and box.
+    # agents and the agent loop library.
     "agents": (
-        "tests/unit/connectors/sources/box",
         "tests/unit/agents",
         "tests/unit/agent_loop_lib",
-        "tests/unit/services/paid_cache",
     ),
-    # modules/pipeline and modules/transformers. Out of agents, which they took past the bound (the pipeline's
-    # followers-model suite alone is about 13 min).
+    # modules/pipeline: its followers-model suite alone is about 23 min, its pause-budget simulation 9.
     "pipeline": (
         "tests/unit/modules/pipeline",
-        "tests/unit/modules/transformers",
     ),
     # Keeps tests/unit/services/vector_db: unit-test.yml runs the pgvector suites again in this shard.
     "services": (
         "tests/unit/services",
-        "tests/unit/events",
         "tests/unit/sandbox",
         "tests/unit/containers",
         "tests/unit/config",
     ),
-    # The shared rate bucket's suites (about 200 CPU-seconds under coverage), the indexing module and the utilities.
+    # The shared rate bucket's suites (about 10 min under coverage) and the utilities.
     "gateway": (
         "tests/unit/services/llm_gateway/test_rate_bucket*.py",
-        "tests/unit/modules/indexing",
         "tests/unit/utils",
     ),
     # The resource governor's suites, with the closed-loop simulators of its record-concurrency controller (one file, which
     # --dist loadfile gives to a single worker: about 3 minutes alone, more under coverage). In modules they ran at the end of
     # a shard that already took 19 minutes, and it reached its job limit.
     "governor": ("tests/unit/services/resource_governor",),
-    # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. Telemetry's suites keep services,
-    # the largest shard, under the bound.
+    # Keeps tests/unit/modules/parsers and tests/unit/modules/ocr: unit-test.yml installs LibreOffice, Tesseract and the PDF and
+    # OCR models for this shard.
     "modules": (
-        "tests/unit/modules",
-        "tests/unit/telemetry",
+        "tests/unit/modules/parsers",
+        "tests/unit/modules/ocr",
     ),
-    # The agent harness: its service tests and its kernel.
+    # The rest of modules, and the parser suites that need none of what the modules shard installs. Telemetry, the events and
+    # the paid calls keep services, once the largest shard, under the bound.
+    "modules-b": (
+        "tests/unit/modules",
+        "tests/unit/modules/transformers",
+        "tests/unit/modules/parsers/code_parser",
+        "tests/unit/modules/parsers/test_excel_*.py",
+        "tests/unit/modules/parsers/test_inline_html.py",
+        "tests/unit/telemetry",
+        "tests/unit/events",
+        "tests/unit/services/paid_calls",
+    ),
+    # The agent harness's service tests.
     "harness": (
         "tests/unit/harness",
+    ),
+    # The harness's kernel, and its assembly and engine suites.
+    "harness-core": (
         "tests/unit/harness_core",
+        "tests/unit/harness/assembly",
+        "tests/unit/harness/engines",
     ),
     # The harness engines, its generated contracts (the generative suite alone is about 27 min) and the control plane.
     "harness-contracts": (
@@ -165,6 +197,7 @@ SHARDS: dict[str, tuple[str, ...]] = {
 # modules run in its shards.
 SHARD_MARKERS: dict[str, str] = {
     "harness": "not slow",
+    "harness-core": "not slow",
     "harness-contracts": "not slow",
 }
 
@@ -195,13 +228,12 @@ def _contains(parent: str, child: str) -> bool:
 
 def nearest_owner(path: str, owners: dict[str, str], *, strict: bool = False) -> str | None:
     """The deepest owned path containing `path` (excluding `path` itself when strict)."""
-    best = None
-    for owned in owners:
-        if strict and owned == path:
-            continue
-        if _contains(owned, path) and (best is None or len(owned) > len(best)):
-            best = owned
-    return best
+    candidate = path.rpartition("/")[0] if strict else path
+    while candidate:
+        if candidate in owners:
+            return candidate
+        candidate = candidate.rpartition("/")[0]
+    return None
 
 
 def _is_collectable(path: Path) -> bool:

@@ -29,6 +29,10 @@ concurrency:
   group: parsing-page-ocr-cost-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
+
 jobs:
   cost:
     name: Page OCR on the parsing container
@@ -44,6 +48,13 @@ jobs:
       PIPESHUB_TEST_USER_EMAIL: cost@example.com
       PIPESHUB_TEST_USER_PASSWORD: ${{ github.run_id }}-Cost-1aA!
     steps:
+      # The stack image does not fit in the runner's free disk next to the preinstalled SDKs; none of them is used here.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -83,7 +94,11 @@ jobs:
 
       - name: Build the stack images
         working-directory: deployment/docker-compose
-        run: docker compose -f integration/docker-compose.integration.neo4j.yml build
+        run: |
+          docker compose -f integration/docker-compose.integration.neo4j.yml build
+          # The build cache is not needed once the image exists; the two arms need the room for their volumes.
+          docker builder prune -af
+          df -h /
 
       - name: Run the two arms
         working-directory: deployment/docker-compose
@@ -101,7 +116,7 @@ jobs:
             # The model settings are checked against the services behind the app, which start after it answers.
             timeout 600 bash -c 'until curl -sf http://localhost:3000/api/v1/health/services | grep -q "\"status\":\"healthy\""; do sleep 5; done'
             jq -n --arg name "Cost" --arg short "COST" '{
-                accountType: "business", adminFullName: "\($name) Admin", contactEmail: $ENV.PIPESHUB_TEST_USER_EMAIL,
+                accountType: "business", setupToken: $ENV.PIPESHUB_SETUP_TOKEN, adminFullName: "\($name) Admin", contactEmail: $ENV.PIPESHUB_TEST_USER_EMAIL,
                 password: $ENV.PIPESHUB_TEST_USER_PASSWORD, confirmPassword: $ENV.PIPESHUB_TEST_USER_PASSWORD,
                 registeredName: "\($name) Org", shortName: $short
               }' | curl -sf "$PIPESHUB_BASE_URL/api/v1/org" -H "Content-Type: application/json" --data-binary @- >/dev/null

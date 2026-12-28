@@ -22,6 +22,7 @@ import {
 import {
   CLOCK_ROLLBACK_TOLERANCE_MS,
   DEFAULT_GRACE_DAYS,
+  MAX_GRACE_DAYS,
 } from '../../../../src/ee/modules/license/license-policy';
 import {
   evaluateLicenses,
@@ -153,6 +154,45 @@ describe('license core', () => {
     }
   });
 
+  it('never falls back to a free key from before the first purchase', () => {
+    const key = (over: Partial<LicensePayload>) =>
+      checkLicense(signed(payload(over)), NOW, { purpose: 'stored' });
+    const at = (days: number) => new Date(NOW.getTime() + days * DAY_MS);
+    const development = key({
+      licenseId: 'lic_dev',
+      type: 'development',
+      seats: 10,
+      notForProduction: true,
+      endDate: iso(180 * DAY_MS),
+      issuedAt: iso(-DAY_MS),
+    });
+    const bought = key({
+      licenseId: 'lic_bought',
+      startDate: iso(0),
+      issuedAt: iso(0),
+      endDate: iso(30 * DAY_MS),
+    });
+    const both = [development, bought];
+    expect(evaluateLicenses(both, at(-0.5)).effective).to.equal(development);
+    expect(evaluateLicenses(both, at(1)).effective).to.equal(bought);
+    // The renewal was not paid: the bought key is in its grace, then ended.
+    const grace = evaluateLicenses(both, at(31));
+    expect([grace.status, grace.effective]).to.deep.equal(['grace', bought]);
+    const ended = evaluateLicenses(both, at(60));
+    expect([ended.status, ended.latest]).to.deep.equal(['expired', bought]);
+    // A trial given later, to win the customer back, counts.
+    const trial = key({
+      licenseId: 'lic_back',
+      type: 'trial',
+      startDate: iso(50 * DAY_MS),
+      issuedAt: iso(0.001 * DAY_MS),
+      endDate: iso(64 * DAY_MS),
+    });
+    expect(evaluateLicenses([...both, trial], at(60)).effective).to.equal(
+      trial,
+    );
+  });
+
   it('tells a license never in force from another record with the same id', () => {
     const older = checkLicense(
       signed(
@@ -269,6 +309,23 @@ describe('license core', () => {
     expect(pastGrace.status).to.equal('expired');
     expect(pastGrace.effective).to.equal(null);
     expect(pastGrace.latest?.licenseId).to.equal('lic_core_test');
+  });
+
+  it('accepts 90 grace days, keeping the license in force through day 90 after its end, and refuses 91', () => {
+    expect(MAX_GRACE_DAYS).to.be.at.least(90);
+    const verified = checkLicense(signed(payload({ graceDays: 90 })), NOW);
+    expect(verified.graceDays).to.equal(90);
+    const afterEnd = (days: number): Date =>
+      new Date(verified.endDate.getTime() + days * DAY_MS);
+    expect(evaluateLicenses([verified], afterEnd(89)).status).to.equal('grace');
+    expect(evaluateLicenses([verified], afterEnd(90.5)).status).to.equal(
+      'expired',
+    );
+    expect(
+      reasonOf(() =>
+        checkLicense(signed(payload({ graceDays: MAX_GRACE_DAYS + 1 })), NOW),
+      ),
+    ).to.equal('MALFORMED');
   });
 
   it('does not let a clock set back move license time back', () => {

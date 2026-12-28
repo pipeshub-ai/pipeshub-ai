@@ -35,7 +35,8 @@ class RealRepoTest(unittest.TestCase):
     def test_not_vacuous(self):
         self.assertIn("storage-backends.yml:mongodb", self.runners["tests/stores/mongo-identity.itest.ts"])
         self.assertIn("pg-stores.yml:stores", self.runners["tests/libs/repositories/import.itest.ts"])
-        self.assertEqual(self.runners["tests/stores/mongo-fence.itest.ts"], ["docstore-migrate.yml:migrate"])
+        # A build may also run it from a copy of that workflow, so the job is named, not counted.
+        self.assertIn("docstore-migrate.yml:migrate", self.runners["tests/stores/mongo-fence.itest.ts"])
 
 
 class SeededRepoTest(unittest.TestCase):

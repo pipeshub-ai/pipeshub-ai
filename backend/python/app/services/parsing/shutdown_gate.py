@@ -1,7 +1,9 @@
 """The parsing service's hand-off at shutdown: tell the router first, stop later.
 
-After a pod is told to stop, the Service keeps routing requests to it for a few seconds while the endpoint removal
-spreads. A process that stops accepting connections at once fails those requests. This module lets the service
+After a pod is told to stop, the Service keeps routing requests to it for a while: a few seconds while the endpoint
+removal spreads when other pods are ready, and until the readiness probe has failed often enough when it is the only
+pod or the kubelet stops it without deleting it. A process that stops accepting connections before then fails those
+requests, which the caller cannot tell from an outage. The Helm chart sizes the delay from the readiness probe for that reason. This module lets the service
 mark itself *draining* the moment it gets SIGTERM (``/health/ready`` then answers 503, so a readiness probe or a load
 balancer takes it out of rotation) and keep serving for ``PARSING_DRAIN_DELAY_SECONDS`` before uvicorn's own shutdown
 begins. At the end of the delay the stop notice for the parse route is set (``app.services.parsing.drain``) and uvicorn

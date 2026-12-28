@@ -1,4 +1,5 @@
-import { EncryptionService } from '../../../libs/encryptor/encryptor';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { readConfig } from '../../../libs/secrets/updateConfig';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
@@ -25,22 +26,22 @@ export const MCP_PROMPT_MAX_CHARS = 500;
 /** The length MCP_PROMPT_MAX_CHARS limits: leading and trailing space is not sent. */
 export const mcpPromptLength = (prompt: string): number => prompt.trim().length;
 
-const decrypt = (encrypted: string): string => {
-  const { algorithm, secretKey } = loadConfigurationManagerConfig();
-  return EncryptionService.getInstance(algorithm, secretKey).decrypt(encrypted);
-};
-
 /**
  * The workspace's prompts from `store`. Prompts saved before they had their
  * own key are read from the AI models configuration, and are never sent to
- * MCP clients.
+ * MCP clients. A stored value that cannot be read raises SecretUnavailable,
+ * whose message never quotes it.
  */
 export async function readSystemPrompts(
   store: SystemPromptsReadStore,
 ): Promise<StoredSystemPrompts> {
-  const encrypted = await store.get<string>(configPaths.systemPrompts);
-  if (encrypted !== null && encrypted !== '') {
-    const stored = JSON.parse(decrypt(encrypted)) as SystemPromptsConfig;
+  const cipher = configCipher();
+  const { value: stored } = await readConfig<SystemPromptsConfig>(
+    store,
+    cipher,
+    configPaths.systemPrompts,
+  );
+  if (stored) {
     return {
       customSystemPrompt: stored.customSystemPrompt ?? '',
       customSystemPromptWebSearch: stored.customSystemPromptWebSearch ?? '',
@@ -49,15 +50,15 @@ export async function readSystemPrompts(
     };
   }
   // The AI models configuration held the three prompts, under the same names.
-  const legacy = await store.get<string>(configPaths.aiModels);
-  const old =
-    legacy !== null && legacy !== ''
-      ? (JSON.parse(decrypt(legacy)) as SystemPromptsConfig)
-      : {};
+  const { value: legacy } = await readConfig<SystemPromptsConfig>(
+    store,
+    cipher,
+    configPaths.aiModels,
+  );
   return {
-    customSystemPrompt: old.customSystemPrompt ?? '',
-    customSystemPromptWebSearch: old.customSystemPromptWebSearch ?? '',
-    customSystemPromptAgent: old.customSystemPromptAgent ?? '',
+    customSystemPrompt: legacy?.customSystemPrompt ?? '',
+    customSystemPromptWebSearch: legacy?.customSystemPromptWebSearch ?? '',
+    customSystemPromptAgent: legacy?.customSystemPromptAgent ?? '',
     useInMcp: false,
   };
 }

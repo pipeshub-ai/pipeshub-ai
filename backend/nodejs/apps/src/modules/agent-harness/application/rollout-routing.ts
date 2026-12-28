@@ -44,8 +44,10 @@ export class RolloutRoutingDecider implements RoutingDecider {
       this.options.sessions !== undefined &&
       assistantAgentLoopMode(subject.model.chatMode) !== null;
     const recorded = recordDecides ? await this.placement(subject) : undefined;
+    // One with nothing answered yet (a group chat made empty) follows its first turn, as a new one does.
     const durableRequested = recordDecides
-      ? recorded?.durable === true
+      ? recorded?.durable === true ||
+        (recorded?.unanswered === true && subject.durableRequested === true)
       : subject.durableRequested === true;
     const rollout = await this.options.rollout.decide({
       orgId: subject.orgId,

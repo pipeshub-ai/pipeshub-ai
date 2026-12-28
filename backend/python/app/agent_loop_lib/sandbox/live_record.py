@@ -32,6 +32,7 @@ from app.services.resource_governor.shared_slots import (
     file_replaced,
     open_private_file,
 )
+from app.utils.error_class import error_text
 
 try:
     import fcntl
@@ -264,7 +265,7 @@ class LiveLedger:
             try:
                 record_fd, lock_fd = self._open_files(directory)
             except OSError as exc:
-                logger.warning("sandbox live limit: reopening the replaced shared record failed: %s", exc)
+                logger.warning("sandbox live limit: reopening the replaced shared record failed: %s", error_text(exc))
                 return False
             old = (self._record_fd, self._lock_fd)
             self._record_fd, self._lock_fd = record_fd, lock_fd
@@ -374,7 +375,7 @@ class LiveLedger:
             fd = open_private_file(self._directory / "live.read")
         except OSError as exc:
             # without the file each worker reads for itself, as before there was one
-            logger.debug("sandbox live limit: the read lock cannot be opened: %s", exc)
+            logger.debug("sandbox live limit: the read lock cannot be opened: %s", error_text(exc))
             yield True
             return
         try:

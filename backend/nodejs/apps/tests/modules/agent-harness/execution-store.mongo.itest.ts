@@ -421,7 +421,8 @@ describe('agent harness on a MongoDB replica set', function () {
     it('admission writes exactly one outbox event, keyed and ordered by run', async () => {
       const h = harness();
       const admitted = await h.admit();
-      const rows = await OutboxEvent.find({}).lean();
+      // The admitted turn's own conversation change row goes to its topic; the run's dispatch is the only other.
+      const rows = await OutboxEvent.find({ topic: { $ne: 'conversation-changes' } }).lean();
       expect(rows).to.have.length(1);
       const [row] = rows;
       expect(row?.topic).to.equal('agent-run-events');
@@ -476,6 +477,8 @@ describe('agent harness on a MongoDB replica set', function () {
     it('never dead-letters a failing publish; the run stays claimable after the broker recovers', async () => {
       const h = harness();
       const { run } = await h.admit();
+      // Only the run's dispatch is delivered here: the turn's conversation change row is not what this test is about.
+      await OutboxEvent.deleteMany({ topic: 'conversation-changes' });
       const logger = {
         info: sinon.stub(),
         debug: sinon.stub(),

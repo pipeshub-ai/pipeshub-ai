@@ -27,7 +27,8 @@ export function ConnectorLicenseBadge({
 
   const day = (iso: string | null | undefined) => formatDay(iso, i18n.language);
   const grace = notice.upgradeGrace;
-  const date = day(grace?.endsAt);
+  // The upgrade grace's end, or the end of the key in force when permission sync stops with it.
+  const date = day(grace?.endsAt ?? notice.syncEnding?.endsAt);
   // A key dated ahead. The server marks the connector only if the key turns permission sync on but starts after
   // the grace ends, or if it does not turn permission sync on at all (then its start lifts nothing, whenever it is).
   const keyLater = grace?.key === 'startsLater' && grace.keyIncludesSync;

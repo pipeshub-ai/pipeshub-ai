@@ -136,3 +136,108 @@ async def test_a_mode_that_cannot_be_read_fails_the_search_and_sends_nothing() -
     response = await service.search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="what causes tides")
     assert response.get("searchResults", []) == []
     assert response["status_code"] >= 500
+
+
+# The standard mode's optional rerank: a plan only with a service named by the deployment and the Labs flag on.
+def _hosted_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RERANKER_URL", "https://rerank.example/v2/rerank")
+    monkeypatch.setenv("RERANKER_MODEL", "rerank-v3.5")
+
+
+def _flag(service: Any, value: object) -> None:  # noqa: ANN401
+    """The Labs settings the service reads: ``ENABLE_SEARCH_RERANK`` saved as ``value`` (None: never saved)."""
+    from unittest.mock import MagicMock
+
+    from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+
+    flags = {} if value is None else {"ENABLE_SEARCH_RERANK": value}
+
+    async def get_config(key: str, default: object = None, **_: object) -> object:
+        return {"featureFlags": flags} if key == PLATFORM_SETTINGS_KEY else MagicMock()
+
+    service.config_service.get_config = get_config
+
+
+@pytest.mark.parametrize("saved", [None, False], ids=["never-saved", "off"])
+async def test_in_cloud_with_the_flag_off_a_configured_service_changes_nothing(monkeypatch: pytest.MonkeyPatch, saved) -> None:
+    before = await _cloud_service(_Resolver("cloud")).search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q")
+    _hosted_env(monkeypatch)
+    service = _cloud_service(_Resolver("cloud"))
+    _flag(service, saved)
+    after = await service.search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q")
+    assert after == before and "evidencePlan" not in after
+    assert len(after["searchResults"]) == 10
+
+
+async def test_a_caller_that_will_not_use_the_hosted_plan_gets_none_and_only_what_it_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = await _cloud_service(_Resolver("cloud")).search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q")
+    _hosted_env(monkeypatch)
+    service = _cloud_service(_Resolver("cloud"))
+    _flag(service, True)
+    after = await service.search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q", hosted_rerank=False)
+    assert after == before and "evidencePlan" not in after
+    assert len(after["searchResults"]) == 10
+
+
+async def test_in_cloud_with_the_flag_on_but_no_service_named_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("RERANKER_URL", "RERANKER_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    before = await _cloud_service(_Resolver("cloud")).search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q")
+    service = _cloud_service(_Resolver("cloud"))
+    _flag(service, True)
+    service.config_service.get_config = AsyncMock(side_effect=AssertionError("no service is named: the flag is not read"))
+    after = await service.search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q")
+    assert after == before and "evidencePlan" not in after
+
+
+@pytest.mark.parametrize("query", ["what causes the tides", "Was verursacht die Gezeiten im Meer?"], ids=["en", "de"])
+async def test_in_cloud_with_the_flag_on_and_a_service_named_the_search_fills_the_first_stage_for_the_callers_count(
+    monkeypatch: pytest.MonkeyPatch, query: str,
+) -> None:
+    _hosted_env(monkeypatch)
+    service = _cloud_service(_Resolver("cloud"))
+    _flag(service, True)
+    response = await service.search_with_filters(["q"], "alice", ORG, limit=10, evidence_for=query)
+    plan = response["evidencePlan"]
+    assert plan.hosted and plan.reranker is not None and plan.reranker.model_name == "rerank-v3.5"
+    assert (plan.first_stage, plan.keep_max) == (FIRST_STAGE_PASSAGES, 10)
+    # None of a Private mode's cuts.
+    assert (plan.rerank_top_n, plan.evidence_tokens, plan.floor) == (None, None, None)
+    assert len(response["searchResults"]) == FIRST_STAGE_PASSAGES
+    # A search that is not the chat path's stays as it was.
+    plain = await service.search_with_filters(["q"], "alice", ORG, limit=10)
+    assert "evidencePlan" not in plain and len(plain["searchResults"]) == 10
+
+
+async def test_a_caller_that_asks_for_more_than_the_first_stage_keeps_its_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    _hosted_env(monkeypatch)
+    service = _cloud_service(_Resolver("cloud"))
+    _flag(service, True)
+    response = await service.search_with_filters(["q"], "alice", ORG, limit=55, evidence_for="q")
+    assert (response["evidencePlan"].first_stage, response["evidencePlan"].keep_max) == (55, 55)
+    assert len(response["searchResults"]) == 55
+
+
+async def test_a_private_mode_keeps_its_own_plan_and_never_gets_the_hosted_reranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    _hosted_env(monkeypatch)
+    for query in ("what causes the tides in the ocean", "Was verursacht die Gezeiten im Meer?"):
+        service = _cloud_service(_Resolver("cpu"))
+        _flag(service, True)
+        service.config_service.get_config = AsyncMock(side_effect=AssertionError("a Private mode reads no rerank flag"))
+        before = await evidence_plan_for(_resolved("cpu"), query, reranker_for=_rerankers)
+        plan = (await service.search_with_filters(["q"], "alice", ORG, limit=10, evidence_for=query))["evidencePlan"]
+        assert not plan.hosted
+        assert (plan.rerank_top_n, plan.keep_max, plan.evidence_tokens, plan.floor) == (
+            before.rerank_top_n, before.keep_max, before.evidence_tokens, before.floor,
+        )
+        assert plan.reranker is None or plan.reranker.model_name == "cross-encoder/ettin-reranker-32m-v1"
+
+
+async def test_settings_that_cannot_be_read_leave_the_search_as_it_was(monkeypatch: pytest.MonkeyPatch) -> None:
+    _hosted_env(monkeypatch)
+    service = _cloud_service(_Resolver("cloud"))
+    service.config_service.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
+    response = await service.search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q")
+    assert "evidencePlan" not in response and len(response["searchResults"]) == 10

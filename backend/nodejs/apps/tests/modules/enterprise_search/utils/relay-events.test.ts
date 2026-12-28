@@ -38,7 +38,8 @@ describe('stream relay: what reaches the browser', () => {
       'TOOL_CALL_START', 'status',
     ])
     expect([...RELAYED_CUSTOM_EVENTS].sort()).to.deep.equal([
-      'artifact', 'ask_user_question', 'message_discarded', 'retrieval_context', 'run_usage', 'tool_unavailable', 'tools_unavailable',
+      'artifact', 'ask_user_question', 'message_discarded', 'retrieval_context', 'run_usage', 'tool_call_allowed', 'tool_unavailable',
+      'tools_unavailable',
     ])
   })
 
@@ -53,9 +54,9 @@ describe('stream relay: what reaches the browser', () => {
     const relay = new StreamRelay((name) => name === 'draft_card_event')
     const out = relayed(relay, 'CUSTOM', {
       type: 'CUSTOM', name: 'draft_card_event', runId: RUN,
-      value: { provenance: 'sender', usage: { provenance: LABEL, tokens: 3 } },
+      value: { provenance: 'sender', usage: { provenance: LABEL, tokens: 3 }, messages: [{ content: 'and sick leave?', carriedThread: true }] },
     })
-    expect(out?.value).to.deep.equal({ provenance: 'sender', usage: { tokens: 3 } })
+    expect(out?.value).to.deep.equal({ provenance: 'sender', usage: { tokens: 3 }, messages: [{ content: 'and sick leave?' }] })
   })
 
   it('drops an event it does not know, and a custom event it does not name (the label event among them)', () => {

@@ -129,6 +129,7 @@ class Snapshot:
     org: str = ""                                                             # the organization read; a node whose document names another is not listed
     accounts: set[Key] = field(default_factory=set)                           # the source accounts that grant a loaded node and exist (kg keys none of them)
     files: dict[Key, list[dict | None]] = field(default_factory=dict)         # a focus record's isOfType targets in 'files', by id: the projected document, None when it is gone
+    members: frozenset[Key] = frozenset()                                     # principals read for their closure alone: no grant of theirs was read, so none is derived
 
     def leaf(self, k: Key) -> bool:
         """A record with no hierarchy children. Record groups and apps carry record-group-level literals whatever their children are, so never."""
@@ -234,6 +235,12 @@ def _rank_parent(snap: Snapshot, e: GEdge, app: str | None) -> tuple[int, int, i
     return (0 if e.doc.get("relationshipType") == "PARENT_CHILD" else 1, 0 if app_id_of(e.frm, pdoc) == app else 1, snap.sk[e.frm])
 
 
+def listing_flags(coll: str, doc: dict) -> tuple[bool, bool]:
+    """``(deleted, access-only group)`` of a node as the listing's rows hold them: deleted is a deleted node, or a GROUP the source deleted (kept only while trashed records belong to it); the
+    second is a record group that carries access only (what hangs under it is listed under its other parents). A record the source deleted, or one that carries access only, is neither."""
+    return (flag(doc.get("isDeleted")) or (coll == "recordGroups" and flag(doc.get("isDeletedAtSource"))), coll == "recordGroups" and flag(doc.get("accessOnly")))
+
+
 def record_row(k: Key, doc: dict, snap: Snapshot) -> dict:
     """The kg.records columns of a node (everything but the sk and the stamper's columns). ``w_records_upsert`` writes all but ``folder``, ``hide_children`` and ``alien``, which
     ``w_listing_set`` writes, ``deleted_ms`` and ``delete_batch``, which ``w_trash_set`` writes, ``pc_top``, which ``w_pc_top_set`` writes, and the knowledge-base listing's
@@ -257,10 +264,10 @@ def record_row(k: Key, doc: dict, snap: Snapshot) -> dict:
         "size_bytes": _ms(doc.get("sizeInBytes")), "record_type": _s(doc.get("recordType")), "origin": _s(doc.get("origin")),
         "external_id": _s(doc.get("externalRecordId")),
         # a group the source deleted, kept only while trashed records belong to it, is no row of a listing and opens nothing, as a deleted node
-        "deleted": flag(doc.get("isDeleted")) or (coll == "recordGroups" and flag(doc.get("isDeletedAtSource"))), "placeholder": flag(doc.get("isPlaceholder")), "granted": granted,
+        "deleted": listing_flags(coll, doc)[0], "placeholder": flag(doc.get("isPlaceholder")), "granted": granted,
         # a node of another organisation is no row of a listing (the walk reads its nodes by the viewer's orgId), nor is a group that carries access only
         # (neo4j_provider._cypher_read_by_app): what hangs under it is listed under its other parents
-        "alien": _stored_org(doc) != snap.org or (coll == "recordGroups" and flag(doc.get("accessOnly"))),
+        "alien": _stored_org(doc) != snap.org or listing_flags(coll, doc)[1],
         # the listing's order of names: a string by UTF-16 code unit (what the merge that pages the listing compares by), kept as the bytes of it
         "name_sort": name.lower().encode("utf-16-be", "surrogatepass") if name is not None else None,
         # the hub's node type 'folder': neo4j_provider._cypher_hub_type (mimeType in FOLDER_MIME_TYPES, or recordType FOLDER), of a record only
@@ -331,9 +338,9 @@ def derive(focus: set[Key], snap: Snapshot) -> Derived:
                     d.grants[(snap.sk[e.frm], sk, str(e.doc.get("type") or ""))] = (_s(e.doc.get("role")), snap.app_sk(k), snap.leaf(k))
                 elif e.coll == "userAppRelation" and k[0] == "apps" and e.frm[0] in PRINCIPALS and snap.exists(e.frm):
                     d.grants[(snap.sk[e.frm], sk, UAR)] = (None, sk, False)
-        if k[0] in ("users", "groups", "roles", "teams", "organizations") and present:
+        if k[0] in PRINCIPALS and k not in snap.members:
             d.grant_holders.add(sk)
-            for e in snap.edges_from.get(k, []):
+            for e in snap.edges_from.get(k, []) if present else ():      # a principal that is gone grants nothing: what kg holds of its grants goes
                 if e.to_coll in RECORD_COLLS and snap.exists(e.to):
                     if e.coll == "permission":
                         d.grants[(sk, snap.sk[e.to], str(e.doc.get("type") or ""))] = (_s(e.doc.get("role")), snap.app_sk(e.to), snap.leaf(e.to))

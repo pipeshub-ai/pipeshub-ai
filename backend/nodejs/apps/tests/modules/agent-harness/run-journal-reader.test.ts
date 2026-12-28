@@ -132,6 +132,148 @@ describe('RunJournalReader', () => {
     expect(w.took()).to.equal(3);
   });
 
+  it('forgetRuns: a run whose events were rewritten in place is read again, and no other run is', async () => {
+    const w = new World();
+    const reader = w.reader();
+    await w.append('run-1', [outcome('c1', { body: CANARY }), turnStarted(1)]);
+    await w.append('run-2', [turnStarted(1)]);
+    await reader.read(ORG, 'run-1');
+    await reader.read(ORG, 'run-2');
+    // A record delete rewrites the outcome under the same seq: a read of what is held would still serve the canary.
+    const stored = (w.store as unknown as { streams: Map<string, JournalEvent[]> }).streams;
+    for (const events of stored.values())
+      for (const event of events) if (event.type === 'tool.outcome') event.data = { ...event.data, receipt: { body: 'gone' } };
+    expect(JSON.stringify(await reader.read(ORG, 'run-1'))).to.include(CANARY);
+
+    reader.forgetRuns(ORG, ['run-1', 'run-unknown']);
+    w.reads.length = 0;
+    const again = await reader.read(ORG, 'run-1');
+    expect(JSON.stringify(again)).to.not.include(CANARY);
+    expect(again).to.deep.equal(await w.whole('run-1'));
+    await reader.read(ORG, 'run-2');
+    expect(w.reads.filter(([runId]) => runId === 'run-2'), 'run-2 is still held: one read of its last event').to.deep.equal([['run-2', 0, 1]]);
+  });
+
+  it('forgetRuns while a read is in flight: the read throws its page away and serves the store\'s', async () => {
+    const w = new World();
+    const reader = w.reader();
+    await w.append('run-1', [outcome('c1', { body: CANARY }), turnStarted(1)]);
+    let open!: () => void;
+    w.answerGate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const reading = reader.read(ORG, 'run-1');
+    await settle();
+    // The page holding the canary is taken; the redaction rewrites the event and lets go of the run.
+    const stored = (w.store as unknown as { streams: Map<string, JournalEvent[]> }).streams;
+    for (const events of stored.values())
+      for (const event of events) if (event.type === 'tool.outcome') event.data = { ...event.data, receipt: { body: 'gone' } };
+    reader.forgetRuns(ORG, ['run-1']);
+    w.answerGate = null;
+    open();
+    const read = await reading;
+    expect(JSON.stringify(read)).to.not.include(CANARY);
+    expect(read).to.deep.equal(await w.whole('run-1'));
+    expect(JSON.stringify(await reader.read(ORG, 'run-1'))).to.not.include(CANARY);
+  });
+
+  it('a rewrite between two pages of one read is seen on the later page, and an append after it does not hide it', async () => {
+    const w = new World();
+    const reader = w.reader({ pageSize: 2 });
+    await w.append('run-1', [outcome('c1', { body: CANARY }), turnStarted(1), turnStarted(2), turnStarted(3)]);
+    const stored = (w.store as unknown as { streams: Map<string, JournalEvent[]> }).streams;
+    const readRun = w.store.readRun.bind(w.store);
+    let pages = 0;
+    w.store.readRun = async (...args) => {
+      const page = await readRun(...args);
+      pages += 1;
+      if (pages === 1) {
+        // The first page (with the canary) is taken; a redaction on another Node rewrites and moves the run's rev.
+        for (const events of stored.values())
+          for (const event of events) if (event.type === 'tool.outcome') event.data = { ...event.data, receipt: { body: 'gone' } };
+        w.store.bumpRevision(ORG, 'run-1');
+      }
+      return page;
+    };
+    const read = await reader.read(ORG, 'run-1');
+    expect(JSON.stringify(read)).to.not.include(CANARY);
+    expect(read).to.deep.equal(await w.whole('run-1'));
+    // A later append carries no rev; what is held stays the store's.
+    await w.append('run-1', [turnStarted(4)]);
+    expect(JSON.stringify(await reader.read(ORG, 'run-1'))).to.not.include(CANARY);
+  });
+
+  it('a payload a redaction replaced between the page read and its resolve: the page is read again, not failed', async () => {
+    const w = new World();
+    const reader = w.reader();
+    await w.append('run-1', [turnStarted(1), bulkyOutcome(INLINE_MAX * 4)]);
+    const readRun = w.store.readRun.bind(w.store);
+    let reads = 0;
+    w.store.readRun = async (...args) => {
+      const page = await readRun(...args);
+      reads += 1;
+      // The first page names a payload the redaction has since deleted; the store now names its replacement.
+      return reads === 1
+        ? page.map((e) => (e.payloadRef ? { ...e, payloadRef: { ...e.payloadRef, ref: 'memory:org-1:sha256:gone' } } : e))
+        : page;
+    };
+    const read = await reader.read(ORG, 'run-1');
+    expect(reads, 'the page, then the page again').to.equal(2);
+    expect(read).to.deep.equal(await w.whole('run-1'));
+
+    // A payload still missing after the rereads is reported as missing.
+    const lost = new World();
+    await lost.append('run-1', [bulkyOutcome(INLINE_MAX * 4)]);
+    lost.payloads.objects.clear();
+    expect(await rejection(lost.reader().read(ORG, 'run-1'))).to.be.instanceOf(JournalPayloadMissingError);
+    expect(
+      await rejection(lost.journals.readResolved(() => lost.store.readRun(ORG, 'run-1', 0, 10))),
+    ).to.be.instanceOf(JournalPayloadMissingError);
+  });
+
+  it('a read meeting a higher rev only past its first page settles: it reads again once, not forever', async () => {
+    const w = new World();
+    const reader = w.reader({ pageSize: 2 });
+    await w.append('run-1', [turnStarted(1), turnStarted(2), turnStarted(3), turnStarted(4)]);
+    // A stamp that reached only the later events (as one from an older build would): revs [0, 0, 1, 1].
+    const stored = (w.store as unknown as { streams: Map<string, JournalEvent[]> }).streams;
+    for (const events of stored.values()) for (const event of events) if (event.seq >= 3) event.rev = 1;
+    w.reads.length = 0;
+    const read = await reader.read(ORG, 'run-1');
+    expect(read).to.deep.equal(await w.whole('run-1'));
+    expect(w.reads.length, 'page 1, page 2 (rev above), then the run read again once').to.be.at.most(5);
+    // Held now, at that rev: a later read finds nothing new.
+    w.reads.length = 0;
+    await reader.read(ORG, 'run-1');
+    expect(w.reads).to.deep.equal([['run-1', 3, 1]]);
+  });
+
+  it('two stamps of one run never carry the same rev, and none lowers one', async () => {
+    const w = new World();
+    await w.append('run-1', [turnStarted(1), turnStarted(2)]);
+    w.store.bumpRevision(ORG, 'run-1');
+    const first = (await w.store.readRun(ORG, 'run-1', 0, 10)).map((e) => e.rev);
+    w.store.bumpRevision(ORG, 'run-1');
+    const second = (await w.store.readRun(ORG, 'run-1', 0, 10)).map((e) => e.rev);
+    expect(first).to.deep.equal([1, 1]);
+    expect(second).to.deep.equal([2, 2]);
+  });
+
+  it('a run whose rewritten events moved its last event\'s rev is read again, on any Node', async () => {
+    const w = new World();
+    const reader = w.reader();
+    await w.append('run-1', [outcome('c1', { body: CANARY }), turnStarted(1)]);
+    await reader.read(ORG, 'run-1');
+    const stored = (w.store as unknown as { streams: Map<string, JournalEvent[]> }).streams;
+    for (const events of stored.values())
+      for (const event of events) if (event.type === 'tool.outcome') event.data = { ...event.data, receipt: { body: 'gone' } };
+    // What a redaction on another Node does after its rewrite (JournalRecordIndex.markRewritten).
+    w.store.bumpRevision(ORG, 'run-1');
+    const again = await reader.read(ORG, 'run-1');
+    expect(JSON.stringify(again)).to.not.include(CANARY);
+    expect(again).to.deep.equal(await w.whole('run-1'));
+  });
+
   it('a read from a cursor returns the events after it', async () => {
     const w = new World();
     const reader = w.reader();

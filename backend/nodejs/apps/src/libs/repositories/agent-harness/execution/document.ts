@@ -50,6 +50,7 @@ export function runFromDocument(stored: object): HarnessRun {
     trigger: _trigger,
     memory: _memory,
     resolved: _resolved,
+    putOffSince: _putOff,
     ...run
   } = document;
   const parsed = structuredClone(run) as unknown as HarnessRun;
@@ -79,4 +80,15 @@ export interface WorkspaceHeadDocument {
     revision: number | null;
     status: string;
   } | null;
+  /**
+   * A session root whose owner changed, until its tree's manifests, fork and skill heads and write leases are
+   * deleted (the sealed objects and the session key stay).
+   */
+  retired?: boolean;
+  /** A root's latest retirement, kept once reopened (`WorkspaceHeadRecord.retirement`). */
+  retirement?: string;
+  /** A root-tree fork's: the root's retirement it was made under (`WorkspaceHeadRecord.rootGeneration`). */
+  rootGeneration?: string | null;
+  /** The session root's only principal once its owner changed. */
+  principal?: string | null;
 }

@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../../libs/utils/quoted-selection';
 import {
   BadRequestError,
   ConflictError,
@@ -10,6 +11,7 @@ import {
   type SessionScope,
   type SessionShareDto,
 } from '../../../../../libs/repositories/conversation';
+import { earlierOwnersOf } from '../../../../../libs/repositories/conversation/chat-files';
 import { createUnitOfWork } from '../../../../../libs/repositories/doc-store';
 import type { Tx } from '../../../../../libs/repositories/uow';
 import { getUserRepository } from '../../../../../libs/repositories/user';
@@ -30,10 +32,18 @@ import {
   userSharedWithRows,
 } from '../../../utils/utils';
 import { notifyChatShared } from '../../../utils/share-notification';
+import {
+  announceSectionChange,
+  admittedWithoutCheck,
+  announceToReaders,
+  checkChatReaders,
+} from '../../../utils/chat-section-change';
 import { AccessLevel } from '../domain/types';
 import { ShareChange } from './chat-content-access';
 import { ConversationAccessGrant } from '../http/conversation-context';
+import type { StoredChatRef } from '../http/conversation-guards';
 import { conversationExtensions } from '../conversation-extensions';
+import { tellRemovedFromChat } from './shared-chat-notices';
 
 /** What the `/share` and `/unshare` responses are built from. */
 export interface ConversationShareResult {
@@ -119,6 +129,18 @@ const participantsOf = (doc: ChatSessionDto): ParticipantsChanged['before'] =>
     sharedWith: userSharedWithRows(persistableSharedWith(doc.sharedWith)),
   });
 
+/** The chat as the read rule looks it up. */
+const storedRefOf = (
+  grant: ConversationAccessGrant,
+  identity: CallerIdentity,
+): StoredChatRef => ({
+  orgId: identity.orgId,
+  conversationId: grant.session._id.toString(),
+  ...(grant.session.agentKey !== undefined && {
+    agentKey: grant.session.agentKey,
+  }),
+});
+
 /** The inbound request's id, for the participant record's log line (never journaled). */
 const requestIdOf = (identity: CallerIdentity): { requestId?: string } => {
   const id = (identity.requestKey as { context?: { requestId?: unknown } })
@@ -191,15 +213,16 @@ export class ConversationSharing implements IConversationSharing {
     participants?: ParticipantRecorder,
   ): Promise<ConversationShareResult> {
     const userIds = normalizedIds(requestedIds);
+    // The owner already reads the chat; listed as a reader, they would make it count as read by others.
+    if (userIds.includes(identity.userId.toLowerCase())) {
+      throw new BadRequestError(
+        'You cannot share a conversation with yourself',
+      );
+    }
     if (grant.session.agentKey !== undefined) {
       if (accessLevel !== undefined && accessLevel !== 'read') {
         throw new BadRequestError(
           "Agent conversations can only be shared with 'read' access",
-        );
-      }
-      if (userIds.includes(identity.userId.toLowerCase())) {
-        throw new BadRequestError(
-          'You cannot share a conversation with yourself',
         );
       }
     }
@@ -213,6 +236,7 @@ export class ConversationSharing implements IConversationSharing {
     }));
     let newlySharedIds: string[] = [];
     let title: string | undefined;
+    let projectId: string | undefined;
     const result = await this.withParticipantRecord(
       participants,
       grant,
@@ -221,7 +245,8 @@ export class ConversationSharing implements IConversationSharing {
         const conversation = await freshGranted(grant, identity, tx);
         // Read before the merge below, which edits the shares in place.
         before(conversation);
-        title = conversation.title;
+        title = shownTitle(conversation.title);
+        projectId = conversation.projectId?.toString();
         const existingSharedWith = persistableSharedWith(
           conversation.sharedWith,
         );
@@ -258,13 +283,35 @@ export class ConversationSharing implements IConversationSharing {
     await conversationExtensions().content.shared(
       this.shareChange(grant, identity, userIds),
     );
+    const conversationId = grant.session._id.toString();
+    // A row the read rule does not count (an archived agent chat's) gives no access: its person hears nothing of it.
+    // The owner is asked about in the same check, as the rule decides for them too.
+    const readers =
+      newlySharedIds.length > 0 || projectId !== undefined
+        ? await checkChatReaders(
+            storedRefOf(grant, identity),
+            [grant.session.userId, ...newlySharedIds],
+            2,
+          )
+        : [];
+    // A check that could not run is not "nobody may read": the share is saved, so those it admits by itself are told.
+    const reached = readers
+      ? newlySharedIds.filter((id) => readers.includes(id))
+      : [...admittedWithoutCheck(grant.session, newlySharedIds)];
     await notifyChatShared({
       orgId: identity.orgId,
       ownerId: identity.userId,
-      recipientIds: newlySharedIds,
-      conversationId: grant.session._id.toString(),
+      recipientIds: reached,
+      conversationId,
       chatTitle: title,
       agentKey: grant.session.agentKey,
+      projectId,
+    });
+    // The owner's project sidebar files the chat as shared now, and the people it reached list it there.
+    announceSectionChange({
+      conversationId,
+      projectId,
+      readers: readers ?? [],
     });
     return result;
   }
@@ -283,11 +330,16 @@ export class ConversationSharing implements IConversationSharing {
     const userIds = normalizedIds(requestedIds);
     // Revoke before the list changes: a refused revoke leaves the people listed, so the owner can retry. A chat
     // that is gone asks the query service nothing.
-    if (!(await findConversation(grant, identity))) {
+    const shared = await findConversation(grant, identity);
+    if (!shared) {
       throw new NotFoundError('Conversation not found or unauthorized');
     }
-    const change = this.shareChange(grant, identity, userIds);
+    const change = {
+      ...this.shareChange(grant, identity, userIds),
+      earlierOwnerIds: earlierOwnersOf(shared),
+    };
     await conversationExtensions().content.revoke(change);
+    let projectId: string | undefined;
     const result = await this.withParticipantRecord(
       participants,
       grant,
@@ -295,6 +347,7 @@ export class ConversationSharing implements IConversationSharing {
       async (tx, before) => {
         const conversation = await freshGranted(grant, identity, tx);
         before(conversation);
+        projectId = conversation.projectId?.toString();
         const updatedSharedWith = persistableSharedWith(
           conversation.sharedWith,
         ).filter((share) => {
@@ -313,6 +366,12 @@ export class ConversationSharing implements IConversationSharing {
     );
     // Again after the commit: a view that read the old list may have granted in between.
     await conversationExtensions().content.unshared(change);
+    // The owner, and those taken out who still read the chat through its project: it stays in their list, read only.
+    await announceToReaders(storedRefOf(grant, identity), projectId, [
+      grant.session.userId,
+      ...userIds,
+    ]);
+    tellRemovedFromChat(grant.session, identity, userIds);
     return result;
   }
 

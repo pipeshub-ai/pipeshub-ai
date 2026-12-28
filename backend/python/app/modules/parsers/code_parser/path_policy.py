@@ -22,17 +22,29 @@ from app.modules.parsers.code_parser.file_role import (
     should_index_code_folder,
 )
 from app.modules.parsers.code_parser.gitattributes import LinguistExclusions, glob_regex
-from app.modules.parsers.code_parser.path_match import PathMatcher, refusal
+from app.modules.parsers.code_parser.path_match import (
+    PathMatcher,
+    compile_spec,
+    refusal,
+    tokens_select,
+    tokens_viable,
+)
 
 if TYPE_CHECKING:
     import re
 
-__all__ = ["EXCLUDE_MEANING_VERSION", "PathPolicy", "exclude_meaning_stale"]
+__all__ = ["BUILTIN_RULES_VERSION", "EXCLUDE_MEANING_VERSION", "PathPolicy", "exclude_meaning_stale"]
 
 # Bump when an Exclude Paths entry that was already saved can select different paths than it did (the matcher's rules changed). A repository
 # whose last sync read the entries under an older version is walked in full once, so the records the new reading excludes are removed: an
 # incremental sync only looks at the files a commit touches and would leave them searchable, frozen at their old content.
 EXCLUDE_MEANING_VERSION = 2
+
+
+# Bump when the built-in rules (``file_role``) keep or drop a path they did not before. A commit refused under the old rules is remembered
+# with a hash of the admin's filters and this number, so it is listed again once the rules change rather than staying refused until its
+# commit or the filters change.
+BUILTIN_RULES_VERSION = 1
 
 
 def exclude_meaning_stale(exclude_globs: tuple[str, ...], synced_under: object) -> bool:
@@ -54,18 +66,43 @@ class PathPolicy:
     # gitignore-style globs from the connector's "Exclude paths" filter. They
     # only ever exclude more: credential files stay excluded whatever is set.
     exclude_globs: tuple[str, ...] = ()
+    # Root-anchored glob pathspecs from the connector's "Include paths" entries for THIS repository. Empty: everything
+    # the other rules allow. Exclude, credential and built-in rules always win over an include.
+    include_specs: tuple[str, ...] = ()
 
     def keeps_file(self, path: str, name: str | None = None) -> bool:
-        if is_sensitive_path(path or name) or self._excluded(path, is_dir=False):
+        if is_sensitive_path(path or name) or self._excluded(path, is_dir=False) or not self.included(path):
             return False
         if self.linguist.forces_in(path):
             return True
         return should_index_code_file(path, name)[0] and not self.linguist.excludes(path)
 
     def keeps_folder(self, path: str) -> bool:
-        if self._excluded(path, is_dir=True):
+        if self._excluded(path, is_dir=True) or not self.folder_may_hold_included(path):
             return False
         return should_index_code_folder(path) or self.linguist.may_force_in_under(path)
+
+    @cached_property
+    def include_tokens(self) -> tuple:
+        """This repository's include specs, each compiled once (however many there are)."""
+        return tuple(compile_spec(spec) for spec in self.include_specs)
+
+    def selects_with(self, index: int, path: str) -> bool:
+        """Whether include spec number ``index`` selects the path."""
+        return tokens_select(self.include_tokens[index], path)
+
+    def may_select_under(self, index: int, folder: str) -> bool:
+        """Whether include spec number ``index`` selects the folder or could select something under it."""
+        tokens = self.include_tokens[index]
+        return tokens_select(tokens, folder) or tokens_viable(tokens, folder)
+
+    def included(self, path: str) -> bool:
+        """Whether the include entries select this file (always true with none)."""
+        return not self.include_specs or any(tokens_select(tokens, path) for tokens in self.include_tokens)
+
+    def folder_may_hold_included(self, path: str) -> bool:
+        """Whether a folder is selected by an include entry or lies on the way to one (always true with none)."""
+        return not self.include_specs or any(tokens_select(t, path) or tokens_viable(t, path) for t in self.include_tokens)
 
     @property
     def invalid_patterns(self) -> tuple[tuple[str, str], ...]:

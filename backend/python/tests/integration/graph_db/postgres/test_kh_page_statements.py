@@ -10,7 +10,7 @@ from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import kh_listing
 from tests.support.log_capture import failure_line
 
-from .pg_support import new_org, round_trips, statements, window_classes
+from .pg_support import exact_totals, new_org, round_trips, statements, window_classes
 from .test_kg_depth import _recompute, _world
 from .test_kg_derivation import ctx, edge
 from .test_kg_read import _admin, flip
@@ -24,6 +24,7 @@ async def test_a_page_sets_the_window_settings_once_not_around_every_window(pg_d
     page's windows, not around each of them, and the page lists what the default windows list."""
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 300, readable=3)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 0)      # the windows are read, not the few rows the viewer may open at once (``_kh_opened_rows``)
     expected, _, _ = await walk(p, org, 2, granted=3)
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
     monkeypatch.setattr(kh_listing, "ADMITTED_WINDOW_MAX", 50)
@@ -61,6 +62,7 @@ async def test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_b
 
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 300, readable=3)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 0)      # the windows are read, not the few rows the viewer may open at once (``_kh_opened_rows``)
     expected, _, _ = await walk(p, org, 2, granted=3)
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
     monkeypatch.setattr(kh_listing, "ADMITTED_WINDOW_MAX", 50)
@@ -83,10 +85,13 @@ async def test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_b
 async def test_a_sparse_listing_reads_its_admitted_windows_wide_and_lists_the_same_rows(pg_db, monkeypatch) -> None:
     """1,200 records, the viewer may read the last 3 in the order: the classes admit in each window's statement, so past the first window the windows grow to
     ADMITTED_WINDOW_MAX (400 here) rather than WINDOW_MAX (50). The listing is the one windows of 50 give, in a fifth of the windows and fewer statements."""
+    exact_totals(monkeypatch)
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 1200, readable=3)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 0)      # the windows are read, not the few rows the viewer may open at once (``_kh_opened_rows``)
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
     monkeypatch.setattr(kh_listing, "BUDGET_S", float("inf"))      # the counts are of window sizing: a slow host must not hand back a page early
+    monkeypatch.setattr(kh_listing, "COUNT_QUICK_S", 60)      # nor its total
     runs = {}
     for cap in (50, 400):
         monkeypatch.setattr(kh_listing, "ADMITTED_WINDOW_MAX", cap)
@@ -96,7 +101,10 @@ async def test_a_sparse_listing_reads_its_admitted_windows_wide_and_lists_the_sa
     narrow, wide = runs[50], runs[400]
     assert wide[:3] == narrow[:3] and wide[0] == [f"r{i:04d}" for i in (2, 1, 0)], runs
     assert (narrow[3], wide[3]) == (25, 5), runs      # windows of the two pages: 50, 400, 400, 350 (the end) and the second page's one
-    assert (narrow[4], wide[4]) == (58, 33), runs      # every statement of the two pages
+    # every statement of the two pages. The narrow windows stop before the end is known, so the total is a read of its own, under the page's settings (set, read, put back), once the page knows
+    # whether the connector's size is told (``kg_counts.app_rows``). 62: each of the three reads for the total has a savepoint, which carries its time limit, and the last one is undone before the
+    # page goes on: a slow read of the total does not hold the rows
+    assert (narrow[4], wide[4]) == (62, 29), runs
 
 
 async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_round_trips(pg_db, monkeypatch) -> None:
@@ -118,7 +126,12 @@ async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_ro
     assert seen["kg.browse_start"] == 1, seen
     assert seen["kg.read_profile"] == 0 and seen["RELEASE"] == 0, seen
     assert seen["kg.held_twice"] == 3, seen           # the start and the two levels it walks down: whose id kg holds twice
-    assert sum(seen.values()) == 86, seen
+    # 90: the page also reads its rows' authors and last modifiers (``get_records_people_summary``, #7203) in a transaction of its own: its BEGIN, a WITH and
+    # its COMMIT, and the statement itself, four more round trips than the 86 before it. (The hides read changed its name, ``kg.listing_hiders`` to ``kg.listing_hides``,
+    # and still runs once.) 78: a unit's BEGIN goes with its prologue (eight units), and a check's reads under PROFILE no longer switch the seek settings on and off
+    # (two reads, two round trips each).
+    # 74: the seek settings go with BEGIN and are put back only before a further read (kg.reader.SEEKS_FIRST).
+    assert sum(seen.values()) == 65, seen
 
 
 async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_marks_its_windows_once(pg_db, monkeypatch) -> None:
@@ -157,7 +170,11 @@ async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_ma
     assert sorted(r.id for r in view.rows) == want
     assert windows and all(w.count("r.hdepth = ") >= 4 for w in windows), windows      # a read per range: depths 1 to 3, and 0
     assert all(w.count("graph.edges e") == 1 and w.count("unnest('{1,2,3}'::smallint[])") == 1 for w in windows), windows
-    assert sum(seen.values()) == 94, seen
+    # 98: the people summary read of the page (#7203) as in the group walk above, four more round trips than the 94 before it. 88: the merged BEGINs
+    # and the seek settings held by a check, as there.
+    # 84: the seek settings, as in the group walk above.
+    # 77: the page asks once which records are listed on their groups (kg.listing_on_groups); it read the linked records' keys and which ids kg holds twice.
+    assert sum(seen.values()) == 77, seen
 
 
 async def _spread(p, db, org: str, n: int, every: int) -> list[str]:
@@ -202,7 +219,8 @@ async def test_a_listing_decided_window_by_window_reads_its_windows_ahead_and_li
     assert sorted(one[0]) == sorted(granted) and runs["ASC", 50][0] == one[0][::-1], runs
     assert (one[5], ahead[5]) == (37, 13), runs      # window statements
     assert (one[6], ahead[6]) == (14, 8), runs       # class reads
-    assert (one[7], ahead[7]) == (172, 133), runs    # every statement of the pages: a change here is a change for every such listing, recount it on purpose
+    # every statement of the pages: a change here is a change for every such listing, recount it on purpose. One of them is the savepoint of the total's read, which carries its time limit
+    assert (one[7], ahead[7]) == (173, 127), runs
     monkeypatch.setattr(kh_listing, "MAX_SCANNED", 120)
     pages = {}
     for rows in (50, 200):

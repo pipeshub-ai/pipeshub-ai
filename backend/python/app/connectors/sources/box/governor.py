@@ -580,7 +580,10 @@ class BudgetLedger:
         return f"{self.root}/budget_state"
 
     async def write(self, month: str, doc: dict[str, Any]) -> bool:
-        return bool(await self.config.set_config(self.own_key(month), doc, keep_in_cache=False))
+        try:
+            return bool(await self.config.update_config(self.own_key(month), lambda _current: doc, keep_in_cache=False))
+        except ConnectionError:
+            return False  # not kept: as a refused write
 
     async def others(self, month: str) -> tuple[int, int]:
         """Calls and bulk calls of the month by every other process's key, read uncached. Raises when it cannot tell."""

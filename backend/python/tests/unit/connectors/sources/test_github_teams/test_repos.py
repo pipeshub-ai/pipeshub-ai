@@ -42,6 +42,7 @@ from app.connectors.sources.github_teams.timestamps import (
 from app.models.entities import CodeFileRecord
 from app.modules.parsers.code_parser.path_policy import PathPolicy
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from tests.support.log_capture import warnings_of
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_compare_file,
@@ -1472,7 +1473,10 @@ class TestRunDispatch:
 
         sync._incremental_sync.assert_awaited_once()
         sync._full_sync.assert_awaited_once()
-        c.record_sync_point.update_sync_point.assert_awaited_once()
+        # The marker (which commit is being written toward), then the checkpoint that clears it.
+        marker, checkpoint = (call.args[1] for call in c.record_sync_point.update_sync_point.await_args_list)
+        assert marker == {"applying": "head-sha", "applying_label": "main"}
+        assert checkpoint["last_commit_sha"] == "head-sha" and checkpoint["applying"] is None
 
 
 class TestPersistenceFailurePropagation:
@@ -1844,7 +1848,7 @@ class TestPruneDeletedPaths:
         c.data_entities_processor.on_records_deleted_cascade.assert_not_awaited()
         assert any(
             "Could not list code records for pruning" in str(call)
-            for call in sync.logger.error.call_args_list
+            for call in warnings_of(sync.logger)
         )
 
     async def test_stale_folders_are_pruned_deepest_first(self) -> None:
@@ -1920,7 +1924,7 @@ class TestPruneDeletedPaths:
             "include_trashed_roots": True
         }
         assert any("Could not prune" in str(call) and "rec-old" in str(call)
-                   for call in sync.logger.error.call_args_list)
+                   for call in warnings_of(sync.logger))
 
     async def test_with_the_trash_on_a_record_already_in_it_is_not_reported(self) -> None:
         c = make_mock_connector()
@@ -1934,7 +1938,7 @@ class TestPruneDeletedPaths:
 
         await sync._prune_deleted_paths(repo, {"a.py"})
 
-        assert not any("Could not prune" in str(call) for call in sync.logger.error.call_args_list)
+        assert not any("Could not prune" in str(call) for call in warnings_of(sync.logger))
 
     async def test_a_trashed_record_on_a_live_records_path_does_not_hide_it(self) -> None:
         c = make_mock_connector()
@@ -2020,18 +2024,20 @@ class TestRunDispatchEdgeCases:
 
         sync._full_sync.assert_not_awaited()
 
-    async def test_checkpoint_read_failure_treats_as_no_checkpoint(self) -> None:
+    async def test_checkpoint_read_failure_stops_the_run_before_any_listing(self) -> None:
+        """The store raises for an outage and answers an empty result for a checkpoint that does not exist: a failed read is not "no checkpoint"."""
         c = make_mock_connector()
         c.runtime.ds_call.return_value = ok_response(
             type("Branch", (), {"commit": type("Commit", (), {"sha": "head-sha"})()})()
         )
-        c.record_sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("missing"))
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
         sync = ReposSync(c)
         sync._full_sync = _async_return(True)
 
-        await sync.run(make_repo(repo_id=1))
+        assert await sync.run(make_repo(repo_id=1)) is False
 
-        sync._full_sync.assert_awaited_once()
+        sync._full_sync.assert_not_awaited()
+        c.record_sync_point.update_sync_point.assert_not_awaited()
 
     async def test_full_sync_error_does_not_advance_checkpoint(self) -> None:
         c = make_mock_connector()
@@ -2236,7 +2242,8 @@ class TestTimestampLifecycle:
         c.projects._resolve_repos_with_filters = AsyncMock(side_effect=RuntimeError("no orgs"))
         sync = ReposSync(c)
         await sync.timestamps._run()
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
         assert sync.timestamps._task is None
 
     async def test_apply_patches_failure_is_logged(self) -> None:

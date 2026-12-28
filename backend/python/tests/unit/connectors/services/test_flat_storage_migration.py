@@ -2,15 +2,20 @@
 storage) are moved under their owner's path; one replica leads, progress is
 resumable per org, and a pass that hit failures is run again."""
 
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 
+from app.connectors.core.base.data_processor.storage_cleanup import Handover
 from app.connectors.services.flat_storage_migration import (
     MAX_PASSES,
     FlatStorageMigration,
 )
 from app.core import org_context
+from app.utils.encryption.encryption_service import SecretUnavailable
+from tests.support.config_double import bridge_cas_class
 
 KEY = "/services/storageMigration/flatToHierarchical/org-1"
 MOVE = "app.connectors.services.flat_storage_migration.post_move_tree"
@@ -26,6 +31,14 @@ class _KV:
     async def set_config(self, key, value) -> bool:
         self.data[key] = dict(value)
         return True
+
+    async def create_config_if_absent(self, key: str, value: dict, *, ttl_seconds: int | None = None) -> bool:
+        return self.data.setdefault(key, value) is value
+
+    async def delete_config(self, key: str) -> bool:
+        return self.data.pop(key, None) is not None
+
+bridge_cas_class(_KV)
 
 
 def _holder(record_id: str, *, deleted: bool = False) -> dict:
@@ -89,7 +102,8 @@ async def test_a_leader_that_loses_the_lock_stops_and_the_next_one_resumes() -> 
     m, kv = _migration([_docs("v1")], {"v1": [_holder("r1")]}, keeps_leading=False)
     with patch(MOVE, new_callable=AsyncMock, return_value={"moved": 2}):
         assert await m.run_all_orgs() is False
-    assert kv.data[KEY]["after"] == f"{1:024x}" and not kv.data[KEY].get("done")
+    # The lease is checked before progress is written: a leader that lost it saves nothing, and the next one redoes the page.
+    assert not kv.data.get(KEY, {}).get("after") and not kv.data.get(KEY, {}).get("done")
 
 
 @pytest.mark.asyncio
@@ -161,6 +175,24 @@ async def test_a_run_that_moved_nothing_is_tried_again_at_the_next_start() -> No
     with patch(MOVE, new_callable=AsyncMock, return_value={"moved": 2}):
         await m.run_org("org-1")
     assert kv.data[KEY]["done"] is True and kv.data[KEY]["moved"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_leader_that_lost_its_lease_does_not_record_a_run_that_moved_nothing() -> None:
+    m, kv = _migration([_docs("v1")] * MAX_PASSES, {"v1": [_holder("r1")]})
+    finish, calls = m._finish_pass, []
+
+    async def finish_pass(org_id, progress) -> object:
+        calls.append(org_id)
+        if len(calls) == MAX_PASSES:
+            m.lock.refresh = AsyncMock(return_value=False)  # another replica took over before the last write
+            kv.data[KEY] = {"passes": 1, "owner": "new-leader"}
+        return await finish(org_id, progress)
+
+    m._finish_pass = finish_pass
+    with patch(MOVE, new_callable=AsyncMock, side_effect=RuntimeError("AccessDenied")):
+        assert await m.run_org("org-1") is False
+    assert kv.data[KEY] == {"passes": 1, "owner": "new-leader"}
 
 
 @pytest.mark.asyncio
@@ -241,6 +273,23 @@ async def test_orgs_are_listed_cross_org_and_each_runs_inside_its_own_org() -> N
 
 
 @pytest.mark.asyncio
+async def test_an_org_whose_progress_cannot_be_read_is_skipped_and_the_others_move() -> None:
+    m, kv = _migration([_docs("v1")], {"v1": [_holder("r1")]})
+    m.graph_provider.get_all_orgs = AsyncMock(return_value=[{"id": "org-0"}, {"id": "org-1"}])
+    real_get = kv.get_config
+
+    async def get_config(key: str, *args: object, **kwargs: object) -> object:
+        if key.endswith("/org-0"):
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    kv.get_config = get_config
+    with patch(MOVE, new_callable=AsyncMock, return_value={"moved": 2}):
+        assert await m.run_all_orgs() is False  # not every org is done
+    assert kv.data[KEY]["done"] is True
+
+
+@pytest.mark.asyncio
 async def test_a_copy_moved_in_part_is_progress_and_still_a_failure() -> None:
     m, kv = _migration([_docs("v1")] * MAX_PASSES, {"v1": [_holder("r1")]})
     partly = {"moved": 1, "failed": ["d1"]}
@@ -279,3 +328,34 @@ async def test_error_texts_that_differ_for_every_copy_do_not_pile_up() -> None:
     assert len(m._reasons) <= 51 and sum(m._reasons.values()) == 200
     [call] = m.logger.error.call_args_list
     assert "other reasons (150)" in call.args[0] % call.args[1:]
+
+
+async def test_a_copy_several_connectors_hold_goes_to_one_that_stays_and_is_announced_meanwhile() -> None:
+    """The connector it goes to can be deleted at that moment: its storage release waits for the copies that are announced."""
+    holders = [{**_holder("a"), "connectorId": "leaving"}, {**_holder("b"), "connectorId": "staying"}]
+    m, kv = _migration([_docs("v1")], {"v1": holders}, stored_owner="a")
+    m.graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[{"_key": "leaving", "status": "DELETING"}, {"_key": "staying"}])
+    announced: list[str] = []
+
+    async def move(*_: object, **__: object) -> dict:
+        announced.extend(k for k in kv.data if "/handover/org-1/" in k)
+        return {"moved": 2}
+
+    with patch(MOVE, side_effect=move) as moved:
+        await m.run_org("org-1")
+
+    assert moved.call_args.args[4] == "records/conn/b"
+    assert len(announced) == 1 and not [k for k in kv.data if "/handover/" in k]
+    assert kv.data[KEY]["moved"] == 1 and kv.data[KEY]["done"] is True
+
+
+@pytest.mark.parametrize(("error", "waits"), [
+    (aiohttp.ClientConnectorError(MagicMock(), OSError("refused")), False), (TimeoutError(), True),
+])
+async def test_only_a_move_storage_may_have_got_is_waited_for(error: Exception, waits: bool) -> None:
+    """While a handover may still be under way every release of the organisation waits, up to ten minutes."""
+    m, _ = _migration([], {})
+    handover = Handover(time.monotonic())
+    with patch(MOVE, AsyncMock(side_effect=error)), pytest.raises(type(error)):
+        await m._move_copy("org-1", "http://node", {}, "v1", [_holder("r1")], {}, handover)
+    assert handover.unanswered is waits

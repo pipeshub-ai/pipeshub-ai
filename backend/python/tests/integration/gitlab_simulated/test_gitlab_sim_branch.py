@@ -173,7 +173,7 @@ async def test_incremental_sync_follows_the_chosen_branch_only(world, org) -> No
     await world.sync()
     calls = world.api_calls(since=since)
     assert any(c.resource == "/api/v4/projects/:id/repository/compare" for c in calls)
-    assert not any(c.path == "/api/graphql" for c in calls), "the incremental sync walked the whole tree"
+    assert not any(c.operation == "tree" for c in calls), "the incremental sync walked the whole tree"
     diff = await world.diff()
     assert diff.clean(), diff
     ids = await code_ids(world)

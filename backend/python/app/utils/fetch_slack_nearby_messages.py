@@ -26,6 +26,7 @@ from app.core.org_context import org_of
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.time_conversion import resolve_zone
 
@@ -246,7 +247,7 @@ async def _resolve_user_display_names(
         try:
             resp = await data_source.users_info(user=uid)
         except Exception as e:
-            logger.debug("users.info(%s) failed: %s", uid, e)
+            logger.debug("users.info(%s) failed: %s", uid, error_text(e))
             continue
         if not resp.success or not resp.data:
             continue
@@ -317,14 +318,14 @@ async def _resolve_slack_workspace_info(
                 workspace_domain = team.get("domain") or workspace_domain
                 team_id = team.get("id") or team_id
     except Exception as e:
-        logger.debug("team.info failed for weburl building: %s", e)
+        logger.debug("team.info failed for weburl building: %s", error_text(e))
     if not team_id:
         try:
             resp = await data_source.auth_test()
             if resp.success and isinstance(resp.data, dict):
                 team_id = resp.data.get("team_id") or team_id
         except Exception as e:
-            logger.debug("auth.test failed for weburl building: %s", e)
+            logger.debug("auth.test failed for weburl building: %s", error_text(e))
     return workspace_domain, team_id
 
 
@@ -476,7 +477,7 @@ async def _user_can_read_channel(
     except Exception as e:
         logger.warning(
             "Channel lookup failed for connector %s channel %s: %s",
-            connector_id, channel_id, e,
+            connector_id, channel_id, error_text(e),
         )
         return False
     if not record_group:
@@ -589,7 +590,7 @@ async def _fetch_nearby_messages_impl(
         logger.error(
             "Failed to build Slack client for connector %s: %s",
             effective_connector_id,
-            e,
+            error_text(e),
         )
         return FetchSlackNearbyMessagesError(
             error=f"Failed to connect to Slack: {e}",

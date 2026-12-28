@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Badge, Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { Fold } from '@/app/components/ui/fold';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { UsersApi } from '@/app/(main)/workspace/users/api';
@@ -67,14 +69,15 @@ function VersionDetails({ agentKey, version }: { agentKey: string; version: numb
         size="1"
         aria-expanded={open}
         onClick={toggle}
-        style={{ minHeight: 32 }}
+        // A ghost button's negative margin pulled its hover box and focus ring over the card's edge and the line above.
+        style={{ minHeight: 32, margin: 0 }}
       >
         <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={16} />
         {t('agentVersions.details')}
       </Button>
-      {open && load ? (
+      <Fold open={open && load !== null}>
         <Box mt="1" pl="2">
-          {load.state === 'loading' ? (
+          {load === null ? null : load.state === 'loading' ? (
             <Text size="1" color="gray">
               {t('agentVersions.detailsLoading')}
             </Text>
@@ -92,7 +95,7 @@ function VersionDetails({ agentKey, version }: { agentKey: string; version: numb
             </ul>
           )}
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }
@@ -304,9 +307,7 @@ export function AgentVersionsPanel({
           ) : null}
 
           {load.state === 'loading' ? (
-            <Text size="2" color="gray">
-              {t('agentVersions.loading')}
-            </Text>
+            <ListSkeleton variant="two-line" count={4} statusLabel={t('agentVersions.loading')} />
           ) : load.state === 'error' ? (
             <Callout.Root color="red" variant="surface" size="1" role="alert">
               <Flex direction="column" gap="2" align="start">

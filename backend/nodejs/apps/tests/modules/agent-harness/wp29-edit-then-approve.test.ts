@@ -59,6 +59,7 @@ function world(actorId = 'u-actor', isApprover = false) {
     get: sinon.stub().resolves(run),
     controlReceipt: sinon.stub().resolves(null),
     control,
+    notApprovableAsks: sinon.stub().resolves(new Map()),
   };
   const service = new SessionInteractionService({
     executions: executions as never,

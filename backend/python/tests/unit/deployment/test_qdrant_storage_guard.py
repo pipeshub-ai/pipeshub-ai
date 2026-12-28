@@ -332,7 +332,7 @@ def test_an_image_whose_version_cannot_be_read_is_refused(tmp_path: Path) -> Non
 class _Readyz:
     """A loopback server that answers /readyz with ``status``, standing in for Qdrant."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, *, tls_dir: Path | None = None) -> None:
         import http.server
         import threading
 
@@ -353,12 +353,39 @@ class _Readyz:
                 pass
 
         self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        if tls_dir is not None:  # as Qdrant with QDRANT__SERVICE__ENABLE_TLS: the port speaks TLS only
+            import ssl
+
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*_self_signed(tls_dir))
+            self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.port = str(self.server.server_address[1])
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+
+
+def _self_signed(directory: Path) -> tuple[str, str]:
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "qdrant")])
+    now = datetime.now(UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now)
+            .not_valid_after(now + timedelta(days=1)).sign(key, hashes.SHA256()))
+    cert_path, key_path = directory / "tls.crt", directory / "tls.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return str(cert_path), str(key_path)
 
 
 def test_the_stand_in_server_releases_its_port_when_closed() -> None:
@@ -377,9 +404,30 @@ def _record_opened(storage: Path, port: str, release: str | None = None, **env: 
         release = (storage / MARKER).read_text().strip() if (storage / MARKER).exists() else "1.20.2"
     home = storage.parent / f"probe-{release}"
     work = home / "qdrant" if home.exists() else _qdrant_dir(home.mkdir() or home, release)
+    path = f"{_noted_flock(storage)}:{env.pop('PATH', os.environ['PATH'])}"
     return subprocess.run(["sh", str(GUARD), "--record-opened"], cwd=work, capture_output=True, text=True, check=False,
-                          timeout=20, env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
+                          timeout=20, env={"PATH": path, "QDRANT__STORAGE__STORAGE_PATH": str(storage),
                                            "QDRANT__SERVICE__HTTP_PORT": port, **env})
+
+
+def _noted_flock(storage: Path) -> Path:
+    """A directory whose flock runs the real one and, for a background scan's try for the drain lock (``flock -n 7``),
+    appends its status to drain-scan-tries beside the storage (``_scan_tries``): 0 when the scan took the lock, 1 when it
+    found it held and started none."""
+    bin_dir = storage.parent / "noted-flock"
+    if not bin_dir.exists():
+        bin_dir.mkdir()
+        tries = storage.parent / "drain-scan-tries"
+        wrapper = bin_dir / "flock"
+        wrapper.write_text(f'#!/bin/sh\n{shutil.which("flock")} "$@"; rc=$?\n'
+                           f'if [ "$*" = "-n 7" ]; then echo "$rc" >>"{tries}"; fi\nexit "$rc"\n')
+        wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    return bin_dir
+
+
+def _scan_tries(storage: Path) -> list[str]:
+    tries = storage.parent / "drain-scan-tries"
+    return tries.read_text().split() if tries.exists() else []
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
@@ -430,6 +478,25 @@ def test_a_qdrant_that_is_not_ready_records_nothing_and_is_not_ready(tmp_path: P
             server.close()
     assert out.returncode != 0
     assert _recorded(storage, OPENED) == "1.18.3"
+
+
+@pytest.mark.skipif(not (shutil.which("bash") and shutil.which("openssl")),
+                    reason="the recorder reaches /readyz through bash's /dev/tcp, or openssl under TLS")
+@pytest.mark.parametrize(("server_tls", "qdrant_tls", "ready"), [(True, "true", True), (False, "true", False),
+                                                                 (True, "false", False)])
+def test_under_tls_the_probe_asks_readyz_over_tls(tmp_path: Path, server_tls: bool, qdrant_tls: str,
+                                                  ready: bool) -> None:
+    """With QDRANT__SERVICE__ENABLE_TLS the REST port speaks TLS only: a plaintext probe would never see the pod ready.
+    The volume records another release, so the probe answers from /readyz alone."""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / MARKER).write_text("1.19.2\n")
+    server = _Readyz(200, tls_dir=tmp_path if server_tls else None)
+    try:
+        out = _record_opened(storage, server.port, "1.20.2", QDRANT__SERVICE__ENABLE_TLS=qdrant_tls)
+    finally:
+        server.close()
+    assert (out.returncode == 0) is ready, out.stderr
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
@@ -554,7 +621,10 @@ def _compose_copy() -> str:
 
 
 def _compose_files() -> list[Path]:
-    return sorted(p for p in (REPO / "deployment").rglob("docker-compose*.yml") if "qdrant/qdrant" in p.read_text())
+    # The one-click platform templates (deployment/platforms/generate.py) are Compose files under other names.
+    platforms = [REPO / "deployment/platforms/compose.yaml", *(REPO / "deployment/platforms").rglob("*/*.yaml")]
+    files = {*(REPO / "deployment").rglob("docker-compose*.yml"), *platforms}
+    return sorted(p for p in files if "qdrant/qdrant" in p.read_text())
 
 
 def _qdrant_with_a_volume(path: Path) -> dict | None:
@@ -603,11 +673,17 @@ def test_every_compose_qdrant_on_a_named_volume_runs_the_guard() -> None:
         assert isinstance(command, list) and command[:2] == ["bash", "-c"], f"{rel}: qdrant does not run the guard"
         assert command[2] == _compose_copy(), f"{rel}: the guard differs from {GUARD.relative_to(REPO)}"
         assert command[3] == "qdrant-storage-guard" and command[4:] in (["./qdrant"], ["./entrypoint.sh"]), rel
-        env = [e for e in svc["environment"] if str(e).startswith("PIPESHUB_QDRANT_STORAGE_VERSION=")]
+        environment = svc["environment"]
+        if isinstance(environment, dict):  # Compose takes the mapping and the list syntax alike
+            environment = [f"{k}={v}" for k, v in environment.items()]
+        env = [e for e in environment if str(e).startswith("PIPESHUB_QDRANT_STORAGE_VERSION=")]
         assert env == ["PIPESHUB_QDRANT_STORAGE_VERSION=${PIPESHUB_QDRANT_STORAGE_VERSION:-}"], rel
         covered.append(rel)
     assert "deployment/docker-compose/docker-compose.yml" in covered
     assert "deployment/docker-compose/docker-compose.prod-legacy.yml" in covered
+    assert "deployment/platforms/dokploy/docker-compose.yml" in covered
+    assert "deployment/platforms/coolify/pipeshub.yaml" in covered
+    assert "deployment/platforms/compose.yaml" in covered
 
 
 def test_the_base_file_keeps_qdrant_under_the_init() -> None:
@@ -823,37 +899,48 @@ def test_a_probe_whose_drain_is_recorded_is_ready_without_scanning(tmp_path: Pat
     assert out.returncode == 0, out.stderr
 
 
-def _settled(storage: Path, seconds: float = 15) -> bool:
-    """Whether the background drain scan a probe started has finished (it holds the drain lock while it runs)."""
+def _lock_free(storage: Path) -> bool:
+    """Whether nothing holds the drain lock. Taking it to find out would make a scan that tries for it at that moment find it
+    held and start none, so look only once ``_scan_took_lock`` has seen the scan take it."""
     import fcntl
 
+    with open(storage / DRAIN_LOCK, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def _scan_tries_seen(storage: Path, count: int, seconds: float = 15) -> list[str]:
+    """The background scans' tries for the drain lock, once there are ``count`` of them (a scan starts after the probe has
+    answered, so a single look could come before it). The wait only guards a hang."""
     deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        with open(storage / DRAIN_LOCK, "a") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return True
-            except BlockingIOError:
-                pass
+    while len(_scan_tries(storage)) < count and time.monotonic() < deadline:
         time.sleep(0.05)
-    return False
+    return _scan_tries(storage)
+
+
+def _scan_took_lock(storage: Path, scans: int = 1, seconds: float = 15) -> bool:
+    """Whether the first ``scans`` background scans all took the drain lock."""
+    return _scan_tries_seen(storage, scans, seconds)[:scans] == ["0"] * scans
+
+
+def _settled(storage: Path, scans: int = 1, seconds: float = 15) -> bool:
+    """Whether the ``scans``-th background drain scan has run and finished (it holds the drain lock while it runs)."""
+    if not _scan_took_lock(storage, scans, seconds):
+        return False
+    deadline = time.monotonic() + seconds
+    while not _lock_free(storage):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _scan_running(storage: Path, seconds: float = 15) -> bool:
-    """Whether a background drain scan holds the drain lock, waiting for it to take it (it starts after the probe has
-    answered, so a single look could come before it). The wait only guards a hang."""
-    import fcntl
-
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        with open(storage / DRAIN_LOCK, "a") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            fcntl.flock(f, fcntl.LOCK_UN)
-        time.sleep(0.05)
-    return False
+    """Whether a background drain scan took the drain lock and still holds it."""
+    return _scan_took_lock(storage, seconds=seconds) and not _lock_free(storage)
 
 
 def _drain_recorded(storage: Path, release: str = "1.16.3", seconds: float = 15) -> bool:
@@ -885,10 +972,10 @@ def test_an_opened_record_an_older_probe_wrote_is_no_proof_of_the_drain(tmp_path
     _segment(storage, "records", {"000001.sst": "x"})
     ready = _Readyz(200)
     try:
-        for _ in range(2):
+        for scans in (1, 2):
             out = _record_opened(storage, ready.port)
             assert out.returncode != 0
-            assert _settled(storage)
+            assert _settled(storage, scans)
     finally:
         ready.close()
     assert _recorded(storage, DRAINED) is None
@@ -928,11 +1015,12 @@ def test_a_probe_starts_no_second_scan_while_one_runs(tmp_path: Path) -> None:
     _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
     (storage / MARKER).write_text("1.16.3\n")
     ready = _Readyz(200)
-    holder = _holder(storage / DRAIN_LOCK, 2)  # a scan already running
+    holder = _holder(storage / DRAIN_LOCK, 60)  # a scan already running, until the test ends it
     try:
         assert _record_opened(storage, ready.port).returncode != 0
-        time.sleep(0.5)
-        assert _recorded(storage, DRAINED) is None  # this probe's scan did not run beside the other
+        assert _scan_tries_seen(storage, 1) == ["1"]  # this probe's scan found the other's lock and did not run
+        assert _recorded(storage, DRAINED) is None
+        holder.kill()
         holder.wait(timeout=20)
         _record_opened(storage, ready.port)
         assert _drain_recorded(storage)

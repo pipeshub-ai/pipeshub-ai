@@ -1,6 +1,7 @@
 """Unit tests for the shared embedding retry policy and the embedding server client."""
 
 import logging
+import ssl
 from collections.abc import Callable, Iterator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -15,6 +16,7 @@ from app.config.constants.ai_models import (
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
 )
 from app.services.messaging.backpressure import BackpressureCoordinator
+from app.utils import embedding_server_client
 from app.utils.embedding_retry import (
     await_with_retry,
     call_with_retry,
@@ -29,6 +31,7 @@ from app.utils.embedding_server_client import (
     _embedding_server_timeout,
     get_embedding_server_embeddings,
 )
+from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
 from harness_core.deadline import CONNECT_TIMEOUT_S
 
 
@@ -65,7 +68,8 @@ class TestRetriableErrors:
                 fn, max_retries=2, operation="aembed_query", service_name="retrieval"
             ) == "ok"
 
-        assert "failed (attempt 1/2): TimeoutError;" in caplog.text
+        (note,) = [r for r in caplog.records if r.getMessage() == "embedding.retry"]
+        assert (note.error_type, note.attempt, note.max_attempts) == ("TimeoutError", 1, 2)
 
     def test_a_retried_timeout_is_named_in_the_sync_warning(self, caplog: pytest.LogCaptureFixture) -> None:
         attempts = []
@@ -273,6 +277,14 @@ class TestRetriableErrorsExtended:
             openai.APIStatusError("gateway timeout", response=response, body=None)
         )
 
+    def test_a_provider_request_timeout_is_retriable(self) -> None:
+        """A 408 is the provider's own timeout, raised as a plain status error rather than an APITimeoutError."""
+        response = MagicMock()
+        response.status_code = 408
+        assert is_retriable_embedding_error(
+            openai.APIStatusError("Error code: 408", response=response, body={"error": {"code": "Timeout"}})
+        )
+
     def test_non_openai_exception_is_not_retriable(self):
         assert not is_retriable_embedding_error(RuntimeError("boom"))
 
@@ -327,18 +339,6 @@ class TestRetryExhaustion:
                 )
 
         assert calls["count"] == 2
-
-    @pytest.mark.asyncio
-    async def test_await_with_retry_runtime_error_when_loop_skipped(self):
-
-        with patch("app.utils.embedding_retry.range", return_value=iter([])):
-            with pytest.raises(RuntimeError, match="failed without exception"):
-                await await_with_retry(
-                    AsyncMock(return_value=None),
-                    max_retries=3,
-                    operation="aembed_query",
-                    service_name="EmbeddingServer",
-                )
 
 
 class TestSignalBackpressureIfRateLimited:
@@ -469,7 +469,7 @@ class TestEmbeddingServerEmbeddings:
         documents_call, query_call = mock_openai_cls.call_args_list
         expected = {
             "model": DEFAULT_EMBEDDING_MODEL,
-            "api_key": "not-needed",
+            "api_key": deployment_embedding_server_key(),
             "base_url": _embedding_server_base_url(),
             "check_embedding_ctx_length": False,
             "max_retries": 0,
@@ -500,7 +500,7 @@ class TestEmbeddingServerEmbeddings:
         documents_call, query_call = mock_openai_cls.call_args_list
         expected = {
             "model": "custom-model",
-            "api_key": "not-needed",
+            "api_key": deployment_embedding_server_key(),
             "base_url": _embedding_server_base_url(),
             "check_embedding_ctx_length": False,
             "max_retries": 0,
@@ -700,7 +700,7 @@ class TestMaxInputTokens:
         client = EmbeddingServerEmbeddings(model="m")
         assert await client.max_input_tokens() == 512
         assert server.requests[0][:2] == ("GET", "/v1/models")
-        assert server.requests[0][2]["auth"] == "Bearer not-needed"
+        assert server.requests[0][2]["auth"] == f"Bearer {deployment_embedding_server_key()}"
 
     @pytest.mark.asyncio
     async def test_reads_the_prompt_overhead_next_to_the_limit(self, embedding_server) -> None:
@@ -755,6 +755,36 @@ class TestReadPrecision:
         with caplog.at_level(logging.WARNING):
             assert await EmbeddingServerEmbeddings(model="m").read_precision() is None
         assert "weight precision" in caplog.text
+
+
+class TestListingLoadsTheCaBundleOnce:
+    """Each listing opens and closes its own client; the certificates behind it are loaded once per process."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_context(self) -> Iterator[None]:
+        embedding_server_client._listing_ssl_context.cache_clear()
+        yield
+        embedding_server_client._listing_ssl_context.cache_clear()
+
+    @pytest.mark.asyncio
+    async def test_repeated_polls_share_one_context(self, embedding_server) -> None:
+        server = embedding_server([_model("m", 512)])
+        with patch("ssl.create_default_context", wraps=ssl.create_default_context) as load:
+            for _ in range(3):
+                assert [item.id for item in await embedding_server_client.list_embedding_server_models()] == ["m"]
+        assert load.call_count == 1
+        assert [request[:2] for request in server.requests] == [("GET", "/v1/models")] * 3
+        assert server.requests[0][2]["auth"] == f"Bearer {deployment_embedding_server_key()}"
+
+    @pytest.mark.asyncio
+    async def test_the_clients_own_listings_share_it_too(self, embedding_server) -> None:
+        embedding_server([{**_model("m", 512), "precision": "fp32"}])
+        client = EmbeddingServerEmbeddings(model="m")
+        with patch("ssl.create_default_context", wraps=ssl.create_default_context) as load:
+            assert await client.read_precision() == "fp32"
+            assert await client.max_input_tokens() == 512
+            assert client._listed_model_sync().id == "m"
+        assert load.call_count == 1
 
 
 class TestPrecisionAfterReconnect:

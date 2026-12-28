@@ -10,12 +10,15 @@ import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { LoadState } from '../../ai-accounts/components/load-state';
 import { ApprovalsDirectory } from '../../approvals/directory';
 import { SettingsSection } from '../../components/settings-section';
+import { SettingsPageContainer } from '../../components/settings-page-container';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SchedulesOrgTab } from '@/config';
 import { useSchedulesStore } from '../store';
 import type { Schedule, ScheduleScope } from '../types';
 import { ScheduleDrawer, type AgentOption } from './schedule-drawer';
 import { ScheduleRow } from './schedule-row';
 import { WebhookSecretDialog, type WebhookCredential } from './webhook-secret-dialog';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 function ScheduleList({ scope, onEdit }: { scope: ScheduleScope; onEdit: (schedule: Schedule) => void }) {
   const { t } = useTranslation();
@@ -112,7 +115,8 @@ export function SchedulesPage() {
       title={t('schedules.mineTitle')}
       description={t('schedules.mineDescription')}
       rightAction={
-        <Button type="button" onClick={() => setDrawer({})}>
+        <Button type="button" data-tour="new-schedule" onClick={() => setDrawer({})}>
+          <MaterialIcon name="add" size={16} />
           {t('schedules.new')}
         </Button>
       }
@@ -123,14 +127,14 @@ export function SchedulesPage() {
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
-      <Box style={{ padding: '64px var(--workspace-gutter, 100px)', paddingBottom: 80, maxWidth: 1100 }}>
+      <SettingsPageContainer>
         {header}
         {isAdmin && SchedulesOrgTab !== null ? (
           <Tabs.Root defaultValue="mine">
-            <Tabs.List aria-label={t('schedules.title')}>
+            <AnimatedTabsList aria-label={t('schedules.title')}>
               <Tabs.Trigger value="mine">{t('schedules.tabs.mine')}</Tabs.Trigger>
               <Tabs.Trigger value="org">{t('schedules.tabs.org')}</Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
             <Box pt="4">
               <Tabs.Content value="mine">{mine}</Tabs.Content>
               <Tabs.Content value="org">
@@ -141,7 +145,7 @@ export function SchedulesPage() {
         ) : (
           mine
         )}
-      </Box>
+      </SettingsPageContainer>
 
       <ScheduleDrawer
         open={drawer !== null}

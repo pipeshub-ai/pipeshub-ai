@@ -487,6 +487,16 @@ describe('ADR-SCH-02 schedules without the harness', () => {
       expect(classicTurnBody(input, 'support-agent')).to.include({ chatMode: 'auto' });
     });
 
+    it('a schedule saved with Actions off keeps its toolsets and MCP servers out of the classic turn', () => {
+      const input = aSchedule().input!;
+      const caps = { internalSearch: true, webSearch: true };
+      expect(classicTurnBody({ ...input, agentCapabilities: { ...caps, actions: false } }, 'support-agent'))
+        .to.deep.include({ agentCapabilities: { actions: false } });
+      expect(classicTurnBody({ ...input, agentCapabilities: { ...caps, actions: true } }, 'support-agent'))
+        .not.to.have.property('agentCapabilities');
+      expect(classicTurnBody({ ...input, agentCapabilities: caps }, undefined)).not.to.have.property('agentCapabilities');
+    });
+
     it('a connector firing hands its turn the record that fired it, only when the firing named it (TR-03)', () => {
       const input = aSchedule().input!;
       const event = { connectorId: 'c1', eventType: 'newRecord' as const, at: '2026-11-28T10:00:00.000Z' };
@@ -738,12 +748,33 @@ describe('ADR-SCH-02 schedules without the harness', () => {
       expect(await new ClassicScheduleRunner(w.turns, w.conversations, () => 0, agents(4)).start(at('fir-now', 4))).to.include({ kind: 'started' });
       const unpinned = agents(4);
       expect(await new ClassicScheduleRunner(w.turns, w.conversations, () => 0, unpinned).start(at('fir-any'))).to.include({ kind: 'started' });
-      expect(unpinned.asked).to.deep.equal([]);
+      // Not pinned is still asked whether the person may run the agent; the turn then carries that it was checked.
+      expect(unpinned.asked).to.have.length(1);
+      expect(w.turns.requests.map((r) => r.mark.agentChecked)).to.deep.equal([true, true]);
       expect(await new ClassicScheduleRunner(w.turns, w.conversations, () => 0, agents(null)).start(at('fir-gone', 4))).to.deep.equal({
         kind: 'refused',
         reason: 'agent_forbidden',
       });
       expect(w.turns.requests).to.have.length(2);
+    });
+
+    it('not pinned, and the person lost the agent: refused agent_forbidden before any turn, so no conversation is opened', async () => {
+      const w = world();
+      expect(await new ClassicScheduleRunner(w.turns, w.conversations, () => 0, agents(null)).start(at('fir-lost'))).to.deep.equal({
+        kind: 'refused',
+        reason: 'agent_forbidden',
+      });
+      expect(w.turns.requests).to.have.length(0);
+    });
+
+    it('the assistant\'s chat, or a runner with no authority: nothing is asked and the turn is not marked checked', async () => {
+      const w = world();
+      const { agentKey: _agentKey, ...assistant } = at('fir-assistant');
+      const asked = agents(4);
+      expect(await new ClassicScheduleRunner(w.turns, w.conversations, () => 0, asked).start(assistant as never)).to.include({ kind: 'started' });
+      expect(await new ClassicScheduleRunner(w.turns, w.conversations, () => 0).start(at('fir-no-authority'))).to.include({ kind: 'started' });
+      expect(asked.asked).to.deep.equal([]);
+      expect(w.turns.requests.map((r) => r.mark.agentChecked)).to.deep.equal([undefined, undefined]);
     });
   });
 });

@@ -45,6 +45,9 @@ async def test_a_remembered_project_is_removed_with_its_checkpoints() -> None:
     assert await RemovedProjects(c).moved_or_remove("acme/web") is None
     c.data_entities_processor.on_record_group_deleted.assert_awaited_once_with("7", c.connector_id)
     assert c.record_sync_point.delete_sync_point.await_count >= 4
+    # The code-scheme keep-point survives a platform full sync, so a removed project has to delete it itself.
+    deleted = [call.args[0] for call in c.record_sync_point.delete_sync_point.await_args_list]
+    assert "gitlab-code-scheme/7" in deleted
 
 
 async def test_a_project_renamed_or_transferred_is_found_by_its_id_and_kept() -> None:

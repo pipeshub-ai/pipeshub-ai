@@ -10,7 +10,7 @@ import functools
 import inspect
 from typing import Any
 
-from app.core.org_context import for_org
+from app.core.org_context import for_org, peek
 
 
 def bound_to_org(service: Any, org_id: str) -> Any:  # noqa: ANN401
@@ -20,6 +20,8 @@ def bound_to_org(service: Any, org_id: str) -> Any:  # noqa: ANN401
 
         @functools.wraps(method)
         async def call(*args: Any, _method: Any = method, **kwargs: Any) -> Any:  # noqa: ANN401
+            if peek() is not None:  # a request already bound to an org: the call runs in it
+                return await _method(*args, **kwargs)
             with for_org(org_id, job="it"):
                 return await _method(*args, **kwargs)
 

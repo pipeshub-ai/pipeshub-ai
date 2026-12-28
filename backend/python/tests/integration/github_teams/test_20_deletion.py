@@ -248,3 +248,12 @@ async def test_code_file_deleted_in_a_normal_commit_is_removed(world, org) -> No
     await world.sync()
     diff = await world.diff()
     assert diff.clean(), diff
+
+
+async def test_the_trash_is_on_only_in_the_worlds_that_name_it(world, org) -> None:
+    """The flag is on by default, so a trash-off world must write it off: a delete event, not a trashed record, is what
+    those worlds check."""
+    from app.services.featureflag.platform_settings import is_soft_delete_enabled
+
+    await world.sync()
+    assert await is_soft_delete_enabled(world.config_service) is world.soft_delete

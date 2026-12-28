@@ -5,9 +5,7 @@ Drupal Wiki on the simulator – who can find which page
 ======================================================
 
 Each test changes who may read something in the simulated wiki, syncs, and checks that every person reads in PipesHub
-exactly what the simulator's oracle (the wiki's own rules) lets them read, but for the gaps named in sim_world.py
-(KNOWN_GAPS, or the ``known=`` of one call, each with the open pull request that fixes it: the call fails once the gap
-no longer shows). The wiki's rules: a page is read by whoever may read its home space, and by whoever may read a space
+exactly what the simulator's oracle (the wiki's own rules) lets them read. The wiki's rules: a page is read by whoever may read its home space, and by whoever may read a space
 it is shared into; an open space (anonymous or authenticated) is read by every enabled user, a private one by the
 holders of any role on it, directly or through a group; a disabled user reads nothing.
 
@@ -18,23 +16,18 @@ holders of any role on it, directly or through a group; a disabled user reads no
   TC-DWSIM-ACL-003  A group role added; a member added to the group, then removed; the group deleted
   TC-DWSIM-ACL-004  A private space opened (authenticated), then closed again; an open one closed
   TC-DWSIM-ACL-005  A user disabled (a member of a private space and of a group), then enabled again
-                    [#5799: a disabled account keeps reading what open spaces give everyone]
   TC-DWSIM-ACL-006  A user with no email gets one; someone with a PipesHub account and none in the wiki gets a wiki
                     account; a user's email changes to an address another person holds in PipesHub
   TC-DWSIM-ACL-007  A page shared into a private space, then an open one, then unshared
-                    [#5799: a page shared into another space is read only from its home space]
   TC-DWSIM-ACL-008  A share into a space the sync leaves out gives the people there no read, and the oracle says so
   TC-DWSIM-ACL-009  A page moved into a private space and back, with and without the move changing lastModified
-                    [#5799: a move that leaves lastModified alone is not seen by an incremental sync]
   TC-DWSIM-ACL-010  Someone with a PipesHub account and none in the wiki reads nothing, whatever a space's status
 """
 
 import pytest
 from connectors.drupal_wiki.sim_instances import (
     ALICE,
-    ALICE_EMAIL,
     BOB,
-    BOB_EMAIL,
     DAVE,
     ENG_SPACE,
     ENGINEERING,
@@ -49,12 +42,7 @@ from connectors.drupal_wiki.sim_instances import (
     PRODUCT_SPACE,
     SVC,
 )
-from connectors.drupal_wiki.sim_world import DrupalWorld, gap, space_filter, succeeded
-
-# Bob, disabled, still reads what the open spaces (Engineering, Product, Company Handbook) give the whole org.
-GAP_DISABLED = {"LEAK:disabled-user": gap("#5799", users=[BOB_EMAIL], spaces=[1, 2, 4])}
-# People Ops' page 301 and its attachment, shared into Product, are not read there.
-GAP_SHARE = {"DENIED:shared-page": gap("#5799", records=["page:301", "attachment:5004"])}
+from connectors.drupal_wiki.sim_world import DrupalWorld, space_filter, succeeded
 
 
 async def _finance(w: DrupalWorld) -> dict[str, int]:
@@ -135,7 +123,7 @@ class TestDrupalWikiSimAccess:
         assert succeeded(await w.start())
         w.mutate(("user_status", {"id": BOB, "status": "DISABLED"}))
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after Bob was disabled", known=GAP_DISABLED)
+        await w.assert_matches_source("after Bob was disabled")
         w.mutate(("user_status", {"id": BOB, "status": "ENABLED"}))
         assert succeeded(await w.sync())
         await w.assert_matches_source("after Bob was enabled again")
@@ -152,8 +140,7 @@ class TestDrupalWikiSimAccess:
         await w.assert_matches_source("after Newbie, who had a PipesHub account, got a wiki account")
         w.mutate(("user_email", {"id": ALICE, "email": "alice.renamed@example.com"}))
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after Alice's wiki email changed to one nobody has in PipesHub",
-                                      known={"LEAK:no-wiki-account": gap("#5799", users=[ALICE_EMAIL], spaces=[1, 2, 4])})
+        await w.assert_matches_source("after Alice's wiki email changed to one nobody has in PipesHub")
 
     async def test_tc_dwsim_acl_007_share_in_and_out(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world
@@ -164,8 +151,7 @@ class TestDrupalWikiSimAccess:
         w.mutate(("page_share", {"id": 202, "space": PEOPLE_SPACE, "add": False}),
                  ("page_share", {"id": 301, "space": PRODUCT_SPACE}))
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after that share ended and a People Ops page was shared into Product",
-                                      known=GAP_SHARE)
+        await w.assert_matches_source("after that share ended and a People Ops page was shared into Product")
         w.mutate(("page_share", {"id": 301, "space": PRODUCT_SPACE, "add": False}),
                  ("page_share", {"id": 201, "space": ENG_SPACE, "add": False}))
         assert succeeded(await w.sync())
@@ -193,8 +179,7 @@ class TestDrupalWikiSimAccess:
         w.knobs(bumps_last_modified=["edit", "attach"])
         w.mutate(("page_move", {"id": 203, "space": LEADERSHIP_SPACE}))
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after a move that leaves lastModified alone", known={"PARENT": gap("#5799", records=["page:203"]),
-                                                  "LEAK:other": gap("#5799", records=["page:203"])})
+        await w.assert_matches_source("after a move that leaves lastModified alone")
 
     async def test_tc_dwsim_acl_010_someone_with_no_wiki_account_reads_nothing(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world

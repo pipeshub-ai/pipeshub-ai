@@ -2,13 +2,16 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { PatController } from '../../../../src/modules/oauth_provider/controller/pat.controller'
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer'
-import { metricsBackend } from '../../../../src/libs/services/telemetry/metrics-backend'
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer'
+import { metricsBackend } from '../../../../src/plugins/telemetry/metrics-backend'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service'
 
 describe('PatController', () => {
+  useTelemetryPlugin()
+
   let controller: PatController
   let mockPatService: any
   let mockScopeValidatorService: any
@@ -172,6 +175,25 @@ describe('PatController', () => {
       mockReq.params = { tokenId: 'tok-1' }
       await controller.revokeToken(mockReq, mockRes, mockNext)
       expect(mockNext.calledOnce).to.be.true
+    })
+
+    it('records a pat_revoked event with ids only, and none when the revoke fails', async () => {
+      eventBuffer.drain()
+      mockReq.user.email = 'dev@example.com'
+      mockReq.params = { tokenId: 'tok-1' }
+      mockPatService.revokeToken.resolves()
+      await controller.revokeToken(mockReq, mockRes, mockNext)
+      mockPatService.adminRevokeToken.resolves()
+      await controller.adminRevokeToken(mockReq, mockRes, mockNext)
+      mockPatService.revokeToken.rejects(new Error('not found'))
+      await controller.revokeToken(mockReq, mockRes, mockNext)
+
+      const events = eventBuffer.drain()
+      expect(events.map((e) => [e.event, e.props])).to.deep.equal([
+        ['pat_revoked', { orgId: 'org-1', userId: 'user-1', by_admin: false }],
+        ['pat_revoked', { orgId: 'org-1', userId: 'user-1', by_admin: true }],
+      ])
+      expect(JSON.stringify(events)).not.to.match(/@|tok-1/)
     })
   })
 

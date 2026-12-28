@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from harness_core.access.types import ModelApi
+from harness_core.artifacts.errors import ArtifactNotFinished
 from harness_core.artifacts.types import Derivation, OutputFile, PublishedArtifact
 from harness_core.budget.run_budget import (
     Allowance,
@@ -118,7 +119,12 @@ from harness_core.engines.input_staging import (
     not_placed,
     not_waiting,
 )
-from harness_core.engines.isolation import isolation_refusal
+from harness_core.engines.isolation import (
+    GVISOR_MIN_RELEASE,
+    engine_modes,
+    gvisor_release_verdict,
+    isolation_refusal,
+)
 from harness_core.engines.native import NativeTape, RecordsNative
 from harness_core.engines.native_policy import POLICY_CHECK_TOOL
 from harness_core.engines.outcome.faults import fault_of
@@ -182,7 +188,11 @@ from harness_core.sandbox.errors import (
     memory_limit_text,
 )
 from harness_core.sandbox.pool import WarmShape, shape_of
-from harness_core.sandbox.ports import hold_sandbox_flow, memory_exhausted
+from harness_core.sandbox.ports import (
+    broker_gvisor_release,
+    hold_sandbox_flow,
+    memory_exhausted,
+)
 from harness_core.sandbox.streams import collect
 from harness_core.sandbox.tar import put_files
 from harness_core.sandbox.types import (
@@ -203,6 +213,7 @@ from harness_core.sandbox.types import (
     engines_unavailable,
 )
 from harness_core.sandbox.workspace_fs import WorkspacePathRefused
+from harness_core.security.labels import file_records, named_records
 from harness_core.skills.materializer import skills_mount
 from harness_core.skills.types import SkillBundleError
 from harness_core.telemetry.carrier import trace_env
@@ -494,8 +505,10 @@ class EngineRunContext:
         return self.budget.turn(now_s, self.profile.limits, metered=self.metered)
 
     def derivation(self) -> Derivation:
-        sources = self.ledger.source_records(self.run_id) if self.ledger is not None else None
-        return Derivation(task_id=self.run_id, source_records=sources)
+        sources = file_records(self.ledger, self.run_id) if self.ledger is not None else None
+        return Derivation(
+            task_id=self.run_id, source_records=sources, named_records=named_records(self.ledger, self.run_id),
+        )
 
     @property
     def binding(self) -> RunBinding:
@@ -1237,6 +1250,9 @@ class _Turn:
             derivation=self.run.derivation(),
         )
         self.published.extend(report.published)
+        # Told as stored and not finished before: a version of it is, now.
+        done = {OutputRefusal(p.path, ArtifactNotFinished.reason_code) for p in report.published}
+        self.refused, self._seen_refusals = [r for r in self.refused if r not in done], self._seen_refusals - done
         # The publisher logs its own refusals.
         self.record_refusals(OutputRefusal(r.path, r.reason_code) for r in report.refused)
         await afailpoint("engine.turn.after_publish")
@@ -1609,7 +1625,7 @@ class EngineController:
         log = self._log.bind(**run.correlation(), fence=run.fence)
         adapter, image = self._admit(run, log)
         health = await self._broker.health()
-        mode = self._admit_mode(run, log)
+        mode = self._admit_mode(run, health, log)
         self._admit_image(run, health, log)
         image_pin = self._image_pin(run, health, log)
         bundles = await self._resolve_skills(run, log)
@@ -1801,13 +1817,25 @@ class EngineController:
             raise self._refused(log, EngineImageNotConfigured("no sandbox image for this engine version"))
         return adapter, image
 
-    def _admit_mode(self, run: EngineRunContext, log: HarnessLog) -> RuntimeMode:
+    def _admit_mode(self, run: EngineRunContext, health: BrokerHealth, log: HarnessLog) -> RuntimeMode:
         """The runtime the run gets, read after this turn's ``health``, which refreshes the broker client's modes: gVisor
         installed on a running host is used at the next turn, not after a restart. Not ``health.modes``: under failover
         that holds only the providers that answered, while a provider that missed the check keeps its modes and acquire
-        still tries it."""
-        mode = engine_mode(self._broker.modes(), run.profile.isolation_min)
+        still tries it. gVisor counts only at a release the floor admits (``engine_modes``): one below it, inside a
+        known-bad range or of an unknown release is refused on a production install and passed over under the dev
+        override."""
+        offered = self._broker.modes()
+        release = broker_gvisor_release(self._broker, health)
+        modes = engine_modes(offered, release)
+        mode = engine_mode(modes, run.profile.isolation_min)
         if mode is None:
+            if RuntimeMode.GVISOR in offered and RuntimeMode.GVISOR not in modes:
+                log.warning(
+                    "engine.gvisor_release_refused",
+                    runscRelease=release or "unknown",
+                    verdict=gvisor_release_verdict(release),
+                    minRelease=GVISOR_MIN_RELEASE,
+                )
             raise self._refused(log, isolation_refusal(run.profile.isolation_min))
         return mode
 

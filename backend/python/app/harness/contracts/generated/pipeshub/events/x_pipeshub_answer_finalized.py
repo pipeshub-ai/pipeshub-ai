@@ -200,6 +200,13 @@ class PipeshubAnswerFinalizedData(BaseModel):
             description="R32REPO-FU-1 (ADR-RUN-03 D5): what the run, or a job it handed work to, tried and could not do, read from the journal (a clone declined, refused, not allowed or failed). The web chat words the items above the answer in the reader's language; line is the presenter's English the answer starts with (after the notFound line, when there is one), kept for a surface with no UI, which the web chat leaves out. Absent when nothing was met, or the worker is older than R33-WORDS."
         ),
     ] = None
+    source_removed: Annotated[
+        Literal[True] | None,
+        Field(
+            alias='sourceRemoved',
+            description="Set when the run used a record that was since deleted (it read or cited it): a redaction removed the answer whole, so its answer, part texts, reasoning and citations are empty. The web chat words it in the reader's language, and a later turn's history marks the answer as removed. Absent on an answer no redaction changed.",
+        ),
+    ] = None
 
 
 class PipeshubAnswerFinalizedEvent(InlineEnvelope):

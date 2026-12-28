@@ -401,7 +401,7 @@ class TestSearchEndpoint:
             assert exc_info.value.__cause__ is error
             log_call = request.app.container.logger.return_value.error.call_args
             assert log_call.kwargs["exc_info"] is True
-            assert error in log_call.args
+            assert "RuntimeError: boom" in log_call.args
 
     @pytest.mark.asyncio
     async def test_search_query_transformation_deduplicates(self):
@@ -1101,8 +1101,7 @@ class TestSearchWithoutQueryRewrite:
         return request
 
     def _retrieval(self) -> MagicMock:
-        retrieval = MagicMock()
-        retrieval.llm = MagicMock()
+        retrieval = _retrieval_with_llm()
         retrieval.search_with_filters = AsyncMock(return_value=dict(self.RESULTS))
         return retrieval
 

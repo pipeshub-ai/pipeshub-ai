@@ -19,9 +19,15 @@ vi.mock('@/config', async () => {
     captureSavedSession: auth.captureSavedSession,
     logoutAndRedirect: vi.fn(),
     serviceRowExtras: [
-      (_t: unknown, app: Record<string, unknown> | null) =>
+      (_t: unknown, app: Record<string, unknown> | null, reasons: Record<string, string>) =>
         app && 'sampleCheck' in app
-          ? { key: 'sampleCheck', icon: 'info', label: 'Sample check', description: 'An added check' }
+          ? {
+              key: 'sampleCheck',
+              icon: 'info',
+              label: 'Sample check',
+              description: 'An added check',
+              ...(reasons.sampleCheck === 'not_configured' ? { reason: 'Waiting for setup' } : {}),
+            }
           : null,
     ],
   };
@@ -79,6 +85,30 @@ describe('Services › added rows', () => {
     renderInTheme(<ServicesPage />);
     const label = await screen.findByText('Sample check');
     expect(label.parentElement?.parentElement?.textContent).toContain(text.statusUnhealthy);
+  });
+
+  it('hands the row its reason code, so it can say why it is not ready', async () => {
+    fakeApi({
+      'GET /api/v1/health': healthy,
+      'GET /api/v1/health/services': healthy,
+      'GET /api/v1/health/services/extra': {
+        status: 200,
+        data: { services: { sampleCheck: 'unhealthy' }, reasons: { sampleCheck: 'not_configured' } },
+      },
+    });
+    renderInTheme(<ServicesPage />);
+    expect(await screen.findByText('Waiting for setup')).toBeTruthy();
+  });
+
+  it('shows no reason when the answer carries no code', async () => {
+    fakeApi({
+      'GET /api/v1/health': healthy,
+      'GET /api/v1/health/services': healthy,
+      'GET /api/v1/health/services/extra': extraUnhealthy,
+    });
+    renderInTheme(<ServicesPage />);
+    await screen.findByText('Sample check');
+    expect(screen.queryByText('Waiting for setup')).toBeNull();
   });
 
   it('shows no added row when the caller may not read the added checks', async () => {

@@ -203,7 +203,7 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('deleteMessages markers', conv.deleteMessages(marked.map((m) => m._id), ORG));
   const q1 = await step('append question to edit', conv.appendMessages(s3._id, ORG, [userMsg('first words', { attachments: [{ recordId: 'att-7' }] })]));
   await step('updateUserQueryContent', conv.updateUserQueryContent(q1[0]!._id, ORG, s3._id, 'edited words'));
-  await step('updateUserQueryContent with files', conv.updateUserQueryContent(q1[0]!._id, ORG, s3._id, 'edited again', [{ recordId: 'att-8', recordName: 'b.pdf' }]));
+  await step('updateUserQueryContent with files', conv.updateUserQueryContent(q1[0]!._id, ORG, s3._id, 'edited again', { attachments: [{ recordId: 'att-8', recordName: 'b.pdf' }], putBy: ALICE }));
   await step('updateUserQueryContent unknown', conv.updateUserQueryContent(newId(), ORG, s3._id, 'x'));
 
   // ---- archive, delete, project links
@@ -263,14 +263,15 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('search findVisible', search.findVisible(ORG, ALICE, m1._id));
   await step('search findVisible populated', search.findVisible(ORG, ALICE, m1._id, { populateCitations: true }));
   await step('search findVisible stranger', search.findVisible(ORG, DAVE, m1._id));
-  await step('search share', search.setSharing(m1._id, { isShared: true, shareLink: 'https://x/search', sharedWith: [{ userId: CAROL, accessLevel: 'read' }] }));
+  // These act for the org the request runs as.
+  await step('search share', inOrg(ORG, () => search.setSharing(m1._id, { isShared: true, shareLink: 'https://x/search', sharedWith: [{ userId: CAROL, accessLevel: 'read' }] })));
   await step('search findVisible member', search.findVisible(ORG, CAROL, m1._id));
   await step('search list', search.listVisible(ORG, ALICE, { skip: 0, limit: 10 }));
   await step('search list by created asc', search.listVisible(ORG, ALICE, { skip: 0, limit: 10, sort: { field: 'createdAt', direction: 1 } }));
   await step('search list owned only', search.listVisible(ORG, ALICE, { skip: 0, limit: 10, shared: false }));
   await step('search list shared', search.listVisible(ORG, CAROL, { skip: 0, limit: 10, owned: false, shared: true }));
   await step('search list text filters', search.listVisible(ORG, ALICE, { skip: 0, limit: 10, isShared: true, startDate: new Date(0), search: 'x' }));
-  await step('search archive', search.archive(m2._id, ALICE));
+  await step('search archive', inOrg(ORG, () => search.archive(m2._id, ALICE)));
   await step('search findVisible archived', search.findVisible(ORG, ALICE, m2._id, { archived: true }));
   await step('search unarchive', search.unarchive(ORG, ALICE, m2._id));
   await step('search findVisible unarchived', search.findVisible(ORG, ALICE, m2._id));
@@ -361,13 +362,17 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     it('every answer is JSON-semantically equal', async () => {
       const ledger = new OrgLedger();
+      const convOrgArgs = {
+        findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1, appendFeedback: 1, findMessage: 1, countMessages: 1, getCitations: 1,
+      };
       const pg: Repos = {
-        conv: scoped(new PgConversationRepository(), ledger, {
-          findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1, appendFeedback: 1, findMessage: 1, countMessages: 1, getCitations: 1,
-        }),
+        conv: scoped(new PgConversationRepository(), ledger, convOrgArgs),
         search: scoped(new PgSemanticSearchRepository(), ledger, { findVisible: 0, listVisible: 0, unarchive: 0, delete: 0, deleteVisible: 0, findCitations: 0 }),
       };
-      const mongoLog = normalise(await run({ conv: new MongoConversationRepository(), search: new MongoSemanticSearchRepository() })) as Array<{ label: string; out: unknown }>;
+      // Mongo runs each call as the same org PostgreSQL does: methods that name no org act for the bound one.
+      const mongoLog = normalise(
+        await run({ conv: scoped(new MongoConversationRepository(), new OrgLedger(), convOrgArgs), search: new MongoSemanticSearchRepository() }),
+      ) as Array<{ label: string; out: unknown }>;
       const pgLog = normalise(await run(pg)) as Array<{ label: string; out: unknown }>;
       expect(pgLog.map((l) => l.label)).to.deep.equal(mongoLog.map((l) => l.label));
       const problems = mongoLog.flatMap((m, i) => jsonDiff(m.out, pgLog[i]?.out).map((d) => `${m.label}: ${d}`));

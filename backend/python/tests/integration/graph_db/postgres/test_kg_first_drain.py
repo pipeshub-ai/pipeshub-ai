@@ -116,7 +116,7 @@ async def test_the_first_drain_of_a_large_connector_commits_with_no_statistics_u
 
     async def marks(tx) -> tuple[int, int, int]:
         app = await tx.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
-        rows = await tx.fetch(grant_marks.BY_APP, org, app, 0, 0, "", 100_000)
+        rows = await grant_marks.app_page(tx, org, app, (0, 0, ""), 100_000)      # as the fill and the verify read them
         wrong = sum((r["parent_held"], r["node_group"]) != (r["want_held"], r["want_group"]) for r in rows)
         return len(rows), sum(r["parent_held"] for r in rows), wrong
     with ctx(org):
@@ -194,7 +194,7 @@ async def test_a_unit_plans_without_jit_where_the_server_has_it_on(pg_provider, 
     async def go(tx) -> tuple[str, dict[str, Any]]:
         sks = [r["sk"] for r in await tx.fetch("SELECT sk FROM kg.records WHERE org_id = $1 AND coll = 3 AND NOT folder ORDER BY sk", org)]
         await tx.fetchval("/* pipeshub:test.jit_above_cost */ SELECT set_config('jit_above_cost', '0', true)")
-        ran = await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + grant_marks.ON_NODES, org, sks)
+        ran = await tx.fetchval("EXPLAIN (FORMAT JSON) " + grant_marks.ON_NODES, org, sks)      # planned, not run: the plan already says whether JIT is used
         return await tx.fetchval("SELECT current_setting('jit')"), (json.loads(ran) if isinstance(ran, str) else ran)[0]
     with ctx(org):
         jit, plan = await pg_db.run(go, custom_plan=True)

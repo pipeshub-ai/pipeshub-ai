@@ -3,6 +3,7 @@ import os
 from typing import Dict, Optional
 
 from app.services.featureflag.interfaces.config import IConfigProvider
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 logger = create_logger(__name__) # TODO fix logger
@@ -43,7 +44,7 @@ class EnvFileProvider(IConfigProvider):
                         # Store boolean value
                         self._flags[key] = self._parse_bool(value)
         except IOError as e:
-            logger.error(f"Error loading .env file: {e}")
+            logger.error(f"Error loading .env file: {error_text(e)}")
 
     def _parse_bool(self, value: str) -> bool:
         """Parse string value to boolean"""

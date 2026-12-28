@@ -5,6 +5,7 @@ import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
+import sinon from 'sinon'
 import { serveFileFromLocalStorage, parseByteRange } from '../../../src/modules/storage/utils/utils'
 import { PreconditionFailedError } from '../../../src/libs/errors/http.errors'
 
@@ -32,7 +33,8 @@ describe('local stored file: range reads', () => {
     app.get('/d', (req, res, next) => {
       try {
         const ifMatch = typeof req.query.ifMatch === 'string' ? req.query.ifMatch : undefined
-        serveFileFromLocalStorage(doc(p), res, undefined, ifMatch, req.headers.range)
+        const ifRange = req.headers['if-range']
+        serveFileFromLocalStorage(doc(p), res, undefined, ifMatch, req.headers.range, typeof ifRange === 'string' ? ifRange : undefined)
       } catch (e) {
         next(e)
       }
@@ -98,11 +100,63 @@ describe('local stored file: range reads', () => {
     expect(stale.body.length).to.equal(0)
   })
 
+  it('a resume whose If-Range names this file by its tag gets the range', async () => {
+    const tag = String((await get({})).headers['etag'])
+    const res = await get({ range: 'bytes=10-19', 'if-range': tag })
+    expect(res.status).to.equal(206)
+    expect(res.body.equals(body.subarray(10, 20))).to.equal(true)
+  })
+
+  it('a resume whose If-Range names another file, a weak tag or a date gets the whole file', async () => {
+    const tag = String((await get({})).headers['etag'])
+    for (const ifRange of ['"an-older-file"', `W/${tag}`, 'Wed, 21 Oct 2026 07:28:00 GMT']) {
+      const res = await get({ range: 'bytes=10-19', 'if-range': ifRange })
+      expect(res.status, ifRange).to.equal(200)
+      expect(res.headers['content-range'], ifRange).to.equal(undefined)
+      expect(res.body.equals(body), ifRange).to.equal(true)
+    }
+  })
+
   it('parseByteRange reads suffixes and refuses a zero-length suffix', () => {
     expect(parseByteRange('bytes=-100', 4096)).to.deep.equal({ start: 3996, end: 4095 })
     expect(parseByteRange('bytes=-100000', 4096)).to.deep.equal({ start: 0, end: 4095 })
     expect(parseByteRange('bytes=-0', 4096)).to.equal('unsatisfiable')
     expect(parseByteRange('bytes=0-0', 0)).to.equal('unsatisfiable')
+  })
+
+  it('a small file that has grown since it was looked at is served whole', async () => {
+    const real = fs.fstatSync
+    const stat = sinon.stub(fs, 'fstatSync').callsFake(((fd: number, options: fs.StatSyncOptions) =>
+      Object.assign(real(fd, options)!, { size: BigInt(100) })) as never)
+    try {
+      expect((await get({})).body.equals(body)).to.equal(true)
+    } finally {
+      stat.restore()
+    }
+  })
+
+  it('a small file whose first read falls short is served whole', async () => {
+    const real = fs.read
+    const read = sinon.stub(fs, 'read').callsFake(((fd: number, buffer: Buffer, offset: number, length: number, position: number | null,
+      done: (error: Error | null, bytesRead: number, buffer: Buffer) => void) => real(fd, buffer, offset, Math.min(length, 5), position, done)) as never)
+    try {
+      expect((await get({})).body.equals(body)).to.equal(true)
+      expect(read.callCount).to.be.greaterThan(1)
+    } finally {
+      read.restore()
+    }
+  })
+
+  it('a small file that cannot be read answers 500, not a broken body', async () => {
+    const read = sinon.stub(fs, 'read').callsFake(((_fd: number, buffer: Buffer, _offset: number, _length: number, _position: number | null,
+      done: (error: Error | null, bytesRead: number, buffer: Buffer) => void) => done(new Error('EIO'), 0, buffer)) as never)
+    try {
+      const res = await get({})
+      expect(res.status).to.equal(500)
+      expect(JSON.parse(res.body.toString())).to.deep.equal({ error: 'Error streaming file' })
+    } finally {
+      read.restore()
+    }
   })
 
   it('a 512 MiB body is streamed: the server never holds more than a few chunks of it', async function () {

@@ -70,14 +70,14 @@ async def resolve_explicit_user(
     """
     if not user_id or user_id == "None":
         return None
-    user = await data_entities_processor.get_user_by_user_id(user_id)
+    user = await data_entities_processor.get_user_by_user_id(user_id, org_id=data_entities_processor.org_id)
     if not user or not user.email:
         logger.warning(f"User not found for user_id {user_id}")
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail=f"Unable to resolve user {user_id} for impersonation",
         )
-    logger.info(f"Retrieved user email {user.email} for user_id {user_id}")
+    logger.debug("Resolved the user to impersonate", extra={"target_user_id": user_id})
     return user
 
 

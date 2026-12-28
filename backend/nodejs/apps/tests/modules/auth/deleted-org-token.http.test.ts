@@ -151,12 +151,12 @@ describe('a deleted organisation\'s token on the routers that read models or run
     ['responses', 'POST', '/api/v1/openai/responses', { model: 'gpt-x', input: 'hi' }],
     ['models list (/api/v1/models)', 'GET', '/api/v1/models'],
     ['create a conversation', 'POST', '/api/v1/conversations/create', {}],
-    ['stream a conversation', 'POST', '/api/v1/conversations/stream', { query: 'hi' }],
+    ['stream a conversation', 'POST', '/api/v1/conversations/stream', {}],
     ['add a message to a conversation', 'POST', '/api/v1/conversations/0123456789abcdef01234567/messages', {}],
-    ['stream a message of a conversation', 'POST', '/api/v1/conversations/0123456789abcdef01234567/messages/stream', { query: 'hi' }],
+    ['stream a message of a conversation', 'POST', '/api/v1/conversations/0123456789abcdef01234567/messages/stream', {}],
     ['agent chat: create a conversation', 'POST', '/api/v1/agents/some-agent/conversations', {}],
-    ['agent chat: stream a conversation', 'POST', '/api/v1/agents/some-agent/conversations/stream', { query: 'hi' }],
-    ['agent chat: stream a message', 'POST', '/api/v1/agents/some-agent/conversations/0123456789abcdef01234567/messages/stream', { query: 'hi' }],
+    ['agent chat: stream a conversation', 'POST', '/api/v1/agents/some-agent/conversations/stream', {}],
+    ['agent chat: stream a message', 'POST', '/api/v1/agents/some-agent/conversations/0123456789abcdef01234567/messages/stream', {}],
   ]
 
   for (const [name, method, path, body] of ROUTES) {

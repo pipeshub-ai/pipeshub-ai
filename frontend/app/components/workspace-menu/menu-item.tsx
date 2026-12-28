@@ -33,6 +33,10 @@ interface MenuItemProps {
   expanded?: boolean;
   /** For a row that opens a sub-panel: that panel's title, so focus can come back here when it closes. */
   opensPanel?: string;
+  /** A taller row, for one that holds an avatar: the row is the avatar plus the same gap above and below it as to its left. */
+  height?: number;
+  /** The row's left and right inset, when it is not the menu's usual one (an avatar row insets as far as it is padded above and below). */
+  paddingInline?: string;
 }
 
 /**
@@ -51,6 +55,8 @@ export function MenuItem({
   destructive = false,
   expanded,
   opensPanel,
+  height = ITEM_HEIGHT,
+  paddingInline = 'var(--space-3)',
 }: MenuItemProps) {
   const isExternal = href?.startsWith('http');
   const labelColor = destructive
@@ -98,8 +104,8 @@ export function MenuItem({
       // Radix sizes a ghost button content-box (height plus its vertical padding);
       // border-box keeps the row at the menu's 32px.
       boxSizing: 'border-box',
-      height: ITEM_HEIGHT,
-      paddingInline: 'var(--space-3)',
+      height,
+      paddingInline,
       justifyContent: 'space-between',
       gap: 'var(--space-2)',
       borderRadius: 'var(--radius-1)',

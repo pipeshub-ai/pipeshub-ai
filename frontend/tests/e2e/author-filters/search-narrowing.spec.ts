@@ -7,10 +7,9 @@
  * It runs in light and dark at 1440 and 375 px (SN_THEME, SN_WIDTH), and writes screenshots to SN_SHOTS when set.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { createRequire } from 'node:module';
+import { injectAxe } from './support/axe';
 import { composer, json, ME, serveChatShell } from './support/chat-shell';
 
-const AXE_PATH = createRequire(__filename).resolve('axe-core/axe.min.js');
 
 const THEME = (process.env.SN_THEME ?? 'light') as 'light' | 'dark';
 const WIDTH = Number(process.env.SN_WIDTH ?? 1440);
@@ -115,7 +114,7 @@ async function chooseAuthor(page: Page, name: string) {
 }
 
 async function seriousAxe(page: Page): Promise<string[]> {
-  await page.addScriptTag({ path: AXE_PATH });
+  await injectAxe(page);
   return page.evaluate(async () => {
     const axe = (window as unknown as { axe: { run: (ctx: unknown) => Promise<{ violations: { id: string; impact: string; nodes: { target: string[] }[] }[] }> } }).axe;
     const root = document.querySelector('[data-record-provenance]')?.closest('main') ?? document.body;

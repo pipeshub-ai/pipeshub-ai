@@ -6,10 +6,12 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { agentListScope, withListScope } from '../helpers/list-scope'
 import { ConversationOperation } from '../../../../src/modules/enterprise_search/services/conversation/domain/types'
+import { getProjectRepository } from '../../../../src/libs/repositories/project'
 
 /**
  * Two things a person sharing a chat relies on, for plain chats and agent chats alike:
@@ -45,7 +47,7 @@ const request = (user: Types.ObjectId, params: Record<string, string>, body: Rec
 async function call(handler: Handler, req: never) {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
-  await handler(req, res as never, next as never)
+  await inRequestOrg(handler)(req, res as never, next as never)
   await settle()
   return {
     status: res.statusCode,
@@ -98,6 +100,22 @@ function setup(): Setup {
   })
   store.addMessage(plainChat, { messageType: 'user_query', content: 'Hello' })
   return { store, agentChatId: String(agentChat._id), plainChatId: String(plainChat._id) }
+}
+
+/** The project a chat is in, as the guard reads it (by id, or by id in the org): owned by the chat's owner, no one else in it. */
+function projectOwnedByOwner(projectId: Types.ObjectId): void {
+  const project = {
+    _id: String(projectId),
+    orgId: String(ORG),
+    userId: String(OWNER),
+    visibility: 'private',
+    members: [],
+    aclVersion: 0,
+  }
+  const repo = getProjectRepository() as unknown as Record<string, unknown>
+  for (const read of ['getLive', 'findLiveInOrg']) {
+    if (typeof repo[read] === 'function') sinon.stub(repo, read).resolves(project)
+  }
 }
 
 // Each handler runs behind the guard its route mounts.
@@ -154,6 +172,37 @@ describe('es_controller: telling people a chat was shared with them, and archivi
       expect(saved.redirectLink).to.equal(`/chat/?conversationId=${s.plainChatId}&orgId=${ORG}`)
       expect(saved.payload).to.not.have.property('agentKey')
       expect(saved.payload).to.deep.include({ sharerName: 'Owner Person', chatTitle: 'Plain chat' })
+    })
+
+    it('a plain chat in a project: the link opens it inside its project', async () => {
+      const s = setup()
+      const projectId = oid()
+      const session = s.store.sessions.find((row) => String(row._id) === s.plainChatId)!
+      session.set('projectId', projectId)
+      projectOwnedByOwner(projectId)
+
+      const out = await call(sharePlain(), request(OWNER, plainParams(s), { userIds: [String(RECIPIENT)] }))
+
+      expect(out.status).to.equal(200)
+      expect(createNotification.callCount).to.equal(1)
+      expect(createNotification.firstCall.args[0].redirectLink).to.equal(
+        `/chat/?projectId=${projectId}&conversationId=${s.plainChatId}&orgId=${ORG}`,
+      )
+    })
+
+    it('an agent chat left in a project: the link opens it inside its agent and names no project', async () => {
+      const s = setup()
+      const session = s.store.sessions.find((row) => String(row._id) === s.agentChatId)!
+      const strayProject = oid()
+      session.set('projectId', strayProject)
+      projectOwnedByOwner(strayProject)
+
+      const out = await call(shareAgent(), request(OWNER, agentParams(s), { userIds: [String(RECIPIENT)] }))
+
+      expect(out.status).to.equal(200)
+      expect(createNotification.firstCall.args[0].redirectLink).to.equal(
+        `/chat/?agentId=${AGENT_KEY}&conversationId=${s.agentChatId}&orgId=${ORG}`,
+      )
     })
 
     it('every new recipient is told once', async () => {

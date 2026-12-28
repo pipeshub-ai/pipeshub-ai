@@ -2,12 +2,23 @@
 
 import asyncio
 import json
+import os
 import signal
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.responses import JSONResponse
+
+from app.utils.error_class import error_text
+from tests.support.log_capture import assert_not_logged_mock
+
+
+def _clear_artifacts_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop ``DOCLING_ARTIFACTS_PATH`` under every casing: the code that reads it matches the name case-insensitively."""
+    for key in [k for k in os.environ if k.upper() == "DOCLING_ARTIFACTS_PATH"]:
+        monkeypatch.delenv(key)
+
 
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -259,6 +270,7 @@ class TestLifespan:
         from app.ai_mode.prefetch import PREFETCH_COMMAND
         from app.docling_main import lifespan
 
+        _clear_artifacts_path(monkeypatch)
         if offline:
             monkeypatch.setenv("HF_HUB_OFFLINE", "1")
         else:
@@ -286,6 +298,29 @@ class TestLifespan:
         else:
             check.assert_not_called()
             assert lines == []
+
+    async def test_offline_start_with_an_artifacts_path_names_that_directory_not_the_fill_command(self, monkeypatch) -> None:
+        """The fill command exits 1 while DOCLING_ARTIFACTS_PATH is set, so the line must not point at it."""
+        from app.docling_main import lifespan
+
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        _clear_artifacts_path(monkeypatch)
+        monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", "/srv/models")
+        mock_container = _make_container()
+        mock_container.config_service.return_value.close = AsyncMock()
+        mock_logger = MagicMock()
+        mock_container.logger.return_value = mock_logger
+        with (
+            patch("app.docling_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.docling_main.DoclingService", return_value=_make_docling_service(healthy=True)),
+            patch("app.docling_main.set_docling_service"),
+            patch("app.ai_mode.prefetch.missing", return_value=["docling-project/docling-models"]),
+        ):
+            async with lifespan(MagicMock()):
+                pass
+        (line,) = [c for c in mock_logger.error.call_args_list if c.args[0] == "ai_mode.model_missing"]
+        assert "/srv/models" in line.kwargs["extra"]["fetch_command"]
+        assert_not_logged_mock(mock_logger, "prefetch")
 
     async def test_lifespan_wires_resource_governor(self):
         """A ResourceGovernor is constructed, exposed on app.state, wired into
@@ -496,6 +531,7 @@ class TestHealthCheck:
     async def test_governor_stats_failure_is_not_echoed(self):
         """Still healthy; the exception goes to the log and the payload says only that stats are unavailable."""
         from app.docling_main import health_check, app as docling_main_app
+        from app.modules.parsers.pdf.docling_processor import _START_ID, models_state
 
         error = RuntimeError("SENTINEL /sys/fs/cgroup/memory.max")
         mock_governor = MagicMock()
@@ -515,9 +551,11 @@ class TestHealthCheck:
             "service": "docling",
             "timestamp": 111,
             "resource_governor": {"error": "unavailable"},
+            "models_loaded": models_state()["models_loaded"],
+            "start_id": _START_ID,
         }
         mock_container.logger.return_value.warning.assert_called_once_with(
-            "Resource governor stats failed: %s", error
+            "Resource governor stats failed: %s", error_text(error)
         )
 
     async def test_unhealthy_service(self):
@@ -634,6 +672,11 @@ class TestHealthCheck:
 class TestRun:
     """Tests for the run function."""
 
+    @pytest.fixture(autouse=True)
+    def _no_bind_host_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # PIPESHUB_BIND_HOST, set for host-based development, would replace the loopback default these tests pin.
+        monkeypatch.delenv("PIPESHUB_BIND_HOST", raising=False)
+
     def test_run_calls_uvicorn(self):
         """run() delegates to uvicorn.run with correct arguments."""
         from app.docling_main import run
@@ -660,7 +703,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=False,
@@ -680,7 +723,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=True,
@@ -700,7 +743,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=False,

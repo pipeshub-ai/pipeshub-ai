@@ -5,9 +5,9 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING
 
+from app import platform_events
+from app.plugins.telemetry import ops_exporter as ox
 from app.services.vector_db import membership_seq as seq
-from app.telemetry import ops_exporter as ox
-from app.telemetry.backend import PrometheusBackend
 from tests.unit.telemetry.test_ops_exporter import _admission, _FakeGovernor, _text
 
 if TYPE_CHECKING:
@@ -135,13 +135,27 @@ def test_scope_projection_publishes_its_counters_when_it_ends() -> None:
     from pathlib import Path as P
 
     text = (P(__file__).resolve().parents[3] / "app/scripts/scope_projection.py").read_text(encoding="utf-8-sig")
-    assert "publish_counters_at_exit(" in text
+    assert 'platform_events.emit("job.exiting", service="scope_projection")' in text and "load_plugins(" in text
 
 
-def test_the_counters_are_born_with_a_zero_for_every_series_they_can_have(monkeypatch: pytest.MonkeyPatch) -> None:
-    # a backend of this test's own: the shared one would keep the new counter registered for every later test in the worker
-    monkeypatch.setattr(seq, "METRICS_BACKEND", PrometheusBackend())
-    fresh = seq._Counted("pipeshub_x_total", "h", ["result"], [("a",), ("b",)])
+def test_a_job_exiting_hands_its_counters_to_the_services_exporter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.plugins import load_plugins
+
+    monkeypatch.setenv("PIPESHUB_METRICS_ENABLED", "true")
+    monkeypatch.setenv("PIPESHUB_RUN_DIR", str(tmp_path))
+    _fresh_counters(monkeypatch)
+    seq.bump_failed.inc()
+    host = load_plugins("scope_projection", ["app.plugins.telemetry"])
+    try:
+        platform_events.emit("job.exiting", service="scope_projection")
+    finally:
+        host.close()
+    text = _text(ox.SignalCollector(tmp_path, cache_ttl=0, is_alive=lambda *_: False))
+    assert _line(text, "pipeshub_membership_seq_bump_failed_total").endswith(" 1.0")
+
+
+def test_the_counters_are_born_with_a_zero_for_every_series_they_can_have() -> None:
+    fresh = seq._Counted(lambda *_a, **_k: None, [("a",), ("b",)])
     assert fresh.totals == {("a",): 0.0, ("b",): 0.0}
     assert set(seq.bump_failed.totals) >= {()}
     assert set(seq.refused_mark_writes.totals) >= {(r,) for r in seq.MARK_RESULTS}

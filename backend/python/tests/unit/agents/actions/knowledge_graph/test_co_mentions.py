@@ -15,6 +15,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     EntityRecordPage,
 )
+from harness_core.deadline import call_deadline
 from tests.support.settle import settle
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
@@ -46,10 +47,10 @@ _ROWS = [
 
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    monkeypatch.setattr(co_mentions, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org")))
+    monkeypatch.setattr(co_mentions, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org", time_range=None)))
     monkeypatch.setattr(co_mentions, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
     monkeypatch.setattr(co_mentions, "resolve_frontend_url", AsyncMock(return_value=None))
-    page = AsyncMock(return_value=EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_cursor=None))
+    page = AsyncMock(return_value=EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_offset=None))
     monkeypatch.setattr(co_mentions, "list_accessible_entity_records", page)
     monkeypatch.setattr(co_mentions, "record_line", lambda record, *_: f"- {record['_key']}")
     # No other type has a readable record unless a test says so.
@@ -99,8 +100,8 @@ async def test_copies_of_one_document_count_once_and_ids_share_the_cap(
     listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     listing.side_effect = [
-        EntityRecordPage(records=[_record("r1", "v-1"), _record("r1-copy", "v-1")], next_cursor=None),
-        EntityRecordPage(records=[_record("r2")], next_cursor=None),
+        EntityRecordPage(records=[_record("r1", "v-1"), _record("r1-copy", "v-1")], next_offset=None),
+        EntityRecordPage(records=[_record("r2")], next_offset=None),
     ]
     monkeypatch.setattr(co_mentions, "SEARCH_SCOPE_MAX_RECORDS", 3)
     state = _state()
@@ -110,16 +111,16 @@ async def test_copies_of_one_document_count_once_and_ids_share_the_cap(
 
 
 async def test_a_partial_listing_says_it_counted_a_sample(listing: AsyncMock) -> None:
-    listing.return_value = EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_cursor="9")
+    listing.return_value = EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_offset=9)
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
     assert ok and "counted over a sample of 3 readable records (the newest)" in body.splitlines()[0]
-    listing.return_value = EntityRecordPage(records=[_record("r1")], next_cursor=None, capped=True)
+    listing.return_value = EntityRecordPage(records=[_record("r1")], next_offset=None, capped=True)
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
     assert ok and "a sample of 1" in body
 
 
 async def test_no_readable_record_is_one_answer_whatever_the_reason(listing: AsyncMock) -> None:
-    listing.return_value = EntityRecordPage(records=[], next_cursor=None)
+    listing.return_value = EntityRecordPage(records=[], next_offset=None)
     for ids in (["unknown"], ["unreachable"]):
         state = _state()
         assert await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=ids) == (True, co_mentions.NO_RECORDS_MSG)
@@ -133,8 +134,8 @@ async def test_a_failed_listing_is_a_failure_not_an_empty_answer(listing: AsyncM
 
 
 @pytest.mark.parametrize("page", [
-    EntityRecordPage(records=[], next_cursor="2000"),
-    EntityRecordPage(records=[], next_cursor=None, capped=True),
+    EntityRecordPage(records=[], next_offset=2000),
+    EntityRecordPage(records=[], next_offset=None, capped=True),
 ])
 async def test_an_id_whose_scan_ran_out_unread_reads_as_an_unknown_one(listing: AsyncMock, page) -> None:
     """"Too slow" would say the id names an entity with records the user cannot read."""
@@ -149,7 +150,7 @@ async def test_a_slow_listing_with_nothing_found_reads_as_an_unknown_id(
 ) -> None:
     async def _slow(*_: object, **__: object) -> EntityRecordPage:
         await asyncio.sleep(1)
-        return EntityRecordPage(records=[], next_cursor=None)
+        return EntityRecordPage(records=[], next_offset=None)
 
     listing.side_effect = _slow
     monkeypatch.setattr(co_mentions, "DEADLINE_SECONDS", 0.01)
@@ -161,9 +162,9 @@ async def test_a_slow_later_id_keeps_the_records_already_listed_as_a_sample(
 ) -> None:
     async def _second_stalls(*_: object, entity_id: str, **__: object) -> EntityRecordPage:
         if entity_id == ACME:
-            return EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_cursor=None)
+            return EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_offset=None)
         await asyncio.sleep(5)
-        return EntityRecordPage(records=[], next_cursor=None)
+        return EntityRecordPage(records=[], next_offset=None)
 
     listing.side_effect = _second_stalls
     monkeypatch.setattr(co_mentions, "DEADLINE_SECONDS", 0.2)
@@ -223,7 +224,7 @@ async def test_the_subject_is_named_by_any_of_its_ids(listing: AsyncMock) -> Non
 
 async def test_example_records_are_bounded(listing: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
     records = [_record(f"r{i}") for i in range(60)]
-    listing.return_value = EntityRecordPage(records=records, next_cursor=None)
+    listing.return_value = EntityRecordPage(records=records, next_offset=None)
     rows = [_mention(f"r{i}", f"p-{i}", "person", f"Person {i:02d}") for i in range(60)]
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(rows), entity_ids=[ACME], limit=50)
     example_lines = body.split("Example records:\n", 1)[1].split("\n\n", 1)[0].splitlines()
@@ -254,7 +255,7 @@ def _typed_listing(listing: AsyncMock, readable_type: str, records: list[dict[st
     """Only a listing of ``readable_type`` finds ``records``; one of any other type finds nothing."""
 
     async def _list(*_: object, entity_type: str, **__: object) -> EntityRecordPage:
-        return EntityRecordPage(records=records if entity_type == readable_type else [], next_cursor=None)
+        return EntityRecordPage(records=records if entity_type == readable_type else [], next_offset=None)
 
     listing.side_effect = _list
 
@@ -296,6 +297,42 @@ async def test_an_organisation_search_returned_is_listed_through_its_own_records
     probe.assert_not_awaited()  # the type was known: nothing to resolve
 
 
+async def test_a_remembered_topic_name_is_shown_only_as_a_readable_record_spells_it(listing: AsyncMock) -> None:
+    _typed_listing(listing, "topic", [_record("r1"), _record("r2")])
+    for spelled, heading in ((["Harbor Plan"], '"Harbor Plan"'), (["harbor"], '"harbor"'), ([], "that entity")):
+        state = _state(_ACCOUNT_ROWS)
+        _remember(state, "t-harbor", "topic", "Harbor Plan")
+        state["graph_provider"].get_record_taxonomy_links = AsyncMock(return_value=[{
+            "recordId": "r1", "entityId": "t-harbor", "collection": "topics", "name": "Harbor Plan",
+            "extractedName": spelled[0] if spelled else None, "extractedNames": spelled, "canonical": True,
+        }])
+
+        ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=["t-harbor"])
+
+        assert ok and body.startswith(f"Entities mentioned with {heading}, counted over all 2 readable records")
+
+
+@pytest.mark.parametrize(("lost", "entity_type", "name"), [
+    ("rg-harbor", "record_group", "Harbor collection"),
+    ("u-ada", "person", "Ada Lovelace"),
+])
+async def test_the_remembered_name_of_an_id_without_a_readable_record_is_left_out(
+    listing: AsyncMock, lost: str, entity_type: str, name: str,
+) -> None:
+    async def _list(*_: object, entity_id: str, **__: object) -> EntityRecordPage:
+        return EntityRecordPage(records=[_record("r1")] if entity_id == ACCOUNT else [], next_offset=None)
+
+    listing.side_effect = _list
+    state = _state(_ACCOUNT_ROWS)
+    _remember(state, lost, entity_type, name)
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[lost, ACCOUNT])
+
+    assert ok and body.startswith('Entities mentioned with "Vandelay Industries"')
+    assert name not in body
+
+
 async def test_an_id_no_search_in_the_request_returned_is_listed_as_the_type_its_readable_records_link(
     listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -315,8 +352,8 @@ async def test_an_id_no_search_in_the_request_returned_is_listed_as_the_type_its
     assert ok and body.startswith('Entities mentioned with "Vandelay Industries", counted over all 2 readable records')
     assert "Jane Doe" in body and "ne-vandelay" not in body
     assert state["graph_provider"].get_record_organizations.await_args.args == ("r1", "org")
-    calls = [(c.kwargs["entity_type"], c.kwargs.get("cursor")) for c in listing.await_args_list]
-    assert calls == [("named_entity", None), ("organization", "4")]
+    calls = [(c.kwargs["entity_type"], c.kwargs.get("offset")) for c in listing.await_args_list]
+    assert calls == [("named_entity", 0), ("organization", 4)]
     refs = probe.await_args.args[2]
     assert {ref["id"] for ref in refs} == {ACCOUNT}
     assert {ref["type"] for ref in refs} == SEARCHABLE_ENTITY_TYPES - {"named_entity"}
@@ -326,7 +363,7 @@ async def test_an_unreachable_organisation_reads_exactly_as_an_unknown_id(
     listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(co_mentions, "first_readable_offsets", AsyncMock(return_value={}), raising=False)
-    listing.return_value = EntityRecordPage(records=[], next_cursor=None)
+    listing.return_value = EntityRecordPage(records=[], next_offset=None)
     remembered = _state()
     _remember(remembered, ACCOUNT, "organization", "Vandelay Industries")
     for state, ids in ((_state(), [ACCOUNT]), (remembered, [ACCOUNT]), (_state(), ["unknown"])):
@@ -344,7 +381,7 @@ async def test_a_named_entity_with_readable_records_is_never_probed_for_another_
     assert ok
     probe.assert_not_awaited()
     # A named entity whose records exist but none is readable in the scan is not another type either.
-    listing.return_value = EntityRecordPage(records=[], next_cursor="2000")
+    listing.return_value = EntityRecordPage(records=[], next_offset=2000)
     assert await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME]) == (True, co_mentions.NO_RECORDS_MSG)
     probe.assert_not_awaited()
 
@@ -357,7 +394,7 @@ async def test_ids_of_several_types_are_listed_each_through_its_own_edges(
 
     async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
         found = {("organization", ACCOUNT): [_record("r1")], ("record_group", "rg-1"): [_record("r2")]}
-        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_offset=None)
 
     listing.side_effect = _list
     state = _state(_ACCOUNT_ROWS)
@@ -411,7 +448,7 @@ async def test_the_organisation_is_named_from_a_record_that_links_it_whatever_th
 
     async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
         found = {("named_entity", ACME): [_record("r1")], ("organization", ACCOUNT): [_record("r2")]}
-        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_offset=None)
 
     listing.side_effect = _list
     state = _state(_ACCOUNT_ROWS)
@@ -435,7 +472,7 @@ _TWO_ACCOUNTS_ROWS = [
 async def _two_accounts(listing: AsyncMock, state: dict[str, Any]) -> str:
     async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
         found = {("organization", ACCOUNT): [_record("r2")], ("organization", "org-globex"): [_record("r1")]}
-        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_offset=None)
 
     listing.side_effect = _list
     ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[ACCOUNT, "org-globex"])
@@ -496,6 +533,24 @@ async def test_one_failed_name_lookup_cancels_the_others(listing: AsyncMock) -> 
     assert names == {} and cancelled.is_set()
 
 
+async def test_a_slow_name_lookup_does_not_use_up_the_time_the_call_has_left_for_its_listing(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def never(*_: object) -> list:
+        await asyncio.Event().wait()
+        return []
+
+    probe = AsyncMock(return_value={("organization", ACCOUNT): 0, ("organization", "org-globex"): 0})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=never)
+    with call_deadline(1.0):
+        async with asyncio.timeout(1.0):
+            body = await _two_accounts(listing, state)
+    assert "- Initech (organization) | entity_id=ne-initech" in body and "Jane Doe" in body
+    assert state["graph_provider"].get_record_organizations.await_count == 2
+
+
 async def test_an_id_whose_type_is_not_found_leaves_the_count_a_sample(
     listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,7 +558,7 @@ async def test_an_id_whose_type_is_not_found_leaves_the_count_a_sample(
     record: either way the records listed may not be all of them, and both read alike."""
     async def _list(*_: object, entity_id: str, entity_type: str, **__: object) -> EntityRecordPage:
         found = {("named_entity", ACME): [_record("r1"), _record("r2")]}
-        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_cursor=None)
+        return EntityRecordPage(records=found.get((entity_type, entity_id), []), next_offset=None)
 
     listing.side_effect = _list
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME, ACCOUNT])

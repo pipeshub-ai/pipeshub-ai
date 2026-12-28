@@ -99,6 +99,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_record_ids_matching": (Rule.LIVE, "callers list these records to users"),
     "record_filter_page": (Rule.LIVE, "a filtered search's candidates; the access check then decides what is shown"),
     "get_record_query_candidates": (Rule.LIVE, "record queries count and list these records to users"),
+    "get_recent_record_keys": (Rule.LIVE, "the empty-name people list reads the authors of these records, after the access check"),
     "get_record_query_rows": (Rule.LIVE, "record queries show these rows to users"),
     "get_records_for_named_entities": (Rule.LIVE, "entity filters and find_records_by_value list these records to users"),
     "filter_nodes_with_permission_role": (
@@ -141,6 +142,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_records_by_record_type": (Rule.ALL, _SYNC_LOOKUP),
     "get_existing_record_keys": (Rule.ALL, "upsert pre-check by key"),
     "page_records_for_vector_membership_backfill": (Rule.ALL, "backfill walks every stored record"),
+    "page_records_for_version_time": (Rule.ALL, "the version-time marking scan walks every stored record; it skips a trashed one itself"),
+    "get_version_time_pending_page": (Rule.ALL, "the owed records from their index, trashed ones too: the runner removes a trashed record's marker without reading it"),
+    "count_version_time_pending": (Rule.ALL, "counts the same index entries as get_version_time_pending_page"),
     "count_records_by_indexing_status": (
         Rule.ALL, "the gauge counts every record from the status index alone; an isDeleted filter would read every record",
     ),
@@ -219,6 +223,11 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
         Rule.ALL,
         "a storage move takes every stored file under the group, or a restored record would lose its content",
     ),
+    "count_connector_records_by_status": (Rule.LIVE, "progress counts; a trashed record is not waiting to be indexed"),
+    "count_records_indexed_since": (
+        Rule.ALL,
+        "indexing speed for the progress estimate; a record trashed after it was indexed still was",
+    ),
     "has_records_indexed_since": (
         Rule.ALL,
         "asks whether the source served the connector; a record trashed after it was indexed still shows it did",
@@ -249,6 +258,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "record_change_index_online": (Rule.WRITE, "reads an index state; reads no record"),
     "get_records_updated_since": (Rule.LIVE, "the projection sweep's change seek: live records of one connector and org"),
     "get_records_needing_projection": (Rule.LIVE, "the projection sweep's walk: live records of one connector and org"),
+    "get_records_changed_since": (Rule.ALL, "the record index's change feed: a record that went to the trash is a change, which the index writes as a not-live tombstone"),
+    "get_connector_record_keys": (Rule.ALL, "the record index's full pass: every record of the connector by key, trashed ones too, so the index can tombstone them"),
     "set_record_properties": (Rule.WRITE, "writes projected values onto a record the caller read live; on a trashed one they are inert"),
     "compare_and_set_record_fields": (Rule.WRITE, "writes only records still on the given contentRev"),
     "stage_states_delete_for_virtual_records": (
@@ -268,12 +279,14 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "upsert_record_under_parent": (Rule.WRITE, "moves a record the caller resolved under another parent"),
     "delete_records_and_relations": (Rule.WRITE, ""),
     "delete_record": (Rule.WRITE, ""),
+    "delete_access_edges_of_missing_records": (Rule.WRITE, "a record in the trash is stored, so it keeps its edges"),
     "delete_record_by_external_id": (Rule.WRITE, "looks the record up with ALL; LIVE for a soft delete"),
     "remove_user_access_to_record": (Rule.WRITE, "looks the record up with ALL"),
     "remove_grants_on_records_owned_by": (Rule.WRITE, "takes the grants off trashed records too, so a restored one stays closed"),
     "delete_records_recursive": (Rule.WRITE, ""),
     "delete_single_record": (Rule.WRITE, ""),
     "soft_delete_records": (Rule.WRITE, "marks live records only"),
+    "replace_record_refs": (Rule.WRITE, "stores what a saved record refers to; a trashed holder's references stay for its restore"),
     "restore_records": (Rule.WRITE, "all or nothing: only records still in the trash under the batch named"),
     "purge_trashed_records": (Rule.WRITE, "removes only records still in the trash and due, checked in the delete"),
     "record_purge_failure": (Rule.WRITE, "counts only on records still in the trash"),
@@ -281,4 +294,5 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "batch_upsert_node_relations": (Rule.WRITE, ""),
     "delete_record_entity_relations": (Rule.WRITE, "one record's own edges, whatever its state"),
     "replace_record_entity_relations": (Rule.WRITE, "one record's own edges, whatever its state"),
+    "replace_records_entity_relations": (Rule.WRITE, "the records' own edges, whatever their state"),
 }

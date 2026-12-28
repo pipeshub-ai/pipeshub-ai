@@ -84,6 +84,8 @@ function describeStore(name: string, variable: string, open: (raw: string) => St
       backend.on('POST', '/api/v1/llm-health-check', { status: 200, body: { status: 'healthy' } })
       sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true)
       sinon.stub(orgUtils, 'findActiveOrgById').resolves({ accountType: 'business' } as never)
+      // A fresh seed each test: set() creates a secret-bearing key but never overwrites one.
+      await kvs.delete(configPaths.aiModels)
       await kvs.set(configPaths.aiModels, encrypt(SEED()))
       s = await serve(kvs, backend.url)
     })
@@ -122,7 +124,9 @@ function describeStore(name: string, variable: string, open: (raw: string) => St
       const concurrent = { ...SEED(), llm: [...SEED().llm, localEntry('mk-added')] }
       // The check answers only once the competing write has committed, so the save always comes after it.
       backend.on('POST', HEALTH, async () => {
-        await kvs.set(configPaths.aiModels, encrypt(concurrent))
+        // As another writer on this build writes: a compare-and-set on the bytes it read.
+        const raw = await kvs.get<string>(configPaths.aiModels)
+        expect(await kvs.compareAndSet<string>(configPaths.aiModels, raw, encrypt(concurrent))).to.equal(true)
         return { status: 200, body: {} }
       })
       const r = await put('cpu', p.diffHash)

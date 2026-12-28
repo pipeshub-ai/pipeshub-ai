@@ -51,6 +51,7 @@ import {
 } from '../../../../src/modules/agent-harness/transport/model-account-routes';
 import { createScheduleRouter, SCHEDULES_PREFIX } from '../../../../src/modules/agent-harness/transport/schedule-routes';
 import { createConfigurationManagerRouter } from '../../../../src/modules/configuration_manager/routes/cm_routes';
+import { createDataCollectionRouter } from '../../../../src/plugins/telemetry/settings/data-collection.routes';
 import { createMcpServersRouter } from '../../../../src/modules/mcp_servers/routes/mcp_servers.routes';
 import { createSkillsRouter } from '../../../../src/modules/skills/routes/skills.routes';
 import { createToolsetsRouter } from '../../../../src/modules/toolsets/routes/toolsets_routes';
@@ -325,6 +326,8 @@ export function adminRouters(container: Container): Array<{ prefix: string; rout
     { prefix: AGENT_HARNESS_ADMIN_PREFIX, router: createAgentHarnessAdminRouter(container) },
     { prefix: MODEL_ACCOUNTS_PREFIX, router: createModelAccountRouter(container) },
     { prefix: SCHEDULES_PREFIX, router: createScheduleRouter(container) },
+    // The usage telemetry plug-in's Data Collection routes, mounted in front of the configuration routes.
+    { prefix: CONFIGURATION_MANAGER_PREFIX, router: createDataCollectionRouter(container) },
     { prefix: CONFIGURATION_MANAGER_PREFIX, router: createConfigurationManagerRouter(container) },
     { prefix: MCP_SERVERS_PREFIX, router: createMcpServersRouter(container) },
     { prefix: '/api/v1/toolsets', router: createToolsetsRouter(container) },
@@ -412,6 +415,7 @@ export async function startAdminWriteWorld(options: AdminWriteWorldOptions): Pro
     .bind(AGENT_HARNESS_MEMORIES)
     .toConstantValue(
       new MemoryService({
+        chats: { readByOthers: async () => false },
         store: new InMemoryMemoryStore(),
         settings: { read: async () => PERSONAL_MEMORY },
         access: new SharedCitationService(new InMemoryRecordReadAccess()),

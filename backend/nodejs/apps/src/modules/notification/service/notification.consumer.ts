@@ -42,11 +42,8 @@ import {
   deliverToRecipients,
 } from './notification-delivery.port';
 import { resolveNotificationRecipientUserIds } from '../utils/notification-recipient.resolver';
-import {
-  messageFacts,
-  notificationEventRefused,
-  notificationLegacySigned,
-} from './notification.delivery';
+import { messageFacts } from './notification.delivery';
+import { emitPlatformEvent } from '../../../libs/platform-events';
 import {
   PlatformAlertHandler,
   isPlatformAudience,
@@ -61,9 +58,6 @@ import {
   toBrokerMessage,
 } from '../utils/notification-payload.resolver';
 import { alertFieldsInPayload } from '../utils/sandbox-capacity-alert';
-
-// Defined beside the delivery that counts it; exported here as before.
-export { notificationEventRefused } from './notification.delivery';
 
 /** In-process retries stop after this; it outlasts a primary election. */
 const RETRY_WINDOW_MS = 30_000;
@@ -117,7 +111,7 @@ const parsedValue = (value: unknown): unknown => {
 
 /** Sends nothing: a consumer built without the email port, as tests build it. */
 const noEmail: INotificationEmailDispatcher = {
-  dispatch: () => Promise.resolve(),
+  dispatch: () => Promise.resolve(true),
 };
 
 /**
@@ -244,9 +238,11 @@ export class NotificationConsumer {
               signedLegacy &&
               !(platform && alertFieldsInPayload(message.value))
             ) {
-              notificationLegacySigned.inc();
+              emitPlatformEvent('notification.event.legacy_signed', {});
               if (enforcing()) {
-                notificationEventRefused.inc({ reason: 'legacy_signed' });
+                emitPlatformEvent('notification.event.refused', {
+                  reason: 'legacy_signed',
+                });
                 this.logger.warn(
                   'Notification event refused: signed in the older shape',
                   messageFacts(message.value),
@@ -362,7 +358,9 @@ export class NotificationConsumer {
     // read or written (the org binding below would refuse it too, as a mismatch).
     const signedOrg = currentEnvelopeOrg();
     if (signedOrg !== null && event.orgId !== signedOrg) {
-      notificationEventRefused.inc({ reason: 'org_not_signed' });
+      emitPlatformEvent('notification.event.refused', {
+        reason: 'org_not_signed',
+      });
       return Promise.reject(
         new ValidationError('Notification event refused', [
           {
@@ -388,7 +386,7 @@ export class NotificationConsumer {
     );
     // A supplied id names one stored row; copied to several recipients it would reach only the first. Refuse the whole event.
     if (event._id != null && recipientUserIds.length > 1) {
-      notificationEventRefused.inc({
+      emitPlatformEvent('notification.event.refused', {
         reason: 'id_with_many_recipients',
       });
       throw new ValidationError('Notification event refused', [
@@ -527,7 +525,7 @@ export class NotificationConsumer {
   private async insertNew(
     allDocs: NewNotification[],
   ): Promise<NotificationRow[]> {
-    const docs = this.withoutInvalid(allDocs);
+    const docs = await this.withoutInvalid(allDocs);
     if (docs.length === 0) {
       return [];
     }
@@ -542,18 +540,22 @@ export class NotificationConsumer {
   }
 
   /** A store would skip a schema-invalid doc without a word, or refuse the whole batch for it, so they are found and logged here. */
-  private withoutInvalid(docs: NewNotification[]): NewNotification[] {
-    return docs.filter((doc) => {
-      const invalidPaths = getNotificationRepository().invalidPaths(doc);
+  private async withoutInvalid(
+    docs: NewNotification[],
+  ): Promise<NewNotification[]> {
+    const valid: NewNotification[] = [];
+    for (const doc of docs) {
+      const invalidPaths = await getNotificationRepository().invalidPaths(doc);
       if (invalidPaths.length === 0) {
-        return true;
+        valid.push(doc);
+        continue;
       }
       this.logger.warn('Notification dropped: failed schema validation', {
         type: doc.type,
         dedupeKey: doc.dedupeKey,
         invalidPaths,
       });
-      return false;
-    });
+    }
+    return valid;
   }
 }

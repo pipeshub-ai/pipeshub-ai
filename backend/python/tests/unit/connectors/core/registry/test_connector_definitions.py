@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.connector import (
     AirtableConnector,
     CalendarConnector,
@@ -28,6 +29,16 @@ from app.connectors.core.registry.connector import (
     SlackConnector,
     SlidesConnector,
 )
+
+
+@pytest.mark.parametrize("name", sorted(ConnectorFactory.list_beta_connectors()))
+def test_a_beta_connector_answers_what_the_setup_routes_ask(name: str) -> None:
+    cls = ConnectorFactory.list_beta_connectors()[name]
+    assert cls.auth_config_problems({}, public_only=True) == []
+    assert cls.auth_save_problem({}, None, public_only=True) is None
+    assert cls.sync_filter_problems({}) == []
+    assert cls.config_action_items({}) is None
+    assert cls.supports_connection_check() is False
 
 
 class TestSlackConnector:

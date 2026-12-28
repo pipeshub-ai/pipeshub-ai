@@ -5,6 +5,7 @@ import { FakeSSEResponse, settle } from '../controller/chat-test-harness'
 import { AGENT_KEY } from './conversation-routes'
 import { ACTORS, ActorName, Seed, seed } from './conversation-world'
 import { realGuards } from './guarded-chat'
+import { continueAs } from '../../../helpers/request-org-context'
 import { turnDeps } from './turn-deps'
 
 export type Kind = 'chat' | 'agent'
@@ -71,7 +72,8 @@ export function turnWorld(over: Record<string, unknown> = {}, options: TurnWorld
         }
         void chain[i]!(req, res, (e?: unknown) => (e !== undefined ? fail(e) : step(i + 1)))
       }
-      step(0)
+      // As the auth middleware runs a request: in the org context of its signed-in user.
+      continueAs(req.user, () => step(0))
     })
   }
 

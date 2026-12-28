@@ -102,7 +102,7 @@ class TestLoadCreatorEmail:
         store = MagicMock()
         store.transaction.return_value = tx
         return ConcreteConnector(
-            app=MagicMock(), logger=MagicMock(), data_entities_processor=MagicMock(),
+            app=MagicMock(), logger=MagicMock(), data_entities_processor=MagicMock(org_id="org-1"),
             data_store_provider=store, config_service=MagicMock(), connector_id="conn-1",
             scope="personal", created_by="user-1",
         )
@@ -112,7 +112,7 @@ class TestLoadCreatorEmail:
         c = self._make_connector(lookup)
         with pytest.raises(RuntimeError):
             await c._load_creator_email(raise_on_error=True)
-        lookup.assert_awaited_once_with("user-1", raise_on_error=True)
+        lookup.assert_awaited_once_with("user-1", raise_on_error=True, org_id="org-1")
         assert c.creator_email is None
 
     async def test_a_failed_lookup_is_logged_by_default(self) -> None:
@@ -231,6 +231,19 @@ class TestBaseConnectorNotifyError:
         assert kwargs["message"] == "something failed"
         assert kwargs["severity"] is NotificationSeverity.ERROR
         assert kwargs["payload"]["errorCode"] == "E1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("payload", [None, {"errorCode": "E1"}])
+    async def test_a_notice_names_the_connector_it_is_about(self, payload: dict | None) -> None:
+        c = TestBaseConnectorAccessors()._make_connector()
+        c._notification_service = MagicMock(publish_notification=AsyncMock())
+        await c.notify(
+            type=NotificationType.CONNECTOR_SYNC_ERROR, severity=NotificationSeverity.ERROR,
+            title="Sync failed", message="m", payload=payload,
+        )
+        await asyncio.sleep(0)
+        sent = c._notification_service.publish_notification.await_args.kwargs["payload"]
+        assert sent == {**(payload or {}), "connectorId": "conn-1"}
 
     @pytest.mark.asyncio
     async def test_notify_error_no_op_without_service(self):

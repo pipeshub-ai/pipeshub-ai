@@ -30,4 +30,11 @@ describe('PersonMark', () => {
     expect(initialsOf('Priya')).toBe('P');
     expect(initialsOf('  ')).toBe('');
   });
+
+  it('skips words that do not start with a letter, such as a "(Contractor)" suffix', () => {
+    expect(initialsOf('Asha Rao (Contractor)')).toBe('AR');
+    expect(initialsOf('Kai (Contractor)')).toBe('K');
+    expect(initialsOf('Ana - Ops')).toBe('AO');
+    expect(initialsOf('(bot)')).toBe('(');
+  });
 });

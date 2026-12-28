@@ -27,6 +27,7 @@ vi.mock('@/config', async () => {
 vi.mock('../refresh-retry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../refresh-retry')>()),
   REFRESH_MAX_TOTAL_WAIT_MS: 0,
+  REFRESH_LAST_ASK_MS: 0,
 }));
 
 const { useAuthStore } = await import('@/lib/store/auth-store');
@@ -179,9 +180,9 @@ describe('the shared refresh lock', () => {
   it.each([
     ['the session cookie is gone', () => {}, jsonResponse(401, {}), 'refused'],
     ['the server refuses', () => {}, jsonResponse(401, {}), 'refused'],
-    ['the account is locked', () => {}, jsonResponse(400, {}), 'refused'],
-    ['the origin check refuses', () => {}, jsonResponse(403, {}), 'refused'],
-    ['a 4xx above 429 comes back', () => {}, jsonResponse(431, {}), 'refused'],
+    ['the account is locked', () => {}, jsonResponse(400, { error: { code: 'HTTP_BAD_REQUEST', message: 'x' } }), 'refused'],
+    ['the origin check refuses', () => {}, jsonResponse(403, { error: { code: 'HTTP_FORBIDDEN', message: 'x' } }), 'refused'],
+    ['a 4xx above 429 comes back', () => {}, jsonResponse(431, {}), 'unreachable'],
     ['a request timeout (408) comes back', () => {}, jsonResponse(408, {}), 'unreachable'],
     ['the reply has no token', () => {}, jsonResponse(200, {}), 'refused'],
     ['the network is down', () => {}, new TypeError('Failed to fetch'), 'unreachable'],
@@ -395,7 +396,7 @@ describe('a 401 from the server', () => {
 
   // 400 = locked account, 403 = foreign origin, 404 = no credentials (the refresh handler in userAccount.controller.ts).
   it.each([400, 401, 403, 404])('logs out when the refresh is refused with %s', async (status) => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(status, {}));
+    fetchMock.mockResolvedValueOnce(jsonResponse(status, { error: { code: 'HTTP_REFUSED', message: 'x' } }));
     fakeServer({ status: 401 });
     expect(await settlesSoon(apiClient.get('/a'))).toBe(false);
     expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
@@ -803,6 +804,37 @@ describe('the proactive refresh timer', () => {
       hintEvent('user-a:o1', null);
       await vi.waitFor(() => expect(useAuthStore.getState().accessToken).toBe(fresh));
       expect((fetchMock.mock.calls[0][1] as RequestInit).credentials).toBe('include');
+    });
+
+    it('asks again when the browser is back online after a restore that gave up', async () => {
+      useAuthStore.getState().logout();
+      storage.set(SESSION_HINT_KEY, 'user-a:o1');
+      useAuthStore.setState({ sessionCheck: 'stopped', isHydrated: false });
+      const fresh = tokenFor('user-a');
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: fresh }));
+      window.dispatchEvent(new Event('online'));
+      await vi.waitFor(() => expect(useAuthStore.getState().accessToken).toBe(fresh));
+      expect(useAuthStore.getState()).toMatchObject({ sessionCheck: null, isHydrated: true });
+    });
+
+    it('a sign-out in another tab cuts off a refresh that is out here, so its cookie cannot come back', async () => {
+      let signal: AbortSignal | null | undefined;
+      fetchMock.mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
+        signal = init?.signal;
+        signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      }));
+      const refresh = refreshAccessToken();
+      await vi.waitFor(() => expect(signal).toBeTruthy());
+      hintEvent(null);
+      expect(signal?.aborted).toBe(true);
+      await refresh;
+      expect(useAuthStore.getState().accessToken).toBeNull();
+    });
+
+    it('a sign-out in another tab settles a restore that still waits', () => {
+      useAuthStore.setState({ accessToken: null, isAuthenticated: false, sessionCheck: 'waiting', isHydrated: false });
+      hintEvent(null);
+      expect(useAuthStore.getState()).toMatchObject({ sessionCheck: null, isHydrated: true, isAuthenticated: false });
     });
 
     it('ignores storage changes to other keys', () => {

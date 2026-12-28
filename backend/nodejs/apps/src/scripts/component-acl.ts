@@ -4,6 +4,7 @@
 //   node dist/scripts/component-acl.js --password  also each user's name and password, for a console that asks for them
 // While a key is rotated (its `_PREVIOUS` variable set), it also names the old key's user: the one to delete afterwards.
 // Node retries the publish every five minutes; once the users exist the components log in on their own.
+import { keyNamespaceFromEnv } from '../libs/services/redis/connectionConfig';
 import { componentAclCommand } from '../modules/agent-harness/adapters/redis/redis-component-logins';
 import {
   componentKey,
@@ -34,7 +35,7 @@ export function componentAclLines(env: Env, withPassword: boolean): string[] {
     const command = componentAclCommand(
       component,
       key,
-      env.REDIS_KEY_NAMESPACE ?? '',
+      keyNamespaceFromEnv('REDIS_KEY_NAMESPACE', env),
       env.REDIS_KV_PREFIX || 'pipeshub:kv:',
     );
     lines.push(`# ${component}`, command.map(quoted).join(' '));

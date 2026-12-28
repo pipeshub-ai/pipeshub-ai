@@ -18,6 +18,7 @@ import {
   resolveConnectorType,
 } from '@/app/components/ui/ConnectorIcon';
 import { i18n } from '@/lib/i18n';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 
 /**
  * Backend page/paragraph arrays sometimes contain `null` entries (e.g. a
@@ -80,8 +81,9 @@ export function getConnectorConfig(connector: string, instanceName?: string): Co
  * `[N]` so the answer's markers still line up, and is left out of the
  * Sources list: there is no record to group it under.
  */
-function unavailableCitation(citationId: string, chunkIndex: number): CitationData {
+function unavailableCitation(citationId: string, chunkIndex: number, deleted = false): CitationData {
   return {
+    ...(deleted && { deleted: true }),
     citationId,
     content: '',
     chunkIndex,
@@ -98,6 +100,15 @@ function unavailableCitation(citationId: string, chunkIndex: number): CitationDa
   };
 }
 
+/**
+ * A citation of a chat message (`sourceKind: chat`) holds no text and names no record the viewer opens: until the
+ * client resolves it to the message (CIT-6) it shows as unavailable, never as an empty record citation.
+ */
+function isChatCitation(metadata: unknown): boolean {
+  const kind = (metadata as { sourceKind?: unknown } | null | undefined)?.sourceKind;
+  return typeof kind === 'string' && kind.trim().toLowerCase() === 'chat';
+}
+
 export function buildCitationMapsFromApi(
   rawCitations: CitationApiResponse[]
 ): CitationMaps {
@@ -109,9 +120,11 @@ export function buildCitationMapsFromApi(
   for (const raw of rawCitations) {
     const citationId = raw.citationId;
     const data = raw.citationData;
-    if (data?.unavailable) {
+    // A citation of a deleted record shows as unavailable too (its text and name are gone), labelled as deleted.
+    const deleted = data?.metadata?.recordDeleted === true;
+    if (data?.unavailable || deleted || isChatCitation(data?.metadata)) {
       if (typeof data.chunkIndex === 'number') {
-        citations[citationId] = unavailableCitation(citationId, data.chunkIndex);
+        citations[citationId] = unavailableCitation(citationId, data.chunkIndex, deleted);
         citationsOrder[data.chunkIndex] = citationId;
       }
       continue;
@@ -144,6 +157,7 @@ export function buildCitationMapsFromApi(
       // Not data.updatedAt: that is when the answer was saved, not when the record last synced.
       updatedAt: metadata.updatedAt || undefined,
       ...provenanceOf(metadata),
+      ...positionOf(metadata),
     };
 
     citations[citationId] = normalized;
@@ -171,6 +185,22 @@ const personOf = (value: unknown): CitationData['author'] => {
 };
 const epochOf = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
+/** Where in a spreadsheet or deck the citation is, when the server says: its sheet, or its slide. */
+export function positionOf(metadata: unknown): Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber' | 'pageNum'> {
+  const m = (metadata ?? {}) as Record<string, unknown>;
+  const positive = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : undefined);
+  const out: Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber' | 'pageNum'> = {};
+  if (typeof m.sheetName === 'string' && m.sheetName) out.sheetName = m.sheetName;
+  if (positive(m.sheetNum)) out.sheetNum = positive(m.sheetNum);
+  const slide = positive(m.slideNumber);
+  if (slide) {
+    // A deck's page is its slide (its page in the converted PDF): every badge and the preview read the one number.
+    out.slideNumber = slide;
+    out.pageNum = [slide];
+  }
+  return out;
+}
+
 /** Source dates, folder trail and people, when the server sends them on a citation's metadata; null otherwise. */
 export function provenanceOf(metadata: unknown): Pick<CitationData, ProvenanceKeys> {
   const m = (metadata ?? {}) as Record<string, unknown>;
@@ -193,7 +223,7 @@ export function buildCitationMapsFromStreaming(
 
   for (const raw of rawCitations) {
     const tempId = `streaming-${raw.chunkIndex}`;
-    if (raw.unavailable) {
+    if (raw.unavailable || isChatCitation(raw.metadata)) {
       if (typeof raw.chunkIndex === 'number') {
         citations[tempId] = unavailableCitation(tempId, raw.chunkIndex);
         citationsOrder[raw.chunkIndex] = tempId;
@@ -225,6 +255,7 @@ export function buildCitationMapsFromStreaming(
       boundingBox: metadata.bounding_box,
       updatedAt: metadata.updatedAt || undefined,
       ...provenanceOf(metadata),
+      ...positionOf(metadata),
     };
 
     citations[tempId] = normalized;
@@ -255,12 +286,11 @@ export function emptyCitationMaps(): CitationMaps {
 /**
  * URL for a real `<a href>` so the browser context menu offers "Copy link" /
  * "Open in new tab" (modifier-click). Returns undefined when the backend hides
- * the URL or none is present.
+ * the URL, none is present, or it is not one `safeRecordUrl` allows (as for the other source links).
  */
 export function getCitationCopyHref(citation: CitationData): string | undefined {
   if (citation.hideWeburl) return undefined;
-  const raw = citation.webUrl?.trim();
-  return raw ? raw : undefined;
+  return safeRecordUrl(citation.webUrl);
 }
 
 // ---------------------------------------------------------------------------

@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "backend-matrix.yml"
 INTEGRATION = PYTHON_ROOT / "tests" / "integration"
 POSTGRES_GRAPH = INTEGRATION / "graph_db" / "postgres"
+GRAPH_MIGRATE = INTEGRATION / "graph_to_pg"
+GRAPH_PERMISSIONS = INTEGRATION / "graph_permissions"
+PERMISSION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "permission-conformance.yml"
 # The graph jobs' own exclusion (``GRAPH_NOT`` in scripts/graph_shards.py).
 GRAPH_JOB_EXCLUDES = re.compile(r"ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET")
 # The graph endpoints of it_backends.BACKENDS that backend-matrix serves (the permission harness has its own lane).
@@ -43,7 +46,8 @@ def _workflow() -> dict[str, Any]:
 
 def _graph_jobs() -> list[dict[str, str]]:
     include = _workflow()["jobs"]["backend"]["strategy"]["matrix"]["include"]
-    return [job for job in include if job.get("suite") == "graph"]
+    # The PostgreSQL leg of the GitHub Teams suite (``pg``) is a single job on its own database, not a graph shard on a compose store.
+    return [job for job in include if job.get("suite") == "graph" and not job.get("pg")]
 
 
 @cache
@@ -80,6 +84,12 @@ def _real_graph_suites() -> dict[Path, set[str]]:
         # another backend's contract tests by name does not read that suite's Neo4j or ArangoDB endpoint.
         if POSTGRES_GRAPH in path.parents:
             continue
+        # The graph copy into PostgreSQL needs both stores and a read-only ArangoDB server: graph-migrate.yml runs it.
+        if GRAPH_MIGRATE in path.parents:
+            continue
+        # The permission harness wipes the two stores it is given (KH_PERM_NEO4J_URI, KH_PERM_ARANGO_URL): permission-conformance.yml runs its folder.
+        if GRAPH_PERMISSIONS in path.parents:
+            continue
         # backend-matrix's graph jobs leave out the storage suites (its storage job runs them, with the graph beside it).
         if GRAPH_JOB_EXCLUDES.search(_source(path)):
             continue
@@ -113,6 +123,17 @@ def test_the_graph_suites_are_found_where_the_jobs_look() -> None:
         f"backend-matrix's graph jobs (scripts/graph_shards.py GRAPH_NEEDS: {shards.GRAPH_NEEDS}) never run {missed}: "
         "name the endpoint variable the suite reads in that pattern, or in the file"
     )
+
+
+def test_the_permission_folder_runs_whole_in_its_own_job() -> None:
+    """The graph jobs leave the folder out, so one shard of permission-conformance.yml runs all of it but the files other shards name, on both stores."""
+    workflow = yaml.safe_load(PERMISSION_WORKFLOW.read_text(encoding="utf-8"))
+    assert {"KH_PERM_NEO4J_URI", "KH_PERM_ARANGO_URL"} <= set(workflow["env"])
+    folder = str(GRAPH_PERMISSIONS.relative_to(PYTHON_ROOT))
+    shards = [str(shard["tests"]).split() for shard in workflow["jobs"]["graph"]["strategy"]["matrix"]["include"]]
+    rest, = [paths for paths in shards if folder in paths]
+    named = {path for paths in shards if paths is not rest for path in paths}
+    assert {p.removeprefix("--ignore=") for p in rest if p != folder} <= named
 
 
 def test_the_local_store_lane_finds_what_ci_finds() -> None:

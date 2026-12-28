@@ -17,6 +17,7 @@ from tests.contracts.test_durable_goldens import (
     durable_transcript,
     run_durably,
 )
+from tests.support.fixed_read_time import fixed_read_time  # noqa: F401  (autouse: the two runs compared read at different times)
 
 if TYPE_CHECKING:
     from harness_core.journal import JournalEvent

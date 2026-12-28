@@ -165,7 +165,7 @@ async def test_a_model_that_cannot_be_built_still_raises() -> None:
     container = HtmlToBlocksConverter().convert(_TABLE_HTML)
     broken = AsyncMock(side_effect=ValueError("No LLM found"))
 
-    with patch.object(table_enrichment, "get_llm_for_role", broken):
+    with patch("app.utils.llm.get_llm_for_role", broken):
         with pytest.raises(ValueError, match="No LLM found"):
             await enhance_tables_with_llm(container, _unconfigured_config_service(), MagicMock())
 

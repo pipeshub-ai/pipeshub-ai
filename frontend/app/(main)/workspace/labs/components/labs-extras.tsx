@@ -12,7 +12,7 @@ export function LabsExtras() {
   if (!useEnterprisePrompt()) return null;
   return (
     <Box style={{ marginBottom: 'var(--space-5)' }}>
-      <EnterpriseFeatureNotice
+      <EnterpriseFeatureNotice availableIn="enterprise"
         title={t('workspace.labs.semanticCacheNotice.title')}
         description={t('workspace.labs.semanticCacheNotice.description')}
       />

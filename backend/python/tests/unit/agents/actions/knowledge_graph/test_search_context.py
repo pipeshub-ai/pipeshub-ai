@@ -7,6 +7,7 @@ loading and graph enrichment are stood in for.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,10 +18,13 @@ from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.agent_loop.retrieval_ledger import RetrievalContextLedger
 from app.agents.chat_modes.prefetch import prefetch_retrieval
 from app.models.blocks import BlockType
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval.context.ordering import RELEVANCE_ORDERED_CONTEXT_ENV_VAR
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
 from app.utils.image_admission import ImageAdmission, admission_from_state
 from app.utils.image_policy import permissive_policy
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 _SEARCH = "app.agents.actions.knowledge_graph.ops.search"
 _BUILDER = "app.modules.retrieval.context.builder"
@@ -182,6 +186,23 @@ class TestFitsTheToolResultCap:
         assert result.startswith("Top 15 blocks from 5 records (ranked sample — other records may match).")
         assert "left out" not in result
 
+    @pytest.mark.asyncio
+    async def test_a_result_that_cannot_fit_logs_the_sizes_that_say_why(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        state = _state(logger=logging.getLogger(_SEARCH))
+        unit = _unit("v0", 1, "v0 " + "x" * 5_000, 0.9)
+
+        with caplog.at_level(logging.WARNING, logger=_SEARCH):
+            result = await _search(state, {"v0": _record("v0")}, [unit], cap=3_000)
+
+        assert isinstance(result, str)
+        fields = log_record_fields(logged_line(caplog.records, logging.WARNING, "result still over 3000 chars"))
+        assert fields["blocks_shown"] == 1
+        assert fields["outside_dates_chars"] == 0
+        assert fields["records_chars"] > 5_000
+        assert fields["records_chars"] + fields["frame_chars"] == len(result)
+
 
 class TestVectorAndGrepHits:
     @pytest.mark.asyncio
@@ -295,6 +316,23 @@ class TestGrepHitOnARecordTheFitDrops:
         delta = RetrievalContextLedger().take_delta(state)
         dropped = next(r for r in delta.records if r.virtualRecordId == "v4")
         assert dropped.blockIndices == []
+
+    @pytest.mark.asyncio
+    async def test_the_folders_its_header_names_are_among_what_was_read(self) -> None:
+        """The hint prints the header alone, so the record's related records are not among them."""
+        records, units = _five_records()
+        records["v4"]["context_metadata"] += "\nLocation: Drive (App ID: app-1) -> Plans (Record ID: r-folder)"
+        records["v4"]["connector_id"] = "app-1"
+        records["v4"]["node_relations"] = [{"record_id": "r-related", "record_name": "Related"}]
+        state = _state(config_service=MagicMock())
+
+        result = await self._search_with_grep(state, [{"virtual_record_id": "v4", "match_count": 3}], records, units)
+
+        assert "v4 xxx" not in result
+        assert "Plans (Record ID: r-folder)" in result and "r-related" not in result
+        read = sources_read_of_state(state)["recordIds"]
+        assert {"rec-v4", "r-folder"} <= set(read)
+        assert not {"app-1", "r-related"} & set(read)
 
     @pytest.mark.asyncio
     async def test_naming_many_dropped_records_still_fits_the_result(self) -> None:
@@ -918,7 +956,7 @@ class TestThePeopleScopeReachesTheSearchContext:
         with patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten), \
                 patch(f"{_BUILDER}.enrich_records_with_graph_context", enrich), \
                 patch(f"{_SEARCH}.BlobStorage"), \
-                patch(f"{_SEARCH}.ids_by_turn_people", patched.pop("gate")), \
+                patch(f"{_SEARCH}.ids_by_turn_filters", patched.pop("gate")), \
                 patch(f"{_SEARCH}.keep_record_text_inside_connection", patched.pop("keep", AsyncMock())):
             await execute_search(state, "annual fee")
             await then()

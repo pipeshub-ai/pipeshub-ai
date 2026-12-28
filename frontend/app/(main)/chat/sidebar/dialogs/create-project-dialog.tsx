@@ -120,51 +120,54 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
             </Text>
           </Flex>
 
-          <LabeledField
-            id={nameId}
-            label={t('chat.projects.createDialog.nameLabel')}
-            error={nameError ? t('chat.projects.createDialog.nameRequired') : null}
-            errorId={nameErrorId}
-            counter={<CharCount id={nameCountId} length={name.length} max={PROJECT_NAME_MAX} />}
-          >
-            <TextField.Root
+          <Flex data-tour="project-form" direction="column" gap="4">
+            <LabeledField
               id={nameId}
-              placeholder={t('chat.projects.createDialog.namePlaceholder')}
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (nameError) setNameError(false);
-                if (error) setError(null);
-              }}
-              disabled={creating}
-              autoFocus
-              required
-              maxLength={PROJECT_NAME_MAX}
-              aria-invalid={nameError || undefined}
-              aria-describedby={`${nameErrorId} ${nameCountId}`}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) void handleCreate();
-              }}
-              style={nameError ? { outline: '2px solid var(--red-8)' } : {}}
-            />
-          </LabeledField>
+              label={t('chat.projects.createDialog.nameLabel')}
+              error={nameError ? t('chat.projects.createDialog.nameRequired') : null}
+              errorId={nameErrorId}
+              counter={<CharCount id={nameCountId} length={name.length} max={PROJECT_NAME_MAX} />}
+            >
+              <TextField.Root
+                id={nameId}
+                placeholder={t('chat.projects.createDialog.namePlaceholder')}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (nameError) setNameError(false);
+                  if (error) setError(null);
+                }}
+                disabled={creating}
+                autoFocus
+                required
+                maxLength={PROJECT_NAME_MAX}
+                aria-invalid={nameError || undefined}
+                aria-describedby={`${nameErrorId} ${nameCountId}`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) void handleCreate();
+                }}
+                style={nameError ? { outline: '2px solid var(--red-8)' } : {}}
+              />
+            </LabeledField>
 
-          <LabeledField
-            id={descriptionId}
-            label={t('chat.projects.createDialog.descriptionLabel')}
-            counter={<CharCount id={descriptionCountId} length={description.length} max={PROJECT_DESCRIPTION_MAX} />}
-          >
-            <TextArea
+            <LabeledField
               id={descriptionId}
-              placeholder={t('chat.projects.createDialog.descriptionPlaceholder')}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              disabled={creating}
-              rows={2}
-              maxLength={PROJECT_DESCRIPTION_MAX}
-              aria-describedby={descriptionCountId}
-            />
-          </LabeledField>
+              label={t('chat.projects.createDialog.descriptionLabel')}
+              counter={<CharCount id={descriptionCountId} length={description.length} max={PROJECT_DESCRIPTION_MAX} />}
+            >
+              <TextArea
+                id={descriptionId}
+                placeholder={t('chat.projects.createDialog.descriptionPlaceholder')}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                disabled={creating}
+                rows={2}
+                maxLength={PROJECT_DESCRIPTION_MAX}
+                aria-describedby={descriptionCountId}
+                style={{ resize: 'vertical' }}
+              />
+            </LabeledField>
+          </Flex>
 
           <LabeledField
             id={instructionsId}
@@ -196,7 +199,7 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
           <Flex gap="2" justify="end">
             <Button
               type="button"
-              variant="soft"
+              variant="outline"
               color="gray"
               size="2"
               onClick={() => onOpenChange(false)}

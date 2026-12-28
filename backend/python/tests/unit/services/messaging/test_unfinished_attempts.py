@@ -12,6 +12,7 @@ import contextlib
 import json
 import logging
 import threading
+from concurrent.futures import Future
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -37,6 +38,7 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 )
 from app.services.messaging.retry_manager import RetryManager
 from app.services.messaging.worker_loop import WorkerLoop
+from tests.support.log_capture import assert_event_absent, logged_line
 from tests.support.settle import SETTLE_S
 
 pytest.importorskip("fakeredis.aioredis")
@@ -184,6 +186,17 @@ def _consumer(tracker: RetryManager, sink: Sink, handler: Indexer) -> IndexingRe
     return consumer
 
 
+def _record_lease_manager(sink: Sink) -> AsyncMock:
+    """Every lease is free; the sink notes whether the record's own lease was let go before it was told."""
+    manager = AsyncMock()
+    manager.try_acquire.return_value = True
+    sink.lease_released_first = []
+    sink.on_abandon = lambda: sink.lease_released_first.append(
+        any(call.args[0] == "record:r1" for call in manager.release.await_args_list)
+    )
+    return manager
+
+
 def _fields(record_id: str) -> dict[str, str]:
     return {"value": json.dumps({"eventType": "newRecord", "payload": {"recordId": record_id}})}
 
@@ -289,6 +302,20 @@ class TestRedisConsumer:
         assert sink.abandoned == [("r1", 2)]
         assert released_before_failing == [True]
 
+    async def test_a_record_whose_last_attempt_fails_is_given_up_after_its_lease_is_let_go(self, tracker) -> None:
+        """Holding its own lease while it told the sink, the delivery read as a live holder: the record stayed
+        IN_PROGRESS, its counters were cleared, and the stale scan handed it out again with a fresh budget, for ever."""
+        sink = Sink()
+        consumer = _consumer(tracker, sink, Indexer(tracker, fail={"r1": ConnectionError("stream read timed out")}))
+        consumer.concurrency_manager = _record_lease_manager(sink)
+        for _ in range(messaging_env.max_delivery_attempts - 1):
+            await tracker.increment_and_check("1-0", messaging_env.max_delivery_attempts)
+
+        assert await consumer._process_message_wrapper("t", "1-0", _fields("r1")) is False
+
+        assert sink.abandoned == [("r1", messaging_env.max_delivery_attempts)]
+        assert sink.lease_released_first == [True]
+
     async def test_redis_delivery_counts_no_longer_drop_entries(self, tracker) -> None:
         """Every restart claims every entry the dead consumer held, adding one each."""
         sink = Sink()
@@ -346,6 +373,29 @@ async def _run(consumer: IndexingKafkaConsumer, record_id: str, offset: int = 0)
 
 
 class TestKafkaConsumer:
+    async def test_a_record_with_no_handler_is_given_up_after_its_lease_is_let_go(self, tracker) -> None:
+        sink = Sink()
+        consumer = _kafka_consumer(tracker, sink, Indexer(tracker))
+        consumer.message_handler = None
+        consumer.concurrency_manager = _record_lease_manager(sink)
+
+        assert await _run(consumer, "r1") is False
+
+        assert [record for record, _ in sink.abandoned] == ["r1"]
+        assert sink.lease_released_first == [True]
+
+    async def test_a_record_whose_last_attempt_fails_is_given_up_after_its_lease_is_let_go(self, tracker) -> None:
+        sink = Sink()
+        consumer = _kafka_consumer(tracker, sink, Indexer(tracker, fail={"r1": ConnectionError("stream read timed out")}))
+        consumer.concurrency_manager = _record_lease_manager(sink)
+        for _ in range(messaging_env.max_delivery_attempts - 1):
+            await tracker.increment_and_check("record-events-0-0", messaging_env.max_delivery_attempts)
+
+        assert await _run(consumer, "r1") is False
+
+        assert sink.abandoned == [("r1", messaging_env.max_delivery_attempts)]
+        assert sink.lease_released_first == [True]
+
     async def test_a_record_whose_attempts_never_finished_twice_is_failed_and_committed_without_running(
         self, tracker
     ) -> None:
@@ -605,6 +655,13 @@ def _unfinished(server: FakeServer) -> Awaitable[int]:
     return RetryManager(LOGGER, redis_client=FakeRedis(server=server)).unfinished_attempts("r1")
 
 
+def _assert_timed_out_logged_only_at(caplog: pytest.LogCaptureFixture, level: int) -> None:
+    event = "Task timed out during shutdown"
+    line = logged_line(caplog.records, level, event)
+    assert line.getMessage() == event
+    assert_event_absent([r for r in caplog.records if r is not line], event)
+
+
 class TestPlannedStop:
     """A planned stop (SIGTERM, ``docker compose stop``) releases the records it cuts short: they are redelivered,
     and their attempts are finished, so two restarts do not give a healthy record up as a crash."""
@@ -646,6 +703,33 @@ class TestPlannedStop:
         settle.assert_not_awaited()
         process.consumer._requeue_message.assert_not_awaited()
         assert process.sink.abandoned == []
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_a_record_the_stop_releases_is_logged_at_info(self, build, deliver, caplog) -> None:
+        with caplog.at_level(logging.INFO, LOGGER.name):
+            await _planned_stop_mid_record(FakeServer(), build, deliver, 1)
+
+        _assert_timed_out_logged_only_at(caplog, logging.INFO)
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_a_record_the_stop_cannot_release_is_logged_at_warning(self, build, deliver, tracker, caplog) -> None:
+        """With no running worker loop nothing cancels the record, and no other line says so."""
+        consumer = build(tracker, Sink(), Indexer(tracker))
+        stopped_loop = MagicMock()
+        stopped_loop.is_running.return_value = False
+
+        for loop in (None, stopped_loop):
+            caplog.clear()
+            consumer.worker_loop = loop
+            consumer._active_futures.add(Future())
+            with (
+                patch.object(type(messaging_env), "shutdown_task_timeout", new_callable=PropertyMock, return_value=0.0),
+                caplog.at_level(logging.INFO, LOGGER.name),
+            ):
+                consumer._wait_for_active_futures()
+            consumer._active_futures.clear()
+
+            _assert_timed_out_logged_only_at(caplog, logging.WARNING)
 
     @pytest.mark.parametrize(("build", "deliver"), BROKERS)
     async def test_a_record_whose_way_out_hangs_does_not_hold_the_stop(self, build, deliver, caplog) -> None:
@@ -698,7 +782,7 @@ class _GatedTracker:
         self.entered, self.gate = asyncio.Event(), asyncio.Event()
         self.finished: list[tuple[str, bool]] = []
 
-    async def finish_attempt(self, work_key: str, *, settled: bool) -> None:
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str, token: str = "") -> None:
         self.entered.set()
         await self.gate.wait()
         self.finished.append((work_key, settled))
@@ -709,7 +793,7 @@ class TestFinishAttempt:
         """A stop's release can land on a record already finishing; it waits for the task, not for the write."""
         tracker = _GatedTracker()
         task = asyncio.ensure_future(
-            concurrency.finish_attempt(SimpleNamespace(retry_manager=tracker), "r1", settled=True)
+            concurrency.finish_charged_attempt(SimpleNamespace(retry_manager=tracker), "r1", settled=True)
         )
         await tracker.entered.wait()
 

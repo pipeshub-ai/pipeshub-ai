@@ -125,11 +125,18 @@ class GraphHeadlineStatusWriter:
         timestamp_field = _HEADLINE_TIMESTAMP[field]
         if timestamp_field is not None:
             fields[timestamp_field] = self._clock_ms()
+        written_reason: dict[str, Any] = {}
         if reason is not None:
-            fields["reason"] = reason
+            written_reason["reason"] = reason
         elif clear_reason:
-            fields["reason"] = None
-        return await self._graph.compare_and_set_record_fields(list(record_ids), rev, fields)
+            written_reason["reason"] = None
+        if field is HeadlineField.EXTRACTION:
+            # `reason` says why a record is not searchable first: an enrichment outcome writes or clears
+            # it only on a searchable record, so a failed index keeps its own reason.
+            return await self._graph.compare_and_set_record_fields(
+                list(record_ids), rev, fields, if_searchable=written_reason
+            )
+        return await self._graph.compare_and_set_record_fields(list(record_ids), rev, {**fields, **written_reason})
 
 
 async def stage_summaries(graph: IGraphDBProvider, virtual_record_id: str, rev: str) -> list[StageStateSummary]:

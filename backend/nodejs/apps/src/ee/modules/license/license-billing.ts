@@ -4,6 +4,7 @@
 // a PipesHub licence key.
 
 import axios from 'axios';
+import { randomBytes } from 'crypto';
 import { z } from 'zod';
 import {
   BadGatewayError,
@@ -15,13 +16,25 @@ import {
 import { emailCheck } from '../../../libs/utils/zod-formats';
 import { PUBLIC_URL_ENV } from './license-binding';
 import {
+  installSigningInput,
+  LicenseError,
+  verifySignature,
+} from './license-codec';
+import {
   installedLicenses,
   installId,
   LICENSE_FILES_KEY,
+  licenseNow,
   setInstallId,
   type LicenseStore,
 } from './license.service';
-import { INSTALL_ID, webOrigin, type SignedLicense } from './license.types';
+import { windowStatus } from './license-state';
+import {
+  INSTALL_ID,
+  webOrigin,
+  type SignedLicense,
+  type VerifiedLicense,
+} from './license.types';
 
 /**
  * The billing service's API: registration, emailed codes, checkouts and the
@@ -44,10 +57,15 @@ export const UNREACHABLE = 'unreachable';
 export const NO_ADDRESS = 'no_address';
 export const NO_CHECKOUT = 'no_checkout';
 export const INSTALL_LICENSED = 'install_licensed';
+export const ALREADY_LICENSED = 'already_licensed';
 export const EMAIL_NOT_VERIFIED = 'email_not_verified';
 export const SEATS_IN_USE = 'seats_in_use';
 export const NO_SUBSCRIPTION = 'no_subscription';
+export const SUBSCRIPTION_CANCELLED = 'subscription_cancelled';
 export const LICENSE_REVOKED = 'license_revoked';
+/** Billing has no subscription for the key: it was signed for an order paid another way. */
+const LICENSE_NOT_FOUND = 'license_not_found';
+const PAYMENT_FAILED = 'payment_failed';
 
 /** The statuses the billing service refuses with that mean something to the admin; anything else is its failure. */
 const PASSED_ON = new Set([400, 402, 404, 409, 410, 422, 429]);
@@ -143,11 +161,21 @@ async function call(
       'The billing service could not complete the request. Try again in a few minutes.',
     );
   }
+  const paymentUrl = (details as { paymentUrl?: unknown } | null | undefined)
+    ?.paymentUrl;
   throw new HttpError(
     'BILLING_REFUSED',
     text,
     status,
-    reason !== undefined ? { reasonCode: reason } : undefined,
+    reason !== undefined
+      ? {
+          reasonCode: reason,
+          // Stripe's page is always https, also where the billing service itself is not.
+          ...(isSafeLink(paymentUrl) && paymentUrl.startsWith('https:')
+            ? { paymentUrl }
+            : {}),
+        }
+      : undefined,
   );
 }
 
@@ -229,6 +257,29 @@ const registrationIn = (stored: unknown): Registration | null => {
 };
 
 /**
+ * Registers with the billing service. The answer must be signed, by a key this
+ * build trusts, over the challenge made here: a stand-in for the billing
+ * service can then not give this install an ID another install already has,
+ * which would run one purchased key on both. Checked once, as it arrives:
+ * whoever can edit the store could copy a signed answer with its challenge too.
+ */
+async function register(): Promise<Registration> {
+  const challenge = randomBytes(32).toString('base64url');
+  const answer = await call('POST', '/v1/installs/register', {
+    body: { challenge },
+  });
+  const made = registrationIn(answer);
+  if (!made || typeof answer.signature !== 'string') throw unusable();
+  const checked = verifySignature(
+    installSigningInput(made.installId, challenge),
+    answer.signature,
+  );
+  if (checked === 'NO_TRUSTED_KEY') throw new LicenseError(checked);
+  if (checked !== 'ok') throw unusable();
+  return made;
+}
+
+/**
  * This install's registration token, registering with the billing service on
  * first use. Kept only if none is stored yet, and read back, so two first
  * calls at the same moment use one install ID. The install ID is stored with
@@ -240,10 +291,7 @@ export async function registrationToken(
 ): Promise<string> {
   let kept = registrationIn(await store.read(REGISTRATION_KEY));
   if (!kept) {
-    const made = registrationIn(
-      await call('POST', '/v1/installs/register', { body: {} }),
-    );
-    if (!made) throw unusable();
+    const made = await register();
     await update(
       REGISTRATION_KEY,
       (current) => registrationIn(current) ?? made,
@@ -450,21 +498,72 @@ const isCheckoutRedirect = (value: unknown, id: string): value is string =>
   new URL(value).origin === new URL(billingBase()).origin &&
   new URL(value).pathname === `/v1/checkouts/${id}/redirect`;
 
-/** Starts a purchase for the verified email; keeps the poll token here and gives the browser only the redirect. */
+/** Refuses a seat count below the people already holding a seat. */
+async function refuseBelowPeople(
+  count: number,
+  peopleHoldingSeats: () => Promise<number>,
+): Promise<void> {
+  const used = await peopleHoldingSeats();
+  if (count >= used) return;
+  throw new BadRequestError(
+    `${String(used)} people already hold a seat. Choose at least ${String(used)}, or remove people first.`,
+    { reasonCode: SEATS_IN_USE },
+  );
+}
+
+/** Whether no subscription can renew the key: cancelled, revoked, or never one. A late payment can still renew any other. */
+async function subscriptionEnded(
+  store: LicenseStore,
+  now: Date,
+): Promise<boolean> {
+  try {
+    return (await fetchSubscription(store, now))?.view.status === 'canceled';
+  } catch (error) {
+    if (
+      refusedWith(error, LICENSE_REVOKED) ||
+      refusedWith(error, LICENSE_NOT_FOUND)
+    )
+      return true;
+    throw error;
+  }
+}
+
+/**
+ * Starts a purchase for the verified email; refused below the people already here, and while a subscription's key runs or,
+ * in that key's grace, could still be renewed, so nobody pays for two subscriptions (the page hides buying the same
+ * way). Keeps the poll token here and gives the browser only the redirect.
+ */
 export async function startCheckout(
   store: LicenseStore,
   update: StoreUpdate,
   body: unknown,
+  peopleHoldingSeats: () => Promise<number>,
   now: Date = new Date(),
 ): Promise<{ url: string; launchOffer: boolean }> {
   const request = parse(
     z.object({
-      plan: z.enum(['enterprise_monthly', 'enterprise_annual']),
+      plan: z.enum(['business_monthly', 'business_annual']),
       seats,
       orgName,
     }),
     body,
   );
+  // The bought key's own window: a key issued for an address can run beside it and says nothing about the subscription.
+  // One dated ahead counts too: billing never issues that, so this server's clock is behind and the subscription is paid.
+  const held = await subscriptionLicense(store, now);
+  const window =
+    held &&
+    windowStatus(held.endDate, held.graceEndsAt, await licenseNow(store, now));
+  if (
+    window !== null &&
+    window !== 'expired' &&
+    (window !== 'grace' || !(await subscriptionEnded(store, now)))
+  )
+    throw new ConflictError(
+      'This installation already has a subscription. Change or settle it on the License page instead.',
+      { reasonCode: ALREADY_LICENSED },
+    );
+  await refuseBelowPeople(request.seats, peopleHoldingSeats);
   const answer = await call('POST', '/v1/checkouts', {
     body: {
       registrationToken: await registrationToken(store, update),
@@ -586,17 +685,24 @@ const bearerOf = (file: SignedLicense): string =>
  * of the billing service's `pro` keys installed here, ended ones included,
  * since a lapsed install still reads its status and opens the portal with one.
  */
-export async function subscriptionKey(
+async function subscriptionLicense(
   store: LicenseStore,
-  clock: Date = new Date(),
-): Promise<SignedLicense | null> {
+  clock: Date,
+): Promise<VerifiedLicense | null> {
   const purchased = (await installedLicenses(store, clock)).filter(
     (license) =>
       license.payload.type === 'pro' && license.payload.installId !== undefined,
   );
   purchased.sort((a, b) => b.issuedAt.getTime() - a.issuedAt.getTime());
-  return purchased[0]?.file ?? null;
+  return purchased[0] ?? null;
 }
+
+/** `subscriptionLicense`, as its key file. */
+export const subscriptionKey = async (
+  store: LicenseStore,
+  clock: Date = new Date(),
+): Promise<SignedLicense | null> =>
+  (await subscriptionLicense(store, clock))?.file ?? null;
 
 const subscriptionAnswer = z.object({
   status: z.string().max(64),
@@ -604,6 +710,19 @@ const subscriptionAnswer = z.object({
   seats: z.number().int(),
   currentPeriodEnd: z.string().nullable(),
   cancelAtPeriodEnd: z.boolean(),
+  /** The lower count that starts at the next renewal; null while no decrease waits. */
+  renewalSeats: z.number().int().nullable().default(null),
+  /** More seats whose charge is not paid, with Stripe's page for it; null when none waits, left out when billing does not say. */
+  unpaidSeats: z
+    .object({
+      seats: z.number().int(),
+      paymentUrl: z
+        .string()
+        .refine((url) => isSafeLink(url) && url.startsWith('https:')),
+    })
+    .nullable()
+    .optional()
+    .catch(undefined),
   licenseExpiresAt: z.string(),
   license: z.unknown(),
 });
@@ -661,7 +780,7 @@ export async function fetchSubscription(
 const plansAnswer = z.object({
   plans: z.array(
     z.object({
-      id: z.enum(['enterprise_monthly', 'enterprise_annual']),
+      id: z.enum(['business_monthly', 'business_annual']),
       unitAmount: z.number().int().nonnegative(),
       currency: z.string().regex(/^[a-z]{3}$/),
     }),
@@ -683,27 +802,65 @@ export async function plans(): Promise<PlansAnswer> {
   return answer.data;
 }
 
-/** Changes the seats; refused below the people already holding one. Answers with the new key to install. */
+/**
+ * The token kept from registering, which spending on the subscription needs as well as the key. Never registers
+ * here: a new install ID would stop every key bound to the old one.
+ */
+async function heldToken(store: LicenseStore): Promise<string> {
+  const kept = registrationIn(await store.read(REGISTRATION_KEY));
+  if (kept) return kept.registrationToken;
+  throw new ConflictError(
+    "This installation's registration with the billing service is missing. Contact PipesHub to change this subscription.",
+  );
+}
+
+/**
+ * Changes the seats; a lower count is refused below the people already holding one. More seats are charged now; fewer
+ * start at the next renewal (`renewalSeats`), so a cancelled subscription, which has none, refuses them. More seats
+ * need `paidSeats`, the count the admin was shown, which the billing service checks as it charges: once a waiting decrease
+ * has started, what looked like fewer seats is more. Answers with the newest key to install, or, when the charge is
+ * not finished (the bank asks for a confirmation, or the card was declined), with Stripe's page to finish it on. That
+ * is an answer and not an error, so the link is never logged with one.
+ */
 export async function changeSeats(
   store: LicenseStore,
   body: unknown,
   peopleHoldingSeats: () => Promise<number>,
-): Promise<SubscriptionAnswer> {
-  const { seats: count } = parse(z.object({ seats }), body);
-  const key = await requireSubscriptionKey(store);
-  const used = await peopleHoldingSeats();
-  if (count < used) {
-    throw new BadRequestError(
-      `${String(used)} people already hold a seat. Choose at least ${String(used)}, or remove people first.`,
-      { reasonCode: SEATS_IN_USE },
-    );
-  }
-  return subscriptionOf(
-    await call('POST', '/v1/subscription/seats', {
-      bearer: bearerOf(key),
-      body: { seats: count },
-    }),
+): Promise<SubscriptionAnswer | { paymentUrl: string }> {
+  const { seats: count, paidSeats } = parse(
+    z.object({ seats, paidSeats: z.number().int().optional() }),
+    body,
   );
+  const key = await requireSubscriptionKey(store);
+  const registration = await heldToken(store);
+  // The subscription's own seats: the key held can be from before a change that has since started.
+  const { view } = subscriptionOf(
+    await call('GET', '/v1/subscription', { bearer: bearerOf(key) }),
+  );
+  // Keeping or adding seats is never checked against the people here: over their seats, that is how an admin takes a decrease back.
+  if (count < view.seats) {
+    await refuseBelowPeople(count, peopleHoldingSeats);
+    if (view.cancelAtPeriodEnd)
+      throw new ConflictError(
+        'This subscription is cancelled, so there is no renewal for a lower number to start at.',
+        { reasonCode: SUBSCRIPTION_CANCELLED },
+      );
+  }
+  try {
+    return subscriptionOf(
+      await call('POST', '/v1/subscription/seats', {
+        bearer: bearerOf(key),
+        body: { registrationToken: registration, seats: count, paidSeats },
+      }),
+    );
+  } catch (error) {
+    const paymentUrl: unknown =
+      error instanceof HttpError && refusedWith(error, PAYMENT_FAILED)
+        ? error.metadata?.paymentUrl
+        : undefined;
+    if (typeof paymentUrl === 'string') return { paymentUrl };
+    throw error;
+  }
 }
 
 /** A link to Stripe's billing portal (card, invoices, cancelling), made on click since it is short-lived. */
@@ -713,7 +870,10 @@ export async function billingPortal(
   const key = await requireSubscriptionKey(store);
   const { url } = await call('POST', '/v1/subscription/portal', {
     bearer: bearerOf(key),
-    body: { returnUrl: licencePage() },
+    body: {
+      registrationToken: await heldToken(store),
+      returnUrl: licencePage(),
+    },
   });
   if (!isSafeLink(url)) throw unusable();
   return { url };
@@ -748,10 +908,51 @@ export const REFRESH_RETRY_MS = 60 * 60 * 1000;
 const revoked = new Set<string>();
 let nextRefresh = 0;
 
-/** Test seam: forget the refresh schedule and the revoked keys. */
+/** How long a purchase started here is asked about: a card is charged at once, a bank debit can take days. */
+export const COLLECT_FOR_MS = 14 * DAY_MS;
+/** While its payment page can be open, a purchase is asked about at every check; after that, once an hour. */
+const PAYMENT_PAGE_MS = 2 * 60 * 60 * 1000;
+/** When each started checkout is asked about next, by this process. */
+const nextCollect = new Map<string, number>();
+
+/** Test seam: forget the refresh schedule, the revoked keys and the purchases asked about. */
 export function resetRefreshForTesting(): void {
   revoked.clear();
   nextRefresh = 0;
+  nextCollect.clear();
+}
+
+/**
+ * Installs the key of each purchase started here and since paid, for a buyer who never came back from the payment
+ * page. Returns what failed; that is tried again an hour later and never stops the others. A collected purchase is
+ * kept, no longer asked about: the buyer may yet come back, days later for a bank debit, and the return page asks for it.
+ */
+export async function collectPaidCheckouts(
+  store: LicenseStore,
+  install: (key: unknown) => Promise<void>,
+  now: Date = new Date(),
+): Promise<string[]> {
+  const errors: string[] = [];
+  const at = now.getTime();
+  // Oldest first, so the newest key is installed last, as when each was collected on return.
+  for (const { checkoutId: id, startedAt } of checkoutsIn(
+    await store.read(CHECKOUT_KEY),
+  ).reverse()) {
+    const age = at - Date.parse(startedAt);
+    if (!(age < COLLECT_FOR_MS) || at < (nextCollect.get(id) ?? 0)) continue;
+    nextCollect.set(id, at + (age < PAYMENT_PAGE_MS ? 0 : REFRESH_RETRY_MS));
+    try {
+      const answer = await pollCheckout(store, { checkoutId: id });
+      if (answer.status === 'paid') await install(answer.key);
+      // Collected, or closed for good as far as this page goes: a key paid through a sales link comes by email.
+      if (answer.status !== 'open' && answer.status !== 'processing')
+        nextCollect.set(id, Infinity);
+    } catch (error) {
+      nextCollect.set(id, at + REFRESH_RETRY_MS);
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  return errors;
 }
 
 export type RefreshOutcome =
@@ -791,6 +992,7 @@ export async function refreshSubscriptionIfDue(
     try {
       fetched = await fetchSubscription(store, now);
     } catch (error) {
+      if (refusedWith(error, LICENSE_NOT_FOUND)) return { outcome: 'none' };
       if (!refusedWith(error, LICENSE_REVOKED)) throw error;
       revoked.add(current.license.licenseId);
       return { outcome: 'revoked' };

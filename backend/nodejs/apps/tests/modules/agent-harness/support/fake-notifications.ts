@@ -2,6 +2,7 @@
  * Main's notification repository in memory, as its Mongo and PostgreSQL implementations behave: newest first by
  * (createdAt, id), `limit + 1` rows, archived only when asked for, deleted never; every call scoped to its person.
  */
+import { RUN_NOTICE_TYPES } from '../../../../src/libs/repositories/notification/types';
 import type {
   InsertNewResult,
   NewNotification,
@@ -36,7 +37,7 @@ export class FakeNotifications implements NotificationRepository {
     return Promise.all(rows.map((row) => this.insert(row)));
   }
 
-  invalidPaths(): string[] {
+  async invalidPaths(): Promise<string[]> {
     return [];
   }
 
@@ -71,6 +72,13 @@ export class FakeNotifications implements NotificationRepository {
   private mine(scope: NotificationScope): NotificationRow[] {
     return this.rows
       .filter((r) => r.orgId === scope.orgId && r.assignedTo === scope.userId && !r.isDeleted)
+      .filter(
+        (r) =>
+          scope.onlySources === undefined ||
+          scope.onlySources.includes(String(r.payload?.['connectorId'])) ||
+          !(/^(CONNECTOR_|collection\.)/.test(r.type) || ['Connector Service', 'Indexing Service'].includes(String(r.originService))),
+      )
+      .filter((r) => !(scope.withoutRuns && new RegExp(RUN_NOTICE_TYPES).test(r.type)))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a._id < b._id ? 1 : -1));
   }
 

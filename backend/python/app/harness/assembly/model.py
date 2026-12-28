@@ -133,6 +133,12 @@ class ResolvedModel:
         )
 
 
+def run_cache_principal(run: Any) -> str:  # noqa: ANN401 - a RunContext
+    """Whose requests may share a provider prompt cache: the run's person, as the chat loop keys it
+    (``user:<id>``), so one person's cached prompt prefix is never another's cache hit."""
+    return f"user:{run.actor_id}"
+
+
 def build_transport(
     llm: Any,  # noqa: ANN401 - LangChain model
     *,
@@ -140,19 +146,24 @@ def build_transport(
     model_key: str | None,
     max_images: int | None = None,
     cache_scope: tuple[str, str | None] = ("", None),
+    cache_principal: str = "",
     context_window: int | None = None,
 ) -> tuple[LLMTransport, str]:
     """The same arm the legacy factory takes: the provider SDK when the
     deployment chose ``direct`` and one exists, else LangChain; capped at
     ``max_images`` per request and at the per-turn output cap (what fits back
     sized by the model's ``context_window``), with the Opik project and the
-    provider's prompt caching keyed by ``cache_scope`` (org, conversation), as
+    provider's prompt caching keyed by ``cache_scope`` (org, conversation) and
+    ``cache_principal`` (whose requests may share a cache: ``run_cache_principal``), as
     the factory builds both arms."""
     from app.agent_loop_lib.transport.prompt_cache import (
         CacheScope,
         PromptCacheSettings,
     )
-    from app.agents.agent_loop.factory import DIRECT_TRANSPORT, _transport_provider
+    from app.agents.agent_loop.factory import (
+        DIRECT_TRANSPORT,
+        _transport_provider,
+    )
     from app.agents.agent_loop.image_guard import with_image_cap
     from app.agents.agent_loop.output_cap_transport import (
         max_turn_output_chars,
@@ -161,7 +172,7 @@ def build_transport(
     from app.harness.assembly.loop import opik_tracing
 
     cache_settings = PromptCacheSettings.from_env()
-    scope = CacheScope(cache_scope[0], cache_scope[1])
+    scope = CacheScope(cache_scope[0], cache_scope[1], principal_id=cache_principal)
     output_cap = max_turn_output_chars()
     if _transport_provider() == DIRECT_TRANSPORT:
         from app.agents.agent_loop.direct_transport import build_direct_transport
@@ -220,7 +231,7 @@ def resolved_model(run: RunContext, llm: Any, config: Mapping[str, Any]) -> Reso
     max_images = resolve_image_policy(provider=provider, is_multimodal=multimodal).max_images_per_request
     transport, name = build_transport(
         llm, model_name=model_name, model_key=run.model.model_key, max_images=max_images,
-        cache_scope=(run.org_id, run.session_id),
+        cache_scope=(run.org_id, run.session_id), cache_principal=run_cache_principal(run),
         # Read as the run's AgentContext reads it (`configured_context_window`).
         context_window=AgentContext._window_or_none(config.get("contextLength")),  # pyright: ignore[reportPrivateUsage]
     )
@@ -388,6 +399,7 @@ class RunHelperModels:
         provider = str(config.get("provider") or "")
         transport, transport_name = build_transport(
             llm, model_name=name, model_key=config.get("modelKey"), cache_scope=(run.org_id, run.session_id),
+            cache_principal=run_cache_principal(run),
         )
         traced, project = opik_tracing()
         transport = wrap_if_enabled(transport, enabled=traced, project_name=project)

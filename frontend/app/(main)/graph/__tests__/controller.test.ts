@@ -415,3 +415,54 @@ describe('ExplorerController view ceiling', () => {
     expect(controller.getSnapshot().loading).toBe(false);
   });
 });
+
+describe('a double click toggles: expand, then take back', () => {
+  const LINKS: Link[] = [
+    { from: 'block:a', to: 'block:b' },
+    { from: 'block:a', to: 'block:d' },
+    { from: 'block:b', to: 'block:c' },
+    { from: 'block:b', to: 'block:d' },
+  ];
+
+  it('removes what expanding a node added, keeps what was already linked, and reads nothing to do it', async () => {
+    const { controller, api } = setup(fakeExpand(LINKS));
+    await controller.open('block:a');
+    expect(ids(controller)).toEqual(['block:a', 'block:b', 'block:d']);
+    await controller.toggle('block:b');
+    expect(ids(controller)).toEqual(['block:a', 'block:b', 'block:c', 'block:d']);
+    expect(controller.canCollapse('block:b')).toBe(true);
+    api.expand.mockClear();
+    await controller.toggle('block:b');
+    // c was reached only through b and goes; d is also linked to a and stays.
+    expect(ids(controller)).toEqual(['block:a', 'block:b', 'block:d']);
+    expect(api.expand).not.toHaveBeenCalled();
+    const { model } = controller.getSnapshot();
+    expect(model.expanded['block:b']).toBeUndefined();
+    expect(Object.values(model.groups).some((g) => g.anchor === 'block:b')).toBe(false);
+    expect(model.edges['e:block:b>block:c:CALLS']).toBeUndefined();
+    expect(controller.canCollapse('block:b')).toBe(false);
+  });
+
+  it('expands again after taking back, and never takes the centre out', async () => {
+    const { controller, api } = setup(fakeExpand(LINKS));
+    await controller.open('block:a');
+    await controller.toggle('block:b');
+    await controller.toggle('block:b');
+    api.expand.mockClear();
+    await controller.toggle('block:b');
+    expect(api.expand).toHaveBeenCalled();
+    expect(ids(controller)).toContain('block:c');
+    // A double click on the centre only reads it again: the view itself is never taken back.
+    await controller.toggle('block:a');
+    expect(controller.getSnapshot().model.nodes['block:a']).toBeDefined();
+  });
+
+  it('clears the selection when the selected node is taken back', async () => {
+    const { controller } = setup(fakeExpand(LINKS));
+    await controller.open('block:a');
+    await controller.toggle('block:b');
+    useGraphStore.getState().select('block:c');
+    controller.collapse('block:b');
+    expect(useGraphStore.getState().selection).toBeNull();
+  });
+});

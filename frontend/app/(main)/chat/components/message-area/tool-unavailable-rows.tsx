@@ -37,17 +37,6 @@ export function unavailableFromSearch(part: Pick<MessagePart, 'toolName' | 'resu
   });
 }
 
-/** Each tool once, in the order found. */
-export function uniqueUnavailable(tools: UnavailableTool[]): UnavailableTool[] {
-  const seen = new Set<string>();
-  return tools.filter((hit) => {
-    const key = `${hit.toolset}\u0000${hit.tool}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 /** Where a person connects a toolset (WS-09's pages): an MCP server on its own page, else the toolset's sign-in. */
 export function connectHref(toolset: string): string {
   return toolset.startsWith('mcp')

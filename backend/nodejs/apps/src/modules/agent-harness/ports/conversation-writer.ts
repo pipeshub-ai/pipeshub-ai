@@ -1,5 +1,8 @@
 import type { RunCommand } from '../domain/commands';
 import { HarnessRun } from '../domain/execution';
+import type { StoredAnswer } from '../domain/started-actions';
+import type { AddedMessage } from '../domain/steering';
+import type { SourcesRead } from '../domain/sources-read';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { AccountedConversation } from '../domain/session-import';
 
@@ -8,15 +11,37 @@ export interface ConversationRef {
   sessionId: string;
 }
 
+/** Who put a file on a question that does not say it itself. */
+export interface FilePutBy {
+  recordId: string;
+  userId: string;
+}
+
 export interface UserTurn {
   query: string;
   appliedFilters?: Record<string, unknown>;
   chatMode: string;
   attachments: Array<Record<string, unknown>>;
+  /** Whose files a question asked again carries: they stay theirs, whoever asks it now. */
+  filesPutBy?: FilePutBy[];
   /** A collaborator sent it (SS2): recorded so history knows whose turn it is. */
   senderId?: string;
   /** The /command `query` was expanded from (SLASH1); a regenerate asks the same text again. */
   command?: RunCommand;
+  /** Fields the host of a pinned turn stores on its question (`TurnRowFields.question`); never the harness's own. */
+  hostFields?: Record<string, unknown>;
+}
+
+/** A question taken back to be asked again, and whose it was. */
+export interface RetractedQuestion extends UserTurn {
+  questionId: string;
+  /** Who asked it; absent when the row names no one: the chat owner's. */
+  askedBy?: string;
+}
+
+/** The turn a regenerate took back: its question, and the messages added while it was answered, in their order. */
+export interface RetractedTurn extends RetractedQuestion {
+  added: AddedMessage[];
 }
 
 export type ConversationStatus = 'Complete' | 'Failed';
@@ -42,8 +67,12 @@ export type RunTranscript = (
       stop?: { scope: string; reason: string };
       /** `out_of_memory`: the sandbox's memory limit in MB, which the web app names (R31GVISO-FU-3). */
       memoryLimitMb?: number;
-      /** The run's steering messages, kept with the failure (C-21); absent: none. */
+      /**
+       * The run's steering messages, kept with the failure (C-21), and the answers it gave before them; absent: none.
+       */
       parts?: Array<Record<string, unknown>>;
+      /** What the run's tools read before it failed; absent: not known. */
+      sourcesRead?: SourcesRead;
     }
 ) & {
   /**
@@ -69,17 +98,22 @@ export interface ConversationWriter<Tx = unknown> {
   ): Promise<string>;
 
   /**
-   * Whether `answerId` is an answer of this conversation in this org. Asked
-   * before anything about the conversation's runs, so an id from elsewhere is
-   * not found rather than told the conversation's state (QA-26).
+   * The answer `answerId` of this conversation in this org, null when it is
+   * none: the run that wrote it, its steps and who asked for it. Asked before anything about
+   * the conversation's runs, so an id from elsewhere is not found rather than told the conversation's state (QA-26).
    * The error row a failed run left in its place is an answer too.
    */
-  hasAnswer(ref: ConversationRef, answerId: string, tx: Tx): Promise<boolean>;
+  findAnswer(
+    ref: ConversationRef,
+    answerId: string,
+    tx: Tx,
+  ): Promise<StoredAnswer | null>;
 
   /**
    * Regenerate (UX3): when `answerId` is the conversation's last answer,
    * removes that turn (its question, the answer and any rows between) and
-   * returns the question as stored, to be asked again. Null otherwise; nothing
+   * returns the question as stored, to be asked again, with the messages
+   * added to it (`added`), which wait on the new run. Null otherwise; nothing
    * is removed. Not an accounted harness write, so the next import realigns
    * the journal's history to the conversation (MG-2c).
    * That answer may be the error row a failed run left in its place.
@@ -88,7 +122,7 @@ export interface ConversationWriter<Tx = unknown> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null>;
+  ): Promise<RetractedTurn | null>;
 
   /**
    * Persists the final answer for a completed run. False when the run's

@@ -157,7 +157,11 @@ server, so an admin whose `claude` is an older tested version is not refused. A 
 entry after its candidate gate (`engine-build.sh claude_code --candidate VERSION --digest sha256:HEX --binary PATH`);
 its digest is the sha256 of the binary the gate ran, never one copied from elsewhere. Rebuild the engine images after an upgrade that changes them:
 `./install.sh --enable-engines` builds the ones missing for the running release (or
-`deployment/sandbox-images/engine-build.sh KIND`). A fixed version for a vulnerable engine goes through the
+`deployment/sandbox-images/engine-build.sh KIND`). A rebuilt image of the same engine version (a dependency fix
+that changes the image and its tag, as DeepSeek Harness's `-l<N>` lock revision does) does not carry waiting tasks
+over: a task pinned to the old image is refused with `engine_image_changed` when it resumes, nothing is run, and
+the person is told to send the message again. Let that engine's tasks finish, or expect them to be re-sent, before
+installing such an image; `resumes` moves tasks between versions only. A fixed version for a vulnerable engine goes through the
 candidate gate: [Harness CVE response](runbooks.md#harness-cve-response). The upgrade pipeline (ADR-OPS-01 D7):
 a scheduled candidate job gates each engine's latest release every night and uploads a catalog entry and a
 draft allowlist change; a reviewed release adds the version beside the default, an org opts in by naming it in
@@ -227,7 +231,7 @@ reconnect to another replica with `Last-Event-ID`; (3) closes its stores and exi
 sweep interval (5 s). `sweeper.lease_release_failed` or `audit.anchor_lease_release_failed` at a stop means the
 store was closed or unreachable first: the next leader then waits out the lease (15 s for the run sweeper), as
 after a crash. The image's process monitor signals Node only after the workers have drained (up to 40 s of the
-container's 60 s grace in Compose; `terminationGracePeriodSeconds` is 300 in the chart), so Node's 10 s fit.
+container's 60 s grace in Compose; `terminationGracePeriodSeconds` is 330 in the chart, of which `preStopSleepSeconds` (20) comes first), so Node's 10 s fit.
 
 **A Node that crashed.** Runs it had answered claims for are unaffected (their workers renew through any Node).
 A claim it committed and never answered is recovered within `max(lease, takeover) + 5 s` (SLO #6): the takeover

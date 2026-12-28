@@ -26,14 +26,17 @@ from test_outlook_sync_behaviour import (  # noqa: F401
     INBOX,
     OutlookRecordsDb,
     api,
+    by_id_kind,
     connector,
     db,
     delta_path,
     delta_url,
+    file_attachment,
     folder,
     graph_user,
     member,
     message,
+    regular_link,
     set_sync_filters,
 )
 
@@ -397,6 +400,36 @@ class TestSharedMailboxes:
         await connector._reindex_user_mailbox_records([db.records["h1"]])
         assert len(api.calls("GET", f"/v1.0/users/{HELP}/messages/h1")) == reads + 1
 
+    async def test_its_mail_links_with_the_id_that_names_the_mailbox_and_a_reindex_keeps_it(
+        self, connector, api, db, exchange,  # noqa: F811
+    ) -> None:
+        grant_exchange_role(api)
+        serve_tenant(api)
+        api.on("GET", delta_path(), page([message("m1", "Plan")], delta_link=delta_url("D1")))
+        api.on("GET", delta_path(HELP, HELP_INBOX), by_id_kind(
+            message("h1", "Printer broken", attachments=True), delta_link=delta_url("H1", HELP, HELP_INBOX),
+        ))
+        attachments = f"/v1.0/users/{HELP}/messages/h1/attachments"
+        api.on("GET", attachments, page([file_attachment("a1")]))
+
+        await connector.run_sync()
+
+        assert [db.records[i].weburl for i in ("h1", "a1")] == [regular_link("h1")] * 2
+        # A user's own mail opens with its permanent id, so their folders are read once.
+        assert db.records["m1"].weburl == message("m1", "Plan")["webLink"]
+        assert len(api.calls("GET", delta_path())) == 1
+
+        async def no_owner(record_id: str) -> None:
+            return None
+
+        db.get_record_owner_source_user_email = no_owner
+        api.on("GET", f"/v1.0/users/{HELP}/messages/h1", message("h1", "Printer fixed", attachments=True))
+        api.on("GET", attachments, page([file_attachment("a1") | {"lastModifiedDateTime": "2026-02-02T00:00:00Z"}]))
+        await connector.reindex_records([db.records["h1"], db.records["a1"]])
+
+        assert db.records["h1"].record_name == "Printer fixed" and db.reindexed == []
+        assert [db.records[i].weburl for i in ("h1", "a1")] == [regular_link("h1")] * 2
+
 
 HELP_SUB = "help-sub"
 HELP_PROJECTS = "help-projects"
@@ -445,6 +478,9 @@ class TestFolderPermissions:
         assert db.record_groups[HELP_INBOX].permission_model is None
         assert db.record_groups[HELP_SUB].permission_model == PermissionModel.RECORD_GROUP_LEVEL
         assert all(db.record_groups[f].inherit_permissions is False for f in (HELP_INBOX, HELP_SUB, HELP_PROJECTS))
+        # Ana sees the Inbox with no mailbox above it, so its name says whose it is.
+        assert db.record_groups[HELP_INBOX].name == f"Inbox ({HELP_ADDRESS})"
+        assert db.record_groups[HELP_SUB].name == db.record_groups[HELP_SUB].short_name
         assert db.records["h1"].external_record_group_id == HELP_INBOX
         assert connector.full_sync_coverage().complete is True
 
@@ -590,6 +626,7 @@ class TestFolderPermissions:
 
         # Ana keeps the Inbox: the read that would withdraw it failed.
         assert readers(db) == {HELP_INBOX: [ANA, BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
+        assert db.record_groups[HELP_INBOX].name == f"Inbox ({HELP_ADDRESS})"
         assert all(db.record_groups[f].permission_model is None for f in readers(db))
         assert "h1" in db.records
         assert connector.full_sync_coverage().complete is False
@@ -616,6 +653,7 @@ class TestFolderPermissions:
 
         # Ana keeps the Inbox: it could not be matched, so its permissions were not read.
         assert readers(db) == {HELP_INBOX: [ANA, BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
+        assert db.record_groups[HELP_INBOX].name == f"Inbox ({HELP_ADDRESS})"
         assert db.record_groups[HELP_INBOX].permission_model is None
         assert connector.full_sync_coverage().complete is False
 

@@ -9,12 +9,14 @@ vi.mock('../../../api', () => ({
 }));
 
 import { locales } from '@/lib/i18n/locales';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { CodeGraphStatus } from '../code-graph-status';
 import { installDomShims, renderInTheme } from '../../../__tests__/fixtures';
 
 beforeEach(() => {
   installDomShims();
   getCodeGraphRepos.mockReset();
+  useFeatureFlagsStore.setState({ flags: { ENABLE_KNOWLEDGE_GRAPH_VIEW: true } });
 });
 afterEach(() => cleanup());
 
@@ -47,6 +49,17 @@ describe('CodeGraphStatus', () => {
     expect(shop.textContent).toBe('View graph');
     expect(screen.getByRole('link', { name: 'View graph of acme/api' })).toBeTruthy();
     expect(screen.getAllByRole('link')).toHaveLength(2);
+  });
+
+  it('offers no graph link while Labs has the graph off, and still shows the status', async () => {
+    useFeatureFlagsStore.setState({ flags: {} });
+    getCodeGraphRepos.mockResolvedValue([
+      { repo: 'acme/shop', source: 'GitHub', connector_id: 'conn-1', graph_status: 'ready' },
+    ]);
+    renderInTheme(<CodeGraphStatus connectorId="conn-1" />);
+
+    expect(await screen.findByText('Ready')).toBeTruthy();
+    expect(screen.queryByRole('link')).toBeNull();
   });
 
   it.each(Object.entries(locales))(

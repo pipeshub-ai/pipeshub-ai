@@ -10,7 +10,15 @@ import {
 } from '../../../../src/modules/auth/utils/generateAuthToken';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
-import { NotFoundError } from '../../../../src/libs/errors/http.errors';
+import { NotFoundError, UnauthorizedError } from '../../../../src/libs/errors/http.errors';
+import {
+  currentOrgContext,
+  getCurrentOrgId,
+  makeOrgContext,
+  runWithOrgContext,
+} from '../../../../src/libs/context/orgContext';
+import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
+import { setOrgRepository } from '../../../../src/libs/repositories/org';
 
 /**
  * Before issuing a session, generateAuthToken reads kind and isDisabled
@@ -34,6 +42,83 @@ describe('generateAuthToken', () => {
 
   afterEach(() => {
     sinon.restore();
+  });
+
+  // A sign-in that exchanges an address-verified session has none bound: the account is read as its own org.
+  it('reads the account as its own org when none is bound, and as the bound org inside a request', async () => {
+    const readAs: Array<string | undefined> = [];
+    sinon.stub(Users, 'findOne').callsFake((() => {
+      readAs.push(getCurrentOrgId());
+      return { select: () => ({ lean: () => ({ exec: async () => null }) }) };
+    }) as any);
+    const user = {
+      orgId: validOrgId,
+      _id: validUserId,
+      email: 'test@example.com',
+    };
+    await generateAuthToken(user, jwtSecret).catch(() => undefined);
+    await runWithOrgContext(
+      makeOrgContext({
+        orgId: validOrgId,
+        userId: validUserId,
+        kind: 'user',
+        source: 'jwt',
+      }),
+      () => generateAuthToken(user, jwtSecret).catch(() => undefined),
+    );
+    expect(readAs).to.deep.equal([validOrgId, validOrgId]);
+  });
+
+  it("reads the organisation as the account's org too when none is bound, and issues the session", async () => {
+    stubAccount({ kind: 'human', isDisabled: false });
+    const readAs: string[] = [];
+    // As the PostgreSQL store reads it: the org of the call, failing closed when none is bound.
+    setOrgRepository({
+      getLive: async (id: string) => {
+        readAs.push(String(currentOrgContext().orgId));
+        return { _id: id, accountType: 'business' };
+      },
+    } as never);
+    try {
+      const token = await generateAuthToken(
+        { orgId: validOrgId, _id: validUserId, email: 'test@example.com' },
+        jwtSecret,
+      );
+      expect(token.split('.')).to.have.lengthOf(3);
+      expect(readAs).to.deep.equal([validOrgId]);
+    } finally {
+      setOrgRepository();
+    }
+  });
+
+  it('starts a new session after whatever last ended the account\'s sessions, and leaves the start of a refreshed one alone while nothing ended it', async () => {
+    stubAccount({ kind: 'human', isDisabled: false });
+    setOrgRepository({
+      getLive: async (id: string) => ({ _id: id, accountType: 'business' }),
+    } as never);
+    const ended = Date.now() + 60; // the last ending of the account
+    sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves({ activityType: 'ROLE CHANGED', createdAt: new Date(ended) } as never);
+    const user = { orgId: validOrgId, _id: validUserId, email: 'test@example.com' };
+    try {
+      const fresh = jwt.verify(await generateAuthToken(user, jwtSecret), jwtSecret) as { sst: number };
+      expect(fresh.sst).to.be.greaterThan(ended);
+      const refreshed = jwt.verify(await generateAuthToken(user, jwtSecret, ended + 1), jwtSecret) as { sst: number };
+      expect(refreshed.sst).to.equal(ended + 1);
+      const refused = await generateAuthToken(user, jwtSecret, ended).catch((e: unknown) => e);
+      expect(refused).to.be.instanceOf(UnauthorizedError);
+    } finally {
+      setOrgRepository();
+    }
+  });
+
+  it('refuses an account that names no org, without reading it', async () => {
+    const find = stubAccount({ kind: 'human', isDisabled: false });
+    const err = await generateAuthToken(
+      { _id: validUserId, email: 'test@example.com' },
+      jwtSecret,
+    ).catch((e: unknown) => e);
+    expect(err).to.be.instanceOf(NotFoundError);
+    expect(find.called).to.equal(false);
   });
 
   it('should generate a valid JWT token when org is found', async () => {

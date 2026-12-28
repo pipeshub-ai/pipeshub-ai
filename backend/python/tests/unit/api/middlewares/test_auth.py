@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import warnings
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -28,6 +29,7 @@ from app.api.middlewares.auth import (
 )
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.config.constants.service import TokenScopes
+from tests.support.fresh_module import fresh_copy
 
 
 @pytest.fixture(autouse=True)
@@ -417,6 +419,16 @@ def _node_records_complete() -> MagicMock:
 # ---------------------------------------------------------------------------
 # isJwtTokenValid
 # ---------------------------------------------------------------------------
+
+
+def test_importing_the_auth_module_raises_no_wiring_warning() -> None:
+    """Every Python service imports this module at start; a redundant ``@inject`` put one WARN line in each one's log."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fresh_copy(auth_module)
+
+    wiring = [str(w.message) for w in caught if "@inject" in str(w.message)]
+    assert wiring == []
 
 
 class TestIsJwtTokenValid:
@@ -1361,6 +1373,22 @@ class TestKnowledgeLimitClaim:
         payload = auth_module._normalize_regular_payload(
             {"userId": "u", "tokenType": "oauth", "scope": "kb:read", "client_id": "c"}, "tok",
         )
+        assert auth_module.connection_limit(payload) is None
+
+    @pytest.mark.parametrize("limit", ["a", ["a"], 7, 0, "", [], False, {}])
+    def test_a_limit_that_cannot_be_read_reaches_nothing(self, limit: object) -> None:
+        nothing = {"apps": [], "recordGroups": [], "records": []}
+        payload = auth_module._normalize_regular_payload({
+            "userId": "u", "tokenType": "oauth", "scope": "kb:read", "client_id": "c", "knowledgeLimit": limit,
+        }, "tok")
+        assert auth_module.connection_limit(payload) == nothing
+        if limit != {}:
+            assert auth_module.connection_limit({"knowledgeLimit": limit}) == nothing
+
+    def test_an_oauth_token_whose_limit_is_null_sees_everything(self) -> None:
+        payload = auth_module._normalize_regular_payload({
+            "userId": "u", "tokenType": "oauth", "scope": "kb:read", "client_id": "c", "knowledgeLimit": None,
+        }, "tok")
         assert auth_module.connection_limit(payload) is None
 
     def test_a_session_token_cannot_carry_a_limit(self) -> None:

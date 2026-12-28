@@ -328,9 +328,10 @@ def _schemas_for_turn(agent, spec: "AgentSpec", runtime: "AgentRuntime") -> list
 
 def _failure_payload(call: ToolCall, tr: ToolResult, runtime: "AgentRuntime") -> dict[str, Any]:
     """A failed call as the stream shows it: its code, never its detail (ERR-UX); the model's tool message keeps
-    the detail. A write's definite failure sent nothing, as the durable projection says from the call's intent."""
+    the detail. Only words the tool wrote for the caller (``public_reason``) are shown. A write's definite failure
+    sent nothing, as the durable projection says from the call's intent."""
     payload: dict[str, Any] = {
-        "tool": tr.name, "is_error": True, "content": "", "tool_call_id": call.id,
+        "tool": tr.name, "is_error": True, "content": _result_preview(tr.public_reason or ""), "tool_call_id": call.id,
         "error_code": tr.error_code or "failed", "status": ToolCallStatus.ERROR,
     }
     registry = runtime.tool_registry
@@ -392,7 +393,8 @@ async def execute_tool_call(
     if (content := malformed_call_error(call.name, call.arguments)) is not None:
         tr = ToolResult(tool_call_id=call.id, name=call.name, content=content, is_error=True, error_code="invalid_call")
         log_tool_call_end(
-            outcome="failure", reason="malformed_args", error_class="bad_request", tool=call.name, tool_call_id=call.id,
+            outcome="failure", reason="malformed_args", error_class="bad_request", error_code="invalid_call",
+            tool=call.name, tool_call_id=call.id,
         )
         if not _silent:
             await agent.emit(EventType.TOOL_RESULT, _failure_payload(call, tr, runtime))

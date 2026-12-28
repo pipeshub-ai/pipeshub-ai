@@ -108,6 +108,15 @@ interface PromptEditorProps {
   onClear: () => void;
 }
 
+function ResetToDefaultButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <Button variant="soft" color="gray" size="2" disabled={disabled} onClick={onClick} style={{ flexShrink: 0 }}>
+      {t('workspace.prompts.resetToDefault')}
+    </Button>
+  );
+}
+
 function PromptEditor({
   label,
   value,
@@ -116,23 +125,17 @@ function PromptEditor({
   onChange,
   onClear,
 }: PromptEditorProps) {
-  const { t } = useTranslation();
   return (
     <>
-      <Flex align="center" justify="between">
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {label}
-        </Text>
-        <Button
-          variant="outline"
-          color="gray"
-          size="2"
-          disabled={!value}
-          onClick={onClear}
-        >
-          {t('workspace.prompts.resetToDefault')}
-        </Button>
-      </Flex>
+      {/* With a label the reset sits beside it; without one the card header carries it (`ResetToDefaultButton`). */}
+      {label ? (
+        <Flex align="center" justify="between">
+          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            {label}
+          </Text>
+          <ResetToDefaultButton disabled={!value} onClick={onClear} />
+        </Flex>
+      ) : null}
 
       <TextArea
         rows={6}
@@ -167,7 +170,7 @@ function McpPromptToggle({ checked, onCheckedChange, length, maxChars }: McpProm
           <Text as="label" htmlFor="prompt-use-in-mcp" size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
             {t('workspace.prompts.mcpToggleLabel')}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-10)', lineHeight: '16px', fontWeight: 300 }}>
+          <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px', fontWeight: 300 }}>
             {t('workspace.prompts.mcpToggleDescription', { max: maxChars })}
           </Text>
         </Flex>
@@ -183,7 +186,7 @@ function McpPromptToggle({ checked, onCheckedChange, length, maxChars }: McpProm
           size="1"
           role={tooLong ? 'alert' : undefined}
           data-testid="prompt-mcp-count"
-          style={{ color: tooLong ? 'var(--red-11)' : 'var(--slate-10)', lineHeight: '16px' }}
+          style={{ color: tooLong ? 'var(--red-11)' : 'var(--slate-11)', lineHeight: '16px' }}
         >
           {tooLong
             ? t('workspace.prompts.mcpTooLong', { length, max: maxChars })
@@ -373,7 +376,7 @@ export default function PromptsPage() {
         <Text size="2" style={{ color: 'var(--slate-11)' }}>
           {t('workspace.prompts.loadError.title')}
         </Text>
-        <Button variant="outline" color="gray" size="2" onClick={() => void load()}>
+        <Button variant="soft" color="gray" size="2" onClick={() => void load()}>
           {t('action.tryAgain')}
         </Button>
       </Flex>
@@ -386,7 +389,7 @@ export default function PromptsPage() {
       <SettingsPageContainer>
 
         {/* ── Page Header ── */}
-        <Flex align="center" justify="between" wrap="wrap" gap="3" style={{ marginBottom: 'var(--space-6)' }}>
+        <Flex align="start" justify="between" wrap="wrap" gap="3" style={{ marginBottom: 'var(--space-6)' }}>
           <Box style={{ flex: '1 1 240px', minWidth: 0 }}>
             <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.prompts.customInstructionsTitle')}
@@ -407,7 +410,6 @@ export default function PromptsPage() {
             {t('workspace.bots.documentation')}
           </Button>
         </Flex>
-
 
         {/* ── Scope Callout: Chat Assistant (and the MCP server, if on), not Agent Builder ── */}
         <Flex
@@ -435,6 +437,7 @@ export default function PromptsPage() {
             testId="prompt-section-agent"
             title={t('workspace.prompts.agentTitle')}
             description={t('workspace.prompts.agentDescription')}
+            action={<ResetToDefaultButton disabled={!customPromptAgent} onClick={handleUseDefaultAgent} />}
           >
             <PromptEditor
               label=""

@@ -1,0 +1,90 @@
+name: semgrep
+
+# Semgrep Community Edition with the free Semgrep Registry rules, report-only for now. A pull request is scanned
+# against its base commit (--baseline-commit), so it reports only the findings it adds and the findings already on
+# main never block it; push, nightly and manual runs report the whole tree. The results go to code scanning (SARIF)
+# and the job summary. Once 20 pull requests show fewer than 5 % false alarms, `--error` makes the pull-request run a
+# gate. The engine runs from its image pinned by digest; the rules are read from the registry at run time.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semgrep-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  # semgrep/semgrep:1.188.0 (the multi-arch index digest)
+  SEMGREP_IMAGE: semgrep/semgrep@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
+
+jobs:
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      # Full history: the pull-request baseline is a commit, and Semgrep diffs against it with git.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Semgrep
+        id: scan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          baseline=()
+          if [ -n "$BASE_SHA" ]; then
+            baseline=(--baseline-commit "$BASE_SHA")
+          fi
+          # As the runner's user, so git in the container owns the checkout; HOME for Semgrep's own cache. The text
+          # report goes to /dev/null: it prints each match's source line, so p/secrets would put a secret in this public
+          # log. The summary below names path, line and rule only; the SARIF goes to code scanning.
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --metrics=off --disable-version-check \
+              --config p/default --config p/python --config p/typescript --config p/secrets \
+              --severity ERROR --severity WARNING \
+              "${baseline[@]}" \
+              --sarif-output=semgrep.sarif --json-output=semgrep.json -o /dev/null
+
+      # A scan that failed can still leave a results file with nothing in it, so the count is shown as a count only
+      # when the scan succeeded.
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+        run: |
+          python3 -I - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          try:
+              report = json.load(open("semgrep.json"))
+          except (FileNotFoundError, ValueError):
+              report = None
+          if os.environ["SCAN_OUTCOME"] != "success" or report is None:
+              print("### Semgrep scan failed or was incomplete; see the Semgrep step. Findings below may be partial.")
+          results = (report or {}).get("results", [])
+          errors = (report or {}).get("errors", [])
+          print(f"### Semgrep: {len(results)} finding(s), report-only; {len(errors)} scan error(s)")
+          for r in results[:100]:
+              print(f"- `{r['path']}:{r['start']['line']}` {r['extra'].get('severity')} {r['check_id']}")
+          EOF
+
+      # A fork's pull request gets a read-only token, which code scanning refuses; its summary above still shows.
+      - name: Upload to code scanning
+        if: ${{ !cancelled() && hashFiles('semgrep.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep

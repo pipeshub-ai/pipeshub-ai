@@ -11,6 +11,11 @@ import {
   refuseForeignSlackEvents,
   resetSlackRefusalNotifierForTests,
 } from './identity/edge';
+import {
+  readSlackEventBody,
+  refuseOversizedSlackEvent,
+} from './utils/event-body';
+import { requestContextMiddleware } from '../../../libs/middlewares/request.context';
 
 const SLACK_EVENTS_ENDPOINT = process.env.SLACK_EVENTS_ENDPOINT || "/slack/events";
 const MAX_SIGNATURE_AGE_SECONDS = 60 * 5;
@@ -65,22 +70,18 @@ function getHeaderValue(
   return typeof headerValue === "string" ? headerValue : undefined;
 }
 
-async function readRawRequestBody(req: SlackReceiverRequest): Promise<Buffer> {
+/** Null when the body is over the size limit. */
+async function readRawRequestBody(
+  req: SlackReceiverRequest,
+): Promise<Buffer | null> {
   if (req.rawBody && Buffer.isBuffer(req.rawBody)) {
     return req.rawBody;
   }
 
-  const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    req.on("data", (chunk: string | Buffer) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    });
-    req.on("end", () => resolve());
-    req.on("error", (error) => reject(error));
-  });
-
-  const rawBody = Buffer.concat(chunks);
-  req.rawBody = rawBody;
+  const rawBody = await readSlackEventBody(req);
+  if (rawBody !== null) {
+    req.rawBody = rawBody;
+  }
   return rawBody;
 }
 
@@ -212,6 +213,10 @@ async function verifySlackRequest(
     }
 
     const rawBodyBuffer = await readRawRequestBody(req);
+    if (rawBodyBuffer === null) {
+      refuseOversizedSlackEvent(req, res);
+      return;
+    }
     const rawBody = rawBodyBuffer.toString("utf8");
 
     let matchedBot = findBotBySignature(
@@ -257,8 +262,11 @@ async function verifySlackRequest(
 
 export function registerSlackEventGuards(target: Router): void {
   // The replay guard runs before the refusal: a retried delivery of a refused event would tell the person twice.
+  // The context comes first: Bolt's handlers run inside this chain, so they and every call they make keep the
+  // request id and channel the gateway forwarded.
   target.use(
     SLACK_EVENTS_ENDPOINT,
+    requestContextMiddleware,
     verifySlackRequest,
     dropDuplicateSlackEvents,
     refuseForeignSlackEvents,

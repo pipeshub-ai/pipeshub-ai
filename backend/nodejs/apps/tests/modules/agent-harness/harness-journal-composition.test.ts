@@ -17,17 +17,20 @@ const kek = new HkdfKeyEncryptionKey(() => Buffer.alloc(32, 1));
 
 /**
  * The journal every harness service shares, as production composes it (no I/O
- * at construction): the audit chain outermost, then an edition's journal
- * recorders (none by default), the sandbox snapshots an append names
+ * at construction): the audit chain outermost, then the journal recorders (the
+ * record index first, then an edition's), the sandbox snapshots an append names
  * (OWD-12) and payload references (all read event data before it is
  * sealed), then the sealing store.
  */
 describe('agent-harness composition: the shared journal stack', () => {
-  it('a payload store that tracks references: audited, then snapshot-recording, referencing, then sealed', () => {
+  it('a payload store that tracks references: audited, the record index, then snapshot-recording, referencing, then sealed', () => {
     const payloads = new InMemoryPayloadStore();
     const journal = createHarnessJournal({ payloads, keyEncryptionKey: kek });
     expect(journal.store).to.be.instanceOf(AuditedJournalStore);
-    const recording = innerOf(journal.store);
+    const indexing = innerOf(journal.store);
+    expect(indexing).to.be.instanceOf(RecordingJournalStore);
+    expect((indexing as { recorders: Array<{ name: string }> }).recorders.map((r) => r.name)).to.deep.equal(['recordIds']);
+    const recording = innerOf(indexing);
     expect(recording).to.be.instanceOf(SnapshotRecordingJournalStore);
     const referencing = innerOf(recording);
     expect(referencing).to.be.instanceOf(PayloadReferencingJournalStore);
@@ -35,15 +38,16 @@ describe('agent-harness composition: the shared journal stack', () => {
     expect(journal.payloads).to.equal(payloads);
   });
 
-  it('a payload store without references: audited, then snapshot-recording, over the sealing store', () => {
+  it('a payload store without references: audited, the record index, then snapshot-recording, over the sealing store', () => {
     const plain = new InMemoryPayloadStore();
     const payloads: PayloadStore = {
       put: plain.put.bind(plain),
       get: plain.get.bind(plain),
     } as unknown as PayloadStore;
     const journal = createHarnessJournal({ payloads, keyEncryptionKey: kek });
-    expect(innerOf(journal.store)).to.be.instanceOf(SnapshotRecordingJournalStore);
-    expect(innerOf(innerOf(journal.store))).to.be.instanceOf(SealedJournalStore);
+    expect(innerOf(journal.store)).to.be.instanceOf(RecordingJournalStore);
+    expect(innerOf(innerOf(journal.store))).to.be.instanceOf(SnapshotRecordingJournalStore);
+    expect(innerOf(innerOf(innerOf(journal.store)))).to.be.instanceOf(SealedJournalStore);
   });
 
   it("an edition's journal recorders sit under the audit chain, each built once, and see the append's plain data", () => {
@@ -60,7 +64,7 @@ describe('agent-harness composition: the shared journal stack', () => {
     expect(built).to.deep.equal(['counts']);
     const recording = innerOf(journal.store);
     expect(recording).to.be.instanceOf(RecordingJournalStore);
-    expect((recording as { recorders: unknown[] }).recorders).to.have.length(1);
+    expect((recording as { recorders: Array<{ name: string }> }).recorders.map((r) => r.name)).to.deep.equal(['recordIds', 'counts']);
     expect(innerOf(recording)).to.be.instanceOf(SnapshotRecordingJournalStore);
   });
 });

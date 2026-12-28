@@ -166,7 +166,8 @@ class TestTurningSyncOnRecordsWhen:
 
     @staticmethod
     def _written(request: MagicMock) -> dict[str, Any]:
-        return request.app.state.connector_registry.update_connector_instance.await_args.kwargs["updates"]
+        # The flip is the first write; a published on then records its handoff and clears its off markers.
+        return request.app.state.connector_registry.update_connector_instance.await_args_list[0].kwargs["updates"]
 
     async def test_turning_sync_on_stamps_enabled_at(self) -> None:
         request = _request(REPO_SELECTED)

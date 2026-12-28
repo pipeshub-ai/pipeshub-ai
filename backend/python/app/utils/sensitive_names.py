@@ -62,13 +62,15 @@ _KEY_QUALIFIERS = frozenset({"api", "private", "secret", "access", "auth", "encr
 OAUTH_CLIENT_SECRET_FIELDS = frozenset({"clientSecret", "client_secret", "clientsecret"})
 
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
+# An acronym before a capitalised word: `AWSAccessKey`, `SMTPPassphrase`.
+_ACRONYM_BOUNDARY = re.compile(r"([A-Z])(?=[A-Z][a-z])")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 _EXCEPTION_SUFFIXES = ("error", "exception", "warning")
 
 
 def name_words(name: str) -> list[str]:
     """`clientSecret`, `client_secret` and `CLIENT-SECRET` all give ["client", "secret"]."""
-    return [w for w in _NON_ALNUM.split(_CAMEL_BOUNDARY.sub(r"\1 \2", name).lower()) if w]
+    return [w for w in _NON_ALNUM.split(_ACRONYM_BOUNDARY.sub(r"\1 ", _CAMEL_BOUNDARY.sub(r"\1 \2", name)).lower()) if w]
 
 
 def is_credential_name(name: str) -> bool:
@@ -82,6 +84,8 @@ def is_credential_name(name: str) -> bool:
         if word in CREDENTIAL_WORDS or word in LOG_CREDENTIAL_WORDS:
             return True
         if i and word == "key" and words[i - 1] in _KEY_QUALIFIERS:
+            return True
+        if i and word == "json" and words[i - 1] == "account":
             return True
         if i and word == "string" and words[i - 1] == "connection":
             return True

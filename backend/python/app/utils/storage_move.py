@@ -7,6 +7,7 @@ import aiohttp
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import Routes
+from app.utils.request_context import inject_request_headers
 
 
 class MoveTreeError(Exception):
@@ -45,7 +46,7 @@ async def post_move_tree(
     elif virtual_record_ids is not None:
         body["virtualRecordIds"] = virtual_record_ids
     async with session.post(
-        f"{nodejs_endpoint}{Routes.STORAGE_MOVE_TREE.value}", json=body, headers=headers,
+        f"{nodejs_endpoint}{Routes.STORAGE_MOVE_TREE.value}", json=body, headers=inject_request_headers(headers),
     ) as resp:
         if resp.status != HttpStatusCode.SUCCESS.value:
             code = None

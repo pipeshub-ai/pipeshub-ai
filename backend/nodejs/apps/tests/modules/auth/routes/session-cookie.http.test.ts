@@ -21,6 +21,7 @@ import {
   setSessionCookie,
   signedOutSessionTokens,
 } from '../../../../src/modules/auth/session-cookie';
+import jwt from 'jsonwebtoken';
 import type { Logger } from '../../../../src/libs/services/logger.service';
 
 // R41OPS-FU-7 (ADR-WEB-02): the browser's refresh token is an HttpOnly cookie. The refresh and sign-out routes
@@ -97,6 +98,36 @@ describe('the session cookie on the refresh and sign-out routes (HTTP)', () => {
     }
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+  });
+
+  // A token signed with the scoped key is not a refresh token, whatever session it names: nothing is written for it.
+  describe('a refresh token signed with the scoped key', () => {
+    const rawToken = () =>
+      jwt.sign(
+        { userId: 'u1', orgId: 'o1', sst: Date.now(), sid: 'made-up', jti: 'made-up', scopes: ['token:refresh'] },
+        'c',
+        { expiresIn: '1h' },
+      );
+
+    it('is refused by the refresh route before the controller records or writes anything', async () => {
+      const bearer = await post('/api/v1/userAccount/refresh/token', { authorization: `Bearer ${rawToken()}` });
+      const cookie = await post('/api/v1/userAccount/refresh/token', {
+        origin: pageOrigin(),
+        cookie: `${PLAIN_SESSION_COOKIE}=${rawToken()}`,
+      });
+      expect(bearer.status).to.equal(401);
+      expect(cookie.status).to.equal(401);
+      expect(refreshed.called).to.equal(false);
+    });
+
+    it('is refused by the cookie sign-out before anything is recorded for its user', async () => {
+      const r = await post('/api/v1/userAccount/logout/manual', {
+        origin: pageOrigin(),
+        cookie: `${PLAIN_SESSION_COOKIE}=${rawToken()}`,
+      });
+      expect(r.status).to.equal(401);
+      expect(loggedOut.called).to.equal(false);
+    });
   });
 
   describe('refresh', () => {
@@ -233,6 +264,12 @@ describe('the session cookie on the refresh and sign-out routes (HTTP)', () => {
       });
       expect(r.status).to.equal(403);
       expect(loggedOut.called).to.equal(false);
+      expect(r.setCookies).to.deep.equal([]);
+    });
+
+    it("clears nothing for another site's form, which carries neither the cookie nor a token", async () => {
+      const r = await post('/api/v1/userAccount/logout/manual', { origin: 'http://attacker.test' });
+      expect(r.status).to.equal(401);
       expect(r.setCookies).to.deep.equal([]);
     });
 

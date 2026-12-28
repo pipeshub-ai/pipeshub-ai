@@ -37,6 +37,7 @@ describe('PatService', () => {
     }
     mockConfigService = {
       getMcpScopes: sinon.stub().resolves(DefaultMcpScopes),
+      getMcpScopesVersion: sinon.stub().resolves(undefined),
     }
     mockOAuthTokenService = {
       generateTokens: sinon.stub().resolves({
@@ -295,6 +296,50 @@ describe('PatService', () => {
       expect(await service.getAllowedScopes(true)).to.include.members(['org:admin', 'user:delete'])
     })
 
+    // The stock list an earlier release shipped (the env templates and every Compose file), before semantic:read and conversation:read were added.
+    const OLD_STOCK = [
+      'openid', 'profile', 'email', 'offline_access', 'semantic:write', 'conversation:write', 'conversation:chat', 'kb:read', 'kb:write',
+      'kb:upload', 'team:read', 'user:read', 'usergroup:read', 'config:read', 'agent:read', 'agent:execute', 'connector:read',
+      'connector:write', 'connector:sync', 'code:read', 'project:read', 'project:write', 'project:delete',
+    ]
+
+    it('an old line with no MCP_SCOPES_VERSION still gets the scopes added later', async () => {
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.include.members(['semantic:read', 'conversation:read', 'kb:write'])
+    })
+
+    it('a current-version line that omits the two new scopes keeps them removed', async () => {
+      mockConfigService.getMcpScopesVersion.resolves('2')
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.not.include.members(['semantic:read'])
+      expect(scopes).to.not.include('conversation:read')
+      expect(scopes).to.include('kb:write')
+    })
+
+    it('a version-1 removal is still honoured, and the later scopes are still granted', async () => {
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK.filter((s) => s !== 'kb:write'))
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.not.include('kb:write')
+      expect(scopes).to.include.members(['conversation:read', 'semantic:read'])
+    })
+
+    it('an unknown or future version fails closed: every stock scope missing from the line is removed, with one warning', async () => {
+      for (const version of ['3', 'abc', '2.5', '-1']) {
+        mockConfigService.getMcpScopesVersion.resolves(version)
+        mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+        const scopes = await service.getAllowedScopes(false)
+
+        expect(scopes, version).to.not.include('conversation:read')
+        expect(scopes, version).to.include('kb:write')
+      }
+      expect(mockLogger.warn.callCount).to.equal(1)
+    })
+
     it('drops only the stock scopes MCP_SCOPES leaves out', async () => {
       mockConfigService.getMcpScopes.resolves(['kb:read', 'org:admin'])
       const scopes = await service.getAllowedScopes(false)
@@ -414,6 +459,20 @@ describe('PatService', () => {
     })
   })
 
+  it("takes a reason only the server sets as no reason, from the owner and from an administrator", async () => {
+    sinon.stub(OAuthApp, 'findOne').resolves({ clientId: patClientId } as any)
+    mockOAuthTokenService.revokeAccessTokenById.resolves(true)
+    mockOAuthTokenService.revokeAccessTokenByIdForClient.resolves(true)
+
+    for (const reserved of ['owner_removed', 'owner_deactivated', 'owner_\u0000removed\u0000']) {
+      await service.revokeToken(orgId, userId, 'tok-1', reserved)
+      await service.adminRevokeToken(orgId, userId, 'tok-1', reserved)
+    }
+
+    expect(mockOAuthTokenService.revokeAccessTokenById.args.map((a: unknown[]) => a[4])).to.deep.equal(Array(3).fill('Revoked by owner'))
+    expect(mockOAuthTokenService.revokeAccessTokenByIdForClient.args.map((a: unknown[]) => a[3])).to.deep.equal(Array(3).fill('Revoked by org admin'))
+  })
+
   describe('listAllTokens', () => {
     function stubUsersFind(users: any[]) {
       sinon.stub(Users, 'find').returns({
@@ -468,6 +527,7 @@ describe('PatService', () => {
         ownerEmail: 'owner@example.com',
         ownerFullName: 'Owner',
         ownerDeleted: false,
+        isRevoked: false,
       })
       expect(result.pagination).to.deep.equal({ page: 1, limit: 100, total: 1, totalPages: 1 })
       expect(mockOAuthTokenService.listAccessTokensForClientPaginated.firstCall.args).to.deep.equal([
@@ -503,7 +563,7 @@ describe('PatService', () => {
             scopes: ['kb:read'],
             createdAt: now,
             expiresAt: now,
-            isRevoked: false,
+            isRevoked: true,
             name: 'named token',
           },
         ],
@@ -527,6 +587,7 @@ describe('PatService', () => {
         ownerEmail: 'gone@example.com',
         ownerFullName: 'Departed Employee',
         ownerDeleted: true,
+        isRevoked: true,
       })
     })
 

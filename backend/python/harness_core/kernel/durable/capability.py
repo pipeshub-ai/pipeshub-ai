@@ -5,6 +5,11 @@ of times (a ``yield`` with backoff, so a restarting MCP server or a transient
 outage recovers on the same pin), then the run fails ``capability_lost``. It
 never waits unbounded (it holds the session's active-run slot) and it is never
 re-pinned: a new capability set is a new authority decision, i.e. a new run.
+
+A capability whose build failed because its saved settings are wrong
+(``TOOLSET_MISCONFIGURED``) is not re-checked: waiting cannot change settings,
+so the run fails at once, with words that name what to fix. That is no
+re-pin either: the run never runs on less than it was pinned with.
 """
 
 from __future__ import annotations
@@ -18,6 +23,13 @@ if TYPE_CHECKING:
     from harness_core.journal.types import Claim, JournalEvent
 
 CAPABILITY_RECHECK_S: tuple[float, ...] = (30.0, 120.0, 480.0)
+# A skill comes from PipesHub's own store, not a server that may be restarting: one that is gone, switched off or not
+# shared with the run's person does not come back by waiting, so a loss of skills alone gets two minutes, not ten. An
+# imported skill whose files storage cannot read looks the same, so they also cover a short storage outage. As many
+# re-checks as the full schedule: a run's waits are counted together, so earlier waits for another loss leave a skill
+# loss the rest of them, only shorter.
+SKILL_RECHECK_S: tuple[float, ...] = (15.0, 45.0, 60.0)
+SKILL_PREFIX = "skill:"
 CAPABILITY_WAIT = "capability_wait"
 CAPABILITY_LOST = "capability_lost"
 # A sandbox the broker cannot make now (its capacity, or the broker restarting) is waited for, not counted as a
@@ -42,6 +54,10 @@ NEEDS_CONNECT = "needs_connect"
 # no longer lists, so it fails at once (``TOOL_WITHDRAWN``) with words that name the server.
 WITHDRAWN = "withdrawnBy"
 TOOL_WITHDRAWN = "mcp_tool_withdrawn"
+
+# A granted toolset whose client its saved settings can never build (a site URL or sign-in field missing, an auth
+# type the client does not support): the host refuses the run with this code and words for the person, never a wait.
+TOOLSET_MISCONFIGURED = "toolset_misconfigured"
 
 
 def withdrawn_mark(server: str) -> dict[str, str]:
@@ -99,6 +115,11 @@ def count_capability_waits(events: Sequence[JournalEvent], claim: Claim, reason:
     )
 
 
+def capability_schedule(keys: Sequence[str]) -> tuple[float, ...]:
+    """The re-checks a loss of ``keys`` (``CapabilityLost``'s missing and changed) is given."""
+    return SKILL_RECHECK_S if keys and all(key.startswith(SKILL_PREFIX) for key in keys) else CAPABILITY_RECHECK_S
+
+
 def recheck_delay(waited: int, schedule: tuple[float, ...] = CAPABILITY_RECHECK_S) -> float | None:
     """Seconds until the next re-check, or ``None`` once the bound is spent."""
     return schedule[waited] if waited < len(schedule) else None
@@ -110,14 +131,17 @@ __all__ = [
     "CAPABILITY_WAIT",
     "NEEDS_CONNECT",
     "SANDBOX_RECHECK_S",
+    "SKILL_RECHECK_S",
     "SANDBOX_UNAVAILABLE",
     "SANDBOX_WAIT",
     "STORE_RECHECK_S",
     "STORE_UNAVAILABLE",
     "STORE_WAIT",
+    "TOOLSET_MISCONFIGURED",
     "TOOL_WITHDRAWN",
     "WITHDRAWN",
     "capability_changes",
+    "capability_schedule",
     "capability_waits",
     "count_capability_waits",
     "recheck_delay",

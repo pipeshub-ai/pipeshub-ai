@@ -1,7 +1,7 @@
 import { plainTerminalText } from './code-tasks';
 import { skillNames } from './utils/tool-display';
 import { copiedRepository, isOpenPullRequest, pullRequestActivity, pushActivity, type RepoActivity } from './repository-steps';
-import type { ChatArtifact, CodeTaskFile, MessagePart, SSEEngineProgressEvent, ToolStepAction, ToolStepFacts } from './types';
+import type { ChatArtifact, CodeTaskFile, MessagePart, PendingApproval, SSEEngineProgressEvent, ToolStepAction, ToolStepFacts } from './types';
 
 /**
  * A coder (engine) run's work as the answer's timeline shows it (CTL-4), read from its progress frames, live or
@@ -386,7 +386,8 @@ function stepPart(step: EngineStep, ctx: StepContext): MessagePart {
         parts: step.steps.map((nested) => stepPart(nested, ctx)),
       };
     default:
-      if (step.status !== 'running' && isOpenPullRequest(step.toolName)) {
+      // A held call whose end was only guessed stays a call, so its open ask still shows; a reported end is the PR row.
+      if (step.status !== 'running' && (step.ended || !step.interactionId) && isOpenPullRequest(step.toolName)) {
         const pr = pullRequestActivity(step.result, step.status === 'failed', copied?.repository ?? null);
         return repoRow(step.callId, pr, pr.action === 'prFailed' ? 'failed' : 'completed', run);
       }
@@ -404,9 +405,38 @@ function stepPart(step: EngineStep, ctx: StepContext): MessagePart {
         ...(step.step ? { step: step.step } : {}),
         ...(step.skills ? { skills: step.skills } : {}),
         ...(step.interactionId ? { interactionId: step.interactionId } : {}),
+        ...(step.ended ? {} : { endUnreported: true }),
         ...run,
       };
   }
+}
+
+/** An ask as the run's stream or timeline last told it: what the step it holds reads as. */
+export type HeldAsk = Pick<PendingApproval, 'interactionId'> & Partial<Pick<PendingApproval, 'childRunId'>> & { status: string };
+
+/**
+ * A call that waits on its ask reads as waiting on it, not running; a refused one as blocked (FUQUICK-FU-2). An
+ * engine's journal names the ask on its call but never says the call waits, so every view of engine steps folds the
+ * asks in here: the job's body, the reply's timeline, and the Activity panel (`engineRunTools`). A call whose end
+ * was only guessed (`settle`: the run ended, or a later call started while this one waits) is folded too; an end
+ * the engine reported is never overridden. An engine helper's calls are the run's own and are folded the same way.
+ */
+export function withHeldAsks(steps: MessagePart[], asks: ReadonlyArray<HeldAsk>): MessagePart[] {
+  // Interaction ids repeat across runs (UXINT-0): an ask a sub-agent raised belongs to its own run's steps, not these.
+  const own = asks.filter((ask) => !ask.childRunId);
+  if (own.length === 0) return steps;
+  const status = new Map(own.map((ask) => [ask.interactionId, ask.status] as const));
+  const fold = (rows: MessagePart[]): MessagePart[] =>
+    rows.map((step) => {
+      if (step.type === 'sub_agent' && step.engineHelper && step.parts) return { ...step, parts: fold(step.parts) };
+      if (step.type !== 'tool_call' || !step.interactionId) return step;
+      if (step.status !== 'running' && !(step.status === 'completed' && step.endUnreported)) return step;
+      const ask = status.get(step.interactionId);
+      if (ask === 'pending' || ask === 'sending') return { ...step, status: 'awaiting_approval' };
+      if (ask === 'denied') return { ...step, status: 'blocked' };
+      return step;
+    });
+  return fold(steps);
 }
 
 /** Rows with every engine helper's steps in its place instead of the helper: for views that list steps flat. */

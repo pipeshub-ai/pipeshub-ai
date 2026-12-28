@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { emulateTouchScreen, touchBox } from '../helpers/touch.helper';
 
 const SESSION_ID = 'conv-bgui7';
 const ASK = 'Post the Q3 numbers to #sales and check onyx.app for the pricing page';
@@ -75,6 +76,8 @@ async function mockBackend(page: Page, options: { owner?: boolean; grants?: type
     window.localStorage.setItem('jwt_refresh_token', access);
   }, [token]);
   await page.route('**/api/**', (route) => json(route, {}));
+  // No licence notice: the catch-all's `{}` is not a notice, and the page's banner reads `connectors` from it.
+  await page.route('**/api/v1/license/notice', (route) => json(route, { error: { message: 'Not found' } }, 404));
   await page.route('**/socket.io/**', (route) => route.abort());
   await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
     json(route, { featureFlags: {}, agentHarness: { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true } }),
@@ -135,6 +138,7 @@ const LOOKS = [
 
 async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
   await page.setViewportSize(l.viewport);
+  if (l.viewport.width < 500) await emulateTouchScreen(page);
   await page.emulateMedia({ colorScheme: l.dark ? 'dark' : 'light' });
   await page.addInitScript((d) => localStorage.setItem('pipeshub-theme-preference', d ? 'dark' : 'light'), l.dark);
 }
@@ -149,7 +153,7 @@ test.describe('Chat — Permissions in this chat (BGUI-7)', () => {
 
       const button = page.getByTestId('chat-grants-button');
       await expect(button).toHaveAccessibleName('Permissions in this chat');
-      if (phone) expect((await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      if (phone) expect((await touchBox(button)).height).toBeGreaterThanOrEqual(44);
       await button.click();
 
       const panel = page.getByTestId('chat-grants-panel');
@@ -159,7 +163,7 @@ test.describe('Chat — Permissions in this chat (BGUI-7)', () => {
       await expect(rows.nth(0)).toContainText('Allowed on Nov 8');
       await expect(rows.nth(1)).toContainText('onyx.app');
       const remove = panel.getByRole('button', { name: 'Remove Slack: Send message to #sales' });
-      if (phone) expect((await remove.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      if (phone) expect((await touchBox(remove)).height).toBeGreaterThanOrEqual(44);
       expect(await axeViolations(page, ['[data-testid="chat-grants-panel"]', '[data-testid="chat-grants-button"]'])).toEqual([]);
       await shoot(page, `01-list-${l.name}`);
 

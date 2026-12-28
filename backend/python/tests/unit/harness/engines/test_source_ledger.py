@@ -36,7 +36,6 @@ from harness_core.testing.contracts.source_ledger import (
 from tests.unit.services.artifact_registry.test_viewer_access import (
     VIEWER,
     Graph,
-    KnownProvenance,
 )
 
 if TYPE_CHECKING:
@@ -209,12 +208,13 @@ async def test_ea4_the_engines_files_show_to_a_viewer_who_can_read_every_source(
     graph = Graph()
     graph.records["rec-1"] = graph.records["kb-open"]
     graph.acl.add(("u-viewer", "rec-1"))
-    access = ArtifactViewerAccess(graph, KnownProvenance({"art-1": readable.source_records(ENGINE)}))
+    graph.sources = {"art-1": readable.source_records(ENGINE)}
+    access = ArtifactViewerAccess(graph)
     assert await access.decide(VIEWER, ["art-1"]) == {"art-1": "readable"}
 
     def kb_closed(w: PipesHubLedgerWorld, s: Stream) -> None:
         answered(s, EARLIER, {"complete": True, "sources": [{"kind": "indexed", "recordId": "kb-closed"}]})
 
     hidden, _ = _session(kb_closed)
-    access = ArtifactViewerAccess(Graph(), KnownProvenance({"art-1": hidden.source_records(ENGINE)}))
+    access = ArtifactViewerAccess(Graph({"art-1": hidden.source_records(ENGINE)}))
     assert await access.decide(VIEWER, ["art-1"]) == {"art-1": "denied"}

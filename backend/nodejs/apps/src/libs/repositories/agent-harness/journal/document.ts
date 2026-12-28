@@ -28,4 +28,6 @@ export interface SessionEventDocument {
   erased?: boolean;
   /** E7: how many bytes of sealed content the tombstone replaced. */
   contentBytes?: number;
+  /** Moves when a redaction rewrote this event or an earlier one of its run (`JournalEvent.rev`). */
+  rev?: number;
 }

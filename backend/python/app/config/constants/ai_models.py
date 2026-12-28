@@ -81,6 +81,11 @@ REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS = 60.0
 # after its caller has given up, while a fresh attempt answers at once.
 QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS = 15.0
 
+# How long a search query's embedding keeps retrying a provider 429 (time slept, bounded by the request's deadline).
+# An indexing run can hold the same provider key at its quota; its pace yields to the query's 429 (see
+# query_embed_rate), and a few seconds of backoff was not enough to see the window reopen.
+QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS = 20.0
+
 # For a local model (the embedding server, or a provider on an internal address), one deadline over all
 # attempts to embed a search query. It may be loading on first use or after an idle unload, so no single
 # attempt is cut short; but without a deadline a server that accepts the connection and never answers

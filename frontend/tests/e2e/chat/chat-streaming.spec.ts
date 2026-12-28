@@ -22,6 +22,7 @@
 
 import { test, expect } from '../fixtures/base.fixture';
 import {
+  answerText,
   buildAguiConversation,
   buildAguiSseBody,
   buildAguiErrorSseBody,
@@ -515,7 +516,10 @@ test.describe('Chat — stop streaming (assistant)', () => {
     await page.waitForSelector('[data-testid="chat-composer"]', { timeout: 15_000 });
   });
 
-  test('stop posts a cancel request with the runId, preserves the partial answer, and shows the Stopped marker', async ({ page }) => {
+  for (const { when, partial, shownWhileRunning } of [
+    { when: 'preserves the partial answer', partial: answerText('Partial answer before stop…'), shownWhileRunning: true },
+    { when: 'shows a short one that was held back while it ran', partial: 'Partial answer before stop…', shownWhileRunning: false },
+  ]) test(`stop posts a cancel request with the runId, ${when}, and shows the Stopped marker`, async ({ page }) => {
     let cancelBody: { runId?: string } | null = null;
 
     await mockConversationDetail(
@@ -531,7 +535,7 @@ test.describe('Chat — stop streaming (assistant)', () => {
     await serveOpenSseStream(
       page,
       '/api/v1/conversations/stream',
-      buildAguiPartialSseBody('conv-stop-001', 'Partial answer before stop…'),
+      buildAguiPartialSseBody('conv-stop-001', partial),
     );
 
     await page.route('**/api/v1/conversations/conv-stop-001/cancel', (route) => {
@@ -548,7 +552,8 @@ test.describe('Chat — stop streaming (assistant)', () => {
 
     const stopBtn = page.locator('[data-testid="chat-stop-button"]');
     await expect(stopBtn).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator('text=Partial answer before stop').first()).toBeVisible({ timeout: 10_000 });
+    if (shownWhileRunning) await expect(page.locator('text=Partial answer before stop').first()).toBeVisible({ timeout: 10_000 });
+    else await expect(page.locator('text=Partial answer before stop')).toHaveCount(0);
     await stopBtn.click();
 
     // Cooperative POST fires immediately — before the hard-abort fallback.
@@ -758,7 +763,7 @@ test.describe('Chat — stop streaming (assistant)', () => {
     await serveOpenSseStream(
       page,
       new RegExp(`^/api/v1/conversations/${convId}/message/[^/]+/regenerate$`),
-      buildAguiPartialSseBody(convId, 'Regenerated partial answer…'),
+      buildAguiPartialSseBody(convId, answerText('Regenerated partial answer…')),
     );
     await page.route(`**/api/v1/conversations/${convId}/cancel`, (route) => {
       if (route.request().method() !== 'POST') return route.continue();
@@ -770,10 +775,9 @@ test.describe('Chat — stop streaming (assistant)', () => {
       });
     });
 
-    const regenBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'refresh' }) })
-      .first();
+    // Regenerate is behind the answer's ⋯.
+    await page.getByTestId('answer-more').last().click();
+    const regenBtn = page.getByRole('menuitem', { name: 'Regenerate', exact: true });
     await expect(regenBtn).toBeVisible({ timeout: 8_000 });
     // One click regenerates: a reply without a question card is asked again at once, with no confirm in the composer.
     await regenBtn.click();
@@ -902,7 +906,7 @@ test.describe('Chat — stop streaming (agent chat)', () => {
     await serveOpenSseStream(
       page,
       `/api/v1/agents/${AGENT_ID}/conversations/stream`,
-      buildAguiPartialSseBody(convId, 'Agent partial answer before stop…'),
+      buildAguiPartialSseBody(convId, answerText('Agent partial answer before stop…')),
     );
     await page.route(`**/api/v1/agents/${AGENT_ID}/conversations/${convId}/cancel`, (route) => {
       if (route.request().method() !== 'POST') return route.continue();

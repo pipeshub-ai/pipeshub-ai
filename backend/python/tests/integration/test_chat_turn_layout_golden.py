@@ -28,11 +28,15 @@ from tests.integration.test_chat_stream_agent_loop_e2e import (  # noqa: F401  (
     _mock_retrieval_service,
 )
 from tests.support.chat_turn_fixtures import answer_citing, fake_prefetch, stable
+from tests.support.edition_defaults import (
+    edition_chat_driver,  # noqa: F401 - a fixture, used by name
+    golden_snapshot,
+)
 from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
-pytestmark = pytest.mark.usefixtures("loop_caller_verified")
+pytestmark = pytest.mark.usefixtures("loop_caller_verified", "edition_chat_driver")
 
-_SNAPSHOT = Path(__file__).parent / "golden" / "chat_turn_layout_cloud.json"
+_SNAPSHOT = golden_snapshot(Path(__file__).parent / "golden" / "chat_turn_layout_cloud.json")
 _TIME = {"currentTime": "2026-12-04T10:00:00+00:00", "timezone": "UTC"}
 _Q1 = "How often do snapshots run?"
 _A1 = answer_citing("vr-backup", 3, "Every 14 days at 03:00 UTC.")
@@ -133,6 +137,8 @@ def _no_mode_anywhere(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
     monkeypatch.delenv("PIPESHUB_PRIVATE_AI_MODES", raising=False)
     monkeypatch.delenv("SANDBOX_MODE", raising=False)
+    for name in ("PIPESHUB_PRIVATE_EXTENT_JUDGES", "PIPESHUB_PRIVATE_EXTENT_SHADOW", "PIPESHUB_PRIVATE_EXTENT_AB"):
+        monkeypatch.delenv(name, raising=False)
     # The toolset catalogue is filled by whichever connector modules earlier tests imported: an empty one makes the
     # tool list the same whatever ran before (the snapshot was taken with it empty).
     from app.agents.registry.toolset_registry import ToolsetRegistry

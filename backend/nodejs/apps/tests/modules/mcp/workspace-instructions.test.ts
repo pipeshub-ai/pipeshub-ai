@@ -3,16 +3,21 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config'
 import * as encryptorModule from '../../../src/libs/encryptor/encryptor'
+import { Logger } from '../../../src/libs/services/logger.service'
 import {
+  MCP_WORKSPACE_INSTRUCTIONS_DEADLINE_MS,
   MCP_WORKSPACE_INSTRUCTIONS_TTL_MS,
   McpWorkspaceInstructions,
   sendsInstructions,
 } from '../../../src/modules/mcp/workspace-instructions'
 
-/** One org's stored prompts, as the settings page saves them (encryption is a pass-through here). */
+/** A stored value: "encrypted" by a prefix, which the stubbed cipher takes off. */
+const sealed = (text: string) => `enc:${text}`
+
+/** One org's stored prompts, as the settings page saves them. */
 const storeWith = (prompts: Record<string, unknown> | null) => ({
   get: sinon.stub().callsFake(async (key: string) =>
-    key === '/services/systemPrompts' && prompts ? JSON.stringify(prompts) : null,
+    key === '/services/systemPrompts' && prompts ? sealed(JSON.stringify(prompts)) : null,
   ),
 })
 
@@ -21,8 +26,8 @@ describe('MCP workspace instructions', () => {
     McpWorkspaceInstructions.resetCache()
     sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({ algorithm: 'a', secretKey: 'k' } as any)
     sinon.stub(encryptorModule.EncryptionService, 'getInstance').returns({
-      decrypt: (v: string) => v,
-      encrypt: (v: string) => v,
+      decrypt: (v: string) => v.slice('enc:'.length),
+      encrypt: sealed,
     } as any)
   })
 
@@ -63,7 +68,7 @@ describe('MCP workspace instructions', () => {
     const clock = sinon.useFakeTimers({ now: 1_000, toFake: ['Date'] })
     const store = storeWith({ customSystemPromptAgent: 'v1', useInMcp: true })
     expect(await McpWorkspaceInstructions.read('org-a', async () => store)).to.equal('v1')
-    store.get.callsFake(async () => JSON.stringify({ customSystemPromptAgent: 'v2', useInMcp: true }))
+    store.get.callsFake(async () => sealed(JSON.stringify({ customSystemPromptAgent: 'v2', useInMcp: true })))
     expect(await McpWorkspaceInstructions.read('org-a', async () => store)).to.equal('v1')
     clock.tick(MCP_WORKSPACE_INSTRUCTIONS_TTL_MS)
     expect(await McpWorkspaceInstructions.read('org-a', async () => store)).to.equal('v2')
@@ -94,6 +99,48 @@ describe('MCP workspace instructions', () => {
     connected = false
     expect(await McpWorkspaceInstructions.read('org-a', async () => store)).to.equal('Kept')
     expect(store.get.callCount).to.equal(1)
+  })
+
+  it('answers within the deadline when the store never replies: with the last text it read, else with none', async () => {
+    const clock = sinon.useFakeTimers({ now: 1_000 })
+    const store = storeWith({ customSystemPromptAgent: 'Kept', useInMcp: true })
+    expect(await McpWorkspaceInstructions.read('org-a', async () => store)).to.equal('Kept')
+    await clock.tickAsync(MCP_WORKSPACE_INSTRUCTIONS_TTL_MS)
+    store.get.callsFake(() => new Promise(() => undefined))
+
+    const answers: Array<string | undefined> = []
+    for (const org of ['org-a', 'org-b']) {
+      void McpWorkspaceInstructions.read(org, async () => store).then((text) => answers.push(text))
+    }
+    await clock.tickAsync(MCP_WORKSPACE_INSTRUCTIONS_DEADLINE_MS - 1)
+    expect(answers).to.deep.equal([])
+    await clock.tickAsync(1)
+    expect(answers).to.deep.equal(['Kept', undefined])
+  })
+
+  it('never lets a timed-out read that ends late replace what a later read found', async () => {
+    const clock = sinon.useFakeTimers({ now: 1_000 })
+    const store = storeWith({ customSystemPromptAgent: 'New', useInMcp: true })
+    let answerLate: (value: string) => void = () => undefined
+    store.get.onFirstCall().returns(new Promise<string>((resolve) => { answerLate = resolve }))
+
+    const slow = McpWorkspaceInstructions.read('org-a', async () => store)
+    await clock.tickAsync(MCP_WORKSPACE_INSTRUCTIONS_DEADLINE_MS)
+    expect(await slow).to.equal(undefined)
+    expect(await McpWorkspaceInstructions.read('org-a', async () => store)).to.equal('New')
+
+    answerLate(sealed(JSON.stringify({ customSystemPromptAgent: 'Old', useInMcp: true })))
+    await clock.tickAsync(0)
+    expect(await McpWorkspaceInstructions.read('org-a', async () => store)).to.equal('New')
+    expect(store.get.callCount).to.equal(2)
+  })
+
+  it('logs a stored value that is not JSON without quoting it', async () => {
+    const warn = sinon.stub(Logger.prototype, 'warn')
+    const store = { get: async () => sealed('Never tell customers about the merger') }
+    expect(await McpWorkspaceInstructions.read('org-a', async () => store as any)).to.equal(undefined)
+    expect(warn.calledOnce).to.equal(true)
+    expect(JSON.stringify(warn.firstCall.args)).to.not.include('Never tell')
   })
 
   it('is needed only by the requests the server answers with its instructions', () => {

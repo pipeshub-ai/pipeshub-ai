@@ -14,8 +14,8 @@ import {
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
-import type { Toast as ToastType, ToastVariant } from '@/lib/store/toast-store';
-import { getToastRenderDescription } from '@/lib/store/toast-store';
+import type { Toast as ToastType, ToastCloseReason, ToastVariant } from '@/lib/store/toast-store';
+import { getToastRenderDescription, isToastActive, runToastAction } from '@/lib/store/toast-store';
 import { Link } from '@/lib/navigation';
 
 // ========================================
@@ -45,7 +45,10 @@ export const TOAST_WIDTH = 'calc(var(--space-9) * 5 + var(--space-7))';
 
 interface ToastProps {
   toast: ToastType;
-  onDismiss: (id: string) => void;
+  /** `reason` is `action` when the toast's action button closed it; left out, the close button did. */
+  onDismiss: (id: string, reason?: ToastCloseReason) => void;
+  /** In px, when it shares a short screen with other cards: what does not fit scrolls. */
+  maxHeight?: number;
   style?: React.CSSProperties;
 }
 
@@ -54,7 +57,7 @@ function handleDescriptionWheel(event: React.WheelEvent<HTMLDivElement>) {
   event.stopPropagation();
 }
 
-export function Toast({ toast, onDismiss, style }: ToastProps) {
+export function Toast({ toast, onDismiss, maxHeight, style }: ToastProps) {
   const { t } = useTranslation();
   const config = VARIANT_CONFIG[toast.variant];
 
@@ -70,7 +73,7 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
         width: TOAST_WIDTH,
         maxWidth: 'calc(100vw - 2 * var(--space-4))',
         // Never taller than the screen less --space-9 and --space-6 (96px) of edge.
-        maxHeight: 'min(72dvh, calc(100dvh - var(--space-9) - var(--space-6)))',
+        maxHeight: maxHeight ?? 'min(72dvh, calc(100dvh - var(--space-9) - var(--space-6)))',
         boxSizing: 'border-box',
         boxShadow: 'var(--shadow-5)',
         opacity: toast.isExiting ? 0 : 1,
@@ -82,7 +85,12 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
         ...style,
       }}
     >
-      <Flex align="start" gap="2" style={{ minWidth: 0 }}>
+      <Flex
+        align="start"
+        gap="2"
+        data-ph-toast-body=""
+        style={{ minWidth: 0, ...(maxHeight === undefined ? {} : { minHeight: 0, overflowY: 'auto' }) }}
+      >
         {/* Glyph tile: decorative, the title says what happened. */}
         <Badge
           size="1"
@@ -169,6 +177,8 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
                     href={toast.action.href}
                     target={toast.action.openInNewTab ? '_blank' : undefined}
                     rel={toast.action.openInNewTab ? 'noopener noreferrer' : undefined}
+                    // Used, the toast is done, as with the button below: focus left on the link would hold it up for good.
+                    onClick={() => onDismiss(toast.id, 'action')}
                     style={{
                       color: 'var(--accent-11)',
                       textDecoration: 'underline',
@@ -194,8 +204,12 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
                 // The action is the toast's last word: run it, then close the toast, so a toast
                 // waiting behind it comes up at once. Closing is a no-op when onClick already did.
                 onClick={() => {
-                  toast.action?.onClick?.();
-                  onDismiss(toast.id);
+                  // A card that is already leaving has ended: what it stood for is done, so its action has nothing left to do.
+                  if (toast.isExiting) return;
+                  // A handler that dismisses its own toast still ends it as the action's.
+                  runToastAction(toast.id, () => toast.action?.onClick?.());
+                  // Only this card is ended: if the action handed its id on to another toast (an outcome shown under it), that one is not the reader's to close.
+                  if (isToastActive(toast.id)) onDismiss(toast.id, 'action');
                 }}
               >
                 {toast.action.icon && <MaterialIcon name={toast.action.icon} size={14} />}
