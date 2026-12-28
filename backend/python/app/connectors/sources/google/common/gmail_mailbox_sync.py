@@ -37,6 +37,7 @@ from app.connectors.sources.google.common.gmail_history_changes import (
 )
 from app.models.entities import Record
 from app.models.permission import Permission
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -194,7 +195,7 @@ class GmailMailboxSync:
         try:
             await self._incremental(state)
         except HistoryExpired:
-            self.logger.info(f"Gmail history for {self.mailbox} has expired; reading the mailbox again in full")
+            self.logger.info("Gmail history of a mailbox has expired; reading the mailbox again in full")
             state.update({"fullSyncHistoryId": None, "fullSyncPageToken": None, "fullSyncReconcile": True})
             await self._save(state)
             await self._full(state)
@@ -220,7 +221,7 @@ class GmailMailboxSync:
             except Exception as error:
                 if saved_token and page_token == saved_token and classify(error) is GmailFailure.OTHER:
                     # The page token an earlier sync saved is no longer accepted: list once more from the start.
-                    self.logger.info(f"Gmail did not accept the saved page token for {self.mailbox}; restarting")
+                    self.logger.info("Gmail did not accept the saved page token of a mailbox; restarting")
                     page_token, saved_token, listed_from_start, seen, failed_threads = (
                         None, None, True, set(), set())
                     continue
@@ -256,8 +257,8 @@ class GmailMailboxSync:
             if classify(error) is GmailFailure.NOT_FOUND:
                 return True
             self.health.record(self.mailbox, error, f"thread {thread_id}")
-            self.logger.warning(f"Could not read Gmail thread {thread_id} of {self.mailbox}; it will be read again "
-                                f"on the next sync: {error}")
+            self.logger.warning(f"Could not read Gmail thread {thread_id}; it will be read again "
+                                f"on the next sync: {error_text(error)}")
             return False
         self.stats["threads"] += 1
         previous: str | None = None
@@ -372,8 +373,8 @@ class GmailMailboxSync:
                     await self._remove_message(change.message_id)
                     return True
                 self.health.record(self.mailbox, error, f"message {change.message_id}")
-                self.logger.warning(f"Could not read Gmail message {change.message_id} of {self.mailbox}; it will "
-                                    f"be read again on the next sync: {error}")
+                self.logger.warning(f"Could not read Gmail message {change.message_id}; it will "
+                                    f"be read again on the next sync: {error_text(error)}")
                 return False
             labels = tuple(message.get("labelIds") or [])
         if set(labels) & OUT_OF_SCOPE_LABELS:

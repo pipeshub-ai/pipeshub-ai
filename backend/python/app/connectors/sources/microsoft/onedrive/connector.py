@@ -1827,7 +1827,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 try:
                     onedrive_status = await self._user_has_onedrive(user.source_user_id)
                 except Exception as e:
-                    log_skipped_part(self.logger, e, f"❌ Error checking OneDrive for user {user.email}, skipping: {e}")
+                    log_skipped_part(self.logger, e, f"❌ Error checking OneDrive for user {user.source_user_id}, skipping: {e}")
                     failed_users.append((user.email, OneDriveUserStatus.UNKNOWN_ERROR))
                     note_unread_parts()
                     self._unsynced_drive_owners.add(user.source_user_id)

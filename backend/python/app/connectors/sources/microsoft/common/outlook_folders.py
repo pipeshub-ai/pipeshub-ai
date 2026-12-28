@@ -604,7 +604,7 @@ class OutlookFolderInventoryMixin:
         holds the folders that may still exist, the stored ones keep their stored subtree.
         """
         if not self._folder_listing_complete:
-            self.logger.warning(f"The folder listing of {user.email} was not complete; no folder is removed this run")
+            self.logger.warning(f"The folder listing of user {user.source_user_id} was not complete; no folder is removed this run")
             self._full_sync_incomplete = True
             return
         key = generate_record_sync_point_key(
@@ -624,7 +624,7 @@ class OutlookFolderInventoryMixin:
                 candidates = await self._folders_listed_before_upgrade(user, listed or [])
             except Exception as e:
                 # The inventory is not saved, so the next run looks again.
-                self.logger.warning(f"Could not check {user.email} for folders synced before the upgrade: {e}")
+                self.logger.warning(f"Could not check user {user.source_user_id} for folders synced before the upgrade: {e}")
                 return
             for folder_id in candidates - current_folder_ids:
                 if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, folder_id):
@@ -643,7 +643,7 @@ class OutlookFolderInventoryMixin:
                 kept = set(self._folders_maybe_present)
         if kept:
             # Their mail was not read this run, so a full sync did not see it.
-            self.logger.warning(f"Keeping folders {sorted(kept)} of {user.email}: Graph did not return them this run")
+            self.logger.warning(f"Keeping folders {sorted(kept)} of user {user.source_user_id}: Graph did not return them this run")
             self._full_sync_incomplete = True
         failed: set[str] = set()
         for folder_id in gone:

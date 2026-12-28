@@ -184,7 +184,7 @@ from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import error_text, log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
@@ -2334,7 +2334,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     display_name = user.get("displayName") or email
                     return (user_key, email, display_name)
                 except Exception as e:
-                    self.logger.debug(f"⚠️ Reverse lookup failed for {email}: {e}")
+                    self.logger.debug(f"⚠️ Reverse lookup of an address failed: {error_text(e)}")
                     failed_lookups.append(email)
                     return None
 

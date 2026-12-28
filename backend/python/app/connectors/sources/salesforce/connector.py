@@ -5108,12 +5108,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 email_to_contact_ids[p.email.lower()].append(
                     dup_contact_edge.get("externalId") if dup_contact_edge else None
                 )
-            for dup_email, dup_contact_ids in email_to_contact_ids.items():
+            for dup_contact_ids in email_to_contact_ids.values():
                 if len(dup_contact_ids) > 1:
                     self.logger.warning(
-                        "Multiple Salesforce Contacts %s share email %r. If only some of them "
+                        "Multiple Salesforce Contacts %s share an email. If only some of them "
                         "changed, their CONTACT/MEMBER_OF edges may be dropped this sync.",
-                        dup_contact_ids, dup_email,
+                        dup_contact_ids,
                     )
 
             async def write_contacts(

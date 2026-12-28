@@ -935,8 +935,7 @@ class KnowledgeBaseService:
                     return {"success": False, "code": 409, "reason": REPLACED_KB_EXISTS_REASON}
 
             requester_key = user.get('id') or user.get('_key')
-            user_name = user.get('fullName') or f"{user.get('firstName', '')} {user.get('lastName', '')}".strip() or 'Unknown'
-            self.logger.info(f"✅ Found user: {user_name} (key: {requester_key})")
+            self.logger.info(f"✅ Found user (key: {requester_key})")
 
             created_by = user_id
             owner_key = requester_key
