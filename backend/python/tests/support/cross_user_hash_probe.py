@@ -29,6 +29,9 @@ def latency(vrid: str) -> float:
 
 
 class _Reader:
+    async def for_batch(self) -> _Reader:
+        return self
+
     async def lookup_many(self, vrids: list) -> dict:
         return {}
 

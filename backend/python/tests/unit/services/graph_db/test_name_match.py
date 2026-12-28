@@ -6,6 +6,8 @@ tests/integration/graph_permissions/test_kh_name_search_first.py.
 
 from __future__ import annotations
 
+import pytest
+
 from app.services.graph_db.common.name_match import (
     aql_name_key,
     cypher_name_key,
@@ -46,10 +48,18 @@ def test_both_stores_read_the_switch_from_the_bind_value() -> None:
     assert "LIKE" not in cypher.upper() and "LIKE" not in aql.upper()
 
 
-def _ilike_ascii(pattern: str, text: str) -> bool:
-    """PostgreSQL's ILIKE in the narrowest locale (C: only ASCII letters fold), for a pattern of "%" and letters and digits."""
+_ASCII = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+# lower() of a PostgreSQL locale, by whether it reads the capitals of i and k as Python does (``kgl.NAME_FOLDS``)
+LOWER = {
+    False: {"C": lambda t: t.translate(_ASCII), "turkish": lambda t: "".join({"I": "\u0131", "\u0130": "i"}.get(c, c.lower()) for c in t)},
+    True: {"libc": lambda t: "".join("i" if c == "\u0130" else c.lower() for c in t), "icu": str.lower},
+}
+
+
+def _ilike(pattern: str, lowered: str) -> bool:
+    """PostgreSQL's ILIKE on a text its locale lowered, for a pattern of "%" and lower-case letters and digits."""
     import re
-    return re.fullmatch(".*".join(re.escape(p) for p in pattern.split("%")), text.translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")), re.S) is not None
+    return re.fullmatch(".*".join(re.escape(p) for p in pattern.split("%")), lowered, re.S) is not None
 
 
 def _kept(query: str, name: str) -> bool:
@@ -65,10 +75,12 @@ def test_a_query_with_an_ending_is_also_a_files_whole_name() -> None:
         assert "kh_ext" not in name_query_params(no_ending), no_ending
 
 
-def test_the_name_pattern_finds_every_name_the_listing_search_keeps() -> None:
+@pytest.mark.parametrize("folds", [False, True], ids=["without_i_and_k", "every_letter"])
+def test_the_name_pattern_finds_every_name_the_listing_search_keeps(folds: bool) -> None:
     """graph.records_by_name finds a name search's candidates by ``name_pattern`` (ILIKE on the node's names); the listing then keeps those whose key holds the
     query's. The pattern must match each kept name in any PostgreSQL locale, or a search would lose rows: names and queries of capitals of other scripts that
-    lowercase to ASCII letters, sigmas, separators, LIKE's own wildcards and accents, and random ones drawn from them."""
+    lowercase to ASCII letters, sigmas, separators, LIKE's own wildcards and accents, and random ones drawn from them. Where the database reads the capitals of
+    i and k as Python does (``folds``) the pattern holds those two as well."""
     import random
 
     from app.services.graph_db.postgres.kg.listing import name_pattern
@@ -82,16 +94,23 @@ def test_the_name_pattern_finds_every_name_the_listing_search_keeps() -> None:
     queries += [n[i:i + rng.randint(1, 8)] for n in rng.sample(names, 500) for i in [rng.randrange(len(n))]]
     used = kept = 0
     for q in queries:
-        pattern = name_pattern(q)
+        pattern = name_pattern(q, folds=folds)
         if pattern is None:
             continue
         used += 1
-        assert all(c in "%0123456789abcdefghjlmnopqrstuvwxyz" for c in pattern) and len(pattern) >= 5, pattern      # the function's own argument check
+        assert all(c in "%0123456789abcdefghjlmnopqrstuvwxyz" + "ik" * folds for c in pattern) and len(pattern) >= 5, pattern      # the function's own argument check
         for name in names:
             if _kept(q, name):
                 kept += 1
-                assert _ilike_ascii(pattern, name), (q, name, pattern)
+                for locale, lower in LOWER[folds].items():
+                    assert _ilike(pattern, lower(name)), (locale, q, name, pattern)
     assert used >= 50 and kept >= 80, (used, kept)
+
+
+def test_the_name_pattern_cuts_a_search_to_the_pieces_the_index_can_look_up() -> None:
+    from app.services.graph_db.postgres.kg.listing import name_pattern
     assert name_pattern("rep") == "%rep%" and name_pattern("item-1234.handle") == "%tem%1234%handle%" and name_pattern("50%_off") == "%50%off%"
     assert name_pattern("re po") is None and name_pattern("νομος") is None and name_pattern("kik") is None and name_pattern("%") is None
     assert name_pattern("") is None and name_pattern(None) is None and name_pattern("x" * 1999) is None      # longer than the function takes
+    assert name_pattern("ticket", folds=True) == "%ticket%" and name_pattern("Risk-File.kik", folds=True) == "%risk%file%kik%"
+    assert name_pattern("ai", folds=True) is None and name_pattern("\u0130s", folds=True) is None and name_pattern("νομος", folds=True) is None

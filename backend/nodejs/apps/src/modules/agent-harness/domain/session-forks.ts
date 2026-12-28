@@ -13,7 +13,11 @@ import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
-import { allItRead, filesBehindEarlier } from './sources-read';
+import {
+  allItRead,
+  filesBehindEarlier,
+  parseSourcesRead,
+} from './sources-read';
 import type { StoredAnswer } from './started-actions';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
 import { PART_AUTHOR_FIELD, saysNobody } from './memory-parts';
@@ -233,11 +237,20 @@ function withFilesBehind(
   const recordIds = withEarlier
     ? withEarlierFiles(message, allItRead(message.fields.sourcesRead))
     : undefined;
+  const files = new Set(withEarlierFiles(message, []));
+  const counted = parseSourcesRead(fields.sourcesRead)?.counted;
   return recordIds === undefined || message.earlier === undefined
     ? fields
     : {
         ...fields,
-        sourcesRead: { ...(fields.sourcesRead as object), recordIds },
+        sourcesRead: {
+          ...(fields.sourcesRead as object),
+          recordIds,
+          // A file of theirs was read, whatever a count holds too.
+          ...(counted !== undefined && {
+            counted: counted.filter((id) => !files.has(id)),
+          }),
+        },
       };
 }
 

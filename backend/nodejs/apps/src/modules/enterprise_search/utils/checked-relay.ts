@@ -26,6 +26,8 @@ const isPlain = (value: unknown): value is Json =>
 interface CitingFrame {
   runId: unknown;
   citations: unknown[];
+  /** It leaves out its citations: they are those of the copy before it. */
+  repeats: boolean;
   /** The closing state of an answer: no word of it comes after. */
   last: boolean;
   /** `confirmed`: every source the run read is known and open to the asker now. */
@@ -46,24 +48,40 @@ function logLeftOut(error: unknown): void {
   });
 }
 
-/** `frame` read as one that names sources; undefined for any other. Throws when it names some and can't be read. */
-function citing(frame: string): CitingFrame | undefined {
+/**
+ * `frame` read as one that names sources; undefined for any other. Throws when it names some and can't be read. A
+ * numbered copy of the answer without citations names `before`, the last ones: the AI backend sends only changes.
+ */
+function citing(
+  frame: string,
+  before: readonly unknown[],
+): CitingFrame | undefined {
   const [head = '', ...rest] = frame.split('\ndata: ');
   const type = head.replace('event: ', '');
-  const isDelta = type === 'STATE_DELTA' && frame.includes('"/citations"');
+  const names = type === 'STATE_DELTA' && frame.includes('"/citations"');
+  const repeats =
+    type === 'STATE_DELTA' &&
+    !names &&
+    before.length > 0 &&
+    frame.includes('"/normalizedAnswer"');
+  const isDelta = names || repeats;
   if (!isDelta && type !== 'STATE_SNAPSHOT') return undefined;
   // The relay wrote it: one line of JSON.
   const body = JSON.parse(rest.join('\ndata: ')) as Json;
   const written = (next: Json): string =>
     `${head}\ndata: ${JSON.stringify(next)}\n\n`;
   if (isDelta) {
-    const ops = body.delta as Json[];
+    const sent = body.delta as Json[];
+    const ops: Json[] = repeats
+      ? [{ op: 'replace', path: '/citations', value: before }, ...sent]
+      : sent;
     const lists = ops.flatMap((op) =>
       op.path === '/citations' ? listOf(op.value) : [],
     );
     return {
       runId: body.runId,
       citations: lists,
+      repeats,
       last: false,
       text: (records) =>
         written({
@@ -81,6 +99,7 @@ function citing(frame: string): CitingFrame | undefined {
   return {
     runId: body.runId,
     citations: listOf(snapshot.citations),
+    repeats: false,
     last: true,
     text: (records, confirmed) => {
       const { parts: _parts, ...bare } = snapshot;
@@ -149,6 +168,10 @@ export class CheckedRelay {
   private hold: Promise<void> | undefined;
   /** The last frame's sources the browser has, as they came. */
   private cited?: { runId: unknown; citations: unknown[] };
+  /** The citations the AI backend named last. */
+  private named: readonly unknown[] = [];
+  /** Which of them the last frame written showed; undefined when none was. */
+  private shownOf: string | undefined;
 
   constructor(
     private readonly write: (text: string) => void,
@@ -238,7 +261,7 @@ export class CheckedRelay {
           this.write(frame);
           continue;
         }
-        const cited = citing(frame);
+        const cited = citing(frame, this.named);
         if (!WORDLESS.test(frame) && cited?.last !== true) {
           brought = false;
           const wait = sources.ready(!PROGRESS.test(frame));
@@ -262,6 +285,7 @@ export class CheckedRelay {
         }
         this.pass(plain);
         plain = '';
+        this.named = cited.citations;
         const read = cited.last ? parseSourcesRead(said.read) : undefined;
         const named = [
           ...cited.citations,
@@ -276,10 +300,12 @@ export class CheckedRelay {
         );
         this.put(
           () => {
-            const text = cited.text(
-              this.records,
-              read?.complete === true && sources.confirmed(),
-            );
+            const text = cited.last
+              ? cited.text(
+                  this.records,
+                  read?.complete === true && sources.confirmed(),
+                )
+              : this.copy(frame, cited);
             if (!sources.lost) this.cited = cited;
             return text;
           },
@@ -329,6 +355,17 @@ export class CheckedRelay {
   written(): Promise<void> {
     this.sources?.end();
     return this.tail;
+  }
+
+  /** A numbered copy with its sources; one that repeats them goes as it came while the same ones are open. */
+  private copy(frame: string, cited: CitingFrame): string {
+    if (!cited.repeats) this.shownOf = undefined;
+    const shown = this.records.citations(cited.citations) as unknown[];
+    const shownOf = shown.map((c, i) => c === cited.citations[i]).join();
+    if (shownOf === this.shownOf) return frame;
+    const text = cited.text(this.records, false);
+    this.shownOf = shownOf;
+    return text;
   }
 
   private pass(text: string): void {

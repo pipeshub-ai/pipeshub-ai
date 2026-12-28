@@ -204,6 +204,7 @@ from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     PENDING_VIRTUAL_RECORD_ID,
     RecordVisibility,
+    in_connector_trash,
     is_live_record,
 )
 from app.services.graph_db.common.utils import (
@@ -569,7 +570,7 @@ class _BatchLookups:
     # Any other write, except the record upserts that name what they store, forgets every such miss.
     _KEEP_MISSES_ACROSS = frozenset({
         "batch_create_edges", "create_edges_if_absent", "create_inherit_permissions_relation_record",
-        "create_record_relation", "delete_edges_to", "link_record_to_group", "replace_edges_to",
+        "create_record_relation", "delete_access_edges_of_missing_records", "delete_edges_to", "link_record_to_group", "replace_edges_to",
         "replace_record_entity_relations", "upsert_person_by_email", "upsert_person_by_source_key",
     })
 
@@ -597,6 +598,8 @@ class _BatchLookups:
         # Records this batch read as not stored, by (connector, external id) and by key, until a write may store them.
         self._missing_external: set[tuple[str, str]] = set()
         self._missing_keys: set[str] = set()
+        # Those whose access edges were removed when they were read as missing: they are not cleared a second time.
+        self.cleared_keys: set[str] = set()
 
     @classmethod
     async def prefetched(cls, store: TransactionStore, records: list[Record]) -> "_BatchLookups":
@@ -625,7 +628,12 @@ class _BatchLookups:
             )
             if isinstance(stored, list):
                 present = {str(d.get("_key")) for d in stored if isinstance(d, dict)}
-                self._missing_keys.update(keys - present)
+                missing = keys - present
+                self._missing_keys.update(missing)
+                if missing:
+                    # First, before anything of the slice is written: what its records get now stays.
+                    await self._store.delete_access_edges_of_missing_records(sorted(missing))
+                    self.cleared_keys |= missing
 
     def _stored_now(self, name: str, args: tuple, kwargs: dict) -> None:
         """A write is about to run: forget the misses it may turn into records."""
@@ -3292,6 +3300,10 @@ class DataSourceEntitiesProcessor:
     async def _handle_new_record(self, record: Record, tx_store: TransactionStore) -> None:
         self.logger.debug("Upserting new record: %s", record.record_name)
         prepare_record_links(record, None, reads_links=isinstance(record, _LINK_HOLDER_TYPES))
+        # A record made again under its key starts with the access its source gives it now. A slice does this in one statement for
+        # the records it reads as missing (``_BatchLookups.prefetch_records``); one deleted after that read is done here.
+        if record._known_new and not (isinstance(tx_store, _BatchLookups) and record.id in tx_store.cleared_keys):
+            await tx_store.delete_access_edges_of_missing_records([record.id])
         await tx_store.batch_upsert_records([record])
 
     async def _handle_updated_record(
@@ -3994,8 +4006,8 @@ class DataSourceEntitiesProcessor:
     async def _keep_access_group(self, record: Record, tx_store: TransactionStore) -> None:
         """A write that names no access group (an issue whose level could not be read this time) keeps
         the stored one, and its stored rule when it keeps its stored grants: handed back to what it is
-        filed under, it would be read by everyone who reads that. Filed in another record group now, it
-        names none, and the edges to the old one go."""
+        filed under, it would be read by everyone who reads that. Filed in another record group now, or
+        back from the trash, it names none, and the edges to the old one go."""
         existing = await tx_store.get_record_by_external_id(connector_id=record.connector_id, external_id=record.external_record_id)
         if existing is None or not existing.record_group_id:
             return
@@ -4011,6 +4023,11 @@ class DataSourceEntitiesProcessor:
             # Unlicensed: no access-group edge is removed, so whatever it holds stays as stored and counts as seen.
             for gid in held:
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORD_GROUPS.value, gid)
+        elif in_connector_trash(existing):
+            # Nothing followed who is in that group while the record was in the trash. It comes back closed, as a new
+            # issue whose level could not be read is, until a sync reads the level.
+            record.access_group_external_id, record.access_rule = "", AccessRule.RESTRICTED
+            return
         if record.external_record_group_id:
             filed = await tx_store.get_record_group_by_external_id(
                 connector_id=record.connector_id, external_id=record.external_record_group_id)
@@ -4487,13 +4504,21 @@ class DataSourceEntitiesProcessor:
         # since some connectors see one record more than once and list part of
         # its permissions each time. A metadata or content update carries no
         # permissions (or a single fallback grant) and must leave them alone.
+        # The write that brings a record back from the trash replaces them in any
+        # sync, even when it only adds (`adds_permissions`): nothing followed its
+        # sharing there, so one revoked meanwhile would come back with it.
         # replace_permissions is the caller's full list, including none, so a
         # record that only inherits can drop grants an earlier sync wrote.
         replace = replace_permissions or (
             permissions_fetched
             and existing_record is not None
-            and not record.adds_permissions
-            and self._first_full_sync_visit(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+            and (
+                restored_from_trash
+                or (
+                    not record.adds_permissions
+                    and self._first_full_sync_visit(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+                )
+            )
         )
         await self._handle_record_permissions(record, permissions, tx_store, replace=replace)
         if permissions_fetched and not record.adds_permissions:

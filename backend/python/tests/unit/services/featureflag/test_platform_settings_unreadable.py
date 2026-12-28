@@ -84,7 +84,7 @@ def test_a_flag_from_the_edition_seam_is_merged_and_may_not_repeat_a_shared_one(
     "gate",
     [ps.is_actions_enabled, ps.is_skills_enabled, ps.is_api_toolsets_enabled, ps.is_user_context_enabled,
      ps.is_named_entity_extraction_enabled, ps.is_kb_push_enabled, ps.is_artifact_write_enabled,
-     ps.is_classify_on_first_use_enabled, ps.is_kh_scope_listing_enabled],
+     ps.is_classify_on_first_use_enabled, ps.is_kh_scope_listing_enabled, ps.is_kh_exact_totals_enabled],
     ids=lambda gate: gate.__name__,
 )
 async def test_a_capability_stays_off_while_the_settings_cannot_be_read(gate, monkeypatch) -> None:
