@@ -1,9 +1,8 @@
 """What the connector's card says after a Box sync that did not read everything.
 
-A run that ended as partial shows as "incomplete": everything else was synced, and the next sync tries the missing part again.
-An admin who reads that while a permission is missing waits for ever, so such a run ends as failed: the card then takes its
-headline and its advice from the code the runner stores, and shows the run's own text under them. The notice says in both what
-was not read.
+The card takes its headline and its advice from the code the runner stores for the run, and shows the run's own text under
+them. A run that ended as partial is "incomplete": everything else was synced, and the next sync tries the missing part again.
+An admin who reads that while a permission is missing waits for ever, so such a run ends as failed.
 
 Every run goes through the platform's runner, and the card is put together from the fields the runner stores at its end.
 """
@@ -50,7 +49,7 @@ if TYPE_CHECKING:
     from app.connectors.sources.box.connector import BoxConnector
 
 # The headline and the advice the web interface has for each code (frontend/lib/i18n/locales/en-US.json,
-# workspace.connectors.progress.error). It shows a partial run, which stores no error, as "incomplete".
+# workspace.connectors.progress.error). It shows a partial run that says nothing itself as "incomplete".
 WORDS = {
     "auth": "Box rejected the sign-in. Reconnect the account in this connector's settings. If it keeps failing, an admin "
             "may need to approve the app or its permissions.",
@@ -67,7 +66,10 @@ class Card(NamedTuple):
 
 
 UP_TO_DATE = Card("succeeded", "")
-INCOMPLETE = Card("partial", WORDS["incomplete"])
+
+
+def incomplete(says: str, *, owes_a_full_sync: bool = False) -> Card:
+    return Card("partial", f"{WORDS['incomplete']} Details: {says}", owes_a_full_sync)
 
 
 async def sync(connector: BoxConnector, checkpoints: FakeCheckpointStore, db: FakeBoxRecordsDb, *, full: bool) -> Card:
@@ -86,11 +88,6 @@ async def sync(connector: BoxConnector, checkpoints: FakeCheckpointStore, db: Fa
     error = run.get("error") or ({"code": "incomplete"} if run["outcome"] == "partial" else None)
     says = "" if error is None else WORDS[error["code"]] + (f" Details: {error['detail']}" if error.get("detail") else "")
     return Card(run["outcome"], says, bool(stored.get(ConnectorStateKeys.PENDING_FULL_SYNC)))
-
-
-def told(connector: BoxConnector) -> str:
-    """What the notice of the last run says."""
-    return "\n".join(connector.run_state.problems)
 
 
 @pytest.fixture(autouse=True)
@@ -208,11 +205,11 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=full)
 
-        assert card == INCOMPLETE._replace(owes_a_full_sync=full)
-        assert told(connector).startswith(
-            "PipesHub could not read or save its own list of the Box changes still to apply, so some changes made in Box may "
-            "not be applied yet. The next sync tries again. If this keeps happening, check PipesHub's databases, then run a "
-            "Full sync.")
+        assert card.outcome == "partial"
+        assert card.says.startswith(
+            f"{WORDS['incomplete']} Details: PipesHub could not read or save its own list of the Box changes still to apply, so "
+            "some changes made in Box may not be applied yet. The next sync tries again. If this keeps happening, check "
+            "PipesHub's databases, then run a Full sync.")
 
     async def test_without_the_user_list(self, box_api, db, checkpoints, governor_clock) -> None:
         alice(box_api, db)
@@ -222,7 +219,7 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=False)
 
-        assert card == INCOMPLETE and told(connector) == (
+        assert card == incomplete(
             "Box's user list could not be read in full, so no account was linked or removed and no change applied (HTTP 503). "
             "The next sync tries again.")
         box_api.faults.clear()
@@ -242,7 +239,7 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=False)
 
-        assert card == INCOMPLETE and told(connector) == (
+        assert card == incomplete(
             "Box's group list could not be read, so group access in PipesHub was not updated (HTTP 503). The next sync tries "
             "again.")
         assert "file-2" not in db.readable(ALICE_EMAIL)
@@ -260,14 +257,36 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=True)
 
-        assert card == INCOMPLETE._replace(owes_a_full_sync=True) and "2001" not in db.readable(ALICE_EMAIL)
-        assert told(connector) == (
+        assert "2001" not in db.readable(ALICE_EMAIL)
+        assert card == incomplete(
             "This full sync could not read all files and folders in the Box folder 1001, so some may be missing from search or "
-            "out of date (HTTP 503). The next sync tries again.")
+            "out of date (HTTP 503). The next sync tries again.", owes_a_full_sync=True)
         box_api.faults.clear()
         governor_clock.now += 3600
         assert await sync(connector, checkpoints, db, full=False) == UP_TO_DATE
         assert "2001" in db.readable(ALICE_EMAIL)
+
+    async def test_an_account_whose_files_box_did_not_list(self, box_api, db, checkpoints, governor_clock) -> None:
+        """An hourly sync reads bob's files once more because alice shared one with him. It sends no notice for it."""
+        alice(box_api, db)
+        box_api.add_user(BOB, BOB_EMAIL, "Bob")
+        db.active_emails.add(BOB_EMAIL)
+        connector = await ready_connector(db, checkpoints)
+        assert await sync(connector, checkpoints, db, full=True) == UP_TO_DATE
+        box_api.collaborate("file-1", BOB)
+        box_api.add_event("COLLABORATION_ACCEPT", {
+            "file_id": "file-1", "file_name": "plan.pdf", "user_id": BOB, "user_name": "Bob", "owned_by": {"type": "user", "id": ALICE},
+        }, additional_details={"role": "Viewer"})
+        box_api.fail("GET", "/2.0/folders/0/items", 503, times=1000, as_user=BOB)
+
+        card = await sync(connector, checkpoints, db, full=False)
+
+        assert card == incomplete(
+            f"This sync could not read all files and folders of the Box user {BOB}, so some may be missing from search or out of date.")
+        assert connector.run_state.problems == []
+        box_api.faults.clear()
+        governor_clock.now += 3600
+        assert await sync(connector, checkpoints, db, full=False) == UP_TO_DATE
 
     async def test_an_event_stream_box_did_not_give(self, box_api, db, checkpoints, governor_clock) -> None:
         alice(box_api, db)
@@ -277,7 +296,7 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=False)
 
-        assert card == INCOMPLETE and told(connector) == (
+        assert card == incomplete(
             "Box's event stream could not be read, so changes made in Box since the last sync were not applied (HTTP 503). The "
             "next sync tries again.")
         box_api.faults.clear()
@@ -294,8 +313,9 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=False)
 
-        assert card == INCOMPLETE and "Box's event stream could not be read, so " in told(connector)
-        assert "turn on the app's 'Manage groups' scope" in told(connector)
+        assert card.outcome == "partial"
+        assert card.says.startswith(f"{WORDS['incomplete']} Details: Box's event stream could not be read, so ")
+        assert "turn on the app's 'Manage groups' scope" in card.says
 
     async def test_most_groups_missing_from_box_s_list(self, box_api, db, checkpoints) -> None:
         teams(box_api, db, groups=10)
@@ -305,9 +325,10 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=False)
 
-        assert card == INCOMPLETE and told(connector).startswith(
-            "Box's group list no longer shows 9 of the 12 stored groups, so they keep their access for now. The next sync "
-            "removes each one that is still missing if Box says it no longer exists.")
+        assert card.outcome == "partial"
+        assert card.says.startswith(
+            f"{WORDS['incomplete']} Details: Box's group list no longer shows 9 of the 12 stored groups, so they keep their "
+            "access for now. The next sync removes each one that is still missing if Box says it no longer exists.")
         assert await sync(connector, checkpoints, db, full=False) == UP_TO_DATE
 
     @pytest.mark.parametrize("noted", [False, True], ids=["nothing else", "a missing permission is told"])
@@ -322,8 +343,12 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=False)
 
-        assert card == INCOMPLETE and "event stream" not in told(connector)
-        assert ("'Manage groups' scope" in told(connector)) == noted
+        assert card.outcome == "partial"
+        assert card.says.startswith(
+            f"{WORDS['incomplete']} Details: Box's event stream could not be read, so changes made in Box since the last sync "
+            "were not applied (HTTP 429). The next sync tries again.")
+        assert ("'Manage groups' scope" in card.says) == noted
+        assert not any("event stream" in line for line in connector.run_state.problems)
         box_api.faults.clear()
         governor_clock.now += 3600
         assert await sync(connector, checkpoints, db, full=False) == UP_TO_DATE
@@ -341,7 +366,7 @@ class TestTheNextSyncReadsTheRest:
 
         card = await sync(connector, checkpoints, db, full=True)
 
-        assert card == Card("partial", WORDS["incomplete"], owes_a_full_sync=True)
+        assert card == incomplete("Box did not show which folder some items are in now.", owes_a_full_sync=True)
         assert await sync(connector, checkpoints, db, full=True) == UP_TO_DATE
         assert "2001" in db.readable(BOB_EMAIL)
 
@@ -358,9 +383,9 @@ class TestTheNextSyncReadsTheRest:
             box_api.collaborate(f"w-{n:02}", BOB)
         owe(checkpoints, owner_walk(ALICE, "w-19", "w-18"))
 
-        for _ in range(3):
-            assert await sync(connector, checkpoints, db, full=False) == INCOMPLETE
-            assert told(connector) == (
-                "2 new or changed Box item(s) wait for a manual Full sync: reading their owner's files again reached a sync's "
-                "limit of 6 Box calls.")
+        cards = [await sync(connector, checkpoints, db, full=False) for _ in range(3)]
+
+        assert cards == [incomplete(
+            "2 new or changed Box item(s) wait for a manual Full sync: reading their owner's files again reached a sync's "
+            "limit of 6 Box calls.")] * 3
         assert await sync(connector, checkpoints, db, full=True) == UP_TO_DATE

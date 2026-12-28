@@ -4741,11 +4741,27 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             error = BoxSyncIncompleteError(" ".join([*(text for _, text in failed), *self._run_notes.values()]))
             error.sync_error_code = SyncErrorCode.PERMISSION
             raise error
-        if not self._run_failures and not self._run_notes:
+        left_out = [*self._run_failures.values(), *self._run_notes.values()]
+        if not left_out:
             forget_notices(self, RECONNECT, INCOMPLETE, SYNC_FAILED)
+            left_out = self._unread_parts()
+        if left_out:
+            self.last_sync_summary = {"skipped": " ".join(left_out)}  # the card shows it, a 429 too
         await self._count_incomplete_run()
         self._note_unread()
         log_sync_finished(self.logger, "Box")
+
+    def _unread_parts(self) -> list[str]:
+        """What a run with nothing else to tell left unread (``_note_unread``, ``full_sync_coverage``), for the card."""
+        accounts = self._accounts_unread | self._roots_unread
+        return [text for left, text in (
+            (accounts, f"This sync could not read all files and folders of the Box user {_ids(accounts)}, so some may be "
+                       "missing from search or out of date."),
+            (self._stream_unread or self._share_history_owed, "Box has more changes than one sync reads."),
+            (self._walk_unfinished, "This sync did not get through all of Box."),
+            (self._place_unknown, "Box did not show which folder some items are in now."),
+            (not self._read_complete or self._roots_unknown, "The sync log names what was not read."),
+        ) if left]
 
     @property
     def kept_unread_access(self) -> bool:

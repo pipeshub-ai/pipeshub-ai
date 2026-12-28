@@ -52,6 +52,7 @@ async def run(connector: BoxConnector, db: FakeBoxRecordsDb, caplog: pytest.LogC
     key = ConnectorStateKeys.LAST_SYNC_OUTCOME
     (outcome,) = [c.args[2][key] for c in graph.update_node.await_args_list if key in c.args[2]]
     assert (SUCCESS_LINE in caplog.messages) is (outcome == "succeeded")
+    assert outcome != "partial" or connector.last_sync_summary["skipped"], "the card does not say what is missing"
     return outcome
 
 

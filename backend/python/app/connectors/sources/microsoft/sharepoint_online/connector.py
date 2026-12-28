@@ -4840,7 +4840,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self.last_sync_summary = {
                 **self.stats,
                 "skipped_parts": len(self._health.problems),
-                "skipped": self._health.summary() if not self._health.complete else "",
+                "skipped": await self._named(self._health.summary()),  # the card shows it after a partial run
             }
             self.logger.info(f"🎉 SharePoint connector sync completed in {duration}")
             self.logger.info(f"📈 Statistics: {self.stats}")

@@ -314,7 +314,7 @@ class TestAWholeSite:
         assert await run(synced) == ends
         assert library.asked() == [None, "d0", "d1", "d2"], "no hour lists the library from its beginning"
 
-    async def test_the_notice_names_it(self, synced, api) -> None:
+    async def test_the_notice_and_the_card_name_it(self, synced, api) -> None:
         close_ops(api)
 
         await run(synced)
@@ -323,6 +323,7 @@ class TestAWholeSite:
         (notice,) = sent(synced, "could not read everything")  # the platform's backoff keeps back the same words
         assert f"Ops ({OPS_URL})" in notice["message"] and OPS_ID not in notice["message"]
         assert "left as they were" in notice["message"]
+        assert f"pages of site Ops ({OPS_URL}): listing failed" in synced.last_sync_summary["skipped"], "the card's words"
 
     @pytest.mark.parametrize(("answer", "stays"), [(graph_error(404, "itemNotFound"), False), (CLOSED, True)], ids=["gone", "closed too"])
     async def test_a_third_one_goes_when_microsoft_says_it_is_gone(self, synced, api, db, answer, stays) -> None:
