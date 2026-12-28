@@ -47,7 +47,8 @@ SOURCE_FREE_PARTS: frozenset[str] = frozenset({
     "citation_rules", "turn_citation_rules", "finding_information", "exact_numbers", "deep_research", "code_execution",
     "code_navigation", "available_tools", "preloaded_tools", "knowledge_sources", "capability_summary", "user_context",
     "answer_confidence", "worked_traces", "time_context", "output_language", "period_summary", "code_task",
-    # The asker's words, and what the intent call made of them and of parts that are reported themselves.
+    # The asker's words, and what the intent call made of them, of the earlier turns and of parts that are reported
+    # themselves.
     "current_request", "request_interpretation", "goal_brief",
     "skills_overview", "preloaded_skills", "request_context",
 })

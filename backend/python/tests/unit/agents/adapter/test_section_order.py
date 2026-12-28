@@ -391,6 +391,21 @@ def test_a_servers_notes_are_not_known() -> None:
     assert given_part("capability_summary") in context.tool_state[PROMPT_PARTS_STATE]
 
 
+@pytest.mark.parametrize(("description", "assistant", "own"), [
+    ("Refunds take 30 days.", False, False), ("", False, True), ("Finds an issue.", True, True),
+])
+def test_a_goal_made_beside_the_words_saved_with_an_agents_tools_is_not_known(
+    description: str, assistant: bool, own: bool,
+) -> None:
+    tools = [{"name": "find", "fullName": "jira.find", "description": description}]
+    context = make_context(agent_toolsets=[{"name": "jira", "tools": tools}])
+    context.tool_state["is_placeholder_agent"] = assistant
+    goal = Goal(description="hello", user_message="hi", interpretation="hello", requirements=["Say hello."])
+    parts = _parts(context, goal=goal)
+    for name in ("request_interpretation", "goal_brief"):
+        assert (name if own else given_part(name)) in parts
+
+
 class _ServersTool(Tool):
     """A tool of a class that is none of the platform's."""
 
