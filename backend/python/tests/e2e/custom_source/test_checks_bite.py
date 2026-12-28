@@ -259,3 +259,22 @@ def test_a_hidden_name_in_the_search_by_name_is_noticed(world: World, standin: S
         by_name.test_names_are_shown_to_readers_only_and_to_nobody_after_a_delete(world)
     with pytest.raises(AssertionError, match="LEAK: .* search by name"):
         world.answers.no_hidden_names("bob")
+
+
+@pytest.mark.parametrize(("broken", "noticed"), [("no text", "should find"), ("no browsing", "could not browse")])
+def test_a_reader_that_gets_nothing_is_noticed(
+    broken: str, noticed: str, world: World, standin: Standin, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A title alone is not the text, and a refused walk through the folders names no hidden folder either."""
+    two_entries(world)
+    world.answers.compare(deep=True)
+
+    def refused(_user: object) -> None:
+        raise Stop(400, None, "Bad request")
+
+    if broken == "no text":
+        monkeypatch.setattr(standin, "text", lambda row: row["title"])
+    else:
+        monkeypatch.setattr(standin, "browse", refused)
+    with pytest.raises(AssertionError, match=noticed):
+        world.answers.compare(deep=True)

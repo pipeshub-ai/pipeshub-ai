@@ -80,6 +80,8 @@ DEEP: dict[str, Way] = {
     "chat": _chat,
 }
 BY_RECORD = ("open", "read", "download", "MCP read", "MCP download")
+#: These give the text itself.
+BY_CONTENT = ("read", "download", "MCP read", "MCP download", "chat")
 BY_TEXT = ("search by content", "public API by content", "read", "download", "MCP read", "MCP download", "chat")
 
 
@@ -118,7 +120,7 @@ class Answers:
             tries = CHAT_TRIES if how == "chat" else 1  # a model sometimes leaves the answer out
             for _ in range(tries):
                 seen = self._look(look, name, entry)
-                if seen.reply.status == 200 and self._shows(seen, entry):
+                if seen.reply.status == 200 and self._shows(how, seen, entry):
                     break
             else:
                 raise AssertionError(f"{name} should find {entry.title} by {how}: {seen.reply.status} {seen.reply.text[:600]}")
@@ -148,8 +150,14 @@ class Answers:
 
     # One answer
 
-    def _shows(self, seen: Seen, entry: Entry) -> bool:
+    def _shows(self, how: str, seen: Seen, entry: Entry) -> bool:
         text = seen.reply.text.lower()
+        if how in BY_CONTENT:  # the title or the id alone does not show that the text was given
+            if entry.kind == "file" and how == "download":  # its bytes were compared, and may not spell the codes
+                return True
+            if how == "MCP download" and entry.kind == "file" and file_of(entry).decode("latin-1").lower() in text:
+                return True
+            return any(code and code.lower() in text for code in (entry.code, entry.second_code))
         marks = (entry.word, entry.id, entry.code, entry.second_code, self._record(entry))
         return any(mark and mark not in seen.asked and mark.lower() in text for mark in marks)
 
@@ -168,7 +176,10 @@ class Answers:
     def no_hidden_names(self, name: str) -> None:
         """Walking through folders, and asking for them by name, names no folder or entry this person may not read."""
         person = self.people[name]
-        self._leaks_nothing(name, "browse", Seen(person.browse(), ()))
+        walked = person.browse()
+        if walked.status != 200:  # a refusal names nothing, so it shows nothing about what a person may walk through
+            raise AssertionError(f"{name} could not browse: {walked.status} {walked.text[:600]}")
+        self._leaks_nothing(name, "browse", Seen(walked, ()))
         for folder in self.crm.folders.values():
             if name not in self.crm.readers(folder.id):
                 self._leaks_nothing(name, "search by name", Seen(person.names(folder.title), ()))
