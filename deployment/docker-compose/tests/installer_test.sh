@@ -290,7 +290,7 @@ check "unset DATA_STORE reuses arango volume" "$inner" "reusing the existing Ara
 check "unset DATA_STORE reuses neo4j volume" "$inner" "reusing the existing Neo4j data volume"
 check "ambiguous both-volumes still errors" "$inner" "data volumes for BOTH graph"
 check "lost graph password guidance" "$inner" "cannot be recovered"
-check "summary graph DB fallback is honest" "$inner" '${DATA_STORE:-(unset)}}"'
+check "summary graph DB fallback is honest" "$inner" '_graph_db="${DATA_STORE:-(unset)}"'
 check ".env locked to owner-only" "$inner" 'chmod 600 "$ENV_FILE"'
 check ".env chmod failure is fatal" "$inner" "Could not restrict permissions"
 check ".env chmod is guarded" "$inner" '&& ! chmod 600 "$ENV_FILE"; then'
@@ -1934,6 +1934,65 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
 
   out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml)"
   check_exact "a given override is layered after the store overrides" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}:docker-compose.https.yml"
+
+  # A file of the operator's that sets the graph itself keeps that layout: no store override of the installer's goes under it.
+  printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=neo4j\n' >"$work/custom-stores.yml"
+  out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-stores.yml)"
+  check_exact "an override that sets DATA_STORE gets no store override under it" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=custom-stores.yml"
+  check "and its graph server runs" "$(saved COMPOSE_PROFILES)" "graph-neo4j"
+  printf 'services:\n  pipeshub-ai:\n    environment:\n      DOC_STORE: "mongo"\n' >"$work/custom-docs.yml"
+  fresh PIPESHUB_COMPOSE_OVERRIDES=custom-docs.yml >/dev/null
+  check_exact "one that sets DOC_STORE as a map entry too" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=custom-docs.yml"
+  out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-stores.yml PIPESHUB_STORES=postgres)" \
+    && fail "PIPESHUB_STORES=postgres with an override that sets the stores stops the run" \
+    || check "PIPESHUB_STORES=postgres with an override that sets the stores stops the run" "$out" "PIPESHUB_STORES=postgres cannot be applied: PIPESHUB_COMPOSE_OVERRIDES already says where the stores are"
+  check_exact "and writes no .env" "$(ls "$work/.env" 2>/dev/null)" ""
+  out="$(fresh PIPESHUB_COMPOSE_OVERRIDES="$pg_files" PIPESHUB_STORES=classic)" \
+    && fail "PIPESHUB_STORES=classic with the PostgreSQL store overrides stops the run" \
+    || check "PIPESHUB_STORES=classic with the PostgreSQL store overrides stops the run" "$out" "and they are postgres"
+  fresh PIPESHUB_COMPOSE_OVERRIDES="$pg_files" PIPESHUB_STORES=postgres >/dev/null \
+    && pass "PIPESHUB_STORES=postgres with the PostgreSQL store overrides goes on" \
+    || fail "PIPESHUB_STORES=postgres with the PostgreSQL store overrides goes on"
+
+  # An existing install asked for other stores stops whether or not the run reuses .env, and leaves .env as it was.
+  reuse() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_IMAGE_SOURCE=local "$@" --yes --print-env-only 2>&1); }
+  fresh PIPESHUB_STORES=classic >/dev/null
+  before="$(cat "$work/.env")"
+  for mode in "" --reconfigure --upgrade; do
+    out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh $mode)" \
+      && fail "PIPESHUB_STORES=postgres on an install with MongoDB and Neo4j stops the run ${mode:-on reuse}" \
+      || check "PIPESHUB_STORES=postgres on an install with MongoDB and Neo4j stops the run ${mode:-on reuse}" "$out" "this install keeps the stores its data is in"
+    check_exact "and leaves .env as it was ${mode:-on reuse}" "$(cat "$work/.env")" "$before"
+  done
+  reuse PIPESHUB_STORES=classic bash ./install.sh >/dev/null && pass "PIPESHUB_STORES=classic on that install goes on" \
+    || fail "PIPESHUB_STORES=classic on that install goes on"
+  fresh >/dev/null
+  reuse PIPESHUB_STORES=postgres bash ./install.sh >/dev/null && pass "PIPESHUB_STORES=postgres on an install on PostgreSQL goes on" \
+    || fail "PIPESHUB_STORES=postgres on an install on PostgreSQL goes on"
+  out="$(reuse PIPESHUB_STORES=classic bash ./install.sh)" && fail "PIPESHUB_STORES=classic on it stops the run" \
+    || check "PIPESHUB_STORES=classic on it stops the run" "$out" "and they are postgres"
+
+  # The summary names the stores the app gets: a later override that puts documents back on MongoDB wins.
+  if docker compose version >/dev/null 2>&1; then
+    fresh >/dev/null
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DOC_STORE=mongo\n' >"$work/mongo.yml"
+    out="$(reuse PIPESHUB_COMPOSE_OVERRIDES=mongo.yml bash ./install.sh)"
+    check "a later override's document store is named" "$(printf '%s\n' "$out" | tr -s ' ')" " Documents: mongodb"
+    check "with the graph still on PostgreSQL" "$(printf '%s\n' "$out" | tr -s ' ')" " Graph DB: postgres (docker-compose.postgres-graph.yml)"
+  else
+    pass "a later override's document store is named (skipped: no docker compose here)"
+    pass "with the graph still on PostgreSQL (skipped: no docker compose here)"
+  fi
+
+  # Another run that saved its list after this one read .env, and before this one took the lock: this one stops rather than
+  # save its own list over it. The stub lock helper stands in for the other run, which finished while this one waited.
+  fresh PIPESHUB_STORES=classic >/dev/null
+  mkdir -p "$work/scripts"
+  printf '#!/usr/bin/env bash\n[[ "$1" != --hold ]] || printf "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml\\n" >>"%s"\nexit 0\n' "$work/.env" >"$work/scripts/pipeshub-updater.sh"
+  out="$(reuse bash ./install.sh)" && fail "a list saved by another run before the lock stops this one" \
+    || check "a list saved by another run before the lock stops this one" "$out" "Another run of the installer changed PIPESHUB_COMPOSE_OVERRIDES"
+  check_exact "and its list is kept" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml"
+  rm -rf "$work/scripts" "$work/custom-stores.yml" "$work/custom-docs.yml" "$work/mongo.yml"
 
   fresh PIPESHUB_STORES=classic >/dev/null
   check_exact "PIPESHUB_STORES=classic saves no store override" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""

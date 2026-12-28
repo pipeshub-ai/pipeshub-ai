@@ -938,7 +938,8 @@ Environment overrides (bypass prompts in CI):
                          vectors on Qdrant, key-value store and broker on Redis; the default for a build from
                          source (--build). classic: MongoDB and Neo4j or ArangoDB; the default for prebuilt images
                          and eval. A curl install, an offline bundle, a directory with MongoDB or graph data
-                         volumes and an existing .env always keep theirs)
+                         volumes, an existing .env and overrides that set the stores always keep theirs: asked
+                         for other stores, the run stops with nothing changed)
   PIPESHUB_GRAPH_DB      arango | neo4j  (classic stores only)
   PIPESHUB_BROKER        kafka | redis
   PIPESHUB_KV_STORE      etcd | redis
@@ -1932,13 +1933,34 @@ external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-com
 # backend/db/Dockerfile, which a curl install lacks, so that one keeps MongoDB and Neo4j.
 PG_STORES_OVERRIDES="docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml"
 pg_stores_buildable() { [[ -f "${SCRIPT_DIR}/../../backend/db/Dockerfile" ]]; }
-# Overrides that already say where documents or the graph live: the installer then adds no store override of its own.
+# Overrides that already say where documents or the graph live: the installer then adds no store override of its own, or a
+# later file's DATA_STORE would name a graph server the PostgreSQL graph override removed.
 store_layout_override() {
   case "${PIPESHUB_COMPOSE_OVERRIDES:-}" in
     *docker-compose.postgres-only.yml*|*docker-compose.postgres-docstore.yml*|*docker-compose.postgres-graph.yml*) return 0 ;;
     *docker-compose.docstore-shadow.yml*|*docker-compose.external-mongodb.yml*|*docker-compose.external-neo4j.yml*) return 0 ;;
   esac
+  override_sets_store
+}
+# Whether a file in the list other than the PostgreSQL store overrides sets DATA_STORE or DOC_STORE as an entry of its own (a
+# file of the operator's, for one). One that reads them from an env_file is not seen.
+override_sets_store() {
+  local f
+  local -a list=()
+  IFS=':' read -r -a list <<< "${PIPESHUB_COMPOSE_OVERRIDES:-}"
+  for f in ${list[@]+"${list[@]}"}; do
+    [[ -n "$f" && -f "$f" && "${f##*/}" != docker-compose.postgres-* ]] || continue
+    grep -Eq '^[[:space:]]*(-[[:space:]]*)?["'"'"']?(DATA_STORE|DOC_STORE)["'"'"']?[[:space:]]*[:=]' "$f" && return 0
+  done
   return 1
+}
+# Where the override list puts documents and the graph: postgres (both on PostgreSQL), classic (MongoDB and a graph server,
+# bundled or the operator's) or other (one of them on PostgreSQL, the shadow docstore, or a file that sets them itself).
+store_layout() {
+  if override_sets_store || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.docstore-shadow.yml* ]]; then echo other
+  elif pg_only_override || { pg_graph_override && pg_docstore_override; }; then echo postgres
+  elif pg_graph_override || pg_docstore_override; then echo other
+  else echo classic; fi
 }
 pg_graph_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]]; }
 pg_docstore_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; }
@@ -4896,7 +4918,14 @@ take_upgrade_lock() {
   die_locked "$SCRIPT_DIR" "${1:-}"
 }
 # --uninstall takes the lock itself, after its question.
-if ! $FLAG_UNINSTALL && ! $FLAG_DOCTOR; then take_upgrade_lock; fi
+if ! $FLAG_UNINSTALL && ! $FLAG_DOCTOR; then
+  take_upgrade_lock
+  # This run's files were merged with the list .env had before the lock. Another run that saved its own list since (a new
+  # install's store overrides, say) would be overwritten by this one, and the stores it set up would be left out.
+  if [[ "$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")" != "$_saved_overrides" ]]; then
+    die "Another run of the installer changed PIPESHUB_COMPOSE_OVERRIDES in ${ENV_FILE} while this one started. Nothing was changed: run this one again."
+  fi
+fi
 # Looked at with the lock held: a restore that began meanwhile cannot be missed.
 if [[ -e "${SCRIPT_DIR}/.restore-incomplete" ]] && ! $FLAG_STOP && ! $FLAG_UNINSTALL && ! $FLAG_PRINT_ENV_ONLY \
     && ! $FLAG_DOCTOR; then
@@ -5599,6 +5628,26 @@ else
     info "Separate instance — existing .env will be backed up and rewritten."
   fi
 fi
+# PIPESHUB_STORES asks for stores; a run that would keep others (an existing install's, or the ones its overrides set) stops
+# before it changes anything instead of going on with stores it was not asked for.
+refuse_unapplied_stores_request() {
+  local asked="${PIPESHUB_STORES:-}" kept why
+  [[ -n "$asked" ]] || return 0
+  case "$asked" in postgres|classic) ;; *) die "PIPESHUB_STORES must be postgres or classic, not '${asked}'." ;; esac
+  if $ENV_EXISTS && ! $INSTALL_SEPARATE; then
+    why="this install keeps the stores its data is in (scripts/migrate-to-postgres.sh moves the document store)"
+  elif store_layout_override; then
+    why="PIPESHUB_COMPOSE_OVERRIDES already says where the stores are"
+  else
+    return 0
+  fi
+  kept="$(store_layout)"
+  [[ "$kept" != "$asked" ]] || return 0
+  [[ "$kept" != other ]] || kept="the ones its overrides set"
+  die "PIPESHUB_STORES=${asked} cannot be applied: ${why}, and they are ${kept}. Nothing was changed. Run without PIPESHUB_STORES to keep them."
+}
+# Before the wizard, which a run that reuses .env skips: such a run would otherwise go on with the stores it has.
+refuse_unapplied_stores_request
 
 # Before this run writes anything to .env or restarts anything: the new version's images are here, or the run stops.
 if ${SKIP_WIZARD:-false} && ! $ENGINES_ONLY && ! $FLAG_ADD_CLAUDE_CODE && ! $FLAG_PRINT_ENV_ONLY && ! $FLAG_NO_PULL \
@@ -5868,11 +5917,8 @@ if ! ${SKIP_WIZARD:-false}; then
   [[ -n "$STORES_CHOICE" || -z "${PIPESHUB_GRAPH_DB:-}" ]] || STORES_CHOICE=classic
   _stores_new=false
   { ! $ENV_EXISTS || $INSTALL_SEPARATE; } && _stores_new=true
-  if store_layout_override; then
-    [[ -z "$STORES_CHOICE" ]] || warn "PIPESHUB_STORES is ignored: PIPESHUB_COMPOSE_OVERRIDES already says where the stores are."
-    STORES_CHOICE=""
-  elif ! $_stores_new; then
-    [[ -z "$STORES_CHOICE" ]] || warn "PIPESHUB_STORES is ignored: an existing install keeps its stores (scripts/migrate-to-postgres.sh moves the document store)."
+  # refuse_unapplied_stores_request has stopped a request for other stores than these keep.
+  if store_layout_override || ! $_stores_new; then
     STORES_CHOICE=""
   elif [[ -n "$OFFLINE_BUNDLE" ]]; then
     [[ "$STORES_CHOICE" != postgres ]] \
@@ -7109,14 +7155,28 @@ if pg_only_override; then
   _kv_shown="$(app_service_config KV_STORE_TYPE)"; [[ "${_kv_shown:-postgres}" != postgres ]] || _kv_shown="$_pg_only"
   _broker_shown="$(app_service_config MESSAGE_BROKER)"; [[ "${_broker_shown:-postgres}" != postgres ]] || _broker_shown="$_pg_only"
 fi
-# This one puts the graph on PostgreSQL, whatever DATA_STORE in .env says.
-_pg_graph=""
-[[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]] && _pg_graph="postgres (docker-compose.postgres-graph.yml)"
-_graph_db="${_pg_graph:-${DATA_STORE:-(unset)}}"
-_docs_db="mongodb"
-[[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]] && _docs_db="postgres (docker-compose.postgres-docstore.yml)"
-printf "  %-22s %s\n" "Documents:"     "${_pg_only:-$_docs_db}"
-printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-$_graph_db}"
+# The documents and the graph as the app gets them once every file is read (a later override can put either back), each
+# named with the override that put it on PostgreSQL; by the file names when Compose cannot say.
+_graph_db="$(app_service_config DATA_STORE)"
+_docs_db="$(app_service_config DOC_STORE)"
+if [[ -z "$_graph_db" ]]; then
+  _graph_db="${DATA_STORE:-(unset)}"
+  ! pg_graph_override || _graph_db=postgres
+fi
+if [[ -z "$_docs_db" ]]; then
+  _docs_db=mongo
+  ! pg_docstore_override || _docs_db=postgres
+fi
+[[ "$_docs_db" != mongo ]] || _docs_db=mongodb
+if [[ -n "$_pg_only" ]]; then
+  [[ "$_graph_db" != postgres ]] || _graph_db="$_pg_only"
+  [[ "$_docs_db" != postgres ]] || _docs_db="$_pg_only"
+else
+  [[ "$_graph_db" != postgres ]] || ! pg_graph_override || _graph_db="postgres (docker-compose.postgres-graph.yml)"
+  [[ "$_docs_db" != postgres ]] || ! pg_docstore_override || _docs_db="postgres (docker-compose.postgres-docstore.yml)"
+fi
+printf "  %-22s %s\n" "Documents:"     "$_docs_db"
+printf "  %-22s %s\n" "Graph DB:"      "$_graph_db"
 printf "  %-22s %s\n" "KV store:"      "${_kv_shown:-${KV_STORE_TYPE:-redis}}"
 printf "  %-22s %s\n" "Broker:"        "${_broker_shown:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"

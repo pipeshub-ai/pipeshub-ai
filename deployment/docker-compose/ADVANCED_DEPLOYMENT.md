@@ -143,10 +143,13 @@ keeps MongoDB and Neo4j. These keep **MongoDB** and **Neo4j** unless
 - **Eval.** Search on eval is proven on Neo4j.
 
 These always keep MongoDB and Neo4j: a curl install (no checkout to build the
-migration job from; `PIPESHUB_STORES=postgres` stops there), an offline bundle
-(it carries no PostgreSQL or migration image), a directory that already has
-MongoDB or graph data volumes, an explicit `PIPESHUB_GRAPH_DB`, and an existing
-`.env` (`--reconfigure` included).
+migration job from), an offline bundle (it carries no PostgreSQL or migration
+image), a directory that already has MongoDB or graph data volumes, and an
+explicit `PIPESHUB_GRAPH_DB`. An existing `.env` (`--reconfigure` and
+`--upgrade` included) keeps the stores it has, and so does a
+`PIPESHUB_COMPOSE_OVERRIDES` file that sets `DATA_STORE` or `DOC_STORE` itself.
+Asked with `PIPESHUB_STORES` for stores one of these does not keep, the
+installer stops and changes nothing.
 
 The difference between slim and full is the bundled embedding model and the message broker
 (Redis Streams for slim, Kafka for full). ArangoDB and etcd are opt-in — choose
@@ -616,16 +619,20 @@ $EDITOR .env
 
 ```bash
 DATA_STORE=neo4j \
-COMPOSE_PROFILES=graph-neo4j \
+COMPOSE_PROFILES=graph-neo4j,sandbox,sandbox-broker \
   docker compose -p pipeshub-ai up -d
 ```
+
+`sandbox,sandbox-broker` runs code: `env.template` sets `SANDBOX_MODE=broker`, and
+the app then needs the sandbox broker and egress proxy (profile `sandbox-broker`).
+Leave both out only with `SANDBOX_MODE=` (no code execution).
 
 ### PostgreSQL documents and graph (Qdrant, Redis Streams, Redis KV)
 
 What `install.sh` runs for a new install built from source (`--build`). Needs the `PG_*_PASSWORD` values in `.env` (see `env.template`):
 
 ```bash
-COMPOSE_PROFILES=sandbox,postgres,postgres-migrate \
+COMPOSE_PROFILES=sandbox,sandbox-broker,postgres,postgres-migrate \
   docker compose -f docker-compose.yml -f docker-compose.postgres-docstore.yml \
   -f docker-compose.postgres-graph.yml -p pipeshub-ai up -d --build
 ```
@@ -634,7 +641,7 @@ COMPOSE_PROFILES=sandbox,postgres,postgres-migrate \
 
 ```bash
 DATA_STORE=arangodb KV_STORE_TYPE=etcd MESSAGE_BROKER=kafka \
-COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka \
+COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka,sandbox,sandbox-broker \
   docker compose -p pipeshub-ai up -d
 ```
 
