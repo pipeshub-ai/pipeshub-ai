@@ -4706,6 +4706,8 @@ show_status() {
   printf '\n'
   health="$(day2_compose exec -T pipeshub-ai curl -sf --max-time 10 http://localhost:3000/api/v1/health/services 2>/dev/null)" || health=""
   if [[ -n "$health" ]]; then printf 'Services: %s\n' "$health"; fi
+  # The install's last lines print it too, but they scroll away before the first account is created.
+  setup_token show
   if app_is_healthy >/dev/null; then success "PipesHub is healthy."; return 0; fi
   error "PipesHub is not healthy. Look at: ./install.sh --logs pipeshub-ai"
   return 1
