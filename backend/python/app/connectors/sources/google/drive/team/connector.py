@@ -7448,7 +7448,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         impersonation fallback loop) can tell a real impersonation apart from a
         failed one and correctly try the next candidate.
         """
-        self.logger.debug(f"Using user impersonation for user: {user_email}")
+        self.logger.debug("Using user impersonation")
         user_drive_client = await GoogleClient.build_from_services(
             service_name="drive",
             logger=self.logger,
@@ -7458,7 +7458,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             user_email=user_email,  # Impersonate this user
             connector_instance_id=self.connector_id
         )
-        self.logger.debug(f"User-specific client created for {user_email}")
+        self.logger.debug("User-specific client created")
         return user_drive_client.get_client()
 
     async def _get_drive_service_for_user(self, user_email: Optional[str] = None) -> object:
@@ -7543,7 +7543,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if not is_delegation_error(e):
                     raise
                 self.logger.warning(
-                    f"Domain-wide delegation not authorized for {email}; trying next impersonation candidate"
+                    "Domain-wide delegation not authorized for this user; trying next impersonation candidate",
+                    extra={"target_user_id": user.user_id},
                 )
                 continue
 
@@ -7615,7 +7616,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 lambda service: self._get_file_metadata_from_drive(file_id, service),
             )
             if resolved_email:
-                self.logger.debug(f"Streaming Drive file {file_id} as {resolved_email}")
+                self.logger.debug(f"Streaming Drive file {file_id} as an impersonated user")
             if (
                 self.drive_data_source
                 and drive_service is self.drive_data_source.client

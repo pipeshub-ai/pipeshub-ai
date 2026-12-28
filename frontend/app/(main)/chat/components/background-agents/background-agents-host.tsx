@@ -40,7 +40,7 @@ export function BackgroundAgentsHost({ isMobile, open = true }: { isMobile: bool
   const cleared = useJobsStore((s) => s.cleared);
   const paneRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
-  useColumnSlide(columnRef, open);
+  const entering = useColumnSlide(columnRef, open);
 
   useEffect(
     () =>
@@ -148,7 +148,7 @@ export function BackgroundAgentsHost({ isMobile, open = true }: { isMobile: bool
 
   return (
     // The column slides by its width (useColumnSlide); the pane inside keeps its own.
-    <Box ref={columnRef} style={{ display: 'flex', width: PANE_WIDTH, flexShrink: 0, height: '100%' }}>
+    <Box ref={columnRef} style={{ position: entering ? 'absolute' : undefined, display: 'flex', width: PANE_WIDTH, flexShrink: 0, height: '100%' }}>
     <Flex
       ref={paneRef}
       id={BACKGROUND_AGENTS_PANEL_ID}

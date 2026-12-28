@@ -497,6 +497,7 @@ check "compose passes the OAuth issuer override to the app" "$compose" 'OAUTH_IS
 
 echo "== In-tree installer: crash-loop detection (real function) =="
 eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
+eval "$(extract_fn restarts_this_run "$INNER_INSTALLER")"
 (
   CRASH_LOOP_THRESHOLD=4
   PROJECT_NAME="pipeshub-ai"
@@ -578,7 +579,7 @@ redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker 
     rc=0
     if [[ "$3" == "<closed>" ]]; then repair_redis_aof </dev/null >/dev/null || rc=$?
     else repair_redis_aof <<<"$3" >/dev/null || rc=$?; fi
-    echo "rc=$rc"; cat "$CALLS"
+    echo "rc=$rc"; echo "cut=${_REDIS_AOF_CUT:-} backup=${_REDIS_AOF_BACKUP:-}"; cat "$CALLS"
   )
 }
 damaged="Bad file format reading the append only file appendonly.aof.100.incr.aof: make a backup of your AOF file"
@@ -609,6 +610,8 @@ check "the copy's container keeps no log of the stream" "$(grep 'entrypoint tar'
 check "--fix is answered yes" "$out" "fix-stdin=y"
 backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
 check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
+check "a repair records what it cut and where the copy is" "$(redis_aof_case "$damaged" false "")" "cut=1528 backup=$TMP_ROOT/redis-backups/redis-aof-pipeshub-ai-"
+check "a declined one records nothing" "$(redis_aof_case "$damaged" false "n")" "cut= backup="
 
 eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 (
@@ -2724,7 +2727,20 @@ check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f
 forced="$(grep -c -- 'up -d --force-recreate --no-deps pipeshub-ai; then' <<<"$inner")"
 [[ "$forced" == 1 && "$inner" != *_CA_CHANGED* ]] && pass "only rotated signing secrets force a recreate" \
   || fail "only rotated signing secrets force a recreate (${forced})"
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "$_APP_IMAGE"\n  # After the images are verified'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
+(
+  # The installer's own call, run with and without a pin.
+  call="$TMP_ROOT/ca-bundle-call.sh"
+  sed -n '/^  # After the signature check, so the bundle is never cut/{n;p;}' "$INNER_INSTALLER" >"$call"
+  ensure_ca_bundle() { printf '%s' "$1"; }
+  # shellcheck disable=SC2034  # read by the call
+  _APP_IMAGE=registry.example/app:slim
+  # shellcheck disable=SC1090
+  check_exact "the bundle is cut from the digest the installer pinned" \
+    "$(PIPESHUB_APP_PINNED=registry.example/app:slim@sha256:0a0a; . "$call")" "registry.example/app:slim@sha256:0a0a"
+  # shellcheck disable=SC1090
+  check_exact "and from the tag when the image has no digest" "$(PIPESHUB_APP_PINNED=""; . "$call")" "registry.example/app:slim"
+)
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
 check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'
 check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\nrecord_qdrant_storage_version\n\n# ==============================================================================\n# 16. HEALTH WAIT'
@@ -3139,13 +3155,30 @@ echo "== In-tree installer: --print-env-only bundle command keeps the existing b
   step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
   check "--print-env-only prints the bundle build command" "$step" "docker run --rm -i --network none"
   cp "$work/certs/ca-bundle.pem" "$work/ca-bundle.before"
-  (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step") || true
+  if (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step"); then
+    fail "a failed printed bundle command exits with a failure"
+  else
+    pass "a failed printed bundle command exits with a failure"
+  fi
   if cmp -s "$work/ca-bundle.before" "$work/certs/ca-bundle.pem"; then
     pass "a failed printed bundle command keeps the existing bundle byte for byte"
   else
     fail "a failed printed bundle command keeps the existing bundle byte for byte"
   fi
   [[ -e "$work/certs/ca-bundle.pem.tmp" ]] && fail "a failed printed bundle command leaves no temp file" || pass "a failed printed bundle command leaves no temp file"
+  cp "$work/.env" "$work/.env.unpinned"
+  for pin in 'registry.example/app:0.6.0-slim@sha256:0a0a' '${PIN_REF}'; do
+    cp "$work/.env.unpinned" "$work/.env"
+    printf 'PIN_REF=registry.example/app:0.6.0-slim@sha256:0a0a\nPIPESHUB_APP_PINNED=%s\n' "$pin" >>"$work/.env"
+    out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
+    step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
+    check "the printed bundle command runs the digest .env pins ($pin)" "$step" "--entrypoint python3 registry.example/app:0.6.0-slim@sha256:0a0a -c"
+  done
+  cp "$work/.env.unpinned" "$work/.env"
+  printf "PIPESHUB_APP_PINNED='registry.example/app;x'\n" >>"$work/.env"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
+  step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
+  check "the image of the printed bundle command stays one argument" "$step" '--entrypoint python3 registry.example/app\;x -c'
 )
 
 echo "== SEC-D-08: the app port's bind address (real functions) =="

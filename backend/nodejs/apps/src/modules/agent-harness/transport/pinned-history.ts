@@ -4,6 +4,8 @@ import type { TurnRowFields } from '../domain/execution';
 /** The earlier turns a build chose for a turn's model, as `previousConversations` entries. */
 export interface PinnedTurnHistory {
   previousConversations: Array<Record<string, unknown>>;
+  /** The question repeats words whose sources nobody names (`withUnnamedWords`). */
+  unnamedWords?: true;
   /** What the build stores on the turn's rows beside the harness's own fields; absent: nothing. */
   rows?: PinnedTurnRows;
 }

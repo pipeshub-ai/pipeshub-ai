@@ -64,6 +64,8 @@ class NodeGate:
         self.calls: list[dict[str, Any]] = []
         self.status = 200
         self.outcome = "checked"
+        # Whose words each part is; a part not named here is the person's.
+        self.speakers: dict[str, str] = {}
 
     def log(self, name: str) -> HarnessLog:
         return HarnessLog.named(name)
@@ -81,8 +83,8 @@ class NodeGate:
                 "contentKey": k,
                 "text": self.parts[k],
                 "saidAt": SAID_AT_MS,
-                "speaker": "user",
-                "origin": "typed",
+                "speaker": self.speakers.get(k, "user"),
+                "origin": "typed" if self.speakers.get(k, "user") == "user" else "unknown",
             }
             for k in keys
             if k in self.allowed
@@ -326,6 +328,32 @@ async def test_b1i_an_inline_chat_run_gets_its_packet_through_node_s_gate_and_re
         or k in {"upsert_points", "create_collection", "delete_points", "delete_collection"}
     ]
     assert any(e.type == "run.completed" for e in journal.events("ses-1"))
+
+
+async def test_b1i_recall_memories_on_an_inline_chat_run_serves_an_answer_node_allows_as_the_assistant_s(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Memory v2, answer passages, on the inline path: under a Node that names ``memory_packet_answers`` (a claim
+    that accepts every feature does), the tool's search takes the person's answers too and the answer Node's gate
+    allows reaches the model marked as the assistant's, under the rule for it; the pushed packet never nominates it."""
+    from harness_core.memories.packet import ANSWER_RULE
+
+    answer = "I suggested a green badge lanyard for the visitors"
+    stack.world.authority.put(
+        w.ORG, stack.world.item(PERSON, 3, canonical_line=answer, speaker="assistant", spans=())
+    )
+    await stack.world.run(stack.world.projector().catch_up(w.ORG, PERSON))
+    await stack.world.run(stack.service.make_searchable(stack.world.index.collection))
+    stack.gate.parts["item-3"] = answer
+    stack.gate.allowed.add("item-3")
+    stack.gate.speakers["item-3"] = "assistant"
+    stack.gate.head = stack.world.authority.head(w.ORG, PERSON)
+    port, _ = await stack.ask(monkeypatch, _recall("green badge lanyard"), Reply(text="A green lanyard."))
+    assert any(c.get("via") == "tool" and "item-3" in c["contentKeys"] for c in stack.gate.calls)
+    assert not any(c.get("via") != "tool" and "item-3" in c["contentKeys"] for c in stack.gate.calls)
+    sent = _sent(port, 1)
+    assert answer in sent and 'speaker=\\"assistant\\" origin=\\"answer\\"' in sent
+    assert ANSWER_RULE.split(": it may be wrong")[0].split('"assistant"')[1] in sent
 
 
 async def test_b1i_a_part_the_gate_does_not_allow_never_reaches_the_model(

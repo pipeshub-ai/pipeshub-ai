@@ -1561,5 +1561,41 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       expect(raw!.parts).to.deep.equal(regenerated);
     });
   }
-});
 
+  it("memory v2: an answer another run rewrote with the same words while it was being marked is not marked (review of #9236)", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const asOrg = <T>(fn: () => Promise<T>): Promise<T> =>
+      runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn);
+    const { session, answer } = await asOrg(async () => {
+      const opened = await repo.openSession(
+        { orgId: org, userId: user, initiator: user, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' },
+        { messageType: 'user_query', content: 'which venue?', createdAt: new Date(), updatedAt: new Date() },
+      );
+      const [row] = await repo.appendMessages(opened._id, org, [
+        { messageType: 'bot_response', content: 'the lakeside one', createdAt: new Date(), updatedAt: new Date(), runId: 'run-a' } as never,
+      ]);
+      return { session: opened._id, answer: row!._id };
+    });
+    const realFindOne = ChatSessionMessage.findOne.bind(ChatSessionMessage);
+    const findOne = sinon.stub(ChatSessionMessage, 'findOne').callsFake(((...args: Parameters<typeof ChatSessionMessage.findOne>) => {
+      const query = realFindOne(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const row = await exec();
+        // row-writer-exempt: the test plays another run's identical rewrite landing between the read and the mark
+        await ChatSessionMessage.collection.updateOne({ _id: new mongoose.Types.ObjectId(answer) }, { $set: { runId: 'run-b' } });
+        return row;
+      }) as never;
+      return query;
+    }) as never);
+    try {
+      expect(await asOrg(() => repo.markAnswerServable(org, session, 'run-a', { messageId: answer, contentRev: 0 }))).to.equal(false);
+    } finally {
+      findOne.restore();
+    }
+    const raw = await ChatSessionMessage.collection.findOne({ _id: new mongoose.Types.ObjectId(answer) });
+    expect(raw).to.not.have.property('memoryServable');
+  });
+});
