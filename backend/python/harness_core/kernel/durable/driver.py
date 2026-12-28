@@ -372,6 +372,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 
     from harness_core.clock import Clock
+    from harness_core.context.ladder import Measurement
     from harness_core.context.ports import CompactionSummary
     from harness_core.context.types import CompiledContext, ResolvedNote
     from harness_core.contracts.generated.enums import ToolErrorCode
@@ -2173,10 +2174,13 @@ class _ClaimedRun:
         outcome = "unsupported" if ctx is None else "nothing_to_compact" if reduction is None else "failed"
         _ = await self._commit("context", recorded(CompactReport(outcome, before, before)))
 
-    async def _reduce(self, ctx: ContextCompiler, *, compact_only: bool = False) -> None:
-        """One rung of the ladder when the provider's last count asks for it, journaled
-        before the request that uses it (REPORT 6.3); ``compact_only``: never the clearing rung."""
-        items, compactions, cleared = await journal_context(self.renderer, self.session, self.claim.run_id)
+    async def _planned_reduction(
+        self, ctx: ContextCompiler, *, compact_only: bool = False, resolve: bool = True
+    ) -> tuple[Reduction | None, JournalContext, Measurement | None]:
+        """The rung of the ladder the provider's last count asks for, with the journal it was planned from;
+        ``compact_only``: never the clearing rung. ``resolve`` off: notes as their references."""
+        rendered = await journal_context(self.renderer, self.session, self.claim.run_id, resolve=resolve)
+        items, compactions, cleared = rendered
         measurement = latest_measurement(self.session)
         reduction = plan_reduction(
             items,
@@ -2186,6 +2190,14 @@ class _ClaimedRun:
             cleared=cleared,
             reduced_at_seq=self.session.reduced_at_seq,
             policy=replace(ctx.policy, clear_above=ctx.policy.compact_above) if compact_only else ctx.policy,
+        )
+        return reduction, rendered, measurement
+
+    async def _reduce(self, ctx: ContextCompiler, *, compact_only: bool = False) -> None:
+        """One rung of the ladder when the provider's last count asks for it, journaled
+        before the request that uses it (REPORT 6.3); ``compact_only``: never the clearing rung."""
+        reduction, (items, compactions, cleared), measurement = await self._planned_reduction(
+            ctx, compact_only=compact_only
         )
         if reduction is None or measurement is None:
             return
@@ -2434,8 +2446,10 @@ class _ClaimedRun:
         """The history this run's first request starts from, for a note-aware step to leave out what it already holds;
         None when it cannot be rendered (the step then leaves out nothing). Notes stay unresolved: their passages are
         the steps' ``noted_refs``, and resolving them here would cost a call to the resolver before every run."""
-        # shortcut: rendered at pre-run, so a reduction journaled between pre-run and the first request can compact a
-        # turn the step treated as held; recall and the next run give it back. Render per request if that is seen.
+        # shortcut: the first request's planned auto-compaction is applied here, but a summary that fails or is refused
+        # keeps those turns (one run serves them again: serve when unsure), and neither the forced compaction after a
+        # too-large refusal nor a reduction before a later request of this run is (the slot is journaled once;
+        # `recall_memories` reads each request). Plan them here too if measurement shows they matter.
         # shortcut: in-request shaping after this can summarise or evict a turn counted as held; `recall_memories` gives
         # it back; move the packet's filter to the first request if measurement shows it.
         if self.claim.compact is not None and USER_COMPACT_SLOT not in self.run.slots:
@@ -2443,6 +2457,16 @@ class _ClaimedRun:
             # what that request will, so nothing is counted as held.
             return None
         try:
+            # The reducer the first request runs before it is sent: the compiler's full ladder, else the shaped
+            # loop's auto-compaction (`_compiled_call`, `_shaped_sample`). No model call: only the plan.
+            ctx = self._reducer()
+            if ctx is not None:
+                reduction, (items, compactions, _), _ = await self._planned_reduction(
+                    ctx, compact_only=self.k.context is None, resolve=False
+                )
+                if reduction is not None and reduction.kind == "compact":
+                    # The turns the span covers leave the request; the empty summary adds nothing `Held` counts.
+                    return compacted_history(items, (*compactions, Compaction(reduction.span, "")))[0]
             messages, _ = await self._shaped_history(resolve=False)
         except Exception as exc:
             self.log.warning("run.pre_run_history_unavailable", errorType=type(exc).__name__)
