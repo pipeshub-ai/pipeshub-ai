@@ -26,8 +26,8 @@ lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "     
 
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 # The constants and helpers the functions read.
-eval "$(grep -E '^(PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
-for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
+eval "$(grep -E '^(DEFAULT_MIGRATE_IMAGE_REPO|PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
+for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image check_pg_images env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
   eval "$(extract_fn "$fn" "$INSTALLER")"
 done
 eval "$(grep -E '^(migrate_image|runs_migration_job|pg_docstore_override|pg_only_override)\(\) \{.*\}$' "$INSTALLER")"
@@ -163,6 +163,20 @@ check "and names it" "$out" "the PostgreSQL image pipeshubai/postgres:18-9@$P2 h
 printf '%s\n' "pipeshubai/postgres:18-9@$P2" >>"$STUB_SIGNED"
 status=0; (PIPESHUB_IMAGE_VERIFY=require pin_release_images true true >/dev/null 2>&1) || status=$?
 check "with all four signed it goes on" "$status" "0"
+# A migration image that an override names is what Compose starts, so it is the one checked; .env keeps no digest of it.
+app_service_config() { case "$*" in "image postgres") echo pipeshubai/postgres:18-9 ;; "image pipeshub-migrate") echo mirror.example/migrate:7 ;; esac; }
+P3="sha256:$(printf 'e%.0s' {1..64})"; printf '%s\n' "mirror.example/migrate:7 mirror.example/migrate@$P3" >>"$STUB_DIGESTS"
+status=0; out="$(PIPESHUB_IMAGE_VERIFY=require pin_release_images true true 2>&1)" || status=$?
+check "require stops on an override's own unsigned migration image" "$status $out" "1 "
+check "naming the image that would run" "$out" "the migration image mirror.example/migrate:7@$P3 has no valid PipesHub release signature"
+_REQUESTED_SOURCE_VARS=(); PIPESHUB_IMAGE_VERIFY=warn pin_release_images true true >/dev/null 2>&1
+check "and no digest is saved for it" "${_REQUESTED_SOURCE_VARS[*]} " "PIPESHUB_MIGRATE_PINNED= "
+app_service_config() { [[ "$*" == "image postgres" ]] && echo pipeshubai/postgres:18-9; }
+: >"$STUB_LOG"; PIPESHUB_IMAGE_VERIFY=warn pin_release_images false true >/dev/null 2>&1
+check "a run that pulls nothing checks nothing" "[$(cat "$STUB_LOG")]" "[]"
+_PG_PULLED=true PIPESHUB_IMAGE_VERIFY=warn pin_release_images false true >/dev/null 2>&1
+check "one that had to fetch a PostgreSQL image checks them" "$(cat "$STUB_LOG")" "pipeshubai/pipeshub-migrate:1.2.3@$P1"
+lacks "and only them" "$(cat "$STUB_LOG")" "pipeshub-ai:1.2.3"
 PIPESHUB_COMPOSE_OVERRIDES="" COMPOSE_PROFILES=graph-neo4j; : >"$STUB_LOG"; _REQUESTED_SOURCE_VARS=()
 PIPESHUB_IMAGE_VERIFY=warn pin_release_images true true >/dev/null 2>&1
 lacks "an install on MongoDB checks neither" "$(cat "$STUB_LOG")" "postgres"

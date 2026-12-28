@@ -247,7 +247,7 @@ esac
 if [[ -n "$EXPECTED_DATA_STORE" && "$DATA_STORE" != "$EXPECTED_DATA_STORE" ]]; then
   die "asked for PIPESHUB_GRAPH_DB=${GRAPH_DB}, installer wrote DATA_STORE=${DATA_STORE}"
 fi
-if [[ "$DEPLOY_TYPE" == "eval" && "$DATA_STORE" != "neo4j" ]]; then
+if [[ "$DEPLOY_TYPE" == "eval" && "${PIPESHUB_STORES:-}" != postgres && "$DATA_STORE" != "neo4j" ]]; then
   die "eval must run Neo4j, installer wrote DATA_STORE=${DATA_STORE}"
 fi
 service_running() {

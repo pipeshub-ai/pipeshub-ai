@@ -2193,7 +2193,7 @@ case "\$*" in
       silent) echo 'failed to configure transport: error pinging v2 registry: dial tcp: i/o timeout' >&2; exit 1 ;;
     esac ;;
 esac
-exec ${real_docker:-false} "\$@"
+exec "$root/bin/docker" "\$@"
 STUB
   chmod +x "$work/bin/docker"
   release() { : >"$work/registry.log"; fresh PATH="$work/bin:$PATH" PIPESHUB_IMAGE_SOURCE=prebuilt "$@"; }
@@ -2272,7 +2272,7 @@ echo "== In-tree installer: the PostgreSQL images of a prebuilt start =="
       *" pull "*) echo "pull ${!#}"; [[ -z "${PULL_FAILS:-}" ]] ;;
     esac
   }
-  COMPOSE_PROFILES=graph-neo4j,sandbox PIPESHUB_COMPOSE_OVERRIDES=""
+  COMPOSE_PROFILES=graph-neo4j,sandbox PIPESHUB_COMPOSE_OVERRIDES="" _KEEP_VERSION=false
   check_exact "an install on MongoDB needs none of them" "$(ensure_pg_images)" ""
   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml
   check_exact "both here: nothing is pulled" "$(PRESENT="migrate:2 pg:18-9" ensure_pg_images)" ""
@@ -2282,6 +2282,13 @@ echo "== In-tree installer: the PostgreSQL images of a prebuilt start =="
     "$(PULL_FAILS=1 PRESENT="pg:18-9" ensure_pg_images)" $'pull pipeshub-migrate\nrefused pipeshub-migrate migrate:2'
   check_exact "a checkout builds a PostgreSQL revision that is not published" "$(PULL_FAILS=1 PRESENT="migrate:2" ensure_pg_images)" ""
   rm "$SCRIPT_DIR/postgres/Dockerfile"
+  # A plain restart keeps the installed version, which a rolling tag may have moved past.
+  _KEEP_VERSION=true; die() { echo "died: $1"; exit 1; }; migrate_image() { echo migrate:2; }
+  check "a restart does not fetch a rolling tag's migration image" "$(IMAGE_TAG=slim PRESENT="pg:18-9" ensure_pg_images)" "may give a newer release. Nothing was started."
+  check_exact "it fetches a named release's" "$(IMAGE_TAG=2.0.0 PRESENT="pg:18-9" ensure_pg_images)" "pull pipeshub-migrate"
+  check_exact "and says so, for its signature to be checked" "$(IMAGE_TAG=2.0.0 PRESENT="pg:18-9"; ensure_pg_images >/dev/null; echo "$_PG_PULLED")" "true"
+  check_exact "which nothing else needs" "$(IMAGE_TAG=slim PRESENT="migrate:2 pg:18-9"; ensure_pg_images; echo "$_PG_PULLED")" "false"
+  _KEEP_VERSION=false
   check_exact "with no checkout to build it from, that stops the run too" "$(PULL_FAILS=1 PRESENT="migrate:2" ensure_pg_images)" $'pull postgres\nrefused postgres pg:18-9'
 )
 
@@ -2589,6 +2596,26 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
   (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
     DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1)
   check_exact "the same repository given again changes nothing more" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+  # The migration image's repository is taken the same way, over none saved, over a pinned old one, and on a plain run.
+  migrate_env=("IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj")
+  ask_migrate() { (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_MIGRATE_IMAGE="$1" PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --print-env-only "${@:2}" </dev/null >"$work/out.txt" 2>&1); }
+  for how in --upgrade --yes; do
+    printf '%s\n' "${migrate_env[@]}" >"$work/.env"
+    ask_migrate registry.internal:5000/new/migrate "$how"; rc=$?
+    check_exact "$how with a newly given PIPESHUB_MIGRATE_IMAGE exits 0" "$rc" "0"
+    check_exact "it is saved ($how)" "$(grep '^PIPESHUB_MIGRATE_IMAGE=' "$work/.env")" "PIPESHUB_MIGRATE_IMAGE=registry.internal:5000/new/migrate"
+    printf '%s\n' "${migrate_env[@]}" "PIPESHUB_MIGRATE_IMAGE=registry.internal:5000/old/migrate" \
+      "PIPESHUB_MIGRATE_PINNED=registry.internal:5000/old/migrate@sha256:$(printf 'a%.0s' {1..64})" >"$work/.env"
+    ask_migrate registry.internal:5000/new/migrate "$how"
+    check_exact "it replaces the saved one and its pin ($how)" "$(grep '^PIPESHUB_MIGRATE_' "$work/.env" | sort)" \
+      $'PIPESHUB_MIGRATE_IMAGE=registry.internal:5000/new/migrate\nPIPESHUB_MIGRATE_PINNED='
+    ask_migrate registry.internal:5000/new/migrate "$how"
+    check_exact "given again it changes nothing more ($how)" "$(grep -c 'Migration image repository:' "$work/out.txt")" "0"
+    ask_migrate "" "$how"
+    check_exact "and a run that names none keeps it ($how)" "$(grep '^PIPESHUB_MIGRATE_IMAGE=' "$work/.env")" "PIPESHUB_MIGRATE_IMAGE=registry.internal:5000/new/migrate"
+  done
   # An engine-only command restarts the app and exits before the save: a new repository there is refused, not run unsaved.
   printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
     "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
@@ -3134,7 +3161,8 @@ check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f
 forced="$(grep -c -- 'up -d --force-recreate --no-deps pipeshub-ai; then' <<<"$inner")"
 [[ "$forced" == 1 && "$inner" != *_CA_CHANGED* ]] && pass "only rotated signing secrets force a recreate" \
   || fail "only rotated signing secrets force a recreate (${forced})"
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
+check "a start that keeps its images checks the app's signature under require" "$inner" 'pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]]; }; then\n      _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1\n      _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")\n      export_requested_image_source\n    fi\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
 (
   # The installer's own call, run with and without a pin.
   call="$TMP_ROOT/ca-bundle-call.sh"
