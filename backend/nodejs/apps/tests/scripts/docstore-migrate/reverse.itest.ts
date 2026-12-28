@@ -221,6 +221,17 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(await m.collection<any>('userActivities').countDocuments({ holdsDone: true, activityType: { $in: ['login', 'logout', 'wrong otp'] } })).to.equal(0);
     });
 
+    it('the reverse command marks no account change while MongoDB is live', async () => {
+      expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+      const log = w.mongo.client.db(DB).collection<any>('userActivities');
+      const { insertedId } = await log.insertOne({
+        orgId: ORG_B, userId: USER_B, activityType: 'ACCOUNT ENABLED', ipAddress: '10.0.0.3', isDeleted: false, createdAt: new Date(), updatedAt: new Date(),
+      });
+      expect(await fence()).to.not.equal('retired');
+      expect((await run(['reverse', '--until-idle', '2'], ONLINE)).code).to.equal(0);
+      expect(await log.findOne({ _id: insertedId })).to.not.have.property('holdsDone');
+    });
+
     it('rollback after an online cut with no PostgreSQL writes ends the move: no job left running, status done', async () => {
       expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
       const r = await cut();

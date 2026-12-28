@@ -155,10 +155,12 @@ export async function reverseIds(
 /**
  * The account changes MongoDB still holds as not looked at. A move starts only when every one of them is from an organisation that never
  * had a custom source, so none needs a hold; the follower writes back changed rows only and would leave them open after a rollback.
+ * Only while MongoDB is retired: `reverse` can be run at any time, and a live MongoDB has changes that are still to be looked at.
  */
 export async function noteOldChangesSettled(
   rt: MigrationRuntime,
 ): Promise<void> {
+  if ((await readMongoFence(rt)).mode !== 'retired') return;
   const accountChange = {
     activityType: { $gte: ACCOUNT_CHANGES.first, $lte: ACCOUNT_CHANGES.last },
   };
