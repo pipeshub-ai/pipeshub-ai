@@ -9232,8 +9232,8 @@ describe('Enterprise Search Controller', () => {
   // -----------------------------------------------------------------------
   // shareSearch - findByIdAndUpdate returns null
   // -----------------------------------------------------------------------
-  describe('shareSearch (findByIdAndUpdate null)', () => {
-    it('should call next when findByIdAndUpdate returns null', async () => {
+  describe('shareSearch (the update finds no search)', () => {
+    it('should call next when the update returns null', async () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
