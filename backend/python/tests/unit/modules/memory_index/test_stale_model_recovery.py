@@ -23,6 +23,7 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
     VectorPoint,
 )
+from app.services.vector_db.pgvector.sql_filters import compile_filter
 from tests.support.embedding_config import (
     config_service,
     embedding_config,
@@ -464,6 +465,118 @@ async def test_stale_cached_worker_hitting_space_mismatch_on_new_partition_keeps
     assert db.spaces[world.org] == (NEW_MODEL, NEW_DIM)
     assert await world.held(OTHER) == {"item-2": "v1"}
     assert await _point_models(world, OTHER) == {NEW_MODEL}
+
+
+async def test_stale_model_clear_failure_still_sweeps_erased_owners() -> None:
+    """If ``_clear_stale_model`` fails on one held partition during ``reconcile_due``, the round logs the failure,
+    leaves due partitions incomplete, and still runs ``_sweep`` so erased owners' partitions are deleted."""
+    db = _OrgSpaceVectorDB()
+    world = World(db, "pgvector-fake")
+    world.embedder = _ModelEmbedder(OLD_MODEL, OLD_DIM)
+    world.authority.put(world.org, world.item(PERSON, 1))
+    world.authority.put(world.org, world.item(OTHER, 2))
+    await world.run(_projector(world).catch_up(world.org, PERSON))
+    await world.run(_projector(world).catch_up(world.org, OTHER))
+
+    # Erase OTHER's owner from the authority while switching to NEW_MODEL.
+    world.authority.erase_owner(world.org, OTHER)
+    world.embedder = _ModelEmbedder(NEW_MODEL, NEW_DIM)
+
+    async def fail_on_person(org_id: str, partition: PartitionKey) -> object:
+        if partition == PERSON:
+            raise ConnectionError("store hiccup")
+        return await real_indexed(org_id, partition)
+
+    real_indexed = world.index.indexed
+    world.index.indexed = fail_on_person  # type: ignore[method-assign]
+    with for_org(world.org, job="test"):
+        result = await _projector(world).reconcile_due(world.org)
+    world.index.indexed = real_indexed  # type: ignore[method-assign]
+
+    assert result.failed == 1 and result.reconciled == 0 and result.incomplete >= 1
+    assert result.swept == 1 and result.sweep_failed == 0
+    assert await world.held(OTHER) == {}
+
+
+async def test_direct_reconcile_rechecks_stored_model_before_deleting_sibling_points() -> None:
+    """If the stored model moves while ``reconcile`` is clearing stale points in ``partition`` and scanning siblings,
+    ``_clear_stale_model`` rechecks the stored config, leaves sibling points of the newer model untouched, and returns
+    ``complete=False``."""
+    db = _OrgSpaceVectorDB()
+    world = World(db, "pgvector-fake")
+    world.embedder = _ModelEmbedder(OLD_MODEL, OLD_DIM)
+    world.authority.put(world.org, world.item(PERSON, 1))
+    await world.run(_projector(world).catch_up(world.org, PERSON))
+
+    # Simulate a second model ("openai:v3") being saved after PERSON's check passes but before OTHER is cleared.
+    v3_model = "openai:v3"
+    world.embedder = _ModelEmbedder(NEW_MODEL, NEW_DIM)
+    checks = 0
+
+    async def moving_stored_model() -> str:
+        nonlocal checks
+        checks += 1
+        if checks == 1:
+            return NEW_MODEL
+        # Before the sibling clear check runs, another worker wrote OTHER under v3.
+        return v3_model
+
+    # Seed a sibling point already stamped with v3_model in OTHER concurrently.
+    with for_org(world.org, job="test"):
+        fence = await world.index.fence()
+    db.collections[world.index.collection]["00000000-0000-4000-8000-000000000099"] = VectorPoint(
+        id="00000000-0000-4000-8000-000000000099",
+        dense_vector=[1.0] * NEW_DIM,
+        payload={
+            "page_content": "v3 item",
+            "metadata": {
+                "orgId": world.org,
+                "partitionKey": str(OTHER),
+                "ownerId": OTHER.owner_id,
+                "itemId": "item-99",
+                "itemVersion": "v1",
+                "embedEpoch": fence.token,
+                "memoryGeneration": 0,
+                "itemLayout": "layout-v3",
+                "spanCount": 1,
+                "embeddingModel": v3_model,
+            },
+        },
+    )
+
+    result = await world.run(_projector(world, configured_model=moving_stored_model).reconcile(world.org, PERSON))
+    assert result.complete is False
+    assert checks == 2
+    assert await world.held(OTHER) == {"item-99": "v1"}
+    assert await _point_models(world, OTHER) == {v3_model}
+
+
+async def test_concurrent_reconciler_stale_delete_never_removes_new_model_replacement() -> None:
+    """``delete_stale_model_items`` excludes points already written under ``model`` via ``must_not``, so a delayed
+    delete from a concurrent reconciler never removes a replacement that another worker just wrote."""
+    db = _OrgSpaceVectorDB()
+    world = World(db, "pgvector-fake")
+    world.embedder = _ModelEmbedder(NEW_MODEL, NEW_DIM)
+    world.authority.put(world.org, world.item(PERSON, 1))
+    await world.run(_projector(world).catch_up(world.org, PERSON))
+
+    # A concurrent reconciler issues a delayed stale-model delete for item-1 after NEW_MODEL already replaced it.
+    with for_org(world.org, job="test"):
+        await world.index.delete_stale_model_items(world.org, PERSON, ["item-1"], NEW_MODEL)
+
+    assert await world.held(PERSON) == {"item-1": "v1"}
+    assert await _point_models(world, PERSON) == {NEW_MODEL}
+
+    # Verify pgvector's SQL filter compiler accepts must_not on metadata.embeddingModel cleanly.
+    flt = await db.filter_collection(
+        must={"metadata.orgId": world.org, "metadata.partitionKey": str(PERSON), "metadata.itemId": ["item-1"]},
+        must_not={"metadata.embeddingModel": NEW_MODEL},
+    )
+    compiled = compile_filter(flt, first_param=3)
+    assert compiled.needs_text is True
+    assert "NOT coalesce(" in compiled.where
+    assert ["metadata", "embeddingModel"] in compiled.params
+    assert [NEW_MODEL] in compiled.params
 
 
 async def _async(value: object) -> object:

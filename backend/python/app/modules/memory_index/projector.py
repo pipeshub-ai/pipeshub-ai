@@ -299,7 +299,7 @@ class MemoryProjector(MemoryRemover):
         return await self._configured_model() == self._embedder.model
 
     async def _clear_stale_model(
-        self, org_id: str, partitions: Sequence[PartitionKey], *, verified: bool = False,
+        self, org_id: str, partitions: Sequence[PartitionKey],
     ) -> set[PartitionKey] | None:
         """Delete held points whose ``embeddingModel`` is not this projector's across ``partitions`` before any write.
 
@@ -318,12 +318,12 @@ class MemoryProjector(MemoryRemover):
                 stale_by_partition.append((partition, stale))
         if not stale_by_partition:
             return set()
-        if not verified and not await self._stored_model_matches():
+        if not await self._stored_model_matches():
             return None
         cleared: set[PartitionKey] = set()
         for partition, stale in stale_by_partition:
             await self._watermarks.forget(self._index.collection, org_id, partition)
-            await self._index.delete_items(org_id, partition, stale)
+            await self._index.delete_stale_model_items(org_id, partition, stale, model)
             cleared.add(partition)
         return cleared
 
@@ -347,10 +347,11 @@ class MemoryProjector(MemoryRemover):
             if not await self._stored_model_matches():
                 return PassResult(complete=False)
             await self._watermarks.forget(self._index.collection, org_id, partition)
-            await self._index.delete_items(org_id, partition, stale_model)
+            await self._index.delete_stale_model_items(org_id, partition, stale_model, model)
             if getattr(self._index, "model_per_org", False):
                 others = sorted(await self._index.partitions_held(org_id) - {partition}, key=str)
-                await self._clear_stale_model(org_id, others, verified=True)
+                if await self._clear_stale_model(org_id, others) is None:
+                    return PassResult(complete=False)
         current = {
             h.item_id
             for h in held
@@ -410,7 +411,14 @@ class MemoryProjector(MemoryRemover):
                 log_failure(self._logger, "memory_index.partition_reconcile_failed", e, include_error_text=False,
                             org_id=org_id, partition_kind=partition.kind)
         if non_periodic_due and held:
-            cleared = await self._clear_stale_model(org_id, sorted(held, key=str))
+            try:
+                cleared = await self._clear_stale_model(org_id, sorted(held, key=str))
+            except Exception as e:
+                failed += 1
+                log_failure(self._logger, "memory_index.stale_model_clear_failed", e, include_error_text=False,
+                            org_id=org_id)
+                swept, sweep_failed = await self._sweep(org_id, held)
+                return RoundResult(reconciled, failed, len(swept), incomplete + len(due_partitions), sweep_failed)
             if cleared is None:
                 swept, sweep_failed = await self._sweep(org_id, held)
                 return RoundResult(reconciled, failed, len(swept), incomplete + len(due_partitions), sweep_failed)

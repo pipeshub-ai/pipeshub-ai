@@ -269,6 +269,21 @@ class MemoryIndex:
         for start in range(0, len(ids), _DELETE_BATCH):
             await self._delete(_pin(org_id, partition, **{MEMORY_ITEM_ID_FIELD: ids[start:start + _DELETE_BATCH]}))
 
+    async def delete_stale_model_items(self, org_id: str, partition: PartitionKey, item_ids: Sequence[str], model: str) -> None:
+        """Delete items' points whose ``embeddingModel`` is not ``model``.
+
+        On stores with one embedding space per org (pgvector, which filters arbitrary payload keys), ``must_not`` ensures a
+        delayed delete from a concurrent reconciler never removes a replacement already written under ``model``. Other stores
+        lack a payload index on ``embeddingModel`` (and drop the whole collection on a model change).
+        """
+        ids = sorted(set(item_ids))
+        must_not: dict[str, object] | None = {"metadata.embeddingModel": model} if (self.model_per_org and model) else None
+        for start in range(0, len(ids), _DELETE_BATCH):
+            await self._delete(
+                _pin(org_id, partition, **{MEMORY_ITEM_ID_FIELD: ids[start:start + _DELETE_BATCH]}),
+                must_not=must_not,
+            )
+
     async def delete_version(self, org_id: str, partition: PartitionKey, item_id: str, version: str) -> None:
         """Delete one projected version of an item (a write the verify found already superseded)."""
         await self._delete(_pin(org_id, partition, **{MEMORY_ITEM_ID_FIELD: item_id, MEMORY_ITEM_VERSION_FIELD: version}))
