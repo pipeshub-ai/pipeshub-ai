@@ -238,6 +238,7 @@ async def test_a_file_that_could_not_be_read_is_read_again_after_a_later_write_f
     with contextlib.suppress(Exception):
         await drive.harness.sync()
     assert drive.stored("box", "f", "h") == [True, False, False]
+    drive.harness.connector = None      # as after a restart: only what was saved counts
     drive.harness.records.fail_writes_for.clear()
     drive.http.clear_faults()
     await drive.harness.sync()
