@@ -616,6 +616,7 @@ class TestFetchPermissions:
         assert "secret-" not in caplog.text and "501" in caplog.text
 
     async def test_too_many_failed_items_drop_the_checkpoint_so_the_listing_is_read_again(self, connector) -> None:
+        connector.drive_delta_sync_point.read_sync_point = AsyncMock(return_value=None)
         connector.drive_delta_sync_point.delete_sync_point = AsyncMock()
 
         assert await connector._keep_failed_items("k", {"f1"}) is True
@@ -623,7 +624,7 @@ class TestFetchPermissions:
         assert await connector._keep_failed_items("k", {f"f{i}" for i in range(501)}) is False
         connector.drive_delta_sync_point.delete_sync_point.assert_awaited_once_with("k")
 
-    def test_files_that_wait_in_the_trash_leave_failed_ones_their_room(self, connector) -> None:
+    async def test_files_that_wait_in_the_trash_leave_failed_ones_their_room(self, connector) -> None:
         failed = connector._track_failed_items()
         for i in range(MAX_FAILED_ITEMS):
             connector._wait_in_trash(f"w{i}", "the members of a group", in_drive=True)

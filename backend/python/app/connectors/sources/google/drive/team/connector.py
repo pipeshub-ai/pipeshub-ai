@@ -2169,12 +2169,22 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 await self.drive_delta_sync_point.delete_sync_point(f"{key}_g{old_gen}_part{part}")
 
     async def _keep_failed_items(self, key: str, failed: set[str]) -> bool:
-        """False when too many items failed to keep by id: the checkpoint is then dropped, and its listing is read
-        again in full next run."""
+        """False when too many items failed to keep by id: the drive is then listed again in full next run."""
         if not self._too_many_failed(failed):
             return True
-        await self.drive_delta_sync_point.delete_sync_point(key)
+        await self._drop_drive_token(key)
         return False
+
+    async def _drop_drive_token(self, key: str) -> None:
+        """Have a user list a shared drive from the start. Only a dropped token loses removals; a check still owed from
+        an earlier relist is kept. One write, so a run that stops here leaves the token or the check."""
+        stored = await self.drive_delta_sync_point.read_sync_point(key) or {}
+        if stored.get("pageToken") or stored.get(DRIVE_RELISTED):
+            await self.drive_delta_sync_point.update_sync_point(
+                key, {"pageToken": "", FAILED_ITEMS: [], HELD_REMOVED_CHANGES: [], DRIVE_RELISTED: True,
+                      **released(stored)})
+        else:
+            await self.drive_delta_sync_point.delete_sync_point(key)
 
     def _reseed_fields(self, failed: set[str], *, asked: bool) -> dict[str, object]:
         """What a complete shared-with-me read saves on the user's checkpoint. While an item failed the mark is set:
@@ -2194,15 +2204,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         kept, so removals their feed reports still apply."""
         for user in self.synced_users:
             key = generate_record_sync_point_key(RecordType.DRIVE.value, "drives", f"{user.source_user_id}_{drive_id}")
-            stored = await self.drive_delta_sync_point.read_sync_point(key) or {}
-            # Only a dropped token loses removals; a check still owed from an earlier relist is kept. One write, so a
-            # run that stops here leaves the token or the check.
-            if stored.get("pageToken") or stored.get(DRIVE_RELISTED):
-                await self.drive_delta_sync_point.update_sync_point(
-                    key, {"pageToken": "", FAILED_ITEMS: [], HELD_REMOVED_CHANGES: [], DRIVE_RELISTED: True,
-                          **released(stored)})
-            else:
-                await self.drive_delta_sync_point.delete_sync_point(key)
+            await self._drop_drive_token(key)
             if reseed:
                 # Cost: one shared-with-me listing per synced user, on a change of the limits, which is rare. Ids
                 # left to retry are dropped: only a whole listing answers for a change of the limits.
@@ -6850,10 +6852,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, hold)
                             if hold is None and not await self._keep_failed_items(sync_point_key, drive_failed):
                                 hold = {}  # too many to keep by id: the drive is listed in full again
-                                if (sync_point or {}).get(DRIVE_RELISTED):  # the unseen-item check is still owed
-                                    await self.drive_delta_sync_point.update_sync_point(
-                                        sync_point_key, {DRIVE_RELISTED: True}
-                                    )
                             if not listing_finished or search_incomplete or hold is not None:
                                 if not listing_finished or search_incomplete:
                                     self._sync_ledger.note_skipped_drive()
