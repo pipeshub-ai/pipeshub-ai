@@ -2273,12 +2273,13 @@ class GoogleDriveWorkspacePermissionsMixin:
         self, folder_id: str, drive_id: str, source: GoogleDriveDataSource
     ) -> bool | None:
         """Whether this folder is a selected one or lies below one, read up to the drive's root: one that nobody listed in
-        this run is not among the tracked ones. None when that is not known: a folder that cannot be read."""
+        this run is not among the tracked ones. None when that is not known: a folder that cannot be read, or a selected one
+        that nobody listed in this run, which may be a shortcut to a folder passed on the way."""
         for _ in range(SHARED_DRIVE_MAX_DEPTH + 1):
             if folder_id in self._tracked_folder_ids:
                 return True
             if folder_id == drive_id:
-                return None if self._unresolved_filter_folders() else False
+                return None if self._pending_folder_expansions() else False
             if folder_id not in self._folders_above_read:
                 try:
                     folder = await source.files_get(fileId=folder_id, supportsAllDrives=True, fields="driveId,parents")

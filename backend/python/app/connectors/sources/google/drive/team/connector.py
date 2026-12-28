@@ -3103,6 +3103,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def _is_above_a_selected_folder(self, folder: Record) -> bool:
         """Whether a selected folder lies below this one, as stored."""
+        if folder.mime_type not in FOLDER_MIME_TYPES:
+            return False
         for seed_id in self._folder_seed_ids:
             folder_id, seen = seed_id, set()
             while folder_id and folder_id not in seen:

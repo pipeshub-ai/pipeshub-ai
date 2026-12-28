@@ -2673,6 +2673,7 @@ class TestForeignSharedDrive:
         ("elsewhere", "a file", "elsewhere", None, True), ("elsewhere", "a folder", "elsewhere", None, True),
         ("elsewhere", "a file", "a selected folder", None, True),
         ("elsewhere", "a file in our trash", "a selected folder", None, True),
+        ("elsewhere", "a folder", "a selected folder nobody is shown", None, True),
         ("elsewhere", "a folder above the selected one", None, "files", False),
     ])
     async def test_an_owed_item_is_filed_in_the_selected_folders_alone(
@@ -2701,7 +2702,9 @@ class TestForeignSharedDrive:
         entities.get_record_by_external_id = AsyncMock(side_effect=lambda **kw: records.get(kw["external_record_id"]))
         entities.inheritance_when_unreadable = AsyncMock(return_value=False)
         connector._folder_seed_ids, connector._tracked_folder_ids = {"selected"}, {"selected"}
-        connector._unresolved_filter_folders = MagicMock(return_value={"selected"} if unread == "a selected folder" else set())
+        # A selected shortcut whose owner could not read it now: its target is not known, the others are not shown it.
+        connector._folders_probed = {"selected"} if unread == "a selected folder nobody is shown" else set()
+        connector._expanded_folder_ids = set() if (unread or "").startswith("a selected folder") else {"selected"}
         update = connector._process_drive_item = AsyncMock(return_value=MagicMock())
         connector._handle_record_updates = AsyncMock()
         await connector._owe_place("file-1", "own-drive", [])

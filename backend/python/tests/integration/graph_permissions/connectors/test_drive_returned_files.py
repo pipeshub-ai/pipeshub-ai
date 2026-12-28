@@ -895,6 +895,7 @@ async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_fi
         world.folder(folder, folder, parent=parent)
     world.folder("dir", "dir", parent="mid", perms=[_person(BOB)])
     world.add_item("inside", "inside.txt", parent="dir")
+    world.add_item("beside", "beside.txt", parent="selected")
     await sim.sync()
     assert (await sim.record("dir")).parent_external_record_id == "mid" and await sim.opens(ALICE, "inside")
 
@@ -922,6 +923,8 @@ async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_fi
         else:
             assert all(in_connector_trash(r) for r in records), step
             assert not any([await sim.opens(p, f) for p in PEOPLE for f in items]), step
+        assert not in_connector_trash(await sim.record("beside")) and await sim.opens(ALICE, "beside"), step
+        assert await sim.wrong(["beside"]) == [], step
 
 
 async def test_an_older_entry_of_a_change_feed_brings_no_removed_file_back(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
