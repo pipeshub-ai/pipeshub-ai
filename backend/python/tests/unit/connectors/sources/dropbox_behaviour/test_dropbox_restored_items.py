@@ -159,9 +159,15 @@ class TestDropboxForATeam(RestoredItemContract):
             _ok(SimpleNamespace(entries=[source.file()], cursor="more", has_more=True)),
             DropboxResponse(success=False, error="ApiError('r', ListFolderContinueError('reset', None))"),
         ]
+        # A listing from the start shows the file as it is now, not the delete before it.
+        dropbox.files_list_folder.side_effect = lambda **_: _ok(
+            SimpleNamespace(entries=[source.file()], cursor=str(len(source.changes)), has_more=False)
+        )
+        dropbox.files_get_metadata.reset_mock()
         dropbox.files_get_metadata.side_effect = [unclear, _ok(source.file()) if answered else unclear]
         await source.sync()
 
+        assert [call.args for call in dropbox.files_get_metadata.await_args_list] == [("id:plan",)] * 2, "once per listing"
         assert health.problems == []
         if answered:
             assert source.trash.where(source.item) == LIVE
