@@ -755,12 +755,13 @@ async def test_names_are_compared_ahead_of_indexing_and_a_caller_that_gives_up_l
 
     server = EmbeddingServerEmbeddings(model="m", max_retries=0, timeout=30.0)
     lanes: list[str | None] = []
-    busy = False
+    busy, asked = False, asyncio.Event()
 
     async def answer(request: httpx.Request) -> httpx.Response:
         lanes.append(request.headers.get(EMBEDDING_PRIORITY_HEADER))
         if busy:
-            await asyncio.sleep(30)
+            asked.set()
+            await asyncio.Event().wait()
         return httpx.Response(200, json={
             "object": "list", "model": "m", "usage": {"prompt_tokens": 2, "total_tokens": 2},
             "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate([[1.0, 0.0], [0.0, 1.0]])],
@@ -778,6 +779,10 @@ async def test_names_are_compared_ahead_of_indexing_and_a_caller_that_gives_up_l
 
     busy = True
     before = asyncio.all_tasks()
-    with patch("asyncio.to_thread", side_effect=AssertionError("no worker thread")), pytest.raises(TimeoutError):
-        await asyncio.wait_for(store.dense_similarities("acme", ["Acme", "Globex"]), 0.05)
+    with patch("asyncio.to_thread", side_effect=AssertionError("no worker thread")):
+        search = asyncio.create_task(store.dense_similarities("acme", ["Acme", "Globex"]))
+        await asyncio.wait_for(asked.wait(), 10)
+        search.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await search
     assert asyncio.all_tasks() == before

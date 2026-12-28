@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import random
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -150,8 +149,6 @@ class _Access:
     enumerate_fails: bool = False
     # Readable, but still being indexed: search does not show them yet.
     unindexed: frozenset[str] = frozenset()
-    # Of those, the ones queued again after a restart: their status is not IN_PROGRESS.
-    queued: frozenset[str] = frozenset()
 
 
 def _graph(access: _Access) -> AsyncMock:
@@ -177,18 +174,13 @@ def _graph(access: _Access) -> AsyncMock:
     async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [{
             "_key": rid, "virtualRecordId": rid.removeprefix("rec-"), "origin": "CONNECTOR",
-            "recordName": f"{rid}.txt", "mimeType": "text/plain", "connectorName": "X", "connectorId": "c",
+            "recordName": f"{rid}.txt", "mimeType": "text/plain", "connectorName": "X",
             "webUrl": f"https://example.test/{rid}", "orgId": org_id,
         } for rid in record_ids]
 
     async def user(user_id: str, **_: object) -> dict[str, str]:
         return {"_key": user_id, "email": f"{user_id}@example.test"}
 
-    async def by_status(org_id: str, connector_id: str, status_filters: list[str], **_: object) -> list[Any]:
-        assert (org_id, status_filters) == (ORG, ["IN_PROGRESS"])
-        return [SimpleNamespace(virtual_record_id=v) for v in access.unindexed - access.queued] if connector_id == "c" else []
-
-    graph.get_records_by_status = AsyncMock(side_effect=by_status)
     graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=enumerate_)
     graph.check_access = AsyncMock(side_effect=check)
     graph.get_records_by_record_ids = AsyncMock(side_effect=records)
@@ -358,20 +350,65 @@ class TestWhenTheContainerSearchStands:
         assert _shown(page) == _shown(reference)
         assert _vrids(page) <= indexed
 
-    @pytest.mark.parametrize("queued", [0, 15])
-    async def test_files_being_indexed_that_fill_the_whole_page_do_not_hide_the_others(self, queued: int) -> None:
+    async def test_files_being_indexed_that_fill_the_whole_page_do_not_hide_the_others(self) -> None:
         """An upload on the subject asked about: its files hold every first place, and none of them can be shown yet."""
         corpus = _corpus(6, records=400)
         first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))[:60]
         waiting = frozenset(first)
         indexed = set(corpus.vrids) - waiting
-        access = _Access(indexed, set(indexed), unindexed=waiting, queued=frozenset(first[-queued:] if queued else ()))
 
-        reference, page, store = await _both(corpus, access, 10)
+        reference, page, store = await _both(corpus, _Access(indexed, set(indexed), unindexed=waiting), 10)
 
         assert True not in store.used_record_ids()
         assert _shown(page) == _shown(reference) != []
         assert _vrids(page) <= indexed
+
+    @pytest.mark.parametrize("admitted", [0, 3], ids=["nothing_admitted", "some_admitted"])
+    @pytest.mark.parametrize("fails", ["access_check", "vector_search", "comes_back_empty", "finds_less"])
+    async def test_a_failed_search_without_them_is_no_empty_answer(
+        self, monkeypatch: pytest.MonkeyPatch, fails: str, admitted: int,
+    ) -> None:
+        """The first page holds ``admitted`` hits that can be shown. They stand; without any, the failure is reported as one."""
+        corpus = _corpus(6, records=400)
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))[:60]
+        waiting = frozenset(first[admitted:])
+        indexed = set(corpus.vrids) - waiting
+        store, graph = _FakeStore(list(corpus.points)), _graph(_Access(indexed, set(indexed), unindexed=waiting))
+        check, query, checks = graph.check_access.side_effect, store.query_nearest_points, []
+
+        async def check_once(*args: object, indexed_only: bool = False, **kwargs: object) -> AccessCheck:
+            checks.append(indexed_only)
+            if fails == "access_check" and checks.count(True) > 1:
+                raise PermissionVerificationUnavailableError("graph down")
+            return await check(*args, indexed_only=indexed_only, **kwargs)
+
+        async def query_once(collection_name: str, requests: list[HybridSearchRequest]) -> list[list[SearchResult]]:
+            if any(r.filter.must_not for r in requests):
+                if fails == "vector_search":
+                    raise RuntimeError("vector store down")
+                if fails in ("comes_back_empty", "finds_less"):
+                    shown = [p for p in store.points if p.payload["metadata"]["virtualRecordId"] in indexed]
+                    return [shown[:fails == "finds_less"] for _ in requests]
+            return await query(collection_name, requests)
+
+        graph.check_access.side_effect = check_once
+        monkeypatch.setattr(store, "query_nearest_points", query_once)
+
+        async def answer() -> dict:
+            return await _search(_service(store, graph), 10)
+
+        if admitted:
+            page = await answer()
+            assert page["status"] == mod.Status.SUCCESS.value
+            assert _vrids(page) == set(first[:admitted])
+        elif fails == "access_check":
+            assert (await answer())["status"] == mod.Status.PERMISSION_CHECK_UNAVAILABLE.value
+        elif fails == "vector_search":
+            assert (await answer())["status"] == mod.Status.ERROR.value
+        else:
+            page = await answer()
+            assert len(_vrids(page)) == (fails == "finds_less")
+            assert page["status"] == (mod.Status.SUCCESS if fails == "finds_less" else mod.Status.EMPTY_RESPONSE).value
 
     async def test_a_narrow_user_is_moved_though_files_are_being_indexed(self) -> None:
         corpus = _corpus(4, records=400)
