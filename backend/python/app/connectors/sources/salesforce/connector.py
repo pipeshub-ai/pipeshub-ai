@@ -2657,7 +2657,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             log_event(
                 self.logger, "salesforce.checkpoint.kept", level=logging.WARNING,
                 sobject=self._step[0], sync_point=key,
-                reason="row_skipped" if self._step_skipped_rows() else "values_unread",
+                cause="row_skipped" if self._step_skipped_rows() else "values_unread",
             )
             return
         await self.records_sync_point.update_sync_point(key, value)

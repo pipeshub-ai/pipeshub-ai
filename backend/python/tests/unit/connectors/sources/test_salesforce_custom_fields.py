@@ -353,7 +353,7 @@ class TestQueryLength:
         assert selected and all(name in opp for name in selected)
         left = [f"Opportunity.{f['name']}" for f in self._many("Opportunity", 400) if f["name"] not in selected]
         assert left
-        await connector._record_attribute_coverage(complete=True)
+        await connector._record_attribute_coverage(complete=True, read=custom_fields.SOBJECTS)
         states = await CoverageStore(connector.config_service).load(ORG, CONN)
         assert {states[_key(fid)] for fid in left} == {BUILDING}
         assert {states[_key(f"Opportunity.{name}")] for name in selected} == {INDEXED}
