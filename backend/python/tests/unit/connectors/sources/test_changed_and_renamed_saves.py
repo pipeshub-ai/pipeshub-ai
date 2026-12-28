@@ -1,4 +1,4 @@
-"""A connector that saves a change in more than one step says, on the metadata save, that the content comes later."""
+"""A connector that saves the metadata of a change ahead of its content says, on the metadata save, that the content comes later."""
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -37,10 +37,15 @@ async def test_the_metadata_save_says_whether_the_content_follows(connector: typ
 
     await connector._handle_record_updates(this, update)
 
+    # SharePoint saves a new text and its metadata in one step, so nothing is saved ahead of the text.
+    in_one_step = connector is SharePointConnector and content_changed
     saves = [name for name, _, _ in processor.method_calls if name.startswith("on_")]
     assert saves == [
-        "on_record_metadata_update",
+        *([] if in_one_step else ["on_record_metadata_update"]),
         *(["on_updated_record_permissions"] if connector is not WebConnector else []),
         *(["on_record_content_update"] if content_changed else []),
     ]
-    processor.on_record_metadata_update.assert_awaited_once_with(update.record, content_follows=content_changed)
+    if in_one_step:
+        processor.on_record_content_update.assert_awaited_once_with(update.record)
+    else:
+        processor.on_record_metadata_update.assert_awaited_once_with(update.record, content_follows=content_changed)
