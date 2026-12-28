@@ -8,7 +8,7 @@ import re
 import base64
 
 from logging import Logger
-from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, DefaultDict, Iterable, Dict, List, Optional, Set, Tuple, Type, TypeAlias, TypeVar
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, DefaultDict, Iterable, Dict, Mapping, List, Optional, Set, Tuple, Type, TypeAlias, TypeVar
 from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import uuid4
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
@@ -923,6 +923,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._attribute_definitions: tuple[Any, ...] = ()
         self._attribute_multi: frozenset[str] = frozenset()
         self._attribute_fields_read = False
+        # The objects whose describe lists no custom field the catalog keeps: their rows carry no values at all.
+        self._attribute_bare: frozenset[str] = frozenset()
         # Set when a paged query ended with "more" but no URL to continue, so what it read is a cut.
         self._soql_cut = False
         # This run's user listing, for the authenticator's link; None until the user sync builds one.
@@ -1132,8 +1134,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             and stored.get("externalParentId") == record.parent_external_record_id
             and not stored.get("isDeleted")
             # Values the record does not hold yet (a run that could not read them stored it without).
+            # A cleared map is stored as no field (``encode_map``), so absent reads as empty.
             and (record.source_attributes is None
-                 or entities.parse_source_attributes(stored.get("sourceAttributes")) == record.source_attributes)
+                 or (entities.parse_source_attributes(stored.get("sourceAttributes")) or {}) == record.source_attributes)
         )
 
     async def init(self) -> bool:
@@ -2776,7 +2779,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._attribute_definitions = ()
         self._attribute_multi = frozenset()
         self._attribute_fields_read = False
+        self._attribute_bare = frozenset()
         items: list[Any] = []
+        bare: set[str] = set()
         for sobject in salesforce_attributes.SOBJECTS:
             described = await self._describe(api_version, sobject, fresh_only=True)
             if described is None:
@@ -2784,14 +2789,20 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                           connector_id=self.connector_id, sobject=sobject, reason="describe_unread")
                 return
             try:
-                items.extend(salesforce_attributes.describe_items(sobject, described))
+                described_items = salesforce_attributes.describe_items(sobject, described)
             except ValueError:
                 log_event(self.logger, "salesforce.attributes.not_registered", level=logging.WARNING,
                           connector_id=self.connector_id, sobject=sobject, reason="describe_malformed")
                 return
+            items.extend(described_items)
+            if not any(isinstance(f, dict) and salesforce_attributes.SOURCE.field_spec(f) for f in described_items):
+                bare.add(sobject)
         try:
+            # Only once records store values: a key the query budget leaves out loses ``indexed`` before the first
+            # record write replaces each map without it.
             found = await self._attribute_kit().register(
                 self.config_service, self.data_entities_processor.org_id, read_definitions([items]),
+                fetch_within=self._fetched_within_query_limit if entities.SOURCE_ATTRIBUTES_WRITE else None,
             )
         except DefinitionsUnreadable:
             log_event(self.logger, "salesforce.attributes.not_registered", level=logging.WARNING,
@@ -2801,14 +2812,15 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             error_class.log_failure(self.logger, "salesforce.attributes.not_registered", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)
             return
-        fetched = self._fetched_within_query_limit(found.fetched)
+        fetched = dict(found.fetched)
         log_event(self.logger, "salesforce.attributes.registered", connector_id=self.connector_id,
                   definitions=len(found.definitions), left_out=found.left_out, restricted=found.restricted,
                   fetched=len(fetched) if entities.SOURCE_ATTRIBUTES_WRITE else 0,
-                  fetched_cut=len(found.fetched) - len(fetched) if entities.SOURCE_ATTRIBUTES_WRITE else 0)
+                  fetched_cut=found.cut)
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             return
         self._attribute_fields = fetched
+        self._attribute_bare = frozenset(bare)
         self._attribute_definitions = found.definitions
         self._attribute_multi = frozenset(
             fid for fid, d in fetched.items() if d.cardinality is Cardinality.MANY
@@ -2816,7 +2828,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._attribute_fields_read = True
 
     @staticmethod
-    def _fetched_within_query_limit(fetched: dict[str, Any]) -> dict[str, Any]:
+    def _fetched_within_query_limit(fetched: Mapping[str, Any]) -> dict[str, Any]:
         """The fetched fields each object's record query can carry within the URI limit (``soql_fields``), in the
         kit's order. One left out is read like a field past the fetched window: no value, and ``building``."""
         kept: dict[str, Any] = {}
@@ -2835,12 +2847,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
     def _custom_attributes(self, sobject: str, custom: dict[str, Any] | None) -> dict[str, Any] | None:
         """A record's custom field values by catalog key; empty clears what it holds. None, which keeps what it
-        holds, when this sync reads no values or the row's query selected no custom field (the reindex check)."""
-        if not self._attribute_fields_read or custom is None:
+        holds, when this sync reads no values or the row's query selected no custom field (the reindex check, or
+        fields left out by the fetched window or the query budget). An object whose describe lists no custom field
+        clears: what its records hold is for fields since removed, and no later write would select one."""
+        if not self._attribute_fields_read:
             return None
-        values = salesforce_attributes.row_values(sobject, custom, self._attribute_multi)
+        values = salesforce_attributes.row_values(sobject, custom, self._attribute_multi) if custom is not None else None
         if values is None:
-            return None
+            return {} if sobject in self._attribute_bare else None
         return self._attribute_kit().values(values, self._attribute_fields)
 
     async def _record_attribute_coverage(self, *, complete: bool, read: Iterable[str]) -> None:

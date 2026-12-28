@@ -191,9 +191,11 @@ def _describe_payload(sobject: str) -> dict[str, Any]:
 
 class _Describes:
     def __init__(self, failing: frozenset[str] = frozenset(),
-                 extra: dict[str, list[dict[str, Any]]] | None = None) -> None:
+                 extra: dict[str, list[dict[str, Any]]] | None = None,
+                 bare: frozenset[str] = frozenset()) -> None:
         self.failing = failing
         self.extra = extra or {}
+        self.bare = bare
         self.asked: list[str] = []
 
     async def sobject_describe(self, api_version: str, sobject: str) -> SalesforceResponse:
@@ -201,6 +203,8 @@ class _Describes:
         if sobject in self.failing:
             return SalesforceResponse(success=False, error="HTTP 503", status_code=503)
         data = _describe_payload(sobject)
+        if sobject in self.bare:
+            data["fields"] = [f for f in data["fields"] if not f.get("custom")]
         data["fields"].extend(self.extra.get(sobject, ()))
         return SalesforceResponse(success=True, data=data, status_code=200)
 
@@ -292,6 +296,40 @@ class TestRecordValues:
             {"Id": "006A", "Name": "Renewal", "Region__c": None, "Sales_Region__c": ""}))
         assert deal.source_attributes == {}
 
+    async def test_an_object_left_with_no_custom_field_clears_what_its_records_hold(self, values_on) -> None:
+        # Its last custom field removed, the object's query selects none and its rows carry none: the values the
+        # records hold are for removed fields, so a write must clear them rather than keep them for ever.
+        connector = _connector(_Describes(bare=frozenset({"Task"})))
+        await connector._load_attribute_fields("59.0")
+        task = connector._build_task_record(SalesforceTask.model_validate({"Id": "00TA", "Subject": "Call"}))
+        assert task.source_attributes == {}
+        deal = connector._build_deal_record(SalesforceOpportunity.model_validate({"Id": "006A", "Name": "Renewal"}))
+        assert deal.source_attributes is None, "an object whose fields remain keeps the reindex check's answer"
+
+    async def test_an_object_whose_fields_are_not_fetched_keeps_what_its_records_hold(self, values_on) -> None:
+        # Task's fields sort past a full first chunk: the query asks for none of them on purpose, so a row without
+        # them says nothing about the values the records hold.
+        many = [{"name": f"Opportunity_Field_{i:03d}__c", "label": f"Opportunity field {i}", "type": "string",
+                 "custom": True} for i in range(600)]
+        connector = _connector(_Describes(extra={"Opportunity": many}))
+        await connector._load_attribute_fields("59.0")
+        assert not custom_fields.selected_fields(connector._attribute_fields, "Task")
+        task = connector._build_task_record(SalesforceTask.model_validate({"Id": "00TA", "Subject": "Call"}))
+        assert task.source_attributes is None
+
+    async def test_a_record_whose_values_were_cleared_reads_unchanged_in_the_overlap(self, values_on) -> None:
+        # A cleared map is stored as no field at all; read back it must equal the empty map, or every re-read row of
+        # an object with no custom field would be written again on each incremental run.
+        connector = _connector(_Describes(bare=frozenset({"Task"})))
+        await connector._load_attribute_fields("59.0")
+        connector._full_run_parents = None
+        task = connector._build_task_record(SalesforceTask.model_validate(
+            {"Id": "00TA", "Subject": "Call", "SystemModstamp": "2026-01-15T10:00:00.000+0000"}))
+        stored = {"externalRevisionId": task.external_revision_id, "externalGroupId": task.external_record_group_id,
+                  "recordName": task.record_name, "externalParentId": task.parent_external_record_id}
+        assert task.external_revision_id
+        assert connector._unchanged(stored, task)
+
     async def test_nothing_is_written_while_values_are_off(self) -> None:
         connector = await self._loaded()
         deal = connector._build_deal_record(SalesforceOpportunity.model_validate(
@@ -357,6 +395,46 @@ class TestQueryLength:
         states = await CoverageStore(connector.config_service).load(ORG, CONN)
         assert {states[_key(fid)] for fid in left} == {BUILDING}
         assert {states[_key(f"Opportunity.{name}")] for name in selected} == {INDEXED}
+
+    async def _pushed_out(self, *, coverage_down: bool = False) -> Any:  # noqa: ANN401
+        """A scope whose keys are indexed, then a pass where fields added ahead push Region__c out of the query."""
+        connector = _connector(_Describes())
+        await connector._load_attribute_fields("59.0")
+        await connector._record_attribute_coverage(complete=True, read=custom_fields.SOBJECTS)
+        ahead = [{"name": f"AA_Field_With_A_Fairly_Long_Name_{i:03d}__c", "label": f"Added field {i}",
+                  "type": "string", "custom": True} for i in range(400)]
+        connector.data_source = _Describes(extra={"Opportunity": ahead})
+        connector._describes = {}
+        if not coverage_down:
+            await connector._load_attribute_fields("59.0")
+            return connector
+
+        async def _down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+            raise ConnectionError("coverage store down")
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(CoverageStore, "update", _down)
+            await connector._load_attribute_fields("59.0")
+        return connector
+
+    async def test_a_key_the_query_drops_loses_indexed_before_any_record_is_written(self, values_on) -> None:
+        # The record writes replace each map without it, and the run can stop before it records coverage: the next
+        # run must not read its values as current.
+        connector = await self._pushed_out()
+        assert "Region__c" not in custom_fields.selected_fields(connector._attribute_fields, "Opportunity")
+        states = await CoverageStore(connector.config_service).load(ORG, CONN)
+        assert states[_key("Opportunity.Region__c")] == BUILDING
+        assert states[_key("Case.Escalation_Level__c")] == INDEXED, "a key still selected keeps indexed"
+
+    async def test_a_failed_demotion_writes_no_values_so_nothing_is_dropped(self, values_on) -> None:
+        connector = await self._pushed_out(coverage_down=True)
+        states = await CoverageStore(connector.config_service).load(ORG, CONN)
+        assert states[_key("Opportunity.Region__c")] == INDEXED
+        opp = connector._with_attribute_fields(
+            "Opportunity", await connector._readable_soql("59.0", "Opportunity", OPPORTUNITY_SOQL))
+        assert "__c" not in opp
+        deal = connector._build_deal_record(SalesforceOpportunity.model_validate({"Id": "006A", "Name": "Renewal"}))
+        assert deal.source_attributes is None, "the stored map, Region__c's value with it, is kept"
 
     async def test_a_task_backfill_splits_its_parents_so_each_query_fits(self, values_on) -> None:
         connector = _connector(_Describes(extra={"Task": self._many("Task", 400)}))
