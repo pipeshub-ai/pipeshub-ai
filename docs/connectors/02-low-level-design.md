@@ -226,6 +226,13 @@ writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to 
 carried for review and read by nothing. `record_coverage` answers False when the coverage could not be saved: call it
 again with `complete=True` from a later run, and only while every value stored since is still of those fields. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
 
+A source whose definitions are spread over several containers reads all of them before it saves: `register` replaces
+the connector's whole scope, so a save after one container's read drops the others' attributes. If any container's
+read fails, save nothing and keep the stored catalog. The personal GitHub connector's labels (`github/issue_labels.py`,
+one enum per repository) work this way. Read each container by its stable id, not a name another one can take over. A
+sweep that stores a record without the values it owes must also keep its watermark behind that record when it saves a
+place to resume from, or the resumed sweep moves the watermark past it.
+
 A field the source retires keeps its key. `FieldSpec.deprecated` marks one the source still lists as inactive (its
 values are still read), and an adapter that sets `deprecates_removed` keeps every field its definitions answer no longer
 lists as a deprecated, RESTRICTED definition placed after the live ones and never fetched. The catalog keeps its

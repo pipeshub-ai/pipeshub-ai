@@ -534,7 +534,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -586,7 +586,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
 
   zookeeper:
     <<: *hardened
@@ -608,7 +608,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -649,7 +649,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -891,7 +891,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 600s
+      start_period: 240s
 
 volumes:
   mongodb_data:

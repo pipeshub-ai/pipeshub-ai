@@ -1,7 +1,7 @@
 """Which points a search may return: the membership filter, parsed once and used by both legs. (Not ``vector_db/membership.py``, which
 builds the membership arrays a point is written with.)
 
-``scope_of`` turns a ``FilterExpression`` into a :class:`Scope`. The lexical leg passes its arrays to ``retrieval.search_sparse``; the
+``scope_of`` turns a ``FilterExpression`` into a :class:`Scope`. The lexical leg passes its arrays to ``retrieval.search_sparse_counted``; the
 dense leg gets the SQL fragments of the same scope from :meth:`Scope.candidates` (exact tiers: the groups first) and
 :meth:`Scope.probe` (the vector index: one probe per row). Every rule about who may see what lives here, so a change to it is a
 change to this file and to the vetted function, nowhere else.
