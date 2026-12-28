@@ -9,7 +9,7 @@ import AmazonS3Adapter, {
 import { Logger } from '../../../../src/libs/services/logger.service'
 
 /** How the stand-in store treats a copy header the signature does not cover. */
-type Behaviour = 'copies' | 'answers-copy' | 'refuses' | 'ignores' | 'down' | 'throttles' | 'never-deletes'
+type Behaviour = 'copies' | 'answers-copy' | 'refuses' | 'ignores' | 'down' | 'throttles' | 'never-deletes' | 'rejects'
 
 describe('Signed uploads: a store is tested before it is given upload links', () => {
   const saved = { ...process.env }
@@ -41,6 +41,9 @@ describe('Signed uploads: a store is tested before it is given upload links', ()
             return answer(200)
           }
           if (behaviour === 'answers-copy') return answer(200, '<CopyObjectResult></CopyObjectResult>')
+        }
+        if (req.method === 'PUT' && behaviour === 'rejects') {
+          return answer(403, '<Error><Code>AccessDenied</Code><Message>no access for user alice</Message></Error>')
         }
         if (req.method === 'PUT') {
           objects.set(key, Buffer.concat(chunks))
@@ -151,6 +154,20 @@ describe('Signed uploads: a store is tested before it is given upload links', ()
 
     expect(requests.some((r) => r.startsWith('DELETE'))).to.equal(true)
     server.closeAllConnections()
+  })
+
+  it('says why it could not test a store, without the store\'s own words', async () => {
+    const logged: unknown[] = []
+    sinon.restore()
+    sinon.stub(Logger.prototype, 'warn').callsFake((_message: unknown, details: unknown) => {
+      logged.push(details)
+    })
+    behaviour = 'rejects'
+
+    expect(await sign()).to.equal('StorageConfigurationError')
+
+    expect(logged).to.deep.include({ bucket: 'files', status: 403, code: 'AccessDenied' })
+    expect(JSON.stringify(logged)).to.not.contain('alice')
   })
 
   it('does not take a throttled answer for a check', async () => {
