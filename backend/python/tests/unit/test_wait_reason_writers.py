@@ -241,6 +241,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/pipeline/worker.py', 'keyword', 'result.reason if status is ProgressStatus.SKIPPED else None'): 1,
     ('modules/pipeline/worker.py', 'keyword', 'result.reason or SUPERSEDED'): 1,
     ('modules/transformers/graphdb.py', 'subscript', 'skip_reason'): 1,
+    ('modules/transformers/sink_orchestrator.py', 'dict', 'GENERATED_SYMBOLS_ONLY'): 1,  # set with COMPLETED, so never shown as a wait
     ('query_main.py', 'dict', "f'{type(warmup_error).__name__}: {warmup_error}'"): 1,
     ('query_main.py', 'dict', 'health.reason'): 1,
     ('schema/arango/documents.py', 'dict', "{'type': ['string', 'null']}"): 2,

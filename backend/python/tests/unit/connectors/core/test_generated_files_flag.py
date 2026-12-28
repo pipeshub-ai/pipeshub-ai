@@ -19,7 +19,7 @@ from app.connectors.core.registry.filters import (
 )
 
 
-def _row(on: bool) -> dict:  # noqa: FBT001
+def _row(on: bool) -> dict:
     return {"generated_files": {"operator": "is", "value": on, "type": "boolean"}}
 
 

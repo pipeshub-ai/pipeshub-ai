@@ -52,7 +52,7 @@ def _graph() -> _Graph:
     ])
 
 
-def _config(on: bool, flag: str | None = None) -> FakeConfig:  # noqa: FBT001
+def _config(on: bool, flag: str | None = None) -> FakeConfig:
     values: dict[str, Any] = {"/services/connectors/c-gh/config": {
         "filters": {"indexing": {"values": {"generated_files": {"operator": "is", "value": on, "type": "boolean"}}}},
     }}
