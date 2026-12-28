@@ -141,7 +141,7 @@ def test_a_from_source_stack_hands_the_profile_to_the_app(path: str) -> None:
     services = yaml.load((COMPOSE.parent / path).read_text(encoding="utf-8"), Loader=_ComposeLoader)["services"]
     env = _env_list(services["pipeshub-ai"])
     assert env["PIPESHUB_HARDENED"] == "${PIPESHUB_HARDENED:-false}"
-    for name in ("STORE_AUTH_CHECK", "CSP_FRAME_ANCESTORS", "CSP_REPORT_ONLY", "CSP_CONNECT_SRCS", "CSP_SCRIPT_SRCS",
+    for name in ("CSP_FRAME_ANCESTORS", "CSP_REPORT_ONLY", "CSP_CONNECT_SRCS", "CSP_SCRIPT_SRCS",
                  "CSP_FRAME_SRCS", "SECRET_KEY_PREVIOUS", "SECRET_KEY_NEXT"):
         assert env[name] == f"${{{name}:-}}"
 

@@ -88,7 +88,6 @@ services:
       # without them.
       - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-false}
       # What an operator may set apart from the profile; blank follows it.
-      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
       - CSP_FRAME_ANCESTORS=${CSP_FRAME_ANCESTORS:-}
       - CSP_REPORT_ONLY=${CSP_REPORT_ONLY:-}
       - CSP_CONNECT_SRCS=${CSP_CONNECT_SRCS:-}
