@@ -16,6 +16,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Final
 from weakref import WeakKeyDictionary
 
+from app.core.org_context import spawn_in_request
 from app.utils import clock
 
 if TYPE_CHECKING:
@@ -98,39 +99,48 @@ class Limits:
                 raise OverLimit(int(KEYED_SECONDS))
             if keyed and not await self._hold(places, f"dashboards:keyed:{who}", me, KEYED_AT_ONCE, term):
                 raise OverLimit(int(KEYED_SECONDS))
-            # Never given back: a run counts for the minute after it began.
-            begun = Places(self._leases, [])
-            taken = await asyncio.gather(*(
-                self._hold(begun, f"dashboards:minute:{who}", f"{me}:{n}", RUNS_A_MINUTE, 60.0) for n in range(runs)))
-            if not all(taken):
-                await begun.release()
+            # Never given back once all were taken: a run counts for the minute after it began.
+            if not await self._all([(f"dashboards:minute:{who}", f"{me}:{n}") for n in range(runs)], RUNS_A_MINUTE, 60.0):
                 raise OverLimit(60)
-        except OverLimit:
+        except BaseException as exc:  # a caller that gives up too
             await places.release()
+            if isinstance(exc, Exception) and not isinstance(exc, OverLimit):
+                raise LimitsUnavailable from exc
             raise
-        except Exception as exc:
-            await places.release()
-            raise LimitsUnavailable from exc
         return places
 
     async def _hold(self, places: Places, pool: str, owner: str, limit: int, seconds: float) -> bool:
-        if not await self._leases.try_acquire(pool, owner, limit, seconds):
-            return False
+        # Noted before it is asked for: a claim whose answer never came may have been taken all the same.
         places._held.append((pool, owner))
-        return True
+        if await self._leases.try_acquire(pool, owner, limit, seconds):
+            return True
+        places._held.remove((pool, owner))
+        return False
+
+    async def _all(self, claims: list[tuple[str, str]], limit: int, seconds: float) -> bool:
+        """Every one of ``claims``, or none. However this ends, none of them is still on its way."""
+        taken = Places(self._leases, [])
+        asked = [spawn_in_request(self._hold(taken, pool, owner, limit, seconds)) for pool, owner in claims]
+        try:
+            got = all(await asyncio.gather(*asked))
+        except BaseException:
+            for claim in asked:
+                claim.cancel()
+            await asyncio.wait(asked)
+            await taken.release()
+            raise
+        if not got:
+            await taken.release()
+        return got
 
     async def more_time(self, org_id: str, user_id: str, queries: Collection[str]) -> bool:
         """Whether an answer over ``queries`` may take the time of a follow-up: none of them had it a moment ago."""
-        me, pools = uuid.uuid4().hex, [f"dashboards:more:{_digest(org_id, user_id, query)}" for query in queries]
-        given = Places(self._leases, [])
+        me = uuid.uuid4().hex
+        claims = [(f"dashboards:more:{_digest(org_id, user_id, query)}", me) for query in queries]
         try:
-            taken = await asyncio.gather(*(self._hold(given, pool, me, 1, FOLLOW_UP_EVERY_SECONDS) for pool in pools))
+            return await self._all(claims, 1, FOLLOW_UP_EVERY_SECONDS)
         except Exception as exc:
-            await given.release()
             raise LimitsUnavailable from exc
-        if not all(taken):
-            await given.release()
-        return all(taken)
 
     async def is_quiet(self, what: str) -> bool:
         """Whether ``what`` was hushed in the last ``QUIET_MINUTES``. Each minute has a mark of its own, and the marks of

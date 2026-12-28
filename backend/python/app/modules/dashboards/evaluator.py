@@ -42,6 +42,7 @@ from app.modules.dashboards.limits import (
     QUIET_MINUTES,
     RUNS_AT_ONCE,
     Limits,
+    LimitsUnavailable,
     Places,
     a_turn,
 )
@@ -162,12 +163,13 @@ class Answer:
     _hush: str | None = None
 
     async def sent(self) -> None:
-        if self._hush is not None:
-            try:
+        try:
+            if self._hush is not None:
                 await self._limits.hush(self._hush)
-            except Exception as exc:
-                log_failure(logger, "dashboards.not_hushed", exc, include_error_text=False)
-        await self._places.release()
+        except Exception as exc:
+            log_failure(logger, "dashboards.not_hushed", exc, include_error_text=False)
+        finally:
+            await self._places.release()
 
 
 def names_a_key(definition: Definition, query: str | None = None) -> bool:
@@ -197,11 +199,16 @@ async def answer(
     after sending it, whatever became of the sending. Raises OverLimit and LimitsUnavailable, AskedWrongly for a page mark
     that was not made for this person, dashboard, tile and query, and EntityAccessError when page marks cannot be made or
     read now."""
-    held = await limits.take(org_id, user_id, runs=len(asked.runs), keyed=asked.keyed is not None, seconds=asked.seconds)
+    seconds = asked.seconds
+    held = await _taken(limits.take(
+        org_id, user_id, runs=len(asked.runs), keyed=asked.keyed is not None, seconds=seconds),
+        started + min(seconds, ANSWER_SECONDS))
     try:
-        seconds = asked.seconds
-        if asked.follow_up and not await limits.more_time(org_id, user_id, asked.questions):
-            seconds = ANSWER_SECONDS
+        if asked.follow_up:
+            more = await _in_time(limits.more_time(org_id, user_id, asked.questions), started + ANSWER_SECONDS)
+            if more is None:
+                raise LimitsUnavailable
+            seconds = seconds if more else ANSWER_SECONDS
         with _untold(asked.keyed is not None):
             body, hush = await _Page(asked, limits, source_of, (org_id, user_id), started, started + seconds).made(viewer_of)
     except BaseException:
@@ -218,7 +225,7 @@ async def answer_description(
     asked for. When a key names nothing the viewer is shown, the answer waits as that of such a query does. Raises
     NamesUnread beside what ``answer`` raises."""
     until = started + KEYED_SECONDS
-    held = await limits.take(org_id, user_id, runs=1, keyed=False, seconds=KEYED_SECONDS)
+    held = await _taken(limits.take(org_id, user_id, runs=1, keyed=False, seconds=KEYED_SECONDS), until)
     try:
         with _untold(names_a_key(definition)):
             body = await _described(definition, viewer_of, until)
@@ -256,6 +263,23 @@ async def _described(definition: Definition, viewer_of: Callable[[], Awaitable[V
     if None in names.of.values():
         await asyncio.sleep(max(0.0, until - clock.monotonic()))
     return body
+
+
+async def _taken(taking: Coroutine[Any, Any, Places], until: float) -> Places:
+    """The places of an answer, which has to have them by ``until``: waiting for them is a part of its time. Raises
+    LimitsUnavailable. What is taken after that, or for a caller that gave up, is given back."""
+    task = spawn_in_request(taking)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=max(0.0, until - clock.monotonic()))
+    except BaseException:
+        if task.done() and not task.cancelled() and task.exception() is None:
+            await task.result().release()
+        task.cancel()  # it gives back what it has
+        raise
+    if not done:
+        task.cancel()
+        raise LimitsUnavailable
+    return task.result()
 
 
 def _untold(keyed: bool) -> contextlib.AbstractContextManager[None]:  # noqa: FBT001

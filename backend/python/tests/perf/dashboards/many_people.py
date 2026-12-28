@@ -169,7 +169,8 @@ async def chatting(source: Source) -> Any:  # noqa: ANN401
         yield took
     finally:
         beside.cancel()
-        await asyncio.gather(beside, return_exceptions=True)
+        with contextlib.suppress(asyncio.CancelledError):  # and nothing else: without its reads there is no measurement
+            await beside
 
 
 async def measure(
@@ -211,6 +212,7 @@ def wrong(pages: list[tuple[list[dict[str, Any]], list[float]]], size: int, peop
 async def bench(args: argparse.Namespace) -> int:
     logging.disable(logging.WARNING)
     out: dict[str, Any] = {}
+    wrong_numbers: list[str] = []
     async with open_store(args.store) as graph:
         source = Source.new(graph, args.reuse, args.size)
         if not args.reuse:
@@ -221,7 +223,9 @@ async def bench(args: argparse.Namespace) -> int:
         with pytest.MonkeyPatch.context() as env, clock.use_clock(CLOCK.now_ms):
             env.setattr(availability, "DASHBOARDS_AVAILABLE", True)
             for _ in range(WARM_UPS):  # a store plans each statement when it first meets it
-                if (await measure(source, size=args.size, people=args.people, opening=1, turns=0))["tiles"] == {"ok": 6}:
+                one = await measure(source, size=args.size, people=args.people, opening=1, turns=0)
+                wrong_numbers += one["wrong"]
+                if one["tiles"] == {"ok": 6}:
                     break
             else:
                 raise SystemExit("the store does not answer one page alone in time: there is nothing to measure")
@@ -232,6 +236,7 @@ async def bench(args: argparse.Namespace) -> int:
             for _ in range(args.alone):
                 for a_person, taken in alone.items():
                     one = await measure(source, size=args.size, people=args.people, opening=1, turns=0, a_person=a_person)
+                    wrong_numbers += one["wrong"]
                     taken.append(one["page complete s"]["max"])
             for a_person, taken in alone.items():
                 out[name := f"one page alone, {a_person or 'any number of'} turns a person, s"] = seconds(taken)
@@ -239,10 +244,12 @@ async def bench(args: argparse.Namespace) -> int:
             for turns in args.turns:
                 out[name := f"{args.people} at once, {turns or 'no limit of'} turns"] = await measure(
                     source, size=args.size, people=args.people, opening=args.people, turns=turns)
+                wrong_numbers += out[name]["wrong"]
                 print(name, json.dumps(out[name]), flush=True)
     if args.json:
-        Path(args.json).write_text(json.dumps({"args": vars(args), "numbers": out}, indent=1))
-    return 1 if any(n.get("wrong") for n in out.values()) else 0
+        Path(args.json).write_text(json.dumps({"args": vars(args), "numbers": out, "wrong": wrong_numbers}, indent=1))
+    print("\n".join(wrong_numbers), end="\n" if wrong_numbers else "")
+    return 1 if wrong_numbers else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -253,8 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--alone", type=int, default=10, help="how often one page is opened alone, with and without a person's limit")
     parser.add_argument("--turns", type=int, nargs="+", default=[0, limits.RUNS_OF_A_WORKER], help="0: no limit")
     args = parser.parse_args(argv)
-    if args.people < 2 or args.size < 20 * args.people:
-        parser.error("--size, --people: at least 2 people, and 20 tickets for each")
+    if args.people < 2 or args.size < max(20 * args.people, CHAT_RECORDS * TEAM_SHARE):
+        parser.error(f"--size, --people: at least 2 people, 20 tickets for each and {CHAT_RECORDS * TEAM_SHARE} in all, for the chat's reads")
     require_store(args.store)
     return asyncio.run(bench(args))
 

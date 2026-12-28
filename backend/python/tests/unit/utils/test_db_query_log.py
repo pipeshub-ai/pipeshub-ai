@@ -248,10 +248,14 @@ class TestSlow:
                 with pytest.raises(DriverError):
                     await provider_method(fake.FakeClient(logger, _behaviour(DriverError("conflict"))))
             assert [r.getMessage() for r in records] == ["db.query.failed"]
+            # What failed and how is said, and not after how long.
+            fields = log_record_fields(records[0])
+            assert (fields["error_class"], fields["code"], "duration_ms" in fields) == ("conflict", 1210, False)
             await provider_method(fake.FakeClient(logger, _behaviour()))
 
         asyncio.run(calls())
         assert [r.getMessage() for r in records] == ["db.query.failed", "db.query.slow"]
+        assert "duration_ms" in log_record_fields(records[1])
 
     def test_a_call_that_reported_no_server_time_has_no_server_ms(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture

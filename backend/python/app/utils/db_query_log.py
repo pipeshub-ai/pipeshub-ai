@@ -152,7 +152,7 @@ _SLOW_UNTOLD: ContextVar[bool] = ContextVar("db_query_slow_untold", default=Fals
 @contextmanager
 def slow_queries_untold() -> Iterator[None]:
     """Within the block, and in the tasks begun in it, no ``db.query.slow`` is written: for an answer whose rule is that nothing
-    tells how long the work behind it took. A failed call is recorded as ever."""
+    tells how long the work behind it took. A failed call is recorded, without its ``duration_ms``."""
     token = _SLOW_UNTOLD.set(True)
     try:
         yield
@@ -252,7 +252,7 @@ def query_ended(
             logger.name, level, where.f_code.co_filename, where.f_lineno, event, (), None, where.f_code.co_name,
             event_fields(event, {
                 "backend": backend, "db_system": DB_SYSTEMS.get(backend, backend), "op": op, **fields, "caller": name,
-                "duration_ms": duration_ms,
+                **({} if _SLOW_UNTOLD.get() else {"duration_ms": duration_ms}),
             }),
         )
         logger.handle(record)

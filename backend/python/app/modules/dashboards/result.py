@@ -130,7 +130,7 @@ def tile_result(outcome: RunOutcome, tile: Mapping[str, Any], facts: ViewerFacts
         why: Reason = "unfinished" if unread or counts else "undecided"
         return replace(said, status="partial", reason=why, lower_bound=result.total)
     if result.not_exact:
-        if result.value is None:
+        if not counts and result.value is None:  # a count shares its run with a sum, whose value this is
             return replace(said, status="partial", reason="undecided")
         return replace(_valued(result, tile, said), status="partial", reason="source_unsettled")
     return _valued(result, tile, said)

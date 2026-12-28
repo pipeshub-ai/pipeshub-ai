@@ -81,14 +81,18 @@ async def places(viewer: Viewer, keys: Iterable[QueryKey], deadline: float) -> N
     context, until = viewer.context, deadline - _MARGIN_SECONDS
     if context is None:
         raise NamesUnread
+    reads = [spawn_in_request(read) for read in (
+        _containers(viewer, context, ids["container"]), _parents(viewer, context, ids["parent"], until),
+        _own_accounts(viewer, context, bool(ids["person"])))]
     try:
         async with asyncio.timeout(max(0.0, until - clock.monotonic())):
-            containers, parents, mine = await asyncio.gather(
-                _containers(viewer, context, ids["container"]), _parents(viewer, context, ids["parent"], until),
-                _own_accounts(viewer, context, bool(ids["person"])))
+            containers, parents, mine = await asyncio.gather(*reads)
     except Exception as exc:
         log_failure(logger, "dashboards.names_unread", exc, include_error_text=False)
         raise NamesUnread from exc
+    finally:
+        for read in reads:  # when one failed the others are of no use; nobody waits for them to stop
+            read.cancel()
     found = {"container": containers, "parent": parents, "person": {}}
     return Names({k: found[k.kind].get(k.id) for k in asked}, mine)
 

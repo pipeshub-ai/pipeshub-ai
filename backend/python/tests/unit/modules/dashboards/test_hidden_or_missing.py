@@ -13,7 +13,7 @@ import pytest
 
 from app.agents.agent_loop.knowledge_graph_policy import KnowledgeGraphMode
 from app.modules.dashboards.contract import query_keys
-from app.modules.dashboards.describe import describe
+from app.modules.dashboards.describe import NamesUnread, describe
 from app.modules.dashboards.evaluator import (
     Asked,
     AskedWrongly,
@@ -30,6 +30,7 @@ from app.modules.dashboards.limits import (
     LAST_SYNC_SECONDS,
     QUIET_MINUTES,
     Limits,
+    LimitsUnavailable,
     OverLimit,
 )
 from app.modules.dashboards.result import RunOutcome
@@ -633,3 +634,96 @@ async def test_a_cancelled_answer_leaves_nothing_running(monkeypatch: pytest.Mon
             await asyncio.sleep(30)
             assert (len(store.calls), leases.places("answers")) == (begun, 0), (seconds, store.calls)
         assert seconds > 4, passed()
+
+
+# --- the store of the limits is slow or stops ----------------------------------------------------------------------------------
+
+class _SlowLeases(served.Leases):
+    """Each claim takes ``pace`` seconds."""
+
+    pace = 0.0
+
+    async def try_acquire(self, *args: Any) -> bool:  # noqa: ANN401
+        await asyncio.sleep(self.pace)
+        return await super().try_acquire(*args)
+
+
+@pytest.mark.parametrize(("ask", "pace", "in_time"), [
+    ("evaluate", 0.5, True), ("evaluate", 1.1, False), ("evaluate", 60.0, False), ("describe", 1.1, True), ("describe", 60.0, False)])
+async def test_taking_a_place_is_part_of_the_time_an_answer_has(
+    monkeypatch: pytest.MonkeyPatch, ask: str, pace: float, in_time: bool,
+) -> None:
+    """With a key the answer goes out at its moment, whether it got its places slowly (three for an answer, two for a
+    description) or not by then; what was taken meanwhile is given back."""
+    leases, store = _SlowLeases(), served.Store(WORLD)
+    leases.pace = pace
+    asked = _asked(KEYS["container"][0])
+    with served.serving(monkeypatch) as passed:
+        said, about = (answer, asked) if ask == "evaluate" else (answer_description, asked.definition)
+        work = said(about, lambda: served.viewer(store, READER), Limits(leases), org_id=w.ORG, user_id=READER.asker,
+                    started=clock.monotonic())
+        if in_time:
+            got = await work
+            assert passed() == KEYED_SECONDS
+            await got.sent()
+        else:
+            with pytest.raises(LimitsUnavailable):
+                await work
+            assert passed() == KEYED_SECONDS
+        await asyncio.sleep(1)
+        assert (leases.places("answers"), leases.places("keyed"), leases.places("minute")) == (0, 0, int(in_time))
+
+
+@pytest.mark.parametrize("follow_up", [True, False])
+async def test_more_time_is_asked_for_within_the_time_there_is(monkeypatch: pytest.MonkeyPatch, follow_up: bool) -> None:
+    leases = _SlowLeases()
+    with served.serving(monkeypatch) as passed:
+        leases.pace = 3.0
+        asked = _asked(TICKETS, follow_up=follow_up)
+        if follow_up:
+            with pytest.raises(LimitsUnavailable):
+                await served.ask(served.Store(WORLD), asked, READER, leases)
+            assert passed() == ANSWER_SECONDS
+        else:
+            body = await served.ask(served.Store(WORLD), asked, READER, leases)
+            assert (body["tiles"][0]["value"], passed()) == (3, 6.0)
+        assert not leases.places("answers")
+
+
+async def test_the_places_are_given_back_when_the_sending_is_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """While the silence of its query is written down, which here takes long."""
+    leases, store = _SlowLeases(), served.Store(WORLD)
+    with served.serving(monkeypatch):
+        got = await answer(_asked(KEYS["person"][0]), lambda: served.viewer(store, READER), Limits(leases), org_id=w.ORG,
+                           user_id=READER.asker, started=clock.monotonic())
+        leases.pace = 60.0
+        sending = asyncio.create_task(got.sent())
+        await asyncio.sleep(1)
+        assert leases.places("answers") == 1
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sending
+        assert (leases.places("answers"), leases.places("keyed")) == (0, 0)
+
+
+async def test_a_name_that_cannot_be_read_ends_the_reads_beside_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The containers fail at once; the viewer's own accounts, asked for beside them, would go on for a minute."""
+    ended: list[str] = []
+
+    class Failing(served.Store):
+        async def check_access(self, *_: Any, **__: Any) -> Any:  # noqa: ANN401
+            await asyncio.sleep(0.1)
+            raise ConnectionError("no store")
+
+        async def get_person_nodes(self, *_: Any, **__: Any) -> Any:  # noqa: ANN401
+            try:
+                await asyncio.sleep(60)
+            finally:
+                ended.append(f"{passed():.1f}")
+
+    where = (KEYS["person"][0], {"field": "container", "in": ["c-team"]})
+    with served.serving(monkeypatch) as passed:
+        with pytest.raises(NamesUnread):
+            await _described(Failing(WORLD), where)
+        await asyncio.sleep(1)
+        assert ended == ["0.1"]

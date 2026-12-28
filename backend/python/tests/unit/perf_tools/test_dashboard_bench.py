@@ -3,11 +3,13 @@ it measured something else than it says. Its numbers need a real store and are n
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import datetime as dt
 import functools
 import inspect
 import json
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -418,3 +420,69 @@ def test_the_load_of_many_people_stops_when_its_store_is_not_given(monkeypatch: 
     with pytest.raises(SystemExit) as stopped:
         many_people.main(["--store", "neo4j"])
     assert "NEO4J_IT_URI" in str(stopped.value.code)
+
+
+def test_a_source_too_small_for_the_chat_beside_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEO4J_IT_URI", "bolt://nowhere")
+    least = many_people.CHAT_RECORDS * many_people.TEAM_SHARE
+    with pytest.raises(SystemExit) as stopped:
+        many_people.main(["--store", "neo4j", "--people", "2", "--size", str(least - 1)])
+    assert stopped.value.code == 2
+    run = AsyncMock(return_value=0)
+    monkeypatch.setattr(many_people, "bench", run)
+    assert many_people.main(["--store", "neo4j", "--people", "2", "--size", str(least)]) == 0
+
+
+async def test_a_chat_read_that_fails_fails_the_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads = 0
+
+    async def read(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        nonlocal reads
+        reads += 1
+        raise PermissionError("not theirs")
+
+    monkeypatch.setattr(many_people, "get_entity_access_context", read)
+    with pytest.raises(ExceptionGroup) as failed:
+        async with many_people.chatting(Source(AsyncMock(), "org-t")):
+            await asyncio.sleep(0.01)
+    assert (failed.group_contains(PermissionError), reads) == (True, 1)
+
+
+async def test_the_chat_ends_with_what_it_runs_beside(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def read(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(many_people, "get_entity_access_context", read)
+    async with many_people.chatting(Source(AsyncMock(), "org-t")) as took:
+        await asyncio.sleep(0.01)
+    assert len(took) == 1  # still waiting at the end: it counts with what it waited
+
+
+@pytest.mark.parametrize("wrong_at", [None, 0, 3, 6])
+async def test_a_wrong_number_in_any_page_is_an_exit_code(monkeypatch: pytest.MonkeyPatch, wrong_at: int | None) -> None:
+    """Of the page that warms the store up, of one opened alone, and of those opened together."""
+    calls = 0
+
+    async def measure(*_: Any, **__: Any) -> dict[str, Any]:  # noqa: ANN401
+        nonlocal calls
+        calls += 1
+        return {"tiles": {"ok": 6}, "wrong": ["p0, t1: 2, the source holds 1"] if calls - 1 == wrong_at else [], "page complete s": {"max": 1.0}}
+
+    @contextlib.asynccontextmanager
+    async def beside(_: Any) -> AsyncIterator[list[float]]:  # noqa: ANN401
+        yield [1.0]
+
+    @contextlib.asynccontextmanager
+    async def store(_: str) -> AsyncIterator[AsyncMock]:
+        yield AsyncMock(count_nodes_by_filters=AsyncMock(return_value=1_000))
+
+    monkeypatch.setattr(many_people, "measure", measure)
+    monkeypatch.setattr(many_people, "chatting", beside)
+    monkeypatch.setattr(many_people, "open_store", store)
+    monkeypatch.setattr(many_people, "IDLE_SECONDS", 0)
+    args = SimpleNamespace(store="neo4j", reuse="org-bench-1000-x", size=1_000, people=2, alone=2, turns=[0, 8], json=None)
+    try:
+        assert await many_people.bench(args) == (wrong_at is not None)
+    finally:
+        logging.disable(logging.NOTSET)
+    assert calls == 7

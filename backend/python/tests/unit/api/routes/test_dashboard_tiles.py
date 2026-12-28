@@ -330,6 +330,21 @@ async def test_without_the_shared_store_nothing_is_started(monkeypatch: pytest.M
         assert not service.store.counters.scans
 
 
+async def test_a_shared_store_that_never_answers_is_not_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not for the handle on it, which the first request opens, and not for a place."""
+    with web(monkeypatch) as leases:
+        for hangs in ("initialize", "try_acquire"):
+            service = Service(served.Store(RECORDS))
+            with monkeypatch.context() as patched:
+                patched.setattr(leases, hangs, lambda *_: asyncio.sleep(10_000))
+                for path, where in (("evaluate", (THEIRS,)), ("describe", (THEIRS,))):
+                    began = clock.monotonic()
+                    got = await service.post(path, {"definition": _definition(NUMBER, q=where), "timezone": "UTC",
+                                                    **({"tiles": ["t1"]} if path == "evaluate" else {})})
+                    assert (got.status_code, clock.monotonic() - began) == (503, pytest.approx(KEYED_SECONDS)), (hangs, path)
+            assert not service.store.counters.scans
+
+
 async def test_an_answer_that_json_cannot_say_is_an_outage_and_keeps_no_place(monkeypatch: pytest.MonkeyPatch) -> None:
     records = tickets("t", 2)
     records[0].name = "\ud800"

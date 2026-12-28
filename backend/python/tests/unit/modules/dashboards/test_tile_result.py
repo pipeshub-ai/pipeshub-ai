@@ -146,6 +146,18 @@ def engine_result(s: Seen) -> RecordQueryResult:
     )
 
 
+@pytest.mark.parametrize("tile", COUNTS)
+@pytest.mark.parametrize("value", [None, 7.0])
+def test_a_count_beside_a_sum_of_the_same_run_is_the_count(tile: str, value: float | None) -> None:
+    """Tiles on one query share a run, and its value is the sum's: none, when no match holds the number."""
+    result = engine_result(Seen(tile, settled=False))
+    result.value, result.value_missing = value, TOTAL if value is None else 0
+    got = tile_result(RunOutcome("finished", result), TILES[tile], ViewerFacts())
+    assert (got.status, got.reason, got.value, got.total, got.without_number) == ("partial", "source_unsettled", TOTAL, TOTAL, 0)
+    beside = tile_result(RunOutcome("finished", result), TILES["sum"], ViewerFacts())
+    assert (beside.reason, beside.value) == (("undecided", None) if value is None else ("source_unsettled", 7.0))
+
+
 def shown(s: Seen) -> Any:  # noqa: ANN401 - a TileResult
     outcome = RunOutcome(s.ended, engine_result(s) if s.ended == "finished" else None, reach_cut=s.reach_cut)
     return tile_result(outcome, TILES[s.tile], ViewerFacts(

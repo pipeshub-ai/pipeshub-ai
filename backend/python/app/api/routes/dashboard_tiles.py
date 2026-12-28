@@ -11,6 +11,7 @@ when the work ended.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Final
@@ -41,6 +42,7 @@ from app.modules.dashboards.evaluator import (
 )
 from app.modules.dashboards.generated.enums import TIME_ZONES
 from app.modules.dashboards.limits import (
+    KEYED_SECONDS,
     Limits,
     LimitsUnavailable,
     OverLimit,
@@ -236,9 +238,10 @@ async def _limits(app: FastAPI) -> Limits:
     held = getattr(app.state, _LIMITS, None)
     if held is None:
         try:
-            leases = MessagingFactory.create_lease_manager(
-                logger, await MessagingUtils._get_redis_config(app.container))
-            await leases.initialize()
+            async with asyncio.timeout(KEYED_SECONDS):
+                leases = MessagingFactory.create_lease_manager(
+                    logger, await MessagingUtils._get_redis_config(app.container))
+                await leases.initialize()
         except Exception as exc:
             raise LimitsUnavailable from exc
         held = getattr(app.state, _LIMITS, None)
