@@ -630,6 +630,23 @@ class TestAccessControlSafety:
         assert "10000" not in db.record_group_permissions, "no empty access list is written"
         assert "1001" in db.records
 
+    async def test_any_logged_in_user_grants_the_product_groups_and_replaces_a_stored_org_grant(
+        self, jira, db, store, search
+    ) -> None:
+        """An earlier version stored the project for the whole organisation: the next sync, incremental too, replaces it."""
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole"}}]})
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        product_groups = [(EntityType.GROUP, "jira-software-users")]
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == product_groups
+
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ)]
+        await connector.run_sync()
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == product_groups
+
     async def test_forbidden_permission_scheme_falls_back_to_the_configuring_user(self, jira, db, store, search) -> None:
         stub_site(jira, search)
         jira.on("GET", f"{API}/project/ENG/permissionscheme", json_response({"errorMessages": ["no"]}, status=403))

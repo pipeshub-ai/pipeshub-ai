@@ -393,8 +393,17 @@ class JiraDataCenterPermissionsMixin:
                 elif holder_type == "applicationRole":
                     role_key = holder_param
 
-                    if role_key and app_roles_mapping and role_key in app_roles_mapping:
-                        role_groups = app_roles_mapping[role_key]
+                    # A bare holder is "any logged-in user": an account with product access, so the union of the
+                    # groups of every application role, as on Cloud. Never an ORG grant.
+                    if role_key:
+                        role_groups = (app_roles_mapping or {}).get(role_key)
+                    else:
+                        role_groups = [g for groups in (app_roles_mapping or {}).values() for g in groups] or None
+                        if role_groups is not None and self._app_roles_unread:
+                            # One role could not be read, so the union is partial: run_sync keeps the stored access.
+                            self._projects_naming_unread_roles.add(project_key)
+
+                    if role_groups is not None:
                         for group_info in role_groups:
                             # The group's name, as ``AppUserGroup.source_user_group_id``
                             # (``_normalize_jira_dc_group_row``), so ``on_new_record_groups`` resolves the edge.
@@ -408,13 +417,6 @@ class JiraDataCenterPermissionsMixin:
                                         external_id=group_key_value,
                                         type=PermissionType.READ
                                     ))
-                    elif not role_key:
-                        # Bare applicationRole (no parameter) = "any licensed user"
-                        permissions.append(Permission(
-                            entity_type=EntityType.ORG,
-                            external_id="all_licensed_users",
-                            type=PermissionType.READ
-                        ))
                     elif self._app_roles_forbidden and self.creator_email:
                         # API returned 403 — can't resolve role to groups,
                         # grant only the configuring user instead of over-granting to ORG
