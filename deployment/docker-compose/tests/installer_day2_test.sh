@@ -235,6 +235,7 @@ make_release() { # args: dir [exit-status] [starts: 1 to mark containers started
   cp "$COMPOSE_DIR/docker-compose.yml" "$1/"; echo "# release 9.9.9" >>"$1/docker-compose.yml"
   cp "$COMPOSE_DIR/neo4j/memory-entrypoint.sh" "$1/neo4j/"; cp "$COMPOSE_DIR/seccomp/qdrant-io-uring.json" "$1/seccomp/"
   cp "$COMPOSE_DIR"/scripts/local-ai-model.sh "$COMPOSE_DIR"/scripts/pipeshub-updater.sh "$1/scripts/"
+  cp "$COMPOSE_DIR"/docker-compose.postgres-docstore.yml "$COMPOSE_DIR"/docker-compose.postgres-graph.yml "$1/"
   cp "$COMPOSE_DIR/rollback.sh" "$1/"; echo "# release 9.9.9" >>"$1/rollback.sh"
   {
     printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\n'
@@ -329,7 +330,7 @@ check_exact "a plain restart of a standalone install moves no file" "$(snapshot 
 refute "and downloads none" "$(cat "$CURL_LOG")" "raw.githubusercontent"
 
 fn_of() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
-for fn in compose_download_files installer_download_files; do
+for fn in compose_download_files installer_download_files store_override_files; do
   check_exact "$fn is the same in both installers" "$(fn_of "$fn" "$INSTALLER")" "$(fn_of "$fn" "$ROOT_INSTALLER")"
 done
 

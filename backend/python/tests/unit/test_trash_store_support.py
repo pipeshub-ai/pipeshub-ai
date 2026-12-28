@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.config.constants.arangodb import (
     Connectors,
     MimeTypes,
@@ -107,3 +109,15 @@ async def test_outside_a_full_sync_a_write_of_a_live_record_adds_grants() -> Non
     await trash.processor.on_new_records([(a_file("file"), [read(CAROL)])])
 
     assert trash.readers("file") == {BOB, CAROL}
+
+
+@pytest.mark.parametrize("keep", [True, False])
+async def test_a_link_found_by_an_address_is_deleted_only_when_it_is_not_to_be_kept(keep: bool) -> None:
+    trash = TrashWorld()
+    from_row = {"from_id": "a", "from_collection": "records", "to_collection": "records", "relationshipType": "LINKED_TO"}
+    async with trash.provider.transaction() as tx:
+        await tx.batch_create_edges([{**from_row, "to_id": "said"}, {**from_row, "to_id": "found", "matchedBy": "address"}], "nodeRelations")
+        gone = await tx.delete_edges_by_relationship_types("a", "records", "nodeRelations", ["LINKED_TO"], keep_address_matched=keep)
+
+    left = [e["_to"] for e in trash.graph.get_edges_from_node("records/a", "nodeRelations")]
+    assert (gone, left) == ((1, ["records/found"]) if keep else (2, []))

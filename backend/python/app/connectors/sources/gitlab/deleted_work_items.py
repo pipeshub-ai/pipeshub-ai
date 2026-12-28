@@ -42,6 +42,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.models.entities import RecordType
+from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -93,6 +94,7 @@ from .deletion_index import (
     touch,
 )
 from .deletion_state import DeletionStateStore, LoadedState, StateTooLarge
+from .item_keys import issue_key, merge_request_key
 from .runtime import CallPolicy, CallsStopped, call_policy
 
 if TYPE_CHECKING:
@@ -101,6 +103,8 @@ if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
     from app.sources.client.gitlab.gitlab import GitLabResponse
     from app.sources.external.gitlab.gitlab_data_source import WorkItemRow
+
+    from .listing import LeftWindow
 
 _NOT_FOUND = 404
 _TOO_MANY = 429
@@ -118,12 +122,13 @@ class WorkItemKind:
     iid_arg: str
     group_suffixes: tuple[str, ...]
     gql: str                    # the kind as the data source's GraphQL reads name it
+    key: Callable[[int | str], str]     # the key of the record of the item with this id
 
 
 ISSUES = WorkItemKind("issue", RecordType.TICKET.value, "list_issues", "get_issue", "issue_iid",
-                      ("-work-items", "-confidential-work-items"), "issues")
+                      ("-work-items", "-confidential-work-items"), "issues", issue_key)
 MERGE_REQUESTS = WorkItemKind("merge request", RecordType.PULL_REQUEST.value, "list_merge_requests",
-                              "get_merge_request", "mr_iid", ("-merge-requests",), "merge_requests")
+                              "get_merge_request", "mr_iid", ("-merge-requests",), "merge_requests", merge_request_key)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -361,6 +366,36 @@ class DeletedWorkItems:
         for node in live:
             await self._remove(node)
         return len(live)
+
+    async def remove_left(self, items: list[LeftWindow]) -> list[LeftWindow]:
+        """GitLab changed these after the end date of the Modified filter: remove the stored ones, as a full sync leaves
+        them out. Whoever lost one by that change (made confidential, an assignee taken off, moved) would keep it
+        otherwise. Returns those that could not be removed."""
+        c = self.c
+        not_removed: list[LeftWindow] = []
+        for start in range(0, len(items), c.batch_size):
+            batch = items[start:start + c.batch_size]
+            try:
+                async with c.data_store_provider.transaction() as tx_store:
+                    stored = await tx_store.get_records_by_external_ids(
+                        c.connector_id, [self.kind.key(i.id) for i in batch], RecordVisibility.LIVE)
+            except Exception as e:
+                log_skipped_part(self.logger, e, "Could not look up %ss that left the Modified filter: %s",
+                                 self.kind.label, type(e).__name__)
+                not_removed += batch
+                continue
+            for item in batch:
+                record = stored.get(self.kind.key(item.id))
+                # An older version stores a merge request under the key of the issue with its id.
+                if record is None or str(getattr(record.record_type, "value", record.record_type)) != self.kind.record_type:
+                    continue
+                try:
+                    await self._remove({"id": record.id, "externalRecordId": record.external_record_id})
+                except Exception as e:
+                    log_skipped_part(self.logger, e, "Could not remove a %s that left the Modified filter: %s",
+                                     self.kind.label, type(e).__name__)
+                    not_removed.append(item)
+        return not_removed
 
     async def _index(self, project_id: int, s: dict[str, Any], now: int, *, fresh_state: bool) -> StoredIndex:
         """The stored index, read in full only when it must be: first use, the start of a D pass, a fresh state,

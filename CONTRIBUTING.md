@@ -83,7 +83,7 @@ The installer starts the stores and the application services together:
 ./install.sh --build
 ```
 
-A new install built from this checkout keeps documents and the graph in PostgreSQL, vectors in Qdrant, and the key-value store and broker in Redis (`docker-compose.postgres-docstore.yml` and `docker-compose.postgres-graph.yml`, saved in `.env`). `PIPESHUB_STORES=classic ./install.sh --build` uses MongoDB and Neo4j instead. An existing install keeps the stores it has.
+A new install keeps documents and the graph in PostgreSQL, vectors in Qdrant, and the key-value store and broker in Redis (`docker-compose.postgres-docstore.yml` and `docker-compose.postgres-graph.yml`, saved in `.env`). `PIPESHUB_STORES=classic ./install.sh --build` uses MongoDB and Neo4j instead. An existing install keeps the stores it has.
 
 The rest of this section is for running application services from source.
 

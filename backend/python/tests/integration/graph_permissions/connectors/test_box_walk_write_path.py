@@ -25,6 +25,7 @@ from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.box import governor
+from app.models.entities import RecordType
 from app.sources.client.box import box as box_client
 
 from ..processor_harness import build_processor
@@ -162,6 +163,9 @@ class Enterprise:
 
     async def missing(self, names: list[str], external_ids: list[str]) -> dict[str, set[str]]:
         return {n: d["missing"] for n, d in (await self.differences(names, external_ids)).items() if d["missing"]}
+
+
+BoxWorld = Enterprise
 
 
 @pytest.fixture
@@ -378,10 +382,10 @@ async def test_a_returning_owner_whose_tree_moved_while_away_keeps_every_record(
     """Ann is deactivated; while she is away her Box folder (Team inside, shared with
     dee) moves into cat's folder; dee sees Team at her root. ann comes back, and the incremental run restores her and
     asks by the sweep's rule about what her root walk did not reach, every read before any write, written parents
-    first. Kept available (120 sub-folders), dee reads the whole tree at once, and Box stays for ann and bob. Hidden,
-    the hide step took dee's grants with ann's, so nobody the sweep asks sees the tree: it stays as stored, read by ann
-    and bob and not by dee, until the next walk, as on base. Through the platform full sync and its unlink, every
-    record of the tree keeps its id and nobody reads more than Box shows."""
+    first. Kept available (120 sub-folders), dee reads the whole tree at once, and nobody Box. Hidden, the hide step took
+    dee's grants with ann's, so nobody the sweep asks sees the tree: it stays stored, read by nobody, until the next walk.
+    Through the platform full sync and its unlink, every record of the tree keeps its id and nobody reads more than Box
+    shows."""
     api = box.api
     for name in ("ann", "bob", "dee"):
         await box.account(name)
@@ -399,12 +403,8 @@ async def test_a_returning_owner_whose_tree_moved_while_away_keeps_every_record(
     await box.sync(connector)
 
     assert await box.record_ids(ids) == stored
-    if away == "hidden":
-        assert await box.missing(["ann", "bob", "dee"], ids) == {"dee": the_tree}
-        assert await box.extra(["ann", "bob", "dee"], ids) == {"ann": the_tree | {"fold-b"}, "bob": the_tree | {"fold-b"}}
-    else:
-        assert await box.missing(["ann", "bob", "dee"], ids) == {}
-        assert await box.extra(["ann", "bob", "dee"], ids) == {"ann": {"fold-b"}, "bob": {"fold-b"}}
+    assert await box.missing(["ann", "bob", "dee"], ids) == ({"dee": the_tree} if away == "hidden" else {})
+    assert await box.extra(["ann", "bob", "dee"], ids) == {}
     assert await box.complete_full_sync(connector) == [True]
     assert await box.differences(["ann", "bob", "dee"], ids) == {}
     assert await box.record_ids(ids) == stored
@@ -872,3 +872,47 @@ async def test_a_record_set_aside_in_a_platform_full_sync_whose_preparation_fail
 
     assert "file-plan" not in await box.reads("ann", ["file-plan"])
     assert await parent_of(box, "file-plan") == "fold-team"
+
+
+@pytest.mark.parametrize("run", ["a run that lists again", "a full sync"])
+@pytest.mark.parametrize("since", ["nothing", "they went to cat"])
+async def test_what_an_earlier_version_left_in_a_drive_leaves_it(box: BoxWorld, since: str, run: str) -> None:
+    """ann put top.pdf and Top, with t.txt in it, from the top of her files into a partner's P, which cat works in too. An earlier
+    version met that when it listed Box again, and wrote them as in no drive: a write that names none leaves none. So once ann
+    has left P she went on reading them, whatever ran, and also once they had moved on into cat's own folder."""
+    api = box.api
+    for name in ("ann", "cat"):
+        await box.account(name)
+    await box.account("pat", member=False)
+    api.external_users.add("u-pat")
+    api.refuse_as_user.add("u-pat")
+    api.add_folder("fold-p", "P", "u-pat")
+    api.collaborate("fold-p", "u-cat", role="editor")
+    api.add_folder("fold-cat", "Cat's", "u-cat")
+    api.add_file("file-top", "top.pdf", "u-ann")
+    api.add_folder("fold-top", "Top", "u-ann")
+    api.add_file("file-t", "t.txt", "u-ann", parent="fold-top")
+    connector = await box.connector()
+    await box.sync(connector)
+    processor, moved = connector.data_entities_processor, ["fold-top", "file-top", "file-t"]
+    for folder, drive in (("fold-p", None), ("fold-cat", "u-cat"))[:1 if since == "nothing" else 2]:
+        for item in ("fold-top", "file-top"):
+            move_across_owners(api, item, folder)
+        for item in moved:
+            record = await processor.get_file_record_by_id(await box.record_id(item))
+            # As the connector writes it: it does not know the stored group, by whose id the processor would take the link away.
+            record.external_record_group_id, record.record_group_type, record.record_group_id = drive, None, None
+            record.parent_external_record_id, record.parent_record_type = api.items[item]["parent"], RecordType.FILE
+            record.adds_permissions = True
+            await processor.on_new_records([(record, [])])
+    await box.sync(connector)
+    before = await box.differences(["ann", "cat"], ["fold-p", "fold-cat", *moved])
+    assert set(before) == {"ann"} and {"fold-top", "file-top"} <= before["ann"]["extra"]
+
+    if run == "a full sync":
+        assert await box.platform_full_sync(connector)
+    else:
+        await box.sync(connector, walk=True)
+
+    assert await box.differences(["ann", "cat"], ["fold-p", "fold-cat", *moved]) == {}
+    assert await processor.get_records_owned_by(box.connector_id, [], ["u-ann"]) == []

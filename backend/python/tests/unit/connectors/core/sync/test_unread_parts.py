@@ -21,6 +21,7 @@ from app.connectors.core.sync.run_context import (
     reset_run_stats,
     unread_parts,
 )
+from app.connectors.core.sync.sync_progress import parse_run_history
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.utils.logger import log_record_fields
 
@@ -61,6 +62,27 @@ async def test_a_run_that_left_parts_unread_is_partial_and_the_next_clean_one_su
     idle, end = await _run(reads_all, caplog, status=status)
 
     assert (idle[Keys.LAST_SYNC_OUTCOME], end["outcome"], end.get("parts_unread")) == ("succeeded", "success", None)
+
+
+@pytest.mark.parametrize(("skipped", "error"), [
+    ("library Plans at https://contoso.example/Plans?web=1 is unreadable",
+     {"code": "incomplete", "detail": "library Plans at https://contoso.example/Plans?… is unreadable"}),
+    (3, None),
+    ("", None),
+], ids=["a text", "a count", "nothing"])
+async def test_the_connectors_card_names_what_a_partial_run_left_out(skipped: object, error: dict | None) -> None:
+    async def skips_one() -> None:
+        note_unread_parts()
+        connector.last_sync_summary = {"skipped": skipped}
+
+    connector, graph = MagicMock(run_sync=skips_one), AsyncMock()
+    graph.get_document.return_value = {"id": "c1", "status": AppStatus.SYNCING.value}
+
+    await run_sync_task(connector, "c1", graph, _LOG, start_status=AppStatus.SYNCING.value)
+
+    (idle,) = [c.args[2] for c in graph.update_node.await_args_list if c.args[2].get("status") == AppStatus.IDLE.value]
+    (run,) = parse_run_history(idle[Keys.SYNC_RUNS])
+    assert (run["outcome"], run.get("error")) == ("partial", error)
 
 
 async def test_a_run_that_failed_stays_failed(caplog: pytest.LogCaptureFixture) -> None:

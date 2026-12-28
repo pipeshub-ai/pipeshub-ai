@@ -544,7 +544,7 @@ jobs:
   # yet, so this runs against exactly what a user would install.
   verify:
     name: Verify ${{ matrix.deploy }} candidate (${{ matrix.arch }}${{ matrix.graph && format(', {0}', matrix.graph) || '' }})
-    needs: [resolve, build, build-sandbox]
+    needs: [resolve, preflight, build, build-sandbox, build-stores]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -569,9 +569,9 @@ jobs:
             suffix: ''
             arch: arm64
             runner: ubuntu-24.04-arm
-          # Customers can install on ArangoDB instead of Neo4j. Every other row
-          # takes the installer's default (Neo4j), so without this one a release
-          # that cannot start or upgrade on ArangoDB would still be promoted.
+          # Customers can install on ArangoDB instead. Every other row installs on
+          # PostgreSQL, the default, so without this one a release that cannot start
+          # or upgrade on ArangoDB would still be promoted.
           - deploy: slim
             suffix: '-slim'
             arch: amd64
@@ -624,6 +624,19 @@ jobs:
           { echo "APP_CANDIDATE=$(cat "$RUNNER_TEMP/candidates/app${SUFFIX}.ref")"
             echo "SANDBOX_CANDIDATE=$(cat "$RUNNER_TEMP/candidates/sandbox.ref")"; } >> "$GITHUB_ENV"
 
+      # A new install puts documents and the graph on PostgreSQL. No published tag names these two candidates yet, so
+      # they are given here the tags the installer asks for; it uses an image that is on the host when the pull fails.
+      - name: The PostgreSQL candidates under the tags the installer asks for
+        env:
+          TAG: ${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
+          PG_REV: ${{ needs.preflight.outputs.pg_rev }}
+        run: |
+          set -euo pipefail
+          migrate="$(cat "$RUNNER_TEMP/candidates/migrate.ref")"
+          postgres="$(cat "$RUNNER_TEMP/candidates/postgres-18.ref")"
+          docker pull -q "$migrate"; docker tag "$migrate" "${MIGRATE_IMAGE}:${TAG}"
+          docker pull -q "$postgres"; docker tag "$postgres" "${POSTGRES_IMAGE}:18-${PG_REV}"
+
       # Run, not read from build history: the backend needs Node 22 or newer, on each architecture natively.
       - name: Node.js in the candidate image
         run: |
@@ -657,6 +670,8 @@ jobs:
         env:
           PIPESHUB_DEPLOY_TYPE: ${{ matrix.deploy }}
           PIPESHUB_GRAPH_DB: ${{ matrix.graph }}
+          # Asked for by name: the installer then stops when it cannot, instead of falling back to Neo4j.
+          PIPESHUB_STORES: ${{ matrix.graph && 'classic' || 'postgres' }}
           PIPESHUB_VERSION: ${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
           PIPESHUB_EXPECT_VERSION: ${{ needs.resolve.outputs.version }}
           PIPESHUB_EXPECT_COMMIT: ${{ github.sha }}

@@ -1747,15 +1747,17 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             raise DrivePageIncompleteError("what the drive no longer has could not be looked for: its id is not known")
 
         settled = True
+        gone = 0
         failed: list[Exception] = []
 
         async def probe(item_id: str) -> Unlisted:
-            nonlocal settled
+            nonlocal settled, gone
             try:
                 async with self.msgraph_client.rate_limiter:
                     await self.msgraph_client.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
             except Exception as e:
                 if getattr(e, "response_status_code", None) == HTTPStatus.NOT_FOUND:
+                    gone += 1
                     return Unlisted.GONE
                 # A refusal (403) says no more about the item than no answer does.
                 settled = False
@@ -1771,10 +1773,10 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             log_skipped_part(self.logger, error, f"❌ Item {record.external_record_id} could not be removed")
             self._keep_stored_record(record.id)
 
-        removed = await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
+        await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
             drive_id, listed, probe, on_failure=not_removed
         )
-        if len(failed) > 1 and not removed and all(self._may_pass(e) and not is_write_conflict(e) for e in failed):
+        if len(failed) > 1 and len(failed) == gone and all(self._may_pass(e) and not is_write_conflict(e) for e in failed):
             raise DrivePageIncompleteError("what the drive no longer has could not be removed: the store times out") from failed[0]
         return settled
 

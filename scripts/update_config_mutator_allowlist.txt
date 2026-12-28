@@ -55,6 +55,12 @@ backend/python/app/connectors/sources/box/governor.py::BudgetLedger.write: this 
 backend/python/app/connectors/sources/box/state.py::WalkState.save_checkpoint: the walk checkpoint, the connector's own sync state, written whole by the one sync of that connector
 backend/python/app/connectors/sources/box/state.py::WalkState.save_marks: the walk marks, the connector's own sync state, written whole by the one sync of that connector
 backend/python/app/connectors/sources/box/state.py::WalkState.save_owner_scope: the found owners, the connector's own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._ask_for_a_full_sync_after_a_gap: when the connector last asked for a full sync after a lost change log, its own sync state, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._count_anchor_refusal: the connector's own count of refused event positions, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._count_incomplete_run: the connector's own count of syncs that could not read all of Box, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/connector.py::BoxConnector._count_poll_refusal: the connector's own count of refused event positions, written whole by the one sync of that connector
+backend/python/app/connectors/sources/box/expiry.py::ExpirySchedule._write: NO_CHANGE here means the key holds these entries already; a value this version did not write is told apart right after the call
+backend/python/app/ee/permission_sync/box.py::BoxPermissionsMixin._groups_gone: the groups this run's list left out, the connector's own sync state, written whole by the one sync of that connector
 backend/python/app/connectors/sources/slack/common/full_sync_keep.py::SlackFullSyncKeepMixin._write_pending_threads: a channel's pending threads, the connector's own sync state, written whole by the one sync of that connector
 backend/python/app/harness/credentials/legacy_records.py::LegacyCredentialRecords._replace: the record its callers computed from the stored one under the same key; an unreadable value or a lost race passes through as 503 / 409
 backend/python/app/harness/credentials/migration.py::CredentialBindingMigration._restore_old_path: the vault's current material restored to the old path; the vault is the source of truth
