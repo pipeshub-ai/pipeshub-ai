@@ -201,6 +201,33 @@ def redact_url(url: str) -> str:
     return urlunparse((parsed.scheme, hostinfo, parsed.path or "", "", "", ""))
 
 
+# What ends an address inside a path, raw or percent-encoded. A quote inside a name (`o'brien`) does not.
+_PATH_TOKEN_END = re.compile(
+    r"""([/"(),;:]|%2[289CF]|%3[AB]|(?<![A-Za-z0-9])(?:'|%27)|(?:'|%27)(?![A-Za-z0-9]))""", re.IGNORECASE
+)
+_AT_SIGN = re.compile(r"@|%(?:25)*40")  # raw, or percent-encoded once or more
+
+
+def _holds_email(token: str) -> bool:
+    before, *after = _AT_SIGN.split(token)
+    # A domain has a dot and no number as its last label, so `@alice` and `package@1.2.3` are no address.
+    names = [part.rstrip(".").rpartition(".") for part in after]
+    return any(bool(domain and last and not last[0].isdigit()) for domain, _, last in names) and bool(before or len(after) > 1)
+
+
+def redact_url_for_request_log(url: str) -> str:
+    """``redact_url`` with each email address in the path masked too, for the log line of a request: Microsoft Graph and
+    Google name a mailbox or a calendar by its address there. Not part of ``redact_url``, whose result is also shown to
+    the person who entered the URL. Linear in the length of the URL."""
+    shown = redact_url(url)
+    scheme, separator, rest = shown.partition("://")
+    host, slash, path = rest.partition("/")
+    if not _AT_SIGN.search(path):
+        return shown
+    masked = "".join(REDACTED if _holds_email(token) else token for token in _PATH_TOKEN_END.split(path))
+    return f"{scheme}{separator}{host}{slash}{masked}"
+
+
 def is_ambiguous_url(url: str) -> bool:
     """True when *url* has an authority whose host the parsers disagree on (``redact_url`` shows
     ``<redacted-url>`` for it), so a pass that keeps part of the URL cannot tell what is a password."""
