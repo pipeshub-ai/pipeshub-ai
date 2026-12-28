@@ -641,6 +641,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._asked_in: dict[str, str | None] = {}
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
         self._holder_recheck_lock = asyncio.Lock()
+        # The checks owed for items that changed drives, as stored; None until the list is read in this run.
+        self._owed_after_move: set[str] | None = None
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
@@ -973,6 +975,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holders_checked = set()
         self._sharing_read = set()
         self._sharing_not_stored = {}
+        self._owed_after_move = None
         self._asked_in = {}
         self._holder_sources = {}
         self._listed_to_end = set()
@@ -2718,14 +2721,22 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def _store_new_records(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
         saved = await self.data_entities_processor.on_new_records(records)
-        for record in saved or []:  # one left out (rejected, or in the trash) is not stored
-            self._note_sharing_stored(record.external_record_id)
+        # One left out (rejected, or in the trash) is not stored.
+        await self._note_sharing_stored({record.external_record_id for record in saved or []})
 
-    def _note_sharing_stored(self, file_id: str) -> None:
-        """The one place a sharing list read in this run starts to count: one never stored, for any reason, does not."""
-        if file_id in self._sharing_not_stored:
+    async def _note_sharing_stored(self, file_ids: set[str]) -> None:
+        """The one place a sharing list read in this run starts to count: one never stored, for any reason, does not.
+        A check still owed for the item leaves the list now, not at the end of the run: a later run would ask, and
+        drop the people the list names who can't be asked."""
+        read = {file_id for file_id in file_ids if file_id in self._sharing_not_stored}
+        for file_id in read:
             self._asked_in[file_id] = self._sharing_not_stored.pop(file_id)
             self._sharing_read.add(file_id)
+        try:
+            if read and (settled := await self._checks_owed_after_move(read)):
+                await self._change_owed_checks(answered=settled)
+        except Exception as e:
+            self.logger.warning(f"The checks owed for {len(read)} item(s) stay listed ({_failure_summary(e)})")
 
     async def _another_can_open_unstored(self, record: Record, perms: list, reporter: str) -> bool | None:
         """Whether someone other than the reporter can still open the file of a new record the sync's own removal
@@ -4889,7 +4900,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         record_update.record,
                         record_update.new_permissions
                     )
-                    self._note_sharing_stored(record_update.external_record_id)
+                    await self._note_sharing_stored({record_update.external_record_id})
 
                 if record_update.content_changed:
                     self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
@@ -7636,6 +7647,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         try:
             # Folder sharing may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
+            self._owed_after_move = None
             self._grant_emails_this_run = {}
             if not records:
                 self.logger.debug("No records to reindex")

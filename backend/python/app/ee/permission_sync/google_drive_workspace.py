@@ -1379,6 +1379,13 @@ class GoogleDriveWorkspacePermissionsMixin:
                 await self.drive_delta_sync_point.update_sync_point(
                     HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left, "keepOnFullSync": True}
                 )
+            self._owed_after_move = {x for x in left if x.endswith(":moved")}
+
+    async def _checks_owed_after_move(self, file_ids: set[str]) -> set[str]:
+        """The listed checks of these files that came with a change of drive. The list is read once a run."""
+        if self._owed_after_move is None:
+            await self._change_owed_checks()
+        return {entry for entry in self._owed_after_move or () if entry.partition(":")[0] in file_ids}
 
     async def _recheck_parked_holders(self) -> None:
         """Ask again about each item `_park_holder_recheck` listed: every holder and group but the reader the first
@@ -2165,7 +2172,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                         # A check that fails is listed and asked again on later runs; the item is still written,
                         # so one undecided answer does not hold the reader's feed.
                         try:
-                            if changes_drive or (file_id not in self._sharing_read and await self._settles_stored_grants()):
+                            # Someone read its list in this run, stored or not: who can't be asked may be on it.
+                            list_read = file_id in self._sharing_read or file_id in self._sharing_not_stored
+                            if changes_drive or (not list_read and await self._settles_stored_grants()):
                                 await self._settle_stored_grants(existing_record, reader=user_email)
                                 self.data_entities_processor.note_records_grants_read(
                                     self.connector_id, [existing_record.id])
@@ -2206,6 +2215,14 @@ class GoogleDriveWorkspacePermissionsMixin:
 
                         raise _ItemReadFailed(f"the standing of shared drive {item_drive_id} is not known")
                     file_record.inherit_permissions = False
+                if existing_record is not None and (
+                    moved_between_drives
+                    or existing_record.external_record_group_id != file_record.external_record_group_id
+                    or await self._checks_owed_after_move({file_id})  # some ways of storing the list only add to it
+                ):
+                    # Before its new place is stored: a run that stops between the two then finds it moved again, and
+                    # never the grants of the place it left on an item that looks settled in the new one.
+                    await self.data_entities_processor.replace_record_grants(existing_record, new_permissions)
                 if existing_record:
                     is_updated = True
 

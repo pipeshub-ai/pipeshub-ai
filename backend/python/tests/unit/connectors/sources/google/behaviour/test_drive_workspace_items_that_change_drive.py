@@ -2,6 +2,7 @@
 other: from a My Drive to a shared drive, the way back, and between shared drives."""
 
 import asyncio
+import contextlib
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -11,8 +12,12 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     BOB,
     CAROL,
     CONNECTOR_ID,
+    DANA,
+    ENG,
+    GONE_OWNER,
     PARTNER,
     Workspace,
+    _folder_of_a_suspended_owner,
     no_pacing_delays,
     reader,
     ws,
@@ -20,6 +25,7 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
 
 from app.ee.permission_sync import google_drive_workspace
 from app.models.entities import Record, User
+from app.models.permission import EntityType
 
 TEAM, DAVE, ZOE = "team@example.com", "dave@example.com", "zoe@example.com"
 
@@ -62,6 +68,10 @@ def _to(ws: Workspace, item: str, parent: str, drive_id: str | None, *, perms: l
     w._mutate(item, change)
     if before:  # its old drive reports it as well
         w.log.append(type(w.log[-1])(len(w.log) + 1, item, before, set(w.users)))
+
+
+def _groups(ws: Workspace, item: str) -> list[str]:  # noqa: F811
+    return [p.external_id for p in ws.records.permissions[item] if p.entity_type == EntityType.GROUP]
 
 
 def _people(ws: Workspace, item: str) -> set[str]:  # noqa: F811
@@ -531,7 +541,8 @@ async def test_a_check_owed_stands_when_the_list_that_was_read_is_not_stored(
     if fails == "the write of another":
         assert CAROL not in _people(ws, "f") or _owed(ws)
     else:
-        assert CAROL in _people(ws, "f") and _owed(ws)
+        # The list goes in before the place; what is stored later in the run can still fail, so the check stands.
+        assert (CAROL in _people(ws, "f")) == (fails in ("the write", "a step before it")) and _owed(ws)
     ws.records.fail_writes_for.clear()
     ws.http.clear_faults()
     if later == "nobody can read its sharing":
@@ -619,3 +630,195 @@ async def test_of_the_records_handed_over_those_the_store_answers_for_count_by_t
     await connector._store_new_records([(stored.model_copy(), []), (ws.records.records["rejected"], [])])
     assert connector._sharing_read == {"f"} and connector._sharing_not_stored == {"rejected": "sd-1"}
     assert connector._asked_in["f"] == "sd-1"
+
+
+@pytest.mark.parametrize("was", ["in a My Drive", "in a shared drive", "in no drive"])
+@pytest.mark.parametrize("fails", ["the new list", "the new place", "the sync is stopped"])
+async def test_a_move_met_with_a_readable_list_leaves_no_grant_of_the_old_place_when_a_write_fails(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, fails: str, was: str,
+) -> None:
+    """The move and its new sharing are read in one run, so no check was owed before; later nobody can read the sharing."""
+    ws = drives  # noqa: F811
+    ws.world.add_group(TEAM, [CAROL])
+    ws.world.drives["sd-2"]["members"][ALICE] = "organizer"
+    team = {"type": "group", "role": "reader", "emailAddress": TEAM}
+    if was == "in a shared drive":
+        ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[team])
+        ws.world.drives["sd-1"]["members"][ALICE] = "organizer"
+    elif was == "in no drive":
+        ws.world.add_user(DAVE)  # its owner, who is not synced
+        ws.world.folder("dave", "Dave's", parent="root-dave", owner=DAVE)
+        ws.world.add_item("f", "f.txt", parent="dave", owner=DAVE, perms=[team])
+    else:
+        ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[team])
+    await ws.sync()
+    assert _groups(ws, "f")
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(PARTNER)])
+    name = "on_record_metadata_update" if fails == "the new place" else "on_updated_record_permissions"
+    error = asyncio.CancelledError if fails == "the sync is stopped" else RuntimeError
+    with monkeypatch.context() as failing:
+        failing.setattr(ws.records, name, AsyncMock(side_effect=error))
+        try:
+            await ws.sync()
+        except asyncio.CancelledError:
+            assert fails == "the sync is stopped"
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+    for step in ("sync", "full sync", "sync"):
+        await _run(ws, step)
+        assert ws.records.records["f"].external_record_group_id == "sd-2"
+        assert not _groups(ws, "f") and CAROL not in _people(ws, "f")
+
+
+async def test_between_the_new_list_and_the_new_place_nobody_has_more_than_the_two_give(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[reader(CAROL)])
+    for drive in ("sd-1", "sd-2"):
+        ws.world.drives[drive]["members"][ALICE] = "organizer"
+    await ws.sync()
+    before = ws.records.records["f"]
+    assert before.inherit_permissions and CAROL in _people(ws, "f")  # who reads sd-1 has it through the drive
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(PARTNER)])
+    with monkeypatch.context() as failing:
+        failing.setattr(ws.records, "on_record_metadata_update", AsyncMock(side_effect=asyncio.CancelledError))
+        with contextlib.suppress(asyncio.CancelledError):
+            await ws.sync()
+    assert ws.records.records["f"] is before and before.external_record_group_id == "sd-1" and before.inherit_permissions
+    assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+    await ws.sync()
+    assert ws.records.records["f"].external_record_group_id == "sd-2"
+    assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+
+
+async def test_the_new_place_is_not_stored_when_the_new_list_could_not_be(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-2"]["members"][ALICE] = "organizer"
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    place = ws.records.records["f"].external_record_group_id
+    ws.world.files["f"].perms[:] = [reader(PARTNER)]  # before the move, so Carol's own feed says nothing of it
+    _to(ws, "f", "sd-2", "sd-2")
+    # Alice reads the list; who can't read it stores the place, but owes or settles the check first.
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != ALICE)
+    with monkeypatch.context() as failing:
+        failing.setattr(ws.records, "replace_record_grants", AsyncMock(side_effect=RuntimeError))
+        await ws.sync()
+    assert ws.incomplete and ws.records.records["f"].external_record_group_id == place
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["f"].external_record_group_id == "sd-2"
+    assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+
+
+async def test_a_list_that_cannot_be_read_is_never_stored_as_an_empty_one(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    replaced = AsyncMock(side_effect=ws.records.replace_record_grants)
+    monkeypatch.setattr(ws.records, "replace_record_grants", replaced)
+    _to(ws, "f", "sd-2", "sd-2")
+    await ws.sync()
+    assert CAROL in _people(ws, "f") and ws.records.records["f"].external_record_group_id == "sd-2"
+    assert not [c for c in replaced.await_args_list if c.args[0].external_record_id == "f" and not c.args[1]]
+
+
+@pytest.mark.parametrize("how", ["a sync that stops before the checks are made again", "a re-index", "taking it off fails"])
+async def test_a_check_owed_leaves_the_list_as_soon_as_the_new_list_is_stored(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, how: str,
+) -> None:
+    ws = drives  # noqa: F811
+    await _moved_with_a_check_owed(ws, [reader(PARTNER)])
+    connector = type(ws.connector)
+    if how == "a re-index":
+        with contextlib.suppress(NotImplementedError):  # the publishing of what did not change
+            await ws.connector.reindex_records([ws.records.records["f"]])
+        assert not _owed(ws)
+    else:
+        with monkeypatch.context() as stopped:
+            stopped.setattr(connector, "_recheck_parked_holders", AsyncMock(side_effect=asyncio.CancelledError))
+            if how == "taking it off fails":
+                change = connector._change_owed_checks
+
+                async def not_taken_off(self: object, *, owed: set[str] | None = None, answered: set[str] | None = None) -> None:
+                    if answered:
+                        raise RuntimeError("no answer")
+                    await change(self, owed=owed)
+
+                stopped.setattr(connector, "_change_owed_checks", not_taken_off)
+            with contextlib.suppress(asyncio.CancelledError):
+                await ws.sync()
+        assert bool(_owed(ws)) == (how == "taking it off fails")
+    assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+    ws.http.clear_faults()
+    if how != "taking it off fails":
+        await ws.sync()
+        assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+
+
+@pytest.mark.parametrize("later", ["the list is stored", "nobody can read the list"])
+@pytest.mark.parametrize("moved", [True, False], ids=["it moved", "it stayed"])
+async def test_a_group_the_list_no_longer_names_goes_by_the_next_sync_when_that_list_was_not_stored(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, moved: bool, later: str,  # noqa: F811
+) -> None:
+    """Carol reads the list and storing it fails; Bob, who cannot read it, meets the item after her. One person in the
+    group cannot be asked."""
+    w, group = ws.world, {"type": "group", "role": "reader", "emailAddress": ENG}
+    _folder_of_a_suspended_owner(ws)
+    w.add_user(DANA)
+    w.add_group(ENG, [DANA, "contractor@partner.org"])
+    ws.records.active_users += [User(id=f"u-{e}", email=e, is_active=True) for e in (DANA, "contractor@partner.org")]
+    w.add_drive("sd-1", "One", {CAROL: "organizer", BOB: "reader"})
+    item = "f" if moved else "doc"
+    if moved:
+        w.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[group])
+    else:
+        w.files["doc"].perms.append(group)
+    await ws.sync()
+    assert ENG in _people(ws, item)
+
+    def taken_out() -> None:
+        w.files[item].perms[:] = [reader(DANA)]
+        w._bump(item, **({"parents": ["dir"], "driveId": None, "owners": [{"emailAddress": GONE_OWNER}]} if moved else {}))
+
+    w._mutate(item, taken_out)
+    if moved:
+        w.files["f"].perm_access = "sharers"
+        w.log.append(type(w.log[-1])(len(w.log) + 1, "f", "sd-1", set(w.users)))
+        ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+        ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DANA)
+        ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity == DANA)
+        await ws.sync()
+        assert ENG in _people(ws, "f") and _owed(ws), "Dana's answer is still missing"
+        ws.http.clear_faults()
+
+    users_to_sync, store = ws.connector._get_users_to_sync, ws.records.on_updated_record_permissions
+
+    async def carol_first(users: list, **how: bool) -> list:
+        return sorted(await users_to_sync(users, **how), key=lambda u: u.email != CAROL)
+
+    async def fails_for_the_item(record: Record, permissions: list) -> None:
+        if record.external_record_id == item:
+            raise RuntimeError("database unavailable")
+        await store(record, permissions)
+
+    ws.records.access_limit = "CREATOR"
+    monkeypatch.setattr(ws.connector, "_get_users_to_sync", carol_first)
+    with monkeypatch.context() as failing:
+        failing.setattr(ws.records, "on_updated_record_permissions", fails_for_the_item)
+        if moved:
+            failing.setattr(ws.records, "replace_record_grants", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        await _full_sync(ws)
+    assert ENG in _people(ws, item), "the one who cannot be asked may be on the list that was read"
+    assert ws.incomplete and (_owed(ws) if moved else True), "the check stands"
+    if later == "nobody can read the list":
+        ws.http.fail("GET", f"/drive/v3/files/{item}/permissions", 403, "insufficientFilePermissions")
+    await ws.sync()
+    if not moved and later == "nobody can read the list":
+        await _full_sync(ws)  # no check is owed for it: the next full sync asks
+    assert ENG not in _people(ws, item) and {BOB, DANA} <= _people(ws, item)
+    assert not moved or not _owed(ws)
