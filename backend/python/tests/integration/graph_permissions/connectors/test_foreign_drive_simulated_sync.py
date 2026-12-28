@@ -938,8 +938,6 @@ async def test_a_partners_shared_drive_through_its_life_on_both_orgs(partnership
     assert await p.theirs.wrong() == [] and await p.crossings() == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "a file the sync moved to the trash stays there when the filter lets its drive in again, an own drive's too"))
 async def test_a_partners_drive_the_filter_lets_in_again_comes_back(partnership: Partnership) -> None:
     p, ours = partnership, partnership.ours
     p.change(lambda w: w.add_drive(FOREIGN, "Partner drive", {DAVE: "organizer", ALICE: "reader"}))

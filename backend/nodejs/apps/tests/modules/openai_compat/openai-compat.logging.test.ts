@@ -18,6 +18,7 @@ import { accessLog } from '../../../src/libs/middlewares/access-log.middleware';
 import { isUpstreamRefusal, registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { runWithRequestContext } from '../../../src/libs/context/request-context';
 import { captureLogRecords, newRequestId, recordsOf } from '../../helpers/log-capture';
+import { REFUSED_ORIGIN } from '../../helpers/refused-port';
 import { callApi } from '../../../src/modules/openai_compat/utils/pipeshub-api';
 import {
   createResponse,
@@ -248,12 +249,9 @@ describe('self-answered failures: one reason on the request’s lines', function
     });
 
     it('our own API unreachable: unavailable on the access line, no ERROR line', async () => {
-      const closed = await listen(express());
-      const origin = originOf(closed);
-      await new Promise<void>((resolve) => closed.close(() => resolve()));
-      registerUpstreams({ nodejs: [origin] });
+      registerUpstreams({ nodejs: [REFUSED_ORIGIN] });
       api.close();
-      await mountApi(origin);
+      await mountApi(REFUSED_ORIGIN);
       const res = await chat();
       expect(res.status).to.equal(502);
       const line = await access();
