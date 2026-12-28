@@ -195,8 +195,6 @@ export class StreamRelay {
   /** The frames the browser gets for one AI-backend frame: '' when none. */
   relay(eventType: string | undefined, data: string): string {
     if (eventType === undefined || data === '') return '';
-    const fields = RELAYED_EVENT_FIELDS.get(eventType);
-    if (!fields) return '';
     let parsed: unknown;
     try {
       parsed = JSON.parse(data);
@@ -204,8 +202,15 @@ export class StreamRelay {
       return '';
     }
     if (!isPlain(parsed)) return '';
-    if (eventType !== 'STATE_SNAPSHOT' && parsed.sourcesRead !== undefined)
+    const isFinal =
+      eventType === 'STATE_SNAPSHOT' &&
+      isPlain(parsed.snapshot) &&
+      parsed.snapshot.final === true;
+    // Said once, beside whatever frame came next: also one that goes no further than here.
+    if (!isFinal && parsed.sourcesRead !== undefined)
       this.readSoFar = parsed.sourcesRead;
+    const fields = RELAYED_EVENT_FIELDS.get(eventType);
+    if (!fields) return '';
     const frame: Frame = { type: eventType };
     for (const [key, value] of Object.entries(parsed)) {
       if (key !== 'type' && fields.has(key)) frame[key] = value;
@@ -214,8 +219,7 @@ export class StreamRelay {
       case 'CUSTOM':
         return this.custom(frame);
       case 'STATE_SNAPSHOT':
-        if (isPlain(frame.snapshot) && frame.snapshot.final === true)
-          this.read = parsed.sourcesRead;
+        if (isFinal) this.read = parsed.sourcesRead;
         return frameOf(eventType, snapshotFrame(frame));
       case 'STATE_DELTA':
         this.asAgent ||= parsed.asAgent === true;

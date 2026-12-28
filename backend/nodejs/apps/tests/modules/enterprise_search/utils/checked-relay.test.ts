@@ -660,6 +660,60 @@ describe('a source of a running answer its asker can no longer open', () => {
         expect(asked.length, 'nothing is asked once the stream has ended').to.equal(ids)
       })
 
+      for (const [type, what] of [['STATE_SNAPSHOT', 'a progress state'], ['NOT_FORWARDED', 'a frame that is not passed on']] as const) {
+        for (const isClosed of [false, true]) {
+          it(`${flow.name}: a read said only with ${what} counts for the words after it: the source is ${isClosed ? 'closed' : 'open'}`, async () => {
+            const run = await start(flow)
+            run.ai.send(type, { runId: RUN, snapshot: { status: 'calling_llm' }, sourcesRead: { recordIds: ['kept', 'lost'], complete: true } })
+            await settle(20)
+            await later(3000)
+            if (isClosed) closed = ['lost']
+            await speaks(run)
+            await later(1000)
+            expect(asked.flat()).to.include('lost')
+            expect(run.res.body).to.not.include('sourcesRead').and.to.not.include('NOT_FORWARDED')
+            expect(marks(run).length > 0).to.equal(!isClosed)
+            expect(run.res.eventsOf('STATE_DELTA').some((e) => JSON.stringify(e.data.delta) === JSON.stringify([TAKE_BACK]))).to.equal(isClosed)
+            await ends(run)
+          })
+        }
+      }
+
+      it(`${flow.name}: a progress state between a tool's result and the words does not use up their check`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        run.ai.send('STATE_SNAPSHOT', { runId: RUN, snapshot: { status: 'calling_llm' } })
+        await settle(20)
+        expect(run.res.eventsOf('STATE_SNAPSHOT')).to.have.length(1)
+        await later(3000)
+        closed = ['lost']
+        await speaks(run)
+        await later(1000)
+        expect(marks(run)).to.deep.equal([])
+        await ends(run)
+      })
+
+      it(`${flow.name}: however many progress states follow a tool's result, they ask once and the words once`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        const counts = [asked.length]
+        await later(1100)
+        for (let i = 0; i < 12; i += 1) {
+          run.ai.send('STATE_SNAPSHOT', { runId: RUN, snapshot: { status: 'running_tool', progress: i } })
+          await later(200)
+        }
+        counts.push(asked.length)
+        for (const word of ['MARK-one', 'MARK-two']) {
+          run.ai.send('TEXT_MESSAGE_CONTENT', delta(word))
+          await settle(20)
+        }
+        counts.push(asked.length)
+        expect(counts).to.deep.equal([1, 2, 3])
+        expect(run.res.eventsOf('STATE_SNAPSHOT')).to.have.length(12)
+        expect(marks(run)).to.deep.equal(['MARK-one', 'MARK-two'])
+        await ends(run)
+      })
+
       for (const how of ['fails', 'never'] as const) {
         it(`${flow.name}: the check ${how === 'fails' ? 'fails' : 'hangs'} for a while: the words wait, and all of them follow in order once it answers`, async () => {
           const run = await start(flow)

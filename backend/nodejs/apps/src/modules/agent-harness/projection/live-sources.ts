@@ -154,6 +154,8 @@ export class LiveSources implements SourceAccess {
   private toldOpen: () => void = () => undefined;
   /** Something new reached the model, and no word came after it yet. */
   private opens = false;
+  /** A frame that leaves the check to those words has had its own (`ready`): a tool can send any number of them. */
+  private hasState = false;
   /**
    * The last check did not say of every source whether it is open. Until one does, none counts for the organization's
    * breaker: one slow answer is one failure, however often it asks.
@@ -406,8 +408,10 @@ export class LiveSources implements SourceAccess {
   }
 
   /**
-   * What the run was given as the chat's history; not what its asker may never have been able to open. A list that is
-   * incomplete for another reason than its length leaves the answer unconfirmed for its asker too.
+   * What the run was given as the chat's history; not what its asker may never have been able to open. Of the sources
+   * picked as filters it names those of earlier questions, and any the run searches beside those its own question
+   * stores. A stored pick of its own question that the run read nothing from is judged with the saved answer only.
+   * A list that is incomplete for another reason than its length leaves the answer unconfirmed for its asker too.
    */
   watchGiven(given: SourcesGiven | undefined): boolean {
     if (given?.complete === false && given.tooMany !== true)
@@ -425,6 +429,7 @@ export class LiveSources implements SourceAccess {
    */
   brought(asks = true): void {
     this.opens = true;
+    this.hasState = false;
     this.came += 1;
     this.newest = undefined;
     if (asks) void this.checkAll();
@@ -433,11 +438,14 @@ export class LiveSources implements SourceAccess {
   /**
    * What the next words wait for: the first ones after `brought`, once, for a check that started no longer than
    * `FIRST_WORDS_MS` ago. After one that fails or takes too long they wait on (`passes`). Undefined when there is
-   * nothing to wait for.
+   * nothing to wait for. `isWords` false: a frame that waits as they do, the first one after `brought` alone, and
+   * leaves the check to them.
    */
-  ready(): Promise<void> | undefined {
+  ready(isWords = true): Promise<void> | undefined {
     if (!this.opens) return undefined;
-    this.opens = false;
+    if (isWords) this.opens = false;
+    else if (this.hasState) return undefined;
+    this.hasState = true;
     const { newest } = this;
     return newest !== undefined &&
       !newest.failed &&

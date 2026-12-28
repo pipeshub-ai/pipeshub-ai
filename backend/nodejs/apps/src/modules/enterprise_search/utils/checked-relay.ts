@@ -238,7 +238,10 @@ export class CheckedRelay {
         const cited = citing(frame);
         if (!WORDLESS.test(frame) && cited?.last !== true) {
           brought = false;
-          const wait = sources.ready();
+          // A progress state comes between a tool's result and the words: these still get their own check.
+          const wait = sources.ready(
+            !frame.startsWith('event: STATE_SNAPSHOT\n'),
+          );
           if (wait !== undefined) {
             this.pass(plain);
             plain = '';
