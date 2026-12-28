@@ -251,7 +251,7 @@ def test_gitf04_git_failures_are_plain_refusals() -> None:
 
 def test_gitf04_the_deployment_settings_have_laptop_defaults_and_read_the_environment(tmp_path: Path) -> None:
     default = fetch_config_from_env({})
-    assert (default.cache_max_bytes, default.repo_max_bytes, default.concurrency) == (2048 * MIB, 500 * MIB, 2)
+    assert (default.cache_max_bytes, default.repo_max_bytes, default.concurrency) == (2048 * MIB, 1024 * MIB, 2)
     assert str(default.cache_dir) == "/data/pipeshub/harness/repository-cache"
     tuned = fetch_config_from_env({
         "HARNESS_REPO_CACHE_DIR": str(tmp_path), "HARNESS_REPO_CACHE_MAX_MB": "64", "HARNESS_REPO_MAX_MB": "8",
@@ -260,7 +260,16 @@ def test_gitf04_the_deployment_settings_have_laptop_defaults_and_read_the_enviro
     })
     assert tuned.cache_dir == tmp_path and tuned.cache_max_bytes == 64 * MIB and tuned.repo_max_bytes == 8 * MIB
     assert (tuned.concurrency, tuned.timeout_s, tuned.max_age_s, tuned.git_bin, tuned.ca_file) == (1, 30, 0, "/opt/git/bin/git", "/ca.pem")
-    assert fetch_config_from_env({"HARNESS_REPO_MAX_MB": "lots"}).repo_max_bytes == 500 * MIB
+    assert fetch_config_from_env({"HARNESS_REPO_MAX_MB": "lots"}).repo_max_bytes == 1024 * MIB
+
+
+def test_a_repository_cap_never_passes_what_the_broker_takes_and_always_fits_the_cache() -> None:
+    from app.harness.sandbox.docker_broker import MAX_ARCHIVE_BYTES
+
+    most = fetch_config_from_env({"HARNESS_REPO_MAX_MB": "9000"})
+    assert most.repo_max_bytes == most.cache_max_bytes == MAX_ARCHIVE_BYTES
+    small = fetch_config_from_env({"HARNESS_REPO_MAX_MB": "512", "HARNESS_REPO_CACHE_MAX_MB": "64"})
+    assert small.cache_max_bytes == 512 * MIB, "a fetch would evict itself from a smaller cache"
 
 
 # --- GITF-05..GITF-07: a real fetch from a local https host ---------------------------------------------------------
@@ -945,9 +954,9 @@ def test_gitf24_handed_over_repositories_get_their_own_read_only_mount_sized_to_
     from harness_core.sandbox.pool import WarmShape, shape_of
     from harness_core.sandbox.types import MountSpec, RuntimeMode
 
-    assert hand_off_mount(FetchConfig(cache_dir=tmp_path)) == (HAND_OFF_DIR, 500 + HAND_OFF_SLACK_MB)
+    assert hand_off_mount(FetchConfig(cache_dir=tmp_path)) == (HAND_OFF_DIR, 1024 + HAND_OFF_SLACK_MB)
     assert hand_off_mount(FetchConfig(cache_dir=tmp_path, repo_max_bytes=8 * MIB)) == (HAND_OFF_DIR, 8 + HAND_OFF_SLACK_MB)
-    assert controller_config(()).repos_mount == (HAND_OFF_DIR, 500 + HAND_OFF_SLACK_MB)
+    assert controller_config(()).repos_mount == (HAND_OFF_DIR, 1024 + HAND_OFF_SLACK_MB)
     config = EngineControllerConfig(images={}, repos_mount=(HAND_OFF_DIR, 516))
     spec = engine_sandbox_spec(
         config, image="img", mode=RuntimeMode.DOCKER_HARDENED, workspace=MountSpec("/workspace"), labels={},
@@ -1027,7 +1036,7 @@ async def test_gitf34_the_cache_never_grows_into_its_disk_reserve_and_says_so(
     [(key, status)] = store.written
     assert key == REPOSITORY_CACHE_KEY
     assert {k: status[k] for k in ("totalMb", "perRepoMb", "concurrency", "diskLow")} == {
-        "totalMb": 2048, "perRepoMb": 500, "concurrency": 2, "diskLow": True,
+        "totalMb": 2048, "perRepoMb": 1024, "concurrency": 2, "diskLow": True,
     }
     assert status["usedMb"] >= 1 and fetched.size_bytes > 0 and isinstance(status["updatedAt"], int)
     await publisher.publish()
@@ -1080,6 +1089,49 @@ async def test_gitf35_the_repository_folder_takes_a_complete_tar_or_nothing(tmp_
 
     tools = _tools(_Failing(FetchConfig(cache_dir=tmp_path / "c"), _Resolver({})), cast("Any", _Never()))
     assert (await tools.execute(_call(f"https://{HOST}/acme/widgets"), CTX)).status == "error"
+
+
+async def test_a_failed_copy_into_the_sandbox_gives_its_room_back() -> None:
+    from harness_core.engines.controller import (
+        _SavingEndpoint,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    class _Broken:
+        id = "sbx-1"
+
+        async def seed_tar(self, dest: str, stream: AsyncIterator[bytes]) -> None:
+            raise RuntimeError("broker down")
+
+    async def tar() -> AsyncIterator[bytes]:
+        yield b"x"
+
+    endpoint = _SavingEndpoint(cast("Any", None))
+    endpoint.shelf = (cast("Any", None), cast("Any", _Broken()), cast("Any", logging.getLogger("t")))
+    endpoint.repos, endpoint.repos_left = "/pipeshub/repos", 100
+    with pytest.raises(RuntimeError):
+        _ = await endpoint.hand_off(tar(), 60)
+    assert endpoint.repos_left == 100
+
+
+@pytest.mark.parametrize("too_large", [True, False])
+async def test_only_a_full_folder_is_blamed_on_the_repository_s_size(
+    https_host: tuple[GitHttpHost, Path, str, int], tmp_path: Path, too_large: bool
+) -> None:
+    from harness_core.engines.controller import HandOffTooLarge
+
+    class _Refuses:
+        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+            raise HandOffTooLarge(size_bytes, 7 * MIB) if too_large else RuntimeError("no space left on device")
+
+    _, _, ca, port = https_host
+    done = await _tools(_local(tmp_path, port, ca), cast("Any", _Refuses())).execute(
+        _call(f"https://{HOST}/acme/widgets"), CTX
+    )
+    said = str(done.content)
+    assert done.status == "error"
+    assert ("does not fit" in said and "7 MB of" in said) is too_large
+    assert ("copying it into the sandbox failed on the server" in said) is not too_large
+    assert "no space left" not in said
 
 
 # --- R32-REPO: a clone the hosts refuse is not put to the person first ------------------------------------------------

@@ -168,7 +168,9 @@ Every clone asks, and **Allow for this conversation** covers that one repository
 the run's egress cap. Proven by `backend/python/tests/unit/harness/test_gitf_repository_fetch.py` (GITF-02, GITF-03,
 GITF-08, GITF-10) and `backend/python/tests/unit/harness/engines/test_r32repo_public_repositories.py`. The operator
 tunes storage with `HARNESS_REPO_CACHE_MAX_MB`, `HARNESS_REPO_MAX_MB`, `HARNESS_REPO_FETCH_CONCURRENCY` and
-`HARNESS_REPO_FETCH_TIMEOUT_S`. When the worker cannot write its cache folder (a data volume another user owns, or
+`HARNESS_REPO_FETCH_TIMEOUT_S`. One repository may be up to 1024 MB; `./install.sh --repo-max-mb 2048` changes that (at
+most 4096) and restarts what reads it, and on Helm it is `agentHarness.repositoryMaxMb`. A cloned repository is held in
+the Docker host's memory while its sandbox lives, so leave that much free. When the worker cannot write its cache folder (a data volume another user owns, or
 one mounted read-only) every clone is refused until the operator makes `/data/pipeshub` writable by the app's user
 (uid 1000 in the shipped image); the worker logs `repository.cache_unwritable` with the folder. Proven by
 `backend/python/tests/unit/harness/test_wp84_repository_cache_unwritable.py` (WP84-GITH-1..4).

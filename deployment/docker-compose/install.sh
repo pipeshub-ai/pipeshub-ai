@@ -360,7 +360,8 @@ if [[ $EUID -ne 0 ]] && \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
               EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY \
-              PIPESHUB_ALLOW_UNHEALTHY PIPESHUB_ALLOW_HTTP PIPESHUB_KEEP_FILES PIPESHUB_STARTED_MARK PIPESHUB_CHECK_ENV PIPESHUB_SETUP_TOKEN; do
+              PIPESHUB_ALLOW_UNHEALTHY PIPESHUB_ALLOW_HTTP PIPESHUB_KEEP_FILES PIPESHUB_STARTED_MARK PIPESHUB_CHECK_ENV PIPESHUB_SETUP_TOKEN \
+              HARNESS_REPO_MAX_MB; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -785,6 +786,7 @@ FLAG_REMOVE_CA_CERTS=false
 FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
 FLAG_ENABLE_ENGINES=false
+CLI_REPO_MAX_MB=""
 FLAG_DISABLE_ENGINES=false
 FLAG_ADD_CLAUDE_CODE=false
 CLAUDE_CODE_BINARY=""
@@ -878,6 +880,9 @@ Options:
                        pins (otherwise it names them: install one with claude install VERSION).
                        Needs an existing install, python3 and docker build; the binary is
                        never run. Ends with the --doctor lines when the app is up
+      --repo-max-mb MB Largest repository a coding engine may clone, in MB: 1 to 4096, default 1024. Saved in .env as
+                       HARNESS_REPO_MAX_MB; on an existing install, run it with nothing else to change only that.
+                       A clone sits in this host's memory while its sandbox lives, so leave that much free
       --doctor         Check whether coding engines are ready: one line per check, with its fix.
                        Asks the running app (its readiness check, inside the app container) and
                        changes nothing. Exits 0 ready, 1 not ready, 2 when the app could not be
@@ -957,6 +962,7 @@ Environment overrides (bypass prompts in CI):
                          without asking; an existing .env keeps its choice)
   PIPESHUB_PG_METRICS    on | off  (the PostgreSQL and PgBouncer metrics exporters; default on wherever PostgreSQL
                          runs, ports on 127.0.0.1 by default; off is saved in .env)
+  HARNESS_REPO_MAX_MB    same as --repo-max-mb
   PIPESHUB_ENGINES       on | off  (the wizard's default answer for coding engines, default off; saved in
                          .env by --enable-engines / --disable-engines)
 EOF
@@ -984,6 +990,7 @@ while [[ $# -gt 0 ]]; do
         CLAUDE_CODE_BINARY="$2"; shift
         [[ "$CLAUDE_CODE_BINARY" == /* ]] || CLAUDE_CODE_BINARY="${INVOKED_DIR}/${CLAUDE_CODE_BINARY}"
       fi ;;
+    --repo-max-mb)       [[ $# -lt 2 || -z "$2" ]] && die "--repo-max-mb requires a size in MB (e.g. --repo-max-mb 2048)"; CLI_REPO_MAX_MB="$2"; shift ;;
     --doctor)            FLAG_DOCTOR=true ;;
     --ai-mode)           [[ $# -lt 2 || -z "$2" ]] && die "--ai-mode requires a mode (cpu, gpu_small, gpu_large or cloud)"; CLI_AI_MODE="$2"; shift ;;
     --model-url)         [[ $# -lt 2 ]] && die "--model-url requires the model server's URL"; CLI_MODEL_URL="$2"; shift ;;
@@ -1013,6 +1020,17 @@ done
 # v1.2.3, as releases are tagged, names the image 1.2.3.
 [[ ! "$CLI_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || CLI_VERSION="${CLI_VERSION#v}"
 [[ ! "${PIPESHUB_VERSION:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || PIPESHUB_VERSION="${PIPESHUB_VERSION#v}"
+
+# Kept under its own name: sourcing .env later puts the saved value back over an exported HARNESS_REPO_MAX_MB.
+REPO_MAX_MB_ASKED="${CLI_REPO_MAX_MB:-${HARNESS_REPO_MAX_MB:-}}"
+repo_max_mb_valid() { [[ "$1" =~ ^[1-9][0-9]{0,3}$ ]] && (( $1 <= 4096 )); }
+if [[ -n "$REPO_MAX_MB_ASKED" ]] && ! repo_max_mb_valid "$REPO_MAX_MB_ASKED"; then
+  die "The largest repository (--repo-max-mb, HARNESS_REPO_MAX_MB) must be a whole number of MB from 1 to 4096, not '${REPO_MAX_MB_ASKED}'."
+fi
+if [[ -n "$CLI_REPO_MAX_MB" ]] && { $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE || $FLAG_STATUS || $FLAG_LOGS || $FLAG_SUPPORT_BUNDLE \
+    || { { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && [[ -f "$ENV_FILE" ]] && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; }; }; then
+  die "--repo-max-mb goes with a run that starts the stack (install, --upgrade or --reconfigure, or on its own). Nothing was changed."
+fi
 
 case "$CLI_AI_MODE" in
   ""|cpu|gpu_small|gpu_large|cloud) ;;
@@ -6072,6 +6090,17 @@ if ! ${SKIP_WIZARD:-false}; then
     warn "Coding engines: ${_engines_reason}. They are turned off in the new .env."
   fi
   [[ "$ENGINES_WRITE" == on ]] && ENGINES_REQUESTED=true
+  if [[ "$ENGINES_WRITE" == on && -z "$REPO_MAX_MB_ASKED" ]] && ! $FLAG_YES; then
+    _repo_max_default="$(env_unquoted HARNESS_REPO_MAX_MB 1024)"
+    repo_max_mb_valid "$_repo_max_default" || _repo_max_default=1024
+    while true; do
+      printf "\n  ${BOLD}Largest repository an agent may clone, in MB (up to 4096; held in memory while in use)?${RESET} [%s]: " "$_repo_max_default"
+      read -r _repo_max_answer || _repo_max_answer=""
+      [[ -n "$_repo_max_answer" ]] || break
+      if repo_max_mb_valid "$_repo_max_answer"; then REPO_MAX_MB_ASKED="$_repo_max_answer"; break; fi
+      warn "Give a whole number from 1 to 4096."
+    done
+  fi
   # On is written only once the images are ready (engines_prepare_for_launch, before the stack starts): until then a
   # new choice stays pending, so an .env written without a launch (--print-env-only, a declined launch) has them off.
   # An install that already ran them keeps its lines.
@@ -6658,6 +6687,10 @@ setup_token ensure
 [[ -n "$(env_unquoted PG_MONITOR_PASSWORD)" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
 # Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
 [[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
+if [[ -n "$REPO_MAX_MB_ASKED" ]]; then
+  persist_env_var HARNESS_REPO_MAX_MB "$REPO_MAX_MB_ASKED"
+  export HARNESS_REPO_MAX_MB="$REPO_MAX_MB_ASKED"
+fi
 [[ -z "$OTEL_CHOICE" ]] || persist_env_var OTEL_COLLECTOR_ENABLED "$OTEL_CHOICE"
 
 # ==============================================================================

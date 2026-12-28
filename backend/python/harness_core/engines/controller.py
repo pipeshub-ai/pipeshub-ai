@@ -957,7 +957,11 @@ class _SavingEndpoint:
             raise HandOffTooLarge(size_bytes, self.repos_left)
         _, sandbox, log = self.shelf
         self.repos_left -= size_bytes
-        await sandbox.seed_tar(self.repos, archive)
+        try:
+            await sandbox.seed_tar(self.repos, archive)
+        except BaseException:
+            self.repos_left += size_bytes
+            raise
         log.info("engine.handed_off")
         return self.repos
 

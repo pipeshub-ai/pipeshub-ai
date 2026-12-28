@@ -82,6 +82,9 @@ RESERVE_MIN: Final = 2 * GIB
 RESERVE_MAX: Final = 20 * GIB
 # Where the sandbox reads handed-over repositories: their own read-only mount (``EngineControllerConfig.repos_mount``).
 HAND_OFF_DIR: Final = "/pipeshub/repos"
+# ``HARNESS_REPO_MAX_MB``: its default, and the most it may be (the sandbox broker takes no larger archive).
+REPO_MAX_MB: Final = 1024
+REPO_MAX_CEILING_MB: Final = 4096
 # What the folder holds beyond the largest repository: the tar's own folders and the file system's bookkeeping.
 HAND_OFF_SLACK_MB: Final = 16
 _WATCH_S: Final = 0.2
@@ -94,7 +97,7 @@ class FetchConfig:
     cache_dir: Path
     git_bin: str = "/usr/bin/git"
     cache_max_bytes: int = 2048 * MIB
-    repo_max_bytes: int = 500 * MIB
+    repo_max_bytes: int = REPO_MAX_MB * MIB
     concurrency: int = 2
     timeout_s: float = 300.0
     max_age_s: float = 600.0
@@ -583,6 +586,8 @@ def references_mount(config: FetchConfig) -> tuple[str, int]:
 
 __all__ = [
     "HAND_OFF_SLACK_MB",
+    "REPO_MAX_CEILING_MB",
+    "REPO_MAX_MB",
     "REFERENCES_DIR",
     "hand_off_mount",
     "references_mount",
