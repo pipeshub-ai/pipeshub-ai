@@ -13,6 +13,7 @@ from app.services.cache import invalidation_hooks
 from app.services.permissions.epochs import connector_epoch_key, principal_epoch_key
 from app.utils.error_class import classify_error
 from tests.support.log_capture import failure_line
+from tests.support.settle import settle
 
 from .conftest import CONN, ORG, USER
 from .test_external_access import (
@@ -367,7 +368,7 @@ async def test_a_hung_epoch_store_does_not_hold_the_resolution(monkeypatch, capl
     try:
         with caplog.at_level(logging.DEBUG, logger=repo_cache.__name__):
             for _ in range(2):
-                assert await asyncio.wait_for(repo_cache.CACHE.epochs(ORG, USER, [CONN]), 1.0) is None
+                assert await settle(repo_cache.CACHE.epochs(ORG, USER, [CONN])) is None
         failure_line(caplog.records, "code_graph.repo_cache.epoch_read_slow", classify_error(TimeoutError()), logging.WARNING)
     finally:
         invalidation_hooks.reset_permission_epochs()
