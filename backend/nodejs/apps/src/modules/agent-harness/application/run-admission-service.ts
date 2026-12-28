@@ -23,7 +23,7 @@ import type { QuestionSources } from '../ports/question-sources';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
 import type { AdmissionCodingEngine } from './coding-engine-service';
-import { withHostBasis } from './host-answer-fields';
+import { withHostBasis, withoutHostBasis } from './host-answer-fields';
 import type { PinnedEngineProfile } from '../domain/engine-profiles';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { runAttribution } from '../domain/principal';
@@ -647,7 +647,8 @@ export class RunAdmissionService {
     if (asked !== undefined && command.regenerate !== undefined) {
       const input = searchingAs(request.input, asked);
       request = { ...request, input };
-      command.input = structuredClone(input);
+      // It names an answer and holds no question: nothing is kept of it for the answer fields.
+      command.input = withoutHostBasis(structuredClone(input));
       command.regenerate.asked = asked;
     }
     if (this.placement !== undefined) {

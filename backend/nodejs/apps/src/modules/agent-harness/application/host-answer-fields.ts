@@ -43,12 +43,20 @@ export function setHostInputBasis(
   return previous;
 }
 
+/** The input without what a build's maker keeps of one, or what was sent as that. */
+export function withoutHostBasis({
+  hostBasis: _kept,
+  ...rest
+}: RunInputSnapshot): RunInputSnapshot {
+  return rest;
+}
+
 /**
  * The input as it is admitted, with what the build's maker keeps of it. Without a maker, or when it throws, it has
  * none, whatever was sent: a maker of answer fields that finds none knows nothing of the input.
  */
 export function withHostBasis(input: RunInputSnapshot): RunInputSnapshot {
-  const { hostBasis: _sent, ...rest } = input;
+  const rest = withoutHostBasis(input);
   if (basisMaker === undefined) return rest;
   try {
     return { ...rest, hostBasis: basisMaker(rest) };
