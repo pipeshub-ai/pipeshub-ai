@@ -72,6 +72,7 @@ from app.models.source_dates import (
     parse_origin,
     upload_origin,
 )
+from app.modules.indexing.conversation_redaction import connector_container_ids
 from app.modules.pipeline.fingerprint import content_revision_of_digest
 from app.services.cache.invalidation_hooks import notify_kb_records_changed, notify_principals_changed
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
@@ -1544,6 +1545,7 @@ class KnowledgeBaseService:
                 # Before the graph rows go: nothing can list the records after.
                 redaction_keys = await record_redaction_intent(
                     self.config_service, org_id=org_id, connector_id=kb_id, record_ids=paid_result_record_ids,
+                    container_ids=await connector_container_ids(self.graph_provider, kb_id),
                 )
             except Exception:
                 if restore_status is not _KEEP_STATUS:

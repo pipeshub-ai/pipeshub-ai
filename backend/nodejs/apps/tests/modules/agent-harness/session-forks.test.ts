@@ -417,6 +417,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             senderId: m.senderId,
             foreignTurn: m.foreignTurn === true,
             ranAction: m.fields.metadata?.['ranAction'],
+            sourcesGiven: m.fields.sourcesGiven,
             copied: m.copied === true,
             ...(m.fields.appliedFilters ? { appliedFilters: m.fields.appliedFilters } : {}),
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),

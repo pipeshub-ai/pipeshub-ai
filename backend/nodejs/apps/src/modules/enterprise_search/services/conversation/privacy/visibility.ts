@@ -363,6 +363,7 @@ export interface VisibilityDeps {
   /**
    * The answers and errors of these chats that one of `runIds` wrote, at their current version or an archived one, with
    * their label fields; removed rows included. A row of another run may come back; it is not taken.
+   * A build that sets `threadText` in `labels` sets it on these rows too: they are not read through `labels` again.
    */
   runs(
     orgId: string,
@@ -7814,6 +7815,18 @@ const leavesUnlisted = (
   );
 };
 
+/**
+ * How a row that is no answer counts for those after it: a question kept with what another person's thread says as an
+ * answer hidden from the reader does, since whatever came after was given those words, also where nothing answered it.
+ */
+const hiddenThread = (
+  known: Readable,
+  row: ReaderRow,
+): HiddenAnswer | undefined =>
+  known.othersThreads?.has(idOf(row._id) ?? '') === true
+    ? { verdict: 'hidden', reason: 'unnamed', ownPicks: false, byMemory: false }
+    : undefined;
+
 /** `before`, once `row` was looked at too. */
 const hiddenUpTo = (
   before: HiddenEarlier | undefined,
@@ -7918,7 +7931,10 @@ async function hiddenBefore(
   const judged = cut
     ? earlier.slice(earlier.length - EARLIER_ROWS_MAX)
     : earlier;
-  if (!judged.some(isLabelledType)) return cut ? unknown : undefined;
+  const asksWithThread = (row: ReaderRow): boolean =>
+    row.messageType === 'user_query' && quotesAnswer(row);
+  if (!judged.some((row) => isLabelledType(row) || asksWithThread(row)))
+    return cut ? unknown : undefined;
   let viewed: ReaderRow[];
   try {
     viewed = await ctx.deps.perRecordView(viewer, judged, ctx.ownerId, {
@@ -7940,7 +7956,7 @@ async function hiddenBefore(
     if (!row) return;
     const ownPicks = ownPicksOf(row);
     if (!isLabelledType(row)) {
-      out = hiddenUpTo(out, row, undefined);
+      out = hiddenUpTo(out, row, hiddenThread(ctx.known, row));
       return;
     }
     // Another person's answer given results nothing names the sources of is hidden from the reader as `withoutLabels` hides it.
@@ -8001,7 +8017,7 @@ function withoutLabels<M extends object>(
     if (!row) return view;
     const ownPicks = ownPicksOf(row);
     if (!isLabelledType(row)) {
-      before = hiddenUpTo(before, row, undefined);
+      before = hiddenUpTo(before, row, hiddenThread(ctx.known, row));
       return view;
     }
     const another = answerOfAnother(row, viewer, ctx.ownerId);
