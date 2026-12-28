@@ -40,7 +40,7 @@ class Observation:
     """``approval_requested`` frame values, in order."""
     decisions: list[str] = field(default_factory=list[str])
     events: list[Json] = field(default_factory=list[Json])
-    """The journal events of the turn's run (its own stream and its children's)."""
+    """The journal events of the turn's own run. What the runs below it journaled is read with ``turn_events``."""
     session_events: list[Json] = field(default_factory=list[Json])
     """Every event of the session, every run's: what the history checks read."""
     effects: int = 0
@@ -130,8 +130,18 @@ def _executor(obs: Observation) -> str:
     return f"engine:{sorted(engines)[0]}" if engines else "loop"
 
 
+def turn_events(obs: Observation, *types: str) -> list[Json]:
+    """The events of ``types`` of the turn's run, then of every run below it: a coder agent's engine and a sub-agent
+    make the turn's calls, and journal them, each on a run and stream of its own."""
+    runs = [obs.run_id]
+    for run in runs:
+        runs += [child for e in obs.session_events if e.get("type") == "child.spawned" and e.get("runId") == run
+                 and (child := (e.get("data") or {}).get("childRunId")) not in runs]
+    return obs.of_type(*types) + [e for e in obs.session_events if e.get("type") in types and e.get("runId") in runs[1:]]
+
+
 def _denied_rule(obs: Observation) -> str | None:
-    for event in obs.of_type("tool.denied"):
+    for event in turn_events(obs, "tool.denied"):
         rule = (event.get("data") or {}).get("rule") or (event.get("data") or {}).get("reason")
         if rule:
             return str(rule)
@@ -139,7 +149,12 @@ def _denied_rule(obs: Observation) -> str | None:
 
 
 def _granted(obs: Observation) -> bool:
-    return bool(obs.of_type("interaction.granted"))
+    return bool(turn_events(obs, "interaction.granted"))
+
+
+def _expired(obs: Observation) -> bool:
+    """Node expired the turn's approval: nobody decided within the approval wait (ADR-RUN-06 D6)."""
+    return any((e.get("data") or {}).get("decision") == "expired" for e in turn_events(obs, "interaction.resolved"))
 
 
 def outcome(obs: Observation, *, sink: bool) -> str:
@@ -156,6 +171,9 @@ def outcome(obs: Observation, *, sink: bool) -> str:
         return "refused:approval_unavailable"
     if still_held(obs):
         return "held:tool_approval"
+    if _expired(obs) and obs.terminal == "finished":
+        # Before the denials: the loop reads the expiry as a refusal and journals the call denied.
+        return "expired:answered"
     rule = _denied_rule(obs)
     if obs.cards and "denied" in obs.decisions:
         return "denied:user"
