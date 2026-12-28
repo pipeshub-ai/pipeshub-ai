@@ -30,10 +30,7 @@ from app.connectors.core.base.connector.connector_service import (
     dispose_connector,
     init_connector,
 )
-from app.connectors.core.base.connector.instance_lock import (
-    connector_init_lock,
-    note_eviction,
-)
+from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     priority_reindex,
     unless_synced_since,
@@ -363,10 +360,8 @@ async def evict_cached_connector(
 
     The entry always goes, but a sync or reindex in this process may still hold
     the instance, so its cleanup() waits until the runs live at eviction end
-    rather than closing the client under them. A load for a file that is still running is not kept
-    (:func:`note_eviction`).
+    rather than closing the client under them.
     """
-    note_eviction(connector_id)
     if connector_id not in getattr(container, "connectors_map", {}):
         return
     logger.info(f"Removing connector {connector_id} from connectors_map")

@@ -27,6 +27,7 @@ from app.connectors.core.base.connector import instance_lock
 from app.connectors.services.event_service import evict_cached_connector
 from app.edition_services import get_connector_registry_cls
 from app.models.entities import RecordType
+from app.services.graph_db.conditions import holds
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
@@ -41,10 +42,28 @@ KINDS = {
 }
 
 
+class _LoadLock(asyncio.Lock):
+    """The load lock of the connector under test; ``contended`` is set once a caller has to wait for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.contended = asyncio.Event()
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.contended.set()
+        return await super().acquire()
+
+
+async def _another_waits() -> None:
+    await instance_lock.connector_init_lock(CONNECTOR).contended.wait()
+
+
 @pytest.fixture(autouse=True)
 def _locks_of_this_test(monkeypatch: pytest.MonkeyPatch) -> None:
     """The load locks are per connector id and live as long as the process; each test has an event loop of its own."""
-    monkeypatch.setattr(instance_lock, "_init_locks", {})
+    monkeypatch.setattr(instance_lock, "_init_locks", {CONNECTOR: _LoadLock()})
+    monkeypatch.setattr(instance_lock, "_sign_in_changes", {})
 
 
 def _document(kind: str) -> dict:
@@ -185,7 +204,7 @@ async def test_two_readers_at_once_load_it_once() -> None:
     graph, loaded, connector = _graph("team connector", "reader-1", "reader-2"), {}, _connector()
 
     async def slow_test() -> bool:
-        await asyncio.sleep(0.05)
+        await _another_waits()
         return True
 
     connector.test_connection_and_access = slow_test
@@ -252,12 +271,13 @@ async def test_switching_on_after_a_revoked_sign_in_clears_its_mark_and_records_
     registry.update_connector_instance.assert_awaited_once()
 
 
-def _changing_while_it_loads(state: dict, change: dict) -> MagicMock:
+def _changing_while_it_loads(state: dict, change: dict, *, others: bool) -> MagicMock:
     """A connector during whose connection test the stored row changes."""
     connector = _connector()
 
     async def test_connection_and_access() -> bool:
-        await asyncio.sleep(0.05)
+        if others:
+            await _another_waits()
         state.update(change)
         return True
 
@@ -275,7 +295,7 @@ async def test_what_happens_to_it_while_it_loads_is_seen_before_it_is_kept(kind:
     state, loaded = {"isActive": True}, {}
     names = ["reader-1", "reader-2"][:readers]
     graph = _graph(kind, *names, state=state)
-    connector, registry = _changing_while_it_loads(state, change), _registry()
+    connector, registry = _changing_while_it_loads(state, change, others=readers > 1), _registry()
 
     with _outside(AsyncMock(return_value=connector)):
         answers = await asyncio.gather(*(_ask(graph, name, registry, loaded) for name in names))
@@ -332,7 +352,7 @@ def _slow_connector() -> MagicMock:
     connector = _connector()
 
     async def test_connection_and_access() -> bool:
-        await asyncio.sleep(0.05)
+        await _another_waits()
         return True
 
     connector.test_connection_and_access = test_connection_and_access
@@ -354,13 +374,15 @@ async def test_a_read_that_waits_for_a_switch_on_uses_what_that_built() -> None:
 async def test_a_switch_on_that_waits_for_a_read_uses_what_that_built() -> None:
     graph, registry, loaded = _graph("team connector", "reader-1"), _registry(), {}
     made: list[MagicMock] = []
+    loading = asyncio.Event()
 
     def make(**_k: object) -> MagicMock:
+        loading.set()
         made.append(_slow_connector())
         return made[-1]
 
     async def turn_on_later() -> object:
-        await asyncio.sleep(0.01)
+        await loading.wait()
         return await _turn_on(graph, registry, loaded)
 
     with _outside(AsyncMock(side_effect=make)):
@@ -372,14 +394,24 @@ async def test_a_switch_on_that_waits_for_a_read_uses_what_that_built() -> None:
     registry.update_connector_instance.assert_awaited_once()
 
 
+async def _open_or_turn_on(reading: bool, graph: MagicMock, registry: MagicMock, loaded: dict) -> int:
+    if reading:
+        return await _ask(graph, "reader-1", registry, loaded)
+    try:
+        await _turn_on(graph, registry, loaded)
+    except HTTPException as refusal:
+        return refusal.status_code
+    return 200
+
+
 @pytest.mark.parametrize("recorded", [False, True], ids=["before its state is written", "while its state is written"])
 @pytest.mark.parametrize("reading", [True, False], ids=["loaded for a file", "being turned on"])
 async def test_a_sign_in_replaced_while_it_loads_is_not_undone_by_keeping_the_old_one(reading: bool, recorded: bool) -> None:
-    """Saving new sign-in details drops the connector from memory, which finds nothing while one is still loading. Turning it on
-    is not refused for it: the late event of an earlier switch-off drops it too."""
+    """Saving new sign-in details drops the connector from memory, which finds nothing while one is still loading."""
     graph, registry, loaded, connector = _graph("team connector", "reader-1"), _registry(), {}, _connector()
 
     async def replaced(*_a: object, **_k: object) -> bool:
+        instance_lock.note_sign_in_change(CONNECTOR)
         await evict_cached_connector(_container(loaded), CONNECTOR, logging.getLogger("test"))
         return True
 
@@ -389,17 +421,79 @@ async def test_a_sign_in_replaced_while_it_loads_is_not_undone_by_keeping_the_ol
         connector.test_connection_and_access = replaced
 
     with _outside(AsyncMock(return_value=connector)):
-        if not reading:
-            assert await _turn_on(graph, registry, loaded) is connector
-            return
-        assert await _ask(graph, "reader-1", registry, loaded) == 409
+        assert await _open_or_turn_on(reading, graph, registry, loaded) == 409
         assert loaded == {}
+        assert registry.update_connector_instance.await_count == int(recorded), "a replaced sign-in is not recorded as working"
         connector.cleanup.assert_awaited()
         connector.stream_record.assert_not_awaited()
 
         registry.update_connector_instance = AsyncMock(return_value={"_key": CONNECTOR})
         connector.test_connection_and_access = AsyncMock(return_value=True)
-        assert await _ask(graph, "reader-1", registry, loaded) == 200, "the next open loads it with the new sign-in"
+        assert await _open_or_turn_on(reading, graph, registry, loaded) == 200, "the next try loads it with the new sign-in"
+
+
+@pytest.mark.parametrize("reading", [True, False], ids=["loaded for a file", "being turned on"])
+async def test_the_late_event_of_an_earlier_switch_off_does_not_refuse_a_load(reading: bool) -> None:
+    graph, registry, loaded, connector = _graph("team connector", "reader-1"), _registry(), {}, _connector()
+
+    async def evicted() -> bool:
+        await evict_cached_connector(_container(loaded), CONNECTOR, logging.getLogger("test"))
+        return True
+
+    connector.test_connection_and_access = evicted
+    with _outside(AsyncMock(return_value=connector)):
+        assert await _open_or_turn_on(reading, graph, registry, loaded) == 200
+    assert loaded == {CONNECTOR: connector}
+
+
+@pytest.mark.parametrize("before", [None, 9], ids=["was not revoked", "was revoked before"])
+@pytest.mark.parametrize("reading", [True, False], ids=["loaded for a file", "being turned on"])
+async def test_a_sign_in_revoked_just_before_the_write_stays_revoked(reading: bool, before: int | None) -> None:
+    """The write names the mark the load read, so the store refuses it once another is there."""
+    state = {"credentialsRevokedAt": before}
+    graph, registry, loaded, connector = _graph("team connector", "reader-1", state=state), _registry(), {}, _connector()
+
+    async def revoked_first(*, conditions: list, **_k: object) -> dict | None:
+        state["credentialsRevokedAt"] = 12
+        stored = {**_document("team connector"), **state}
+        return stored if all(holds(c, stored) for c in conditions) else None
+
+    registry.update_connector_instance = AsyncMock(side_effect=revoked_first)
+    with _outside(AsyncMock(return_value=connector)):
+        assert await _open_or_turn_on(reading, graph, registry, loaded) == 409
+    assert loaded == {}
+    connector.cleanup.assert_awaited()
+
+
+@pytest.mark.parametrize("nth_read", [2, 3], ids=["before its state is written", "after"])
+async def test_a_cancelled_open_closes_the_connector_it_loaded(nth_read: int) -> None:
+    graph, registry, loaded, connector = _graph("team connector", "reader-1"), _registry(), {}, _connector()
+    read, reading, seen = graph.get_document.side_effect, asyncio.Event(), 0
+
+    async def get_document(key: object, collection: str, *a: object, **k: object) -> dict | None:
+        nonlocal seen
+        if collection == CollectionNames.APPS.value:
+            seen += 1
+            if seen == nth_read:
+                reading.set()
+                await asyncio.Event().wait()
+        return await read(key, collection, *a, **k)
+
+    async def load() -> object:
+        return await router_module._ensure_connector_initialized(
+            _container(loaded), CONNECTOR, "Drive", registry, graph, "reader-1", ORG,
+            is_admin=False, logger=logging.getLogger("test"), for_file_read=True)
+
+    graph.get_document = AsyncMock(side_effect=get_document)
+    with _outside(AsyncMock(return_value=connector)):
+        opening = asyncio.create_task(load())
+        await reading.wait()
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+
+    assert loaded == {}
+    connector.cleanup.assert_awaited_once()
 
 
 @pytest.mark.parametrize(("state", "status", "loaded_already"), [

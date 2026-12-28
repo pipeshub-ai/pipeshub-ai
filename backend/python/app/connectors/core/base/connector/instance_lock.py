@@ -29,15 +29,15 @@ def connector_init_lock(connector_id: str) -> asyncio.Lock:
     return lock
 
 
-_evictions: dict[str, int] = {}
+_sign_in_changes: dict[str, int] = {}
 
 
-def note_eviction(connector_id: str) -> None:
-    """Record that ``connector_id`` was dropped from memory, also when only a build of it was running."""
-    _evictions[connector_id] = eviction_count(connector_id) + 1
+def note_sign_in_change(connector_id: str) -> None:
+    """Record that new sign-in details of ``connector_id`` were saved, before the connector is dropped from memory."""
+    _sign_in_changes[connector_id] = sign_in_changes(connector_id) + 1
 
 
-def eviction_count(connector_id: str) -> int:
-    """How often ``connector_id`` was dropped in this process. A build that sees it move read settings that may since have
-    been replaced: the eviction found nothing to drop, so keeping the result would undo it."""
-    return _evictions.get(connector_id, 0)
+def sign_in_changes(connector_id: str) -> int:
+    """How often its sign-in details were replaced in this process. A build that sees it move may have read the old ones, and
+    dropping the connector found nothing to drop, so the build must not be kept."""
+    return _sign_in_changes.get(connector_id, 0)

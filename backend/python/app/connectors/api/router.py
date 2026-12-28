@@ -136,7 +136,8 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.connector.instance_lock import (
     connector_init_lock,
-    eviction_count,
+    note_sign_in_change,
+    sign_in_changes,
 )
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.core.base.data_processor.permission_sync_gate import (
@@ -7449,6 +7450,7 @@ async def update_connector_instance_auth_config(
 
         # Cleanup existing connector instance if it exists (auth config changed)
         # User will need to toggle/enable again to re-initialize with new auth config
+        note_sign_in_change(connector_id)
         await evict_cached_connector(container, connector_id, logger)
 
         # Update instance status - mark as configured but not authenticated
@@ -8092,6 +8094,7 @@ async def update_connector_instance_config(
         if auth_credentials_changed:
             # Cleanup existing connector instance if it exists (auth config changed)
             # User will need to toggle/enable again to re-initialize with new auth config
+            note_sign_in_change(connector_id)
             await evict_cached_connector(container, connector_id, logger)
 
             # Update instance status - mark as configured but not authenticated
@@ -10244,17 +10247,11 @@ async def _ensure_connector_initialized(
         )
 
 
-async def _refuse_stale_load(
-    graph_provider: IGraphDBProvider, connector_id: str, org_id: str, evictions_before: int
-) -> None:
-    """Refuse a connector loaded to serve a file that was switched off, deleted or given another sign-in meanwhile: the
-    eviction of that change found nothing to drop."""
-    _refuse_file_read(await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value), org_id)
-    if eviction_count(connector_id) != evictions_before:
-        raise HTTPException(
-            status_code=HttpStatusCode.CONFLICT.value,
-            detail="This connector's settings changed while the file was being opened. Try again.",
-        )
+def _changed_while_loading() -> HTTPException:
+    return HTTPException(
+        status_code=HttpStatusCode.CONFLICT.value,
+        detail="This connector's settings changed while it was loading. Try again.",
+    )
 
 
 def _raise_setup_failure(
@@ -10309,8 +10306,8 @@ async def _build_and_store_connector(
         org_id: Organization ID
         is_admin: Whether user is admin
         logger: Logger instance
-        for_file_read: The connector is loaded to serve a file, so it must still be on, and with the settings it was
-            loaded with, when it is kept. (Turning it on loads it while it is off.)
+        for_file_read: The connector is loaded to serve a file, so it must still be on when it is kept. (Turning it on
+            loads it while it is off.)
 
     Returns:
         BaseConnector instance if successful, None if Gmail/Drive (they use event-based init)
@@ -10330,7 +10327,7 @@ async def _build_and_store_connector(
 
     # Initialize connector
     logger.info(f"Initializing connector {connector_id} before use")
-    evictions_before = eviction_count(connector_id)
+    sign_ins_before = sign_in_changes(connector_id)
     try:
         # Create data_store manually using already-resolved graph_provider to avoid coroutine reuse
         connector_type = connector_type.replace(" ", "").lower()
@@ -10432,9 +10429,21 @@ async def _build_and_store_connector(
         if isinstance(connector.last_action_items, list):
             # The connection test found something for the admin before any sync has run.
             updates[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(connector.last_action_items)
-        try:
+
+        async def refuse_changed() -> None:
+            # What dropped the connector meanwhile found nothing in memory to drop.
             if for_file_read:
-                await _refuse_stale_load(graph_provider, connector_id, caller_org_id, evictions_before)
+                _refuse_file_read(await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value), caller_org_id)
+            if sign_in_changes(connector_id) != sign_ins_before:
+                raise _changed_while_loading()
+
+        revoked_at = connector_doc.get(CREDENTIALS_REVOKED_AT)
+        # In the write's own statement: a revocation, or a switch-off, that came since the first read is not written over.
+        conditions = [Cond(CREDENTIALS_REVOKED_AT, IS_NULL) if revoked_at is None else Cond(CREDENTIALS_REVOKED_AT, EQ, revoked_at)]
+        if for_file_read:
+            conditions.append(Cond("isActive", IS_TRUE))
+        try:
+            await refuse_changed()
             recorded = await connector_registry.update_connector_instance(
                 connector_id=connector_id,
                 updates=updates,
@@ -10444,28 +10453,25 @@ async def _build_and_store_connector(
                 org_id=org_id,
                 is_admin=True,
                 raise_on_error=True,
+                conditions=conditions,
                 unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),  # as the OAuth sign-in: no late notice of the old one
             )
-        except Exception:
+            if not recorded:
+                await refuse_changed()
+                current = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
+                if current and current.get(CREDENTIALS_REVOKED_AT) != revoked_at:
+                    raise _changed_while_loading()
+                logger.error("connector.init.state_not_recorded connector_id=%s", connector_id)
+                raise HTTPException(
+                    status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                    detail=action_failed("connect to this connector"),
+                )
+            await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
+            await refuse_changed()
+        except BaseException:  # a cancelled request too: nothing else holds the connector yet
             with contextlib.suppress(Exception):
                 await dispose_connector(connector)
-            raise  # a store failure, not the source's: answered below as any other
-        if not recorded:
-            with contextlib.suppress(Exception):
-                await dispose_connector(connector)
-            logger.error("connector.init.state_not_recorded connector_id=%s", connector_id)
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail=action_failed("connect to this connector"),
-            )
-        await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
-        if for_file_read:
-            try:
-                await _refuse_stale_load(graph_provider, connector_id, caller_org_id, evictions_before)
-            except Exception:
-                with contextlib.suppress(Exception):
-                    await dispose_connector(connector)
-                raise
+            raise
 
         if not hasattr(container, 'connectors_map'):
             container.connectors_map = {}
