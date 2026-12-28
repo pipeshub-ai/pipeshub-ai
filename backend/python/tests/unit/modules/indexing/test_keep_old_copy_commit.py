@@ -6,6 +6,7 @@ import pytest
 from app.config.constants.arangodb import Connectors
 from app.exceptions.indexing_exceptions import IndexingError, SupersededRun
 from app.modules.indexing import keep_old_copy, run_copy
+from app.services.graph_db.conditions import EQ, Cond
 from tests.support.swap_world import FakeGraph, committer, ctx_for
 
 
@@ -185,6 +186,21 @@ async def test_a_commit_that_loses_to_its_own_redelivery_is_a_commit_not_a_delet
     g = FakeGraph({"A": rec("Y", "COMPLETED")})  # the redelivery landed first: no pending field, the copy is the record's
     swap, _ = committer(g)
     assert await swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"}) is True
+    swap._release_unheld.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", ["r1", "r2"])
+async def test_a_redelivery_on_its_own_copy_is_a_commit_only_while_the_record_names_the_text_it_read(names: str) -> None:
+    g = FakeGraph({"A": rec("Y", "QUEUED", externalRevisionId=names)})
+    swap, _ = committer(g)
+    commit = swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"}, [Cond("externalRevisionId", EQ, "r1")])
+    if names == "r1":
+        assert await commit is True
+    else:
+        with pytest.raises(SupersededRun):
+            await commit
+    assert (g.records["A"]["virtualRecordId"], g.records["A"]["indexingStatus"]) == ("Y", "QUEUED")
     swap._release_unheld.assert_not_called()
 
 
