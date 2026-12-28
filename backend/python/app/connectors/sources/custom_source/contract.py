@@ -726,8 +726,9 @@ class SchemaRequest(_Model):
                 raise _about(f"properties.{index}.name", "is declared twice (case does not tell names apart)")
             seen.add(prop.name.lower())
         # A label or an alias that reads as another attribute would let one pass for the other.
-        owners: dict[str, int] = {label.casefold(): -1 for label in STANDARD_LABELS}
-        owners |= {prop.name.casefold(): index for index, prop in enumerate(self.properties)}
+        # A standard label stays taken also when an attribute has it as its name.
+        owners: dict[str, int] = {prop.name.casefold(): index for index, prop in enumerate(self.properties)}
+        owners |= {label.casefold(): -1 for label in STANDARD_LABELS}
         for index, prop in enumerate(self.properties):
             for field, text in [("displayLabel", prop.displayLabel), *(("aliases", alias) for alias in prop.aliases)]:
                 if owners.setdefault(_compared(text), index) != index:
