@@ -867,6 +867,46 @@ class TestDriveDeltaSync:
         await connector.run_sync()
         assert "f-bad" in db.records
 
+    async def test_new_files_are_not_passed_over_while_the_store_does_not_answer(
+        self, cloud, tenant, db, checkpoints, monkeypatch
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        async def no_answer(records, **kwargs) -> None:
+            raise ConnectionRefusedError("the store is down")
+
+        with monkeypatch.context() as down:
+            down.setattr(connector.data_entities_processor, "on_new_records", no_answer)
+            for _ in range(MAX_PAGE_ATTEMPTS + 2):
+                await connector.run_sync()
+                assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        assert sorted(db.records) == ["f1"]
+
+        await connector.run_sync()
+        assert sorted(db.records) == ["f1", "f2", "f3"]
+
+    async def test_a_new_file_the_schema_refuses_makes_the_run_partial(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        """The save of its batch returns normally and only its report names the file."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf"), drive_item("f-bad", "bad.pdf")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+        save = db.on_new_records
+
+        async def refuse(records, **kwargs) -> SavedRecords | None:
+            bad = [record.id for record, _ in records if record.external_record_id == "f-bad"]
+            await save([pair for pair in records if pair[0].external_record_id != "f-bad"], **kwargs)
+            return SavedRecords(saved=[], quarantined=bad)
+
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", refuse)
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+
+        assert sorted(db.records) == ["f1"] and unread_parts() == 1
+
     async def test_a_later_page_that_keeps_failing_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
         """Each run goes on at the page that failed: from the delta link, the pages before it would start its count again."""
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")

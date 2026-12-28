@@ -335,7 +335,12 @@ async def _kick_org(org_id: str, graph: Any, repo: store.Repo, connector_id: str
     dispatcher = get_dispatcher()
     if dispatcher is None:
         return  # a status poll starts it once there is one
-    await submit_or_owe(dispatcher, graph, SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
+    try:
+        await submit_or_owe(dispatcher, graph, SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
+    except Exception as exc:
+        # The files are published, so the push is not reported as failed. Without a stamp the next status poll starts the sync.
+        log_failure(logger, "local_repo.kick_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
+        return
     # The sync is started whatever happens to the stamp, which only spaces out the status poll's restarts: a stamp that fails costs at most an
     # early restart, and must not report the started sync as refused.
     try:

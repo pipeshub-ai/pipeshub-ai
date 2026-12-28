@@ -440,7 +440,8 @@ short: a count that is absent is 0.
 - `records_skipped`, the sum of `skipped_owned_elsewhere` (its id belongs to another org or connector), `skipped_in_trash`
   (a user deleted it; the delete holds until the purge) and `skipped_not_content` (a system file such as `Thumbs.db`).
 - `parts_unread`: folders, drives, spaces, mailboxes or whole listings the run could not read and went past. Any makes the run
-  `partial`. One item that failed inside a folder that was read is not counted: the connector retries it.
+  `partial`. One item that failed inside a folder that was read is not counted while the connector retries it; a change it
+  gave up on, and went past, is.
 - `backoff_wait_ms`: how long this run's own calls kept the connector's `ResiliencePolicy` gate shut after a 429, a
   retryable 5xx or a network error, counted once however many calls waited behind it. Only clients built on
   `ResiliencePolicy` report it. A client that retries by itself (python-gitlab, the Google and Microsoft SDKs) does not, so

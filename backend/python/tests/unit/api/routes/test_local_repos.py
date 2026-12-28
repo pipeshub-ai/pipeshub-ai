@@ -2089,6 +2089,22 @@ def test_a_kick_whose_stamp_fails_logs_it_once_without_raising(world, monkeypatc
     assert len(lines) == 1 and lines[0].connector_id == "c1"
 
 
+def test_a_push_during_a_sync_is_accepted_when_the_follow_up_cannot_be_noted(world, monkeypatch, caplog):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.update_meta(kickedAt=0)
+
+    async def no_graph(*_a: object) -> None:
+        raise ConnectionRefusedError("the store is down")
+
+    monkeypatch.setattr(local_repos, "submit_or_owe", no_graph)
+    with caplog.at_level("WARNING", logger=local_repos.logger.name):
+        r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 202, r.text
+    assert any(r.getMessage() == "local_repo.kick_failed" for r in caplog.records)
+    assert not repo.meta()["kickedAt"]  # so the next status poll starts it
+
+
 def test_a_repository_whose_registration_is_gone_is_not_the_one_its_database_names(world):
     _pushed(world, KEY)
     repo = store.Repo("org1", "u1", KEY)

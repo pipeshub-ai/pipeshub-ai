@@ -438,13 +438,15 @@ class FakeRecordsDb:
     ) -> SavedRecords | None:
         del replace_permissions
         self.record_batches.append([rec for rec, _ in records_with_permissions])
+        saved: list[Any] = []
         for record, permissions in records_with_permissions:
             if self._stays_in_trash(record):
                 continue
+            saved.append(record)
             self.records[record.external_record_id] = record
             self.record_permissions[record.external_record_id] = list(permissions)
             self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
-        return SavedRecords(saved=[record for record, _ in records_with_permissions], quarantined=[]) if report else None
+        return SavedRecords(saved=saved, quarantined=[]) if report else None
 
     async def on_record_metadata_update(self, record: Record) -> None:
         self.metadata_updates.append(record)

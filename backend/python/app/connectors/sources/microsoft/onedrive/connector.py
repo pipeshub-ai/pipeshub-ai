@@ -144,7 +144,12 @@ from app.services.notification.types import (
     NotificationType,
 )
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
-from app.utils.error_class import failure_reason, log_skipped_part, retry_later
+from app.utils.error_class import (
+    classify_error,
+    failure_reason,
+    log_skipped_part,
+    retry_later,
+)
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -1337,9 +1342,10 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
     async def _save_new_records(self, records: list[tuple[FileRecord, list[Permission]]], *, hold_page_on_failure: bool) -> None:
         """Save a batch of a delta page. With ``hold_page_on_failure`` a batch that fails raises DrivePageIncompleteError, so
-        the page is read again; without, its files are saved one by one and only those that still fail are left out."""
+        the page is read again; without, its files are saved one by one and only those that still fail are left out. A store
+        that does not answer holds the page however often it was tried: that is no fault of a file."""
         try:
-            await self.data_entities_processor.on_new_records(records)
+            await self._save_and_count_refused(records)
             return
         except Exception as e:
             if hold_page_on_failure:
@@ -1347,11 +1353,18 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self.logger.warning("OneDrive items could not be saved together; saving them one by one: %s", failure_reason(e))
         for record, permissions in records:
             try:
-                result = await self.data_entities_processor.on_new_records([(record, permissions)], report=True)
-                if result.quarantined:
-                    self._pass_over_record(record)
+                await self._save_and_count_refused([(record, permissions)])
             except Exception as e:
+                if classify_error(e) == "unavailable":
+                    raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
                 log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
+                self._pass_over_record(record)
+
+    async def _save_and_count_refused(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
+        """Save new files. One the schema refuses is left out without an error, so it is passed over here."""
+        refused = set((await self.data_entities_processor.on_new_records(records, report=True)).quarantined)
+        for record, _ in records:
+            if record.id in refused:
                 self._pass_over_record(record)
 
     def _pass_over_record(self, record: Record | None) -> None:

@@ -34,6 +34,7 @@ from app.connectors.core.sync.run_context import (
     unread_parts,
 )
 from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
+from tests.support.log_capture import assert_not_logged
 
 HELP = "helpdesk@contoso.com"
 HELP_INBOX = "help-inbox"
@@ -94,9 +95,9 @@ class TestOutlookPersonalSharedMailboxes:
             fail_for_it("_process_single_folder_messages")
             await personal.run_sync()
 
-        lines = [r.getMessage() for r in caplog.records if r.name == personal.logger.name]
-        assert any("(shared mailbox)" in line for line in lines)
-        assert not [line for line in lines if HELP.lower() in line.lower()]
+        records = [r for r in caplog.records if r.name == personal.logger.name]
+        assert any("(shared mailbox)" in r.getMessage() for r in records)
+        assert_not_logged(records, HELP)
 
     async def test_an_exclusion_saved_through_the_api_syncs_no_shared_mailbox(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
