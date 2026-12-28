@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import hashlib
 import json
 import logging
@@ -130,7 +129,15 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
 from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
-from app.connectors.sources.google.drive.utils.drive_returned import read_returned, returns_unconfirmed
+from app.connectors.sources.google.drive.utils.drive_returned import (
+    LISTED_IN_FOLDER,
+    NOT_SHOWN,
+    READ_BY_ID,
+    listed_in_folder,
+    place_unconfirmed,
+    read_returned,
+    returns_unconfirmed,
+)
 from app.connectors.sources.google.drive.utils.drive_run_report import (
     DriveRunReport,
     message_for_connection_failure,
@@ -178,6 +185,7 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     static_data_source_provider,
     sharing_refused,
 )
+from app.connectors.sources.google.drive.utils.id_queue import read_id_queue, write_id_queue
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.ee.permission_sync.google_drive_workspace import (
     ALL_MEMBERS_GROUP_ID,
@@ -185,6 +193,7 @@ from app.ee.permission_sync.google_drive_workspace import (
     DOMAIN_MEMBERS_GROUP_PREFIX,
     DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX,
     FILTER_CLEANUP_PAGE_SIZE,
+    GROUP_CHANGED_MARK,
     STAND_IN_CLEANED_DRIVES,
     STAND_IN_CLEANUP_SYNC_POINT_KEY,
     GoogleDriveWorkspacePermissionsMixin,
@@ -266,6 +275,9 @@ MAX_FAILED_ITEMS = 500
 # MAX_HELD_RUNS), read again by id on later runs like FAILED_ITEMS. Kept apart from FAILED_ITEMS, which belongs to
 # the shared-with-me re-read.
 FEED_FAILED_ITEMS = "feed_failed_items"
+# On a checkpoint: how many reads by id in a row Drive refused, per item on the lists above that we don't hold. At
+# MAX_UNRECOGNISED_403_RUNS it leaves its list. Rate limits and outages never count.
+REFUSED_READS = "refused_reads"
 # Per user, on keys of their own: the items past MAX_FAILED_ITEMS still to read again by id, in turn, MAX_FAILED_ITEMS a
 # run ahead of that run's new ones, so the change feed never starts over for them. The first key holds the first part
 # and the count of parts ("parts"); the others are "<key>_part<n>".
@@ -339,6 +351,8 @@ class _ItemNotes:
     # Files nobody could read the list of, whose holders were asked instead, with the sync that had stored a list of theirs
     # by then (`_list_stored_by_sync`).
     holders_asked: dict[str, object | None] = field(default_factory=dict)
+    # The groups of restricted drives already noted by `_add_group_mark`, which need no second write.
+    groups_marked: set[tuple[str, str, str | None]] = field(default_factory=set)
 
 
 # The notes of the re-index this runs in; a sync's are on the connector (`_notes`).
@@ -665,10 +679,18 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._admin_drive_names: dict[str, str] = {}  # what the admin's drives.get named each drive, this run
         self._group_people: dict[str, set[str] | None] = {}
         self._warned_groups: set[tuple[str, str]] = set()
+        # The marks of the drives this run has compared (`_reconcile_drive_restrictions`): only for those does it write
+        # the whole list. While a drive is being rebuilt its marks are saved at the end, with its restrictions.
         self._hidden_groups: dict[str, set[str]] = {}
         self._group_digests: dict[str, dict[str, str]] = {}
+        self._rebuilding_marks: set[str] = set()
         self._account_domains: set[str] | None = None
         self._refreshed_folders: set[str] = set()
+        # Per run: items of a folder that entered the selection which could not be read.
+        self._unread_children: set[str] = set()
+        # Per run: items kept to read again while they wait in our trash, and those a feed's list had already.
+        self._waiting_in_trash: set[str] = set()
+        self._read_again: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
         # The check a refused re-index owes per file, until the list has it (`_owe_check_of_refused_write`).
@@ -1002,6 +1024,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._warned_groups = set()
         self._hidden_groups = {}
         self._group_digests = {}
+        self._rebuilding_marks = set()
         self._account_domains = None
         self._audience_groups = set()
         self._audience_loaded = False
@@ -1009,6 +1032,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._reach_candidates = {}
         self._run_started_at = get_epoch_timestamp_in_ms()
         self._refreshed_folders = set()
+        self._unread_children = set()
+        self._waiting_in_trash = set()
+        self._read_again = set()
         self._holders_checked = set()
         self._sync_notes = _ItemNotes(access_written=not await self._copies_no_source_access())
         self._owed_after_move = None
@@ -2100,10 +2126,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         _failed_items.set(failed)
         return failed
 
-    async def _fetch_failed_items(self, ids: list[str], source: GoogleDriveDataSource) -> list[dict]:
+    async def _fetch_failed_items(
+        self, ids: list[str], source: GoogleDriveDataSource, refused: FolderFailureRuns | None = None
+    ) -> list[dict]:
         """The items a listing failed on, fetched again by id as the same user. One that is gone or out of their
         reach is dropped, since their change feed reports that; one in the trash is deleted if it was ever written,
-        and never written now; one that fails again is kept to retry."""
+        and never written now; one that fails again is kept to retry, unless we don't hold it and ``refused`` says that
+        Drive refused it on each of the last runs: its next change or a full sync brings it."""
         found: list[dict] = []
         for file_id in ids:
             try:
@@ -2112,8 +2141,22 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 )
             except HttpError as e:
                 if e.resp.status == HttpStatusCode.NOT_FOUND.value:
+                    if refused is not None:
+                        refused.clear(file_id)
                     continue
                 reasons = ", ".join(sorted(drive_error_reasons(e))) or "no reason given"
+                if (
+                    refused is not None
+                    and (is_permission_denied_403(e) or is_unrecognised_403(e))
+                    and refused.record_failure(file_id) >= MAX_UNRECOGNISED_403_RUNS
+                    and not await self._holds(file_id)
+                ):
+                    refused.clear(file_id)
+                    self.logger.warning(
+                        f"Drive refused an item by id {MAX_UNRECOGNISED_403_RUNS} times in a row ({reasons}); given up: "
+                        "its next change or a full sync brings it"
+                    )
+                    continue
                 self.logger.warning(
                     f"Reading a failed item again by id failed (HTTP {e.resp.status}: {reasons}); it is read again "
                     "next run"
@@ -2122,10 +2165,29 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if (failed := _failed_items.get()) is not None:
                     failed.add(file_id)
                 continue
+            if refused is not None:
+                refused.clear(file_id)
             if metadata.get("trashed"):
                 await self._delete_gone_item(file_id)
                 continue
             found.append(metadata)
+        return found
+
+    async def _holds(self, file_id: str) -> bool:
+        record = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=file_id
+        )
+        return record is not None and not in_connector_trash(record)
+
+    async def _read_failed_again(
+        self, ids: list[str], source: GoogleDriveDataSource, key: str, sync_point: dict
+    ) -> list[dict]:
+        """``_fetch_failed_items`` for a feed, whose checkpoint counts the refusals."""
+        self._read_again.update(ids)
+        refused = FolderFailureRuns(sync_point.get(REFUSED_READS))
+        found = await self._fetch_failed_items(ids, source, refused)
+        if refused.changed:
+            await self.drive_delta_sync_point.update_sync_point(key, {REFUSED_READS: refused.to_stored()})
         return found
 
     def _wait_in_trash(self, file_id: str, unread: str, *, in_drive: bool) -> None:
@@ -2135,10 +2197,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         waiting = _failed_items.get()
         if waiting is None:
             raise _ItemReadFailed(f"{unread} could not be read, and no list keeps the item to read again")
-        if in_drive and len(waiting) >= MAX_FAILED_ITEMS // 2:
+        if (
+            in_drive and file_id not in self._read_again
+            and len(waiting & self._waiting_in_trash) >= MAX_FAILED_ITEMS // 2
+        ):
             self.logger.warning(f"Item {file_id} stays in the trash until a full sync can read {unread}: too many wait")
             return
         waiting.add(file_id)
+        self._waiting_in_trash.add(file_id)
         self.logger.warning(f"Item {file_id} stays in the trash until a run can read {unread}")
 
     def _too_many_failed(self, failed: set[str]) -> bool:
@@ -2147,64 +2213,48 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         return len(failed) > MAX_FAILED_ITEMS
 
     async def _failed_ids_to_carry(
-        self, user: AppUser, failed: set[str], *, relisted: bool
+        self, user: AppUser, failed: set[str], *, relisted: bool, drive_id: str = "",
+        answered: set[str] | None = None,
     ) -> tuple[list[str], list[str] | None]:
-        """The ids the user's next run reads again by id, at most MAX_FAILED_ITEMS: those waiting from earlier runs
-        first, then this run's. The rest wait on the user's queue, so every one is read in turn and the feed's
-        position is never given up for them. A full listing (relisted) has just read everything waiting.
+        """The ids the next run of the user's feed, or of the shared drive's as this user, reads again by id, at most
+        MAX_FAILED_ITEMS: those waiting from earlier runs first, then this run's. The rest wait on a queue of
+        their own, so every one is read in turn and the feed's position is never given up for them. A full listing
+        (relisted) has just read everything waiting; those ``answered`` in this run leave the queue.
 
         Returns those ids for the checkpoint, and the queue to keep once the checkpoint has them (None: no queue).
         Until then the queue holds every id, so a checkpoint write that fails loses none; one read twice is only
         read again."""
-        key = self._feed_queue_key(user)
+        key = self._feed_queue_key(user, drive_id)
         waiting = await self._read_id_queue(key)
-        ordered = list(dict.fromkeys([*([] if relisted else waiting), *sorted(failed)]))
+        ordered = [
+            i for i in dict.fromkeys([*([] if relisted else waiting), *sorted(failed)]) if i not in (answered or ())
+        ]
+        if ordered:
+            self.logger.warning(f"{len(ordered)} item(s) wait to be read again by id, {MAX_FAILED_ITEMS} a run, in turn")
         if not waiting and len(ordered) <= MAX_FAILED_ITEMS:
             return ordered, None
-        if len(ordered) > MAX_FAILED_ITEMS:
-            self.logger.warning(
-                f"{len(ordered)} items of user {user.source_user_id} are to be read again by id; {MAX_FAILED_ITEMS} a "
-                "run, in turn"
-            )
         if ordered != waiting:
             await self._write_id_queue(key, ordered)
         return ordered[:MAX_FAILED_ITEMS], ordered[MAX_FAILED_ITEMS:]
 
-    async def _trim_feed_queue(self, user: AppUser, rest: list[str] | None) -> None:
+    async def _trim_feed_queue(self, user: AppUser, rest: list[str] | None, drive_id: str = "") -> None:
         """After the checkpoint has the ids it reads next: the queue keeps only the rest."""
         if rest is not None:
-            await self._write_id_queue(self._feed_queue_key(user), rest)
+            await self._write_id_queue(self._feed_queue_key(user, drive_id), rest)
 
     @staticmethod
-    def _feed_queue_key(user: AppUser) -> str:
-        return f"{FEED_FAILED_QUEUE_SYNC_POINT_PREFIX}{user.source_user_id}"
+    def _feed_queue_key(user: AppUser, drive_id: str = "") -> str:
+        return f"{FEED_FAILED_QUEUE_SYNC_POINT_PREFIX}{user.source_user_id}" + (f"_{drive_id}" if drive_id else "")
 
     async def _read_id_queue(self, key: str) -> list[str]:
-        first = await self.drive_delta_sync_point.read_sync_point(key) or {}
-        ids = [str(i) for i in first.get("ids") or []]
-        gen = int(first.get("gen") or 0)
-        for part in range(1, int(first.get("parts") or 1)):
-            doc = await self.drive_delta_sync_point.read_sync_point(f"{key}_g{gen}_part{part}") or {}
-            ids.extend(str(i) for i in doc.get("ids") or [])
-        return ids
+        return await read_id_queue(self.drive_delta_sync_point, key)
 
     async def _write_id_queue(self, key: str, ids: list[str]) -> None:
-        """A new queue's parts go on keys of a new generation, which the first key names only in its own single
-        write: until that write, the first key still reads the earlier queue whole."""
-        first = await self.drive_delta_sync_point.read_sync_point(key) or {}
-        old_gen, old_parts = int(first.get("gen") or 0), int(first.get("parts") or 1)
-        gen = old_gen + 1
-        chunks = [ids[i:i + MAX_FAILED_ITEMS] for i in range(0, len(ids), MAX_FAILED_ITEMS)] or [[]]
-        for part, chunk in enumerate(chunks[1:], 1):
-            await self.drive_delta_sync_point.update_sync_point(f"{key}_g{gen}_part{part}", {"ids": chunk})
-        await self.drive_delta_sync_point.update_sync_point(key, {"ids": chunks[0], "parts": len(chunks), "gen": gen})
-        for part in range(1, old_parts):  # no longer read; a failure leaves a key nothing reads
-            with contextlib.suppress(Exception):
-                await self.drive_delta_sync_point.delete_sync_point(f"{key}_g{old_gen}_part{part}")
+        await write_id_queue(self.drive_delta_sync_point, key, ids, MAX_FAILED_ITEMS)
 
     async def _keep_failed_items(self, key: str, failed: set[str]) -> bool:
         """False when too many items failed to keep by id: the drive is then listed again in full next run."""
-        if not self._too_many_failed(failed):
+        if not self._too_many_failed(failed - self._waiting_in_trash):
             return True
         await self._drop_drive_token(key)
         return False
@@ -2294,30 +2344,48 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     def _people_digest(people: set[str]) -> str:
         return hashlib.sha256("\n".join(sorted(people)).encode()).hexdigest()[:16]
 
-    async def _load_group_marks(self, drive_id: str) -> None:
-        """The marks stored for a drive this run has not read them for (a reindex on a fresh instance), so saving
-        one keeps the others."""
-        if drive_id in self._group_digests:
-            return
-        stored = await self.drive_delta_sync_point.read_sync_point(f"{DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX}{drive_id}") or {}
-        self._hidden_groups[drive_id] = {*self._hidden_groups.get(drive_id, ()), *map(str, stored.get("hidden_groups") or [])}
-        self._group_digests[drive_id] = dict(str(e).rpartition("|")[::2] for e in stored.get("group_hashes") or [])
+    def _group_marks(self, drive_id: str) -> dict[str, list[str]]:
+        # Flat lists of strings: the graph stores refuse nested maps.
+        return {
+            "hidden_groups": sorted(self._hidden_groups.get(drive_id, ())),
+            "group_hashes": sorted(f"{g}|{d}" for g, d in self._group_digests.get(drive_id, {}).items()),
+        }
 
     async def _save_group_marks(self, drive_id: str) -> None:
-        # Flat lists of strings: the graph stores refuse nested maps.
-        await self.drive_delta_sync_point.update_sync_point(
-            f"{DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX}{drive_id}",
-            {
-                "hidden_groups": sorted(self._hidden_groups.get(drive_id, ())),
-                "group_hashes": sorted(f"{g}|{d}" for g, d in self._group_digests.get(drive_id, {}).items()),
-            },
+        if drive_id not in self._rebuilding_marks:
+            await self.drive_delta_sync_point.update_sync_point(
+                f"{DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX}{drive_id}", self._group_marks(drive_id)
+            )
+
+    @retry_on_deadlock()
+    async def _add_group_mark(self, drive_id: str, group: str, digest: str | None) -> None:
+        """A mark says for whom every item of the drive was written, and a re-index, or a run that could not compare the
+        drive, has read only some. So it adds the mark of a group that has none, and one that says something else
+        becomes one no digest equals: the next run lists the drive. ``digest`` None: the group could not be listed."""
+        if (drive_id, group, digest) in self._notes.groups_marked:
+            return
+
+        def add(stored: dict) -> dict:
+            hidden = {str(g) for g in stored.get("hidden_groups") or []}
+            seen = dict(str(e).rpartition("|")[::2] for e in stored.get("group_hashes") or [])
+            if digest is None:
+                hidden.add(group)
+            elif seen.setdefault(group, digest) != digest:
+                seen[group] = GROUP_CHANGED_MARK
+            return {"hidden_groups": sorted(hidden), "group_hashes": sorted(f"{g}|{d}" for g, d in seen.items())}
+
+        await self.drive_delta_sync_point.rewrite_sync_point(
+            f"{DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX}{drive_id}", add, unless_synced=True
         )
+        self._notes.groups_marked.add((drive_id, group, digest))
 
     async def _mark_drive_hidden_group(self, drive_id: str, group: str) -> None:
         """Grants were written with a group the directory could not list hidden. The change feed will not
         report those items again once it can, so the group is remembered and the drive is listed in full on
         the run that finds it readable."""
-        await self._load_group_marks(drive_id)
+        if _reindex_notes.get() is not None or drive_id not in self._group_digests:
+            await self._add_group_mark(drive_id, group, None)
+            return
         hidden = self._hidden_groups.setdefault(drive_id, set())
         if group not in hidden:
             hidden.add(group)
@@ -2327,9 +2395,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """The grants written for a restricted drive depend on who is in the groups consulted. The change
         feed reports nothing when a group changes, so the people are remembered and the drive is listed in
         full on the run that finds them different."""
-        await self._load_group_marks(drive_id)
-        digests = self._group_digests.setdefault(drive_id, {})
         digest = self._people_digest(people)
+        if _reindex_notes.get() is not None or drive_id not in self._group_digests:
+            await self._add_group_mark(drive_id, group, digest)
+            return
+        digests = self._group_digests[drive_id]
         if digests.get(group) != digest:
             digests[group] = digest
             await self._save_group_marks(drive_id)
@@ -3059,7 +3129,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 static_data_source_provider(drive_data_source),
                 fields=DRIVE_WORKSPACE_SYNC_FILES_LIST_FIELDS,
             ):
-                items.extend(child_batch)
+                items.extend(listed_in_folder(child_batch))
 
         return items
 
@@ -3102,10 +3172,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             fields=DRIVE_WORKSPACE_SYNC_FILES_LIST_FIELDS,
             drive_scoped=False,
         ):
-            items.extend(
+            items.extend(listed_in_folder([
                 item for item in batch
                 if not item.get("driveId") and pass_folder_filter(item, tracked_folder_ids)
-            )
+            ]))
         if items:
             self.logger.debug(
                 f"📁 Folder {file_metadata.get('name')} changed; re-reading the {len(items)} item(s) under it"
@@ -4656,14 +4726,21 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 connector_id=self.connector_id,
                 external_record_id=file_id
             )
-            if returns_unconfirmed(existing_record, metadata):
-                now = await read_returned(
-                    drive_data_source or self.drive_data_source, metadata, DRIVE_WORKSPACE_FILE_GET_FIELDS
-                )
+            # A list or a change made before a move still names the drive the item left.
+            moved = not metadata.get(READ_BY_ID) and await self._moved_between_drives(metadata, existing_record)
+            if moved or returns_unconfirmed(existing_record, metadata) or place_unconfirmed(existing_record, metadata):
+                source = drive_data_source or self.drive_data_source
+                if existing_record is None or existing_record.is_placeholder or in_connector_trash(existing_record):
+                    now = await read_returned(source, metadata, DRIVE_WORKSPACE_FILE_GET_FIELDS)
+                else:
+                    now = await self._stored_item_as_it_is_now(existing_record, metadata, source, moved=moved)
+                if now and now.get("driveId") not in (None, metadata.get("driveId")):
+                    drive_id, is_shared_drive = now["driveId"], True  # still in the drive it is stored in
                 return now and await self._process_drive_item(
                     now, user_id, user_email, drive_id, is_shared_drive, drive_data_source, tracked_folder_ids,
-                    bypass_folder_filter=bypass_folder_filter, force_shared_with_me=force_shared_with_me,
-                    raise_on_failure=raise_on_failure,
+                    # The list passed the filter; one stored without a folder now would not.
+                    bypass_folder_filter=bypass_folder_filter or bool(now.get(NOT_SHOWN)),
+                    force_shared_with_me=force_shared_with_me, raise_on_failure=raise_on_failure,
                 )
             if in_connector_trash(existing_record) and metadata.get("driveId") in self._stale_drives:
                 # It inherits the drive, whose stored members may be out by now.
@@ -4672,7 +4749,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 return None
 
             told_its_folder = bool(metadata.get("parents"))
-            if parents := await self._parents_as_drive_manager(metadata, user_email, existing_record):
+            if not metadata.get(NOT_SHOWN) and (
+                parents := await self._parents_as_drive_manager(metadata, user_email, existing_record)
+            ):
                 metadata = {**metadata, "parents": parents}
 
             # Detect changes
@@ -4907,6 +4986,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._sync_ledger.fail_item(metadata.get("id"))
             if (failed := _failed_items.get()) is not None and metadata.get("id"):
                 failed.add(str(metadata["id"]))
+                if metadata.get(LISTED_IN_FOLDER):
+                    self._unread_children.add(str(metadata["id"]))
             await self._stop_inheriting_of_unreadable_limited_item(metadata)
             if raise_on_failure:
                 raise _ItemReadFailed(str(metadata.get('id', 'unknown'))) from ex
@@ -5680,11 +5761,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             held_removals = FolderFailureRuns(sync_point.get(HELD_REMOVED_CHANGES))
             removal_retry_error: Exception | None = None
             feed_failed = self._track_failed_items()
+            kept_failed: set[str] = set()
             feed_retry = [str(i) for i in sync_point.get(FEED_FAILED_ITEMS) or []]
             failures_before_retry = self._sync_ledger.item_failures
             if feed_retry:
                 retried = [
-                    m for m in await self._fetch_failed_items(feed_retry, user_drive_data_source)
+                    m for m in await self._read_failed_again(
+                        feed_retry, user_drive_data_source, sync_point_key, sync_point
+                    )
                     if not (m.get("driveId") and m["driveId"] in member_drive_ids)
                 ]
                 batch_records, batch_count, total_changes = await self._process_drive_files_batch(
@@ -5822,6 +5906,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         tracked_folder_ids=tracked_folder_ids,
                     )
 
+                if feed_failed - kept_failed:
+                    # Kept now: a feed read again does not list a folder's contents again once the folder is stored,
+                    # so an item of it that failed would be lost if this feed is held or stops.
+                    kept_failed = set(feed_failed)
+                    carried, _ = await self._failed_ids_to_carry(user, feed_failed | set(feed_retry), relisted=False)
+                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, {FEED_FAILED_ITEMS: carried})
+
                 # Get next page token
                 next_page_token = changes_response.get("nextPageToken")
                 new_start_page_token = changes_response.get("newStartPageToken")
@@ -5910,7 +6001,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     "read again by id on later runs."
                 )
             # Past the cap they wait on the user's queue: the feed moves on, never read again in full for them.
-            carried, rest = await self._failed_ids_to_carry(user, feed_failed, relisted=False)
+            carried, rest = await self._failed_ids_to_carry(
+                user, feed_failed, relisted=False, answered=set(feed_retry) - feed_failed
+            )
             if carried or feed_retry:
                 reseeded = {**reseeded, FEED_FAILED_ITEMS: carried}
 
@@ -7016,7 +7109,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             failures_before_retry = self._sync_ledger.item_failures
                             if retry := [str(i) for i in sync_point.get(FAILED_ITEMS) or []]:
                                 again = [
-                                    m for m in await self._fetch_failed_items(retry, user_drive_data_source)
+                                    m for m in await self._read_failed_again(
+                                        retry, user_drive_data_source, sync_point_key, sync_point
+                                    )
                                     if m.get("driveId") == drive_id  # moved away: its new place lists it
                                 ]
                                 if again:
@@ -7164,25 +7259,36 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 if self._sync_ledger.item_failures - retry_failures > drive_failures_before
                                 else None
                             )
+                            # A folder's contents are not listed again once it is stored, so the ids of those that
+                            # could not be read are kept with a hold too. They never have the drive listed again: that
+                            # list may be as late. Past the cap they wait in turn.
+                            children = drive_failed & {*self._unread_children, *retry}
+                            carried, rest = await self._failed_ids_to_carry(
+                                user, children, relisted=False, drive_id=drive_id
+                            )
                             if drive_removal_error is not None:
                                 # The whole feed was read, so removals undecided alike use their runs together.
                                 self._sync_ledger.note_incomplete()
-                                if retry or drive_failed:
+                                if retry or drive_failed or carried:
                                     await self.drive_delta_sync_point.update_sync_point(
-                                        sync_point_key, {FAILED_ITEMS: sorted(drive_failed)}
+                                        sync_point_key, {FAILED_ITEMS: [*sorted(drive_failed - children), *carried]}
                                     )
                                 self.logger.warning(
                                     f"A removed file in drive '{drive_name}' is not settled yet; the drive's "
                                     "changes are read again next run"
                                 )
                             elif hold is not None:
-                                await self.drive_delta_sync_point.update_sync_point(sync_point_key, hold)
+                                await self.drive_delta_sync_point.update_sync_point(
+                                    sync_point_key, {**hold, **({FAILED_ITEMS: carried} if retry or carried else {})}
+                                )
                                 self.logger.warning(
                                     f"Some changes in drive '{drive_name}' could not be stored; they are "
                                     "read again next run"
                                 )
-                            elif not await self._keep_failed_items(sync_point_key, drive_failed):
-                                pass  # too many to keep by id: the drive is listed in full again
+                            elif not await self._keep_failed_items(sync_point_key, drive_failed - children):
+                                # Too many to keep by id: the drive is listed in full again.
+                                if carried:
+                                    rest = [*carried, *(rest or [])]
                             elif current_page_token and current_page_token != page_token:
                                 self.logger.debug(
                                     f"💾 Updating sync point for drive '{drive_name}' "
@@ -7191,7 +7297,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 await self.drive_delta_sync_point.update_sync_point(
                                     sync_point_key,
                                     {"pageToken": current_page_token, **released(sync_point),
-                                     FAILED_ITEMS: sorted(drive_failed),
+                                     FAILED_ITEMS: [*sorted(drive_failed - children), *carried],
                                      # Counts at the limit were kept until now, so a replay gave up again at once.
                                      **({HELD_REMOVED_CHANGES: []} if drive_held.folder_ids() else {})}
                                 )
@@ -7200,11 +7306,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                     f"Processed {total_changes} changes."
                                 )
                             else:
-                                if retry or drive_failed:
+                                if retry or drive_failed or carried:
                                     await self.drive_delta_sync_point.update_sync_point(
-                                        sync_point_key, {FAILED_ITEMS: sorted(drive_failed)}
+                                        sync_point_key, {FAILED_ITEMS: [*sorted(drive_failed - children), *carried]}
                                     )
                                 self.logger.debug(f"Sync point not updated for drive '{drive_name}'")
+                            await self._trim_feed_queue(user, rest, drive_id)
 
                         synced_drive_ids.add(drive_id)
 

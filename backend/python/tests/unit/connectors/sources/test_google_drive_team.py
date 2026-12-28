@@ -3655,6 +3655,7 @@ class TestSharedWithMeFromSharedDrive:
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
         meta = _make_file_metadata(file_id="folder-1", parents=["sd-1"])
         meta["driveId"] = "sd-1"
+        connector.drive_data_source.files_get = AsyncMock(return_value=meta)  # asked by id, Drive says the same
         connector._fetch_permissions = AsyncMock(return_value=([], False, []))
 
         result = await connector._process_drive_item(

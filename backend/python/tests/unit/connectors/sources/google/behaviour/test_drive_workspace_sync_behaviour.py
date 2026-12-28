@@ -37,7 +37,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
 from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
-from app.models.entities import User
+from app.models.entities import FileRecord, User
 from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.log_capture import logged_line
 
@@ -3769,6 +3769,466 @@ def join_group(ws: Workspace, group: str, email: str) -> None:
 
 def leave_group(ws: Workspace, group: str, email: str) -> None:
     ws.world.groups[group]["members"].remove(email)
+
+
+BOSS = "boss@example.com"
+
+
+async def _another_instance(ws: Workspace) -> object:
+    """The connector as after a restart, or in another process: the store is the same, what it had read is not."""
+    old, ws.connector = ws.connector, None
+    await ws.connector_()
+    return old
+
+
+def _team_files(ws: Workspace, restrictions: dict[str, bool] | None = DOMAIN_ONLY) -> None:
+    """f1 and f2 shared with a group of Bob and an outsider, so a domain-only drive gives Bob a grant of his own."""
+    for person in (CAROL, BOSS):
+        ws.world.add_user(person, suspended=person == BOSS)
+    ws.world.add_group("team@example.com", [BOB, PARTNER])
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", BOSS: "organizer"}, restrictions)
+    for item in ("f1", "f2"):
+        ws.world.add_item(item, f"{item}.txt", parent="sd-1", perms=[
+            {"type": "group", "role": "reader", "emailAddress": "team@example.com"}])
+
+
+def _carol_for_bob(ws: Workspace) -> None:
+    ws.world.groups["team@example.com"]["members"][:] = [CAROL, PARTNER]
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["same instance", "another instance"])
+async def test_a_reindex_of_one_file_leaves_a_changed_group_to_the_next_run(ws: Workspace, fresh: bool) -> None:
+    _team_files(ws)
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f1") and BOB in ws.records.perm_emails("f2")
+
+    _carol_for_bob(ws)
+    old = await _another_instance(ws) if fresh else None
+    await ws.connector.reindex_records([ws.records.records["f1"]])
+    await ws.sync()
+
+    for item in ("f1", "f2"):
+        assert BOB not in ws.records.perm_emails(item) and CAROL in ws.records.perm_emails(item), item
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert drive_listings(ws, before) == 0, "the drive is listed again once"
+    if old:
+        await old.cleanup()
+
+
+async def test_a_reindex_notes_a_group_that_is_new_to_the_drive(ws: Workspace) -> None:
+    _team_files(ws)
+    for item in ("f1", "f2"):
+        ws.world.files[item].perms.clear()
+    await ws.sync()
+    old = await _another_instance(ws)
+    ws.world.share("f1", {"type": "group", "role": "reader", "emailAddress": "team@example.com"})
+    await ws.connector.reindex_records([ws.records.records["f1"]])
+    assert BOB in ws.records.perm_emails("f1")
+
+    _carol_for_bob(ws)
+    await ws.sync()
+
+    assert BOB not in ws.records.perm_emails("f1") and CAROL in ws.records.perm_emails("f1")
+    await old.cleanup()
+
+
+async def test_an_older_instance_that_reindexes_after_a_newer_ones_run_does_not_pass_for_it(ws: Workspace) -> None:
+    _team_files(ws)
+    await ws.sync()
+    _carol_for_bob(ws)
+    older = await _another_instance(ws)
+    await ws.sync()
+    assert BOB not in ws.records.perm_emails("f1")
+
+    ws.world.share("f1", reader(ALICE))  # a change, so the older one, which knows the group as it was, stores the list
+    await older.reindex_records([ws.records.records["f1"]])
+    await ws.sync()
+
+    assert BOB not in ws.records.perm_emails("f1") and CAROL in ws.records.perm_emails("f1")
+    await older.cleanup()
+
+
+@pytest.mark.parametrize("synced_member", [True, False])
+async def test_a_group_that_changes_after_a_drive_was_restricted_is_seen_whoever_belongs_to_the_drive(
+    ws: Workspace, synced_member: bool,
+) -> None:
+    _team_files(ws, None)
+    await ws.sync()
+    ws.world.drives["sd-1"]["restrictions"] = DOMAIN_ONLY
+    if not synced_member:  # nobody synced lists the drive again: its limits are applied to what is stored
+        del ws.world.drives["sd-1"]["members"][ALICE]
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f1") and PARTNER not in ws.records.perm_emails("f1")
+
+    _carol_for_bob(ws)
+    await ws.sync()
+
+    assert BOB not in ws.records.perm_emails("f1")
+
+
+def _questions(ws: Workspace, since: int) -> list[tuple[str, str]]:
+    """Who was asked whether they can still open which item."""
+    return [(r.identity, r.path.rpartition("/")[2]) for r in ws.http.requests[since:]
+            if r.path.startswith("/drive/v3/files/") and r.query.get("fields") == "id, trashed"]
+
+
+async def _nobody_synced_in_a_restricted_drive(ws: Workspace) -> None:
+    """The group is stored as grants of its people, and nobody synced lists the drive any more."""
+    _team_files(ws)
+    ws.records.active_users.append(User(id="u-carol", email=CAROL, is_active=True))
+    ws.world.groups["team@example.com"]["members"][:] = [BOB, CAROL, PARTNER]
+    await ws.sync()
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    await ws.sync()
+    for item in ("f1", "f2"):
+        assert {BOB, CAROL} <= ws.records.perm_emails(item) and PARTNER not in ws.records.perm_emails(item)
+
+
+async def test_each_change_of_a_group_stored_as_its_people_is_seen(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+
+    for gone, stays in ((BOB, CAROL), (CAROL, None)):
+        leave_group(ws, "team@example.com", gone)
+        before = len(ws.http.requests)
+        await ws.sync()
+        assert {who for who, _ in _questions(ws, before)} == {gone}, "who is still in the group is not asked"
+        for item in ("f1", "f2"):
+            assert gone not in ws.records.perm_emails(item)
+            assert stays is None or stays in ws.records.perm_emails(item)
+        before = len(ws.http.requests)
+        await ws.sync()
+        assert not _questions(ws, before), "asked once"
+
+
+async def test_a_person_who_leaves_a_group_within_the_group_is_asked(ws: Workspace) -> None:
+    _team_files(ws)
+    ws.records.active_users.append(User(id="u-carol", email=CAROL, is_active=True))
+    ws.world.add_group("inner@example.com", [BOB, CAROL])
+    ws.world.groups["team@example.com"]["members"][:] = ["inner@example.com", PARTNER]
+    await ws.sync()
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    await ws.sync()
+    assert {BOB, CAROL} <= ws.records.perm_emails("f1")
+
+    leave_group(ws, "inner@example.com", BOB)
+    await ws.sync()
+
+    assert BOB not in ws.records.perm_emails("f1") and CAROL in ws.records.perm_emails("f1")
+
+
+async def test_a_person_with_a_share_of_their_own_keeps_it_when_they_leave_the_group(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    ws.world.files["f1"].perms.append(reader(BOB))
+    leave_group(ws, "team@example.com", BOB)
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f1") and BOB not in ws.records.perm_emails("f2")
+
+
+async def test_a_person_who_gives_no_answer_is_asked_again(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    leave_group(ws, "team@example.com", BOB)
+    ws.http.fail("GET", "/drive/v3/files/f1", 500, "backendError")
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f1") and BOB not in ws.records.perm_emails("f2")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert BOB not in ws.records.perm_emails("f1") and CAROL in ws.records.perm_emails("f1")
+
+
+async def test_who_leaves_a_group_while_it_cannot_be_listed_is_asked_once_it_can(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    ws.http.fail("GET", "/admin/directory/v1/groups/team(@|%40)example.com/members", 403, "forbidden")
+    await ws.sync()
+    leave_group(ws, "team@example.com", BOB)
+    await ws.sync()
+    ws.http.clear_faults()
+    await ws.sync()
+    for item in ("f1", "f2"):
+        assert BOB not in ws.records.perm_emails(item) and CAROL in ws.records.perm_emails(item)
+
+
+@pytest.mark.parametrize("what", ["emptied", "deleted"])
+async def test_nobody_keeps_what_a_group_that_is_emptied_or_deleted_gave_them(ws: Workspace, what: str) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    if what == "emptied":
+        ws.world.groups["team@example.com"]["members"].clear()
+    else:
+        del ws.world.groups["team@example.com"]
+    for _ in range(2):
+        await ws.sync()
+    for item in ("f1", "f2"):
+        assert not {BOB, CAROL} & ws.records.perm_emails(item)
+
+
+async def test_who_leaves_a_group_whose_list_has_no_answer_for_one_run_is_asked_by_the_next(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    leave_group(ws, "team@example.com", BOB)
+    ws.http.fail("GET", "/admin/directory/v1/groups/team(@|%40)example.com/members", 500, "backendError")
+    await ws.sync()
+    ws.http.clear_faults()
+    await ws.sync()
+    for item in ("f1", "f2"):
+        assert BOB not in ws.records.perm_emails(item) and CAROL in ws.records.perm_emails(item)
+
+
+async def test_a_change_of_a_group_is_followed_in_a_drive_whose_synced_members_cannot_read_sharing(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    ws.world.drives["sd-1"]["members"][ALICE] = "reader"
+    await ws.sync()
+    leave_group(ws, "team@example.com", BOB)
+    await ws.sync()
+    for item in ("f1", "f2"):
+        assert BOB not in ws.records.perm_emails(item) and CAROL in ws.records.perm_emails(item)
+
+
+async def test_the_questions_of_a_drive_stop_at_a_rate_limit_and_go_on_there(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    leave_group(ws, "team@example.com", BOB)
+    ws.http.fail("GET", "/drive/v3/files/f[12]", 429, "rateLimitExceeded")
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert len({item for _, item in _questions(ws, before)}) == 1, "the first refusal ends the questions of this run"
+    ws.http.clear_faults()
+    await ws.sync()
+    for item in ("f1", "f2"):
+        assert BOB not in ws.records.perm_emails(item) and CAROL in ws.records.perm_emails(item)
+
+
+async def test_a_drive_whose_marks_an_earlier_version_lost_is_asked_about_once(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    stored = next(v for k, v in ws.sync_points.sync_points.items() if k.endswith("shared_drive_restrictions_sd-1"))
+    for field in [k for k in stored if k not in ("driveMembersOnly", "domainUsersOnly")]:
+        del stored[field]
+    for key in [k for k in ws.sync_points.sync_points if k.endswith("shared_drive_holder_round_sd-1")]:
+        del ws.sync_points.sync_points[key]
+    leave_group(ws, "team@example.com", BOB)
+
+    await ws.sync()
+    for item in ("f1", "f2"):
+        assert BOB not in ws.records.perm_emails(item) and CAROL in ws.records.perm_emails(item)
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert not _questions(ws, before)
+
+
+async def test_a_person_who_always_meets_a_rate_limit_does_not_hold_the_questions(ws: Workspace) -> None:
+    await _nobody_synced_in_a_restricted_drive(ws)
+    leave_group(ws, "team@example.com", BOB)
+    ws.http.fail("GET", "/drive/v3/files/f1", 429, "rateLimitExceeded")
+    for _ in range(4):
+        await ws.sync()
+    assert BOB in ws.records.perm_emails("f1") and BOB not in ws.records.perm_emails("f2")
+    assert not ws.sync_points.value("shared_drive_holder_round_sd-1")["asking_holders"], "the round is done"
+    ws.http.clear_faults()
+    await ws.sync()
+    assert BOB not in ws.records.perm_emails("f1") and CAROL in ws.records.perm_emails("f1")
+
+
+async def test_who_was_still_in_a_group_is_asked_when_the_limits_go_during_the_questions(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    await _nobody_synced_in_a_restricted_drive(ws)
+    monkeypatch.setattr(drive_permissions, "HOLDER_QUESTIONS_A_RUN", 1)
+    leave_group(ws, "team@example.com", BOB)
+    await ws.sync()
+    assert ws.sync_points.value("shared_drive_holder_round_sd-1")["sure_of"] == [CAROL]
+    ws.world.drives["sd-1"]["restrictions"] = {}
+    leave_group(ws, "team@example.com", CAROL)
+    for _ in range(5):
+        await ws.sync()
+    assert not any({BOB, CAROL} & ws.records.perm_emails(item) for item in ("f1", "f2"))
+
+
+@pytest.mark.parametrize("start", ["stays", "is deleted"])
+async def test_a_second_change_in_the_middle_of_the_questions_reaches_every_item(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, start: str,
+) -> None:
+    """Two questions a run. The item the second round began at may be gone before it comes by there again."""
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    await _nobody_synced_in_a_restricted_drive(ws)
+    for item in ("f3", "f4", "f5"):
+        ws.world.add_item(item, f"{item}.txt", parent="sd-1", perms=[
+            {"type": "group", "role": "reader", "emailAddress": "team@example.com"}])
+    ws.world.drives["sd-1"]["members"][ALICE] = "organizer"
+    await ws.sync()
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    for _ in range(2):
+        await ws.sync()
+    items = {"f1", "f2", "f3", "f4", "f5"}
+    assert all({BOB, CAROL} <= ws.records.perm_emails(item) for item in items)
+    monkeypatch.setattr(drive_permissions, "HOLDER_QUESTIONS_A_RUN", 2)
+    leave_group(ws, "team@example.com", BOB)
+    await ws.sync()
+    leave_group(ws, "team@example.com", CAROL)
+    await ws.sync()
+    first = ws.sync_points.value("shared_drive_holder_round_sd-1")["round_from"]
+    assert first
+    if start == "is deleted":
+        gone = next(item for item in items if ws.records.records[item].id == first)
+        items.remove(gone)
+        del ws.records.records[gone]
+    for _ in range(8):
+        await ws.sync()
+    assert not any({BOB, CAROL} & ws.records.perm_emails(item) for item in items)
+    assert not ws.sync_points.value("shared_drive_holder_round_sd-1")["asking_holders"]
+
+
+async def test_a_full_sync_does_not_begin_the_questions_of_a_large_drive_again(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three pages of one item, one page a run, and a full sync before the second: every item is asked about in three."""
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    await _nobody_synced_in_a_restricted_drive(ws)
+    ws.world.add_item("f3", "f3.txt", parent="sd-1", perms=[{"type": "group", "role": "reader", "emailAddress": "team@example.com"}])
+    ws.world.drives["sd-1"]["members"][ALICE] = "organizer"
+    await ws.sync()
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    for _ in range(2):
+        await ws.sync()
+    items = ("f1", "f2", "f3")
+    assert all({BOB, CAROL} <= ws.records.perm_emails(item) for item in items)
+
+    monkeypatch.setattr(drive_permissions, "FILTER_CLEANUP_PAGE_SIZE", 1)
+    monkeypatch.setattr(drive_permissions, "HOLDER_QUESTIONS_A_RUN", 1)
+    leave_group(ws, "team@example.com", BOB)
+    asked: list[str] = []
+    for full in (False, True, False):
+        before = len(ws.http.requests)
+        if full:
+            ws.sync_points.prepare_full_sync()
+            ws.records.begin_full_sync_run(CONNECTOR_ID)
+        await ws.sync()
+        ws.records.full_sync_seen = None
+        asked += dict.fromkeys(item for _, item in _questions(ws, before))
+    assert sorted(asked) == sorted(items), "each run asks about the next item"
+    assert not any(BOB in ws.records.perm_emails(item) for item in items)
+    assert all(CAROL in ws.records.perm_emails(item) for item in items)
+
+
+async def test_the_questions_of_a_large_drive_are_spread_over_runs_until_all_are_asked(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    await _nobody_synced_in_a_restricted_drive(ws)
+    monkeypatch.setattr(drive_permissions, "HOLDER_QUESTIONS_A_RUN", 1)
+    leave_group(ws, "team@example.com", BOB)
+    asked: list[tuple[str, str]] = []
+    for left in (1, 0):
+        before = len(ws.http.requests)
+        await ws.sync()
+        asked += _questions(ws, before)
+        assert sum(BOB in ws.records.perm_emails(item) for item in ("f1", "f2")) == left
+        if left:  # one more leaves before the first is done: both are asked about, on every item
+            leave_group(ws, "team@example.com", CAROL)
+            monkeypatch.setattr(drive_permissions, "HOLDER_QUESTIONS_A_RUN", 100)
+    assert not any({BOB, CAROL} & ws.records.perm_emails(item) for item in ("f1", "f2"))
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert not _questions(ws, before), "and then it is done"
+
+
+async def test_a_group_that_changes_in_every_run_does_not_keep_the_last_items_from_being_asked_about(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One item a run, and somebody else leaves before each: the questions go on where they stopped."""
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    more = [f"p{i}@example.com" for i in range(2)]
+    for email in more:
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    await _nobody_synced_in_a_restricted_drive(ws)
+    ws.world.groups["team@example.com"]["members"].extend(more)
+    ws.world.add_item("f3", "f3.txt", parent="sd-1", perms=[
+        {"type": "group", "role": "reader", "emailAddress": "team@example.com"}])
+    ws.world.drives["sd-1"]["members"][ALICE] = "organizer"
+    await ws.sync()
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    await ws.sync()
+    await ws.sync()
+    items = ("f1", "f2", "f3")
+    leavers = [BOB, *more]
+    assert all({CAROL, *leavers} <= ws.records.perm_emails(item) for item in items)
+
+    monkeypatch.setattr(drive_permissions, "HOLDER_QUESTIONS_A_RUN", 1)
+    asked: list[str] = []
+    for gone in leavers:
+        leave_group(ws, "team@example.com", gone)
+        before = len(ws.http.requests)
+        await ws.sync()
+        asked += dict.fromkeys(item for _, item in _questions(ws, before))
+    assert sorted(asked) == sorted(items), "each run asks about the next item"
+    assert not any(BOB in ws.records.perm_emails(item) for item in items), "the first to leave is gone from the last item too"
+
+    for _ in items:
+        await ws.sync()
+    assert not any(set(leavers) & ws.records.perm_emails(item) for item in items), "a whole round since the last change"
+    assert all(CAROL in ws.records.perm_emails(item) for item in items)
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert not _questions(ws, before), "and then it is done"
+
+
+async def test_limits_applied_to_only_some_of_the_stored_items_are_applied_again(ws: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    _team_files(ws)
+    ws.world.groups["team@example.com"]["members"][:] = [BOB]  # all of the domain: the group is stored whole
+    await ws.sync()
+    assert "team@example.com" in ws.records.perm_emails("f1") | {who for who, _, _ in ws.grants("f1")}
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    ws.world.groups["team@example.com"]["members"].append(PARTNER)
+    real, met = type(ws.connector)._drop_grants_the_drive_keeps_out, []
+
+    async def second_fails(self: object, record: FileRecord, drive_id: str) -> None:
+        if len(met) == 1:
+            raise RuntimeError("the store went away")
+        met.append(record.external_record_id)
+        await real(self, record, drive_id)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(type(ws.connector), "_drop_grants_the_drive_keeps_out", second_fails)
+        await ws.sync()
+    assert len(met) == 1 and ws.incomplete
+
+    met.clear()
+
+    async def seen(self: object, record: FileRecord, drive_id: str) -> None:
+        met.append(record.external_record_id)
+        await real(self, record, drive_id)
+
+    monkeypatch.setattr(type(ws.connector), "_drop_grants_the_drive_keeps_out", seen)
+    await ws.sync()
+    assert {"f1", "f2"} <= set(met), "the next run applies them to every item"
+    for item in ("f1", "f2"):
+        assert ws.grants(item) == {(BOB, "USER", "READ")}, "the group holds an outsider now, so only its other people stay"
+    met.clear()
+    await ws.sync()
+    assert not met, "and once"
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["same instance", "another instance"])
+async def test_a_reindex_of_a_folder_that_turned_limited_leaves_what_is_below_it_to_the_next_run(ws: Workspace, fresh: bool) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir")
+    await ws.sync()
+    _old_style_grant(ws, "f", BOB)
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    old = await _another_instance(ws) if fresh else None
+    await ws.connector.reindex_records([ws.records.records["dir"]])
+
+    await ws.sync()
+
+    assert not reaches(ws, BOB, "f"), "the limit cuts Bob out of everything below"
+    assert reaches(ws, ALICE, "f"), "a Manager keeps it"
+    if old:
+        await old.cleanup()
 
 
 async def test_members_only_a_non_member_who_joins_a_kept_group_gets_nothing(ws: Workspace) -> None:
