@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.connectors.sources.custom_source import watch, writer
+from tests.support.log_capture import assert_not_logged
 from tests.unit.connectors.sources.custom_source.test_cleanup import sweep
 from tests.unit.connectors.sources.custom_source.test_content import checked
 from tests.unit.connectors.sources.custom_source.test_router import (
@@ -39,7 +40,13 @@ ITEM = {**NOTE, "id": SECRETS[2], "title": SECRETS[1],
 def lines(caplog: pytest.LogCaptureFixture) -> Iterator[Callable[[], list[str]]]:
     watch.reset()
     caplog.set_level(logging.INFO, logger=watch.logger.name)
-    yield lambda: [r.getMessage() for r in caplog.records if r.name == watch.logger.name]
+
+    def written() -> list[str]:
+        records = [r for r in caplog.records if r.name == watch.logger.name]
+        assert_not_logged(records, *SECRETS)  # fields and tracebacks too, not only the message
+        return [r.getMessage() for r in records]
+
+    yield written
     watch.reset()
 
 

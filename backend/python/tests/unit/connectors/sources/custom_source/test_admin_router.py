@@ -5,6 +5,7 @@ The app has the real routes; the stores are fakes held to one organization and o
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -18,6 +19,7 @@ from app.connectors.sources.custom_source import admin_router, rules
 from app.connectors.sources.custom_source.model import SOURCE_TYPE, LedgerRow
 from app.core.org_context import for_org
 from app.services.janitor.node_call import NodeCallError
+from tests.support.log_capture import assert_not_logged, logged_line
 
 ORG, SOURCE = "org-1", "src-1"
 OTHER_ORG = "org-2"
@@ -556,9 +558,8 @@ def test_a_cursor_of_another_source_is_refused(world, held) -> None:
     assert (answer.status_code, code(answer)) == (400, "invalid_request")
 
 
-def test_confirming_says_what_happened_and_who_did_it_is_recorded(world, held, monkeypatch) -> None:
-    lines: list = []
-    monkeypatch.setattr(admin_router.logger, "info", lambda *args: lines.append(args[0] % args[1:]))
+def test_confirming_says_what_happened_and_who_did_it_is_recorded(world, held, caplog) -> None:
+    caplog.set_level(logging.INFO)
 
     done = world.call("POST", "/held-emails/confirm", {"email": "Ann@Acme.com", "seen": "s-ann"})
     nothing = world.call("POST", "/held-emails/confirm", {"email": "zed@acme.com", "seen": "s-ann"})
@@ -566,8 +567,9 @@ def test_confirming_says_what_happened_and_who_did_it_is_recorded(world, held, m
     assert done.json() == {"email": "Ann@Acme.com", "result": "applied"}
     assert nothing.json() == {"email": "zed@acme.com", "result": "unchanged"}
     assert held.confirmed == [(ORG, SOURCE, "ann@acme.com", "boss")]
-    assert lines[0] == f"custom_source.held_email_confirmed connector_id={SOURCE} org_id={ORG} user_id=boss result=applied"
-    assert not any("@" in line for line in lines)
+    line = logged_line(caplog.records, logging.INFO, "custom_source.held_email_confirmed", "result=applied")
+    assert line.getMessage() == f"custom_source.held_email_confirmed connector_id={SOURCE} org_id={ORG} user_id=boss result=applied"
+    assert_not_logged(caplog.records, "ann@acme.com", "zed@acme.com")
 
 
 @pytest.mark.parametrize("error", [NodeCallError("Node answered 503"), httpx.ConnectError("refused")], ids=["status", "down"])
