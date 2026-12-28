@@ -181,7 +181,7 @@ _has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _
 _mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count began bytes \
 count cp cpus derived distinct do_backup docker_ok elapsed every floor_mb found free from from_minor guessed have hex \
 hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need next ok poll rc \
-reply rerank restarts rocksdb since skip st started status target target_minor text timeout took total wait waited x y MONGO_CONVERT_WAIT_SECS"
+reply rerank restarts rocksdb since skip st started status target target_minor text timeout took total wait waited x y MONGO_CONVERT_WAIT_SECS deadline"
 
 # Exports the file's values. A line that cannot be taken stops the run, naming the line and the key and never the value;
 # "lenient" (for stopping and removing, which only need Compose to read the project) leaves such a line to Compose, and
@@ -7299,22 +7299,36 @@ repair_redis_aof() {
 
 # "db.collection count" per line. Authenticates only when the container carries
 # the root credentials (the compose service does; the throwaway probe does not).
-mongo_counts_js() {
+# MongoDB deletes expired documents by itself, during a conversion too, so the counts leave out what a TTL index could
+# delete before the deadline (milliseconds since the epoch, the same for the counts before and after): what is left must
+# all be there. An expiring collection's line ends in "ttl".
+mongo_counts_js() { # args: [deadline]
+  printf 'const deadline = %s;\n' "${1:-0}"
   cat <<'JS'
   const pass = process.env.MONGO_INITDB_ROOT_PASSWORD;
   if (pass) db.getSiblingDB("admin").auth(process.env.MONGO_INITDB_ROOT_USERNAME, pass);
   const lines = [];
-  // MongoDB deletes expired documents by itself, and a capped collection drops its oldest: a lower count there is no
-  // loss, so these are only listed.
-  const shrinks = (info, coll) => Boolean(info.options.capped) || info.options.expireAfterSeconds !== undefined
-    || coll.getIndexes().some((index) => index.expireAfterSeconds !== undefined);
+  // $lte on a date matches dates only, and any date of an array, as the TTL monitor reads them; a missing field never
+  // expires and is not matched. A deadline of 0 leaves nothing out.
+  const expiry = (field, seconds) => ({[field]: {$lte: new Date(Math.max(0, deadline - seconds * 1000))}});
+  const expiring = (info, coll) => {
+    const clauses = coll.getIndexes().filter((index) => index.expireAfterSeconds !== undefined).map((index) => {
+      const clause = expiry(Object.keys(index.key)[0], Number(index.expireAfterSeconds));
+      return index.partialFilterExpression ? {$and: [index.partialFilterExpression, clause]} : clause;
+    });
+    // A clustered collection expires by _id.
+    if (info.options.expireAfterSeconds !== undefined) clauses.push(expiry("_id", Number(info.options.expireAfterSeconds)));
+    return clauses;
+  };
   for (const info of db.adminCommand({listDatabases: 1, nameOnly: true}).databases) {
     if (info.name === "local" || info.name === "config") continue;
     const target = db.getSiblingDB(info.name);
     for (const coll of target.getCollectionInfos({type: "collection"})) {
       if (coll.name.startsWith("system.") && coll.name !== "system.users") continue;
       const data = target.getCollection(coll.name);
-      lines.push(info.name + "." + coll.name + " " + (shrinks(coll, data) ? "*" : data.countDocuments({})));
+      const clauses = expiring(coll, data);
+      lines.push(info.name + "." + coll.name + " " + data.countDocuments(clauses.length ? {$nor: clauses} : {})
+        + (clauses.length ? " ttl" : ""));
     }
   }
   print(lines.sort().join("\n"));
@@ -7401,6 +7415,7 @@ MONGO_CONVERT_WAIT_SECS=660
 wait_for_converted_mongo() {
   local began=$SECONDS next=30 id state health restarts
   while true; do
+    [[ -z "${_SIGNALLED:-}" ]] || return 1
     id="$(mongo_container_ids | sed -n 1p)"
     state=""; health=""; restarts=""
     [[ -z "$id" ]] || read -r state health restarts <<<"$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "$id" 2>/dev/null)" || true
@@ -7420,7 +7435,7 @@ wait_for_converted_mongo() {
 # No-op for a fresh install (no volume) and for a volume that is already a
 # replica-set member, so re-running the installer is safe.
 migrate_mongo_to_replset() {
-  local volume="${PROJECT_NAME}_mongodb_data" id image probe before after missing
+  local volume="${PROJECT_NAME}_mongodb_data" id image probe before after missing deadline names line unsure=""
   local backup="" do_backup=true reply
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   ! external_store_override mongodb || return 0
@@ -7475,7 +7490,9 @@ migrate_mongo_to_replset() {
     warn "Converting without a backup."
   fi
 
-  before="$(docker exec "$probe" mongosh --quiet --eval "$(mongo_counts_js)")" || {
+  # Far enough ahead for the wait and both counts.
+  deadline=$(( ($(date +%s) + MONGO_CONVERT_WAIT_SECS + 3600) * 1000 ))
+  before="$(docker exec "$probe" mongosh --quiet --eval "$(mongo_counts_js "$deadline")")" || {
     stop_mongo_probe
     die "Could not count MongoDB documents before converting. Nothing was changed."
   }
@@ -7485,22 +7502,41 @@ migrate_mongo_to_replset() {
   local started=0
   # From here MongoDB runs with this release's files: a failure or a cut must not put the earlier ones back.
   mark_started
+  _SIGNALLED=""
+  trap '_SIGNALLED=130' INT
+  trap '_SIGNALLED=143' TERM
   "${compose_cmd[@]}" up -d mongodb || started=$?
   (( started != 0 )) || wait_for_converted_mongo || started=1
+  trap - INT TERM
   stop_if_interrupted "$started"
   if (( started != 0 )); then
     "${compose_cmd[@]}" logs --tail 40 mongodb 2>&1 || true
     die "MongoDB did not become a writable replica-set primary. The data volume is unchanged apart from the replica-set config; the backup (if taken) is ${backup}."
   fi
-  after="$("${compose_cmd[@]}" exec -T mongodb mongosh --quiet --eval "$(mongo_counts_js)")" \
+  after="$("${compose_cmd[@]}" exec -T mongodb mongosh --quiet --eval "$(mongo_counts_js "$deadline")")" \
     || die "Could not count MongoDB documents after converting."
   missing="$(printf '%s\n' "$before" | grep -Fxv -f <(printf '%s\n' "$after") || true)"
+  # Past the deadline, what expires may be gone because it expired: an expiring collection that is still there cannot
+  # be judged, so it is named and not reported as a loss.
+  if [[ -n "$missing" ]] && (( $(date +%s) * 1000 >= deadline )); then
+    names="$(printf '%s\n' "$after" | sed -E 's/ [0-9]+( ttl)?$//')"
+    while IFS= read -r line; do
+      [[ "$line" == *" ttl" ]] && grep -Fxq -- "${line% * ttl}" <<<"$names" && unsure+="${line% ttl}"$'\n'
+    done <<<"$missing"
+    missing="$(while IFS= read -r line; do
+      [[ "$line" == *" ttl" ]] && grep -Fxq -- "${line% * ttl}" <<<"$names" || printf '%s\n' "$line"
+    done <<<"$missing")"
+  fi
+  if [[ -n "$unsure" ]]; then
+    warn "The count ran past the moment expiring documents were counted up to, so these collections could not be compared:"
+    printf '%s' "$unsure" >&2
+  fi
   if [[ -n "$missing" ]]; then
-    error "These collections differ after the conversion (db.collection count before; * not counted):"
+    error "These collections differ after the conversion (db.collection count before):"
     printf '%s\n' "$missing" >&2
     die "Stop here and restore ${backup:-from your own backup} before using PipesHub."
   fi
-  success "MongoDB converted to replica set rs0; $(printf '%s\n' "$before" | grep -c . || true) collections verified."
+  success "MongoDB converted to replica set rs0; $(( $(printf '%s\n' "$before" | grep -c . || true) - $(printf '%s' "$unsure" | grep -c . || true) )) collections verified."
 }
 
 # Qdrant converts its storage one minor release at a time and cannot open storage a newer release wrote: 1.17
@@ -8196,12 +8232,18 @@ mark_started() {
 # --quiet, first: Compose's output is thrown away, and what is said about a stopped start is not.
 compose_up() {
   local rc=0
+  # Docker's status does not always say it was interrupted (early on it answers with an error of its own), so the
+  # shell notes the signal itself.
+  _SIGNALLED=""
+  trap '_SIGNALLED=130' INT
+  trap '_SIGNALLED=143' TERM
   if [[ "${1:-}" == --quiet ]]; then
     shift
     _compose_start "$@" >/dev/null 2>&1 || rc=$?
   else
     _compose_start "$@" || rc=$?
   fi
+  trap - INT TERM
   stop_if_interrupted "$rc"
   return "$rc"
 }
@@ -8217,6 +8259,7 @@ _compose_start() {
   if [[ "${_PROGRESS[*]}" == *tty* ]]; then
     local rc=0
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" create ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@" || rc=$?
+    [[ -z "${_SIGNALLED:-}" ]] || return "$_SIGNALLED"
     case $rc in
       0) progress=(--progress plain) ;;
       130 | 143) return "$rc" ;;
@@ -8388,9 +8431,12 @@ report_unready_stores() {
       other=1
       error "${svc} keeps stopping (${how}): it is failing, not only slow. Fix what its log shows, then run again:"
       error "  ${compose} logs ${svc}"
+    elif [[ "$state" == created && "$code" != 0 ]]; then
+      # A container Docker could not start stays created, with the failure's exit code; one that only waits has 0.
+      other=1
+      error "Docker could not start ${svc} (exit code ${code}): the message above says why. Fix that, then run the same command again."
     elif [[ "$state" == created ]]; then
-      warn "${svc} was created but never started: something it waits for was not ready, or Docker could not start it"
-      warn "(the messages above say which). Fix that, then run the same command again."
+      warn "${svc} was created but never started: it was waiting for another service when the start ended."
     elif [[ "$state" == running && "$health" != none ]]; then
       # One still "starting" has not failed `up`: something else did.
       [[ "$health" != unhealthy ]] || slow=1
@@ -8476,7 +8522,8 @@ stop_watch() { # args: pid
   local tree="$1" found="$1" pid
   while [[ -n "${found// /}" ]]; do
     for pid in $found; do kill -STOP "$pid" 2>/dev/null || true; done
-    found="$(ps -A -o pid= -o ppid= 2>/dev/null \
+    # Slim images have no ps; Linux says the same in /proc.
+    found="$({ ps -A -o pid= -o ppid= 2>/dev/null || sed 's/^\([0-9]*\) .*) . \([0-9]*\) .*/\1 \2/' /proc/[0-9]*/stat 2>/dev/null; } \
       | awk -v tree=" $tree " 'index(tree, " " $2 " ") && !index(tree, " " $1 " ") { print $1 }' | tr '\n' ' ')" || found=""
     tree="$tree $found"
   done
@@ -8536,11 +8583,12 @@ compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --
 # message is emitted here so the prebuilt and build paths cannot drift apart.
 # A start that was stopped (Ctrl-C, or TERM) has not failed: nothing is repaired and nothing is started again.
 stop_if_interrupted() { # args: status of a start
-  case $1 in
+  local status="${_SIGNALLED:-$1}"
+  case $status in
     130 | 143)
       [[ -z "${RELEASED_NOTE:-}" ]] || warn "$RELEASED_NOTE"
       warn "Stopped. Run the same command again to carry on."
-      exit "$1" ;;
+      exit "$status" ;;
   esac
 }
 

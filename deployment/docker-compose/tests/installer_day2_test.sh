@@ -610,18 +610,23 @@ echo "== Ctrl-C during a start =="
 int="$TMP_ROOT/interrupt"; mkdir -p "$int/bin"
 cat >"$int/bin/docker" <<'FAKE'
 #!/usr/bin/env python3
-import os, signal, sys, time
+import os, signal, subprocess, sys, time
 verb = next(a for a in sys.argv[1:] if a in ("create", "up"))
 with open(os.environ["CALLS"], "a") as calls:
     calls.write(verb + "\n")
 if verb == os.environ["STOP_AT"]:
-    signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(int(os.environ.get("STOP_STATUS", "130"))))
+    time.sleep(1)
+    # ps, not pgrep: macOS leaves the caller's ancestors, the script itself among them, out of pgrep.
+    running = subprocess.run(["ps", "-A", "-o", "command="], capture_output=True, text=True).stdout.splitlines()
+    with open(os.environ["CALLS"] + ".shells", "w") as shells:
+        shells.write("%d\n" % running.count("bash " + os.environ["SCRIPT"]))
     print("WORKING", flush=True)
     time.sleep(60)
 FAKE
 chmod +x "$int/bin/docker"
 { printf 'set -euo pipefail\n'
-  for f in compose_up _compose_start compose_up_with_mongo_heal stop_if_interrupted with_store_watch watch_stores stop_watch; do fn_text "$f"; done
+  for f in compose_up _compose_start compose_up_with_mongo_heal stop_if_interrupted with_store_watch watch_stores stop_watch guard_watch; do fn_text "$f"; done
   printf '%s\n' 'mark_started() { :; }; report_waiting_stores() { :; }; compose_logs_tail() { :; }' \
     'warn() { echo "! $*"; }; error() { echo "x $*"; }; success() { :; }' \
     'apply_mongo_rseq_tunable() { echo REPAIR; return 1; }; repair_redis_aof() { echo REPAIR; return 1; }' \
@@ -630,7 +635,7 @@ chmod +x "$int/bin/docker"
 } >"$int/run.sh"
 ctrl_c() { # args: the step it is pressed in
   : >"$int/calls"
-  PATH="$int/bin:$PATH" CALLS="$int/calls" STOP_AT="$1" python3 -I - "$int/run.sh" <<'PTY'
+  PATH="$int/bin:$PATH" CALLS="$int/calls" SCRIPT="$int/run.sh" STOP_AT="$1" python3 -I - "$int/run.sh" <<'PTY'
 import os, pty, select, signal, sys, time
 pid, fd = pty.fork()
 if pid == 0:
@@ -661,6 +666,15 @@ for step in create up; do
   check_exact "and nothing is started after it (${step})" "$(tr '\n' ' ' <"$int/calls")" "$([[ $step == create ]] && echo 'create ' || echo 'create up ')"
   refute "no repair is tried (${step})" "$got" "REPAIR"
   refute "and the run does not go on (${step})" "$got" "WENT-ON"
+  got="$(STOP_STATUS=1 ctrl_c "$step")"
+  check "Ctrl-C in ${step} that Docker answers with another status still stops the run" "$got" "status=130"
+  check_exact "with nothing started after it (${step})" "$(tr '\n' ' ' <"$int/calls")" "$([[ $step == create ]] && echo 'create ' || echo 'create up ')"
+  refute "and no retry or repair (${step})" "$got" "REPAIR"
+  # The script itself, and during the start the watch and its guard: none of them outlives it.
+  check_exact "the watch and its guard run beside the start only (${step})" \
+    "$(cat "$int/calls.shells")" "$([[ $step == create ]] && echo 1 || echo 3)"
+  sleep 3
+  check_exact "and neither is left after Ctrl-C (${step})" "$(ps -A -o command= | grep -cxF "bash $int/run.sh" || true)" 0
 done
 
 echo "== A stopped start ends the installer, whichever step started it =="
@@ -696,6 +710,36 @@ quick="$TMP_ROOT/quick.sh"
 } >"$quick"
 check_exact "twenty quick starts: nothing on stderr" "$(bash "$quick" 2>&1)" ""
 
+echo "== The watch and what it runs are ended on a machine without ps =="
+if [[ -r /proc/self/stat ]]; then
+  nops="$TMP_ROOT/nops.sh"
+  { printf 'set -euo pipefail\n'; fn_text stop_watch
+    printf '%s\n' 'ps() { return 127; }' '( sleep 30 & echo $! >"$1"; wait ) &' 'tree=$!; sleep 1; stop_watch "$tree"; sleep 1' \
+      'kill -0 "$(cat "$1")" 2>/dev/null && echo left || echo gone'
+  } >"$nops"
+  check_exact "the command the watch was waiting for is gone too" "$(bash "$nops" "$TMP_ROOT/nops.pid" 2>/dev/null)" gone
+else
+  echo "  skip - no /proc here (macOS always has ps)"
+fi
+
+echo "== After a failed start, a store that only waited is told apart from one Docker could not start =="
+unready="$TMP_ROOT/unready.sh"
+{ printf 'set -euo pipefail\n'
+  for f in report_unready_stores start_failed_advice; do fn_text "$f"; done
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }; store_states() { printf "%s\n" "kafka-1 created none 0 ${KAFKA_CODE}" "zookeeper running unhealthy 0 0"; }' \
+    'warn() { echo "! $*"; }; error() { echo "x $*"; }; STORE_START_SECONDS=240; PROJECT_NAME=p' \
+    'report_unready_stores; start_failed_advice'
+} >"$unready"
+# Exit code 0: it waited. 128, as Docker records a published port that is taken: Docker could not start it.
+got="$(KAFKA_CODE=0 bash "$unready" 2>&1)"
+check "slow store and one waiting for it: run the same command again" "$(tail -1 <<<"$got")" "once they show healthy"
+check "the waiting one is said to have waited" "$got" "kafka-1 was created but never started: it was waiting"
+refute "not that Docker could not start it" "$got" "Docker could not start"
+got="$(KAFKA_CODE=128 bash "$unready" 2>&1)"
+check "slow store and one Docker could not start: fix the error" "$(tail -1 <<<"$got")" "Fix the error above"
+check "which is named as such, with the code" "$got" "Docker could not start kafka-1 (exit code 128)"
+refute "and not said to have waited" "$got" "it was waiting"
+
 echo "== A MongoDB conversion is given longer than other starts =="
 conv="$TMP_ROOT/convert"; mkdir -p "$conv"
 { printf 'set -euo pipefail\n'
@@ -706,22 +750,102 @@ conv="$TMP_ROOT/convert"; mkdir -p "$conv"
     'external_store_override() { return 1; }; volume_exists() { return 0; }; project_has_mongodb() { return 0; }' \
     'mongo_probe_name() { echo probe; }; start_mongo_probe() { return 0; }; stop_mongo_probe() { :; }' \
     'mongo_container_ids() { echo c1; }; sleep() { SECONDS=$((SECONDS + $1)); }; mark_started() { echo MARKED; }' \
+    "date() { if [[ \"\$1\" == +%s && -n \"\${DATE_JUMPS:-}\" && -e $conv/counted ]]; then echo \$(( \$(command date +%s) + 86400 )); else command date \"\$@\"; fi; }" \
     'docker() { case "$*" in' \
     '  "inspect -f {{join"*) echo mongod ;;' \
     '  "inspect -f {{.State.Status}}"*) if (( SECONDS < ${HEALTHY_AT:-0} )); then echo "${STATE:-running unhealthy 0}"; else echo "running healthy 0"; fi ;;' \
     '  *replset.countDocuments*) echo 0 ;;' \
     '  *mongodump*) echo dump ;;' \
-    '  "exec probe mongosh"*) printf "db.a 3\n" ;;' \
+    "  \"exec probe mongosh\"*) node $conv/mongosh.js \"\${!#}\" \"\${BEFORE:-$conv/base.json}\" ;;" \
     '  *"config --images"*) echo mongo:8 ;;' \
-    '  *" up -d mongodb") echo STARTING; return "${UP_RC:-0}" ;;' \
-    '  *"exec -T mongodb"*) printf "db.a 3\n" ;;' \
+    '  *" up -d mongodb") echo STARTING; [[ -z "${HOLD_UP:-}" ]] || python3 -I -c "$HOLD_UP"; return "${UP_RC:-0}" ;;' \
+    "  *\"exec -T mongodb\"*) : >$conv/counted; node $conv/mongosh.js \"\${!#}\" \"\${AFTER:-$conv/base.json}\" ;;" \
     '  esac; }' \
     'migrate_mongo_to_replset'
 } >"$conv/run.sh"
-converting() { rc=0; out="$(env "$@" bash "$conv/run.sh" 2>&1)" || rc=$?; }
+# mongosh's db over a JSON file of collections, matching as MongoDB's documentation says: $lte on a date matches a date,
+# or an array holding one, and never a missing field; a TTL index expires by the earliest date of an array.
+cat >"$conv/mongosh.js" <<'JS'
+const [, , script, file] = process.argv;
+const data = JSON.parse(require("fs").readFileSync(file, "utf8"));
+const at = (v) => v && typeof v === "object" && "ago" in v ? new Date(Date.now() - v.ago * 1000) : v;
+const match = (doc, q) => Object.entries(q).every(([k, want]) => {
+  if (k === "$nor") return !want.some((sub) => match(doc, sub));
+  if (k === "$and") return want.every((sub) => match(doc, sub));
+  const got = [].concat(doc[k] === undefined ? [] : doc[k]).map(at);
+  if (want && want.$lte instanceof Date) return got.some((v) => v instanceof Date && v <= want.$lte);
+  return got.includes(want);
+});
+const collection = (c) => ({
+  getIndexes: () => c.indexes || [],
+  countDocuments: (q = {}) => c.docs.filter((d) => match(d, q)).length,
+});
+const database = (name) => ({
+  auth() {},
+  getCollectionInfos: () => Object.keys(data).filter((n) => n.startsWith(name + "."))
+    .map((n) => ({name: n.slice(name.length + 1), options: data[n].options || {}})),
+  getCollection: (coll) => collection(data[name + "." + coll]),
+});
+const db = {
+  adminCommand: () => ({databases: [...new Set(Object.keys(data).map((n) => n.split(".")[0]))].map((name) => ({name}))}),
+  getSiblingDB: database,
+};
+new Function("db", "print", script)(db, (text) => console.log(text));
+JS
+# A state of the database: the base one, changed. Ages are in seconds; the outbox keeps published events 7 days.
+state() { # args: file python-statements-on-d
+  python3 -I -c '
+import json, sys
+day = 86400
+ttl = lambda field, seconds, **more: dict({"key": {field: 1}, "expireAfterSeconds": seconds}, **more)
+d = {
+    "app.users": {"docs": [{"n": 1}, {"n": 2}, {"n": 3}]},
+    "app.outboxevents": {
+        "indexes": [ttl("publishedAt", 7 * day, partialFilterExpression={"status": "published"})],
+        "docs": [{"status": "pending"}, {"status": "failed"},
+                 {"status": "published", "publishedAt": {"ago": day}},
+                 {"status": "published", "publishedAt": {"ago": 7 * day - 120}}]},
+    "app.sessions": {"indexes": [ttl("expiresAt", 0)], "docs": [{"expiresAt": {"ago": -30 * day}}, {"expiresAt": {"ago": -60}}]},
+    "app.seen": {"options": {"expireAfterSeconds": 3600}, "docs": [{"_id": {"ago": 0}}, {"_id": {"ago": 3500}}]},
+    "app.ring": {"options": {"capped": True}, "docs": [{"n": 1}, {"n": 2}]},
+}
+exec(sys.argv[2])
+json.dump(d, open(sys.argv[1], "w"))
+' "$conv/$1" "$2"
+}
+state base.json ""
+converting() { rm -f "$conv/counted"; rc=0; out="$(env "$@" bash "$conv/run.sh" 2>&1)" || rc=$?; }
+compared() { state after.json "$1"; converting AFTER="$conv/after.json"; }
+compared ""
+check_exact "nothing changed: verified" "$rc $(grep -c '5 collections verified' <<<"$out")" "0 1"
+compared 'del d["app.outboxevents"]["docs"][3]; del d["app.sessions"]["docs"][1]; del d["app.seen"]["docs"][1]'
+check_exact "documents that expired during the wait are no difference" "$rc" 0
+compared 'del d["app.outboxevents"]["docs"][0]'
+check_exact "a lost pending outbox event fails" "$rc $(grep -c '^app.outboxevents 3' <<<"$out")" "1 1"
+compared 'del d["app.outboxevents"]["docs"][2]'
+check_exact "a lost published event far from its expiry fails" "$rc" 1
+compared 'del d["app.sessions"]["docs"][0]'
+check_exact "so does a lost session with a month left" "$rc" 1
+compared 'del d["app.users"]["docs"][0]'
+check_exact "a lost document where nothing expires fails" "$rc" 1
+compared 'del d["app.ring"]["docs"][0]'
+check_exact "a lost document of a capped collection fails: nothing writes to it here" "$rc" 1
+compared 'del d["app.sessions"]'
+check_exact "a collection that is gone fails" "$rc $(grep -c '^app.sessions 1' <<<"$out")" "1 1"
+# The count ran past the moment the documents were counted up to: what expires may be gone by expiry.
+late() { state after.json "$1"; converting AFTER="$conv/after.json" DATE_JUMPS=1; }
+late 'del d["app.outboxevents"]["docs"][2]'
+check_exact "counted too late: an expiring collection is not reported as a loss" "$rc" 0
+check "but as one that could not be compared" "$out" "could not be compared"
+check "and it is not counted as verified" "$out" "4 collections verified"
+check "by name" "$out" "app.outboxevents"
+late 'del d["app.users"]["docs"][0]'
+check_exact "a collection without expiry is still compared" "$rc" 1
+late 'del d["app.outboxevents"]'
+check_exact "and an expiring one that is gone is still a loss" "$rc" 1
 converting HEALTHY_AT=500
 check_exact "healthy after 8 minutes: converted" "$rc" 0
-check "and the collections are compared" "$out" "1 collections verified"
+check "and the collections are compared" "$out" "5 collections verified"
 check "saying meanwhile how long it has waited" "$out" "Waiting for MongoDB"
 converting HEALTHY_AT=100000
 check "never healthy: the run fails once the time is up" "$rc:$out" "1:"
@@ -736,20 +860,38 @@ converting UP_RC=130
 check_exact "Ctrl-C while Compose starts it: status 130" "$rc" 130
 refute "and no failure is reported" "$out" "did not become"
 
-# The counting script itself, against a stand-in for mongosh's db.
-counts() { # args: documents in the collection with a TTL index
-  { printf '%s\n' "const n = $1;" 'const coll = (idx, c) => ({getIndexes: () => idx, countDocuments: () => c});' \
-      'const all = {plain: coll([{key: {_id: 1}}], 3), sessions: coll([{key: {_id: 1}}, {expireAfterSeconds: 0}], n), ring: coll([], n), clustered: coll([], n)};' \
-      'const infos = [{name: "plain", options: {}}, {name: "sessions", options: {}}, {name: "ring", options: {capped: true}}, {name: "clustered", options: {expireAfterSeconds: 60}}];' \
-      'const db = {adminCommand: () => ({databases: [{name: "app"}]}), getSiblingDB: () => ({auth() {}, getCollectionInfos: () => infos, getCollection: (x) => all[x]})};' \
-      'const process_ = process; const print = (t) => console.log(t);'
-    fn_text mongo_counts_js | sed '1,/<<.JS./d; /^JS$/,$d'
-  } >"$conv/counts.js"
-  MONGO_INITDB_ROOT_PASSWORD= node "$conv/counts.js"
-}
-check_exact "expiring and capped collections are listed without a count" "$(counts 7)" \
-  "$(printf 'app.clustered *\napp.plain 3\napp.ring *\napp.sessions *')"
-check_exact "so documents that expire during the wait are no difference" "$(counts 7)" "$(counts 0)"
+# ^C while `up` itself runs, answered as Docker does before its plugins are loaded: an error, and status 1.
+hold='import signal,sys,time
+signal.signal(signal.SIGINT, lambda *_: sys.exit(1))
+print("WORKING", flush=True)
+time.sleep(30)'
+got="$(HOLD_UP="$hold" python3 -I - "$conv/run.sh" <<'PY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen, began, sent = b"", time.time(), False
+while time.time() - began < 25:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+    if not sent and b"WORKING" in seen:
+        os.write(fd, b"\x03")
+        sent = True
+else:
+    os.killpg(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+print(seen.decode(errors="replace").replace("\r", ""))
+print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PY
+)"
+check "Ctrl-C as the conversion's start begins, answered with status 1: still 130" "$got" "status=130"
+refute "and no failed primary is reported" "$got" "did not become"
 
 # On a terminal, ^C reaches the installer while it sleeps between two questions.
 sed 's/sleep() { SECONDS=$((SECONDS + $1)); }; *//; s/sleep() { SECONDS=$((SECONDS + $1)); }/:/' "$conv/run.sh" >"$conv/tty.sh"

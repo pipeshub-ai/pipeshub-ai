@@ -94,6 +94,7 @@ die()     { error "$*"; exit 1; }
 mark_started() { :; }   # no upgrade wrapper to tell here
 BOLD="" RESET=""
 FLAG_YES=true
+RELEASED_NOTE=""
 PROJECT_NAME="$project"
 COMPOSE_FILE="${compose_dir}/docker-compose.yml"
 ENV_FILE="${work}/.env"
@@ -135,6 +136,14 @@ expect_eq "multi-document transaction commits" "$(mongo_eval '
 
 echo "== R2: standalone volume with data converts in place"
 "${standalone[@]}" up --detach --wait mongodb >/dev/null 2>&1 || { "${standalone[@]}" logs mongodb; exit 1; }
+# On a new volume the health check also answers the image's temporary first-run server, which has no users yet; the
+# server that stays is the container's first process.
+for _ in {1..90}; do
+  ! "${standalone[@]}" exec -T mongodb sh -c 'grep -qx mongod /proc/1/comm' >/dev/null 2>&1 \
+    || ! "${standalone[@]}" exec -T mongodb mongosh --quiet --username "$mongo_user" --password "$mongo_password" \
+      --authenticationDatabase admin --eval 'db.adminCommand({ping: 1})' >/dev/null 2>&1 || break
+  sleep 1
+done
 "${standalone[@]}" exec -T mongodb mongosh --quiet \
   --username "$mongo_user" --password "$mongo_password" --authenticationDatabase admin --eval '
   const es = db.getSiblingDB("es");
