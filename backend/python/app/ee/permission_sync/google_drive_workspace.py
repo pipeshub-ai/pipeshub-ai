@@ -2105,17 +2105,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                 elif moved_between_drives or folder_unknown:
                     # What it inherited where it was stored says nothing of where it is now.
                     file_record.inherit_permissions = False
-                elif item_drive_id:
+                else:
                     file_record.inherit_permissions = await self.data_entities_processor.inheritance_when_unreadable(
                         CollectionNames.RECORDS.value, existing_record.id if existing_record else None
-                    )
-                else:
-                    # A My Drive item inherits nothing (`item_inherits_parent`), so one stored as inheriting was in a
-                    # shared drive that is no longer listed.
-                    file_record.inherit_permissions = False
-                    moved_between_drives = await self.data_entities_processor.inheritance_when_unreadable(
-                        CollectionNames.RECORDS.value, existing_record.id if existing_record else None,
-                        raise_on_error=True, written_back=False,
                     )
                 if existing_record is not None:
                     if new_permissions:
@@ -2135,30 +2127,23 @@ class GoogleDriveWorkspacePermissionsMixin:
                         )
                     await self._drop_grants_the_drive_keeps_out(existing_record, item_drive_id)
                     stored_in_no_drive = existing_record.external_record_group_id is None
-                    if (moved_between_drives and not stored_in_no_drive) or (
+                    unasked = existing_record.id not in self._holders_checked
+                    # The grants stored are those of the drive it was in: only what Drive confirms now stays, whatever
+                    # was asked earlier in this run, while it was still there.
+                    changes_drive = (moved_between_drives and not stored_in_no_drive) or (
                         # A grantee stored it, in no drive: it joins this one now, or its folder is not known here.
-                        stored_in_no_drive
+                        stored_in_no_drive and unasked and file_id not in self._sharing_read
                         and (moved_between_drives or (item_drive_id and file_record.external_record_group_id == item_drive_id))
-                        and existing_record.id not in self._holders_checked and file_id not in self._sharing_read
-                    ):
-                        # The grants stored are those of the drive it was in: only what Drive confirms now stays,
-                        # whatever was asked earlier in this run, while it was still there. An answer that fails
-                        # raises, so the item stays as stored and is read again.
-                        await self._settle_stored_grants(existing_record, reader=user_email)
-                        if await self._settles_stored_grants():
-                            self.data_entities_processor.note_records_grants_read(self.connector_id, [existing_record.id])
-                        self._holders_checked.add(existing_record.id)
-                    elif (
-                        not item_drive_id
-                        and not owner_emails & await self._synced_user_emails()
-                        and existing_record.id not in self._holders_checked
+                    )
+                    if changes_drive or (
+                        not item_drive_id and not owner_emails & await self._synced_user_emails() and unasked
                     ):
                         # Nobody synced can read this item's sharing again (its owner is suspended or not synced),
                         # so the grants stored from an earlier read are never replaced: each is checked instead.
                         # A check that fails is listed and asked again on later runs; the item is still written,
                         # so one undecided answer does not hold the reader's feed.
                         try:
-                            if file_id not in self._sharing_read and await self._settles_stored_grants():
+                            if changes_drive or (file_id not in self._sharing_read and await self._settles_stored_grants()):
                                 await self._settle_stored_grants(existing_record, reader=user_email)
                                 self.data_entities_processor.note_records_grants_read(
                                     self.connector_id, [existing_record.id])
@@ -2167,6 +2152,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                                     existing_record, self._holder_sources, skip_email=user_email
                                 )
                         except Exception as e:
+                            if changes_drive:
+                                raise  # it stays where it was stored, and is read again
                             self.logger.warning(
                                 f"Could not check who can still open {existing_record.record_name} "
                                 f"({_failure_summary(e)}); it is checked again on later runs"
