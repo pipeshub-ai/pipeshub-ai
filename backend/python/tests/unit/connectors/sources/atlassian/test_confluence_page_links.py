@@ -298,7 +298,7 @@ class TestTheSyncSetsAPagesLinks:
     async def test_new_pages_are_read_together_and_get_the_issues_they_name(self) -> None:
         c = _mk_connector()
         ds = _ds_with_bodies({
-            "100001": _doc(_para(_jira_macro(key="PA-1"))),
+            "100001": _doc(_para(_text("see PA-1"))),
             "100002": _doc(_para({"type": "inlineCard", "attrs": {"url": ISSUE_URL}})),
         })
         items = [_sync_page_data_with_attachments([]), _sync_page_data_with_attachments([], item_id="100002")]
