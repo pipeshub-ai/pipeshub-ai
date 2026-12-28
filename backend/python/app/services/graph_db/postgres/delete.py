@@ -32,6 +32,7 @@ from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS, _remove_record
 from app.services.graph_db.postgres.records import _TYPE_COLLS
 from app.services.graph_db.postgres.trash import _sweep_edges
 from app.services.graph_db.taxonomy import (
+    RECORD_ACCESS_EDGE_COLLECTIONS,
     TAXONOMY_EDGE_COLLECTIONS,
 )
 from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
@@ -663,6 +664,30 @@ class DeleteMixin(PgBase):
     async def delete_edges_of_nodes(self, node_ids: list[str], edge_collections: list[str], *, transaction: str | None = None) -> tuple[int, list[str]]:
         """See :meth:`IGraphDBProvider.delete_edges_of_nodes`: all or none."""
         return await self._delete_all_edges_for_nodes(transaction or "", node_ids, edge_collections)
+
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str], *, transaction: str | None = None) -> int:
+        """See :meth:`IGraphDBProvider.delete_access_edges_of_missing_records`."""
+        org = current_org_id()
+        if not record_ids:
+            return 0
+        args = (org, record_ids, list(RECORD_ACCESS_EDGE_COLLECTIONS))
+
+        async def go(tx: Tx) -> int:
+            # The rows first, in a statement of its own: a writer that is making a record and its grants commits before this goes on, and
+            # the delete below then sees the record. In one statement the record would be looked for before that wait.
+            # The rows go in the order the record delete locks them in (``_remove_records``).
+            await tx.execute("""/* pipeshub:graph.lock_access_edges_of_missing_records */ SELECT 1 FROM graph.edges WHERE org_id = $1 AND coll = ANY($3::text[])
+                AND ((from_id = ANY($2::text[]) AND from_coll = 'records') OR (to_id = ANY($2::text[]) AND to_coll = 'records'))
+                ORDER BY coll, from_coll, from_id, to_coll, to_id, ekey FOR UPDATE""", *args)
+            # from_id/to_id = ANY(the ids) bounds each read to its index range; ``gone`` only narrows it.
+            return await tx.fetchval("""/* pipeshub:graph.delete_access_edges_of_missing_records */ WITH gone AS MATERIALIZED (
+                  SELECT k.id FROM unnest($2::text[]) k(id) WHERE NOT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = k.id)),
+                f AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.from_coll = 'records' AND e.from_id = ANY($2::text[])
+                  AND e.from_id IN (SELECT id FROM gone) RETURNING 1),
+                t AS (DELETE FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.to_coll = 'records' AND e.to_id = ANY($2::text[])
+                  AND e.to_id IN (SELECT id FROM gone) RETURNING 1)
+                SELECT (SELECT count(*) FROM f) + (SELECT count(*) FROM t)""", *args)
+        return await self._q(go, transaction, write=True)
 
     async def delete_dangling_edges(self, *, after: list[str] | None, limit: int, older_than_ms: int, dry_run: bool) -> dict[str, Any]:
         """See :meth:`IGraphDBProvider.delete_dangling_edges`: the bound org's partition (``graph.edges`` has no foreign key), one statement per page
