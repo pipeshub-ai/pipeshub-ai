@@ -94,6 +94,14 @@ def _reached_through(w: LinearWorld, external_id: str) -> str:
     return next(t.key for t in w.ws.teams if t.id == external_id)
 
 
+def _above(w: LinearWorld, external_id: str) -> tuple[str, str]:
+    """The key and the collection of what the record takes its access from."""
+    node = f"{CollectionNames.RECORDS.value}/{w.trash.row(external_id)['_key']}"
+    (edge,) = w.trash.graph.get_edges_from_node(node, CollectionNames.INHERIT_PERMISSIONS.value)
+    collection, _, key = edge["_to"].partition("/")
+    return key, collection
+
+
 async def _synced(w: LinearWorld) -> None:
     await w.sync()
     await w.sync()      # in a large workspace, the first check of all
@@ -401,6 +409,90 @@ async def test_the_parent_comes_back(world: LinearWorld) -> None:
 
     await world.full_sync()
     assert world.trash.inherits_from(low.id) == {middle.id}
+
+
+@pytest.fixture
+def two_teams(world: LinearWorld) -> tuple[Team, Team, Team]:
+    """Two private teams with nobody in common, and one the filter leaves out."""
+    ops, sec = (world.ws.team(key, visibility="private", members=[world.me]) for key in ("OPS", "SEC"))
+    outside = world.ws.team("OUT", members=[world.me])
+    _only(world, world.team, ops, sec)
+    return ops, sec, outside
+
+
+@pytest.mark.parametrize("away", ["in a team outside the sync", "outside the date window"])
+@pytest.mark.parametrize("first", ["OPS", "SEC", "ENG"])
+async def test_a_stub_lends_no_access_to_a_sub_issue_of_another_team(
+    world: LinearWorld, two_teams: tuple[Team, Team, Team], first: str, away: str,
+) -> None:
+    """A parent the sync does not cover stands here as a stub, filed under the team of the sub-issue stored first. That
+    team, or everybody when it is public, must not read the sub-issues of the others."""
+    teams = {t.key: t for t in (world.team, *two_teams)}
+    parent = _issue(world, teams["OPS" if away == "outside the date window" else "OUT"], "Parent")[0]
+    above = _issue(world, parent.team, "Above")[0]
+    parent.parent = above
+    if away == "outside the date window":
+        world.ws.tick(2 * DAY)
+        world.filters["created"] = {"operator": "is_after", "value": {"start": world.ws.now, "end": None}, "type": "datetime"}
+    parts = {key: _issue(world, teams[key], f"Part in {key}", parent=parent)[0]
+             for key in sorted(("OPS", "SEC", "ENG"), key=lambda k: k != first)}
+    # The one stored first is alone in the first sync; the others arrive with the next, or with a full one.
+    later = [p for key, p in parts.items() if key != first]
+    world.ws.issues = [i for i in world.ws.issues if i not in later]
+    await world.sync()
+    assert world.trash.row(parent.id)["externalGroupId"] == teams[first].id
+    world.ws.issues += later
+    now = world.ws.tick()
+    for part in later:
+        part.created_at = part.updated_at = now
+
+    for sync in (world.sync, world.sync, world.full_sync):
+        await sync()
+        for key, part in parts.items():
+            for external_id in (part.id, part.documents[0].id, part.attachments[0].id):
+                assert _reached_through(world, external_id) == key
+
+
+async def test_a_sub_issue_two_levels_under_a_stub(world: LinearWorld, two_teams: tuple[Team, Team, Team]) -> None:
+    """Its own parent is there in full, in the team the stub is filed under."""
+    ops, sec, outside = two_teams
+    top = _issue(world, outside, "Outside")[0]
+    middle = _issue(world, ops, "In OPS", parent=top)[0]
+    low = _issue(world, sec, "In SEC", parent=middle)[0]
+    for sync in (world.sync, world.sync, world.full_sync):
+        await sync()
+        assert (_reached_through(world, middle.id), _reached_through(world, low.id)) == ("OPS", "SEC")
+        assert _reached_through(world, low.documents[0].id) == "SEC"
+
+
+@pytest.mark.parametrize("wrong", ["the sub-issue", "the stub above it"])
+async def test_one_stored_under_a_stub_of_another_team_is_put_right(
+    world: LinearWorld, two_teams: tuple[Team, Team, Team], wrong: str,
+) -> None:
+    """As it was stored before: nothing changes in Linear, and the next check finds it."""
+    ops, sec, outside = two_teams
+    above, other = _issue(world, outside, "Above")[0], _issue(world, outside, "Other")[0]
+    parent = _issue(world, outside, "Parent", parent=above)[0]
+    first = _issue(world, ops, "In OPS", parent=parent)[0]
+    second = _issue(world, sec, "In SEC", parent=other)[0]
+    await world.sync()
+    assert _reached_through(world, first.id) == "OPS" and _reached_through(world, second.id) == "SEC"
+
+    child, stub = (first, other) if wrong == "the sub-issue" else (parent, other)
+    (child if child is not first else first).parent = other
+    row = world.trash.row(child.id)
+    row["externalParentId"] = stub.id
+    world.trash.graph.delete_edge(CollectionNames.INHERIT_PERMISSIONS.value, row["_key"], CollectionNames.RECORDS.value,
+                                  *_above(world, child.id))
+    world.trash.graph.add_edge(CollectionNames.INHERIT_PERMISSIONS.value, {
+        "_from": f"{CollectionNames.RECORDS.value}/{row['_key']}",
+        "_to": f"{CollectionNames.RECORDS.value}/{world.trash.row(stub.id)['_key']}"})
+    assert _reached_through(world, first.id) == "SEC", "OPS's issue, read by SEC"
+
+    for _ in range(2):
+        await world.sync()
+        assert _reached_through(world, first.id) == "OPS" and _reached_through(world, second.id) == "SEC"
+    assert not {"issues", "issue"} & set(world.ws.operations), "read again without a reason"
 
 
 async def test_a_stand_in_for_a_parent_stays(world: LinearWorld) -> None:

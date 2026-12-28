@@ -1729,7 +1729,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         full_sync_team_ids = full_sync_team_ids or set()
         visited: set[str] = set()
         frontier: list[Record] = []
-        for stub in await self.data_entities_processor.get_placeholder_records(self.connector_id):
+        stubs = await self.data_entities_processor.get_placeholder_records(self.connector_id)
+        filed_under = {s.external_record_id: s.external_record_group_id for s in stubs}
+        for stub in stubs:
             if (
                 stub.record_type != RecordType.TICKET
                 or stub.external_record_group_id not in synced_team_ids
@@ -1740,7 +1742,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             # so BELONGS_TO / parent edges wiped by full-sync edge deletion are restored.
             needs_backfill = stub.external_revision_id is None
             needs_edge_restore = stub.external_record_group_id in full_sync_team_ids
-            if not (needs_backfill or needs_edge_restore):
+            # Under a stub of another team its sub-issues are read by that team (see ``_parent_is_lost``).
+            misplaced = filed_under.get(stub.parent_external_record_id, stub.external_record_group_id) != stub.external_record_group_id
+            if not (needs_backfill or needs_edge_restore or misplaced):
                 continue
             visited.add(stub.external_record_id)
             frontier.append(stub)
@@ -1776,6 +1780,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         issue, stub, describe=self._may_describe_ancestor(issue, stub, synced_team_ids))
                     if record is not None:
                         total_backfilled += 1
+                        if await self._parent_is_lost(issue, record.external_record_group_id):
+                            record.parent_external_record_id = record.parent_record_type = None
                 if record is None:
                     record = stub
                 record.is_placeholder = True
@@ -2383,7 +2389,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             issue_data, team_id, existing_record
         )
 
-        if await self._parent_is_lost(issue_data):
+        if await self._parent_is_lost(issue_data, team_id):
             ticket_record.parent_external_record_id = ticket_record.parent_record_type = None
 
         await self._put_label_groups(ticket_record, issue_data)
@@ -2468,15 +2474,19 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         return records
 
-    async def _parent_is_lost(self, issue_data: dict[str, Any]) -> bool:
-        """Whether an issue's parent is in the trash here and stays there: it is in a team outside the sync, or the date
-        filters leave it out. An issue takes its access from its parent, so under this one nobody could read it."""
+    async def _parent_is_lost(self, issue_data: dict[str, Any], team_id: str) -> bool:
+        """Whether an issue of the team *team_id*, which takes its access from its parent, must not hang under it. Only
+        for a parent that is in a team outside the sync, or that the date filters leave out: it is in the trash here, and
+        nobody could read the issue; or it is a stub filed under the team of another of its sub-issues, and that team's
+        readers would."""
         parent = issue_data.get("parent") or {}
         if not parent.get("id") or (
                 (parent.get("team") or {}).get("id") in self._team_permissions and self._listed_in_date_scope(parent)):
             return False
-        return in_connector_trash(await self.data_entities_processor.get_record_by_external_id(
-            connector_id=self.connector_id, external_record_id=parent["id"]))
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=parent["id"])
+        return in_connector_trash(stored) or (
+            getattr(stored, "is_placeholder", False) is True and stored.external_record_group_id not in (None, team_id))
 
     async def _settle_children(
         self,

@@ -1144,6 +1144,45 @@ async def test_a_full_sync_alone_keeps_the_readers_of_a_sub_issue(env: _Env, lat
         assert {d["recordName"] for d in await env.records() if d["id"] in readable} == left
 
 
+@pytest.mark.parametrize("first", ["private", "public"])
+@pytest.mark.parametrize("away", ["in a team outside the sync", "outside the date window"])
+@pytest.mark.parametrize("second", ["from the start", "later", "moved under it"])
+async def test_a_parent_outside_the_sync_lends_no_access_to_another_team(
+    env: _Env, second: str, away: str, first: str,
+) -> None:
+    """It stands here as a stub, filed under the team of the sub-issue stored first. The sub-issue of another team is
+    read by its own team, not by that one."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    one = ws.team("ONE", visibility=first, members=[p["sync"], p["alice"]])
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["bob"]])
+    out = ws.team("OUT", members=[p["sync"]])
+    env.select_teams(one, sec)
+    inside = away != "in a team outside the sync"
+    above = ws.issue(sec if inside else out, "Above")
+    parent = ws.issue(one if inside else out, "Parent", parent=above)
+    if inside:
+        env.config["filters"]["sync"]["values"]["created"] = {
+            "operator": "is_after", "type": "datetime", "value": {"start": ws.tick(10 * 60_000), "end": None}}
+    ws.issue(one, "First", parent=parent, documents=[Document("Of the first", "d")])
+    if second != "later":
+        other = ws.issue(sec, "Second", parent=parent if second == "from the start" else None, documents=[Document("Of the second", "d")])
+    ws.tick(10 * 60_000)
+    await env.sync()
+    if second == "later":
+        other = ws.issue(sec, "Second", parent=parent, documents=[Document("Of the second", "d")])
+    if second == "moved under it":
+        ws.change(other, parent=parent)
+    ws.tick(10 * 60_000)
+
+    for sync in (env.sync, env.full_sync, env.sync):
+        await sync()
+        names = {d["id"]: d["recordName"] for d in await env.records()}
+        assert {names[i] for i in await env.readable(p["bob"].email)} >= {_name(other), "Of the second"}
+        assert not {names[i] for i in await env.readable(p["alice"].email)} & {_name(other), "Of the second"}
+        await env.assert_matches_linear()
+
+
 # ---------------------------------------------------------------------- back from the trash
 
 async def test_what_linear_restores_comes_back_for_its_readers_of_now(env: _Env) -> None:

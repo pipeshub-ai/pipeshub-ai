@@ -276,6 +276,9 @@ class SourceReconciler:
         # Linear's team filter also returns the issues of sub-teams, which may be outside the sync.
         self.unheld_issues = [n for issue_id, n in live.items() if issue_id not in held and team_of[issue_id] in scope]
         in_trash = {r.external_record_id for r in records if in_connector_trash(r)}
+        # A parent the sync does not cover stands here as a stub, filed under the team of the sub-issue that came first.
+        stub_teams = {r.external_record_id: r.external_record_group_id for r in records
+                      if getattr(r, "is_placeholder", False) is True and r.external_record_id not in in_trash}
         in_place: dict[str, Record] = {}
         removed = 0
         for record in stored:
@@ -286,7 +289,9 @@ class SourceReconciler:
                 removed += 1
             elif is_past_the_end(live[issue_id]):
                 self.past_the_end[issue_id] = record
-            elif team_id not in (None, record.external_record_group_id) or record.parent_external_record_id in in_trash:
+            elif team_id not in (None, record.external_record_group_id) or record.parent_external_record_id in in_trash \
+                    or stub_teams.get(record.parent_external_record_id, record.external_record_group_id) \
+                    != record.external_record_group_id:
                 self.misplaced.append(issue_id)
             else:
                 in_place[issue_id] = record
