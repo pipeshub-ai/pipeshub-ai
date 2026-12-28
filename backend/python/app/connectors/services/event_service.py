@@ -2175,6 +2175,7 @@ class EventService:
                     await record_pending_late_write_sweep(
                         config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
                     )
+                    await record_source_removal(config_service, org_id=org_id, connector_id=connector_id, connector=app)
                     await record_pending_storage_release(
                         config_service, org_id=org_id, connector_id=connector_id, **intent_fields(app, initiated_by),
                     )
@@ -2292,6 +2293,8 @@ class EventService:
                 config_service,
                 org_id=org_id, connector_id=connector_id, connector_name=connector_name,
             )
+            # Before the storage release, whose finisher removes the graph rows.
+            await record_source_removal(config_service, org_id=org_id, connector_id=connector_id, connector=current)
             await record_pending_storage_release(
                 config_service, org_id=org_id, connector_id=connector_id,
                 **intent_fields(current, payload.get("initiatedBy")),
@@ -2300,7 +2303,6 @@ class EventService:
             await record_pending_late_write_sweep(
                 config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
             )
-            await record_source_removal(config_service, org_id=org_id, connector_id=connector_id, connector=current)
             self.logger.info(
                 f"Storage release intent recorded | org={org_id} connector={connector_id}"
             )

@@ -414,6 +414,33 @@ class TestDeleteNotices:
 
 class TestSourceRemoval:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["delete", "owed"])
+    async def test_the_removal_is_recorded_before_the_storage_release(self, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+        """The finisher of the storage release removes the graph rows."""
+        recorded: list[str] = []
+
+        def note(name: str) -> AsyncMock:
+            async def record(*_args: object, **_kwargs: object) -> None:
+                recorded.append(name)
+
+            return AsyncMock(side_effect=record)
+
+        for name in ("record_source_removal", *INTENTS):
+            monkeypatch.setattr(f"{MODULE}.{name}", note(name))
+        monkeypatch.setattr(f"{MODULE}.read_pending_storage_release", AsyncMock(return_value=None))
+        monkeypatch.setattr(f"{MODULE}._OWED_DELETE_RETRY_SECONDS", (0.0,))
+        svc = _service({"success": True})
+        source = {"id": "c1", "orgId": "o1", "status": "DELETING", "type": "Custom Source"}
+        svc.graph_provider.get_document = AsyncMock(return_value=source)
+
+        if path == "delete":
+            assert await _delete(svc, None) is True
+        else:
+            await svc._record_owed_delete("customsource", "o1", "c1", None)
+
+        assert recorded.index("record_source_removal") < recorded.index("record_pending_storage_release"), recorded
+
+    @pytest.mark.asyncio
     async def test_the_removal_of_a_source_is_recorded_before_its_graph_is_deleted(self) -> None:
         svc = _service({"success": True})
         source = {"id": "c1", "orgId": "o1", "status": "DELETING", "type": "Custom Source"}
