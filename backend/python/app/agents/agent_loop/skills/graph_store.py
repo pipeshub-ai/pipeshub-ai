@@ -64,6 +64,8 @@ import uuid
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from cachetools import LRUCache
+
 from app.agent_loop_lib.commands.render import CommandArgument, parse_arguments
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import (
@@ -163,6 +165,14 @@ _WORDS_SHOWN = frozenset({
     "description", "category", "subcategory", "tags", "concepts", "related", "requires", "deprecatedReason",
     "commandArguments",
 })
+
+_FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
+# A frontmatter with none of these has no label and is no agent's: a key can be written with an escape, so that counts.
+_LABEL_WORDS = ("label", "agent_created", "\\")
+# A listed text's name and label by the digest of the text, which alone decides them; bounded by the sources kept.
+_labels_by_text: LRUCache[bytes, tuple[Any, dict | None]] = LRUCache(
+    maxsize=100_000, getsizeof=lambda found: 1 + len((found[1] or {}).get("sources") or ()),
+)
 
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
@@ -928,7 +938,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """Tells the run's ledger where a skill it reads came from, for the answer's label."""
         name = doc.get("name")
         if self._origins is not None and isinstance(name, str) and name:
-            self._origins.record(name, self._origin(doc), opens=self._opens(doc), label=self._stored_label(doc))
+            self._origins.record(name, self._origin(doc), opens=self._opens(doc), label=self._listed_label(doc))
 
     def _sees(self, doc: Mapping[str, Any]) -> bool:
         """Visible to the reader: theirs, shared with them, or a builtin (`SkillVisibility`). What the agent gives
@@ -1175,6 +1185,21 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             # Unparseable stored content cannot show it holds nothing a run wrote, whoever created the skill.
             return dict(UNKNOWN_LABEL)
         return content_label(stored.metadata)
+
+    def _listed_label(self, doc: Mapping[str, Any]) -> dict | None:
+        """`_stored_label` for the skills of every run's catalog: a text that can't carry a label is not parsed for it,
+        and any other only once."""
+        content = doc.get("content")
+        if not isinstance(content, str):
+            return self._stored_label(doc)
+        head = _FRONTMATTER.match(content)
+        if head is not None and not any(word in head[1] for word in _LABEL_WORDS):
+            return None
+        digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).digest()
+        if digest not in _labels_by_text:
+            _labels_by_text[digest] = (doc.get("name"), self._stored_label(doc))
+        name, label = _labels_by_text[digest]
+        return label if name == doc.get("name") else self._stored_label(doc)
 
     def _stamped_columns(self, doc: dict) -> dict[str, Any]:
         """A run's resource write changes no SKILL.md text, but its label and conversation go on the skill."""

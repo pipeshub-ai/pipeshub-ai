@@ -20,6 +20,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     MAX_RESOURCE_FILE_BYTES,
 )
 from app.agents.agent_loop.artifact_provenance import answer_sources_read
+from app.agents.agent_loop.skills import graph_store
 from app.agents.agent_loop.skills import provenance as provenance_module
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from app.agents.agent_loop.skills.graph_tracker import GraphUsageTracker
@@ -499,3 +500,28 @@ async def test_the_learning_counts_the_persons_own_skills_where_the_run_saw_its_
     label = RequestSkillProvenance(state)().label
     assert label is not None
     assert [s["recordId"] for s in label["sources"]] == ["rec-1"]
+
+
+async def test_a_listed_label_is_the_one_of_the_text_that_is_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = FakeGraphProvider()
+    await _seen_skill(graph, "a run's")
+
+    async def listed() -> list[str]:
+        origins = SkillOrigins()
+        _ = await GraphSkillStore(graph, ORG, "u1", origins=origins).list_skills()
+        [label] = origins.labels(NAME)
+        assert label is not None
+        return [s["recordId"] for s in label["sources"]]
+
+    assert (await listed(), await listed()) == (["rec-1"], ["rec-1"])
+    await _run_store(graph, _state("rec-2")).update_skill(NAME, BY_A_RUN)
+    assert await listed() == ["rec-1", "rec-2"]
+    await GraphSkillStore(graph, ORG, "u1").create_skill("by-hand", BY_HAND.replace(NAME, "by-hand"))
+    monkeypatch.setattr(graph_store, "parse_skill_md", _never)
+    origins = SkillOrigins()
+    _ = await GraphSkillStore(graph, ORG, "u1", origins=origins).list_skills()
+    assert origins.labels("by-hand") == [None]
+
+
+def _never(*_: object, **__: object) -> None:
+    raise AssertionError("parsed again")
