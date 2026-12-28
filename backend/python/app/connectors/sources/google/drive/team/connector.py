@@ -40,8 +40,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
     ReindexSuperseded,
     members_with_grants,
+    removals_refused_after_a_sync,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.data_store.graph_data_store import retry_on_deadlock
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
@@ -319,6 +321,28 @@ class _SyncWithdrawals:
 
 
 _withdrawals: ContextVar[_SyncWithdrawals | None] = ContextVar("drive_sync_withdrawals", default=None)
+
+
+@dataclass
+class _ItemNotes:
+    """What a sync, or a re-index, notes about the items it reads. Each has its own: a re-index can run beside a sync on
+    the same connector, and neither may take the other's list, or place, for its own."""
+
+    # Whether access was written when it began: it can stop being written in the middle.
+    access_written: bool = False
+    # Files whose sharing list it read and stored: their stored grants are that list, not to be settled by asking.
+    sharing_read: set[str] = field(default_factory=set)
+    # Files whose list it read and has not stored yet, with the shared drive they were in (None: a My Drive).
+    sharing_not_stored: dict[str, str | None] = field(default_factory=dict)
+    # The shared drive (None: a My Drive) a file was in when its sharing was read, or its holders were asked.
+    asked_in: dict[str, str | None] = field(default_factory=dict)
+    # Files nobody could read the list of, whose holders were asked instead, with the sync that had stored a list of theirs
+    # by then (`_list_stored_by_sync`).
+    holders_asked: dict[str, object | None] = field(default_factory=dict)
+
+
+# The notes of the re-index this runs in; a sync's are on the connector (`_notes`).
+_reindex_notes: ContextVar[_ItemNotes | None] = ContextVar("drive_reindex_notes", default=None)
 
 
 def _random_record_id() -> str:
@@ -647,9 +671,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
-        # Files whose sharing list someone read this run: their stored grants are that list, not to be settled by asking.
-        self._sharing_read: set[str] = set()
+        # The check a refused re-index owes per file, until the list has it (`_owe_check_of_refused_write`).
+        self._checks_to_list: dict[str, str] = {}
+        self._sync_notes = _ItemNotes()
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
+        self._holder_recheck_lock = asyncio.Lock()
+        # The checks owed for items that changed drives, as stored; None until the list is read in this run.
+        self._owed_after_move: set[str] | None = None
+        self._owed_at_start: frozenset[str] = frozenset()
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
@@ -981,7 +1010,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._run_started_at = get_epoch_timestamp_in_ms()
         self._refreshed_folders = set()
         self._holders_checked = set()
-        self._sharing_read = set()
+        self._sync_notes = _ItemNotes(access_written=not await self._copies_no_source_access())
+        self._owed_after_move = None
+        self._owed_at_start = await self._checks_owed_at_start()
         self._holder_sources = {}
         self._listed_to_end = set()
         self._places_owed = None
@@ -2718,7 +2749,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         w = _withdrawals.get()
         if w is None or not (w.deleted or w.lost or w.unsettled):
             if batch_records:
-                await self.data_entities_processor.on_new_records(batch_records)
+                await self._store_new_records(batch_records)
             return
         parents = {record.external_record_id: record.parent_external_record_id for record, _ in batch_records}
         stored: dict[str, Record | None] = {}
@@ -2751,7 +2782,34 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 continue
             kept.append((record, perms))
         if kept:
-            await self.data_entities_processor.on_new_records(kept)
+            await self._store_new_records(kept)
+
+    async def _store_new_records(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
+        saved = await self.data_entities_processor.on_new_records(records)
+        # One left out (rejected, or in the trash) is not stored.
+        await self._note_sharing_stored({record.external_record_id for record in saved or []})
+
+    @property
+    def _notes(self) -> _ItemNotes:
+        return _reindex_notes.get() or self._sync_notes
+
+    async def _note_sharing_stored(self, file_ids: set[str]) -> None:
+        """The one place a sharing list read in this run starts to count: one never stored, for any reason, does not.
+        A check still owed for the item leaves the list now, not at the end of the run: a later run would ask, and
+        drop the people the list names who can't be asked."""
+        read = {file_id for file_id in file_ids if file_id in self._notes.sharing_not_stored}
+        if read and await self._copies_no_source_access():
+            return  # the write left the stored grants as they are
+        for file_id in read:
+            self._notes.asked_in[file_id] = self._notes.sharing_not_stored.pop(file_id)
+            self._notes.sharing_read.add(file_id)
+        try:
+            if read and (settled := await self._checks_owed_after_move(read)):
+                await self._change_owed_checks(answered=settled)
+        except ReindexSuperseded:
+            raise
+        except Exception as e:
+            self.logger.warning(f"The checks owed for {len(read)} item(s) stay listed ({type(e).__name__})")
 
     async def _another_can_open_unstored(self, record: Record, perms: list, reporter: str) -> bool | None:
         """Whether someone other than the reporter can still open the file of a new record the sync's own removal
@@ -3802,7 +3860,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """The folders waiting for their descendants to be settled: whether their members' own grants were taken
         off yet ("stripped"), the last descendant read since ("after"), and the descendants whose read failed, read
         again first ("retry")."""
-        stored = await self.drive_delta_sync_point.read_sync_point(LIMITED_SUBTREES_SYNC_POINT_KEY) or {}
+        return self._limited_pending_in(await self.drive_delta_sync_point.read_sync_point(LIMITED_SUBTREES_SYNC_POINT_KEY) or {})
+
+    @staticmethod
+    def _limited_pending_in(stored: dict[str, object]) -> dict[tuple[str, str], dict[str, object]]:
         raw = stored.get("pending") or "[]"
         try:
             entries = json.loads(raw) if isinstance(raw, str) else raw
@@ -3816,9 +3877,26 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             for entry in entries or [] if isinstance(entry, dict) and entry.get("drive") and entry.get("folder")
         }
 
-    async def _save_limited_pending(self, entries: list[dict[str, object]]) -> None:
-        await self.drive_delta_sync_point.update_sync_point(
-            LIMITED_SUBTREES_SYNC_POINT_KEY, {"pending": json.dumps(entries, sort_keys=True)}
+    async def _save_limited_pending(
+        self, entries: list[dict[str, object]], *, read: dict[tuple[str, str], dict[str, object]] | None = None
+    ) -> None:
+        """Store what is left of the folders ``read``. One listed since, by another process too, stays as listed."""
+        def left(stored: dict[tuple[str, str], dict[str, object]]) -> list[dict[str, object]]:
+            since = {key: state for key, state in stored.items() if read is not None and read.get(key) != state}
+            return [e for e in entries if (e["drive"], e["folder"]) not in since] + [
+                {"drive": d, "folder": f, **state} for (d, f), state in since.items()]
+        await self._rewrite_limited_pending(left)
+
+    @retry_on_deadlock()
+    async def _rewrite_limited_pending(
+        self, change: Callable[[dict[tuple[str, str], dict[str, object]]], list[dict[str, object]]]
+    ) -> None:
+        """Every write of the list, on what it holds now. Not refused to a re-index after a sync: a folder listed once too
+        often is only checked again, and once the folder inherits nothing no later sync would list it."""
+        await self.drive_delta_sync_point.rewrite_sync_point(
+            LIMITED_SUBTREES_SYNC_POINT_KEY,
+            lambda stored: {"pending": json.dumps(
+                sorted(change(self._limited_pending_in(stored)), key=lambda e: (e["drive"], e["folder"])), sort_keys=True)},
         )
 
     async def _is_drive_member(self, drive_id: str, email: str) -> bool:
@@ -4761,6 +4839,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 file_id, metadata, file_record, existing_record, user_email, drive_data_source, owner_emails,
                 folder_unknown=folder_unknown, told_its_folder=told_its_folder,
             )
+            if (
+                existing_record is not None and self._notes.access_written and await self._copies_no_source_access()
+                and (joins_its_drive or await self._moved_between_drives(metadata, existing_record))
+            ):
+                # Its new place is stored, its new access may not be: the place alone would make the move look settled.
+                await self._park_holder_recheck(file_id, None, changed_drive=True)
             is_updated = is_updated or access_updated
             metadata_changed = metadata_changed or access_metadata_changed
 
@@ -4815,7 +4899,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
 
         except ReindexSuperseded:
-            # Not a file that could not be read: the record must not be counted failed.
+            # Not a file that could not be read: the record must not be counted failed, and its own shares stay.
+            await self._stop_inheriting_of_unreadable_limited_item(metadata, shares_too=False)
             raise
         except Exception as ex:
             log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
@@ -4827,7 +4912,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 raise _ItemReadFailed(str(metadata.get('id', 'unknown'))) from ex
             return None
 
-    async def _stop_inheriting_of_unreadable_limited_item(self, metadata: dict) -> None:
+    async def _stop_inheriting_of_unreadable_limited_item(self, metadata: dict, *, shares_too: bool = True) -> None:
         """An item that is limited-access, whose permissions could not be read, inherits nothing: that is known from
         its own metadata, not from the unreadable list. What a folder above it shares (a discoverable share's audience
         included) must stop reaching it now. Its own stored grants stay, and the next successful read rewrites
@@ -4840,6 +4925,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         file_id = metadata.get("id")
         if not (file_id and metadata.get("inheritedPermissionsDisabled")):
             return
+        applied = removals_refused_after_a_sync.set(False)
         try:
             existing = await self.data_entities_processor.get_record_by_external_id(
                 connector_id=self.connector_id, external_record_id=file_id
@@ -4847,6 +4933,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if existing is None:
                 return
             await self.data_entities_processor.stop_inheriting_permissions(existing.id, self.connector_id)
+            if not shares_too:
+                return
             try:
                 parent = existing.parent_external_record_id and await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=existing.parent_external_record_id
@@ -4861,6 +4949,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 await self.data_entities_processor.delete_group_permission_from_record(existing.id, group_id, self.connector_id)
         except Exception as e:
             log_skipped_part(self.logger, e, f"Could not stop the inheritance of unreadable limited item {file_id}: {e}")
+        finally:
+            removals_refused_after_a_sync.reset(applied)
 
     async def _process_drive_items_generator(
         self,
@@ -4957,6 +5047,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         record_update.record,
                         record_update.new_permissions
                     )
+                    await self._note_sharing_stored({record_update.external_record_id})
 
                 if record_update.content_changed:
                     self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
@@ -5167,7 +5258,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if backfills:
                 # Creates/updates the ancestors and, via _handle_parent_record, materializes
                 # the next level's parent stubs so we can pick them up below.
-                await self.data_entities_processor.on_new_records(backfills)
+                await self._store_new_records(backfills)
 
             next_frontier = await settle_ancestor_level(
                 self.data_entities_processor, self.connector_id, frontier,
@@ -6193,12 +6284,28 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 # Its members lost their own grants below it, and no feed reports those files again.
                 if drive_id not in reopened:
                     reopened.append(drive_id)
-            await self.drive_delta_sync_point.update_sync_point(
-                FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY,
-                {"known": json.dumps(sorted(known)), "folders": json.dumps(sorted(pending)),
-                 "reopened": json.dumps(sorted(reopened))},
-            )
+            try:
+                await self.drive_delta_sync_point.update_sync_point(
+                    FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY,
+                    {"known": json.dumps(sorted(known)), "folders": json.dumps(sorted(pending)),
+                     "reopened": json.dumps(sorted(reopened))},
+                    unless_synced=True,
+                )
+            except ReindexSuperseded:
+                # What a re-index read before a sync does not say that it is limited now, so it is not kept as known;
+                # only its check is left, and a check too many takes nothing Google still gives.
+                if limited:
+                    await self._add_foreign_limited_check(item)
+                raise
             return limited
+
+    @retry_on_deadlock()
+    async def _add_foreign_limited_check(self, item: list[str]) -> None:
+        await self.drive_delta_sync_point.rewrite_sync_point(
+            FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY,
+            lambda stored: {"folders": json.dumps(sorted([
+                *(f for f in json.loads(stored.get("folders") or "[]") if f != item), item]))},
+        )
 
     async def _read_reopened_drives_again(self) -> None:
         """Once a run, after every user's pass: the members of a foreign drive one of whose limited folders was opened
@@ -7699,9 +7806,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
+        notes, refused = _reindex_notes.set(_ItemNotes()), removals_refused_after_a_sync.set(True)
+        superseded: ReindexSuperseded | None = None
         try:
+            self._notes.access_written = not await self._copies_no_source_access()
             # Folder sharing, and where a file is, may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
+            self._owed_after_move = None
             self._grant_emails_this_run = {}
             self._manager_parents = {}
             self._not_asked_for_folders = set()
@@ -7739,11 +7850,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             non_updated_records.append(record)
                     except _ItemReadFailed:
                         unreadable.append(record)
-                    except ReindexSuperseded:
-                        raise
+                    except ReindexSuperseded as e:
+                        # The others are still read: one that turned limited stops inheriting all the same.
+                        superseded = superseded or e
+                        await self._owe_check_of_refused_write(record.external_record_id)
                     except Exception as e:
                         log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                         continue
+                if superseded:
+                    raise superseded
 
                 if unreadable:
                     # Skipped, not processed: the caller marked them NOT_STARTED for this run. FAILED is what a
@@ -7755,16 +7870,21 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                 # Update DB only for records that changed at source
                 if updated_records:
-                    await self.data_entities_processor.on_new_records(updated_records)
+                    await self._store_new_records(updated_records)
                     self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
                 self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
             raise
+        finally:
+            _reindex_notes.reset(notes)
+            removals_refused_after_a_sync.reset(refused)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record
