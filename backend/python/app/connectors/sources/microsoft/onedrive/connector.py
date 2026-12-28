@@ -1687,13 +1687,14 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
     async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> bool:
         """Remove the drive's records a listing of the whole drive left out and Graph answers 404 for.
         False when one of them is still to be settled (Graph could not answer for it just now, or it could not be removed):
-        no later delta reports that deletion. A store that does not answer raises."""
+        no later delta reports that deletion. A store that does not answer, or times out on every one of several, raises."""
         drive_id = await self._user_drive_id(user_id)
         if drive_id is None:
             # The new link is not saved, so the next run looks for them.
             raise DrivePageIncompleteError("what the drive no longer has could not be looked for: its id is not known")
 
         settled = True
+        failed: list[Exception] = []
 
         async def probe(item_id: str) -> Unlisted:
             nonlocal settled
@@ -1713,12 +1714,15 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             if classify_error(error) == "unavailable":
                 raise error
             settled = False
+            failed.append(error)
             log_skipped_part(self.logger, error, f"❌ Item {record.external_record_id} could not be removed")
             self._keep_stored_record(record.id)
 
-        await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
+        removed = await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
             drive_id, listed, probe, on_failure=not_removed
         )
+        if len(failed) > 1 and not removed and all(self._may_pass(e) and not is_write_conflict(e) for e in failed):
+            raise DrivePageIncompleteError("what the drive no longer has could not be removed: the store times out") from failed[0]
         return settled
 
     async def _user_drive_id(self, user_id: str) -> str | None:

@@ -1193,18 +1193,21 @@ class TestDriveDeltaSync:
         await connector.run_sync()
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
 
+    @pytest.mark.parametrize("error", [ConnectionRefusedError("down"), TimeoutError("timed out")])
     async def test_a_store_that_is_down_while_gone_files_are_removed_holds_the_drive(
-        self, cloud, tenant, db, checkpoints, monkeypatch
+        self, cloud, tenant, db, checkpoints, monkeypatch, error
     ) -> None:
-        _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D2"))
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f3", graph_error(404, "itemNotFound"))
         with monkeypatch.context() as down:
             down.setattr(connector.data_entities_processor, "on_record_deleted",
-                         AsyncMock(side_effect=ConnectionRefusedError("down")))
+                         AsyncMock(side_effect=error))
             for _ in range(6):
                 await connector.run_sync()
             assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
         await connector.run_sync()
-        assert sorted(db.records) == ["f1", "f3", "f4"]
+        assert sorted(db.records) == ["f1"]
 
     @pytest.mark.parametrize("answer", ["still there", "no answer"])
     async def test_a_fresh_start_keeps_an_unlisted_file_graph_does_not_say_is_gone(self, cloud, tenant, db, checkpoints, answer) -> None:
