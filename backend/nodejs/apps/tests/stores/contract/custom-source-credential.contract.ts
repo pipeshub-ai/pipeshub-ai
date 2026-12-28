@@ -234,6 +234,8 @@ export function describeSourceCredentials(world: SourceWorld): void {
 
     it('ends the client with its account, so making the account again by hand does not revive the key', async () => {
       const first = await newKey();
+      // A second key, so that one client was already revoked when the account goes.
+      await newKey();
       await deleteAccount(first.account);
       expect(await world.inOrg(org, () => getOAuthAppRepository().listClientIdsActingAs(first.account))).to.deep.equal([]);
 

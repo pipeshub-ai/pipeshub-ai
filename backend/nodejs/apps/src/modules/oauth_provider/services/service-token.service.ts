@@ -465,6 +465,8 @@ export class ServiceTokenService {
         );
       }
     }
+    // Push clients revoked or replaced earlier forget the account too.
+    await getOAuthAppRepository().detachIngestClients(orgId, serviceAccountId);
 
     // Tokens this account obtained to act as other people. They are stored
     // against the person they speak as, not against this account, so the

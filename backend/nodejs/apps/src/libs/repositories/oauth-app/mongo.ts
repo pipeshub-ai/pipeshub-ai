@@ -375,6 +375,18 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     );
   }
 
+  async detachIngestClients(orgId: string, userId: string): Promise<void> {
+    await OAuthApp.updateMany(
+      {
+        orgId: oid(orgId),
+        tokenIdentityUserId: oid(userId),
+        clientId: new RegExp(`^${INGEST_APP_CLIENT_ID_PREFIX}`),
+        isDeleted: true,
+      },
+      { $unset: { tokenIdentityUserId: 1 as const } },
+    );
+  }
+
   async listClientIdsActingAs(userId: string): Promise<string[]> {
     const apps = await OAuthApp.find({
       tokenIdentityUserId: userId,

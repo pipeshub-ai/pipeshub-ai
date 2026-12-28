@@ -613,6 +613,34 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       ]);
     });
 
+    it('detachIngestClients makes only the removed push clients of that org and account forget it', async () => {
+      const org = fx.newId();
+      const elsewhere = fx.newId();
+      const me = fx.newId();
+      const account = fx.newId();
+      const make = async (in_: string, over: Parameters<typeof mk>[2]) =>
+        repo.create({ ...push(in_, me), ...over });
+      const removed = await make(org, { tokenIdentityUserId: account });
+      const live = await make(org, { tokenIdentityUserId: account });
+      const anothers = await make(org, {});
+      const theirs = await make(elsewhere, { tokenIdentityUserId: account });
+      const ordinary = await repo.create(mk(org, me, { tokenIdentityUserId: account }));
+      await repo.softDeleteIngestClient(org, removed.clientId, me);
+      await repo.softDeleteIngestClient(org, anothers.clientId, me);
+      await repo.softDeleteIngestClient(elsewhere, theirs.clientId, me);
+      await repo.updateOwned(org, me, ordinary._id, { isDeleted: true });
+
+      await repo.detachIngestClients(org, account);
+
+      const actsAs = async (clientId: string) =>
+        (await repo.findByClientId(clientId))?.tokenIdentityUserId ?? null;
+      expect(await actsAs(removed.clientId)).to.equal(null);
+      expect(await actsAs(live.clientId)).to.equal(account);
+      expect(await actsAs(anothers.clientId)).to.equal(anothers.tokenIdentityUserId);
+      expect(await actsAs(theirs.clientId)).to.equal(account);
+      expect(await actsAs(ordinary.clientId)).to.equal(account);
+    });
+
     it('softDeleteIngestClient touches no other kind of client', async () => {
       const org = fx.newId();
       const me = fx.newId();

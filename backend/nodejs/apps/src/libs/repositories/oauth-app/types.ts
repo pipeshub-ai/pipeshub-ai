@@ -252,6 +252,8 @@ export interface OAuthAppRepository {
     deletedBy: string | null,
     options?: { detach?: boolean },
   ): Promise<void>;
+  /** Forgets the account on the org's removed push clients that acted as it; live ones are left as they are. */
+  detachIngestClients(orgId: string, userId: string): Promise<void>;
   /** Client ids of live apps whose tokens act as the given user (a service account). */
   listClientIdsActingAs(userId: string): Promise<string[]>;
   /**
