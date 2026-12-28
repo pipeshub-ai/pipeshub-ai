@@ -53,6 +53,7 @@ from app.modules.transformers.blob_storage import (
 from app.modules.transformers.stored_write import write_id
 from app.modules.transformers.transformer import TransformContext
 from harness_core.testing.virtual_time import run_on_virtual_time
+from tests.support.platform_event_capture import replace_event_listener
 from tests.unit.modules.artifacts.fake_storage import FakeStorage
 
 if TYPE_CHECKING:
@@ -144,15 +145,15 @@ async def storage() -> AsyncIterator[FakeStorage]:
 @pytest.fixture
 def outcomes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     seen: list[str] = []
-    monkeypatch.setattr(backend_module, "record_artifact_read", seen.append)
+    replace_event_listener(monkeypatch, "record.artifact.read", seen.append, "outcome")
     return seen
 
 
 @pytest.fixture
 def shadow_outcomes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
     seen: list[tuple[str, str | None]] = []
-    monkeypatch.setattr(
-        reader_module, "record_artifact_shadow_read", lambda outcome, reason=None: seen.append((outcome, reason)),
+    replace_event_listener(
+        monkeypatch, "record.artifact.shadow_read", lambda outcome, reason=None: seen.append((outcome, reason)), "outcome", "reason",
     )
     return seen
 
@@ -842,6 +843,16 @@ class TestModes:
 
         assert await record_artifact_reader(_blob(flags)).read_record(VRID, ORG) == {"ok": True}
         assert type(picked[0]) is expected
+        assert type(await record_artifact_reader(_blob(flags)).for_batch()) is expected
+
+    async def test_a_batch_reads_the_flags_once(self) -> None:
+        blob = _blob({})
+        blob.get_record_from_storage = AsyncMock(return_value=STORED)
+
+        reader = await record_artifact_reader(blob).for_batch()
+
+        assert [await reader.read_record(vrid, ORG, head_only=True) for vrid in ("vr-1", "vr-2")] == [STORED, STORED]
+        assert blob.config_service.get_config.await_count == 1
 
     async def test_lookups_never_change_with_the_mode(self) -> None:
         blob = _blob({"ENABLE_ARTIFACT_READ": True})

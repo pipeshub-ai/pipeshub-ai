@@ -6,12 +6,17 @@ import {
   getFrontendBaseUrl,
   removeContinuousDuplicateMarkdownLinks,
   resolveSlackArtifactLink,
+  slackArtifactLink,
   splitSlackBlocksByLimit,
 } from '../helpers';
-import { rewriteCitationsForSlack, stripFragmentDirective } from './citations';
+import {
+  isChatCitation,
+  rewriteCitationsForSlack,
+  stripFragmentDirective,
+} from './citations';
 import { cutShortBlocks, withOutcomeClosing } from './cut-short';
 import { parseArtifactMarkers } from './parse-artifact-markers';
-import { safeLinkLabel, slackLink } from './slack-escape';
+import { safeLinkLabel } from './slack-escape';
 
 /** A saved answer as the conversation carries it (the newest `bot_response`). */
 export interface FinishedBotResponse {
@@ -51,7 +56,8 @@ export function citationSourceBlocks(citations?: CitationData[]): SlackBlock[] {
   const records: Array<{ name: string; url: string }> = [];
   for (const citation of citations || []) {
     const recordId = citation.citationData.metadata.recordId;
-    if (!recordId || seen.has(recordId)) continue;
+    // Checked before the dedupe, or a chat citation would also hide a record citation that shares its recordId.
+    if (!recordId || isChatCitation(citation) || seen.has(recordId)) continue;
     seen.add(recordId);
     const webUrl =
       citationWebUrl(citation.citationData.metadata.webUrl) ||
@@ -132,7 +138,7 @@ export async function finishedAnswer(
     files.push({
       key,
       link,
-      text: `*Artifact:* ${slackLink(link, artifact.fileName)}`,
+      text: `*Artifact:* ${slackArtifactLink(link, artifact.fileName)}`,
     });
   }
   return {

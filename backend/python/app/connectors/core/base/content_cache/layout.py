@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 LISTING_POINTER = "listing.current"
 OWNER_FILE = "owner.json"
 TOMBSTONE_DIR = ".tombstones"
+TRASH_DIR = ".trash"  # repositories that could not be deleted in place, moved aside until the sweeper can remove them
+IDLE_AGE_FILE = ".idle-age"
 
 _SAFE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
 
@@ -31,6 +33,12 @@ def _part(value: str) -> str:
 
 def connector_dir(cache: Path, org_id: str, connector_id: str) -> Path:
     return cache / _part(org_id) / _part(connector_id)
+
+
+def idle_age_file(connector_dir: Path) -> Path:
+    """Where a connector's owner writes the age after which its idle repositories are removed: the sweeper of another
+    connector (they share the cache root) reads it instead of applying its own."""
+    return connector_dir / IDLE_AGE_FILE
 
 
 def repo_dir(cache: Path, key: RepoKey) -> Path:

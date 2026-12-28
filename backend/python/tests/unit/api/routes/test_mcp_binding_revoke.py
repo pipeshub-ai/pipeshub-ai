@@ -11,6 +11,7 @@ Driven through the real router with ``FakeBindingWriter`` (Node's binder semanti
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
@@ -311,7 +312,9 @@ async def test_a_sign_in_saved_during_the_purge_is_not_used_at_the_new_url(
 async def test_signing_in_again_after_the_change_is_used_at_the_new_url(monkeypatch: pytest.MonkeyPatch) -> None:
     config, _, client = await _bound_world(monkeypatch)
     assert client.put(f"/api/v1/mcp-servers/instances/{INST}", json=_put_body()).status_code == 200
-    fresh = _record(USER, oauthTokens={"accessToken": "new-target-token", "refreshToken": "r", "tokenUrl": "https://auth.new.example.com/token"})
+    # A sign-in obtained after the change (the callback stamps when it was obtained).
+    fresh = _record(USER, oauthTokens={"accessToken": "new-target-token", "refreshToken": "r", "tokenUrl": "https://auth.new.example.com/token"},
+                    connectedAt=int(time.time() * 1000) + 1000)
 
     assert await legacy_records_module.legacy_records(config).save("mcp", ORG, INST, USER, fresh, user_id=USER)
 

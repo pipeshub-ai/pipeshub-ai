@@ -10,6 +10,7 @@ property, as Neo4j's ``SET +=`` does. Every connector is live.
 from __future__ import annotations
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.services.graph_db.conditions import Cond, holds
 from app.services.graph_db.interface.graph_db_provider import WaitingRecordPage
 
 __all__ = ["FakeRecordGraph"]
@@ -124,6 +125,11 @@ class FakeRecordGraph:
         if record is None or any(record.get(name) != value for name, value in expected.items()):
             return False
         return await self.update_node(key, collection, updates)
+
+    async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list[Cond], *_args: object, **_kwargs: object) -> bool:
+        """As the stores: the fields apply only while every condition holds."""
+        record = self.records.get(key)
+        return record is not None and all(holds(cond, record) for cond in conditions) and await self.update_node(key, collection, updates)
 
     async def update_node(self, key: str, collection: str, fields: dict) -> bool:
         assert collection == CollectionNames.RECORDS.value

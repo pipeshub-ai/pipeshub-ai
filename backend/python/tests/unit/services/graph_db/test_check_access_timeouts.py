@@ -68,13 +68,19 @@ class TestNeo4j:
         provider.logger = MagicMock()
         provider.client = MagicMock()
         provider.client.execute_query = AsyncMock(side_effect=[
+            [],  # each statement is planned (EXPLAIN), then read: the grants' first
             [{"grantees": ["user-key"], "gatedApps": ["app"], "grantSets": []}],
+            [],
             [{"items": []}],
         ])
 
         await provider._kh_v3_accessible_rows("user-key", ORG, ["n1"], [], access=None, transaction=None, timeout=2.0)
 
-        assert [call.kwargs.get("timeout") for call in provider.client.execute_query.await_args_list] == [2.0, 2.0]
+        calls = provider.client.execute_query.await_args_list
+        assert ["EXPLAIN " in call.args[0] for call in calls] == [True, False, True, False]
+        planned = [call.kwargs["timeout"] for call in calls[::2]]
+        assert planned == [Neo4jProvider._KH_QUERY_TIMEOUT_S] * 2  # shared with later checks: the check stops waiting, the planning goes on
+        assert all(0 < call.kwargs["timeout"] <= 2.0 for call in calls[1::2])  # a read has what its planning left of the limit
 
 
 def _arango() -> tuple[ArangoHTTPProvider, list[dict[str, Any]]]:

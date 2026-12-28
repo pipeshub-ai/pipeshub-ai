@@ -1,7 +1,7 @@
 import { Logger } from './logger.service';
-import { spawnDetached, system } from '../context/orgContext';
+import { spawnDetached, system, systemTick } from '../context/orgContext';
 import { Tx, withJobsUow } from '../db';
-import { docstoreMetrics } from '../repositories/metrics';
+import { emitPlatformEvent } from '../platform-events';
 import { retentionCutoff } from '../../modules/notification/utils/notification-api.utils';
 import { replayWindowSeconds } from '../context/envelope';
 import { docStore } from '../repositories/store-select';
@@ -169,7 +169,10 @@ export class TtlSweeper {
     if (this.timer) return;
     // the timer outlives the caller's context: a tick must not carry whichever org was bound when it was created
     this.timer = spawnDetached(() =>
-      setInterval(() => void this.sweepOnce(), this.intervalMs),
+      setInterval(
+        systemTick(() => void this.sweepOnce(), 'ttl-sweeper'),
+        this.intervalMs,
+      ),
     );
     this.timer.unref();
     this.logger.info('TTL sweeper started', { intervalMs: this.intervalMs });
@@ -286,10 +289,13 @@ export class TtlSweeper {
     try {
       removed[name] = await run();
       if (removed[name] && countsRemoved)
-        docstoreMetrics.ttlSwept.inc({ target: name }, removed[name]);
+        emitPlatformEvent('docstore.ttl.swept', {
+          target: name,
+          removed: removed[name],
+        });
       return true;
     } catch (error) {
-      docstoreMetrics.ttlSweepFailed.inc({ target: name });
+      emitPlatformEvent('docstore.ttl.sweep_failed', { target: name });
       this.logger.error('TTL sweep failed', {
         target: name,
         error: error instanceof Error ? error.message : String(error),

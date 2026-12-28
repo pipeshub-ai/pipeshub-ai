@@ -201,6 +201,9 @@ async def test_wp64_tsp_7_the_assistant_keeps_a_withdrawn_toolset_its_run_holds(
                 return {"isAuthenticated": False, "deauthReason": "sign_in_rejected", "deauthAt": 1, "auth": {"token": "t"}}
             return None
 
+        async def list_keys_in_directory(self, _directory: str) -> list[str]:
+            return []
+
     registry = MagicMock()
     registry.get_toolset_metadata.return_value = {"display_name": "GitHub", "tools": [{"name": "list_issues"}]}
     plain, _ = await get_authenticated_toolsets("u1", "o1", Config(), registry)  # type: ignore[arg-type]

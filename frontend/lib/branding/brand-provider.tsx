@@ -12,6 +12,8 @@ import {
 export interface BrandContextValue extends PublicBrand {
   isDefaultProduct: boolean;
   docsHref: (path?: string) => string | null;
+  /** False until the deployment's brand has loaded (or failed to load); the values are the defaults until then. */
+  loaded: boolean;
 }
 
 export interface BrandProviderProps {
@@ -30,11 +32,12 @@ function applyI18nBrand(brand: PublicBrand): void {
   };
 }
 
-function toContextValue(brand: PublicBrand): BrandContextValue {
+function toContextValue(brand: PublicBrand, loaded: boolean): BrandContextValue {
   return {
     ...brand,
     isDefaultProduct: brand.productName === DEFAULT_BRAND.productName,
     docsHref: (path?: string) => joinDocsHref(brand.docsUrl, path),
+    loaded,
   };
 }
 
@@ -42,6 +45,7 @@ applyI18nBrand(DEFAULT_BRAND);
 
 export function BrandProvider({ children, loadBrand }: BrandProviderProps) {
   const [brand, setBrand] = useState<PublicBrand>(DEFAULT_BRAND);
+  const [loaded, setLoaded] = useState(!loadBrand);
 
   useEffect(() => {
     if (!loadBrand) return;
@@ -51,17 +55,19 @@ export function BrandProvider({ children, loadBrand }: BrandProviderProps) {
         if (cancelled) return;
         applyI18nBrand(next);
         setBrand(next);
+        setLoaded(true);
         document.title = next.productName;
       })
       .catch(() => {
         /* keep defaults so login still renders if the brand cannot be loaded */
+        if (!cancelled) setLoaded(true);
       });
     return () => {
       cancelled = true;
     };
   }, [loadBrand]);
 
-  const value = useMemo(() => toContextValue(brand), [brand]);
+  const value = useMemo(() => toContextValue(brand, loaded), [brand, loaded]);
 
   return <BrandContext.Provider value={value}>{children}</BrandContext.Provider>;
 }
@@ -69,7 +75,7 @@ export function BrandProvider({ children, loadBrand }: BrandProviderProps) {
 export function useBrand(): BrandContextValue {
   const value = useContext(BrandContext);
   if (!value) {
-    return toContextValue(DEFAULT_BRAND);
+    return toContextValue(DEFAULT_BRAND, true);
   }
   return value;
 }

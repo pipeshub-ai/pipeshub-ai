@@ -205,7 +205,7 @@ def test_the_startup_runs_it_before_syncs_resume_and_consumers_start() -> None:
 
     source = (Path(__file__).resolve().parents[3] / "app" / "connectors_main.py").read_text(encoding="utf-8")
     call = source.index("run_workspace_admin_link_migration(")
-    for later in ("await resume_sync_services(", "await start_kafka_consumers("):
+    for later in ("await _start_services_after_resume(",):  # builds the connectors, then starts the consumers (tests/unit/test_connectors_main.py pins that order)
         assert later in source, f"{later} is no longer in the startup: update this test"
         assert call < source.index(later), f"the migration must run before {later}"
 

@@ -22,6 +22,7 @@ from app.services.vector_db.qdrant.qdrant import QdrantService
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.redis_vector import RedisVectorService
 from tests.support.redis_schema import with_schema
+from tests.unit.services.vector_db.redis_mocks import holding
 
 ORG = "a" * 24
 DENSE = [0.1, 0.2, 0.3, 0.4]
@@ -51,6 +52,7 @@ def plain_requests() -> dict[str, HybridSearchRequest]:
 def _qdrant() -> tuple[Any, AsyncMock]:
     svc = QdrantService(QdrantConfig(host="localhost", port=6333, api_key="k", prefer_grpc=True, https=False, timeout=180))
     client = AsyncMock()
+    client.info.return_value = MagicMock(version="1.15.0")      # a release that takes neither ACORN nor an IDF corpus
     client.query_batch_points = AsyncMock(side_effect=lambda collection_name, requests: [MagicMock(points=[]) for _ in requests])
     svc.client = client
     return svc, client
@@ -69,7 +71,7 @@ def _opensearch() -> tuple[Any, AsyncMock]:
 
 def _redis(tagvals: list[bytes], info: list | None = None) -> tuple[Any, AsyncMock]:
     svc = with_schema(RedisVectorService(RedisVectorConfig(host="localhost", port=6379)))
-    client = AsyncMock()
+    client = holding(AsyncMock())
 
     async def execute(*cmd: Any) -> Any:  # noqa: ANN401
         if cmd[0] == "FT.INFO":

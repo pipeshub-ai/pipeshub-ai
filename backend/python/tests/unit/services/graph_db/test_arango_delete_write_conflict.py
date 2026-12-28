@@ -14,6 +14,7 @@ def _provider() -> ArangoHTTPProvider:
     p = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
     p.logger = MagicMock()
     p.http_client = MagicMock()
+    p.__dict__["_deletion_log_ready"] = True
     return p
 
 

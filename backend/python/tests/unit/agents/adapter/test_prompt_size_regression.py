@@ -104,30 +104,46 @@ def _build_frontier_prompt(fixture_name: str) -> str:
 #   kb_with_calculator:    13,238 → 14,550  (kb_only plus "## Exact Numbers")
 #   lazy_with_calculator:  15,165 → 16,700
 # ---------------------------------------------------------------------------
+#
+# The always-on rule for sources that disagree (in Citation Rules, +376 chars;
+# a second, shorter copy left Finding Information) pushed the fixtures with
+# the least headroom over; measured and moved:
+#   kb_with_full_record:   15,275 → 16,000  (FRONTIER 12,537 → 13,100)
+#   web_search_mode:       11,044 → 11,550  (FRONTIER  8,306 →  8,650)
+#   *_codegraph FRONTIER:  12,866 → 13,400
+# An agent with only connector or MCP tools now gets that rule on its own
+# ("## Sources That Disagree", +402 chars), since it has no Citation Rules:
+#   service_only:           9,133 →  9,500  (FRONTIER 6,395 → 6,650)
+# ---------------------------------------------------------------------------
 _MID_CHAR_CEILINGS: dict[str, int] = {
     "no_sources":            7_900,
     "kb_only":              13_900,
     "kb_plus_3_apps":       14_100,
     "duplicate_apps":       14_150,
-    "web_search_mode":      10_850,
-    "kb_plus_service_tools": 14_600,
+    "web_search_mode":      11_550,
+    # With the disagreeing-sources rule and the rule on who a write goes to: 14,620.
+    "kb_plus_service_tools": 14_750,
     "run_code_no_web":       9_200,
     "composed_agents":      14_900,
-    "service_only":          8_750,
+    # 8,732 on main, plus 25 for the "Today (UTC): <date>" line a request that gives no time gets, plus the
+    # disagreeing-sources section (see above), plus 237 for the rule on who a write goes to.
+    "service_only":          9_750,
     "lazy_with_pinned":     16_000,
-    "kb_with_full_record":  15_100,
+    "kb_with_full_record":  16_000,
     # Code knowledge graph fixtures: these carry the gated "Navigating Code"
     # section, which only renders when a codegraph tool is callable, so they
     # sit above the rest. Measured 16,891 / 14,488 on main → ~7% / ~5% headroom.
     # The find_records_by_person routing line (+153 chars) took them to
     # 18,026 / 15,205; the other knowledge fixtures still fit their ceilings.
+    # 15,720 with main's search-again and citation link rules plus the disagreeing-sources rule.
     "lazy_with_bound_codegraph":      18_600,
-    "lazy_with_pinned_and_codegraph": 15_700,
+    "lazy_with_pinned_and_codegraph": 16_150,
     "kb_with_calculator":   14_550,
     "lazy_with_calculator": 16_700,
     # R36LIVE-FU-2: lazy_with_pinned's knowledge plus two attached MCP servers,
     # named in Finding Information and listed as toolsets. Measured 16,086.
-    "lazy_with_attached_server": 16_900,
+    # With the disagreeing-sources rule and the rule on who a write goes to: 17,081.
+    "lazy_with_attached_server": 17_200,
 }
 
 # ---------------------------------------------------------------------------
@@ -162,17 +178,20 @@ _FRONTIER_CHAR_CEILINGS: dict[str, int] = {
     "kb_only":              11_050,
     "kb_plus_3_apps":       11_250,
     "duplicate_apps":       11_300,
-    "web_search_mode":       8_000,
-    "kb_plus_service_tools": 11_750,
+    "web_search_mode":       8_650,
+    # With the disagreeing-sources rule and the rule on who a write goes to: 11,882.
+    "kb_plus_service_tools": 12_000,
     "run_code_no_web":       6_350,
     "composed_agents":      12_050,
-    "service_only":          6_150,
+    # With the rule on who a write goes to.
+    "service_only":          6_800,
     "lazy_with_pinned":     13_100,
-    "kb_with_full_record":  12_250,
+    # 12,276 on main with the search-again and citation link rules, plus this branch's disagreement rule.
+    "kb_with_full_record":  13_250,
     # Both measured 11,894 on main (no worked traces, same gated section) → ~4%;
     # 12,467 with the find_records_by_person routing line → ~3%.
-    "lazy_with_bound_codegraph":      12_850,
-    "lazy_with_pinned_and_codegraph": 12_850,
+    "lazy_with_bound_codegraph":      13_400,
+    "lazy_with_pinned_and_codegraph": 13_400,
     "kb_with_calculator":   11_700,
     "lazy_with_calculator": 13_850,
     # R36LIVE-FU-2: measured 12,769 (lazy_with_pinned 12,551).

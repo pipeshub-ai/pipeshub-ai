@@ -169,6 +169,35 @@ def test_r46lane_st4_every_job_a_store_waits_for_is_run_before_it(tmp_path: Path
         assert restart == "no", f"{job} is a one-shot job (restart: no), never waited healthy"
 
 
+def _profiles_of(service: str) -> list[str]:
+    """A service's profiles over the lane's files. The overlays only ever replace the list (``!override``)."""
+    given = [spec["profiles"] for path in MATRIX_FILES if "profiles" in (spec := compose_services(path).get(service) or {})]
+    return given[-1] or [] if given else []
+
+
+@pytest.mark.parametrize("stack", ["ST-1", "ST-3", "ST-4", "ST-5", "dev-harness"])
+def test_every_service_a_stack_enables_depends_only_on_services_it_enables(stack: str) -> None:
+    """Else Compose refuses the whole project ("depends on undefined service") and no row of the stack runs."""
+    profiles = {*_stack_profile(stack)["COMPOSE_PROFILES"].split(",")}
+    names = {name for path in MATRIX_FILES for name in compose_services(path)}
+    enabled = {name for name in names if not (own := _profiles_of(name)) or profiles & {*own}}
+    missing = [f"{name} depends on {dep}" for name in sorted(enabled) for dep, spec in _depends_on(name).items()
+               if dep not in enabled and spec.get("required", True)]
+    assert missing == []
+
+
+def test_a_service_given_another_image_is_not_started_by_the_base_files_command() -> None:
+    """The base file's entrypoint and command call what its own image holds: with another image the container exits at once."""
+    base = compose_services(BASE_COMPOSE)
+    inherited = [
+        f"{path.name}: {name} keeps the base file's {key}"
+        for path in MATRIX_FILES[1:] for name, spec in compose_services(path).items()
+        if (theirs := (base.get(name) or {})) and "image" in (spec or {}) and spec["image"] != theirs.get("image")
+        for key in ("entrypoint", "command") if theirs.get(key) and key not in spec
+    ]
+    assert inherited == []
+
+
 def test_r46lane_st4_kv_etcd_runs_etcd_tls_as_a_job_and_up_stack_waits_for_it_to_exit_0(tmp_path: Path) -> None:
     listed = _stack_stores(tmp_path, _stack_profile("ST-4"))
     assert ("job", "etcd-tls") in listed and ("store", "etcd") in listed

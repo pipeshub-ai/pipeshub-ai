@@ -9,7 +9,7 @@ import { join, relative, sep } from 'path'
  * what changed after a `rev` misses it for good. The row writer
  * (`libs/repositories/conversation/row-writer/mongo.ts`: the repository's appends, replaces,
  * removals and question edits, and `setMessageFields`) does that, and so do the conversation
- * repository's answer-share writes, and the durable path's accounted append (`appendAccounted`),
+ * repository's answer-share writes, and the durable path's accounted append (`appendDurableRows`),
  * which stamps a turn's rows and moves `rev` in the session write its ledger rides on; a direct
  * model write elsewhere would not. This walks the source, because such a write reads as harmless
  * where it is made.
@@ -22,11 +22,11 @@ import { join, relative, sep } from 'path'
 
 const SRC = join(__dirname, '..', '..', '..', '..', 'src')
 const ROW_WRITER = join('libs', 'repositories', 'conversation', 'row-writer', 'mongo.ts')
-// The durable path's history source stamps the rows it appends as the row writer does (`reserveChangeRevs`).
+// The durable path's append (`appendDurableRows`) stamps the rows it appends as the row writer does.
 const ROW_WRITERS = [
   ROW_WRITER,
   join('libs', 'repositories', 'conversation', 'answer-shares', 'mongo.ts'),
-  join('libs', 'repositories', 'agent-harness', 'history-source', 'mongo.ts'),
+  join('libs', 'repositories', 'conversation', 'durable-rows', 'mongo.ts'),
 ]
 
 const WRITE =

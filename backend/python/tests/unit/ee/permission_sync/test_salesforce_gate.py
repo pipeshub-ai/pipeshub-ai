@@ -146,7 +146,7 @@ async def test_gated_full_run_reads_no_access_and_writes_no_permission_edge() ->
                      "_sync_files")
     for step in content_steps:
         setattr(connector, step, AsyncMock(return_value=set()))
-    connector._deletions = MagicMock(return_value=MagicMock(run=AsyncMock()))
+    connector._deletions = MagicMock(return_value=MagicMock(run_one=AsyncMock(), release_held_account_groups=AsyncMock()))
     connector.data_entities_processor.on_new_record_groups = AsyncMock()
     connector._file_links = MagicMock(return_value=MagicMock(run=AsyncMock()))
 

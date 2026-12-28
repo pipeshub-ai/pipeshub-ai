@@ -17,6 +17,7 @@ import {
 } from '../../../src/modules/agent-harness/domain/errors';
 import { WorkspaceError } from '../../../src/modules/agent-harness/domain/workspace';
 import { inRequestOrg } from '../../helpers/request-org-context';
+import { setConversationContext } from '../../../src/modules/enterprise_search/services/conversation/http/conversation-context';
 
 const CONVERSATION = '6a1b2c3d4e5f6a7b8c9d0e1f';
 const OUTCOME = { sessionId: '6a1b2c3d4e5f6a7b8c9d0e20', fromSessionId: CONVERSATION, atSeq: 3, role: 'collaborator' as const, counts: { messages: 2, stubs: 2, citations: 1, citationsHidden: 0, artifacts: 0, artifactsHidden: 0, files: 0 } };
@@ -26,6 +27,9 @@ interface Answer {
   body?: unknown;
   error?: unknown;
 }
+
+/** The caller's role, granted by a guard with an extended (group chat) policy; undefined, no such guard ran. */
+let groupChatRole: 'read' | 'write' | 'owner' | undefined;
 
 async function call(
   service: Partial<SessionForkService<never>> | undefined,
@@ -45,8 +49,13 @@ async function call(
       return this;
     },
   };
+  const req = { params, body: { idempotencyKey: 'k-1' }, user, headers: { authorization: 'Bearer bob' }, context: { requestId: 'req-9' } };
+  if (groupChatRole !== undefined) {
+    const caller = { userId: 'bob', orgId: 'org-1', teamIds: [] };
+    setConversationContext(req as never, { caller, extended: true, grant: { session: {} as never, role: groupChatRole, via: [], caller } });
+  }
   await inRequestOrg(forkConversation(() => fake))(
-    { params, body: { idempotencyKey: 'k-1' }, user, headers: { authorization: 'Bearer bob' }, context: { requestId: 'req-9' } } as never,
+    req as never,
     res as never,
     (error: unknown) => {
       answer.error = error;
@@ -62,6 +71,29 @@ describe('SS3 fork routes (FK-13)', () => {
     expect(requests).to.deep.equal([
       { orgId: 'org-1', actorId: 'bob', sessionId: CONVERSATION, requestKey: 'k-1', authorization: 'Bearer bob', requestId: 'req-9' },
     ]);
+  });
+
+  afterEach(() => {
+    groupChatRole = undefined;
+  });
+
+  it('NB-16: in a group chat a member who is not its owner is refused (403) and nothing is copied', async () => {
+    for (const role of ['read', 'write'] as const) {
+      groupChatRole = role;
+      const { answer, requests } = await call({ fork: () => Promise.resolve({ ...OUTCOME, replayed: false }) });
+      expect((answer.error as { statusCode?: number }).statusCode, role).to.equal(403);
+      expect(requests, role).to.deep.equal([]);
+    }
+  });
+
+  it('NB-16: a group chat\'s owner forks with every other person\'s turn stubbed; outside one no stub is asked', async () => {
+    const forked = { fork: () => Promise.resolve({ ...OUTCOME, replayed: false }) };
+    groupChatRole = 'owner';
+    const owner = await call(forked);
+    expect(owner.answer.status).to.equal(201);
+    expect(owner.requests[0]).to.deep.include({ stubOthers: true });
+    groupChatRole = undefined;
+    expect((await call(forked)).requests[0]).to.not.have.property('stubOthers');
   });
 
   it('200 when the key already made the copy; the agent route passes its agent', async () => {

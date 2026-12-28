@@ -5,6 +5,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Flex, Select, Switch, Tabs, Text, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import {
   ConfirmationDialog,
@@ -22,13 +24,12 @@ import { useWorkspaceDrawerNestedModalHost } from '../../../components/workspace
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-flags-store';
 import { SkillFileUpload } from '@/config';
 import { useSkillsStore } from '../store';
 import { SkillsApi, isSkillConflictError, skillInUseOf, stagedFileRefusal, type StagedSkillFile } from '../api';
-import { MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE } from '../types';
+import { MAX_SKILL_DESCRIPTION_LENGTH, MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE } from '../types';
 import type {
-  CommandShare,
-  CommandShareTargets,
   EditorTab,
   Skill,
   SkillStatus,
@@ -42,6 +43,8 @@ import { MarkdownEditor } from './markdown-editor';
 import { SkillCommandTab, commandProblem } from './skill-command-tab';
 import { useCommandCatalog } from '@/chat/commands';
 import { formatSize } from '@/lib/utils/formatters';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
+import { appLocale } from '@/lib/utils/app-locale';
 
 const EMPTY_SKILL: Skill = {
   name: '',
@@ -74,21 +77,12 @@ const EMPTY_SKILL: Skill = {
 const commandSnapshot = (skill: Skill): string =>
   JSON.stringify([skill.body, skill.invocation, skill.arguments]);
 
-const PERSONAL_SHARE: CommandShare = { scope: 'personal', teamId: null };
-
-const shareOf = (skill: Skill): CommandShare =>
-  skill.scope === 'team' || skill.scope === 'org'
-    ? { scope: skill.scope, teamId: skill.scope === 'team' ? (skill.teamId ?? null) : null }
-    : PERSONAL_SHARE;
-
-const shareValueKey = (share: CommandShare): string => `${share.scope}:${share.teamId ?? ''}`;
-
 /** What the author can change in the form and must save: compared with what was loaded to tell an unsaved edit. */
-const formSnapshot = (skill: Skill, name: string, share: CommandShare): string =>
+const formSnapshot = (skill: Skill, name: string): string =>
   JSON.stringify([
     name, skill.description, skill.body, skill.category, skill.subcategory, skill.tags, skill.license,
     skill.compatibility, skill.allowedTools, skill.related, skill.requires, skill.concepts, skill.invocation,
-    skill.arguments, shareValueKey(share),
+    skill.arguments,
   ]);
 
 const toTagItems = (values: string[]): TagItem[] => values.map((v) => ({ id: v, value: v }));
@@ -171,6 +165,7 @@ const sizeLabel = (bytes: number): string => (bytes === 0 ? '0 B' : formatSize(b
 
 export function SkillEditorPanel() {
   const { t } = useTranslation();
+  const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
   const { editorOpen, editingSkillName, editorTab, editorPrefill, closeEditor, setEditorTab, setSkills } = useSkillsStore();
   const isEditMode = !!editingSkillName;
 
@@ -179,12 +174,9 @@ export function SkillEditorPanel() {
   const [skill, setSkill] = useState<Skill>(EMPTY_SKILL);
   const [name, setName] = useState('');
   const [savedCommand, setSavedCommand] = useState<string | null>(null);
-  const [share, setShare] = useState<CommandShare>(PERSONAL_SHARE);
-  const [savedShare, setSavedShare] = useState<CommandShare>(PERSONAL_SHARE);
-  const [shareTargets, setShareTargets] = useState<CommandShareTargets | null>(null);
   // Files added while the skill is being created, sent with Create.
   const [staged, setStaged] = useState<StagedFile[]>([]);
-  // A required field says it is empty only once the author has left it.
+  // A required field says it is empty only once the author has typed in it: clicking past it (to a tab) says nothing.
   const [touched, setTouched] = useState<{ name?: boolean; description?: boolean }>({});
   // The share of a create with files sent so far, shown on the Create button.
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -221,10 +213,7 @@ export function SkillEditorPanel() {
     setSkill(loaded);
     setName(data.name);
     setSavedCommand(commandSnapshot(loaded));
-    const loadedShare = shareOf(loaded);
-    setShare(loadedShare);
-    setSavedShare(loadedShare);
-    setBaseline(formSnapshot(loaded, data.name, loadedShare));
+    setBaseline(formSnapshot(loaded, data.name));
   }, []);
 
   const refreshCatalog = useCallback(async () => {
@@ -238,20 +227,6 @@ export function SkillEditorPanel() {
 
   useEffect(() => {
     if (!editorOpen) return;
-    let live = true;
-    SkillsApi.getCommandShareTargets()
-      .then((targets) => live && setShareTargets(targets))
-      // Sharing is then not offered; the command still saves as the caller's own.
-      .catch(() => live && setShareTargets(null));
-    return () => {
-      live = false;
-    };
-  }, [editorOpen]);
-
-  useEffect(() => {
-    if (!editorOpen) return;
-    setShare(PERSONAL_SHARE);
-    setSavedShare(PERSONAL_SHARE);
     setStaged([]);
     setTouched({});
     setConfirmDiscard(false);
@@ -271,7 +246,7 @@ export function SkillEditorPanel() {
       const initialName = editorPrefill?.prefillName ?? '';
       setSkill(initial);
       setName(initialName);
-      setBaseline(formSnapshot(initial, initialName, PERSONAL_SHARE));
+      setBaseline(formSnapshot(initial, initialName));
       return;
     }
     setLoading(true);
@@ -281,7 +256,11 @@ export function SkillEditorPanel() {
       .finally(() => setLoading(false));
   }, [editorOpen, isEditMode, editingSkillName, editorPrefill, applyLoaded, t]);
 
-  const isReadOnly = skill.source === 'builtin';
+  // A viewer reads and uses a skill shared with them; an editor changes its content and files; only its owner
+  // shares, disables or deletes it.
+  const isViewer = skill.role === 'viewer';
+  const isShared = isViewer || skill.role === 'editor';
+  const isReadOnly = skill.source === 'builtin' || isViewer;
   const isAdmin = useUserStore(selectIsAdmin) === true;
   const showAvailability = isEditMode && canToggleSkillAvailability(skill, isAdmin);
   const skills = useSkillsStore((s) => s.skills);
@@ -302,12 +281,12 @@ export function SkillEditorPanel() {
   const dirty =
     !isReadOnly &&
     baseline !== null &&
-    (baseline !== formSnapshot(skill, name, share) || (!isEditMode && staged.length > 0));
+    (baseline !== formSnapshot(skill, name) || (!isEditMode && staged.length > 0));
   // The form and its baseline as last committed, for a callback that awaits: edits made meanwhile count.
   const formNow = useRef({ form: '', baseline: null as string | null });
   useLayoutEffect(() => {
-    formNow.current = { form: formSnapshot(skill, name, share), baseline };
-  }, [skill, name, share, baseline]);
+    formNow.current = { form: formSnapshot(skill, name), baseline };
+  }, [skill, name, baseline]);
   const requestClose = () => {
     if (saving) return;
     if (dirty) setConfirmDiscard(true);
@@ -371,11 +350,6 @@ export function SkillEditorPanel() {
           await SkillsApi.approveCandidate(editorPrefill.candidateId).catch(() => {});
         }
       }
-      if (skill.invocation.user && shareValueKey(share) !== shareValueKey(savedShare)) {
-        await SkillsApi.publishCommand(name.trim(), share).catch((error) => {
-          toastApiFailure(error, t('workspace.skills.command.shareError'));
-        });
-      }
       await refreshCatalog();
       useCommandCatalog.getState().invalidate();
       if (stillHere()) closeEditor();
@@ -409,9 +383,10 @@ export function SkillEditorPanel() {
       const refusal = isEditMode ? null : stagedFileRefusal(error);
       if (refusal && staged.some((f) => f.path === refusal.path)) {
         // Nothing was created: the file is marked where it is listed, and the form stays as it is.
+        // A 415 says why in the server's words (it names the file); the generic line only when it says nothing.
         const why =
           refusal.status === 415
-            ? t('workspace.skills.resources.refused')
+            ? refusal.message || t('workspace.skills.resources.refused')
             : refusal.status === 413
               ? t('workspace.skills.resources.fileTooLarge', { path: refusal.path })
               : refusal.message || t('workspace.skills.resources.refused');
@@ -427,7 +402,7 @@ export function SkillEditorPanel() {
       setSaving(false);
       setUploadProgress(null);
     }
-  }, [isValid, saving, isReadOnly, isEditMode, name, skill, staged, editingSkillName, editorPrefill, share, savedShare, refreshCatalog, closeEditor, setEditorTab, applyLoaded, t]);
+  }, [isValid, saving, isReadOnly, isEditMode, name, skill, staged, editingSkillName, editorPrefill, refreshCatalog, closeEditor, setEditorTab, applyLoaded, t]);
 
   const headerIcon = <MaterialIcon name="psychology" size={20} color="var(--slate-12)" />;
 
@@ -453,26 +428,36 @@ export function SkillEditorPanel() {
       hideFooter={isReadOnly}
       primaryLabel={progressText(1) ?? (isEditMode ? t('action.save') : t('action.create'))}
       secondaryLabel={t('action.cancel')}
-      primaryDisabled={!isValid}
+      // Editing: nothing to save until something changed.
+      primaryDisabled={!isValid || (isEditMode && !dirty)}
       primaryLoading={saving}
       onPrimaryClick={handleSave}
       onSecondaryClick={requestClose}
-      trapFocus
     >
       {/* Said by a screen reader every tenth of the way, not on each progress event. */}
       <VisuallyHidden>
         <span role="status" aria-live="polite" data-testid="skill-save-progress">{progressText(10) ?? ''}</span>
       </VisuallyHidden>
       {loading ? (
-        <Flex align="center" justify="center" style={{ height: 200 }}>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.loading')}</Text>
-        </Flex>
+        <FormFieldsSkeleton fields={3} label={t('workspace.skills.loading')} />
       ) : (
         <Flex ref={formRef} direction="column" gap="4" style={{ height: '100%', minHeight: 0 }}>
           {isReadOnly && (
             <Flex align="center" gap="2" style={{ padding: 'var(--space-2)', background: 'var(--gray-a2)', borderRadius: 'var(--radius-2)' }}>
               <MaterialIcon name="info" size={16} color="var(--gray-11)" />
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.builtinReadOnly')}</Text>
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                {t(isViewer ? 'workspace.skills.sharing.viewerReadOnly' : 'workspace.skills.builtinReadOnly', {
+                  author: skill.author || t('workspace.skills.sharing.formerMember'),
+                })}
+              </Text>
+            </Flex>
+          )}
+          {skill.role === 'editor' && (
+            <Flex align="center" gap="2" data-testid="skill-editor-shared-notice" style={{ padding: 'var(--space-2)', background: 'var(--gray-a2)', borderRadius: 'var(--radius-2)' }}>
+              <MaterialIcon name="group" size={16} color="var(--gray-11)" />
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                {t('workspace.skills.sharing.editorNotice', { author: skill.author || t('workspace.skills.sharing.formerMember') })}
+              </Text>
             </Flex>
           )}
 
@@ -483,22 +468,38 @@ export function SkillEditorPanel() {
                 size="2"
                 placeholder={t('workspace.skills.form.namePlaceholder')}
                 value={name}
-                onChange={(e) => setName(e.target.value.trim())}
-                onBlur={() => setTouched((f) => ({ ...f, name: true }))}
+                onChange={(e) => {
+                  setName(e.target.value.trim());
+                  setTouched((f) => ({ ...f, name: true }));
+                }}
               />
             </FormField>
           )}
 
-          <FormField label={t('workspace.skills.form.description')} required error={descriptionError}>
+          <FormField
+            label={t('workspace.skills.form.description')}
+            required={!isReadOnly}
+            error={descriptionError}
+            // Near the cap the box would just stop taking text: the count says why.
+            description={
+              !isReadOnly && skill.description.length >= MAX_SKILL_DESCRIPTION_LENGTH - 100
+                ? `${skill.description.length} / ${MAX_SKILL_DESCRIPTION_LENGTH}`
+                : undefined
+            }
+          >
             <FormFieldTextArea
               size="2"
               rows={2}
               placeholder={t('workspace.skills.form.descriptionPlaceholder')}
               value={skill.description}
-              onChange={(e) => setSkill((s) => ({ ...s, description: e.target.value }))}
-              onBlur={() => setTouched((f) => ({ ...f, description: true }))}
+              maxLength={MAX_SKILL_DESCRIPTION_LENGTH}
+              onChange={(e) => {
+                setSkill((s) => ({ ...s, description: e.target.value }));
+                setTouched((f) => ({ ...f, description: true }));
+              }}
               disabled={isReadOnly}
-              style={{ resize: 'vertical' }}
+              // Dragged taller it would push the instructions editor out of the panel.
+              style={{ resize: isReadOnly ? 'none' : 'vertical', maxHeight: 200 }}
             />
           </FormField>
 
@@ -507,12 +508,15 @@ export function SkillEditorPanel() {
             onValueChange={(v) => setEditorTab(v as EditorTab)}
             style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}
           >
-            <Tabs.List style={TAB_LIST_STYLE}>
+            <AnimatedTabsList style={TAB_LIST_STYLE}>
               <Tabs.Trigger value="content">
                 {t('workspace.skills.tabs.content')}
                 {!skill.body.trim() && <Text as="span" style={{ color: 'var(--red-a11)', marginLeft: 2 }}>*</Text>}
               </Tabs.Trigger>
-              <Tabs.Trigger value="command">{t('workspace.skills.tabs.command')}</Tabs.Trigger>
+              {/* Chat has commands only with the harness; a skill that is one already can still be switched back. */}
+              {(harnessOn || skill.invocation.user) && (
+                <Tabs.Trigger value="command">{t('workspace.skills.tabs.command')}</Tabs.Trigger>
+              )}
               <Tabs.Trigger value="metadata">{t('workspace.skills.tabs.metadata')}</Tabs.Trigger>
               <Tabs.Trigger value="resources">
                 {!isEditMode && staged.length > 0
@@ -521,7 +525,7 @@ export function SkillEditorPanel() {
               </Tabs.Trigger>
               {/* A new skill has no history yet. */}
               {isEditMode && <Tabs.Trigger value="versions">{t('workspace.skills.tabs.versions')}</Tabs.Trigger>}
-            </Tabs.List>
+            </AnimatedTabsList>
 
             <Tabs.Content
               value="content"
@@ -550,9 +554,6 @@ export function SkillEditorPanel() {
                 isCreate={!isEditMode}
                 saved={isEditMode && skill.invocation.user && savedCommand === commandSnapshot(skill)}
                 onTry={closeEditor}
-                share={share}
-                onShareChange={setShare}
-                shareTargets={shareTargets}
               />
             </Tabs.Content>
 
@@ -572,7 +573,7 @@ export function SkillEditorPanel() {
                   }
                 />
               )}
-              {isEditMode && !isReadOnly && (
+              {isEditMode && !isReadOnly && !isShared && (
                 <DangerZone skillName={editingSkillName!} onDone={async () => { await refreshCatalog(); closeEditor(); }} nestedHost={nestedHost} />
               )}
             </Tabs.Content>
@@ -582,6 +583,7 @@ export function SkillEditorPanel() {
                 <ResourcesTab
                   skillName={editingSkillName!}
                   resources={skill.resources}
+                  fileWarnings={skill.fileWarnings}
                   readOnly={isReadOnly}
                   onRefresh={async () => {
                     // A file change saves a version, which moves the save token on. With no unsaved edits the
@@ -594,15 +596,12 @@ export function SkillEditorPanel() {
                     // it follows finished: its answer applies only in the session it was made in, still open.
                     const { editorOpen: openNow, editingSkillName: showing } = useSkillsStore.getState();
                     if (editorSession.current !== renderedSession || !openNow || showing !== requested) return;
-                    const freshShare = shareOf(fresh);
-                    const freshForm = formSnapshot(fresh, fresh.name, freshShare);
+                    const freshForm = formSnapshot(fresh, fresh.name);
                     // Read after the await: the author may have typed while the skill was fetched.
                     const { form: formAfter, baseline: baselineAfter } = formNow.current;
                     if (formAfter === baselineAfter) {
                       setSkill(fresh);
                       setSavedCommand(commandSnapshot(fresh));
-                      setShare(freshShare);
-                      setSavedShare(freshShare);
                       setBaseline(freshForm);
                       return;
                     }
@@ -610,6 +609,7 @@ export function SkillEditorPanel() {
                     setSkill((s) => ({
                       ...s,
                       resources: fresh.resources,
+                      fileWarnings: fresh.fileWarnings,
                       version: fresh.version,
                       ...(unchangedElsewhere ? { updatedAt: fresh.updatedAt } : {}),
                     }));
@@ -632,6 +632,7 @@ export function SkillEditorPanel() {
               {isEditMode && (
                 <VersionsTab
                   skillName={editingSkillName!}
+                  readOnly={isViewer}
                   onRolledBack={async () => {
                     const requested = editingSkillName!;
                     const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(requested)) };
@@ -640,7 +641,7 @@ export function SkillEditorPanel() {
                     const { editorOpen: openNow, editingSkillName: showing } = useSkillsStore.getState();
                     if (editorSession.current !== renderedSession || !openNow || showing !== requested) return;
                     setSkill(fresh);
-                    setBaseline(formSnapshot(fresh, name, share));
+                    setBaseline(formSnapshot(fresh, name));
                     await refreshCatalog();
                   }}
                   nestedHost={nestedHost}
@@ -684,9 +685,11 @@ function MetadataTab({
   const { t } = useTranslation();
   return (
     <Flex direction="column" gap="4">
+      {/* Said once for the tab, not "(optional)" on each of its seven fields. */}
+      {!readOnly && <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.editorPanel.metadataHint')}</Text>}
       <Flex gap="3">
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <FormField label={t('workspace.skills.form.category')} optional>
+          <FormField label={t('workspace.skills.form.category')}>
             <FormFieldTextField
               size="2"
               value={skill.category ?? ''}
@@ -696,7 +699,7 @@ function MetadataTab({
           </FormField>
         </Box>
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <FormField label={t('workspace.skills.form.subcategory')} optional>
+          <FormField label={t('workspace.skills.form.subcategory')}>
             <FormFieldTextField
               size="2"
               value={skill.subcategory ?? ''}
@@ -707,7 +710,7 @@ function MetadataTab({
         </Box>
       </Flex>
 
-      <FormField label={t('workspace.skills.form.tags')} optional>
+      <FormField label={t('workspace.skills.form.tags')}>
         <TagInput
           tags={toTagItems(skill.tags)}
           onTagsChange={readOnly ? undefined : (items) => setSkill((s) => ({ ...s, tags: fromTagItems(items) }))}
@@ -717,7 +720,7 @@ function MetadataTab({
         />
       </FormField>
 
-      <FormField label={t('workspace.skills.form.related')} optional>
+      <FormField label={t('workspace.skills.form.related')}>
         <TagInput
           tags={toTagItems(skill.related)}
           onTagsChange={readOnly ? undefined : (items) => setSkill((s) => ({ ...s, related: fromTagItems(items) }))}
@@ -727,7 +730,7 @@ function MetadataTab({
         />
       </FormField>
 
-      <FormField label={t('workspace.skills.form.requires')} optional>
+      <FormField label={t('workspace.skills.form.requires')}>
         <TagInput
           tags={toTagItems(skill.requires)}
           onTagsChange={readOnly ? undefined : (items) => setSkill((s) => ({ ...s, requires: fromTagItems(items) }))}
@@ -739,7 +742,7 @@ function MetadataTab({
 
       <Flex gap="3">
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <FormField label={t('workspace.skills.form.license')} optional>
+          <FormField label={t('workspace.skills.form.license')}>
             <FormFieldTextField
               size="2"
               value={skill.license ?? ''}
@@ -749,7 +752,7 @@ function MetadataTab({
           </FormField>
         </Box>
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <FormField label={t('workspace.skills.form.compatibility')} optional>
+          <FormField label={t('workspace.skills.form.compatibility')}>
             <FormFieldTextField
               size="2"
               value={skill.compatibility ?? ''}
@@ -835,7 +838,9 @@ function AvailabilityRow({
             : 'workspace.skills.availability.description'
         )}
       >
-        <Switch checked={enabled} onCheckedChange={handleChange} disabled={busy} size="1" style={{ cursor: busy ? 'default' : 'pointer' }} />
+        <Flex justify="end">
+          <Switch aria-label={t('workspace.skills.availability.label')} checked={enabled} onCheckedChange={handleChange} disabled={busy} size="1" style={{ cursor: busy ? 'default' : 'pointer' }} />
+        </Flex>
       </SettingsRow>
     </Box>
   );
@@ -1089,7 +1094,7 @@ function TextViewer({
       container={nestedHost}
       message={
         text === null ? (
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.loading')}</Text>
+          <ListSkeleton variant="text" count={6} statusLabel={t('workspace.skills.loading')} />
         ) : (
           <Flex direction="column" gap="2">
             {cut && <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.resources.previewCut')}</Text>}
@@ -1120,12 +1125,15 @@ function TextViewer({
 export function ResourcesTab({
   skillName,
   resources,
+  fileWarnings,
   readOnly,
   onRefresh,
   nestedHost = null,
 }: {
   skillName: string;
   resources: Record<string, string[]>;
+  /** The warning stored with each file that has one, by path: shown in the list and asked about before a download. */
+  fileWarnings?: Record<string, string>;
   readOnly: boolean;
   onRefresh: () => Promise<void>;
   nestedHost?: HTMLElement | null;
@@ -1139,7 +1147,13 @@ export function ResourcesTab({
   // A file to remove once confirmed, and a text file shown read-only (text null while it loads).
   const [removing, setRemoving] = useState<string | null>(null);
   const [viewing, setViewing] = useState<{ path: string; text: string | null } | null>(null);
+  // A file with a warning, downloaded only once the warning was read and confirmed.
+  const [warnedDownload, setWarnedDownload] = useState<string | null>(null);
   const allPaths = Object.values(asRecord(resources)).flat();
+  const warningOf = (path: string): string | null => {
+    const warning = asRecord(fileWarnings)[path];
+    return typeof warning === 'string' && warning ? warning : null;
+  };
 
   const write = useCallback(async (path: string) => {
     const replaced = allPaths.includes(path);
@@ -1213,7 +1227,7 @@ export function ResourcesTab({
         <Flex direction="column" gap="1">
           {allPaths.map((path) => (
             <Flex key={path} align="center" justify="between" style={{ padding: '6px 10px', border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)' }}>
-              <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+              <Flex align="center" gap="2" style={{ minWidth: 0 }} wrap="wrap">
                 <MaterialIcon name="description" size={14} color="var(--gray-11)" />
                 {isBinaryResource(path) ? (
                   <Text size="1" style={{ color: 'var(--slate-12)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{path}</Text>
@@ -1229,9 +1243,19 @@ export function ResourcesTab({
                     {path}
                   </Button>
                 )}
+                {warningOf(path) && (
+                  <Text size="1" style={{ color: 'var(--amber-a11)', overflowWrap: 'anywhere' }}>⚠ {warningOf(path)}</Text>
+                )}
               </Flex>
               <Flex align="center" gap="1">
-                <Button aria-label={t('workspace.skills.resources.download', { path })} variant="ghost" color="gray" size="1" onClick={() => handleDownload(path)} style={{ cursor: 'pointer' }}>
+                <Button
+                  aria-label={t('workspace.skills.resources.download', { path })}
+                  variant="ghost"
+                  color="gray"
+                  size="1"
+                  onClick={() => (warningOf(path) ? setWarnedDownload(path) : handleDownload(path))}
+                  style={{ cursor: 'pointer' }}
+                >
                   <MaterialIcon name="download" size={14} color="var(--gray-11)" />
                 </Button>
                 {!readOnly && (
@@ -1247,7 +1271,8 @@ export function ResourcesTab({
 
       {!readOnly && (
         <Flex direction="column" gap="2" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--olive-3)' }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>{t('workspace.skills.resources.addNew')}</Text>
+          <SkillFileUpload skillName={skillName} existingPaths={allPaths} disabled={busy} onUploaded={onRefresh} />
+          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', marginTop: 8 }}>{t('workspace.skills.resources.addNew')}</Text>
           <FormField label={t('workspace.skills.resources.path')}>
             <FormFieldTextField size="2" placeholder="references/notes.md" value={newPath} onChange={(e) => setNewPath(e.target.value)} />
           </FormField>
@@ -1257,7 +1282,6 @@ export function ResourcesTab({
           <LoadingButton variant="solid" size="2" onClick={handleAdd} disabled={!newPath.trim()} loading={busy} style={{ alignSelf: 'flex-start' }}>
             {t('workspace.skills.resources.addNew')}
           </LoadingButton>
-          <SkillFileUpload skillName={skillName} existingPaths={allPaths} disabled={busy} onUploaded={onRefresh} />
         </Flex>
       )}
 
@@ -1282,6 +1306,20 @@ export function ResourcesTab({
         confirmVariant="danger"
         isLoading={busy}
         onConfirm={() => (removing ? handleRemove(removing) : undefined)}
+        container={nestedHost}
+      />
+
+      <ConfirmationDialog
+        open={warnedDownload !== null}
+        onOpenChange={(open) => !open && setWarnedDownload(null)}
+        title={t('workspace.skills.resources.downloadWarnTitle', { path: warnedDownload })}
+        message={warnedDownload ? warningOf(warnedDownload) : ''}
+        confirmLabel={t('workspace.skills.resources.downloadAnyway')}
+        onConfirm={() => {
+          const path = warnedDownload;
+          setWarnedDownload(null);
+          if (path) void handleDownload(path);
+        }}
         container={nestedHost}
       />
 
@@ -1430,7 +1468,14 @@ export function StagedResourcesTab({
       {problem && <Text size="1" role="alert" style={{ color: 'var(--red-a11)' }}>{problem}</Text>}
 
       <Flex direction="column" gap="2" style={{ marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--olive-3)' }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>{t('workspace.skills.resources.addText')}</Text>
+        <SkillFileUpload
+          skillName={skillName}
+          existingPaths={paths}
+          disabled={disabled}
+          onUploaded={async () => undefined}
+          onStage={stageUploads}
+        />
+        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', marginTop: 8 }}>{t('workspace.skills.resources.addText')}</Text>
         <FormField label={t('workspace.skills.resources.path')}>
           <FormFieldTextField size="2" placeholder="references/notes.md" value={newPath} onChange={(e) => setNewPath(e.target.value)} />
         </FormField>
@@ -1440,13 +1485,6 @@ export function StagedResourcesTab({
         <Button variant="solid" size="2" onClick={addText} disabled={disabled || !newPath.trim()} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}>
           {t('workspace.skills.resources.addText')}
         </Button>
-        <SkillFileUpload
-          skillName={skillName}
-          existingPaths={paths}
-          disabled={disabled}
-          onUploaded={async () => undefined}
-          onStage={stageUploads}
-        />
       </Flex>
 
       <ConfirmationDialog
@@ -1467,12 +1505,23 @@ export function StagedResourcesTab({
 // Versions tab
 // ========================================
 
+/** When a version was saved, as the local date and time; '' when unknown. Seconds or milliseconds since the epoch, as a number or as digits, or an ISO string. */
+export function versionWhen(at: string | number | null): string {
+  if (at === null || at === '') return '';
+  const epoch = typeof at === 'number' || /^\d+$/.test(at) ? Number(at) : null;
+  const date = new Date(epoch === null ? at : epoch < 1e12 ? epoch * 1000 : epoch);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(appLocale(), { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 function VersionsTab({
   skillName,
   onRolledBack,
   nestedHost,
+  readOnly = false,
 }: {
   skillName: string;
+  /** A viewer sees the history but cannot roll back. */
+  readOnly?: boolean;
   onRolledBack: () => Promise<void>;
   nestedHost: HTMLElement | null;
 }) {
@@ -1520,7 +1569,7 @@ function VersionsTab({
   }, [rollbackTarget, busy, skillName, onRolledBack, t]);
 
   if (loading) {
-    return <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.loading')}</Text>;
+    return <ListSkeleton variant="two-line" count={3} statusLabel={t('workspace.skills.loading')} />;
   }
 
   if (versions.length === 0) {
@@ -1535,7 +1584,7 @@ function VersionsTab({
           align="center"
           justify="between"
           gap="2"
-          style={{ padding: '10px 4px', borderBottom: idx < versions.length - 1 ? '1px solid var(--olive-3)' : 'none' }}
+          style={{ padding: '10px 0', borderBottom: idx < versions.length - 1 ? '1px solid var(--olive-3)' : 'none' }}
         >
           <Flex direction="column" gap="0">
             <Flex align="center" gap="2">
@@ -1544,7 +1593,9 @@ function VersionsTab({
             </Flex>
             {v.summary && <Text size="1" style={{ color: 'var(--gray-11)' }}>{v.summary}</Text>}
             <Text size="1" style={{ color: 'var(--gray-11)' }}>
-              {v.updatedByName ? t('workspace.skills.versions.updatedBy', { who: v.updatedByName }) : ''}
+              {[v.updatedByName ? t('workspace.skills.versions.updatedBy', { who: v.updatedByName }) : '', versionWhen(v.createdAt)]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
           </Flex>
           <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
@@ -1561,7 +1612,7 @@ function VersionsTab({
                 {t('workspace.skills.versions.view')}
               </Button>
             )}
-            {!(v.current ?? idx === 0) && (
+            {!readOnly && !(v.current ?? idx === 0) && (
               <Button variant="outline" color="gray" size="1" onClick={() => setRollbackTarget(v.version)} style={{ cursor: 'pointer' }}>
                 {t('workspace.skills.versions.rollback')}
               </Button>

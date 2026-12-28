@@ -49,7 +49,8 @@ export async function refreshKbTree(afterRefresh?: () => void): Promise<void> {
       cursor = pagination?.nextCursor ?? null;
     } while (pagination?.hasNext && cursor && page < MAX_ROOT_PAGES_FOR_COLLECTIONS);
 
-    const { setAppNodes, setAppRootListPagination } = useKnowledgeBaseStore.getState();
+    const { setAppNodes, setAppRootListPagination, setAppRootListFailed } = useKnowledgeBaseStore.getState();
+    setAppRootListFailed(false);
     setAppNodes(collectionsFirst(appItems));
     setAppRootListPagination(rootListPaginationAfter(pagination));
     showCollectionsInSidebar(appItems.filter((n) => isKbCollectionsHubApp(n)));

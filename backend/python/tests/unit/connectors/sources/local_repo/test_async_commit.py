@@ -147,7 +147,12 @@ def test_a_build_that_cannot_take_its_lock_for_lack_of_space_ends_its_run_and_is
 def test_the_build_reports_progress(repo, monkeypatch):
     put(repo, **{f"f{i}.py": f"x = {i}\n" for i in range(30)})
     ticks = iter(range(0, 10**6, 11))
-    monkeypatch.setattr(store, "_monotonic", lambda: float(next(ticks)))  # every report is due: ten seconds pass between two rows
+    real_clock = store._monotonic
+
+    def clock() -> float:  # every report is due: more than ten seconds pass between two rows, for the build only: the deadline of ``wait_commit`` is on this clock too
+        return float(next(ticks)) if threading.current_thread().name.startswith("local-repo-commit") else real_clock()
+
+    monkeypatch.setattr(store, "_monotonic", clock)
     real = store.Repo._changes_code
     seen: list[dict] = []
 
@@ -157,7 +162,7 @@ def test_the_build_reports_progress(repo, monkeypatch):
 
     monkeypatch.setattr(store.Repo, "_changes_code", paused)
     status = repo.request_commit()
-    assert repo.wait_commit(status["epoch"], 60)
+    assert repo.wait_commit(status["epoch"])  # no timeout: the wait's own clock reads would otherwise spend the fake clock's ticks (and its 60 s) in the middle of the build
     assert seen and seen[0]["total"] == 30 and seen[0]["done"] >= 29  # the persisted progress advanced, not only the calls
 
 
@@ -369,20 +374,75 @@ def test_a_worker_runs_in_the_context_of_the_call_that_asked_for_the_commit(repo
 
 def test_the_epoch_a_call_asked_for_is_returned_even_when_another_commit_queued_a_later_one(repo, monkeypatch):
     put(repo, **{"a.py": "a = 1\n"})
-    real = store.Repo._attach
+    real, real_build = store.Repo._attach, store.Repo._build_epoch
     done = {"b": False}
+    release = threading.Event()
+
+    def build(self, db, epoch, *args, **kwargs):
+        if self.dir != repo.dir:
+            return real_build(self, db, epoch, *args, **kwargs)  # a worker of another test's repository is not this test's to hold
+        assert release.wait(30)  # the worker takes no snapshot until the other commit has queued: a snapshot taken after the second upload would
+        return real_build(self, db, epoch, *args, **kwargs)  # make that commit join epoch 1 (correctly), which is not what this test is about
 
     def attach(self, epoch, on_published):
         real(self, epoch, on_published)
-        if not done["b"]:
+        if not done["b"] and self.dir == repo.dir:  # another repository's commit is not the one this test races
             done["b"] = True
             put(repo, **{"b.py": "b = 1\n"})
             repo.request_commit()  # another commit queues the next epoch before this call reads its status
+            release.set()
 
+    monkeypatch.setattr(store.Repo, "_build_epoch", build)
     monkeypatch.setattr(store.Repo, "_attach", attach)
+    other = store.Repo("org9", "user9", "other-key-0009", base=repo.dir.parents[2])
+    other.save_meta(name="other")
+    put(other, **{"z.py": "z = 1\n"})
+    other.commit()  # another repository's commit goes through the same hooks first: it must not use up the one this test races
     status = repo.request_commit()
     assert status["requestedEpoch"] == 1 and status["epoch"] >= 2  # the status is the latest; the call waits for its own
     assert repo.wait_commit(status["requestedEpoch"], 60)
+
+
+def test_a_commit_requested_after_the_build_took_a_snapshot_that_holds_its_upload_joins_that_build(repo, monkeypatch):
+    """The other order of the test above: the snapshot lands between the second upload and the second request, so that build already holds what the
+    second commit would publish and the commit joins it (the same epoch back) instead of queueing another."""
+    put(repo, **{"a.py": "a = 1\n"})
+    real, real_epoch, real_build = store.Repo._attach, store.Repo._build_epoch, store.Repo._build_generation
+    gate, reached, hold = threading.Event(), threading.Event(), threading.Event()
+    joined: list[int] = []
+
+    def build_epoch(self, db, epoch, *args, **kwargs):
+        if self.dir == repo.dir:  # a worker of another test's repository is neither held nor counted
+            assert gate.wait(30)
+        return real_epoch(self, db, epoch, *args, **kwargs)
+
+    def build_generation(self, db, progress=None):
+        if self.dir == repo.dir:
+            reached.set()
+            assert hold.wait(30)
+        return real_build(self, db, progress)
+
+    other = store.Repo("org9", "user9", "other-key-0009", base=repo.dir.parents[2])
+    other.save_meta(name="other")
+    put(other, **{"z.py": "z = 1\n"})
+
+    def attach(self, epoch, on_published):
+        real(self, epoch, on_published)
+        if not joined and self.dir == repo.dir:
+            joined.append(0)
+            put(repo, **{"b.py": "b = 1\n"})
+            other.commit()  # another repository's worker runs the hooks too (a worker left by an earlier test would): it must not satisfy the wait below
+            gate.set()  # the worker takes its snapshot now, and it holds b.py
+            assert reached.wait(30)
+            joined[0] = repo.request_commit()["requestedEpoch"]
+            hold.set()
+
+    monkeypatch.setattr(store.Repo, "_build_epoch", build_epoch)
+    monkeypatch.setattr(store.Repo, "_build_generation", build_generation)
+    monkeypatch.setattr(store.Repo, "_attach", attach)
+    status = repo.request_commit()
+    assert status["requestedEpoch"] == 1 and joined == [1]  # the second commit asked for no new epoch
+    assert repo.wait_commit(1, 60) and (repo.current_tree() / "b.py").exists()  # and its upload is published by the build it joined
 
 
 def test_a_replacement_repository_does_not_join_or_inherit_the_failure_of_the_worker_of_the_one_it_replaced(repo, monkeypatch, tmp_path):
@@ -631,3 +691,27 @@ def test_a_failed_commit_logs_no_path_driver_text_or_org_and_user_id(tmp_path, m
     assert any("commit_failed" in r.getMessage() for r in caplog.records), "the failure was not logged"
     for text in (caplog.text, *(str(r.exc_text) for r in caplog.records)):
         assert "secret-query" not in text and "org-secret-id" not in text and "user-secret-id" not in text, text
+
+
+def test_a_status_read_while_the_build_ends_does_not_start_a_second_build(repo, monkeypatch):
+    # The run ends (its failure recorded, then done) while the status reads the stored state, which still says "queued".
+    db = repo._db(create=True)
+    with db.tx() as conn:
+        store.ManifestDB.set_meta(conn, "commit_epoch", 1)
+        store.ManifestDB.set_meta(conn, "committed_epoch", 0)
+        store.ManifestDB.set_meta(conn, "commit_state", "queued")
+    run = store._Build()
+    monkeypatch.setitem(store._builds, str(repo.dir), run)
+    real_get = store.ManifestDB.get_meta
+
+    def get_meta(conn, key, default=None):
+        value = real_get(conn, key, default)
+        if key == "commit_state":
+            run.done.set()
+        return value
+
+    monkeypatch.setattr(store.ManifestDB, "get_meta", staticmethod(get_meta))
+    started = []
+    monkeypatch.setattr(store.Repo, "_start_build", lambda self: started.append(1))
+    assert repo.commit_status()["state"] == "queued"
+    assert started == []  # the run was alive when the status began; a stale "queued" must not start another

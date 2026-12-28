@@ -43,8 +43,8 @@ def test_every_stored_field_is_a_property_its_record_model_writes(store: Store) 
 
 
 def test_edge_and_derived_fields_name_no_property() -> None:
-    assert all(f.property is None for f in FIELDS.values() if f.store in (Store.EDGE, Store.DERIVED))
-    assert all(f.property for f in FIELDS.values() if f.store not in (Store.EDGE, Store.DERIVED))
+    assert all(f.property is None for f in FIELDS.values() if f.store in (Store.EDGE, Store.DERIVED, Store.PARENT))
+    assert all(f.property for f in FIELDS.values() if f.store not in (Store.EDGE, Store.DERIVED, Store.PARENT))
 
 
 def test_value_fields_list_their_values() -> None:

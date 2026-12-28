@@ -35,7 +35,6 @@ export class FileProcessorFactory {
                     // Call upload middleware with custom next that continues to process
                     uploadMiddleware(req, res, (err) => {
                         if (err) {
-                            logger.error("err in createJSONUploadProcessor upload middleware", err);
                             return next(err);
                         }
                         
@@ -43,7 +42,6 @@ export class FileProcessorFactory {
                         const processMiddleware = service.processFiles();
                         processMiddleware(req, res, (err) => {
                             if (err) {
-                                logger.error("err in createJSONUploadProcessor process middleware", err);
                                 return next(err);
                             }
                             next();
@@ -79,7 +77,6 @@ export class FileProcessorFactory {
                     // Call upload middleware with custom next that continues to process
                     uploadMiddleware(req, res, (err) => {
                         if (err) {
-                            logger.error("err in createBufferUploadProcessor upload middleware", err);
                             return next(err);
                         }
                         
@@ -87,7 +84,6 @@ export class FileProcessorFactory {
                         const processMiddleware = service.processFiles();
                         processMiddleware(req, res, (err) => {
                             if (err) {
-                                logger.error("err in createBufferUploadProcessor process middleware", err);
                                 return next(err);
                             }
                             next();

@@ -47,6 +47,7 @@ from app.modules.code_graph.connectors import (
     NORMALIZED_CODE_TYPES,
     normalize_connector_type,
 )
+from app.modules.retrieval.selection_scope import connection_sources_of
 from app.services.artifact_registry.models import Actor
 from app.services.record_content.models import (
     RecordContentError,
@@ -54,6 +55,7 @@ from app.services.record_content.models import (
 )
 from app.services.record_content.resolver import RecordContentResolver
 from app.utils import error_class
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.record_access import knowledge_reader_of
 
 if TYPE_CHECKING:
@@ -280,6 +282,7 @@ async def _fetch_contents(
         graph_provider=context.graph_provider,
         config_service=context.config_service,
         artifact_registry=context.artifact_registry,
+        connection_sources=connection_sources_of(context.tool_state.get("filters")),
     )
     # Repository files are knowledge: read as the identity the run's knowledge is read as.
     actor = Actor(org_id=context.org_id, user_id=knowledge_reader_of(context))
@@ -314,7 +317,7 @@ async def _fetch_contents(
         if text is not None:
             file_cache[record_id] = text
 
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(**aiohttp_tracing("record_content")) as session:
         await asyncio.gather(*(_store(r, session) for r in record_ids))
 
 

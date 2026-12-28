@@ -88,6 +88,7 @@ export const REFUSAL_KEYS: Record<string, string> = {
   [harnessHttpCode('EDIT_HAS_SECRET')]: 'approvalCard.editHasSecret',
   [harnessHttpCode('EDIT_NOT_ALLOWED')]: 'approvalCard.edit.refusedNotAllowed',
   [harnessHttpCode('EDIT_NOT_OFFERED')]: 'approvalCard.edit.refusedNotOffered',
+  [harnessHttpCode('ACCESS_LOST')]: 'approvalCard.refusedAccessLost',
   // 8f: approving can't make it run from this chat; Deny still ends it.
   [harnessHttpCode('APPROVAL_NOT_POSSIBLE')]: 'approvalCard.notApprovable.refused',
 };
@@ -213,7 +214,8 @@ export const approvalFrameStyle = (open: boolean): React.CSSProperties => ({
 });
 
 /** The heading the active card focuses: a soft accent ring, not the browser's black box. */
-export const HEADING_FOCUS: React.CSSProperties = { outlineOffset: 2, outlineColor: 'var(--accent-8)', borderRadius: 4 };
+// Focus is moved to a card's heading so a screen reader reads the card; the heading is no control, so it draws no ring.
+export const HEADING_FOCUS: React.CSSProperties = { outline: 'none' };
 
 /** Buttons a person taps: 44 px (frontend guide), the primary one full width on a phone. */
 export const TARGET: React.CSSProperties = { minHeight: 44 };

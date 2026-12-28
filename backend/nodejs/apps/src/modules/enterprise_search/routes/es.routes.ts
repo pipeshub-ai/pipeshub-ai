@@ -1,3 +1,4 @@
+import { threadTurn } from '../services/conversation/http/thread-turn';
 import { requireChatCompareEnabled } from '../utils/chat-compare-feature';
 import {
   chooseCompare,
@@ -8,7 +9,7 @@ import {
 } from '../controller/compare.controller';
 import { NextFunction, RequestHandler, Router, Response } from 'express';
 import type { ClassicTurnPipelines } from '../utils/in-process-turn';
-import { prometheusChatPathMetrics } from '../../agent-harness/adapters/telemetry/chat-path-metrics';
+import { prometheusChatPathMetrics } from '../../agent-harness/adapters/observability/chat-path-metrics';
 import { legacyTurnMetrics } from '../../agent-harness/transport/legacy-turn-metrics';
 import { scanAfterAuthentication } from '../../agent-harness/transport/pasted-secret-guard';
 import { agentEngineCheck } from '../../agent-harness/transport/model-account-routes';
@@ -29,15 +30,29 @@ import {
   sharedArtifacts,
   sharedCitations,
   journalRecords,
+  runHistoryRecords,
+  recordApprovals,
+  AGENT_HARNESS_ADMITTED_HISTORY_CHECK,
+  AGENT_HARNESS_OWN_ANSWER_CHECK,
+  AGENT_HARNESS_OWN_BROUGHT_CHECK,
+  AGENT_HARNESS_OWN_SOURCE_CHECK,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
   webSurface,
 } from '../../agent-harness/transport/chat-turn-route';
 import { Container } from 'inversify';
+import {
+  ownAnswerCheck,
+  ownBroughtCheck,
+  ownSourceCheck,
+  senderHistoryCheck,
+} from '../utils/own-answers';
 import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
+import { keepChatScopeForMcp } from '../utils/mcp-chat-scope';
 import { forkConversation as forkConversationPrivately } from '../controller/session-fork.controller';
 import {
   grepRecords,
@@ -103,6 +118,9 @@ import {
   citedRecordsInternal,
   readRecordsInternal,
   redactedRecordsInternal,
+  unfinishedRecordsInternal,
+  finishRecordsInternal,
+  admittedHistoryCheck,
   updateAgent,
   agentVersions,
   listAgents,
@@ -130,6 +148,7 @@ import {
   unshareAgentConversation,
 } from '../controller/es_controller';
 import { isTemporaryConversation } from '../utils/temporary-chat';
+import { oncePerRunId } from '../utils/run-claim';
 import {
   deleteArtifactById,
   deleteConversationArtifacts,
@@ -152,6 +171,8 @@ import {
   redactRecordsSchema,
   citedRecordsSchema,
   readRecordsSchema,
+  unfinishedRecordsSchema,
+  finishRecordsSchema,
   agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
   slackStreamCreateSchema,
@@ -228,10 +249,13 @@ import {
   agentConversationShareParamsSchema,
   agentConversationUnshareParamsSchema,
   carriedAttachmentsSchema,
+  readableChatFilesSchema,
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
+import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { carriedAttachments } from '../lifecycle/carried-attachments';
+import { readableChatFiles } from '../services/conversation/sharing/readable-chat-files';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -244,7 +268,10 @@ import { guardPathParams } from '../../../libs/middlewares/safe-path-params.midd
 import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
 import { IConversationGuards } from '../services/conversation/http/conversation-guards';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
-import { hydrateScopedUser } from '../services/conversation/http/hydrate-scoped-user.middleware';
+import {
+  gateAsScopedUser,
+  hydrateScopedUser,
+} from '../services/conversation/http/hydrate-scoped-user.middleware';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 
 /** Resolved at router build so a container without the binding fails at boot, not on the first request. */
@@ -260,7 +287,11 @@ function requireTurnDeps(container: Container): ConversationTurnDeps {
     CONVERSATION_TYPES.ConversationTurnDeps,
   );
 }
-import { fillDefaultChatModel } from '../utils/default-chat-model';
+import {
+  fillDefaultChatModel,
+  requireChatModel,
+} from '../utils/default-chat-model';
+import { requireConfirmedStorage } from '../../configuration_manager/utils/require-confirmed-storage';
 import {
   expandChatCommand,
   expandViaSkillsService,
@@ -296,6 +327,48 @@ const regenerateCommandOf = (
 export function createConversationalRouter(container: Container): Router {
   const router = Router();
   guardPathParams(router, 'recordId');
+  // The query service's artifacts a record delete tombstones (`/internal/records/redact`, the admitted-run check).
+  const artifactEraser = new HarnessArtifactEraser(() => {
+    const config = container.get<AppConfig>('AppConfig');
+    return {
+      aiBackend: config.aiBackend,
+      jwtSecret: config.jwtSecret,
+      scopedJwtSecret: config.scopedJwtSecret,
+    };
+  });
+  // Every run the harness admits is checked against record deletes once committed; looked up when a run is admitted.
+  if (!container.isBound(AGENT_HARNESS_ADMITTED_HISTORY_CHECK)) {
+    container.bind(AGENT_HARNESS_ADMITTED_HISTORY_CHECK).toConstantValue(
+      admittedHistoryCheck({
+        journal: journalRecords(container),
+        runHistory: runHistoryRecords(container),
+        approvals: recordApprovals(container),
+        artifacts: artifactEraser,
+      }),
+    );
+  }
+  // What a turn's model is given of its sender's earlier answers, and what a finished run's views show its actor.
+  const configOf = (): AppConfig => container.get<AppConfig>('AppConfig');
+  if (!container.isBound(AGENT_HARNESS_SENDER_HISTORY_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_SENDER_HISTORY_CHECK)
+      .toConstantValue(senderHistoryCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_ANSWER_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_ANSWER_CHECK)
+      .toConstantValue(ownAnswerCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_SOURCE_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_SOURCE_CHECK)
+      .toConstantValue(ownSourceCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_BROUGHT_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_BROUGHT_CHECK)
+      .toConstantValue(ownBroughtCheck);
+  }
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
@@ -315,11 +388,7 @@ export function createConversationalRouter(container: Container): Router {
     remove: (id, req) => deleteConversationArtifacts(appConfig, id, req),
     removeOne: (id, req) => deleteArtifactById(appConfig, id, req),
   };
-  const defaultChatModel = fillDefaultChatModel(
-    container.isBound('KeyValueStoreService')
-      ? container.get<KeyValueStoreService>('KeyValueStoreService')
-      : undefined,
-  );
+  const defaultChatModel = fillDefaultChatModel(container);
   const chatPdfUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
@@ -336,6 +405,11 @@ export function createConversationalRouter(container: Container): Router {
       CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
+  const storageGate = requireConfirmedStorage(
+    container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined,
+  );
   // R38AUTHZ-FU-2: a collaborator the org lets send turns reaches the harness, which admits their turn as them; one
   // the harness leaves to today's loop is refused there, since that loop serves only the conversation's owner.
   const collaboratorTurns = container.isBound('KeyValueStoreService')
@@ -406,7 +480,7 @@ export function createConversationalRouter(container: Container): Router {
     defaultChatModel,
     ...firstSend,
     guards.caller(),
-    createConversation(appConfig, turnDeps),
+    oncePerRunId(createConversation(appConfig, turnDeps)),
   );
 
   /**
@@ -426,11 +500,12 @@ export function createConversationalRouter(container: Container): Router {
     hydrateScopedUser(appConfig),
     ValidationMiddleware.validate(
       withBodyFields(
-        enterpriseSearchCreateSchema,
+        slackStreamCreateSchema,
         extensions.requestFields('firstSend'),
       ),
     ),
     defaultChatModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     createConversation(appConfig, turnDeps),
@@ -449,6 +524,7 @@ export function createConversationalRouter(container: Container): Router {
     '/attachments/upload',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
+    storageGate,
     chatPdfUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachments(appConfig),
@@ -466,7 +542,12 @@ export function createConversationalRouter(container: Container): Router {
     '/internal/records/redact',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(redactRecordsSchema),
-    redactRecordsInternal(journalRecords(container)),
+    redactRecordsInternal(
+      journalRecords(container),
+      runHistoryRecords(container),
+      recordApprovals(container),
+      artifactEraser,
+    ),
   );
 
   // The connectors service's deleted-record sweep: which records the org's unredacted citations or its journal name.
@@ -485,6 +566,22 @@ export function createConversationalRouter(container: Container): Router {
     redactedRecordsInternal,
   );
 
+  // A redaction that expired approval cards: its caller settled their saved calls, and the records are finished.
+  router.post(
+    '/internal/records/finish',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(finishRecordsSchema),
+    finishRecordsInternal,
+  );
+
+  // The same sweep's pass over the records whose redaction was left unfinished, or finished by an older release.
+  router.post(
+    '/internal/records/unfinished',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(unfinishedRecordsSchema),
+    unfinishedRecordsInternal,
+  );
+
   // The same sweep's pass over the records answers read without citing them.
   router.post(
     '/internal/records/read',
@@ -496,6 +593,7 @@ export function createConversationalRouter(container: Container): Router {
   router.post(
     '/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
+    gateAsScopedUser(hydrateScopedUser(appConfig), storageGate),
     internalAttachmentUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig),
@@ -509,6 +607,14 @@ export function createConversationalRouter(container: Container): Router {
     ),
     ValidationMiddleware.validate(carriedAttachmentsSchema),
     carriedAttachments,
+  );
+
+  // The Python services' access check: which files of shared chats a person may open now.
+  router.post(
+    '/internal/files/readable',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_FILE_READERS),
+    ValidationMiddleware.validate(readableChatFilesSchema),
+    readableChatFiles(guards),
   );
 
   /**
@@ -542,7 +648,7 @@ export function createConversationalRouter(container: Container): Router {
     guards.caller(),
     chatTurn,
     legacyChatTurn,
-    streamChat(appConfig, turnDeps),
+    oncePerRunId(streamChat(appConfig, turnDeps)),
   );
 
   router.post(
@@ -557,6 +663,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     defaultChatModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     slackChatRun,
@@ -587,7 +694,7 @@ export function createConversationalRouter(container: Container): Router {
     defaultChatModel,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
-    addMessage(appConfig, turnDeps),
+    oncePerRunId(addMessage(appConfig, turnDeps)),
   );
 
   /**
@@ -606,11 +713,12 @@ export function createConversationalRouter(container: Container): Router {
     hydrateScopedUser(appConfig),
     ValidationMiddleware.validate(
       withBodyFields(
-        addMessageParamsSchema,
+        slackAddMessageStreamSchema,
         extensions.requestFields('followUp'),
       ),
     ),
     defaultChatModel,
+    threadTurn,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
     addMessage(appConfig, turnDeps),
@@ -637,13 +745,14 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     harnessTurnRoleGuard,
+    keepChatScopeForMcp,
     defaultChatModel,
     chatTurn,
     turnRoleGuard,
     legacyChatTurn,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
-    addMessageStream(appConfig, turnDeps),
+    oncePerRunId(addMessageStream(appConfig, turnDeps)),
   );
 
   router.post(
@@ -657,6 +766,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     defaultChatModel,
+    threadTurn,
     slackChatRun,
     legacyChatTurn,
     guards.authorize('send', 'chat'),
@@ -850,7 +960,7 @@ export function createConversationalRouter(container: Container): Router {
     legacyChatTurn,
     guards.authorize('regenerate', 'chat'),
     guards.runLease('chat', { op: 'regenerate' }),
-    regenerateAnswers(appConfig, turnDeps),
+    oncePerRunId(regenerateAnswers(appConfig, turnDeps)),
   );
 
   const authenticate = authMiddleware.authenticate;
@@ -868,7 +978,7 @@ export function createConversationalRouter(container: Container): Router {
     ValidationMiddleware.validate(compareBranchParamsSchema),
     // Reading is enough to reach the chat; the handler compares only on the caller's own.
     guards.authorize('read', 'chat'),
-    createCompareBranchHandler(compareArtifacts),
+    createCompareBranchHandler(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -898,7 +1008,7 @@ export function createConversationalRouter(container: Container): Router {
     requireChatCompareEnabled,
     ValidationMiddleware.validate(compareChooseParamsSchema),
     guards.authorize('read', 'chat'),
-    chooseCompare(compareArtifacts),
+    chooseCompare(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -911,7 +1021,7 @@ export function createConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
     ValidationMiddleware.validate(forkConversationParamsSchema),
     guards.authorize('fork', 'chat'),
-    forkConversation(appConfig),
+    forkConversation(appConfig, turnDeps.runJournal),
   );
 
   /**
@@ -1288,6 +1398,7 @@ export function createAgentConversationalRouter(container: Container): Router {
   const keyValueStoreService = container.isBound('KeyValueStoreService')
     ? container.get<KeyValueStoreService>('KeyValueStoreService')
     : undefined;
+  const agentModel = requireChatModel(keyValueStoreService);
 
   const agentAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
@@ -1351,9 +1462,10 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
     ...firstSend,
     guards.caller(),
-    createAgentConversation(appConfig, turnDeps),
+    oncePerRunId(createAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1368,11 +1480,12 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
     ...firstSend,
     guards.caller(),
     agentTurn,
     legacyAgentTurn,
-    streamAgentConversation(appConfig, turnDeps),
+    oncePerRunId(streamAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1385,10 +1498,11 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
     turnRoleGuard,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    addMessageToAgentConversation(appConfig, turnDeps),
+    oncePerRunId(addMessageToAgentConversation(appConfig, turnDeps)),
   );
 
   router.post(
@@ -1402,12 +1516,14 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
     turnRoleGuard,
+    keepChatScopeForMcp,
     agentTurn,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    addMessageStreamToAgentConversation(appConfig, turnDeps),
+    oncePerRunId(addMessageStreamToAgentConversation(appConfig, turnDeps)),
   );
 
   // Slack bot entry points. They carry a scoped token, not an OAuth/PAT token, so
@@ -1423,6 +1539,8 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
+    threadTurn,
     slackAgentRun,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
@@ -1446,6 +1564,8 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     slackAgentRun,
@@ -1456,6 +1576,10 @@ export function createAgentConversationalRouter(container: Container): Router {
   router.post(
     '/:agentKey/conversations/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
+    gateAsScopedUser(
+      hydrateScopedUser(appConfig, keyValueStoreService),
+      requireConfirmedStorage(keyValueStoreService),
+    ),
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig, keyValueStoreService),
@@ -1472,6 +1596,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     '/:agentKey/conversations/attachments/upload',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireConfirmedStorage(keyValueStoreService),
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachments(appConfig),
@@ -1495,13 +1620,14 @@ export function createAgentConversationalRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     ValidationMiddleware.validate(regenerateAgentAnswersParamsSchema),
+    agentModel,
     turnRoleGuard,
     regenerateCommandOf(container),
     agentRegenerate,
     legacyAgentTurn,
     guards.authorize('regenerate', 'agent'),
     guards.runLease('agent', { op: 'regenerate' }),
-    regenerateAgentAnswers(appConfig, turnDeps),
+    oncePerRunId(regenerateAgentAnswers(appConfig, turnDeps)),
   );
 
   const authenticate = authMiddleware.authenticate;
@@ -1516,7 +1642,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     ValidationMiddleware.validate(forkAgentConversationParamsSchema),
     guards.authorize('fork', 'agent'),
-    forkAgentConversation(appConfig),
+    forkAgentConversation(appConfig, turnDeps.runJournal),
   );
 
   /**
@@ -1910,11 +2036,7 @@ export function createScheduledTurnPipelines(
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
-  const defaultChatModel = fillDefaultChatModel(
-    container.isBound('KeyValueStoreService')
-      ? container.get<KeyValueStoreService>('KeyValueStoreService')
-      : undefined,
-  );
+  const defaultChatModel = fillDefaultChatModel(container);
   return {
     assistant: [
       authMiddleware.authenticate,
@@ -1943,6 +2065,11 @@ export function createScheduledTurnPipelines(
       ...extensions.firstSend(container),
       guards.caller(),
       legacyTurnMetrics('agent', prometheusChatPathMetrics),
+      requireChatModel(
+        container.isBound('KeyValueStoreService')
+          ? container.get<KeyValueStoreService>('KeyValueStoreService')
+          : undefined,
+      ),
       streamAgentConversation(appConfig, turnDeps),
     ] as RequestHandler[],
   };

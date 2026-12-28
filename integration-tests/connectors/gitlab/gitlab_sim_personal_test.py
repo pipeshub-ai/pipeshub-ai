@@ -20,7 +20,7 @@ import uuid
 
 import pytest
 
-from connectors.gitlab.sim_instances import base_instance, email_of
+from connectors.gitlab.sim_instances import base_instance, email_of, settled_instance
 from connectors.gitlab.sim_world import (
     CONNECTOR_URL,
     GitLabWorld,
@@ -105,11 +105,12 @@ class TestGitLabSimPersonal:
 
     async def test_tc_glsim_pers_002_after_changes(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        assert succeeded(await start_personal(w))
+        assert succeeded(await start_personal(w, settled_instance()))
         w.ops({"op": "set_member", "project": "widgets", "user": "dev", "level": None},
               {"op": "set_issue", "issue": "open", "confidential": True}, {"op": "delete_issue", "issue": "closed"},
               {"op": "add_issue", "project": "widgets", "title": "Added later", "author": "gus"})
         assert succeeded(await w.sync())
+        await w.confirm_deletions(issues=1)
         await self._clean(w, "a personal run after changes")
         held = await w.holdings()
         others = {who: len(v) for who, v in held.items() if who not in ("records", email_of("admin")) and v}

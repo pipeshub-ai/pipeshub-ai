@@ -30,6 +30,7 @@ from app.utils.sql_limits import (
 from app.agents.actions.util.read_only_sql import read_only_statement
 from app.connectors.core.constants import IconPaths
 from app.services.artifact_registry.models import artifact_owner_id
+from app.utils.error_class import error_text
 logger = logging.getLogger(__name__)
 
 
@@ -182,7 +183,7 @@ class MariaDB:
                 "tables": tables,
             })
         except Exception as e:
-            logger.error(f"list_tables failed: {e}")
+            logger.error(f"list_tables failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     @tool(
@@ -231,7 +232,7 @@ class MariaDB:
                 "data": resp.data or {},
             })
         except Exception as e:
-            logger.error(f"get_table_ddl failed: {e}")
+            logger.error(f"get_table_ddl failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     @tool(
@@ -302,7 +303,7 @@ class MariaDB:
                 "tables": table_payload,
             })
         except Exception as e:
-            logger.error(f"get_tables_schema failed: {e}")
+            logger.error(f"get_tables_schema failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     @tool(
@@ -394,7 +395,7 @@ class MariaDB:
                 "databases": databases_payload,
             })
         except Exception as e:
-            logger.error(f"fetch_db_schema failed: {e}")
+            logger.error(f"fetch_db_schema failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     @tool(
@@ -491,7 +492,7 @@ class MariaDB:
                 except Exception as e:
                     logger.warning(
                         "Could not initialize BlobStorage for MariaDB CSV export: %s",
-                        e,
+                        error_text(e),
                     )
             if (
                 rows
@@ -523,7 +524,7 @@ class MariaDB:
 
             return self._result(True, result_payload)
         except Exception as e:
-            logger.error(f"execute_query failed: {e}")
+            logger.error(f"execute_query failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
 

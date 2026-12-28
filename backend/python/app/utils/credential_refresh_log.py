@@ -51,6 +51,7 @@ EVENT_STRIKE = "credential_refresh.strike"
 EVENT_DEAUTHENTICATED = "credential_refresh.deauthenticated"
 EVENT_DEAUTHENTICATE_FAILED = "credential_refresh.deauthenticate_failed"
 EVENT_APP_DISABLED_EVENT_FAILED = "credential_refresh.app_disabled_event_failed"
+EVENT_REVOKED_MARK_FAILED = "credential_refresh.revoked_mark_failed"
 EVENT_SKIPPED = "credential_refresh.skipped"
 
 JOB = "credential_refresh"
@@ -76,7 +77,7 @@ ERROR_CLASS_BY_REASON = {
     "invalid_grant": "auth_expired", "config_missing": "misconfigured",
     # MCP (app/agents/mcp/token_refresh.py, oauth_client.py)
     "no_refresh_token": "auth_expired", "invalid_token_record": "auth_expired", "no_token_url": "auth_expired",
-    "no_credential": "not_found", "credential_removed": "conflict", "lock_contention": "unavailable", "lock_lost": "conflict",
+    "no_credential": "not_found", "target_changed": "auth_expired", "credential_removed": "conflict", "lock_contention": "unavailable", "lock_lost": "conflict",
     "url_blocked": "misconfigured", "host_unresolved": "unavailable",
     # A 2xx answer with no access token (oauth_service.TokenResponseError, MCP oauth_client): the token URL or provider setup is wrong.
     "no_access_token": "misconfigured",
@@ -116,6 +117,9 @@ class _EndFields(dict[str, object]):
 class Attempt:
     reason: str | None = None  # why a success did not call the token endpoint ("adopted")
     fields: dict[str, object] = field(default_factory=_EndFields)  # facts about this attempt, on its end line either way
+    # The exchange and save ran to their end, whether or not the caller was cancelled: with ``error``, or None once saved.
+    exchange_ended: bool = False
+    error: BaseException | None = None
 
 
 def org_of(doc: Mapping[str, object] | None) -> str | None:
@@ -162,7 +166,8 @@ def _job_org(org_id: str | None) -> AbstractContextManager[object]:
 @asynccontextmanager
 async def refresh_attempt(logger: logging.Logger, *, once_key: str) -> AsyncIterator[Attempt]:
     """One attempt: ``start`` at DEBUG, then exactly one ``end`` (INFO on success, the failure's
-    level otherwise). The exception is re-raised unchanged. ``once_key`` names the credential
+    level otherwise). The exception is re-raised unchanged; the line of a caller cancelled after the exchange
+    ended says how the exchange ended (``Attempt.exchange_ended``). ``once_key`` names the credential
     (``connector:<id>``): a misconfigured one is ERROR once per hour, DEBUG in between."""
     log_event(logger, EVENT_START, level=logging.DEBUG)
     attempt = Attempt()
@@ -170,8 +175,16 @@ async def refresh_attempt(logger: logging.Logger, *, once_key: str) -> AsyncIter
     try:
         yield attempt
     except (Exception, asyncio.CancelledError) as e:
-        _log_failed(logger, EVENT_END, e, once_key, duration_ms=_ms_since(start), **attempt.fields)
+        cause = attempt.error if isinstance(e, asyncio.CancelledError) and attempt.exchange_ended else e
+        if cause is None:
+            _log_succeeded(logger, attempt, start)
+        else:
+            _log_failed(logger, EVENT_END, cause, once_key, duration_ms=_ms_since(start), **attempt.fields)
         raise
+    _log_succeeded(logger, attempt, start)
+
+
+def _log_succeeded(logger: logging.Logger, attempt: Attempt, start: float) -> None:
     log_event(logger, EVENT_END, outcome="success", reason=attempt.reason, duration_ms=_ms_since(start), **attempt.fields)
 
 

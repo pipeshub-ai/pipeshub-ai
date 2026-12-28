@@ -6,6 +6,7 @@ import { defaultConversationEdition } from '../../../../../src/modules/enterpris
 import {
   conversationExtensions,
   useConversationExtensions,
+  viewWriters,
 } from '../../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { defaultTurnExtension } from '../../../../../src/modules/enterprise_search/services/conversation/turn/default-turn-extension'
 import { RecordPermissionChatContentAccess } from '../../../../../src/modules/enterprise_search/services/conversation/sharing/chat-content-access'
@@ -37,6 +38,37 @@ describe('conversation edition defaults', () => {
     expect(ext.archives.decide({} as never, { isArchived: true } as never, 'u', 'unarchive')).to.deep.equal({ archived: true })
     expect(ext.views.displayTitle('t')).to.equal('t')
     expect(await ext.lifecycle.userDeleted('o', 'u', {} as never)).to.deep.equal({})
+    // Nothing reacts to the chats a project delete took.
+    expect(await ext.events.chatsDeletedWithProject({ orgId: 'o', projectId: 'p', projectName: 'P', deletedBy: 'u', chatIds: ['c'], access: { userId: 'u', members: [], visibility: 'private' } })).to.equal(undefined)
+  })
+
+  it('by default a row, and a saved failure, name who wrote or asked for it only to that person', () => {
+    const rows = [
+      { _id: 'q', authorUserId: 'ann', senderId: 'ann' },
+      { _id: 'a', requestedBy: { toString: () => 'ann' } },
+      { _id: 'old' },
+    ]
+    expect(viewWriters(rows, 'ann')).to.deep.equal(rows)
+    expect(viewWriters(rows, 'bob')).to.deep.equal([{ _id: 'q', senderId: 'ann' }, { _id: 'a' }, { _id: 'old' }])
+
+    const chat = { userId: 'bob', failedRunBy: 'ann', conversationErrors: [{ message: 'busy', requestedBy: 'ann' }, { message: 'slow', requestedBy: 'bob' }] }
+    expect(conversationExtensions().views.viewRunFailures(chat, 'bob')).to.deep.equal({
+      userId: 'bob', conversationErrors: [{ message: 'slow', requestedBy: 'bob' }],
+    })
+  })
+
+  it("by default the chat's copy of a failure goes to its owner while the failure names them and says the same", () => {
+    const view = (failReason: string, conversationErrors?: object[]) =>
+      conversationExtensions().views.viewRunFailures({ userId: 'bob', failReason, ...(conversationErrors && { conversationErrors }) }, 'bob')
+    const bobs = { message: 'slow', requestedBy: 'bob' }
+    expect(view('slow', [bobs])).to.deep.equal({ userId: 'bob', failReason: 'slow', conversationErrors: [bobs] })
+    // One that names no one, someone else's, and a reason no failure says.
+    expect(view('slow', [{ message: 'slow' }])).to.deep.equal({ userId: 'bob', conversationErrors: [] })
+    expect(view('slow', [bobs, { message: 'slow', requestedBy: 'ann' }])).to.deep.equal({ userId: 'bob', conversationErrors: [bobs] })
+    expect(view('busy', [bobs])).to.deep.equal({ userId: 'bob', conversationErrors: [bobs] })
+    expect(view('busy')).to.deep.equal({ userId: 'bob' })
+    const stored = { userId: 'bob', failReason: 'slow', conversationErrors: [bobs] }
+    expect(conversationExtensions().views.viewRunFailures(stored, 'ann')).to.deep.equal({ userId: 'bob' })
   })
 
   it('the default turn extension answers with the target and adds nothing to the payload', async () => {

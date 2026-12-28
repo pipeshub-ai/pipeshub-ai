@@ -10,6 +10,12 @@ export const INPUT_MAX_ENV = 'HARNESS_INPUT_MAX_MB';
 export const DEFAULT_INPUT_MAX_MB = 100;
 const MIB = 1024 * 1024;
 
+/**
+ * What PipesHub stores for itself (a record's indexed content, a file an agent made) can be larger than the file
+ * a person uploaded, so the admin's upload limit must not refuse it. The route is told with `?content=own`.
+ */
+export const OWN_CONTENT_MAX_BYTES = 100 * MIB;
+
 /** `HARNESS_INPUT_MAX_MB` in bytes: unset or blank is 100 MiB; anything but a positive whole number throws. */
 export function harnessInputMaxBytes(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -26,15 +32,20 @@ export function harnessInputMaxBytes(
 
 /**
  * The internal upload route's cap: the platform's, or, where the harness is on for the uploading org
- * (`orgHarnessOn`), the deployment's largest input where that is larger.
+ * (`orgHarnessOn`), the deployment's largest input where that is larger. Content PipesHub makes itself
+ * (`ownContent`) is never held to a smaller cap than `OWN_CONTENT_MAX_BYTES`.
  */
 export function internalUploadMaxBytes(
   platformMaxBytes: number,
   harnessOnForOrg: boolean,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  ownContent = false,
 ): number {
-  if (!harnessOnForOrg) return platformMaxBytes;
-  return Math.max(platformMaxBytes, harnessInputMaxBytes(env));
+  return Math.max(
+    platformMaxBytes,
+    harnessOnForOrg ? harnessInputMaxBytes(env) : 0,
+    ownContent ? OWN_CONTENT_MAX_BYTES : 0,
+  );
 }
 
 /** Throws on a bad HARNESS_INPUT_MAX_MB where the harness is on; an install without it never reads the setting. */

@@ -12,6 +12,7 @@ import {
   getMcpInstance,
   updateMcpInstance,
   deleteMcpInstance,
+  deleteUnreadableMcpInstances,
   authenticateMcpInstance,
   updateMcpCredentials,
   removeMcpCredentials,
@@ -128,6 +129,14 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
       expectedPath: '/api/v1/mcp-servers/instances/inst-1',
       expectedMethod: 'DELETE',
       params: { instanceId: 'inst-1' },
+    },
+    {
+      // The replaceUnreadable flag in the body must reach Python unchanged: it is what Python's grant reads.
+      name: 'deleteUnreadableMcpInstances',
+      factory: deleteUnreadableMcpInstances,
+      expectedPath: '/api/v1/mcp-servers/instances/delete-unreadable',
+      expectedMethod: 'POST',
+      hasBody: true,
     },
     {
       name: 'authenticateMcpInstance',
@@ -567,6 +576,46 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
 
       const url: string = executeStub.firstCall.args[0]
       expect(url).to.include('error=access_denied')
+    })
+  })
+
+  describe('deleteUnreadableMcpInstances', () => {
+    it('passes replaceUnreadable through to Python, which decides the grant, and sends it once', async () => {
+      executeStub.resolves({ statusCode: 200, data: { success: true, deleted: ['i-1'] } })
+      const handler = deleteUnreadableMcpInstances(createMockAppConfig())
+      const req = createMockRequest({ body: { replaceUnreadable: true } })
+
+      await handler(req, createMockResponse(), sinon.stub() as never)
+
+      const [url, method, , body, options] = executeStub.firstCall.args
+      expect(url).to.equal('http://localhost:8088/api/v1/mcp-servers/instances/delete-unreadable')
+      expect(method).to.equal('POST')
+      expect(body).to.deep.equal({ replaceUnreadable: true })
+      expect(options).to.deep.include({ retries: 1 })
+    })
+
+    it("hands the client Python's answer unchanged, with the agents that referenced each deleted server", async () => {
+      const answer = {
+        success: true,
+        deleted: [
+          { instanceId: 'i-1', referencingAgents: [{ id: 'a1', name: 'Sales bot' }, { id: 'a2', name: 'Support bot' }] },
+          { instanceId: 'i-2', referencingAgents: [] },
+        ],
+      }
+      executeStub.resolves({ statusCode: 200, data: answer })
+      handleResponseStub.callThrough()
+      const res = createMockResponse()
+      const next = sinon.stub()
+
+      await deleteUnreadableMcpInstances(createMockAppConfig())(
+        createMockRequest({ body: { replaceUnreadable: true } }),
+        res,
+        next,
+      )
+
+      expect(next.called).to.equal(false)
+      expect(res.status.firstCall.args[0]).to.equal(200)
+      expect(res.json.firstCall.args[0]).to.deep.equal(answer)
     })
   })
 })

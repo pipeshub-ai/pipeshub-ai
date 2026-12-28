@@ -166,7 +166,7 @@ async def test_a_walk_skips_a_page_declaring_a_size_past_the_limit_without_tryin
 ) -> None:
     port, hits = trickle
 
-    async def resolve(url: str) -> PublicTarget:
+    async def resolve(url: str, **_: object) -> PublicTarget:
         return _loopback(port)
 
     monkeypatch.setattr(fetch_strategy, "resolve_target", resolve)
@@ -265,7 +265,7 @@ async def test_a_cancelled_walk_closes_its_session_only_after_the_running_reques
     monkeypatch.setattr(curl_cffi.requests, "Session", lambda **_: session)
     monkeypatch.setattr(fetch_strategy, "_CURL_PROFILES", ["chrome"])
 
-    async def resolve(url: str) -> PublicTarget:
+    async def resolve(url: str, **_: object) -> PublicTarget:
         return PublicTarget(scheme="http", host="site.test", port=80, addresses=(ipaddress.ip_address("93.184.215.14"),))
 
     monkeypatch.setattr(fetch_strategy, "resolve_target", resolve)

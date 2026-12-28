@@ -9,7 +9,10 @@ import {
 import { orgLifecycle } from '../org-lifecycle';
 import { Logger } from '../services/logger.service';
 import { AuthenticatedServiceRequest, AuthenticatedUserRequest } from './types';
-import { AuthTokenService } from '../services/authtoken.service';
+import {
+  AuthTokenService,
+  unverifiedClaims,
+} from '../services/authtoken.service';
 import { inject, injectable } from 'inversify';
 import {
   getActivityRepository,
@@ -40,10 +43,10 @@ import {
   stripTokenDisplayPrefix,
 } from '../../modules/oauth_provider/constants/constants';
 import {
-  AuthAttemptMethod,
-  recordAuthAttempt,
+  type AuthAttemptMethod,
   refusalOutcome,
-} from '../services/telemetry/telemetry-impl';
+} from '../utils/auth-attempt.utils';
+import { emitPlatformEvent } from '../platform-events';
 import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import {
@@ -130,7 +133,7 @@ export class AuthMiddleware {
       }
 
       // peek at the token payload to determine token type
-      const rawDecoded = jwt.decode(token) as Record<string, any> | null;
+      const rawDecoded = unverifiedClaims(token);
 
       if (!this.isOAuthToken(rawDecoded)) {
         // authenticate regular token
@@ -147,7 +150,7 @@ export class AuthMiddleware {
       }
 
       accepted = true;
-      recordAuthAttempt(method, 'success');
+      emitPlatformEvent('auth.attempted', { method, outcome: 'success' });
       recordAgentCall(req, res);
 
       // A build may refuse the request here, after its token is accepted and before it runs.
@@ -172,7 +175,10 @@ export class AuthMiddleware {
     } catch (error) {
       // A request with no credential is not an attempt; a handler's error after acceptance is not a refusal.
       if (presented && !accepted)
-        recordAuthAttempt(method, refusalOutcome(error));
+        emitPlatformEvent('auth.attempted', {
+          method,
+          outcome: refusalOutcome(error),
+        });
       next(error);
     }
   }
@@ -248,6 +254,11 @@ export class AuthMiddleware {
     let userId = payload.userId;
     const orgId = payload.orgId;
     let { fullName, accountType } = payload;
+
+    // A token is minted for an account of an org; one naming none is refused before anything is read for it.
+    if (typeof orgId !== 'string' || orgId === '') {
+      throw new UnauthorizedError('Token names no organization');
+    }
 
     // for client_credentials tokens (userId === client_id), resolve the
     // identity the token acts as.
@@ -471,11 +482,12 @@ export class AuthMiddleware {
   }
 
   scopedTokenValidator = (scope: string, audience?: string): RequestHandler => {
-    return async (
+    // A named const, so the route inventory lists it as `scopedTokenValidator`; an arrow keeps `this`.
+    const scopedTokenValidator = async (
       req: AuthenticatedServiceRequest,
       _res: Response,
       next: NextFunction,
-    ) => {
+    ): Promise<void> => {
       try {
         const token = this.extractToken(req);
 
@@ -526,7 +538,9 @@ export class AuthMiddleware {
             if (activityTimestamp > tokenIssuedAt) {
               throw authRefusal(
                 new UnauthorizedError(
-                  'Password reset link expired, please request for a new link',
+                  scope === TokenScopes.VALIDATE_EMAIL
+                    ? 'This email link was already used or has expired. Sign in, and if your email address has not changed, ask for the change again from your profile.'
+                    : 'Password reset link expired, please request for a new link',
                 ),
                 'link_used',
               );
@@ -582,6 +596,7 @@ export class AuthMiddleware {
         next(error);
       }
     };
+    return scopedTokenValidator;
   };
 
   extractToken(req: Request): string | null {

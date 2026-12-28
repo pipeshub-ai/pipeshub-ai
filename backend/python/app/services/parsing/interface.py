@@ -121,6 +121,9 @@ class ParseErrorCode(str, Enum):
     # The service is stopping and could not finish this parse before it stops: answered with a 503 marked
     # ``X-Parsing-Draining: 1``. Not a fact about the file; the caller sends it again.
     PARSE_DRAINING = "PARSE_DRAINING"
+    # The parsing pod has too little memory for this kind of file, whatever else it is doing: answered with a 422 that
+    # carries ``details.user_reason``. A fact about the pod's sizing, not the file; the record fails once and is not re-sent.
+    POD_MEMORY_TOO_SMALL = "POD_MEMORY_TOO_SMALL"
 
 
 class ParseError(Exception):
@@ -179,6 +182,11 @@ class UnreadableFileError(ParseError, NonRetryableError):
 
     def __reduce__(self) -> tuple[type[UnreadableFileError], tuple[str, str]]:
         return (type(self), (self.details["extension"], self.message))
+
+
+class NeverTextFileError(UnreadableFileError):
+    """A file that is of its type but is not read: over the size limit, or a mail that cannot be parsed. Its bytes are never
+    indexed as text instead: a mail's source is text and holds its encoded attachments."""
 
 
 def damaged_file_reason(extension: str) -> str:

@@ -50,10 +50,10 @@ export function sessionRoleOf(
 export type TurnRefusal = ErrorCodeOf<'turn'>;
 
 /**
- * Executors only a session's owner may start in a shared session (v1,
- * ARCHITECTURE 4.9 "Workspace"): an engine works in the session's one
- * workspace, whose files other participants' turns could not be filtered
- * from until per-actor workspaces (v2).
+ * Executors only a session's owner may start in a shared session (SS1,
+ * ARCHITECTURE 4.9 "Workspace"): an engine works in the session's workspace,
+ * `ws:{sessionId}`, which is its owner's. A collaborator's other turns work in
+ * a workspace of their own (OWD-16); engine work stays the owner's.
  */
 export const OWNER_ONLY_EXECUTORS: ReadonlySet<ExecutorKind> = new Set([
   'engine',
@@ -65,10 +65,11 @@ export type TurnRole = Exclude<SessionRole, 'viewer'>;
 /**
  * Whether `role` may send a turn (start a run, or steer their own) that runs
  * on `executor`, or why not. A collaborator's turn runs as the collaborator
- * (SS2, F11 3.2), and only where the org turned collaborator turns on: before
- * SS2 a `write` share granted nothing, so turning them on for every existing
- * share at once would be a silent widening (SS0's migration note). Engine
- * work stays the owner's (v1, one workspace per session).
+ * (SS2, F11 3.2), and only where `collaboratorTurns` holds: the org turned
+ * Labs "Agent harness" on, which brings collaborator turns with it (CTL-5;
+ * their own flag is retired). Before SS2 a `write` share granted nothing, so
+ * allowing them on every existing share at once would be a silent widening
+ * (SS0's migration note). Engine work stays the owner's (`OWNER_ONLY_EXECUTORS`).
  */
 export function turnRefusal(
   role: SessionRole,

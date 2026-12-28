@@ -24,6 +24,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
 )
@@ -35,6 +36,13 @@ from app.agents.agent_loop.protocol.run_usage import (
     ENTITY_LINKING_SOURCE,
     llm_usage_reporter,
 )
+from app.modules.agents.chat_extension import get_chat_extension
+from app.modules.agents.privacy.ledger import (
+    note_unnamed,
+    remember_counted,
+    remember_named,
+)
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.kinds import kind_family
@@ -93,6 +101,11 @@ COUNT_NOTE = (
     "counts are records linked to these entities; a record that spells a name differently may not be "
     "linked, so a count is a minimum."
 )
+# What ``RecordScope.note`` says, without its numbers.
+PARTLY_SEARCHED_NOTE = (
+    "these names are on more records than one search covers, so not all of them were searched; add a query or a rarer "
+    "name to reach others."
+)
 COVERAGE_NOTE = (
     "Only records indexed while named-entity extraction was on are linked to names, so a name "
     "not found here may still be written in older records; search the text before concluding "
@@ -127,7 +140,8 @@ async def execute_search_by_entities(
     started = time.monotonic()
     try:
         context, config = await asyncio.gather(
-            load_entity_access_context(state), load_named_entity_config(state.get("config_service")),
+            # The turn's dates hold the names' links, their record counts and the records searched, in the store's query.
+            load_entity_access_context(state, turn_dates=True), load_named_entity_config(state.get("config_service")),
         )
         linker = build_linker(state, graph, context, aliases=config.link_aliases)
         linking = await asyncio.wait_for(
@@ -151,18 +165,30 @@ async def execute_search_by_entities(
         logger.exception("search_by_entities: lookup failed")
         return False, LOOKUP_FAILED_MSG
 
+    if note := dates_note(context):
+        # The counts above are the dated records' only.
+        notes.append(note)
     shortener = get_record_id_shortener_if_enabled(state)
-    together = _together_records(scope)
+    # Others who read the answer may not be able to open all that these lines count and name.
+    say_how_many = get_chat_extension().hit_choice(state) is None
+    together = _together_records(scope) if say_how_many else []
     remember_record_ids(state, together, names={key: scope.record_names.get(key, "") for key in together})
     preamble = render_preamble(
         linking, scope, match_all=match_all, notes=notes, shortener=shortener,
-        record_query=knowledge_graph_policy_in(state).record_query,
+        record_query=knowledge_graph_policy_in(state).record_query, say_how_many=say_how_many,
     )
+    counted = {key for name in scope.per_name for key in name.record_ids}
+    if say_how_many:
+        remember_counted(state, counted)
+    remember_named(state, _told_beyond_counts(linking, scope, counted, say_how_many=say_how_many))
+    if not scope.virtual_record_ids or any(names_look_alikes(result) for result in linking.results):
+        note_unnamed(state)
     _log(linking, scope, started)
 
     if not scope.virtual_record_ids:
         return True, " ".join(filter(None, (
-            preamble + _nothing_to_search(linking, match_all=match_all), limited_scope_note(context),
+            preamble + _nothing_to_search(linking, match_all=match_all),
+            limited_scope_note(context),
         )))
 
     # Every name asked, linked or not: an unlinked one may still be in the text.
@@ -172,6 +198,7 @@ async def execute_search_by_entities(
         state, (query or "").strip() or " ".join(names),
         scope_virtual_record_ids=scope.virtual_record_ids, preamble=preamble,
     )
+    _name_accepted(state, linking)
     in_scope = set(scope.virtual_record_ids)
     shown = state.get("virtual_record_id_to_result") or {}
     note_retrieved_by(state, "entity", [
@@ -180,6 +207,29 @@ async def execute_search_by_entities(
         if vrid not in shown_before and vrid in in_scope and isinstance(record, dict)
     ])
     return result
+
+
+def _told_beyond_counts(linking: Linking, scope: RecordScope, counted: set[str], *, say_how_many: bool) -> set[str]:
+    """Those of ``counted`` the preamble says more of than how many they are: a record its names are spelled from, and
+    one of each count, which holds for no record once the last of them is gone. A learned alias says two names are one
+    thing because some record wrote both, and the graph does not say which: any of them. Without ``say_how_many`` the
+    names are told all the same, and of the counts only that they are more than one search covers (``scope.note``)."""
+    if any(c.source is CandidateSource.ALIAS for result in linking.results for c in result.accepted):
+        return counted
+    counts = [*(name.record_ids for name in scope.per_name), scope.record_ids] if say_how_many or scope.note else []
+    return (counted & linking.spelled_from) | {ids[0] for ids in counts if ids}
+
+
+def _name_accepted(state: ChatState, linking: Linking) -> None:
+    """Name a record each accepted name was found in, where the passages show none: the reply spells it in full."""
+    read = sources_read_of_state(state) or {}
+    shown = set(read.get("recordIds") or ()) - set(read.get("counted") or ())
+    for candidate in (c for result in linking.results for c in result.accepted):
+        ids = [str(row["_key"]) for row in candidate.records if row.get("_key")]
+        if not ids:
+            note_unnamed(state)
+        elif not shown.intersection(ids):
+            remember_named(state, ids[:1])
 
 
 def build_linker(
@@ -195,14 +245,20 @@ def build_linker(
     )
 
 
-def accepted_caveats(result: LinkResult, names: dict[str, str]) -> str:
+def names_look_alikes(result: LinkResult) -> bool:
+    """Whether the reply names entities beside the one asked for, whose records it does not list."""
+    return bool(result.namesakes or result.left_out or result.rejected or result.unchecked)
+
+
+def accepted_caveats(result: LinkResult, names: dict[str, str], *, say_how_many: bool = True) -> str:
     """What an accepted name may have left out: namesakes, longer names not included or not
     checked, look-alikes that are not the same. Empty when there is nothing to add."""
     mention = result.mention
     line = ""
     if result.namesakes:
+        namesakes = _counted(result.namesakes, names) if say_how_many else _entities(result.namesakes, names)
         line += (
-            f" Several people are named \"{_trunc(mention.name)}\": {_counted(result.namesakes, names)}. "
+            f" Several people are named \"{_trunc(mention.name)}\": {namesakes}. "
             f"The name alone may mean any of them: say which one is meant, or call again with the full name."
         )
     if result.left_out:
@@ -293,19 +349,22 @@ def render_preamble(
     notes: list[str],
     shortener: RecordIdShortener | None = None,
     record_query: bool = False,
+    say_how_many: bool = True,
 ) -> str:
     counts = {name.mention: name.count_label for name in scope.per_name}
     lines = ["Entities:"]
     lines.extend(
-        _line(result, linking.names, counts.get(result.mention.name, "0"), record_query=record_query)
+        _line(
+            result, linking.names, counts.get(result.mention.name, "0") if say_how_many else None, record_query=record_query,
+        )
         for result in linking.results
     )
-    if match_all and scope.virtual_record_ids:
+    if match_all and scope.virtual_record_ids and say_how_many:
         lines.append(_together_line(scope, shortener))
     if scope.note:
-        lines.append(f"Note: {scope.note.strip()}")
+        lines.append(f"Note: {scope.note.strip() if say_how_many else PARTLY_SEARCHED_NOTE}")
     lines.extend(f"Note: {note}" for note in notes)
-    if any(result.accepted or result.namesakes for result in linking.results):
+    if say_how_many and any(result.accepted or result.namesakes for result in linking.results):
         lines.append(f"Note: {COUNT_NOTE}")
     # Namesakes were found: the name is ambiguous, not absent.
     unresolved = [result for result in linking.results if not result.accepted and not result.namesakes]
@@ -314,20 +373,23 @@ def render_preamble(
     return "\n".join(lines) + "\n\n"
 
 
-def _line(result: LinkResult, names: dict[str, str], count: str, *, record_query: bool = False) -> str:
+def _line(result: LinkResult, names: dict[str, str], count: str | None, *, record_query: bool = False) -> str:
+    """``count``: of how many readable records mention it; None to give no such number."""
     mention = result.mention
+    counted = _counted if count is not None else _entities
     asked = f'"{_trunc(mention.name)}"' + (f" ({mention.kind_hint.value})" if mention.kind_hint else "")
     if result.status in (LinkStatus.MATCHED, LinkStatus.CHECKED):
         how = "exact match" if result.status is LinkStatus.MATCHED else "checked"
         entities = ", ".join(_entity(c, names) for c in result.accepted)
-        line = f"- {asked}: {entities}; {how}; mentioned in {count} readable record{'' if count == '1' else 's'}."
-        line += accepted_caveats(result, names)
+        in_records = f"; mentioned in {count} readable record{'' if count == '1' else 's'}" if count is not None else ""
+        line = f"- {asked}: {entities}; {how}{in_records}."
+        line += accepted_caveats(result, names, say_how_many=count is not None)
         # The passages below are a ranked sample; the listing names every readable record.
         return line + " Every record: " + "; ".join(_every_record_call(c.entity_id, record_query=record_query) for c in result.accepted) + "."
     if result.status is LinkStatus.AMBIGUOUS:
         if result.namesakes:
             line = (
-                f"- {asked}: several readable people have this first name: {_counted(result.namesakes, names)}. "
+                f"- {asked}: several readable people have this first name: {counted(result.namesakes, names)}. "
                 "Call again with the full name of the one you mean."
             )
             if result.rejected:
@@ -340,7 +402,7 @@ def _line(result: LinkResult, names: dict[str, str], count: str, *, record_query
             f"{_entities(result.unchecked, names)}. Call again with the exact name of the one you mean."
         )
         if result.namesakes:
-            line += f" Several readable people also have this first name: {_counted(result.namesakes, names)}."
+            line += f" Several readable people also have this first name: {counted(result.namesakes, names)}."
         return line + _more_related(result)
     line = f"- {asked}: no readable entity by this name."
     if result.rejected:

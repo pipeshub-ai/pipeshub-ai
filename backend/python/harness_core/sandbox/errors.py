@@ -71,7 +71,8 @@ class InvalidSandboxRequest(SandboxError):
 
 
 class SandboxReleaseIncomplete(SandboxError):
-    """A release could not save the sandbox's persistent changes; the broker keeps it and tries again."""
+    """A sandbox's persistent changes could not be saved (on release, or before a sandbox of another gVisor release is
+    removed); the broker keeps it and tries again. Not an outage: no other provider may start one without them."""
 
     code: ClassVar[str] = "release_incomplete"
 
@@ -96,6 +97,13 @@ class SandboxOutOfMemory(SandboxError):
 
 class BrokerUnavailable(SandboxError):
     code: ClassVar[str] = "unavailable"
+
+
+class SandboxCapacityReached(BrokerUnavailable):
+    """The install's sandbox ceiling is full: the one ``BrokerUnavailable`` a caller waits out for a released sandbox.
+    On the wire it is ``unavailable`` with reason ``capacity``, so a client that predates it still reads an outage."""
+
+    reason_code: ClassVar[str] = "capacity"
 
 
 class BrokerUnauthorized(SandboxError):
@@ -132,6 +140,7 @@ __all__ = [
     "LeaseFenced",
     "PolicyUnenforceable",
     "SandboxConnectError",
+    "SandboxCapacityReached",
     "SandboxError",
     "SandboxNotFound",
     "SandboxOutOfMemory",

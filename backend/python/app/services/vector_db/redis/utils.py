@@ -35,6 +35,7 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db import scope_expr as sx
+from app.services.vector_db.errors import PartialResult
 from app.services.vector_db.models import (
     FieldCondition,
     FilterExpression,
@@ -123,6 +124,12 @@ def field_conditions_to_redis_query(conditions: List[FieldCondition]) -> str:
     for cond in conditions:
         field = cond.key  # already has "metadata." prefix
         redis_field = "@" + field.replace(".", "_")  # dots not allowed in field names
+        if cond.is_range():
+            # A NUMERIC field: ``(`` makes the end exclusive, so the range is closed-open.
+            low = "-inf" if cond.gte is None else str(int(cond.gte))
+            high = "+inf" if cond.lt is None else f"({int(cond.lt)}"
+            parts.append(f"{redis_field}:[{low} {high}]")
+            continue
         if cond.values_count_lte is not None:
             # RediSearch TAG fields carry no length predicate. Callers must peel
             # these off with split_values_count_conditions() and apply them to
@@ -401,6 +408,31 @@ def within_values_count(fields: Dict[str, Any], limits: List[tuple]) -> bool:
     return True
 
 
+def fields_match(fields: dict[str, Any], expr: FilterExpression) -> bool:
+    """Whether a point's own fields allow what the index found it by. Redis can store a change without indexing it: after a
+    background scan met the memory limit it indexes none until it restarts, and still finds a point by what it held
+    before. A field the reply does not carry decides nothing."""
+    return (
+        all(_meets(fields, c) is not False for c in expr.must)
+        and (not expr.should or any(_meets(fields, c) is not False for c in expr.should))
+        and not any(_meets(fields, c, exactly=True) for c in expr.must_not)
+    )
+
+
+def _meets(fields: dict[str, Any], cond: FieldCondition, *, exactly: bool = False) -> bool | None:
+    """None when the field is not there, or the condition names no value (a range). The index compares tags without case;
+    ``exactly`` does not."""
+    raw = fields.get(cond.key.replace(".", "_"))
+    if raw is None or (cond.value is None and cond.values is None):
+        return None
+
+    def tag(value: object) -> str:
+        return str(value).strip() if exactly else str(value).strip().casefold()
+
+    wanted = {tag(v) for v in (cond.values if cond.values is not None else [cond.value])}
+    return not wanted.isdisjoint(tag(t) for t in _decode(raw).split(","))
+
+
 def _coerce_hash_value(v: Any) -> Union[str, int, float, bytes]:
     """Coerce a metadata value to a type Redis HSET accepts.
 
@@ -624,7 +656,82 @@ def parse_ft_hybrid_reply(reply: Any) -> List[Tuple[str, float]]:
     return pairs
 
 
-def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
+def ft_search_warnings(reply: Any) -> list[str]:  # noqa: ANN401
+    """The ``warning`` entries of a RESP3 ``FT.SEARCH`` reply (``Timeout limit was reached`` for a query cut short by its ``TIMEOUT``).
+    A RESP2 reply has no such field, so it reports none."""
+    if not isinstance(reply, dict):
+        return []
+    return [_decode(w) for w in _as_map(reply).get("warning") or ()]
+
+
+# RediSearch's query warnings: every one says the reply may hold only part of the matches (cut by the TIMEOUT, by the prefix expansion
+# limit, by a shard out of memory or by slots that could not be read), but for the notice that a TIMEOUT above the foreground maximum was
+# lowered to it, which changes no answer. Only the first is a run out of time.
+_TIMED_OUT_WARNING = "Timeout limit was reached"
+_COMPLETE_WARNINGS = ("effective timeout was capped",)
+
+
+def ft_search_cut(reply: Any) -> str | None:  # noqa: ANN401
+    """Why an ``FT.SEARCH`` reply holds only part of its matches (``timeout``, or ``partial`` for another limit), None for a whole one."""
+    warnings = [w for w in ft_search_warnings(reply) if not any(text in w for text in _COMPLETE_WARNINGS)]
+    if not warnings:
+        return None
+    return "timeout" if any(_TIMED_OUT_WARNING in w for w in warnings) else "partial"
+
+
+# Says nothing about the reply it comes with: a scan of the stored documents (``FT.ALTER``) once ran out of memory. Every reply carries it until
+# the server restarts, whatever the query names, so refusing on it would stop every delete until then.
+_UNFINISHED_SCAN_WARNING = "Index contains partial data"
+
+
+def whole_ft_reply(reply: Any, index: str, *, ids_only: bool = False) -> Any:  # noqa: ANN401
+    """A RESP3 ``FT.SEARCH`` / ``FT.AGGREGATE`` / ``FT.CURSOR READ`` reply in the RESP2 shape this module's parsers read.
+
+    Raises ``PartialResult`` when the server says it answered with part of the matches. Over its memory limit it answers every query with
+    none, and over RESP2 that reads as "nothing matches": a delete would report success and leave every point. ``ids_only``: the
+    command ran with ``NOCONTENT``. A row whose document changed while the query ran has None for its fields, as over RESP2."""
+    found, cursor = (reply[0], reply[1:]) if isinstance(reply, (list, tuple)) and reply and isinstance(reply[0], dict) else (reply, None)
+    if not isinstance(found, dict):
+        return reply
+    warnings = [w for w in ft_search_warnings(found) if not any(text in w for text in (*_COMPLETE_WARNINGS, _UNFINISHED_SCAN_WARNING))]
+    if warnings:
+        raise PartialResult(f"{index}: {'; '.join(warnings)}")
+    top = _as_map(found)
+    flat: list[Any] = [top.get("total_results", 0)]
+    for row in _resp3_results(found):
+        if cursor is None:
+            flat.append(row["id"])
+        if not ids_only:
+            fields = row.get("extra_attributes")
+            flat.append([part for pair in fields.items() for part in pair] if isinstance(fields, dict) else fields)
+    return flat if cursor is None else [flat, *cursor]
+
+
+def _resp3_results(reply: dict) -> list[dict[str, Any]]:
+    return [_as_map(entry) for entry in _as_map(reply).get("results") or ()]
+
+
+def parse_ft_scored_keys(reply: Any, field: str | None = None) -> list[tuple[str, float]]:  # noqa: ANN401
+    """``(full_key, score)`` pairs of an ``FT.SEARCH`` reply, in its order.
+
+    With ``field`` None the command ran with ``WITHSCORES NOCONTENT``: ``[total, key, score, ...]``. Otherwise with ``RETURN 1 <field>``:
+    ``[total, key, [field, value], ...]``, the score read from that field (a KNN distance). Another shape raises: reading on would return a
+    short, wrong answer. A RESP3 reply (a map) holds the same in ``results``: ``id`` with ``score``, or the field in ``extra_attributes``.
+    """
+    if isinstance(reply, dict):
+        return [(_decode(e["id"]), float(_decode(e["score"] if field is None else _as_map(e["extra_attributes"])[field])))
+                for e in _resp3_results(reply)]
+    items = list(reply[1:]) if reply else []
+    if len(items) % 2:
+        raise ValueError(f"FT.SEARCH reply has {len(items)} items after the count, not key/score pairs")
+    pairs: list[tuple[str, float]] = []
+    for key, value in zip(items[::2], items[1::2]):
+        score = value if field is None else dict(zip((_decode(f) for f in value[::2]), value[1::2]))[field]
+        pairs.append((_decode(key), float(_decode(score))))
+    return pairs
+
+
+def parse_ft_search_reply(reply: Any, *, with_scores: bool = False) -> List[SearchResult]:
     """Parse a plain ``FT.SEARCH`` reply (ON HASH, no RETURN clause) into SearchResult objects.
 
     With ON HASH and no RETURN/NOCONTENT, Redis returns all hash fields::
@@ -633,20 +740,36 @@ def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
          b"prefix:id1", [b"page_content", b"...", b"metadata_orgId", b"..."],
          b"prefix:id2", [...], ...]
 
-    No score is available; we assign 0.0.
+    Without ``WITHSCORES`` no score is available and every hit gets 0.0. With ``with_scores`` (the command ran with ``WITHSCORES``) each
+    key is followed by its score, then its fields.
     The ``dense_embedding`` binary blob is present in the field list but is
     decoded and discarded by ``decode_hash_doc``.
     """
     results: List[SearchResult] = []
+    if isinstance(reply, dict):          # RESP3: each result's fields are a map, its score a number
+        for e in _resp3_results(reply):
+            key_str = _decode(e["id"])
+            payload = hash_doc_to_payload(decode_hash_doc(e.get("extra_attributes") or {}))
+            score = float(_decode(e["score"])) if with_scores else 0.0
+            results.append(SearchResult(id=key_str.rsplit(":", 1)[-1] if ":" in key_str else key_str, score=score, payload=payload))
+        return results
     if not reply or not isinstance(reply, (list, tuple)):
         return results
 
     items = list(reply[1:])
+    step = 3 if with_scores else 2
+    if with_scores and len(items) % step:
+        raise ValueError(f"FT.SEARCH WITHSCORES reply has {len(items)} items after the count, not a multiple of 3 (key, score, fields)")
     i = 0
-    while i < len(items) - 1:
+    while i < len(items) - (step - 1):
         raw_key = items[i]
-        fields_list = items[i + 1]
-        i += 2
+        fields_list = items[i + step - 1]
+        score = 0.0
+        if with_scores:
+            # The command and this parser are one contract: a reply that is not "key, score, fields" means WITHSCORES was dropped or the shape
+            # changed, and reading on would return a short, wrong answer. float() raises (ValueError, or TypeError for a field list).
+            score = float(_decode(items[i + 1]))
+        i += step
 
         if not isinstance(fields_list, (list, tuple)):
             continue
@@ -656,6 +779,6 @@ def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
 
         key_str = _decode(raw_key)
         point_id = key_str.rsplit(":", 1)[-1] if ":" in key_str else key_str
-        results.append(SearchResult(id=point_id, score=0.0, payload=payload))
+        results.append(SearchResult(id=point_id, score=score, payload=payload))
 
     return results

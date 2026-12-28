@@ -13,6 +13,7 @@ from app.modules.indexing.connector_sweep import (
     SweepFields,
     run_connector_sweep_loop,
 )
+from tests.support.log_capture import assert_text_free, failure_line
 
 
 class _Lock:
@@ -83,6 +84,7 @@ class _Graph:
             "b1": {"_key": "b1", "orgId": ORG_B},
         }
         self.broken_orgs: set[str] = set()
+        self.error: Exception = RuntimeError("graph did not answer")
 
     async def get_all_orgs(self, **_kw: object) -> list[dict]:
         return [{"_key": ORG_A}, {"_key": ORG_B}]
@@ -92,7 +94,7 @@ class _Graph:
         if org in self.broken_orgs:
             # As the stores answer a failed read: PostgreSQL raises; Neo4j and ArangoDB log and answer [] unless asked to raise.
             if self.scoped or raise_on_error:
-                raise RuntimeError("graph did not answer")
+                raise self.error
             return []
         return [dict(a) for a in self.apps.values() if not self.scoped or a["orgId"] == org]
 
@@ -180,3 +182,41 @@ async def test_a_failed_connector_read_that_answers_empty_never_reads_as_done() 
     graph.broken_orgs.clear()
     assert [await sweep.tick() for _ in range(2)] == ["page", "idle"]
     assert sweep.visits == [("b1", ORG_B)]
+
+
+@pytest.mark.asyncio
+async def test_an_org_the_graph_cannot_reach_is_one_warning_not_an_alert(caplog: pytest.LogCaptureFixture) -> None:
+    graph = _Graph(scoped=True)
+    graph.apps["b1"]["probeState"] = "v1"
+    graph.broken_orgs.add(ORG_A)
+    graph.error = ConnectionError("graph down")
+    sweep = _Probe(graph)
+
+    async def make_lock() -> _Leader:
+        return _Leader()
+
+    async def make_sweep(_lock: _Lock) -> _Probe:
+        return sweep
+
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) > 1:  # after the start-up grace: the outage ends after the first failed tick
+            graph.broken_orgs.clear()
+
+    with caplog.at_level(logging.DEBUG, logger="sweep-test"):
+        await run_connector_sweep_loop(
+            logger=logging.getLogger("sweep-test"), name="sweep-test", make_lock=make_lock, make_sweep=make_sweep,
+            startup_grace_seconds=0.0, busy_interval_seconds=5.0, idle_interval_seconds=600.0,
+            deferred_interval_seconds=1800.0, error_interval_seconds=60.0, sleep=sleep,
+        )
+
+    failure_line(caplog.records, "connector_sweep.org_failed", "unavailable", logging.WARNING)
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == ["connector_sweep.org_failed"], (
+        "one line for the org: for_each_org and the tick add none"
+    )
+    assert [(r.levelno, r.error_class) for r in caplog.records if r.getMessage() == "connector_sweep.tick_failed"] == [
+        (logging.DEBUG, "unavailable"),
+    ]
+    assert_text_free(caplog.records, "graph down")

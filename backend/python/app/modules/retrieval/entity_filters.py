@@ -69,10 +69,12 @@ class EntityFilterResolver:
 
     async def match(
         self, org_id: str, raw: dict[str, Any], *, within: list[str] | None = None, limit: int | None = None,
+        time_range: dict[str, Any] | None = None,
     ) -> EntityFilterMatch:
         """With ``within`` (record ids the caller may read) only those records count,
         including toward "too broad". ``limit`` raises how many matches may be listed
-        before the filter is too broad (the graph caps it)."""
+        before the filter is too broad (the graph caps it). ``time_range`` (a search's
+        date bounds) keeps only the matched records inside it, in the graph's query."""
         if not isinstance(raw, dict):
             return EntityFilterMatch(error="entityFilters must be an object")
         entity_ids = [str(item) for item in (raw.get("entityIds") or []) if item]
@@ -87,6 +89,8 @@ class EntityFilterResolver:
             options["within"] = within
         if limit is not None:
             options["limit"] = limit
+        if time_range:
+            options["time_range"] = time_range
         try:
             result = await self._graph.get_records_for_named_entities(org_id, entity_ids or None, query, **options)
         except Exception as exc:

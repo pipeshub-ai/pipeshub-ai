@@ -106,6 +106,32 @@ suite('docstore-migrate: the application loses MongoDB writes at the switch', fu
     }
   });
 
+  it("the app login's TTL role (collMod on its database) goes with its write role, and dbAdmin there is named as still writing", async () => {
+    const admin = await as('tool', 'tool-pw');
+    // as mongodb-users in docker-compose.yml makes them: collMod changes a TTL index's expiry, so the TTL monitor deletes documents
+    await admin.db('es').command({ createRole: 'pipeshub_app_ttl', privileges: [{ resource: { db: 'es', collection: '' }, actions: ['collMod'] }], roles: [] });
+    await admin.db('admin').command({ createUser: 'ttl', pwd: 'ttl-pw', roles: [{ role: 'readWrite', db: 'es' }, { role: 'pipeshub_app_ttl', db: 'es' }] });
+    await admin.db('admin').command({ createUser: 'dba', pwd: 'dba-pw', roles: [{ role: 'dbAdmin', db: 'es' }] });
+    const before = await roles(admin, 'ttl');
+    const ttl = await as('ttl', 'ttl-pw');
+    expect((await ttl.db('es').command({ collMod: 'users' })).ok).to.equal(1);
+    const rt = await open({ MIGRATE_MONGO_URI: url('tool', 'tool-pw'), MONGO_URI: url('ttl', 'ttl-pw') });
+    try {
+      const r = await revokeAppWrites(rt);
+      expect(r.error).to.equal(undefined);
+      expect(await roles(admin, 'ttl')).to.deep.equal([{ role: 'read', db: 'es' }]);
+      const refused = await ttl.db('es').command({ collMod: 'users' }).then(() => null, (e: unknown) => e);
+      expect((refused as MongoServerError | null)?.code).to.equal(13);
+      expect(r.stillWrite).to.include('dba@admin (dbAdmin on es)');
+      expect(await restoreAppWrites(rt)).to.equal('');
+      expect(await roles(admin, 'ttl')).to.deep.equal(before);
+    } finally {
+      await rt.close();
+      for (const u of ['ttl', 'dba']) await admin.db('admin').command({ dropUser: u });
+      await admin.db('es').command({ dropRole: 'pipeshub_app_ttl' });
+    }
+  });
+
   it('a login that may not manage users leaves the switch done and says what to run', async () => {
     const rt = await open({ MIGRATE_MONGO_URI: url('app', 'app-pw'), MONGO_URI: url('app', 'app-pw') });
     try {

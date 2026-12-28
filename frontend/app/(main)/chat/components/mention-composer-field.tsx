@@ -549,6 +549,8 @@ export const MentionComposerField = forwardRef<HTMLTextAreaElement, MentionCompo
                   ? {
                       preferred: context?.preferredSources,
                       first: Boolean(context?.sourcesFirst || extraGroups.sourcesFirst),
+                      onlyUnder: context?.onlyUnder,
+                      projectFiles: context?.projectFiles,
                     }
                   : { hidden: true }
               }

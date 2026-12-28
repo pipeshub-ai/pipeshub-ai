@@ -7,6 +7,7 @@ reads that directory through Docling's ``artifacts_path``; see ``docling_process
     python -m app.modules.parsers.pdf.docling_models            # report the baked models, or fill the HF cache
     python -m app.modules.parsers.pdf.docling_models verify [DIR]  # check a directory against the pins below
     python -m app.modules.parsers.pdf.docling_models bake DIR [--licences DIR]   # image build step
+    python -m app.modules.parsers.pdf.docling_models load DIR   # build the PDF pipeline from DIR once; exit 1 if it fails
                                                        # (--licences: deployment/docling-models/LICENSES, when run outside the image build)
 
 Fill the cache only for an image built with ``BUNDLE_DOCLING_MODELS=0``, or with ``PIPESHUB_DOCLING_MODELS_DIR=off``:
@@ -117,18 +118,27 @@ LICENCE_TEXTS: dict[str, str] = {
 NOTICE = "NOTICE"
 
 
+def _as_docling_reads(value: str) -> str:
+    """A directory setting as the path Docling opens: ``~`` expanded (its pipelines call ``expanduser``) and made
+    absolute against this process's working directory, so a check run elsewhere (a child process started in
+    another directory) still reads the same directory."""
+    return os.path.abspath(os.path.expanduser(value))
+
+
 def operator_artifacts_path() -> str:
-    """Docling's own ``DOCLING_ARTIFACTS_PATH``, read as Docling's settings loader does (the name is case-insensitive);
-    empty when unset or blank."""
+    """Docling's own ``DOCLING_ARTIFACTS_PATH``, read as Docling does (the name is case-insensitive, ``~`` expanded),
+    as an absolute path; empty when unset or blank."""
     for key, value in os.environ.items():
         if key.upper() == "DOCLING_ARTIFACTS_PATH" and value.strip():
-            return value.strip()
+            return _as_docling_reads(value.strip())
     return ""
 
 
 def models_dir_setting() -> str:
-    """``PIPESHUB_DOCLING_MODELS_DIR`` with an empty value read as unset."""
-    return (os.environ.get(MODELS_DIR_ENV) or "").strip()
+    """``PIPESHUB_DOCLING_MODELS_DIR`` as an absolute path (``~`` expanded), ``off`` as it is, and an empty value
+    read as unset."""
+    value = (os.environ.get(MODELS_DIR_ENV) or "").strip()
+    return value if not value or is_off(value) else _as_docling_reads(value)
 
 
 def is_off(setting: str | None = None) -> bool:
@@ -144,18 +154,21 @@ def _sha256(path: Path) -> str:
 
 
 def complete(directory: str | os.PathLike[str], mode: str) -> bool:
-    """Whether every file the PDF pipeline needs for table mode *mode* is in *directory* at its pinned size."""
+    """Whether every file the PDF pipeline needs for table mode *mode* is in *directory*, at its pinned size and readable by this
+    process (a mount can let it list and stat the files but not open them)."""
     root = Path(directory)
     for model in DOCLING_PDF_MODELS:
         for name in model.required(mode):
+            path = root / model.folder / name
             try:
-                info = (root / model.folder / name).stat()
+                info = path.stat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size != model.files[name].size:
+                    return False
+                path.open("rb").close()
             except OSError as error:
                 # A lack of memory says nothing about the directory; read as missing, the process would keep the Hub.
                 if error.errno == errno.ENOMEM:
                     raise
-                return False
-            if not stat.S_ISREG(info.st_mode) or info.st_size != model.files[name].size:
                 return False
     return True
 
@@ -366,6 +379,33 @@ def _fill() -> int:
     return 0
 
 
+# ``load``'s exit status when the pipeline ran out of memory while loading.
+LOAD_OUT_OF_MEMORY_EXIT = 3
+
+
+def load(directory: str | None) -> int:
+    """Builds Docling's PDF pipeline from *directory* once, or from the Hugging Face cache when it is ``None``: 0 when
+    it loads, 1 when it does not (``LOAD_OUT_OF_MEMORY_EXIT`` when it ran out of memory). ``complete`` checks names and sizes only, and the cache check only that files are
+    there, so a damaged file passes those and fails here. The Private-mode check (``ai_mode/prefetch.py``) runs this
+    in a child process with downloads off, so neither reaches the Hub."""
+    import importlib
+    import logging
+
+    from docling.datamodel.base_models import InputFormat
+
+    from app.utils.error_class import log_failure
+
+    docling_processor = importlib.import_module("app.modules.parsers.pdf.docling_processor")
+    try:
+        docling_processor._build_converter((directory, "check", None)).initialize_pipeline(InputFormat.PDF)
+    except Exception as error:
+        # The model loader's text can quote file content: the line carries the class only.
+        log_failure(logging.getLogger(__name__), "docling.models.load_failed", error, include_error_text=False)
+        # The parser raises a lack of memory again instead of giving up the directory: the check must tell it apart.
+        return LOAD_OUT_OF_MEMORY_EXIT if docling_processor._is_out_of_memory(error) else 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(argv or [])
     if not args:
@@ -379,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
         if not problems:
             print(f"{directory}: ok")  # noqa: T201 - CLI output
         return 1 if problems else 0
+    if command == "load" and len(rest) <= 1:
+        return load(rest[0] if rest else None)
     if command == "bake" and rest and (len(rest) == 1 or (len(rest) == 3 and rest[1] == "--licences")):
         try:
             bake(rest[0], rest[2] if len(rest) == 3 else None)

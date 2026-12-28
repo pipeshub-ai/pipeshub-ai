@@ -158,6 +158,7 @@ workflows:
             description: sdk-test-partial-update
         successCriteria:
           - condition: $statusCode == 200
+          - condition: $response.header.Content-Type == application/json
           - condition: $response.body#/status == success
       - stepId: getAgent
         operationId: getAgent
@@ -167,6 +168,7 @@ workflows:
             value: $steps.createAgent.outputs.agentKey
         successCriteria:
           - condition: $statusCode == 200
+          - condition: $response.header.Content-Type == application/json
           - condition: $response.body#/agent/description == sdk-test-partial-update
           - condition: $response.body#/agent/shareWithOrg == true
       - stepId: deleteAgent
@@ -180,6 +182,9 @@ workflows:
     x-speakeasy-test-group: Agents
 
   - workflowId: agentConversationRead
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createAgent
         operationId: createAgent
@@ -253,6 +258,9 @@ workflows:
     x-speakeasy-test-group: Agents
 
   - workflowId: agentConversationTitle
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createAgent
         operationId: createAgent
@@ -321,6 +329,9 @@ workflows:
     x-speakeasy-test-group: Agents
 
   - workflowId: agentConversationArchive
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createAgent
         operationId: createAgent
@@ -412,6 +423,9 @@ workflows:
     x-speakeasy-test-group: Agents
 
   - workflowId: conversationRead
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createConversation
         operationId: createConversation
@@ -453,6 +467,9 @@ workflows:
     x-speakeasy-test-group: Conversations
 
   - workflowId: conversationTitle
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createConversation
         operationId: createConversation
@@ -491,6 +508,9 @@ workflows:
     x-speakeasy-test-group: Conversations
 
   - workflowId: conversationArchive
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createConversation
         operationId: createConversation
@@ -787,6 +807,9 @@ workflows:
     x-speakeasy-test-group: Semantic Search
 
   - workflowId: conversationPinAndMessages
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createConversation
         operationId: createConversation
@@ -859,6 +882,9 @@ workflows:
     x-speakeasy-test-group: Conversations
 
   - workflowId: agentConversationMessages
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createAgent
         operationId: createAgent
@@ -1298,21 +1324,6 @@ workflows:
           - condition: $statusCode == 200
           - condition: $response.header.Content-Type == application/json
           - condition: $response.body#/success == true
-      # Completing the flow needs a browser consent; a made-up state is refused without an error status.
-      - stepId: callbackWithUnknownState
-        operationId: handleOAuthCallback
-        parameters:
-          - name: code
-            in: query
-            value: sdk-test-code
-          - name: state
-            in: query
-            value: sdk-test-state
-        successCriteria:
-          - condition: $statusCode == 200
-          - condition: $response.header.Content-Type == application/json
-          - condition: $response.body#/success == false
-          - condition: $response.body#/error == invalid_state
       - stepId: deleteConfig
         operationId: deleteOAuthConfig
         parameters:

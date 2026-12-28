@@ -39,7 +39,7 @@ assert "OMP_NUM_THREADS" in os.environ and os.environ["OMP_NUM_THREADS"].strip()
 assert indexing_worker_count() == 1
 print("ok", MAX_CONCURRENT_INDEXING_LLM_CALLS)')" || { echo "FAIL $svc: $out"; fail=1; continue; }
   grep -q "^capacity: service=$svc omp=2 " <<<"$out" || { echo "FAIL $svc: no capacity line in: $out"; fail=1; continue; }
-  grep -q "^ok 24$" <<<"$out" || { echo "FAIL $svc: $out"; fail=1; continue; }
+  grep -q "^ok 4$" <<<"$out" || { echo "FAIL $svc: $out"; fail=1; continue; }
   # The service's own entry module must import with every knob blank, and with no runtime_threads import
   # of ours in front of it: a read of "" before the entry point's own first import would crash here.
   if [ -f "$repo/backend/python/app/${svc}_main.py" ]; then

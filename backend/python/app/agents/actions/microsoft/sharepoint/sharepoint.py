@@ -18,6 +18,7 @@ from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.util.live_record import (
     LiveCitations,
     live_file_record,
+    revision_if_unchanged,
     toolset_instance_of,
 )
 from app.agents.actions.util.parse_file import FileContentParser
@@ -562,16 +563,25 @@ class SharePoint:
                 data = response.data or {}
                 sites = data.get("sites") or data.get("value") or []
                 page_size = min(top or 10, 50)
+                more_available = data.get("more_results_available")
+                # Graph can report more results even when the offset cannot advance.
+                consumed = int(data.get("raw_count") or len(sites))
+                has_more = consumed > 0 and (
+                    bool(more_available)
+                    if more_available is not None
+                    else len(sites) == page_size
+                )
+                next_skip = (skip or 0) + consumed
                 return True, json.dumps({
                     "sites": sites,
                     "results": sites,
                     "value": sites,
                     "count": len(sites),
-                    "has_more": len(sites) == page_size,
-                    "next_skip": (skip or 0) + len(sites),
+                    "has_more": has_more,
+                    "next_skip": next_skip,
                     "pagination_hint": (
-                        f"To get the next page, use skip={((skip or 0) + len(sites))} with top={page_size}"
-                        if len(sites) == page_size else "All available results returned"
+                        f"To get the next page, use skip={next_skip} with top={page_size}"
+                        if has_more else "All available results returned"
                     ),
                     "usage_hint": (
                         "Each site includes 'id' field (site_id) which can be used with get_pages(site_id=...) "
@@ -629,7 +639,7 @@ class SharePoint:
         Get ALL pages from a SharePoint site (no filtering).
         If you need to find a specific page by keyword, use search_pages instead.
         """
-        logger.info(f"📍 Getting all pages for site_id={site_id}, top={top}")
+        logger.info(f"Getting all pages for site_id={site_id}, top={top}")
 
         try:
             graph = self.client.client
@@ -648,7 +658,7 @@ class SharePoint:
                 if isinstance(item, dict) and "id" in item and "page_id" not in item:
                     item["page_id"] = item["id"]
 
-            logger.info(f"✅ Retrieved {len(items)} pages from site")
+            logger.info(f"Retrieved {len(items)} pages from site")
             more = {}
             if getattr(response, "odata_next_link", None):
                 more = {
@@ -670,7 +680,7 @@ class SharePoint:
             error_str = str(e).lower()
             # 404 means site has no pages or pages API not available - return empty list
             if "404" in error_str or "not found" in error_str:
-                logger.info(f"ℹ️ Site {site_id} has no pages or pages API not available")
+                logger.info(f"Site {site_id} has no pages or pages API not available")
                 return True, json.dumps({
                     "pages": [],
                     "results": [],
@@ -701,7 +711,7 @@ class SharePoint:
         The content_html field contains the actual page content ready for reading/summarization.
         """
         try:
-            logger.info(f"📍 Getting page {page_id} from site {site_id}")
+            logger.info(f"Getting page {page_id} from site {site_id}")
             response = await self.client.get_site_page_with_canvas(site_id=site_id, page_id=page_id)
             if not response.success:
                 return self._failed(response, "read that page", "Failed to get page")
@@ -715,7 +725,7 @@ class SharePoint:
             if isinstance(page_data, dict):
                 html_content = self._extract_page_html_content(page_data)
 
-            logger.info(f"✅ Retrieved page {page_id} with {len(html_content)} chars of content")
+            logger.info(f"Retrieved page {page_id} with {len(html_content)} chars of content")
             return True, json.dumps({
                 "page_id": page_data.get("id") if isinstance(page_data, dict) else page_id,
                 "title": page_data.get("title") if isinstance(page_data, dict) else None,
@@ -762,17 +772,26 @@ class SharePoint:
                 data = response.data or {}
                 pages = data.get("pages") or []
                 page_size = min(top or 10, 50)
-                logger.info(f"✅ search_pages found {len(pages)} pages for query={query!r}")
+                more_available = data.get("more_results_available")
+                # Graph can report more results even when the offset cannot advance.
+                consumed = int(data.get("raw_count") or len(pages))
+                has_more = consumed > 0 and (
+                    bool(more_available)
+                    if more_available is not None
+                    else len(pages) == page_size
+                )
+                next_skip = (skip or 0) + consumed
+                logger.info(f"search_pages found {len(pages)} pages")
                 return True, json.dumps({
                     "pages": pages,
                     "results": pages,
                     "value": pages,
                     "count": len(pages),
-                    "has_more": len(pages) == page_size,
-                    "next_skip": (skip or 0) + len(pages),
+                    "has_more": has_more,
+                    "next_skip": next_skip,
                     "pagination_hint": (
-                        f"To get the next page, use skip={((skip or 0) + len(pages))} with top={page_size}"
-                        if len(pages) == page_size else "All available results returned"
+                        f"To get the next page, use skip={next_skip} with top={page_size}"
+                        if has_more else "All available results returned"
                     ),
                     "usage_hint": (
                         "Each result includes page_id, site_id, title, web_url, and basic metadata. "
@@ -784,7 +803,7 @@ class SharePoint:
             else:
                 return self._failed(response, "search pages", "Failed to search pages")
         except Exception as e:
-            return self._handle_error(e, f"search pages '{query}'")
+            return self._handle_error(e, "search pages")
 
     # ------------------------------------------------------------------
     # Document / File tools
@@ -833,7 +852,7 @@ class SharePoint:
                         "last_modified": d.get("lastModifiedDateTime") or d.get("last_modified_date_time"),
                         "quota": d.get("quota"),
                     })
-                logger.info(f"✅ list_drives: {len(normalized)} drives for site {site_id}")
+                logger.info(f"list_drives: {len(normalized)} drives for site {site_id}")
                 return True, json.dumps({
                     "drives": normalized,
                     "results": normalized,
@@ -846,7 +865,7 @@ class SharePoint:
             else:
                 error = response.error or "Failed to list drives"
                 if any(k in error for k in ("404", "itemNotFound", "not found", "could not be found")):
-                    logger.info(f"ℹ️ list_drives: site {site_id} not accessible via drives API (404) — returning empty")
+                    logger.info(f"list_drives: site {site_id} not accessible via drives API (404) — returning empty")
                     return True, json.dumps({
                         "drives": [],
                         "results": [],
@@ -857,7 +876,7 @@ class SharePoint:
         except Exception as e:
             error_msg = str(e)
             if any(k in error_msg for k in ("404", "itemNotFound", "not found", "could not be found")):
-                logger.info(f"ℹ️ list_drives: site {site_id} not accessible (404 exception) — returning empty")
+                logger.info(f"list_drives: site {site_id} not accessible (404 exception) — returning empty")
                 return True, json.dumps({
                     "drives": [],
                     "results": [],
@@ -933,7 +952,7 @@ class SharePoint:
                         "depth": item.get("depth"),
                         "parent_path": parent_ref.get("path"),
                     })
-                logger.info(f"✅ list_files: {len(normalized)} items (drive={drive_id}, folder={folder_id})")
+                logger.info(f"list_files: {len(normalized)} items (drive={drive_id}, folder={folder_id})")
                 more = {}
                 if data.get("has_more"):
                     more = {
@@ -1032,7 +1051,7 @@ class SharePoint:
                         },
                     })
 
-                logger.info(f"✅ search_files: {len(normalized)} files for query={query!r}")
+                logger.info(f"search_files: {len(normalized)} files")
                 return True, json.dumps({
                     "files": normalized,
                     "results": normalized,
@@ -1055,7 +1074,7 @@ class SharePoint:
             else:
                 return self._failed(response, "search files", "Failed to search files")
         except Exception as e:
-            return self._handle_error(e, f"search files '{query}'")
+            return self._handle_error(e, "search files")
 
     @tool(
         path="/tools/sharepoint/get_file_metadata",
@@ -1183,6 +1202,12 @@ class SharePoint:
                     "name": file_name,
                 })
 
+            async def etag_now() -> object:
+                after = await self.client.get_drive_item_metadata(
+                    site_id=site_id, drive_id=drive_id, item_id=item_id,
+                )
+                return (after.data or {}).get("eTag") if after.success else None
+
             # 4. Download raw bytes.
             resp = await self.client.get_drive_item_content(
                 site_id=site_id, drive_id=drive_id, item_id=item_id,
@@ -1217,6 +1242,8 @@ class SharePoint:
                 record_name=file_name,
                 mime_type=mime_type,
                 extension=ext,
+                # What the SharePoint connector stores as the record's revision.
+                revision=await revision_if_unchanged(raw_meta.get("eTag"), etag_now),
             )
 
             # 7. Parse via shared async parser.
@@ -1404,7 +1431,7 @@ class SharePoint:
             )
             if response.success:
                 data = response.data or {}
-                logger.info(f"✅ create_folder tool: '{folder_name}' created in drive {drive_id}")
+                logger.info(f"create_folder tool: '{folder_name}' created in drive {drive_id}")
                 return True, json.dumps({
                     "message": f"Folder '{folder_name}' created successfully",
                     "folder_id": data.get("id"),
@@ -1460,7 +1487,7 @@ class SharePoint:
                 actual_name = data.get("name") or (
                     file_name if file_name.lower().endswith(".docx") else f"{file_name}.docx"
                 )
-                logger.info(f"✅ create_word_document tool: '{actual_name}' created in drive {drive_id}")
+                logger.info(f"create_word_document tool: '{actual_name}' created in drive {drive_id}")
                 return True, json.dumps({
                     "message": f"Word document '{actual_name}' created successfully",
                     "item_id": data.get("id"),
@@ -1542,7 +1569,7 @@ class SharePoint:
                     "or get_file_metadata(site_id, drive_id, item_id) for updated details."
                 )
                 logger.info(
-                    f"✅ move_item tool: item {item_id} moved in drive {drive_id} "
+                    f"move_item tool: item {item_id} moved in drive {drive_id} "
                     f"to {result['destination_folder_id']}"
                 )
                 return True, json.dumps(result)
@@ -1636,7 +1663,7 @@ class SharePoint:
                 "message": "Multiple notebooks with this name in this site. Please specify which one.",
             })
         except Exception as e:
-            return self._handle_error(e, f"find notebook '{notebook_query}'")
+            return self._handle_error(e, "find notebook")
 
     @tool(
         path="/tools/sharepoint/list_notebook_pages",
@@ -1831,7 +1858,7 @@ class SharePoint:
             )
             if response.success:
                 data = response.data or {}
-                logger.info(f"✅ create_onenote_notebook tool: '{notebook_name}' created in site {site_id}")
+                logger.info(f"create_onenote_notebook tool: '{notebook_name}' created in site {site_id}")
                 result: dict[str, Any] = {
                     "message": f"OneNote notebook '{notebook_name}' created successfully",
                     "notebook_id": data.get("notebook_id"),

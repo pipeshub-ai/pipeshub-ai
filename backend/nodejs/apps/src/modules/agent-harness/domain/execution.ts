@@ -3,6 +3,7 @@ import type { KeywordSearchBudget } from '../../../libs/validators/keyword-searc
 import type { Followup } from './followups';
 import type { RunTriggerContext } from './schedules';
 import type { TurnRole } from './session-roles';
+import type { SourcesGiven } from './sources-given';
 import type { JobBrief } from '../contracts/generated/ext/pipeshub/api/job-brief';
 import type { RunGates } from './run-gates';
 import type { UnlistedMcpReason } from './agent-definition';
@@ -165,6 +166,15 @@ export interface HarnessRun {
    */
   turnRows?: Pick<TurnRowFields, 'answer' | 'basis'>;
   /**
+   * The harness pinned this run's earlier turns itself, leaving out answers its actor can't open now: an ordinary turn
+   * of the chat in every other way, not its actor's alone. Absent otherwise.
+   */
+  historyWithheld?: true;
+  /** With `historyWithheld`: names what was left out, and so the workspace the run works in (`withheldWorkspaceId`). */
+  withheldKey?: string;
+  /** What the earlier answers its model was given used: the answer it writes, or its failure, keeps it. */
+  sourcesGiven?: SourcesGiven;
+  /**
    * A child of a run whose host pinned its history (a group chat turn), or of such a child: like that turn, it is its
    * actor's alone to see and decide. The host's marker, not a worker feature: the child's history stays its own.
    */
@@ -276,6 +286,8 @@ export interface RunInputSnapshot {
     internalSearch: boolean;
     webSearch: boolean;
     deepSearch?: boolean;
+    /** Off: the agent's attached toolsets and MCP servers are not loaded for the turn (absent = on). */
+    actions?: boolean;
   };
   model: {
     modelKey?: string;
@@ -314,6 +326,15 @@ export interface RunInputSnapshot {
   compact?: RunCompact;
   /** A `/run` (SLASH3): set only by the command route, never by a turn's body. */
   sandboxCommand?: RunSandboxCommand;
+  /**
+   * The chat turn's date bounds on the source's own created / last-updated date ("YYYY-MM-DD" or an ISO 8601
+   * datetime with an offset): the run's search and `find_records` stay inside them. Set only when the turn carried
+   * them, so a run without them is the run it always was; a run that carries any requires `turn_filters`.
+   */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
   /** The turn asked for today's loop's measurement frames (`retrieval_context`, `run_usage`, SYNC2-F1). */
   includeRetrievalContext?: boolean;
   /**
@@ -1362,11 +1383,13 @@ export function nodeJournalAppend(
 /**
  * What Node tells the person beside a run's steps (CTL-5b, `x.pipeshub.run.notice`): `mcp_unavailable` with
  * run.admitted, one per server left out (MCPNOTE-1); `signin_unavailable` on a parent whose code_task child runs on
- * the org's model access because no live worker carries the person's own sign-in (SIGNGAP).
+ * the org's model access because no live worker carries the person's own sign-in (SIGNGAP); `memory_unavailable`
+ * with run.admitted when the memory policy or the person's switch could not be read (the run goes without memory).
  */
 export type RunNotice =
   | 'signin_unavailable'
   | 'resumed'
+  | 'memory_unavailable'
   | McpUnavailableNotice
   | McpToolHeldNotice
   | CodeToolsNotice

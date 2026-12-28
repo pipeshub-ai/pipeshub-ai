@@ -143,6 +143,8 @@ export const jwtGeneratorForForgotPasswordLink = (
       userId,
       orgId,
       scopes: [TokenScopes.PASSWORD_RESET],
+      // The page words itself by this: the lifetime is configurable, so it cannot tell a reset from an invite.
+      linkPurpose: 'reset',
     },
     scopedJwtSecret,
     { expiresIn: passwordResetLinkLifetime().seconds },
@@ -160,6 +162,16 @@ export const jwtGeneratorForForgotPasswordLink = (
 
   return { passwordResetToken, mailAuthToken };
 };
+
+/** The token a password reset link carries. */
+export const resetLinkToken = (
+  userEmail: string,
+  userId: string,
+  orgId: string,
+  scopedJwtSecret: string,
+): string =>
+  jwtGeneratorForForgotPasswordLink(userEmail, userId, orgId, scopedJwtSecret)
+    .passwordResetToken;
 
 export const jwtGeneratorForNewAccountPassword = (
   userEmail: string,

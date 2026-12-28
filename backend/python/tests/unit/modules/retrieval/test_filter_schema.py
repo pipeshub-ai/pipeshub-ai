@@ -126,14 +126,12 @@ def test_refusal_never_echoes_the_value() -> None:
         assert "SECRET" not in str(exc.value)
 
 
-def test_nested_people_ids_count_toward_200() -> None:
-    apps = [f"a{i}" for i in range(190)]
-    ok = {"apps": apps, "people": [{"roles": ["author"], "ids": [f"p{i}" for i in range(10)]}]}
-    assert validate_request_filters(ok) is ok
-    with pytest.raises(ValueError, match="at most 200 ids"):
-        validate_request_filters(
-            {"apps": apps, "people": [{"roles": ["author"], "ids": [f"p{i}" for i in range(11)]}]}
-        )
+def test_a_projects_200_sources_and_a_person_are_not_refused() -> None:
+    # A project may list 200 sources, which the gateway adds to a chat or search in it after counting what the caller
+    # picked (a person here): the two are not counted together.
+    project = {"apps": [f"a{i}" for i in range(150)], "records": [f"r{i}" for i in range(50)], "strictScope": True}
+    filters = {**project, "people": [{"roles": ["author"], "ids": ["p1"]}]}
+    assert validate_request_filters(filters) is filters
 
 
 def test_self_is_a_boolean_only() -> None:

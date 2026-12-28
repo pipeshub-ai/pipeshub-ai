@@ -867,7 +867,7 @@ describe('FiltersSection — labels of saved values', () => {
 describe('FiltersSection — dates', () => {
   it('explains that a rolling window has no dates to pick', () => {
     setup({ sync: [modified], syncValues: { modified: { operator: 'last_7_days', value: null } } });
-    expect(screen.getByText('This operator uses a rolling window — no fixed dates to set.')).toBeTruthy();
+    expect(screen.getByText(/The dates are worked out once, when you save the filter/)).toBeTruthy();
     expect(screen.getByText('Modified: Last 7 days')).toBeTruthy();
   });
 

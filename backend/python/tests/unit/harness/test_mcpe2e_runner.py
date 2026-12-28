@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from e2e_isolation import e2e_on_path
+
+from tests.unit.harness.e2e_isolation import e2e_on_path
 
 E2E = Path(__file__).resolve().parents[5] / "integration-tests" / "harness" / "e2e"
 

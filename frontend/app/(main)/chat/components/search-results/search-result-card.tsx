@@ -20,6 +20,8 @@ interface SearchResultCardProps {
   /** A name on the card was clicked: narrow the results to that person. */
   onPickAuthor?: (person: RecordPerson) => void;
   onPickModifier?: (person: RecordPerson) => void;
+  /** Shown under the card's own badges. */
+  extras?: React.ReactNode;
 }
 
 export function SearchResultCard({
@@ -28,6 +30,7 @@ export function SearchResultCard({
   onPreview,
   onPickAuthor,
   onPickModifier,
+  extras,
 }: SearchResultCardProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -80,9 +83,16 @@ export function SearchResultCard({
     >
       {/* ── HEADER — record name + action buttons ──────────────────── */}
       <Flex direction="column" gap="1">
-        <Flex align="center" justify="between" gap="2">
+        {/* On a phone the two buttons leave the name no room beside them, so they go under it. */}
+        <Flex
+          direction={isMobile ? 'column' : 'row'}
+          align={isMobile ? 'stretch' : 'center'}
+          justify="between"
+          gap="2"
+          data-testid="search-result-header"
+        >
           {/* Left: connector icon + record name */}
-          <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
+          <Flex align="center" gap="2" style={{ flex: isMobile ? undefined : 1, minWidth: 0 }}>
             <ConnectorIcon type={metadata.connector} size={16} />
             <Text
               size="2"
@@ -233,6 +243,7 @@ export function SearchResultCard({
           </>
         )}
       </Flex>
+      {extras}
     </Flex>
   );
 }

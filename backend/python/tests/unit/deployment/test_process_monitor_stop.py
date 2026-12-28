@@ -237,4 +237,5 @@ def test_helm_indexings_drain_and_release_fit_the_wait_and_the_wait_fits_the_ter
     wait_s = _drain_wait_s(str(drain_s))
 
     assert drain_s + RELEASE_TIMEOUT_S < wait_s
-    assert wait_s + _node_deadline_s() <= values["terminationGracePeriodSeconds"]
+    # The preStop sleep runs first and counts in the grace period.
+    assert wait_s + _node_deadline_s() + values["preStopSleepSeconds"] <= values["terminationGracePeriodSeconds"]

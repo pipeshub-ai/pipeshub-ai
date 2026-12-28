@@ -12,6 +12,8 @@ import { RunProjector } from '../../../src/modules/agent-harness/projection/run-
 import { runTranscript } from '../../../src/modules/agent-harness/projection/transcript'
 import { HarnessConversationReader } from '../../../src/libs/repositories/agent-harness/conversation-reader/mongo'
 import { HarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/mongo'
+import { AppConfig } from '../../../src/modules/tokens_manager/config/config'
+import { viewerOf, withShownProvenance } from '../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { createSlackAGUIEventHandler } from '../../../src/integrations/slack-bot/src/utils/agui-stream'
 import { SlackActivityBuilder, slackActivityCallbacks } from '../../../src/integrations/slack-bot/src/utils/activity-ui'
 import { formatAskUserQuestionMrkdwn } from '../../../src/integrations/slack-bot/src/utils/ask-user-format'
@@ -219,9 +221,13 @@ export async function persistedRun(scenario: string): Promise<PersistedRun> {
   const transcript = runTranscript(journal.events, journal.runId)
   expect(transcript, 'the run ended').to.not.equal(null)
   expect(await new HarnessConversationWriter().saveRunTranscript(run, transcript!, null as never)).to.equal(true)
-  const conversation = await new HarnessConversationReader().finishedConversation(run)
-  expect(conversation).to.not.equal(null)
-  return { journal, run, store, conversation: conversation! }
+  const read = await new HarnessConversationReader().finishedConversation(run)
+  expect(read).to.not.equal(null)
+  // The durable stream sends the conversation as the viewer is shown it (`HarnessStreamService.visible`, ending in
+  // `withShownProvenance`), as the legacy route does: model that last step. A viewer with no connection limit asks no store.
+  const messages = await withShownProvenance({} as AppConfig, viewerOf(owner, org), (read!.messages ?? []) as object[])
+  const conversation = { ...read!, messages }
+  return { journal, run, store, conversation }
 }
 
 /** The frames an audience receives for a persisted run, fed in `steps` order. */

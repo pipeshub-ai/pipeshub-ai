@@ -16,11 +16,13 @@ import pytest
 import app.edition_config  # noqa: F401 - binds the routes in the order their circular imports need
 from app.agents import capability_sync
 from app.agents.capability_sync import SYNC_PATH, CapabilitySync, sync_capabilities
+from tests.support.config_double import bridge_cas_class
 
 SECRET = "cpd7-scoped-secret-0123456789abcdef"
 NODE = "http://node.test:3000"
 
 
+@bridge_cas_class
 class Kv:
     def __init__(self, extra: dict[str, Any] | None = None, *, secret: bool = True, labs: bool = True) -> None:
         self.data: dict[str, Any] = {

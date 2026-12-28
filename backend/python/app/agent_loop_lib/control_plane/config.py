@@ -191,7 +191,7 @@ class E2BBackendConfig(BaseModel):
     api_key: str | None = None  # falls back to the E2B_API_KEY env var
     template: str = "base"
     e2b_timeout: int = 300  # E2B sandbox lifetime in seconds, billed per-second
-    allow_internet_access: bool = True
+    allow_internet_access: bool = False  # generated code gets no egress unless an operator turns it on
 
 
 class DockerBackendConfig(BaseModel):

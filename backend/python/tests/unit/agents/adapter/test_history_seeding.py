@@ -498,6 +498,23 @@ class TestUnansweredTurnsAreClosed:
 
         assert messages[-1].text == "The deck covers revenue\n\n(Stopped by the user.)"
 
+    async def test_an_answer_removed_with_its_deleted_file_replays_as_the_removed_marker(self) -> None:
+        """A deleted file's redaction removed the answer: Node sends it empty with `source_removed`, and the model is
+        told it is gone, never given an empty answer or a gap where the next question would read as a follow-up."""
+        messages = await _seeded([
+            {"role": "user_query", "content": "what do the 2027 salary bands say?"},
+            {"role": "bot_response", "content": "", "status": "source_removed"},
+            {"role": "user_query", "content": "and the review date?"},
+            {"role": "bot_response", "content": "March 3."},
+        ])
+
+        assert [type(m).__name__ for m in messages] == ["UserMessage", "AssistantMessage", "UserMessage", "AssistantMessage"]
+        assert messages[1].text == (
+            "(This answer was removed because a file it used was deleted. Its content is no longer available: "
+            "do not rely on it, quote it or reconstruct it; answer from the sources available now.)"
+        )
+        assert _no_two_human_turns_in_a_row(messages)
+
     async def test_an_unanswered_question_from_an_old_payload_is_closed(self) -> None:
         """Payloads from a Node that still drops error rows carry no status: two questions in a
         row mean the first one got no answer."""

@@ -1,0 +1,47 @@
+name: security-gate-selftest
+
+# Proves the gate can fail (scripts/security/gate.py selftest): it builds a throwaway repository with one planted
+# finding per part (a token assembled at run time from the pattern scripts/security/gitleaks.toml declares, an f-string
+# Cypher statement, an unpinned action, a workflow with no permissions, a privileged Helm render) and asserts that each
+# part fails on it and passes on the clean twin. Nothing secret-shaped is committed. The nightly run also reports the
+# whole-tree counts of each scanner (report only: the backlog does not fail it).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 2 * * *'
+  pull_request:
+    paths:
+      - 'scripts/security/**'
+      - '.github/workflows/security-gate*.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-gate-selftest-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    name: security-gate-selftest
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tool directory
+        run: echo "GATE_TOOLS_DIR=$RUNNER_TEMP/security-gate-tools" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Each part fails on its planted finding, and the clean tree passes
+        run: python3 -I scripts/security/gate.py selftest
+      - name: The gate's own unit tests (pinned PyYAML from the tools lock)
+        run: |
+          "$GATE_TOOLS_DIR/py/bin/python" -I -m unittest discover -s scripts/security -p 'test_*.py'
+      - name: Whole-tree counts per scanner (report only)
+        if: github.event_name != 'pull_request'
+        run: python3 -I scripts/security/gate.py run --full

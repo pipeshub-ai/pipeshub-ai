@@ -17,18 +17,22 @@ async function clickDisable() {
   fireEvent.click(await screen.findByText(en.workspace.serviceAccounts.disable));
 }
 
+const { state, router } = vi.hoisted(() => ({
+  state: { profile: { isAdmin: true } },
+  router: { push: vi.fn(), replace: vi.fn() },
+}));
+
 vi.mock('next/navigation', () => ({
   usePathname: () => '/workspace/service-accounts',
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => router,
   useSearchParams: () => new URLSearchParams(),
 }));
 
 vi.mock('@/lib/store/user-store', () => {
-  const state = { profile: { isAdmin: true } };
   return {
     useUserStore: (selector: (s: typeof state) => unknown) => selector(state),
     selectIsProfileInitialized: () => true,
-    selectIsAdmin: () => true,
+    selectIsAdmin: (s: typeof state) => s.profile.isAdmin,
   };
 });
 
@@ -140,6 +144,20 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe('a member who opens the page', () => {
+  it('goes to General, and nothing is asked of the server', () => {
+    state.profile.isAdmin = false;
+    try {
+      const { container } = render(<ServiceAccountsPage />);
+      expect(router.replace).toHaveBeenCalledWith('/workspace/general');
+      expect(listAccounts).not.toHaveBeenCalled();
+      expect(container.textContent).toBe('');
+    } finally {
+      state.profile.isAdmin = true;
+    }
+  });
 });
 
 describe('disabling a service account', () => {

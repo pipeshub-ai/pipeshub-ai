@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import AccessRule, CollectionNames
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -87,6 +88,13 @@ def level_group_external_id(project_id: str, level_id: str) -> str:
     return f"level:{project_id}:{level_id}"
 
 
+def picker_group_external_id(project_id: str, level_id: str, group_ids: set[str] | frozenset[str]) -> str:
+    """The external id of the record group of a level's issues whose group pickers select ``group_ids``: the level's
+    holders that name the same people on every issue, and those groups (one per project, level and set of groups)."""
+    digest = hashlib.sha256(",".join(sorted(group_ids)).encode()).hexdigest()[:16]
+    return f"{level_group_external_id(project_id, level_id)}:groups:{digest}"
+
+
 class SchemeKnowledge(str, Enum):
     """Whether this project has an issue security scheme."""
 
@@ -121,6 +129,24 @@ class IssueSecurityContext:
     # Level id -> the people its same-on-every-issue holders name (``level_readers``), None for a level whose members
     # were not read. None when not tracked: then a person is matched to the level by a user holder only.
     level_readers: dict[str, frozenset[tuple[str, str]] | None] | None = None
+    # Group id -> the members a reindex read for its levels, None when the read failed (``_reindex_level_readers``).
+    reindex_groups: dict[str, list[Any] | None] = field(default_factory=dict)
+    # Project role or lead (``<key>_<role id>``, ``<key>_projectLead``) -> its members a reindex read, None when not read.
+    reindex_roles: dict[str, list[Any] | None] = field(default_factory=dict)
+    # Group id -> its members, None for a group not read: how a person is in the group a group picker on an issue selects
+    # (``_reads_alone``). The sync's groups, or a reindex's ``reindex_groups``; None when not tracked. With ``groups_complete``
+    # every group of the site was listed, so a group this map does not hold has no member (it was deleted).
+    group_members: dict[str, list[Any] | None] | None = None
+    groups_complete: bool = False
+    # Whether a group picker entry may name its group by name, as on Data Center, whose groups are keyed by name. Jira Cloud
+    # sets False: there ``groupId`` "uniquely identifies the group" (GroupName) and a name may be another group's id.
+    group_names_are_ids: bool = True
+    # Data Center lists no level's members, so each leveled issue is granted to the users Jira lists as able to browse
+    # it (``GET /user/permission/search``), read per issue.
+    viewers: bool = False
+    # The emails more than one account of the directory the issues resolve against holds (``shared_emails``), set once per
+    # directory by the connector. None: ``_reads_alone`` reads them from the directory it is given.
+    shared_emails: frozenset[str] | None = None
     # Not read because the install has no licence key: the stored levels and their digests stay as they are.
     unlicensed: bool = False
 
@@ -159,6 +185,9 @@ class IssueSecurityContext:
             if self.level_readers is not None and self.browse_holders:
                 # An OPEN issue grants a member Browse names on it (``_reads_alone``): one leaving the level re-reads it.
                 readers = self.level_readers.get(level_id)
+                if self.shared_emails:
+                    # A grant to an email two accounts hold is withheld: accounts that stop or start sharing one re-read it.
+                    dynamic += ":e" + hashlib.sha256(",".join(sorted(self.shared_emails)).encode()).hexdigest()[:16]
                 dynamic += ":" + ("?" if readers is None else hashlib.sha256(
                     ",".join(sorted(f"{k}={v}" for k, v in readers)).encode()).hexdigest()[:16])
             out[level_id] = f"{digest(static)}.{dynamic}"
@@ -283,6 +312,8 @@ UNREADABLE_ROLES = "roles"
 UNREADABLE_NOT_LISTED = "not_listed"
 UNREADABLE_MEMBERS_UNREAD = "members_unread"
 UNREADABLE_UNCLEAR_404 = "unclear_404"
+UNREADABLE_VIEWERS_PERMISSION = "viewers_permission"
+UNREADABLE_VIEWERS_VERSION = "viewers_version"
 UNREADABLE_TRANSIENT = "transient"
 UNREADABLE_OTHER = "other"
 
@@ -301,6 +332,13 @@ UNREADABLE_REASONS = {
     UNREADABLE_MEMBERS_UNREAD: (
         "Jira does not list who holds each issue security level (Jira Data Center documents no route for it, "
         "and the one read answered with an error)"
+    ),
+    UNREADABLE_VIEWERS_PERMISSION: (
+        "Jira refused to list who may browse each issue (HTTP 403): the connector's account needs the Administer "
+        "Projects permission on the project, or Jira administrator rights"
+    ),
+    UNREADABLE_VIEWERS_VERSION: (
+        "the Jira Data Center version is not one the connector supports, so who may browse each issue is not read"
     ),
     UNREADABLE_TRANSIENT: "Jira did not answer this sync (rate limit, server or network error)",
     UNREADABLE_UNCLEAR_404: (
@@ -545,6 +583,7 @@ def _permissions_for_holder(
     seen: set[str],
     reporter_account: str | None = None,
     assignee_account: str | None = None,
+    names_are_ids: bool = True,
 ) -> tuple[list[Permission], bool, str | None]:
     """Return ``(grants, field_unreadable, skipped_type)``.
 
@@ -648,21 +687,15 @@ def _permissions_for_holder(
         return grants, False, None
 
     if holder_type in _FIELD_HOLDERS:
-        raw = parameter or value
-        field_obj = holder.get("field")
-        if not raw and isinstance(field_obj, dict):
-            raw = field_obj.get("id") or field_obj.get("key")
-        if not raw:
+        present, value_at_field = _holder_field_value(holder, fields)
+        if not present:
             return grants, True, holder_type
-        keys = {_normalize_field_key(str(raw)), str(raw)}
-        if not any(key in fields for key in keys):
-            return grants, True, holder_type
-        present_key = next(key for key in keys if key in fields)
-        value_at_field = fields.get(present_key)
         unresolved = False
         for entry in _field_entries(value_at_field):
             if holder_type == HOLDER_GROUP_FIELD:
-                add_group(entry.get("groupId") or entry.get("name") or entry.get("value"))
+                group_id = _entry_group_id(entry, names_are_ids=names_are_ids)
+                add_group(group_id)
+                unresolved = unresolved or not group_id  # a group not named by id grants nobody: unread, not granted
             else:
                 email, inactive, account = _holder_user_email({"user": entry, "parameter": entry.get("accountId")}, user_by_id)
                 if not inactive:
@@ -673,11 +706,77 @@ def _permissions_for_holder(
     return grants, False, str(holder_type) if holder_type else "unknown"
 
 
+def _holder_field_value(holder: dict[str, Any], fields: dict[str, Any]) -> tuple[bool, object]:
+    """``(present, value)`` of the issue field a user or group field holder reads; not present when the holder names
+    no field or the payload does not carry it."""
+    raw = holder.get("parameter") or holder.get("value")
+    field_obj = holder.get("field")
+    if not raw and isinstance(field_obj, dict):
+        raw = field_obj.get("id") or field_obj.get("key")
+    if not raw:
+        return False, None
+    key = next((k for k in (_normalize_field_key(str(raw)), str(raw)) if k in fields), None)
+    return (key is not None), (fields.get(key) if key is not None else None)
+
+
+def _entry_group_id(entry: dict[str, Any], *, names_are_ids: bool) -> str | None:
+    """The id of the group a group picker entry names: its ``groupId``, or, where names are ids, its name."""
+    group_id = entry.get("groupId")
+    if isinstance(group_id, str) and group_id:
+        return group_id
+    if not names_are_ids:
+        return None
+    fallback = entry.get("name") or entry.get("value")
+    return str(fallback) if fallback else None
+
+
+def field_group_entries(holders: list[dict[str, Any]], fields: dict[str, Any]) -> list[dict[str, Any]]:
+    """The entries this issue's group pickers hold for a level's ``groupCustomField`` holders, as the payload gives them."""
+    return [entry for holder in holders if isinstance(holder, dict) and holder.get("type") == HOLDER_GROUP_FIELD
+            for entry in _field_entries(_holder_field_value(holder, fields)[1])]
+
+
+def field_group_ids(
+    holders: list[dict[str, Any]], fields: dict[str, Any], *, names_are_ids: bool = False,
+) -> tuple[set[str], bool]:
+    """The ids of the groups this issue's group pickers select for a level's ``groupCustomField`` holders ("Grant for a
+    user in the group selected in the specified custom field", api-group-permission-schemes), and whether one is not
+    known: its field not returned, or an entry without ``groupId``, which "uniquely identifies the group" (GroupName,
+    https://developer.atlassian.com/cloud/jira/platform/swagger-v3.v3.json). The value's shape on an issue is not in the
+    spec; a group's name may be another group's id, so a name alone is never matched."""
+    ids: set[str] = set()
+    unknown = False
+    for holder in holders:
+        if not isinstance(holder, dict) or holder.get("type") != HOLDER_GROUP_FIELD:
+            continue
+        present, value = _holder_field_value(holder, fields)
+        unknown = unknown or not present
+        for entry in _field_entries(value):
+            group_id = _entry_group_id(entry, names_are_ids=names_are_ids)
+            if group_id:
+                ids.add(group_id)
+            else:
+                unknown = True
+    return ids, unknown
+
+
+def group_members_digest(members: list[Any] | None) -> str:
+    """A digest of who is in a group (``user_grant_key`` of each member), "?" when its members were not read."""
+    if members is None:
+        return "?"
+    keys = {user_grant_key(getattr(u, "email", None), getattr(u, "source_user_id", None)) for u in members}
+    return hashlib.sha256(",".join(sorted(f"{k}={v}" for k, v in keys)).encode()).hexdigest()[:16]
+
+
 def _account_of(person: object) -> str | None:
-    """The id a user field names its person by, as the user holder reads it (Cloud ``accountId``, Data Center ``key``)."""
+    """The id a Jira user object names its account by, the id the connectors list users with: Cloud's carry accountId
+    ("`id` (for account ID) used instead of `name` for user fields, such as `reporter` and `assignee`",
+    https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-user-privacy-api-migration-guide/); Data
+    Center's carry the user key (UserJsonBean ``key``, https://docs.atlassian.com/software/jira/docs/api/REST/8.20.0/),
+    and a legacy user only its ``name``, which the Data Center user sync then lists it by."""
     if not isinstance(person, dict):
         return None
-    account = person.get("accountId") or person.get("key")
+    account = person.get("accountId") or person.get("key") or person.get("name")
     return str(account) if account else None
 
 
@@ -718,7 +817,7 @@ def browse_issue_holders(permission_grants: object) -> list[dict[str, Any]]:
 def browse_holder_grants(
     holders: list[dict[str, Any]], *, project_key: str, fields: dict[str, Any], user_by_id: dict[str, Any],
     reporter_email: str | None, assignee_email: str | None,
-    reporter_account: str | None = None, assignee_account: str | None = None,
+    reporter_account: str | None = None, assignee_account: str | None = None, names_are_ids: bool = True,
 ) -> list[Permission]:
     """The people a project's Browse holders name on this issue. A holder whose field is not
     in the payload grants nobody; it does not stop the others."""
@@ -728,7 +827,7 @@ def browse_holder_grants(
         portion, _unreadable, _skipped = _permissions_for_holder(
             holder, project_key=project_key, fields=fields, user_by_id=user_by_id, app_roles_mapping=None,
             reporter_email=reporter_email, assignee_email=assignee_email, seen=seen,
-            reporter_account=reporter_account, assignee_account=assignee_account,
+            reporter_account=reporter_account, assignee_account=assignee_account, names_are_ids=names_are_ids,
         )
         grants.extend(portion)
     return _prefer_named(grants)
@@ -745,6 +844,7 @@ def level_grants(
     assignee_email: str | None,
     reporter_account: str | None = None,
     assignee_account: str | None = None,
+    names_are_ids: bool = True,
 ) -> tuple[list[Permission], bool, list[str]]:
     grants: list[Permission] = []
     skipped: list[str] = []
@@ -763,6 +863,7 @@ def level_grants(
             seen=seen,
             reporter_account=reporter_account,
             assignee_account=assignee_account,
+            names_are_ids=names_are_ids,
         )
         if unreadable:
             return [], True, skipped
@@ -778,17 +879,27 @@ def user_grant_key(email: str | None, account: str | None) -> tuple[str, str]:
                                  external_id=None if email else account, type=PermissionType.READ))
 
 
+def shared_emails(users: dict[str, Any]) -> frozenset[str]:
+    """The emails more than one account of ``users`` holds (an account listed under two keys counts once)."""
+    held_by: dict[str, set[int]] = {}
+    for u in users.values():
+        if email := (getattr(u, "email", None) or "").lower():
+            held_by.setdefault(email, set()).add(id(u))
+    return frozenset(e for e, accounts in held_by.items() if len(accounts) > 1)
+
+
 def level_readers(
     grants: list[Permission], group_members: dict[str, Any], role_members: dict[str, Any],
 ) -> frozenset[tuple[str, str]] | None:
     """The people a level's record group grants (``level_group_grants``), with each group and role expanded to the
-    members the sync read. None when a group or role among them was not read: no one is matched through it."""
+    members the sync read. None when a group or role among them was not read: no one is matched through it. A level that
+    holds ``anyone`` names every reader, whatever its other members are."""
+    if any(grant.entity_type == EntityType.ORG for grant in grants):
+        return frozenset({_ANY_READER})
     keys: set[tuple[str, str]] = set()
     for grant in grants:
         if grant.entity_type == EntityType.USER:
             keys.add(_grant_key(grant))
-        elif grant.entity_type == EntityType.ORG:
-            keys.add(_ANY_READER)
         else:
             members = (group_members if grant.entity_type == EntityType.GROUP else role_members).get(str(grant.external_id))
             if not isinstance(members, list):
@@ -916,6 +1027,7 @@ def apply_issue_access_settled(
             context.browse_holders or [], project_key=project_key, fields=fields or {},
             user_by_id=users, reporter_email=reporter_email, assignee_email=assignee_email,
             reporter_account=reporter_account, assignee_account=assignee_account,
+            names_are_ids=context.group_names_are_ids,
         ) if top_level else []
         record.access_rule = AccessRule.OPEN if grants else AccessRule.STRICT
         record.rewrite_permissions = True
@@ -958,12 +1070,25 @@ def apply_issue_access_settled(
         assignee_email=assignee_email,
         reporter_account=reporter_account,
         assignee_account=assignee_account,
+        names_are_ids=context.group_names_are_ids,
     )
     if unreadable:
         return close()
     record.rewrite_permissions = True
     if grouped:
         record.access_group_external_id = level_group_external_id(project_id, level_id)
+        # An entry not named by id grants nobody (``_entry_group_id``) and is reported unresolved; the groups named by id
+        # still go to the record group below, so a person Browse names who is in one of them reads the issue alone.
+        picked, _ = field_group_ids(context.members_by_level.get(level_id, []), fields or {},
+                                    names_are_ids=context.group_names_are_ids)
+        # Only where the caller tracks group members (``group_members``) and so writes that record group.
+        if context.browse_holders and context.group_members is not None and picked \
+                and not getattr(record, "is_placeholder", False):
+            # The picked groups' members read the issue with the project, and someone Browse names on it may read it alone
+            # through them: on the issue a group grant would need the project too (STRICT) or admit all its members alone
+            # (OPEN). Held by a record group under the project, as the level's own holders are, both hold.
+            grants = [g for g in grants if not (g.entity_type == EntityType.GROUP and str(g.external_id) in picked)]
+            record.access_group_external_id = picker_group_external_id(project_id, level_id, picked)
         alone, members_unread = _reads_alone(
             context, level_id, grants, project_key=project_key, fields=fields or {}, users=users,
             app_roles_mapping=app_roles_mapping, reporter_email=reporter_email, assignee_email=assignee_email,
@@ -995,9 +1120,10 @@ def _reads_alone(
     assignee_email: str | None, reporter_account: str | None = None, assignee_account: str | None = None,
 ) -> tuple[list[Permission], bool]:
     """Who reads a leveled issue without browsing its project: a person the project's Browse holders name on this issue (its
-    reporter, say) whom the level names too, on this issue, as a user holder, or through a group, role or project lead
-    (``context.level_readers``). Jira shows it to them: Browse names them, and "these allow the visibility of individual
-    issues to be adjusted, within the bounds of the project's permissions"
+    reporter, say) whom the level names too, on this issue, as a user holder, through a group, role or project lead
+    (``context.level_readers``), or through a group a group picker on the issue selects (``context.group_members``).
+    Jira shows it to them: Browse names them, and "these allow the visibility of individual issues to be adjusted,
+    within the bounds of the project's permissions"
     (https://support.atlassian.com/jira/kb/jira-permissions-general-overview/). Also returns whether someone Browse names
     may be in the level through members that were not read."""
     if not context.browse_holders:
@@ -1005,7 +1131,8 @@ def _reads_alone(
     # The same people the level's grants name, by account where the directory holds no email for them.
     browse = browse_holder_grants(context.browse_holders, project_key=project_key, fields=fields, user_by_id=users,
                                   reporter_email=reporter_email, assignee_email=assignee_email,
-                                  reporter_account=reporter_account, assignee_account=assignee_account)
+                                  reporter_account=reporter_account, assignee_account=assignee_account,
+                                  names_are_ids=context.group_names_are_ids)
     static, _ = level_group_grants(context.members_by_level.get(level_id, []), project_key=project_key,
                                    user_by_id=users, app_roles_mapping=app_roles_mapping)
     named = {_grant_key(g) for g in dynamic} | {_grant_key(g) for g in static if g.entity_type == EntityType.USER}
@@ -1013,9 +1140,24 @@ def _reads_alone(
     readers = context.level_readers.get(level_id) if tracked else None
     if readers is not None:
         named |= readers
-    alone = [g for g in browse if _grant_key(g) in named or (readers is not None and _ANY_READER in readers)]
+    # The members of the groups this issue's group pickers select are in the level on this issue (admin guide: "anyone
+    # listed in a Group picker (single or multi-select) type field on a work item").
+    picked, picked_unread = field_group_ids(context.members_by_level.get(level_id, []), fields,
+                                            names_are_ids=context.group_names_are_ids)
+    if context.group_members is not None:
+        for group_id in picked:
+            members = context.group_members.get(group_id, [] if context.groups_complete else None)
+            picked_unread = picked_unread or members is None
+            named |= {user_grant_key(getattr(u, "email", None), getattr(u, "source_user_id", None)) for u in members or []}
+    anyone = readers is not None and _ANY_READER in readers
+    # A grant goes to an email, so an email two synced accounts share cannot tell the account Browse names from the one the
+    # level names, nor (with ``anyone``) from an account Browse does not name: that person needs the project.
+    shared = context.shared_emails if context.shared_emails is not None else shared_emails(users)
+    alone = [g for g in browse if (anyone or _grant_key(g) in named) and (g.email or "").lower() not in shared]
     # Not read: someone Browse names may be a member, unless the level has no holder beyond its users.
-    unread = tracked and readers is None and len(alone) < len(browse) and any(g.entity_type != EntityType.USER for g in static)
+    unread = len(alone) < len(browse) and (
+        (tracked and readers is None and any(g.entity_type != EntityType.USER for g in static))
+        or (context.group_members is not None and picked_unread))
     return alone, unread
 
 
@@ -1240,7 +1382,7 @@ async def close_kept_issues(
         except Exception as e:
             logger.error(
                 "Could not close stored record %s, whose build failed; the full sync unlinks it instead: %s",
-                record.external_record_id, e,
+                record.external_record_id, error_text(e),
             )
             unclosed.add(record.external_record_id)
     return unclosed

@@ -188,6 +188,7 @@ export function ProjectsSidebar() {
     <SidebarBase
       header={<ChatSidebarHeader />}
       footer={<ChatSidebarFooter />}
+      footerHeight="auto"
       isMobile={isMobile}
       mobileOpen={isMobileOpen}
       onMobileClose={closeMobileSidebar}

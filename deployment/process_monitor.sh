@@ -11,6 +11,16 @@ if [ "$(id -u)" = "0" ]; then
         /root/.cache/huggingface/.pipeshub-ownership-v1 || true
 fi
 
+# Refuses to start on stores other than the ones this install has been running on (the store record in the data
+# volume, backend/nodejs/apps/src/libs/config/store-record.ts), before any process opens a store or changes a schema.
+# Only that refusal (78) stops the start. The parsing role has no data volume, so only the app checks.
+if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ -f /app/backend/dist/scripts/store-record.js ]; then
+    store_check=0
+    (cd /app/backend 2>/dev/null && timeout 60 node dist/scripts/store-record.js check) || store_check=$?
+    if [ "$store_check" = 78 ]; then exit 78; fi
+    [ "$store_check" = 0 ] || echo "WARNING: the store record could not be checked (exit ${store_check}); starting anyway" >&2
+fi
+
 CHECK_INTERVAL=${CHECK_INTERVAL:-20}
 NODEJS_PORT=${NODEJS_PORT:-3000}
 EMBEDDING_PORT=${EMBEDDING_SERVER_PORT:-8002}
@@ -26,6 +36,7 @@ KH_READ_PID=""
 QUERY_PID=""
 AGENT_HARNESS_WORKER_PID=""
 MODEL_GATEWAY_PID=""
+PAID_CALLS_PID=""
 PARSING_PID=""
 EXTRACTION_PID=""
 # The monitoring loop's sleep, which cleanup stops so its final wait does not sit it out.
@@ -54,6 +65,23 @@ while IFS= read -r capacity_line; do
             ;;
     esac
 done <<< "$capacity_facts"
+
+# PIPESHUB_* proxy and private CA, worked out once and inherited by every service: NODE_USE_ENV_PROXY
+# must be set before Node starts. Never evaluated. Standard proxy variables alone are left as they are.
+outbound_settings=""
+if [ -n "${PIPESHUB_HTTP_PROXY:-}${PIPESHUB_HTTPS_PROXY:-}${PIPESHUB_CA_CERT_FILE:-}" ]; then
+    outbound_settings=$(cd /app/python && timeout 30 python -m app.utils.outbound_proxy) || {
+        log "Could not apply the proxy or CA settings; see the error above."
+        exit 1
+    }
+fi
+while IFS= read -r outbound_line; do
+    case "$outbound_line" in
+        HTTP_PROXY=*|HTTPS_PROXY=*|ALL_PROXY=*|NO_PROXY=*|http_proxy=*|https_proxy=*|all_proxy=*|no_proxy=*|NODE_USE_ENV_PROXY=*|SSL_CERT_FILE=*|NODE_EXTRA_CA_CERTS=*|REQUESTS_CA_BUNDLE=*|CURL_CA_BUNDLE=*|HTTPLIB2_CA_CERTS=*|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=*)
+            export "${outbound_line?}"
+            ;;
+    esac
+done <<< "$outbound_settings"
 unset capacity_facts capacity_line capacity_value
 
 # A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
@@ -109,12 +137,11 @@ check_startup_limits() {
 }
 check_startup_limits
 
-# CPU ticks (user + system, including reaped children) used by a process and all its live descendants; empty
-# when it is gone. Descendants count because a service may sit in a wrapper while a child does the work.
-cpu_ticks() {
+# process_tree <pid>: "<pid> <cpu ticks> <start time>" for the process, then each of its descendants; nothing once it is gone.
+process_tree() {
     # The command name may contain spaces and parentheses, so cut up to the last ") " before splitting fields.
     cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^\([0-9]*\) (.*) \(.*\)/\1 \2/' | awk -v root="$1" '
-        { ppid[$1] = $3; t[$1] = $13 + $14 + $15 + $16 }
+        { ppid[$1] = $3; t[$1] = $13 + $14 + $15 + $16; st[$1] = $21 }
         END {
             if (!(root in t)) exit
             mark[root] = 1
@@ -122,15 +149,29 @@ cpu_ticks() {
                 grew = 0
                 for (p in ppid) if (!(p in mark) && (ppid[p] in mark)) { mark[p] = 1; grew = 1 }
             } while (grew)
-            for (p in mark) sum += t[p]
-            print sum
+            print root, t[root], st[root]
+            for (p in mark) if (p != root) print p, t[p], st[p]
         }'
+}
+
+# start_time <pid>: when the process started (/proc/<pid>/stat field 22); a new process given a reused PID has another.
+start_time() {
+    awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$1/stat" 2>/dev/null || true
+}
+
+# CPU ticks (user + system, including reaped children) used by a process and all its live descendants; empty
+# when it is gone. Descendants count because a service may sit in a wrapper while a child does the work.
+cpu_ticks() {
+    process_tree "$1" | awk '{ sum += $2 } END { if (NR) print sum }'
 }
 
 # wait_ready <name> <pid> <health url>: 0 once the URL answers, 1 if the process died, hung or took too long.
 wait_ready() {
     local name=$1 pid=$2 url=$3
-    local began=$SECONDS last_move=$SECONDS last_ticks="" ticks request_limit
+    local began=$SECONDS last_move=$SECONDS last_ticks="" ticks request_limit insecure_loopback=""
+    # The paid-call endpoint serves a certificate for its Service name; this check dials its own pod over loopback, so it
+    # checks that the port answers, not who does.
+    case "$url" in https://localhost[:/]*) insecure_loopback="-k" ;; esac
 
     log "Waiting for $name health check..."
     while true; do
@@ -138,7 +179,7 @@ wait_ready() {
         request_limit=$((STARTUP_MAX_SECONDS - (SECONDS - began)))
         [ "$request_limit" -le "$STARTUP_STALL_SECONDS" ] || request_limit=$STARTUP_STALL_SECONDS
         [ "$request_limit" -ge 1 ] || request_limit=1
-        if curl -s -f --max-time "$request_limit" "$url" > /dev/null 2>&1; then
+        if curl -s -f $insecure_loopback --max-time "$request_limit" "$url" > /dev/null 2>&1; then
             log "$name health check passed after $((SECONDS - began))s!"
             return 0
         fi
@@ -200,29 +241,16 @@ start_nodejs() {
     cd /app/backend
     # AsyncLocalStorage without async hooks (PERF-E3) is Node 24's default, and Node 24
     # refuses --experimental-async-context-frame ("bad option"), so the image starts Node with no flag.
-    node dist/index.js &
+    # NODEJS_WORKERS (2 to 8) runs that many API processes behind the same ports: one uses one CPU for its JavaScript.
+    if [[ "${NODEJS_WORKERS:-1}" =~ ^[2-8]$ ]]; then
+        node dist/cluster.js &
+    else
+        [ "${NODEJS_WORKERS:-1}" = 1 ] || log "WARNING: NODEJS_WORKERS=${NODEJS_WORKERS} is not a number from 1 to 8; running one API process"
+        node dist/index.js &
+    fi
     NODEJS_PID=$!
     log "Node.js started with PID: $NODEJS_PID"
-    
-    log "Waiting for Node.js health check..."
-    local MAX_RETRIES=30
-    local RETRY_COUNT=0
-    local HEALTH_CHECK_URL="http://localhost:${NODEJS_PORT}/api/v1/health"
-    
-    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        if curl -s -f "$HEALTH_CHECK_URL" > /dev/null 2>&1; then
-            log "Node.js health check passed!"
-            break
-        fi
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        log "Health check attempt $RETRY_COUNT/$MAX_RETRIES failed, retrying in 2 seconds..."
-        sleep 2
-    done
-    
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        log "ERROR: Node.js health check failed after $MAX_RETRIES attempts"
-        return 1
-    fi
+    wait_ready "Node.js" "$NODEJS_PID" "http://localhost:${NODEJS_PORT}/api/v1/health"
 }
 
 start_slackbot() {
@@ -273,6 +301,17 @@ use_own_pg_login() {
     # The pgvector store connects with the same login (it reads PGVECTOR_DSN, else a DSN in the configuration store, which every service would share).
     export PG_RUNTIME_SERVICE="$1" PG_CORE_URL="${!url_var}" PGVECTOR_DSN="${!url_var}"
     if [ -n "${!pool_var:-}" ]; then export PG_POOL_MAX="${!pool_var}"; fi
+}
+
+# The harness worker's pgvector store: the memory projector writes vectors, and the vector store's write functions (an org's first
+# space, its leaf request, a collection's stamp) admit one writer role, indexing. So the worker holds two logins (connectors for
+# everything else); a worker moved to a container of its own must be given both URLs.
+use_indexing_vector_login() {
+    if [ -n "${PG_CORE_INDEXING_URL:-}" ]; then
+        export PGVECTOR_DSN="$PG_CORE_INDEXING_URL"
+    elif [ "${VECTOR_DB_TYPE:-}" = "pgvector" ]; then
+        log "WARNING: PG_CORE_INDEXING_URL is not set: the harness worker writes the memory index on pgvector only if PGVECTOR_DSN names the indexing login"
+    fi
 }
 
 start_indexing() {
@@ -326,7 +365,8 @@ start_agent_harness_worker() {
     cd /app/python
     # The worker and the model gateway connect as the connectors role (PG_CORE_CONNECTORS_URL when set): platform_0012 grants that
     # role the harness keys they write; there is no harness role. Each keeps its own capacity name.
-    (use_own_pg_login connectors; PIPESHUB_SERVICE=harness exec python -m app.harness_main) &
+    # Its pgvector store alone takes the indexing login (use_indexing_vector_login).
+    (use_own_pg_login connectors; use_indexing_vector_login; PIPESHUB_SERVICE=harness exec python -m app.harness_main) &
     AGENT_HARNESS_WORKER_PID=$!
     log "Agent harness worker started with PID: $AGENT_HARNESS_WORKER_PID"
 }
@@ -354,6 +394,25 @@ model_gateway_enabled() {
     local follows=false
     harness_worker_enabled && follows=true
     env_flag MODEL_GATEWAY_ENABLED "$follows"
+}
+
+# The trusted core's paid-call endpoint (port 8094): the parsing pods' model calls run here when their
+# parsing.podMode is remotePaidCore. The chart sets PAID_CALLS_ENABLED=true on the application pods whenever
+# parsing.enabled; it is off everywhere else.
+paid_calls_enabled() {
+    env_flag PAID_CALLS_ENABLED false
+}
+
+paid_calls_scheme() {
+    if [ -n "${PAID_CALLS_TLS_CERT_FILE:-}" ]; then echo https; else echo http; fi
+}
+
+spawn_paid_calls() {
+    log "Starting paid-call endpoint (port ${PAID_CALLS_PORT:-8094})..."
+    cd /app/python
+    (use_own_pg_login kv; PIPESHUB_SERVICE=paid_calls PAID_CALLS_PORT=${PAID_CALLS_PORT:-8094} exec python -m app.paid_calls_main) &
+    PAID_CALLS_PID=$!
+    log "Paid-call endpoint started with PID: $PAID_CALLS_PID"
 }
 
 start_model_gateway() {
@@ -399,15 +458,66 @@ start_extraction() {
     wait_ready "Extraction service" "$EXTRACTION_PID" "http://localhost:${EXTRACTION_PORT}/health"
 }
 
-check_process() {
-    local pid=$1
-    local name=$2
-    
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-        log "WARNING: $name (PID: $pid) is not running!"
-        return 1
+# Restarts back off as a container runtime's do: the first comes at the next check, then each waits twice as long as the
+# one before, up to RESTART_MAX_S; a service that stayed up RESTART_RESET_S since its last start starts over.
+RESTART_BASE_S=20
+RESTART_MAX_S=300
+RESTART_RESET_S=600
+declare -A RESTART_TRIES=() RESTART_NOT_BEFORE=() RESTART_STARTED=()
+
+# signal_tree <signal> <"pid start time" lines>: sends the signal to each listed process that still has its start time
+# (once a process exits, its PID can go to another one); fails when none of them is left.
+signal_tree() {
+    local sig=$1 p start left=1
+    while read -r p start; do
+        if [ -n "$start" ] && [ "$(start_time "$p")" = "$start" ]; then
+            kill "-$sig" "$p" 2>/dev/null || true
+            left=0
+        fi
+    done <<<"$2"
+    return "$left"
+}
+
+# stop_child <pid>: SIGTERM to the process and its tree, parent first, then SIGKILL to whatever of it is left once
+# DRAIN_WAIT_S has passed. The tree is read before the SIGTERM: a worker that outlives its parent is no longer its
+# descendant, and could keep the port. Each process gets SIGTERM itself, as a child whose parent does not pass it on
+# would otherwise hold the stop for the whole drain wait.
+stop_child() {
+    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S)) tree
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then return 0; fi
+    tree=$(process_tree "$pid" | cut -d' ' -f1,3)
+    signal_tree TERM "$tree" || return 0
+    while [ "$SECONDS" -lt "$until" ]; do
+        signal_tree 0 "$tree" || return 0
+        sleep 0.5
+    done
+    signal_tree KILL "$tree
+$(process_tree "$pid" | cut -d' ' -f1,3)" || true
+}
+
+# keep_running <name> <pid variable> <start function>: restart the service if it is not running and its backoff is over.
+# A restart that does not come back healthy never ends the monitor (errexit does not apply inside an `if` condition), and
+# a process it left running is stopped first, so the next try does not meet it on its port.
+keep_running() {
+    local name=$1 pid_var=$2 start=$3 pid tries delay
+    pid=${!pid_var}
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+    tries=${RESTART_TRIES[$pid_var]:-0}
+    if [ "$tries" -gt 0 ] && [ $((SECONDS - ${RESTART_STARTED[$pid_var]:-$SECONDS})) -ge "$RESTART_RESET_S" ]; then tries=0; fi
+    if [ "$SECONDS" -lt "${RESTART_NOT_BEFORE[$pid_var]:-0}" ]; then return 0; fi
+    log "WARNING: $name (PID: $pid) is not running!"
+    delay=$RESTART_MAX_S
+    if [ "$tries" -lt 16 ] && [ $((RESTART_BASE_S << tries)) -lt "$delay" ]; then delay=$((RESTART_BASE_S << tries)); fi
+    RESTART_TRIES[$pid_var]=$((tries + 1))
+    if "$start"; then
+        RESTART_STARTED[$pid_var]=$SECONDS
+    else
+        # Not "up since a good start" any more: only a start that comes up again may reset the backoff.
+        unset 'RESTART_STARTED[$pid_var]'
+        stop_child "${!pid_var}"
+        log "ERROR: $name did not come back healthy; next try in ${delay}s"
     fi
-    return 0
+    RESTART_NOT_BEFORE[$pid_var]=$((SECONDS + delay))
 }
 
 # Durable agent runs drain on SIGTERM (finish the boundary, commit, yield) and
@@ -472,6 +582,7 @@ cleanup() {
     [ -n "$PARSING_PID" ] && kill "$PARSING_PID" 2>/dev/null || true
     [ -n "$EXTRACTION_PID" ] && kill "$EXTRACTION_PID" 2>/dev/null || true
     [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true
+    [ -n "$PAID_CALLS_PID" ] && kill "$PAID_CALLS_PID" 2>/dev/null || true
     
     wait
     log "All services stopped."
@@ -505,6 +616,11 @@ cleanup_parsing_role() {
 run_parsing_role() {
     log "=== Parsing role starting ==="
     trap cleanup_parsing_role SIGTERM SIGINT SIGQUIT
+    # A parse pod converts, so Docling loads its models before it answers: the pod's memory is then what the parsing
+    # service's memory guard reads, not what the first PDF will add.
+    export DOCLING_PRELOAD_MODELS="${DOCLING_PRELOAD_MODELS:-true}"
+    # DOCX, PPTX and Markdown convert in a worker that exits when idle, so the parsing process never imports docling.
+    export LOCAL_DOCLING_RECYCLED="${LOCAL_DOCLING_RECYCLED:-true}"
     start_docling
     spawn_parsing
     # Docling is waited for too: a parse pod that cannot reach it would take parses and fail them.
@@ -518,12 +634,8 @@ run_parsing_role() {
         sleep "$CHECK_INTERVAL" &
         TICK_PID=$!
         wait "$TICK_PID" || true
-        if ! check_process "$DOCLING_PID" "Docling"; then
-            start_docling
-        fi
-        if ! check_process "$PARSING_PID" "Parsing"; then
-            start_parsing
-        fi
+        keep_running "Docling" DOCLING_PID start_docling
+        keep_running "Parsing" PARSING_PID start_parsing
     done
 }
 
@@ -557,6 +669,11 @@ else
 fi
 if model_gateway_enabled; then
     start_model_gateway
+fi
+# Both flags are parsed here, before anything is waited for, like the two above.
+paid_calls_enabled || true
+if paid_calls_enabled; then
+    spawn_paid_calls
 fi
 start_docling
 # Conditionally start the standalone Parsing and Extraction services.
@@ -606,6 +723,12 @@ wait_url_ready() {
     done
 }
 
+# The endpoint is waited for here, once, like the services above; it is not part of continuous readiness (a pod
+# whose endpoint restarts stays Ready, and the monitor restarts the endpoint below).
+if paid_calls_enabled; then
+    await_services "Paid-call endpoint" "$PAID_CALLS_PID" "$(paid_calls_scheme)://localhost:${PAID_CALLS_PORT:-8094}/health" || exit 1
+fi
+
 # The first failed wait ends the monitor, as it did when the waits were serial.
 if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
     await_services \
@@ -639,52 +762,31 @@ while true; do
     wait "$IDLE_PID" || true
     IDLE_PID=""
     
-    if ! check_process "$NODEJS_PID" "Node.js"; then
-        start_nodejs
+    keep_running "Node.js" NODEJS_PID start_nodejs
+    if [ -n "$SLACKBOT_PID" ]; then
+        keep_running "Slack Bot" SLACKBOT_PID start_slackbot
     fi
-    
-    if [ -n "$SLACKBOT_PID" ] && ! check_process "$SLACKBOT_PID" "Slack Bot"; then
-        start_slackbot
+    keep_running "Embedding" EMBEDDING_PID start_embedding
+    keep_running "Docling" DOCLING_PID start_docling
+    keep_running "Indexing" INDEXING_PID start_indexing
+    keep_running "Connector" CONNECTOR_PID start_connector
+    keep_running "Query" QUERY_PID start_query
+    if [ "$KH_READ_COUNT" -gt 0 ]; then
+        keep_running "Knowledge Hub read service" KH_READ_PID spawn_kh_read
     fi
-
-    if ! check_process "$EMBEDDING_PID" "Embedding"; then
-        start_embedding
+    if harness_worker_enabled; then
+        keep_running "Agent harness worker" AGENT_HARNESS_WORKER_PID start_agent_harness_worker
     fi
-    
-    if ! check_process "$DOCLING_PID" "Docling"; then
-        start_docling
+    if model_gateway_enabled; then
+        keep_running "Model gateway" MODEL_GATEWAY_PID start_model_gateway
     fi
-    
-    if ! check_process "$INDEXING_PID" "Indexing"; then
-        start_indexing
+    if paid_calls_enabled; then
+        keep_running "Paid-call endpoint" PAID_CALLS_PID spawn_paid_calls
     fi
-    
-    if ! check_process "$CONNECTOR_PID" "Connector"; then
-        start_connector
-    fi
-    
-    if ! check_process "$QUERY_PID" "Query"; then
-        start_query
-    fi
-
-    if [ "$KH_READ_COUNT" -gt 0 ] && ! check_process "$KH_READ_PID" "Knowledge Hub read service"; then
-        spawn_kh_read
-    fi
-
-    if harness_worker_enabled && ! check_process "$AGENT_HARNESS_WORKER_PID" "Agent harness worker"; then
-        start_agent_harness_worker
-    fi
-
-    if model_gateway_enabled && ! check_process "$MODEL_GATEWAY_PID" "Model gateway"; then
-        start_model_gateway
-    fi
-
     if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
-        if [ "$RUN_LOCAL_PARSING" = "true" ] && ! check_process "$PARSING_PID" "Parsing"; then
-            start_parsing
+        if [ "$RUN_LOCAL_PARSING" = "true" ]; then
+            keep_running "Parsing" PARSING_PID start_parsing
         fi
-        if ! check_process "$EXTRACTION_PID" "Extraction"; then
-            start_extraction
-        fi
+        keep_running "Extraction" EXTRACTION_PID start_extraction
     fi
 done

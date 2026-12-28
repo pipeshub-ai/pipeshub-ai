@@ -7,6 +7,7 @@ import { FileIcon } from '@/app/components/ui/file-icon';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import type { AttachmentRef } from '../../types';
+import { isImageMime, typeLabel, useImageUrl } from '../attachment-tile';
 import { isPastedTextAttachment } from '../../utils/paste-attachment';
 
 interface AttachmentChipProps {
@@ -28,7 +29,7 @@ const NAME_STYLE: React.CSSProperties = {
   whiteSpace: 'nowrap',
 };
 
-/** A file sent with a message. One erased with another conversation (QA-15G) is shown as removed and opens nothing. */
+/** A file sent with a message: an image as itself, any other file as a card. One erased with another conversation (QA-15G) is shown as removed and opens nothing. */
 export function AttachmentChip({ attachment, onOpen }: AttachmentChipProps) {
   const { t } = useTranslation();
   const isPastedText = isPastedTextAttachment(attachment);
@@ -58,50 +59,90 @@ export function AttachmentChip({ attachment, onOpen }: AttachmentChipProps) {
     );
   }
 
-  const background = isPastedText ? 'var(--accent-a2)' : 'var(--olive-a2)';
-  const hoverBackground = isPastedText ? 'var(--accent-a4)' : 'var(--olive-a4)';
+  const open = () => onOpen(attachment);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      // Space would otherwise scroll the transcript.
+      e.preventDefault();
+      open();
+    }
+  };
+
+  if (isPastedText) {
+    return (
+      <Flex
+        align="center"
+        gap="1"
+        role="button"
+        tabIndex={0}
+        title={name}
+        onClick={open}
+        onKeyDown={onKeyDown}
+        className="attachment-sent-paste"
+        style={{ ...CHIP_STYLE, backgroundColor: 'var(--accent-a2)', border: '1px dashed var(--accent-a7)', cursor: 'pointer' }}
+      >
+        <MaterialIcon name="content_paste" size={14} color="var(--accent-11)" />
+        <Text size="1" style={NAME_STYLE}>
+          {name}
+        </Text>
+      </Flex>
+    );
+  }
+
+  return <SentFile attachment={attachment} name={name} open={open} onKeyDown={onKeyDown} />;
+}
+
+/** A sent image shows itself, at the row's height; any other file (or an image that can't be read) is a card. */
+function SentFile({
+  attachment,
+  name,
+  open,
+  onKeyDown,
+}: {
+  attachment: AttachmentRef;
+  name: string;
+  open: () => void;
+  onKeyDown: (e: React.KeyboardEvent) => void;
+}) {
+  const image = isImageMime(attachment.mimeType);
+  const url = useImageUrl(null, image ? attachment.recordId : null);
+  if (image && url !== 'error') {
+    return (
+      <button type="button" className="attachment-sent-image" aria-label={name} title={name} onClick={open}>
+        {url ? <img src={url} alt="" /> : null}
+      </button>
+    );
+  }
   return (
     <Flex
       align="center"
-      gap="1"
+      gap="2"
       role="button"
       tabIndex={0}
       title={name}
-      onClick={() => onOpen(attachment)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          // Space would otherwise scroll the transcript.
-          e.preventDefault();
-          onOpen(attachment);
-        }
-      }}
-      style={{
-        ...CHIP_STYLE,
-        backgroundColor: background,
-        border: isPastedText ? '1px dashed var(--accent-a7)' : '1px solid var(--olive-3)',
-        cursor: 'pointer',
-        transition: 'background-color 0.15s',
-      }}
-      onMouseEnter={(e) => {
-        (e.currentTarget as HTMLElement).style.backgroundColor = hoverBackground;
-      }}
-      onMouseLeave={(e) => {
-        (e.currentTarget as HTMLElement).style.backgroundColor = background;
-      }}
+      aria-label={name}
+      onClick={open}
+      onKeyDown={onKeyDown}
+      className="attachment-tile attachment-tile-file attachment-sent-file"
     >
-      {isPastedText ? (
-        <MaterialIcon name="content_paste" size={14} color="var(--accent-11)" />
-      ) : (
-        <FileIcon
+      <span className="attachment-tile-icon">
+        <span className="attachment-tile-glyph">
+          <FileIcon
           extension={getMimeTypeExtension(attachment.mimeType) || attachment.extension || undefined}
           filename={attachment.recordName}
-          size={14}
+          size={28}
           fallbackIcon="insert_drive_file"
         />
-      )}
-      <Text size="1" style={NAME_STYLE}>
-        {name}
-      </Text>
+        </span>
+      </span>
+      <Flex direction="column" style={{ minWidth: 0, flex: 1 }}>
+        <Text size="1" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
+          {name}
+        </Text>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+          {typeLabel(attachment.mimeType, attachment.recordName, attachment.extension)}
+        </Text>
+      </Flex>
     </Flex>
   );
 }

@@ -10,7 +10,11 @@ import {
   CrawlingResult,
   ICrawlingTaskService,
 } from './task/crawling_task_service';
-import { crawlingQueuePrefix, crawlingRedisProvider } from './crawling_queue';
+import {
+  crawlingQueuePrefix,
+  crawlingRedisProvider,
+  jobStoreErrorListener,
+} from './crawling_queue';
 import {
   bindLogContext,
   runWithRequestContext,
@@ -77,6 +81,9 @@ export class CrawlingWorkerService {
       bindLogContext({
         connector_id: job.data.connectorId,
         connector_type: job.data.connector,
+        ...(job.data.requestId && {
+          caused_by_request_id: job.data.requestId,
+        }),
       });
       const started = Date.now();
       // BullMQ counts the attempts already made; each retry is its own run with its own line.
@@ -184,9 +191,12 @@ export class CrawlingWorkerService {
       });
     });
 
-    this.worker.on('error', (error: Error) => {
-      this.logger.error('Worker error', { error });
-    });
+    this.worker.on(
+      'error',
+      jobStoreErrorListener((level, error) => {
+        this.logger[level]('Worker error', { error });
+      }),
+    );
   }
 
   async close(): Promise<void> {

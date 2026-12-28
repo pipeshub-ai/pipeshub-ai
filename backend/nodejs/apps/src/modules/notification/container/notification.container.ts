@@ -25,8 +25,12 @@ import {
 import {
   INotificationEmailDispatcher,
   NOTIFICATION_EMAIL_DISPATCHER,
-  noNotificationEmails,
 } from '../service/notification-email.port';
+import { bindNotificationEmitter } from './notification-emitter.bindings';
+import {
+  RegistryEmailDispatcher,
+  userRepositoryEmails,
+} from '../service/registry-email.dispatcher';
 import {
   INotificationDeliveryPolicy,
   NOTIFICATION_DELIVERY_POLICY,
@@ -108,7 +112,19 @@ export class NotificationContainer {
 
     container
       .bind<INotificationEmailDispatcher>(NOTIFICATION_EMAIL_DISPATCHER)
-      .toConstantValue(noNotificationEmails);
+      // Mail goes out only where SMTP is configured, so a workspace without mail set up sends none.
+      .toDynamicValue(
+        () =>
+          new RegistryEmailDispatcher(
+            container.get(MailProducer),
+            userRepositoryEmails,
+            appConfig.frontendUrl,
+            this.logger,
+            { ifSmtpConfigured: true },
+          ),
+      )
+      .inSingletonScope();
+    bindNotificationEmitter(container, this.logger);
     container
       .bind<INotificationDeliveryPolicy>(NOTIFICATION_DELIVERY_POLICY)
       .toConstantValue(deliverToRecipients);

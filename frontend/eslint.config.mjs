@@ -42,7 +42,7 @@ const eslintConfig = [
   },
   {
     // apiClient rejects with a ProcessedError (a plain object) and has already toasted the
-    // server's reason; one toast shows at a time. These keep that reason on screen.
+    // server's reason. These keep that reason on screen.
     // Rules and the allowed forms: eslint-rules/api-errors.mjs.
     files: ['app/**/*.{ts,tsx}'],
     ignores: ['**/__tests__/**', '**/*.test.{ts,tsx}'],

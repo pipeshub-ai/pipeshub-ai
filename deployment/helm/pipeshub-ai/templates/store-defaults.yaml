@@ -1,0 +1,13 @@
+{{- /* Every store is named, so that a new default in the application never moves a release to an empty store. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pipeshub-ai.storeDefaultsName" . }}
+  labels:
+    {{- include "pipeshub-ai.labels" . | nindent 4 }}
+data:
+  "DOC_STORE": "mongo"
+  "VECTOR_DB_TYPE": "qdrant"
+  "REDIS_DB": "0"
+  "PIPESHUB_STORES_CHANGE": ""
+  "REDIS_KV_PREFIX": "pipeshub:kv:"

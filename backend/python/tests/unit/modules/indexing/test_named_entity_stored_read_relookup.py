@@ -15,6 +15,7 @@ from app.modules.transformers.blob_storage import (
     BlobStorage,
     SignedUrlReadError,
     StorageDocumentNotFoundError,
+    StorageLookupUnavailableError,
 )
 
 RECORD = {"_key": "r1", "id": "r1", "orgId": "o1", "virtualRecordId": "v1", "contentRev": "rev-a", "indexingStatus": "COMPLETED",
@@ -94,3 +95,28 @@ async def test_completion_a_403_on_the_mapped_document_raises_to_be_counted() ->
 
     with pytest.raises(SignedUrlReadError):
         await completion._complete_one(_graph(), sink, None, "r1", "o1", 100, 0)
+
+
+def _relookup_fails(sink: MagicMock) -> MagicMock:
+    """The first mapping read names the document that answers 404; the re-read after it fails (the graph is down)."""
+    sink.blob_storage.get_document_id_by_virtual_record_id = AsyncMock(
+        side_effect=[{"record_doc_id": "old", "fileSizeBytes": 10}, ConnectionError("graph down")]
+    )
+    return sink
+
+
+async def test_retry_a_failed_relookup_after_a_404_raises_to_be_retried_never_gone() -> None:
+    # "gone" drops the job for good; whether the record has content is unknown, so the job must fail and retry.
+    sink = _relookup_fails(_sink([], {"old": StorageDocumentNotFoundError("gone")}))
+
+    with pytest.raises(StorageLookupUnavailableError):
+        await retry._retry_one(_graph(), sink, "r1", "o1", 100)
+    sink.reproject_named_entities.assert_not_awaited()
+
+
+async def test_completion_a_failed_relookup_after_a_404_raises_to_be_retried_never_gone() -> None:
+    sink = _relookup_fails(_sink([], {"old": StorageDocumentNotFoundError("gone")}))
+
+    with pytest.raises(StorageLookupUnavailableError):
+        await completion._complete_one(_graph(), sink, None, "r1", "o1", 100, 0)
+    sink.reproject_named_entities.assert_not_awaited()

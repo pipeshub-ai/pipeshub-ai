@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
 from harness_core.kernel.budget.prices import MODEL_PRICES, ModelPrice, Tier
+
+if TYPE_CHECKING:
+    from harness_core.kernel.core.responses import TokenUsage
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +26,8 @@ _DEFAULT_PRICING = (3.0, 15.0)  # falls back to Sonnet-class pricing for unknown
 # writes, OpenAI's on GPT-5.6 and later; a provider that does not bill writes reports none).
 CACHE_READ_MULTIPLIER = 0.10
 CACHE_WRITE_MULTIPLIER = 1.25
+# Writes kept for an hour (Anthropic's 1h TTL, also on Bedrock): no provider table lists them, all bill 2x input.
+CACHE_WRITE_1H_MULTIPLIER = 2.0
 
 
 class ModelPricing(BaseModel):
@@ -48,17 +54,32 @@ class ModelPricing(BaseModel):
         output_tokens: int,
         cache_read_tokens: int = 0,
         cache_write_tokens: int = 0,
+        *,
+        cache_write_1h_tokens: int = 0,
     ) -> float:
         """``input_tokens`` counts every prompt token, cached ones included (the
         convention every transport reports in); only the uncached remainder is
-        priced as fresh input."""
+        priced as fresh input. ``cache_write_1h_tokens`` is the part of
+        ``cache_write_tokens`` kept for an hour."""
         uncached = max(0, input_tokens - cache_read_tokens - cache_write_tokens)
+        hour = min(max(0, cache_write_1h_tokens), cache_write_tokens)
         return (
             uncached * self.input_price_per_mtok
             + output_tokens * self.output_price_per_mtok
             + cache_read_tokens * self.cache_read_price_per_mtok
-            + cache_write_tokens * self.cache_write_price_per_mtok
+            + (cache_write_tokens - hour) * self.cache_write_price_per_mtok
+            + hour * self.input_price_per_mtok * CACHE_WRITE_1H_MULTIPLIER
         ) / 1_000_000
+
+    def input_cost_multiple(self, usage: TokenUsage) -> float | None:
+        """What a call's prompt cost, as a multiple of the same prompt with no cache (1.0). None when unknown."""
+        if not usage.cache_known or not usage.input_tokens or not self.input_price_per_mtok:
+            return None
+        cost = self.cost_usd(
+            usage.input_tokens, 0, usage.cache_read_tokens, usage.cache_write_tokens,
+            cache_write_1h_tokens=usage.cache_write_1h_tokens,
+        )
+        return cost * 1_000_000 / (usage.input_tokens * self.input_price_per_mtok)
 
 
 def _tier(price: ModelPrice, prompt_tokens: int) -> Tier:
@@ -67,11 +88,18 @@ def _tier(price: ModelPrice, prompt_tokens: int) -> Tier:
     return price.short
 
 
+def model_price(model: str | None) -> ModelPrice | None:
+    """The table's row for ``model``, also when an LLM gateway names it under a route (``azure/gpt-6-luna``): missing
+    it there charged such a run the default Sonnet-class price, 30 times the model's own."""
+    name = model or ""
+    return MODEL_PRICES.get(name) or MODEL_PRICES.get(name.rsplit("/", 1)[-1])
+
+
 def get_pricing(model: str | None, *, prompt_tokens: int = 0) -> ModelPricing:
     """Look up per-model pricing, falling back to Sonnet-class defaults for
     unknown/local/mock models so cost math never raises for an unrecognised name.
     ``prompt_tokens`` (input and cached input) picks a long-context tier where one exists."""
-    price = MODEL_PRICES.get(model or "")
+    price = model_price(model)
     if price is None:
         input_price, output_price = _DEFAULT_PRICING
         return ModelPricing(input_price_per_mtok=input_price, output_price_per_mtok=output_price)
@@ -86,7 +114,7 @@ def get_pricing(model: str | None, *, prompt_tokens: int = 0) -> ModelPricing:
 
 def max_output_tokens(model: str | None) -> int | None:
     """The model's published maximum output, or None when the table does not know it."""
-    price = MODEL_PRICES.get(model or "")
+    price = model_price(model)
     return price.max_output_tokens if price is not None else None
 
 

@@ -11,6 +11,7 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from app.config import file_types
 from app.modules.entity_resolution.models import ResolutionMode
 from app.modules.named_entities.coref import link_short_forms
 from app.modules.named_entities.domain.config import load_named_entity_config
@@ -28,8 +29,8 @@ from app.modules.named_entities.graph_writer import (
 from app.modules.named_entities.merge import anchor_year_less_dates
 from app.modules.named_entities.normalizers.dates import NormalizationContext
 from app.modules.named_entities.resolution import NamedEntityResolver
+from app.modules.named_entities.run_announcement import announce_run
 from app.services.messaging.precision_flip import PrecisionFlip
-from app.telemetry.modules.named_entity_metrics import observe_stage, record_run
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _MODEL_GAVE_UP = frozenset({"no_progress", "budget_turns", "budget_tokens", "timeout"})
@@ -70,6 +71,11 @@ def needs_reextract(extraction: NamedEntityExtraction) -> bool:
     return extraction.strategy == "agent"
 
 
+def _prompt_name(record: object) -> str:
+    """The name the extraction prompt sends: the record's own only when no copy can share its content (no md5)."""
+    return file_types.prompt_record_name(getattr(record, "record_name", None), getattr(record, "md5_hash", "unknown"))
+
+
 async def extract_named_entities(
     ctx: TransformContext,
     *,
@@ -95,7 +101,8 @@ async def extract_named_entities(
         return await client.extract_entities(
             block_container=record.block_containers,
             org_id=record.org_id,
-            record_name=record.record_name,
+            record_name=_prompt_name(record),
+            record_id=record.id,
             record_type=getattr(record.record_type, "value", str(record.record_type)),
             reference_time_ms=_reference_ms(record),
             tz=config.tz,
@@ -103,12 +110,12 @@ async def extract_named_entities(
             budgets=budgets.model_dump(),
         )
     llm, transport, provider, model, kinds = await indexing_llm_or_none(
-        config_service, config.enabled(), org_id=record.org_id, shard_key=record.record_name or "",
+        config_service, config.enabled(), org_id=record.org_id, shard_key=record.id,
     )
     request = NamedEntityRequest(
         blocks=blocks,
         org_id=record.org_id,
-        record_name=record.record_name or "",
+        record_name=_prompt_name(record),
         record_type=getattr(record.record_type, "value", "") or "",
         reference_time_ms=_reference_ms(record),
         tz=config.tz,
@@ -217,8 +224,7 @@ async def persist_named_entities(
         )
     finally:
         elapsed = time.perf_counter() - started
-        observe_stage(extraction.strategy, elapsed)
-        record_run(extraction, outcome=outcome)
+        announce_run(extraction, outcome=outcome, seconds=elapsed)
         log_run(record, extraction, outcome=outcome, seconds=elapsed)
     return result
 

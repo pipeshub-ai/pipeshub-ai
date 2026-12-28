@@ -37,7 +37,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from app.config.configuration_service import ConfigurationService  # noqa: E402
+from app.config.configuration_service import ConfigurationService  # noqa: E402, I001
 from app.config.providers.encrypted_store import EncryptedKeyValueStore  # noqa: E402
 from app.core.org_context import for_org  # noqa: E402
 from app.core.org_jobs import for_each_org  # noqa: E402
@@ -48,10 +48,8 @@ from app.modules.code_graph.build_state import (  # noqa: E402
     graph_status,
     needs_full_build,
 )
-from app.modules.code_graph.edge_builder import (  # noqa: E402
-    EdgeBuildResult,
-    build_code_graph_edges,
-)
+from app.modules.code_graph.bounded_build import build_repo_edges  # noqa: E402
+from app.modules.code_graph.edge_builder import EdgeBuildResult  # noqa: E402, TC001
 from app.modules.code_graph.facts_source import BlobCodeFactsSource  # noqa: E402
 from app.modules.transformers.blob_storage import BlobStorage  # noqa: E402
 from app.services.graph_db.graph_db_provider_factory import (  # noqa: E402
@@ -136,7 +134,7 @@ async def _build(args: argparse.Namespace, config_service: ConfigurationService,
                 touched = await edge_build_trigger.records_updated_since(
                     provider, args.org_id, args.record_group_id, last_build
                 )
-                if not touched and not deleted.keys:
+                if not touched and not deleted.keys and not start_state.skipped:
                     logger.info("No file changed since the last edge build; nothing to do.")
                     if not args.dry_run:
                         await store.settle_built(
@@ -150,7 +148,7 @@ async def _build(args: argparse.Namespace, config_service: ConfigurationService,
             else:
                 logger.info("Full build: owed, never built, or built by another code graph version")
 
-        result = await build_code_graph_edges(
+        result = await build_repo_edges(
             graph_provider=provider,
             org_id=args.org_id,
             record_group_id=args.record_group_id,
@@ -160,6 +158,13 @@ async def _build(args: argparse.Namespace, config_service: ConfigurationService,
             dry_run=args.dry_run,
             log=logger,
             fence=(lambda: edge_build_trigger.assert_lease_held(redis, *lock)) if lock else None,
+            # The generation this run was begun at, and the selection kept under its lease, as the automatic build does: without
+            # the first, the edges are numbered from 0 and cannot replace those of an automatic build.
+            state=start_state,
+            persist_selection=(
+                (lambda records: store.persist_selection(
+                    args.org_id, args.connector_id, args.record_group_id, records, lease_token=lock[1]))
+                if lock else None),
         )
 
         logger.info("code_graph_edge_build %s", json.dumps(result.as_log_fields()))
@@ -176,7 +181,7 @@ async def _build(args: argparse.Namespace, config_service: ConfigurationService,
             settled = await store.settle_built(
                 args.org_id, args.record_group_id, lease_token=lock[1], start=start_state,
                 started_at_ms=started_at_ms, advance_watermark=not result.facts_missing,
-                full=touched is None, result=result,
+                full=touched is None or result.full, result=result, skipped=result.skipped_files,
             )
             if settled and not result.facts_missing:
                 await deleted_files.forget(provider, deleted.keys, logger)

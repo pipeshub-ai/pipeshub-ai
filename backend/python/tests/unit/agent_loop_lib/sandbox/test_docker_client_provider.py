@@ -3,8 +3,10 @@ client, image/network caches, and bounded executor."""
 
 from __future__ import annotations
 
+from functools import partial
 from unittest.mock import MagicMock, patch
 
+import docker
 import pytest
 from docker.types import IPAMConfig, IPAMPool
 
@@ -26,6 +28,15 @@ def _network(name: str, subnet: str = "172.30.0.0/16") -> MagicMock:
     return network
 
 
+def _real_client(
+    monkeypatch: pytest.MonkeyPatch, provider: DockerClientProvider, base_url: str,
+) -> docker.DockerClient:
+    """The provider's client, built by docker-py itself. A fixed API version keeps it from calling a daemon."""
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    with patch("docker.from_env", partial(docker.DockerClient, base_url=base_url, version="1.44")):
+        return provider.client
+
+
 class TestDockerClientProvider:
     def test_lazy_client_creation(self) -> None:
         provider = DockerClientProvider()
@@ -44,6 +55,28 @@ class TestDockerClientProvider:
             c2 = provider.client
             assert c1 is c2
             from_env.assert_called_once()
+        provider.close()
+
+    @pytest.mark.parametrize(("workers", "size"), [(32, 32), (4, 10)])
+    def test_a_tcp_client_keeps_a_connection_per_worker(
+        self, monkeypatch: pytest.MonkeyPatch, workers: int, size: int,
+    ) -> None:
+        """docker-py drops ``max_pool_size`` on a plain TCP endpoint; urllib3 then warns about every connection past
+        its default of 10."""
+        provider = DockerClientProvider(max_workers=workers)
+        client = _real_client(monkeypatch, provider, "tcp://127.0.0.1:2375")
+
+        adapter = client.api.get_adapter(client.api.base_url)
+        pool = adapter.poolmanager.connection_from_url(client.api.base_url)
+        assert pool.pool.maxsize == size
+        provider.close()
+
+    def test_a_unix_socket_client_keeps_its_own_adapter(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        provider = DockerClientProvider(max_workers=32)
+        client = _real_client(monkeypatch, provider, "unix:///var/run/docker.sock")
+
+        assert "http://" not in client.api.adapters
+        assert client.api.get_adapter(client.api.base_url).max_pool_size == 32
         provider.close()
 
     async def test_ensure_image_caches(self) -> None:

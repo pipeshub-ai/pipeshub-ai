@@ -36,6 +36,12 @@ def resolve_config_service(container: Any, org_id: Optional[str]) -> Any:
     return container.config_service()
 
 
+def resolve_job_config_service(container: Any, org_id: Optional[str], job: str) -> Any:  # noqa: ANN401 - the DI container and its service
+    """The container config service, for a job that reads one connector's settings at a time."""
+    del org_id, job
+    return container.config_service()
+
+
 def build_graph_data_store(logger_: logging.Logger, graph_provider: Any, org_id: Optional[str]) -> GraphDataStore:
     """OSS GraphDataStore has no org_id constructor arg."""
     del org_id
@@ -67,12 +73,7 @@ async def authorize_connector_stats(
 
     if app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value:
         user = await get_user_or_503(graph_provider, user_id)
-        if not user:
-            raise HTTPException(
-                status_code=404,
-                detail=f"User not found for user_id: {user_id}",
-            )
-        user_role = await graph_provider.get_user_kb_permission(connector_id, user.get("_key"), org_id=org_id)
+        user_role = user and await graph_provider.get_user_kb_permission(connector_id, user.get("_key"), org_id=org_id)
         # No role at all means the caller cannot see the collection; the KB reads answer 404 there too.
         if not user_role:
             raise HTTPException(

@@ -13,16 +13,21 @@ woken over Redis, as a dispatched worker does.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import signal
 import socket
 from typing import TYPE_CHECKING, Any
 
-from app.harness.assembly.assembler import PipesHubRuntimeAssembler
+from app.harness.assembly.assembler import (
+    PipesHubRuntimeAssembler,
+    packet_settings_from_env,
+)
 from app.harness.assembly.services import ContainerServices
 from app.harness.journal_node import NodeJournal
 from app.harness.journal_node.credentials import ConfiguredWorkerCredential
 from app.harness.livebus import RedisLiveBus
+from app.harness.livebus_node import LiveSinks
 from app.harness.provider_gate import provider_admission
 from app.harness.run_policy.live import WorkerLiveLayer, worker_live_layer
 from app.harness.run_policy.select import RunPolicies
@@ -34,17 +39,20 @@ from app.harness.worker.capabilities import (
 )
 from app.harness.worker.claimer import RunClaimer, run_slots
 from app.harness.workspace.node_store import node_child_workspaces
+from app.utils.error_class import log_failure
 from harness_core.clock import SystemClock
 from harness_core.driver import RunDriver
 from harness_core.logs import HarnessLog
 
 if TYPE_CHECKING:
     from app.harness.run_ready import RedisRunReadySignal
+    from app.modules.memory_index.host import MemoryIndexServices
 
 LEASE_MS = 60_000
 RENEW_S = 20.0
 # Node's worker-only listener (AGENT_HARNESS_INTERNAL_PORT), never its public port (C-26).
 DEFAULT_STATE_URL = "http://localhost:3002"
+LOGGER = "app.harness.inline"
 
 
 def node_state_url() -> str:
@@ -60,8 +68,10 @@ class InlineClaimer:
         self._journal: NodeJournal | None = None
         self._claimer: RunClaimer | None = None
         self._live: RedisLiveBus | None = None
+        self._sinks: LiveSinks | None = None
         self._ready: RedisRunReadySignal | None = None
         self._live_layer: WorkerLiveLayer | None = None
+        self._memory: MemoryIndexServices | None = None
         self._clock = SystemClock()
         self._lock = asyncio.Lock()
 
@@ -80,6 +90,10 @@ class InlineClaimer:
 
     async def _build(self) -> RunClaimer:
         if self._claimer is None:
+            services = ContainerServices(self._container)
+            # Before anything is built: a bad packet setting leaves inline chat without memory, never without chat (the
+            # worker refuses to start on it, which is where it is reported loudly).
+            self._memory = self._memory or self._memory_index(services)
             # No engine kernel here (E1 registers it only in harness_main): Node must leave engine runs to a worker.
             capabilities = advertised(engines=False, code=code_execution_configured())
             self._journal = NodeJournal(
@@ -91,17 +105,19 @@ class InlineClaimer:
             )
             clock = self._clock
             self._live = await RedisLiveBus.create(self._container.config_service())
+            self._sinks = LiveSinks(self._live, self._journal)
             driver = RunDriver(
                 journal=self._journal,
                 assembler=PipesHubRuntimeAssembler(
-                    ContainerServices(self._container),
-                    activity=self._live.activity_bus() if self._live is not None else None,
-                    policies=RunPolicies(ContainerServices(self._container), live=self.live_layer()),
+                    services,
+                    activity=self._sinks.activity(),
+                    policies=RunPolicies(services, live=self.live_layer()),
                     # G-45: an inline turn's model calls count against the deployment's provider limit too.
                     admission=await provider_admission(self._container.config_service(), clock),
+                    memory_search=self._memory.host.searcher if self._memory is not None else None,
                 ),
                 clock=clock,
-                live=self._live,
+                live=self._sinks.chat,
                 children=self._journal,
                 child_workspaces=node_child_workspaces(self._journal),
                 renew_interval_s=RENEW_S,
@@ -125,6 +141,19 @@ class InlineClaimer:
             self._claimer.start()
         return self._claimer
 
+    def _memory_index(self, services: ContainerServices) -> MemoryIndexServices | None:
+        """The memory index search (memory v2 B1i): an inline run gets its pre-run packet and ``recall_memories`` its
+        passages, gated by Node as on a worker. Search only, which reads the index and its marks: projection stays in the
+        worker. Nothing connects before a run Node serves the packet for searches (P0.9)."""
+        try:
+            _ = packet_settings_from_env()
+        except ValueError as e:
+            log_failure(logging.getLogger(LOGGER), "memory_packet.settings_invalid", e, include_error_text=False)
+            return None
+        from app.modules.memory_index.host import memory_index_host
+
+        return memory_index_host(services, services, self.credentials, logging.getLogger(LOGGER))
+
     async def hint(self, org_id: str, run_id: str) -> bool:
         return await (await self._ensure()).claim_run(org_id, run_id)
 
@@ -133,16 +162,25 @@ class InlineClaimer:
             _ = self._claimer.begin_drain()
 
     async def aclose(self) -> None:
-        if self._claimer is not None:
-            await self._claimer.stop()
-        if self._live_layer is not None:
-            await self._live_layer.aclose()
-        if self._ready is not None:
-            await self._ready.aclose()
-        if self._journal is not None:
-            await self._journal.aclose()
-        if self._live is not None:
-            await self._live.aclose()
+        try:
+            if self._claimer is not None:
+                await self._claimer.stop()
+            if self._live_layer is not None:
+                await self._live_layer.aclose()
+            if self._ready is not None:
+                await self._ready.aclose()
+            if self._sinks is not None:
+                await self._sinks.aclose()
+            if self._journal is not None:
+                await self._journal.aclose()
+        finally:  # an earlier step that raised must not leave these connections open
+            if self._memory is not None:
+                try:
+                    await self._memory.authority.aclose()
+                except Exception as e:
+                    log_failure(logging.getLogger(LOGGER), "memory_index.authority_close_failed", e, include_error_text=False)
+            if self._live is not None:
+                await self._live.aclose()
 
 
 def drain_on_termination(state: Any, signals: tuple[int, ...] = (signal.SIGTERM, signal.SIGINT)) -> None:  # noqa: ANN401 - app.state

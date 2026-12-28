@@ -7,6 +7,8 @@ cloud turn and nothing here changes it.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Final
@@ -14,11 +16,25 @@ from typing import TYPE_CHECKING, Any, Final
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from app.agent_loop_lib.agent import Agent
     from app.agents.agent_loop.context import AgentContext
     from app.ai_mode.budget import EndpointBudget
 
 logger = logging.getLogger(__name__)
+# Set while the extent seam measures a turn it has not placed yet: the shares are reported only when evidence is placed.
+_measuring: contextvars.ContextVar[bool] = contextvars.ContextVar("private_turn_measuring", default=False)
+
+
+@contextlib.contextmanager
+def measuring_only() -> Iterator[None]:
+    """`evidence_share` within the block computes without logging the share it gives."""
+    token = _measuring.set(True)
+    try:
+        yield
+    finally:
+        _measuring.reset(token)
 
 PROFILE_STATE_KEY: Final = "chat_profile"
 # This turn's passages (`evidence.ShownPassage`).
@@ -343,7 +359,7 @@ def evidence_share(context: AgentContext | Any, request_text: str, *, whole_read
         kept = int(room * (1 - LOW_WATER_FRACTION)) - history - request - _TURN_FRAMING_TOKENS
         reserve = whole_fetch_tokens(budget) or reserve
         share = min(share, max(kept - reserve, WHOLE_TURN_EVIDENCE_FLOOR_TOKENS, 0))
-    if share < budget.evidence_tokens:
+    if share < budget.evidence_tokens and not _measuring.get():
         logger.info("evidence.shrunk_for_prompt", extra={
             "evidence_tokens": budget.evidence_tokens, "share_tokens": share, "message_budget_tokens": room,
             "history_tokens": history, "request_tokens": request, "fetch_reserve_tokens": reserve,
@@ -419,18 +435,35 @@ PARTIAL_ANSWER_NOTE: Final = "_This answer covers only the parts of the document
 _PARTIAL_NOTE_COUNTED: Final = (
     PARTIAL_ANSWER_NOTE + " ({shown} of {total} sections). A full-document answer for a long file needs {needs}._"
 )
+# With the record's title: an answer drawn from several documents says which one the count is of.
+_PARTIAL_NOTE_NAMED: Final = (
+    PARTIAL_ANSWER_NOTE + " ({shown} of {total} sections of “{title}”). A full-document answer for a long file needs"
+    " {needs}._"
+)
 _PARTIAL_NOTE: Final = PARTIAL_ANSWER_NOTE + ". A full-document answer for a long file needs {needs}._"
+# Marks that would end the note's italics or start a link inside a title.
+_MARKDOWN_MARK_RE: Final = re.compile(r"([\\`*_\[\]])")
 # What a full-document answer needs, by the profile the turn runs: cpu's compact needs a GPU mode, gpu_small's
 # compact_plus a larger model.
 # What a full-document answer needs, by mode: cpu has no GPU; gpu_small has one, but a small model.
 _NEEDS: Final = {"cpu": "a GPU AI mode", "gpu_small": "a larger model"}
-# The sections of the record a partial answer was read from, shown and in all (`note_partial_coverage`).
+# The sections of the record a partial answer was read from, shown and in all, its title and its id
+# (`note_partial_coverage`).
 PARTIAL_COVERAGE_STATE_KEY: Final = "private_partial_coverage"
+# The records a fetch read from their first section to their last (`full_records_fetched` also holds a continuation
+# that reached the end, after a gap).
+WHOLE_RECORD_READS_STATE_KEY: Final = "private_whole_record_reads"
 
 
-def note_partial_coverage(context: AgentContext | Any, shown: int, total: int) -> None:  # noqa: ANN401
-    """Records how much of the record a whole-document answer rests on, for the note (`with_partial_note`)."""
-    context.tool_state[PARTIAL_COVERAGE_STATE_KEY] = (int(shown), int(total))
+def note_partial_coverage(
+    context: AgentContext | Any,  # noqa: ANN401
+    shown: int, total: int, title: str | None = None, record_id: str | None = None,
+) -> None:
+    """Records how much of the record a whole-document answer rests on, its title and its id, for the note
+    (`with_partial_note`). The title is one line: a line break in it would end the note's italics."""
+    context.tool_state[PARTIAL_COVERAGE_STATE_KEY] = (
+        int(shown), int(total), " ".join((title or "").split()), str(record_id or ""),
+    )
 
 
 def answered_from_part(context: AgentContext | Any) -> bool:  # noqa: ANN401
@@ -450,7 +483,14 @@ def partial_answer_note(context: AgentContext | Any) -> str:  # noqa: ANN401
     resolved = turn_profile(context).resolved
     needs = _NEEDS.get(resolved.mode if resolved is not None else "", "a larger model")
     counts = state.get(PARTIAL_COVERAGE_STATE_KEY)
-    if counts and counts[1] > counts[0]:
+    # A record read whole since its count was taken is no longer the partial one: the note names no count.
+    read_since = len(counts or ()) > 3 and counts[3] and counts[3] in (state.get(WHOLE_RECORD_READS_STATE_KEY) or ())
+    if counts and counts[1] > counts[0] and not read_since:
+        title = counts[2] if len(counts) > 2 else ""
+        if title:
+            return _PARTIAL_NOTE_NAMED.format(
+                shown=counts[0], total=counts[1], title=_MARKDOWN_MARK_RE.sub(r"\\\1", title), needs=needs,
+            )
         return _PARTIAL_NOTE_COUNTED.format(shown=counts[0], total=counts[1], needs=needs)
     return _PARTIAL_NOTE.format(needs=needs)
 
@@ -484,10 +524,11 @@ async def seed_private_history(agent: Agent, context: AgentContext, profile: Cha
 __all__ = [
     "FETCH_SPENT_STATE_KEY", "HISTORY_TOKENS_STATE_KEY", "MESSAGE_BUDGET_STATE_KEY", "PARTIAL_ANSWER_NOTE",
     "PARTIAL_COVERAGE_STATE_KEY", "note_partial_coverage", "partial_answer_note",
-    "PARTIAL_EVIDENCE_STATE_KEY", "PARTIAL_READ_STATE_KEY", "PLACED_TOKENS_STATE_KEY", "PROFILE_STATE_KEY",
+    "PARTIAL_EVIDENCE_STATE_KEY", "PARTIAL_READ_STATE_KEY", "WHOLE_RECORD_READS_STATE_KEY", "PLACED_TOKENS_STATE_KEY", "PROFILE_STATE_KEY",
     "SHOWN_STATE_KEY", "WHOLE_READ_FALLBACK_STATE_KEY", "WHOLE_READ_HISTORY_STATE_KEY", "WHOLE_READ_SHARE",
     "WHOLE_READ_TARGET_STATE_KEY", "answered_from_part", "evidence_ref_of_records", "evidence_share",
-    "fetch_chars_within", "fetch_text_within", "fetch_tokens_left", "fixed_tool_turn", "history_for_read", "note_fetch_spent",
+    "fetch_chars_within", "fetch_text_within", "fetch_tokens_left", "fixed_tool_turn", "history_for_read", "measuring_only",
+    "note_fetch_spent",
     "private_stream_text", "record_ids_for_refs", "refers_back", "restore_history", "seed_private_history", "shown_record_ids",
     "shrink_history_for_read", "turn_profile", "whole_fetch_tokens", "whole_read_room", "with_partial_note",
 ]

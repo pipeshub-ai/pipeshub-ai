@@ -8,6 +8,7 @@ import { Spinner } from '@/app/components/ui/spinner';
 import { SkeletonGlyph } from '@/app/components/ui/list-skeleton';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { isProcessedError } from '@/lib/api';
 import { isSignedUrl, isTrustedApiUrl } from '../../utils/parse-download-markers';
 import { classifyImageUrl } from '@/lib/utils/image-url-policy';
@@ -144,7 +145,7 @@ export function ArtifactsPanel({
         </Text>
       </Button>
 
-      {!collapsed && (
+      <Fold open={!collapsed}>
         <Flex direction="column" gap="2">
           {artifacts.map((artifact) => {
             const latestVersion = artifact.recordId
@@ -168,7 +169,7 @@ export function ArtifactsPanel({
             );
           })}
         </Flex>
-      )}
+      </Fold>
     </Box>
   );
 }

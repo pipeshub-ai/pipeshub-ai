@@ -233,6 +233,19 @@ export function describeConversationEraserContract(
       expect(await removedIn(org, fork)).to.deep.equal([]);
     });
 
+    it('an older upload whose record names no uploader is kept while a live chat shows it as put there by someone else', async () => {
+      const { eraser, seed, attachments, removedIn } = await create();
+      const [org, erased, theirs, owner, other, legacy] = [hex(), hex(), hex(), hex(), hex(), hex()];
+      attachments.upload(legacy, { orgId: org, ownerId: owner, content: 'a', unrecorded: true });
+      await seed([
+        { orgId: org, sessionId: erased, deleted: true, ownerId: owner, attachments: [{ recordId: legacy }] },
+        { orgId: org, sessionId: theirs, deleted: false, ownerId: other, attachments: [{ recordId: legacy, putBy: other }] },
+      ]);
+      expect(await eraser.erase(org, erased)).to.deep.include({ sessions: 1, attachments: 0 });
+      expect([...attachments.uploads.keys()]).to.deep.equal([legacy]);
+      expect(await removedIn(org, theirs)).to.deep.equal([]);
+    });
+
     it('QA15G-6 CE-9: an upload erased by a run that crashed before marking is marked by the rerun, once', async () => {
       const { eraser, seed, attachments, removedIn } = await create();
       const [org, erased, sibling, owner, gone] = [hex(), hex(), hex(), hex(), hex()];

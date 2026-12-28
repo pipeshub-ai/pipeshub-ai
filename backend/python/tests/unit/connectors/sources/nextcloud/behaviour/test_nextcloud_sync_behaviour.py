@@ -33,6 +33,11 @@ from nextcloud_behaviour_fakes import (
 
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.nextcloud import connector as nextcloud_connector
 from app.connectors.sources.nextcloud.connector import (
@@ -52,6 +57,7 @@ from app.sources.client.nextcloud.nextcloud import (
 )
 from app.sources.client.resilience import ResiliencePolicy
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource
+from tests.support.log_capture import assert_event_absent, logged_line
 
 CONNECTOR_ID = "nextcloud-1"
 BASE = "https://cloud.example.com"
@@ -115,19 +121,21 @@ def auth_config(server: FakeNextcloud, **overrides: str) -> dict[str, Any]:
 
 
 def build(server: FakeNextcloud, db: FakeRecordsDb, store: FakeStore,
-          config: Optional[dict[str, Any]] = None, filters: Optional[dict[str, Any]] = None) -> NextcloudConnector:
+          config: Optional[dict[str, Any]] = None, filters: Optional[dict[str, Any]] = None,
+          scope: str = "personal") -> NextcloudConnector:
     config = auth_config(server) if config is None else config
     if filters is not None:
         config = {**config, "filters": {"sync": {"values": filters}}}
     return NextcloudConnector(
         logging.getLogger("test.nextcloud"), db, store, FakeConfigService(CONNECTOR_ID, config),
-        CONNECTOR_ID, "personal", "creator-user-1",
+        CONNECTOR_ID, scope, "creator-user-1",
     )
 
 
 async def make_connector(server: FakeNextcloud, db: FakeRecordsDb, store: FakeStore,
-                         config: Optional[dict[str, Any]] = None, filters: Optional[dict[str, Any]] = None) -> NextcloudConnector:
-    connector = build(server, db, store, config=config, filters=filters)
+                         config: Optional[dict[str, Any]] = None, filters: Optional[dict[str, Any]] = None,
+                         scope: str = "personal") -> NextcloudConnector:
+    connector = build(server, db, store, config=config, filters=filters, scope=scope)
     assert await connector.init() is True
     return connector
 
@@ -898,6 +906,20 @@ class TestIncrementalSync:
         assert db.path_of("q1.pdf") == "Docs/Reports/q1.pdf"
         assert db.path_of("notes.txt") == "Docs/notes.txt"
         assert store.cursor() == str(server.latest_activity_id)
+
+    async def test_a_restored_folder_that_cannot_be_listed_leaves_each_run_partial_until_it_can(self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        docs = server.delete("Docs")
+        await sync(connector)
+        server.restore(docs)
+        server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/Docs/Reports"), lambda: httpx.Response(500))
+
+        for _ in range(8):
+            bind_run_stats(SyncRunStats())
+            if await sync(connector):
+                break
+        assert store.cursor() == str(server.latest_activity_id), "moved on after the last attempt"
+        assert unread_parts() >= 1, "a run that moved on is not a success"
 
     async def test_deleting_a_file_the_index_never_had_is_harmless(self, server, db, store) -> None:
         connector = await synced(server, db, store)
@@ -1859,19 +1881,32 @@ class TestReviewFixes:
 
         assert server.requests == []
 
-    async def test_a_private_server_works_unless_the_deployment_blocks_private_addresses(
+    async def test_a_private_team_server_works_unless_the_deployment_blocks_private_addresses(
         self, server, db, store, monkeypatch
     ) -> None:
         monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
         server.dns["cloud.example.com"] = "10.20.30.40"
         seed_drive(server)
-        assert await sync(await make_connector(server, db, store))
-        assert "q1.pdf" in db.names()
+        connector = await make_connector(server, db, store, scope="team")
+        assert connector.current_user_id == server.user
+        assert server.requests
 
         monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
         server.requests.clear()
-        connector = build(server, db, store)
+        connector = build(server, db, store, scope="team")
         await connector.init()
+        assert connector.current_user_id is None
+        assert server.requests == []
+
+    async def test_a_private_server_is_refused_for_a_personal_connector_whatever_the_deployment_says(
+        self, server, db, store, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
+        server.dns["cloud.example.com"] = "10.20.30.40"
+        seed_drive(server)
+        connector = build(server, db, store, scope="personal")
+        await connector.init()
+        assert connector.current_user_id is None
         assert not await sync(connector)
         assert server.requests == []
 
@@ -2288,6 +2323,21 @@ class TestChecklistAudit:
         assert {"Docs", "Reports", "q1.pdf", "notes.txt"} <= db.names(), "what was under it is kept"
         assert db.by_name("readme.txt").external_revision_id == server.nodes["readme.txt"].etag
 
+    async def test_a_full_sync_that_could_not_read_a_folder_is_not_a_success(self, server, db, store, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        connector = await synced(server, db, store)
+        logged_line(caplog.records, logging.INFO, "✅ [Full Sync] Nextcloud full sync completed successfully")
+        caplog.clear()
+        server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/Docs"), lambda: httpx.Response(500))
+        due_for_full_listing(store)
+
+        bind_run_stats(SyncRunStats())
+        assert await sync(connector)
+
+        assert unread_parts() == 1
+        logged_line(caplog.records, logging.INFO, "✅ [Full Sync] Nextcloud full sync finished in part: parts not read 1")
+        assert_event_absent(caplog.records, "✅ [Full Sync] Nextcloud full sync completed successfully")
+
     # ---- only the creator is linked to the app ----
 
     async def test_a_full_sync_unlinks_a_user_an_older_worker_linked_after_the_migration(self, server, db, store) -> None:
@@ -2632,6 +2682,20 @@ class TestChecklistAudit:
         files = [r for r in db.records.values() if r.is_file]
         assert files and {r.indexing_status for r in files} == {ProgressStatus.AUTO_INDEX_OFF.value}
         assert all(r.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value for r in db.records.values() if not r.is_file)
+
+    async def test_with_manual_indexing_on_a_file_someone_asks_for_is_queued(self, server, db, store) -> None:
+        seed_drive(server)
+        manual = {"indexing": {"values": {"enable_manual_sync": {"operator": "is", "type": "boolean", "value": True}}}}
+        connector = await make_connector(server, db, store, config={**auth_config(server), "filters": manual})
+        assert await sync(connector)
+        server.change("readme.txt", b"v2")
+
+        await connector.reindex_records([db.by_name("readme.txt"), db.by_name("notes.txt")])
+
+        assert [(r.record_name, r.indexing_status) for r in db.content_updates] == [
+            ("readme.txt", ProgressStatus.QUEUED.value), ("notes.txt", ProgressStatus.QUEUED.value),
+        ], "changed or not, the publish is not skipped"
+        assert db.by_name("cat.png").indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
 
     def test_the_manual_indexing_switch_is_declared(self) -> None:
         fields = NextcloudConnector._connector_metadata["config"]["filters"]["indexing"]["schema"]["fields"]

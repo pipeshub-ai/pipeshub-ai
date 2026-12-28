@@ -106,8 +106,16 @@ def _drain_env(rows: list[dict], budget: int | None = None):
         await asyncio.sleep(0)
         state[cid].update(updates)
 
+    async def update_if(cid, _collection, updates, expected) -> bool:
+        await asyncio.sleep(0)
+        if any(state[cid].get(k) != v for k, v in expected.items()):
+            return False
+        state[cid].update(updates)
+        return True
+
     graph.get_nodes_by_field_in = AsyncMock(side_effect=get_nodes)
     graph.update_node = AsyncMock(side_effect=update_node)
+    graph.update_node_fields_if_match = AsyncMock(side_effect=update_if)
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
     graph.get_org_apps = AsyncMock(return_value=[
         {"_key": r["id"], "type": "Gmail", "isActive": r.get(ConnectorStateKeys.IS_ACTIVE, True)} for r in rows])
@@ -224,6 +232,15 @@ class TestFinalize:
             await sync_runner._write_idle(graph, LOG, "c1", lease, None, {"status": AppStatus.IDLE.value})
         assert graph.get_document.await_count == 1
         graph.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_idle_write_is_not_stored_when_no_app_matched(self) -> None:
+        graph = AsyncMock()
+        graph.get_document = AsyncMock(return_value={"status": AppStatus.SYNCING.value})
+        graph.update_node = AsyncMock(return_value=False)
+        with patch("app.services.cache.invalidation_hooks.notify_principals_changed", AsyncMock()):
+            stored = await sync_runner._write_idle(graph, LOG, "c1", None, None, {"status": AppStatus.IDLE.value})
+        assert stored is False
 
     @pytest.mark.asyncio
     async def test_the_idle_retry_gives_up_after_its_attempts(self) -> None:

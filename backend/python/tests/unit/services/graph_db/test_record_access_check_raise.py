@@ -116,6 +116,8 @@ def _postgres(g: _Graph) -> PostgresGraphProvider:
             if "graph.user_by_user_id" in sql:
                 g.read("user")
                 return {"node_id": USER_KEY, "doc": {"id": USER_KEY, "userId": USER, "email": "u@x"}} if g.user else None
+            if "graph.record_folder" in sql:
+                return None
             coll, key = args[1], args[2]
             if coll == "apps":
                 g.read("kb_app")
@@ -279,4 +281,4 @@ class TestARecordIdFromAPathIsLoggedOnlyWhenItIsAnId:
         p = _provider(make, _Graph(set(), record=False))
         assert await _check(p) is None
         if make is not _postgres:
-            p.logger.warning.assert_any_call("⚠️ Record not found: %s", REC)
+            p.logger.warning.assert_any_call("Record not found: %s", REC)

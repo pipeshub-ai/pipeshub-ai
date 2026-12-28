@@ -26,6 +26,25 @@ def test_unset_is_the_builds_default(monkeypatch: pytest.MonkeyPatch) -> None:
     assert PromptCacheSettings().openai_retention == PROMPT_CACHE_RETENTION_DEFAULT
 
 
+def test_unset_keeps_the_providers_standard_retention(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A longer retention keeps what a request held on the provider's side for longer: it is an opt-in, never the
+    default. Unset, a request names no retention, on a model that takes one too."""
+    from harness_core.models.transports.prompt_cache import (
+        OPENAI_RETENTION_PARAM,
+        openai_cache_plan,
+    )
+
+    monkeypatch.delenv(ENV, raising=False)
+    assert PROMPT_CACHE_RETENTION_DEFAULT is None
+    assert PromptCacheSettings.from_env().openai_retention is None
+    scope = CacheScope("org-1", "conv-1", principal_id="user:u1")
+    plan = openai_cache_plan(model="gpt-5.5", base_url=None, settings=PromptCacheSettings.from_env(), scope=scope)
+    assert plan is not None and OPENAI_RETENTION_PARAM not in plan.kwargs
+    monkeypatch.setenv(ENV, "24h")
+    plan = openai_cache_plan(model="gpt-5.5", base_url=None, settings=PromptCacheSettings.from_env(), scope=scope)
+    assert plan is not None and plan.kwargs[OPENAI_RETENTION_PARAM] == "24h"
+
+
 @pytest.mark.parametrize("blank", ["", "   "])
 def test_blank_is_unset_and_off_is_how_to_send_none(monkeypatch: pytest.MonkeyPatch, blank: str) -> None:
     monkeypatch.setenv(ENV, blank)

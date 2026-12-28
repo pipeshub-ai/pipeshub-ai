@@ -255,6 +255,27 @@ async def test_within_bounds_the_answer_to_the_records_given_and_an_empty_within
     assert (await w.p.get_records_for_named_entities(orgs[1].org, ["Acme"], within=["live"])) == {"hits": [], "truncated": False}
 
 
+async def test_a_time_range_keeps_only_the_matched_records_inside_it(w: Org, orgs: tuple[Org, Org]) -> None:
+    """The turn's dates hold a filter in the query, by id, by value and within readable ids alike; another org's
+    record inside them never comes back."""
+    await put(w, "Acme")
+    await w.record("in", sourceCreatedAtTimestamp=1_500, sourceLastModifiedTimestamp=1_500)
+    await w.record("out", sourceCreatedAtTimestamp=9_000, sourceLastModifiedTimestamp=9_000)
+    await w.record("undated")
+    await w.record("theirs", orgId=orgs[1].org, sourceCreatedAtTimestamp=1_500, sourceLastModifiedTimestamp=1_500)
+    for r in ("in", "out", "undated", "theirs"):
+        await w.mention(r, "Acme")
+    window = {"source_created_after_ms": 1_000, "source_created_before_ms": 2_000}
+    assert await hits(w, ["Acme"]) == (["in", "out", "undated"], False)
+    assert await hits(w, ["Acme"], time_range=window) == (["in"], False)
+    assert await hits(w, ["Acme"], time_range={"source_created_after_ms": 1_000}) == (["in", "out"], False)
+    assert await hits(w, ["Acme"], time_range={"source_updated_before_ms": 2_000}) == (["in"], False)
+    assert await hits(w, None, NamedEntityQuery(kinds=["org"]), time_range=window) == (["in"], False)
+    assert await hits(w, ["Acme"], within=["out", "undated"], time_range=window) == ([], False)
+    assert await hits(w, ["Acme"], within=["in", "theirs"], time_range=window) == (["in"], False)
+    assert (await w.p.get_records_for_named_entities(orgs[1].org, ["Acme"], time_range=window)) == {"hits": [], "truncated": False}
+
+
 async def test_a_filter_too_broad_to_list_is_truncated_and_a_narrow_one_within_it_is_not(w: Org, orgs: tuple[Org, Org]) -> None:
     await put(w, "Acme", "Beta")
     for i in range(6):

@@ -20,6 +20,7 @@ from app.harness.assembly.tool_sources import ToolsetSource
 from app.services.featureflag.platform_settings import KnowledgeGraphFlags
 from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable import ToolContext
+from harness_core.provenance.rules import RECORDS_RULE
 from harness_core.tools.durable_port import RegistryToolPort
 from harness_core.tools.registry import ToolRegistry
 
@@ -81,8 +82,8 @@ async def test_a_durable_run_answers_a_retired_listing_tool_it_is_not_offered(mo
 
     assert FIND_RECORDS in by_name and not by_name[FIND_RECORDS].hidden
     for name in RETIRED:
-        # The same declared provenance and platform id as any knowledge-graph tool; granted to no one (a platform tool).
-        assert by_name[name].hidden and by_name[name].grant is None and by_name[name].provenance == by_name[FIND_RECORDS].provenance
+        # Declared as a record tool (it lists records, as find_records without totals or groups); granted to no one.
+        assert by_name[name].hidden and by_name[name].grant is None and by_name[name].provenance == RECORDS_RULE
         assert registry.is_hidden(name) and not registry.has(name)
 
     catalog = build_catalog(run, registry, list(sourced))  # type: ignore[arg-type]

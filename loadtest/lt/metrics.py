@@ -186,9 +186,7 @@ def throughput_stats(rows: list[dict], started_at: float, expected_total: int) -
     auto_off: dict[str, int] = {}
     for row in points:
         cid = row["connector_id"]
-        series.setdefault(cid, []).append(
-            [round(row["t"] - started_at, 2), row.get("total", 0)]
-        )
+        series.setdefault(cid, []).append([round(row["t"] - started_at, 2), row.get("total", 0)])
         latest[cid] = max(latest.get(cid, 0), row.get("total", 0))
         auto_off[cid] = max(auto_off.get(cid, 0), row.get("auto_index_off", 0))
 
@@ -318,9 +316,7 @@ def container_stats(rows: list[dict], started_at: float) -> ContainerStats:
                 limit_mb = lim
             cpus.append(cpu)
             mems.append(mem_mb)
-            series.append(
-                [round(float(s["t"]) - started_at, 1), round(cpu, 2), round(mem_mb, 1)]
-            )
+            series.append([round(float(s["t"]) - started_at, 1), round(cpu, 2), round(mem_mb, 1)])
         stats.containers[name] = {
             "cpu_mean": round(statistics.fmean(cpus), 2) if cpus else 0.0,
             "cpu_p95": round(percentile(cpus, 95), 2),
@@ -333,10 +329,19 @@ def container_stats(rows: list[dict], started_at: float) -> ContainerStats:
     return stats
 
 
+#: Rows the sampler emits about itself; excluded from every service sum.
+EXCLUDED_SERVICES = frozenset({"sampler"})
+
+
+def _num(value: Any) -> float:
+    """A reading as a number; null / missing is 0 for a sum (n/a, not a crash)."""
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
 def resource_stats(rows: list[dict], started_at: float) -> ResourceStats:
     by_service: dict[str, list[dict]] = {}
     for row in rows:
-        if row.get("type") != "sample":
+        if row.get("type") != "sample" or row.get("service") in EXCLUDED_SERVICES:
             continue
         by_service.setdefault(row["service"], []).append(row)
 
@@ -347,13 +352,16 @@ def resource_stats(rows: list[dict], started_at: float) -> ResourceStats:
         # "what this service costs", not "what one of its processes costs".
         per_t: dict[float, dict[str, float]] = {}
         for s in samples:
-            bucket = per_t.setdefault(
-                round(s["t"], 0), {"cpu": 0.0, "rss": 0.0, "threads": 0.0, "fds": 0.0}
-            )
-            bucket["cpu"] += s.get("cpu_percent", 0.0)
-            bucket["rss"] += s.get("rss_bytes", 0) / (1024 * 1024)
-            bucket["threads"] += s.get("threads", 0)
-            bucket["fds"] += max(s.get("fds", 0), 0)
+            # A row's first sight of a process carries no cpu rate, and
+            # fds/rss/pss can be -1 or null where the sampler could not read
+            # them. "Not available" is never a number.
+            if s.get("cpu_percent") is None:
+                continue
+            bucket = per_t.setdefault(round(s["t"], 0), {"cpu": 0.0, "rss": 0.0, "threads": 0.0, "fds": 0.0})
+            bucket["cpu"] += _num(s.get("cpu_percent"))
+            bucket["rss"] += _num(s.get("rss_bytes")) / (1024 * 1024)
+            bucket["threads"] += _num(s.get("threads"))
+            bucket["fds"] += max(_num(s.get("fds")), 0)
 
         times = sorted(per_t)
         cpus = [per_t[t]["cpu"] for t in times]
@@ -368,8 +376,7 @@ def resource_stats(rows: list[dict], started_at: float) -> ResourceStats:
             "fds_max": max((per_t[t]["fds"] for t in times), default=0),
         }
         stats.series[service] = [
-            [round(t - started_at, 1), round(per_t[t]["cpu"], 1), round(per_t[t]["rss"], 1)]
-            for t in times
+            [round(t - started_at, 1), round(per_t[t]["cpu"], 1), round(per_t[t]["rss"], 1)] for t in times
         ]
     return stats
 
@@ -431,14 +438,8 @@ def connector_timeline(
     out = []
     for entry in per.values():
         end = entry["completed_s"] if entry["completed_s"] is not None else entry["last_record_s"]
-        entry["duration_s"] = (
-            round(end - entry["triggered_s"], 2) if end is not None else None
-        )
-        entry["records_per_s"] = (
-            round(entry["final_records"] / entry["duration_s"], 3)
-            if entry["duration_s"]
-            else None
-        )
+        entry["duration_s"] = round(end - entry["triggered_s"], 2) if end is not None else None
+        entry["records_per_s"] = round(entry["final_records"] / entry["duration_s"], 3) if entry["duration_s"] else None
         entry["statuses"] = "->".join(entry["statuses"][:6])
         out.append(entry)
     return sorted(out, key=lambda e: e["connector_id"])
@@ -504,9 +505,7 @@ def aggregate(iterations: list[dict[str, Any]]) -> dict[str, Any]:
         # Units sync identically-sized sources, so disagreement means duplicate
         # (or lost) work. records_per_s is final/duration, so a duplicating run
         # reports *higher* throughput — the failure mode this exists to catch.
-        "records_diverged": any(
-            it["throughput"].get("diverging") for it in iterations
-        ),
+        "records_diverged": any(it["throughput"].get("diverging") for it in iterations),
         "divergence": {
             str(i): it["throughput"].get("diverging") or {}
             for i, it in enumerate(iterations)

@@ -3,10 +3,13 @@ import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/ada
 import { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import {
   CitationViewer,
+  NEVER_SETTLED,
   SharedCitationService,
 } from '../../../src/modules/agent-harness/application/shared-citations';
 import {
   joinLabels,
+  AttemptMarks,
+  mayLackReads,
   labelPasses,
   MAX_LABEL_SOURCES,
   MAX_VISIBLE_RUNS,
@@ -131,6 +134,11 @@ describe('agent-harness: turn labels (P2.5a)', () => {
         expect(warned).to.have.length(1);
         expect(warned[0]![1]).to.equal('turn_labels.access_check_failed');
         expect(warned[0]![2]).to.include({ reason, choice: 'stub_turns' });
+        // A caller is told why, and which of the reasons trying again does not change.
+        const told: string[] = [];
+        await new SharedCitationService(authority).passingTurns(viewer, turns, (why) => told.push(why));
+        expect(told).to.deep.equal([reason]);
+        expect(NEVER_SETTLED.has(reason)).to.equal(reason !== 'unavailable');
       }
     });
 
@@ -155,6 +163,128 @@ describe('agent-harness: turn labels (P2.5a)', () => {
       expect(meta).to.include({ labels: 3, incomplete: 1, sources: 2, passed: 1, stubbed: 2, orgId: 'org-1' });
       expect(JSON.stringify(lines)).to.not.match(/r-open|r-closed|run-open/);
     });
+  });
+
+  it('reads a label may leave out: a skill or a memory that does not say no, and turns of another chat mode', () => {
+    const told = (type: string, field: string, said: object) => [
+      { type, data: { [field]: [{ label: { ...labelOf('r1'), ...said } }] } },
+    ];
+    for (const [type, field] of [
+      ['x.pipeshub.citations.recorded', 'skillLabels'],
+      ['x.pipeshub.memory.recalled', 'entries'],
+    ] as const) {
+      expect(mayLackReads(told(type, field, { unnamedReads: false }))).to.equal(false);
+      expect(mayLackReads(told(type, field, { unnamedReads: true }))).to.equal(true);
+      expect(mayLackReads(told(type, field, {}))).to.equal(true);
+      expect(mayLackReads([{ type, data: { [field]: ['?'] } }])).to.equal(true);
+    }
+    expect(mayLackReads([{ type: 'x.pipeshub.citations.recorded', data: { knownRecordIds: ['r1'] } }])).to.equal(false);
+    expect(mayLackReads([{ type: 'session.imported', data: {} }])).to.equal(true);
+  });
+
+  it("a connector's call that failed counts as an unnamed read, not one that answered or was refused", () => {
+    const call = (rule: string, readers = 'public') =>
+      [{ type: 'x.pipeshub.provenance.recorded', data: { invocationId: 'i1', rule, provenance: { readers, integrity: 'first_party', sources: [] } } }];
+    expect(mayLackReads(call('connector_failed'))).to.equal(true);
+    expect(mayLackReads(call('connector_refused'))).to.equal(false);
+    expect(mayLackReads(call('connector', 'unknown'))).to.equal(false);
+    // An older worker's: failed or refused, it doesn't say.
+    expect(mayLackReads(call('connector'))).to.equal(true);
+  });
+
+  it('reads a label may leave out: an attempt that took something in and never said that it marks what no id names', () => {
+    const by = (attemptId: string, runId = 'run-1', writer: 'worker' | 'node' = 'worker') =>
+      (type: string, data: Record<string, unknown>) => ({ type, data, writer, runId, attemptId });
+    const mark = (attemptId: string) => ({
+      skillLabels: [{ skill: `harness/marks_unnamed/${attemptId}`, label: { ...labelOf(), unnamedReads: false } }],
+    });
+    const cited = 'x.pipeshub.citations.recorded';
+    const lacking = (...pages: Parameters<AttemptMarks['note']>[0][]) =>
+      pages.reduce((marks, page) => marks.note(page), new AttemptMarks()).lacking;
+    const a = by('att-a');
+    for (const [type, data] of [
+      ['loop.state_saved', { slots: { 'pre_run.goal': {} } }],
+      ['model.response', { provider: 'anthropic' }],
+      ['turn.started', { turn: 1, inputs: [{}] }],
+      ['tool.outcome', { status: 'error' }],
+    ] as const) {
+      expect(lacking([a(type, data)]), type).to.equal(true);
+      // Said on a later page of the journal, or before.
+      expect(lacking([a(type, data)], [a(cited, mark('att-a'))]), type).to.equal(false);
+      expect(lacking([a(cited, mark('att-a')), a(type, data)]), type).to.equal(false);
+      // Another attempt's word, the same attempt's in another run, or one repeated from another attempt.
+      expect(lacking([a(type, data), by('att-b')(cited, mark('att-b'))]), type).to.equal(true);
+      expect(lacking([a(type, data), by('att-a', 'run-2')(cited, mark('att-a'))]), type).to.equal(true);
+      expect(lacking([a(type, data), a(cited, mark('att-b'))]), type).to.equal(true);
+    }
+    expect(
+      lacking([
+        a('model.response', { provider: 'engine' }),
+        a('turn.started', { turn: 2 }),
+        a('loop.state_saved', { slots: { budget: 1 } }),
+        a('tool.outcome', { status: 'cancelled' }),
+        by('att-a', 'run-1', 'node')('tool.outcome', { status: 'error' }),
+      ]),
+    ).to.equal(false);
+  });
+
+  it('an event whose type names what every object inherits takes nothing in, and is read without throwing', () => {
+    const page = ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'].map((type) => ({
+      type,
+      data: { slots: { 'pre_run.goal': {} }, inputs: [{}], status: 'error', provider: 'anthropic' },
+      writer: 'worker' as const,
+      runId: 'run-1',
+      attemptId: 'att-a',
+    }));
+    expect(new AttemptMarks().note(page).lacking).to.equal(false);
+  });
+
+  it('a call that failed without a record of it, whoever wrote its ending; the record or the refusal may be on a later page', () => {
+    type Event = Parameters<AttemptMarks['note']>[0][number];
+    const by = (type: string, data: object = {}, writer: 'worker' | 'node' = 'worker', runId = 'run-1') =>
+      ({ type, data: { invocationId: 't1.0', ...data }, writer, runId, attemptId: 'att-a' }) as Event;
+    const failed = (...pages: Event[][]) => pages.reduce((marks, page) => marks.note(page), new AttemptMarks()).failedUnrecorded;
+    const intent = (toolId: string) => by('tool.intent', { toolId });
+    const sql = intent('pipeshub@sql/execute_sql_query');
+    for (const status of ['error', 'timeout']) for (const writer of ['worker', 'node'] as const)
+      expect(failed([sql], [by('tool.outcome', { status }, writer)]), `${status}, ${writer}`).to.equal(true);
+    const error = by('tool.outcome', { status: 'error' });
+    expect(failed([error]), 'nobody can tell the tool').to.equal(true);
+    for (const told of ['x.pipeshub.provenance.recorded', 'tool.denied']) {
+      expect(failed([sql, error], [by(told)]), told).to.equal(false);
+      expect(failed([sql, error, by(told, {}, 'worker', 'run-2')]), `${told} of another run`).to.equal(true);
+    }
+    for (const tool of ['coding_sandbox/run_code', 'calculator/evaluate_expression', 'date_calculator/parse_holiday_dates'])
+      expect(failed([intent(`pipeshub@${tool}`), error]), tool).to.equal(false);
+    for (const tool of ['internaltools/ask_user_question', 'builtin/write_todos', 'builtin/search_tools', 'memory/remember'])
+      expect(failed([intent(`pipeshub@${tool}`), error]), tool).to.equal(false);
+    for (const tool of ['knowledgegraph/lookup_record', 'knowledgegraph/search', 'skills/load_skill', 'memory/recall_memories', 'schedules/find', 'dynamic/web_search'])
+      expect(failed([intent(`pipeshub@${tool}`), error]), tool).to.equal(true);
+    expect(failed([sql, by('tool.outcome', { status: 'ok' })])).to.equal(false);
+  });
+
+  it('a call still open when its run ended counts, unless the run was stopped on the loop, as the server pinned it', () => {
+    type Event = Parameters<AttemptMarks['note']>[0][number];
+    const by = (type: string, data: object = {}, writer: 'worker' | 'node' = 'worker', runId = 'run-1') =>
+      ({ type, data: { invocationId: 't1.0', ...data }, writer, runId, attemptId: 'att-a' }) as Event;
+    const counts = (...pages: Event[][]) => pages.reduce((marks, page) => marks.note(page), new AttemptMarks()).failedUnrecorded;
+    const pinned = (spec: unknown, writer: 'worker' | 'node' = 'node', runId = 'run-1') => by('run.spec_pinned', { spec }, writer, runId);
+    const open = [by('tool.intent', { toolId: 'pipeshub@sql/execute_sql_query' }), by('tool.outcome', { status: 'cancelled' })];
+    for (const spec of [{}, { executor: { kind: 'loop' } }]) {
+      expect(counts([pinned(spec), ...open])).to.equal(false);
+      expect(counts([pinned(spec), ...open], [by('run.completed')]), 'completed').to.equal(true);
+      expect(counts([pinned(spec), ...open], [by('run.completed', {}, 'worker', 'run-2')]), 'another run completed').to.equal(false);
+      expect(counts([pinned(spec, 'worker'), ...open]), 'not the server\'s word').to.equal(true);
+      expect(counts([pinned(spec, 'node', 'run-2'), ...open]), 'another run\'s').to.equal(true);
+      expect(counts([pinned(spec), ...open, by('tool.outcome', { invocationId: 't1.1', status: 'error' })]), 'beside one that failed').to.equal(true);
+    }
+    for (const spec of [undefined, null, 'x', { executor: null }, { executor: { kind: 'engine' } }, { executor: { kind: 'later' } }]) {
+      expect(counts([pinned(spec), ...open]), JSON.stringify(spec)).to.equal(true);
+      expect(counts([pinned(spec), ...open], [by('tool.denied')]), 'refused before it ran').to.equal(false);
+      expect(counts([pinned(spec), by('tool.intent', { toolId: 'pipeshub@coding_sandbox/run_code' }), open[1]!]), 'accounted for').to.equal(false);
+    }
+    expect(counts(open), 'never pinned').to.equal(true);
+    expect(counts([{ ...pinned({}), data: undefined } as unknown as Event, ...open]), 'its pin was not read in').to.equal(true);
   });
 
   describe('where the label comes from and goes (pure)', () => {

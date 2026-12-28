@@ -11,10 +11,9 @@ import { initDocStore } from '../libs/repositories/doc-store';
 import { inInstallOrg } from '../libs/repositories/identity/install-org';
 import { usesMongo } from '../libs/repositories/store-select';
 import { getUserRepository } from '../libs/repositories/user';
-import {
-  jwtGeneratorForForgotPasswordLink,
-  passwordResetLinkLifetime,
-} from '../libs/utils/createJwt';
+// From the build's settings: the link must be one this build's sign-in accepts.
+import { resetLinkToken } from '../config';
+import { passwordResetLinkLifetime } from '../libs/utils/createJwt';
 import { loadAppConfig } from '../modules/tokens_manager/config/config';
 
 export interface SetPasswordLink {
@@ -53,7 +52,7 @@ export async function createSetPasswordLink(
       `No active PipesHub account uses ${address}. Check the address and try again.`,
     );
   }
-  const { passwordResetToken } = jwtGeneratorForForgotPasswordLink(
+  const passwordResetToken = resetLinkToken(
     user.email,
     String(user._id),
     String(user.orgId),

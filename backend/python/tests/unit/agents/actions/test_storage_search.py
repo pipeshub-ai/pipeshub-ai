@@ -35,10 +35,12 @@ from app.agents.actions.storage_search.storage_search import (
     _MAX_OUTPUT_CHARS,
     _build_date_filtered_command,
     _force_xargs_null_delimited,
+    _is_valid_mount_name,
     _kill_tree,
     _resolve_mount_root,
     _run_subprocess,
     _sanitize_xargs_input,
+    _stored_mount_name,
     _truncate,
     _validate_command,
     is_local_storage,
@@ -221,6 +223,33 @@ class TestCommandAllowlist:
         valid, err = _validate_command(cmd)
         assert not valid, f"Expected bypass command to be rejected, got: {err}"
         assert "is not allowed with 'find'" in err
+
+    @pytest.mark.parametrize("command", [
+        "xargs -0 --process-slot-var grep sh x",
+        "xargs -0 --process-slot grep sh x",
+        "xargs -0 --max-args grep sh x",
+        "xargs -0I cat sh x",
+        "xargs -0n cat sh x",
+        "xargs -0 xargs --process-slot-var grep sh x",
+        "xargs -0 --show-limits grep x",
+    ])
+    def test_an_xargs_option_that_could_hide_the_program_is_refused(self, command: str) -> None:
+        # GNU xargs takes the next token as the value of each; `sh` would run unchecked.
+        valid, err = _validate_command(f'grep -rlZ "x" . | {command}')
+        assert not valid and "the xargs option" in err, err
+
+    @pytest.mark.parametrize("options", ["-0", "-0r", "--null --no-run-if-empty", "-0 -n 5", "-0 -n5", "-0 -P 4 -I {}", "-0 --max-args=5", "-i{} -0", "-0 --", "-0 -n 5 --"])
+    def test_the_xargs_options_the_tool_documents_pass(self, options: str) -> None:
+        assert _validate_command(f'grep -rlZ "x" . | xargs {options} grep -il "y"') == (True, "")
+
+    @pytest.mark.parametrize("command", ["xargs -0 -- sh x", 'xargs -0 -- find . -exec sh -c "id" {} +', "xargs -0 -- -I cat sh x"])
+    def test_what_follows_the_end_of_the_xargs_options_is_the_program(self, command: str) -> None:
+        valid, err = _validate_command(f'grep -rlZ "x" . | {command}')
+        assert not valid, err
+
+    def test_the_null_delimiter_goes_before_the_end_of_the_options(self) -> None:
+        assert _force_xargs_null_delimited(["xargs", "--", "grep", "y"]) == ["xargs", "-0", "--", "grep", "y"]
+        assert _force_xargs_null_delimited(["xargs", "-I", "--", "grep", "y"]) == ["xargs", "-I", "--", "-0", "grep", "y"]
 
     @pytest.mark.parametrize("flag", ["-L", "-n", "-P", "-s"])
     def test_blocked_xargs_other_value_flags_smuggle_variants(self, flag: str):
@@ -697,6 +726,83 @@ class TestConnectorPathResolution:
             root = _resolve_mount_root("MyMountName")
         assert "MyMountName" in root
 
+    @pytest.mark.parametrize("system", ["Linux", "Windows"])
+    @pytest.mark.parametrize(
+        "mount",
+        ["..", ".", "../x", "/tmp/x", "a/b", "a\\b", "C:x", "", "a\x00b", "a\x1fb", "a\x85b", "a\ud800",
+         "m" * 256, "\u00e9" * 128],
+    )
+    def test_a_mount_name_that_is_not_one_folder_is_refused(self, mount: str, system: str) -> None:
+        with patch("platform.system", return_value=system), pytest.raises(ValueError, match="mount name"):
+            _resolve_mount_root(mount)
+
+    # Names Windows changes (it drops trailing dots and spaces) or that a space pads: a new save refuses them, but one
+    # stored before is refused only where it opens on Windows; on Linux it keeps the folder it always had.
+    WINDOWS_ONLY = (".. .", "...", " ", "a.", "a ", " a", ".. ", "a\u00a0", "\u3000a")
+
+    @pytest.mark.parametrize("mount", WINDOWS_ONLY)
+    def test_a_stored_mount_name_windows_would_change_is_refused_on_windows(self, mount: str) -> None:
+        with patch("platform.system", return_value="Windows"), pytest.raises(ValueError, match="mount name"):
+            _resolve_mount_root(mount)
+
+    @pytest.mark.parametrize(
+        "mount", ["PipesHub", "Team Files", ".hidden", "a.b", "m" * 255, "\u00e9" * 127 + "a", *WINDOWS_ONLY]
+    )
+    def test_a_stored_mount_name_of_one_folder_is_kept_on_linux(self, mount: str) -> None:
+        with patch("platform.system", return_value="Linux"):
+            assert os.path.basename(_resolve_mount_root(mount)) == mount
+
+    @pytest.mark.parametrize("mount", WINDOWS_ONLY)
+    def test_a_new_name_is_held_to_every_rule_and_a_stored_one_to_its_platforms(self, mount: str) -> None:
+        assert _is_valid_mount_name(mount) is False
+        assert _is_valid_mount_name(mount, "Windows") is False
+        assert _is_valid_mount_name(mount, "Linux") is True
+        assert _is_valid_mount_name(mount, "Darwin") is True
+
+    @pytest.mark.asyncio
+    async def test_a_stored_mount_name_that_is_not_one_folder_is_an_answer_not_a_crash(self) -> None:
+        state = _make_state()
+        state["org_id"] = "org-1"
+        state["config_service"].get_config = AsyncMock(
+            return_value={"storageType": "local", "local": '{"mountName":"../outside"}'}
+        )
+        path, err = await StoragePatternMatch(state)._resolve_connector_path("conn-id")
+        assert path is None
+        assert err.startswith("Error: The local storage mount name (mountName in the storage settings) is not valid.")
+
+    @pytest.mark.asyncio
+    async def test_the_mount_name_saved_inside_the_local_settings_is_the_one_searched(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.delenv("PIPESHUB_LOCAL_STORAGE_DIR", raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        (tmp_path / ".local" / "uploads").mkdir(parents=True)
+        state = _make_state()
+        state["org_id"] = "org-1"
+        # As the storage settings route saves it: the local settings are a JSON string.
+        state["config_service"].get_config = AsyncMock(
+            return_value={"storageType": "local", "local": '{"mountName":"uploads"}'}
+        )
+        with patch("platform.system", return_value="Linux"):
+            records_dir, _ = await StoragePatternMatch(state)._read_records_root()
+        assert records_dir == os.path.join(str(tmp_path), ".local", "uploads", "org-1", "PipesHub", "records")
+
+    @pytest.mark.parametrize(
+        ("cfg", "expected"),
+        [
+            ({"storageType": "local", "local": {"mountName": "uploads"}}, "uploads"),
+            ({"storageType": "local", "mountName": "uploads"}, "PipesHub"),
+            ({"storageType": "local", "local": "not json"}, "PipesHub"),
+            ({"storageType": "local", "local": '{"mountName":""}'}, "PipesHub"),
+            ({"storageType": "local", "local": "[]"}, "PipesHub"),
+            ({"storageType": "local"}, "PipesHub"),
+            (None, "PipesHub"),
+        ],
+    )
+    def test_the_stored_mount_name_in_any_shape_or_the_default(self, cfg: dict | None, expected: str) -> None:
+        assert _stored_mount_name(cfg) == expected
+
     @pytest.mark.asyncio
     async def test_valid_connector_resolves_path(self, tmp_path):
         """Config returns local storage; connector dir exists → resolves ok."""
@@ -965,14 +1071,14 @@ class TestIntegration:
         assert "deployment" in output
 
     @pytest.mark.asyncio
-    async def test_full_flow_no_records_directory(self):
+    async def test_full_flow_no_records_directory(self, tmp_path: Path) -> None:
         """When connector dir does not exist, returns graceful error."""
         state = _make_state()
         tool = StoragePatternMatch(state)
 
         with patch(
             "app.agents.actions.storage_search.storage_search._resolve_mount_root",
-            return_value="/nonexistent/path",
+            return_value=str(tmp_path),
         ):
             success, output = await tool.run_command(
                 "missing-connector", "grep -r 'x' ."
@@ -1893,7 +1999,7 @@ class TestRankingIsBounded:
 
         rx = RecordingPattern(TimesOut())
 
-        assert _score_record_file(str(path), [rx], timeout=0.2) == (0, 0, "", 5001)
+        assert _score_record_file(str(path), [rx], timeout=0.2) == (0, 0, None, 5001)
         assert rx.timeouts == [0.2]  # the match ran with the caller's timeout, and its timeout scored zero
 
     def test_only_files_inside_the_connector_are_read(self, tmp_path) -> None:
@@ -1947,7 +2053,7 @@ class TestRankingIsBounded:
         path = tmp_path / "record_cached.json"
         path.write_text(json.dumps({"record": {"block_containers": {"blocks": [{"data": "alpha beta"}]}}}))
         rx = [regex.compile("alpha", regex.IGNORECASE)]
-        with patch.object(mod.orjson, "loads", wraps=mod.orjson.loads) as parse:
+        with patch.object(mod, "_record_search_text", wraps=mod._record_search_text) as parse:
             first = mod._score_record_file(str(path), rx)
             assert mod._score_record_file(str(path), rx) == first
             assert parse.call_count == 1
@@ -2724,7 +2830,9 @@ async def test_startup_sweep_reads_each_orgs_storage_in_its_own_context(monkeypa
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}, {"_key": "org-2"}, {"_key": "org-3"}])
     mounts = {"org-1": "shared", "org-2": "shared", "org-3": "own"}
     config = MagicMock()
-    config.get_config = AsyncMock(side_effect=lambda *_a, **_k: {"mountName": mounts[org_context.current_org_id()]})
+    config.get_config = AsyncMock(
+        side_effect=lambda *_a, **_k: {"local": json.dumps({"mountName": mounts[org_context.current_org_id()]})}
+    )
     swept: list[str] = []
     monkeypatch.setattr(ss, "is_local_storage", lambda _cfg: True)
     monkeypatch.setattr(ss, "_resolve_mount_root", lambda name: f"/data/{name}")
@@ -2743,7 +2851,7 @@ async def test_startup_sweep_walks_no_mount_that_is_not_a_directory_name(monkeyp
     graph = MagicMock()
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
     config = MagicMock()
-    config.get_config = AsyncMock(return_value={"mountName": mount})
+    config.get_config = AsyncMock(return_value={"local": json.dumps({"mountName": mount})})
     swept: list[str] = []
     monkeypatch.setattr(ss, "is_local_storage", lambda _cfg: True)
     monkeypatch.setattr(ss, "sweep_orphan_views", swept.append)
@@ -2815,6 +2923,87 @@ class TestFindRecordsBatch:
         graph = tool.state["graph_provider"]
         assert graph.filter_accessible_virtual_record_ids.await_count == 1
         assert graph.get_records_by_record_ids.await_count == 1
+
+    @staticmethod
+    async def _readable(tool: StoragePatternMatch, searches: dict, cmd: str = 'grep -rc "alpha" .', **kwargs) -> list[dict]:
+        return [
+            {cid: {r["virtual_record_id"] for r in records} for cid, records in batch.items()}
+            async for batch in tool.find_readable_records(searches, cmd, **kwargs)
+        ]
+
+    @_needs_grep_and_landlock
+    @pytest.mark.asyncio
+    async def test_a_readable_batch_holds_only_what_the_user_may_read(self, tmp_path) -> None:
+        dirs = self._tree(tmp_path)
+        tool = self._tool()  # f0f0f0f0 in c1 matches too, and may not be read
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", side_effect=_run_subprocess) as run:
+            batches = await self._readable(tool, {
+                "c1": (str(dirs["c1"]), None), "c2": (str(dirs["c2"]), None),
+                "c3": (str(dirs["c3"]), frozenset({"not-in-it"})),
+            }, 'grep -rl "alpha" .')
+
+        assert batches == [{"c1": {"a0a0a0a0", "a1a1a1a1", "a2a2a2a2", "b0b0b0b0"}, "c2": {"c0c0c0c0"}, "c3": set()}]
+        assert run.call_count == 1
+        assert tool.state["graph_provider"].filter_accessible_virtual_record_ids.await_count == 1
+        assert not any((tmp_path / ".pattern_match_views").glob("*"))
+
+    @pytest.mark.asyncio
+    async def test_a_user_who_may_read_nothing_gets_nothing_and_no_command_runs(self, tmp_path, monkeypatch) -> None:
+        dirs = self._tree(tmp_path)
+        monkeypatch.setattr("app.agents.actions.storage_search.storage_search._landlock_abi", lambda: 7)
+        tool = self._tool()
+        tool.state["graph_provider"].filter_accessible_virtual_record_ids = AsyncMock(return_value={})
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", new_callable=AsyncMock) as run:
+            batches = await self._readable(tool, {cid: (str(d), None) for cid, d in dirs.items()})
+        assert batches == [{"c1": set(), "c2": set(), "c3": set()}]
+        run.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_readable_batch_whose_access_check_fails_answers_nothing(self, tmp_path, monkeypatch) -> None:
+        dirs = self._tree(tmp_path)
+        monkeypatch.setattr("app.agents.actions.storage_search.storage_search._landlock_abi", lambda: 7)
+        tool = self._tool()
+        tool.state["graph_provider"].filter_accessible_virtual_record_ids = AsyncMock(side_effect=RuntimeError)
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", new_callable=AsyncMock) as run:
+            assert await self._readable(tool, {"c1": (str(dirs["c1"]), None)}) == []
+        run.assert_not_called()
+
+    @_needs_grep_and_landlock
+    @pytest.mark.asyncio
+    async def test_readable_searches_are_batched_by_files_and_share_one_listing(self, tmp_path, monkeypatch) -> None:
+        from app.agents.actions.storage_search import storage_search
+
+        dirs = self._tree(tmp_path)
+        monkeypatch.setattr(storage_search, "_READABLE_BATCH_FILES", 5)
+        monkeypatch.setattr(storage_search, "_listings", {})
+        listed = MagicMock(side_effect=storage_search._list_stored_files)
+        monkeypatch.setattr(storage_search, "_list_stored_files", listed)
+        searches = {cid: (str(d), None) for cid, d in dirs.items()}
+
+        answers = await asyncio.gather(*(self._readable(self._tool(), searches) for _ in range(5)))
+
+        assert [set(batch) for batch in answers[0]] == [{"c1"}, {"c2", "c3"}]
+        assert all(answer == answers[0] for answer in answers)
+        assert listed.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_a_source_with_too_many_files_is_reported_cut_but_its_allowed_records_are_searched(
+        self, tmp_path, monkeypatch,
+    ) -> None:
+        dirs = self._tree(tmp_path)
+        monkeypatch.setattr("app.agents.actions.storage_search.storage_search._landlock_abi", lambda: 7)
+        monkeypatch.setattr("app.agents.actions.storage_search.storage_search._MAX_VIEW_FILES", 2)
+        capped: set[str] = set()
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", new_callable=AsyncMock,
+                   return_value=(True, "./c3/d0d0d0d0/record_d0d0d0d0.json")):
+            whole = await self._readable(self._tool(), {"c1": (str(dirs["c1"]), None)}, capped=capped)
+        assert whole == [{"c1": set()}] and capped == {"c1"}
+
+        out = "./c1/b0b0b0b0/record_b0b0b0b0.json"
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", new_callable=AsyncMock,
+                   return_value=(True, out)):
+            part = await self._readable(self._tool(), {"c1": (str(dirs["c1"]), frozenset({"b0b0b0b0"}))})
+        assert part == [{"c1": {"b0b0b0b0"}}]
 
     @_needs_grep_and_landlock
     @pytest.mark.asyncio
@@ -2937,6 +3126,20 @@ class TestFindRecordsBatch:
         assert ok is True and out == "ab"
         ok, out = await _run_subprocess("cat c/f.txt", cwd=str(tmp_path), confine_to=readable)
         assert ok is False and "Permission denied" in out
+
+
+@pytest.mark.parametrize(("rel", "parts"), [
+    ("./a/record_1.json", ("a", "record_1.json")), ("a/record_1.json", ("a", "record_1.json")),
+    ("./a//b/./c.json", ("a", "b", "c.json")), ("./a/.b/c", ("a", ".b", "c")), ("./a/", ("a",)),
+    ("./a/../b", None), ("./..", None), ("../b", None), ("/etc/passwd", None), (".//etc/passwd", ("etc", "passwd")),
+    ("./a\0b", None), ("", None),
+])
+def test_a_joined_path_stays_under_its_directory(rel, parts) -> None:
+    from app.agents.actions.storage_search.storage_search import _confined_join
+
+    assert _confined_join("/data/real", rel) == (parts and os.path.join("/data/real", *parts))
+
+
 class TestResolvesInside:
     """The containment check behind xargs input and ranking reads refuses a
     symlink anywhere in the path, with openat2 and without it."""
@@ -3023,6 +3226,21 @@ class TestResolvesInside:
         monkeypatch.setattr(mod, "_open_inside", swap_after_check)
         assert mod._read_scored_record(leaf, scope).read == len("{}")
 
+    def test_a_file_checked_moments_ago_is_not_opened_again(self, tmp_path, mode, monkeypatch) -> None:
+        from app.agents.actions.storage_search import storage_search as mod
+
+        scope, _outside = self._tree(tmp_path)
+        leaf = os.path.join(scope, "a", "b", "doc1", "record_1.json")
+        opened = []
+        real_open = mod._open_inside
+        monkeypatch.setattr(mod, "_open_inside", lambda *a, **k: opened.append(a) or real_open(*a, **k))
+        first = mod._read_scored_record(leaf, scope)
+        assert mod._read_scored_record(leaf, scope) is first and len(opened) == 1
+        monkeypatch.setattr(mod.time, "monotonic", lambda now=mod.time.monotonic(): now + mod._SCORED_RECHECK_SECS + 1)
+        with open(leaf, "w", encoding="utf-8") as f:
+            f.write('{"a": 1}')
+        assert mod._read_scored_record(leaf, scope).read == len('{"a": 1}') and len(opened) == 2
+
     @pytest.mark.timeout(5)
     def test_an_unconfined_read_refuses_a_fifo_without_blocking(self, tmp_path) -> None:
         from app.agents.actions.storage_search.storage_search import _read_scored_record
@@ -3033,9 +3251,10 @@ class TestResolvesInside:
 
     def test_no_descriptor_is_left_open(self, tmp_path, mode) -> None:
         from app.agents.actions.storage_search.storage_search import _resolves_inside
+        from tests.support.descriptors import open_under
 
         scope, _outside = self._tree(tmp_path)
-        before = len(os.listdir("/proc/self/fd"))
+        before = open_under(tmp_path)
         from app.agents.actions.storage_search.storage_search import _read_scored_record
 
         os.mkfifo(os.path.join(scope, "a", "b", "doc1", "record_4.json"))
@@ -3046,7 +3265,7 @@ class TestResolvesInside:
             _resolves_inside(os.path.join(scope, "a", "b", "doc1", "record_1.json"), scope)
             _resolves_inside(os.path.join(scope, "a", "b", "inner.json"), scope)
             _resolves_inside(os.path.join(scope, "a", "out", "doc", "record_2.json"), scope)
-        assert len(os.listdir("/proc/self/fd")) == before
+        assert open_under(tmp_path) == before
 class TestConnectorPathResolutionPerCall:
     """The records root is read once per tool; each connector then costs one lstat."""
 
@@ -3096,6 +3315,25 @@ class TestConnectorPathResolutionPerCall:
             assert path is None and "could not read storage config" in err
             path, err = await tool._resolve_connector_path("c")
         assert err is None and path.endswith(os.path.join("records", "c"))
+
+    @pytest.mark.asyncio
+    async def test_a_connector_without_records_costs_one_lstat(self, tmp_path, monkeypatch) -> None:
+        """Most connectors of an org have no records directory, and a pattern match asks for every one."""
+        from app.agents.actions.storage_search import storage_search
+
+        (tmp_path / "org-1" / "PipesHub" / "records").mkdir(parents=True)
+        tool = StoragePatternMatch(_make_state(org_id="org-1"))
+        with patch(
+            "app.agents.actions.storage_search.storage_search._resolve_mount_root",
+            return_value=str(tmp_path),
+        ):
+            await tool._resolve_connector_path("warm")  # reads the records root
+            realpath = MagicMock(side_effect=os.path.realpath)
+            monkeypatch.setattr(storage_search.os.path, "realpath", realpath)
+            path, err = await tool._resolve_connector_path("missing")
+
+        assert path is None and "no records directory found" in err
+        realpath.assert_not_called()
 
 class TestAccessSharedWithinATurn:
     """Every StoragePatternMatch of one chat turn shares its access answers:

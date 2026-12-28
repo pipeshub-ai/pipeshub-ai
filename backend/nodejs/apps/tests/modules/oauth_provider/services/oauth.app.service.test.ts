@@ -1227,6 +1227,40 @@ describe('OAuthAppService', () => {
       expect(result).to.have.property('clientSecret')
       expect(mockEncryptionService.encrypt.called).to.be.true
       expect(mockApp.save.calledOnce).to.be.true
+      expect(mockOAuthTokenService.revokeAllTokensForApp.calledOnceWithExactly('cid')).to.be.true
+    })
+
+    it('keeps the new secret, never the old one, and returns none when revocation fails', async () => {
+      const mockApp = {
+        _id: new Types.ObjectId(fakeAppId),
+        slug: 'test',
+        clientId: 'cid',
+        clientSecretEncrypted: 'old-encrypted',
+        name: 'Test',
+        redirectUris: [],
+        allowedGrantTypes: [],
+        allowedScopes: [],
+        status: OAuthAppStatus.ACTIVE,
+        isConfidential: true,
+        accessTokenLifetime: 3600,
+        refreshTokenLifetime: 2592000,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(mockApp as any)
+      mockOAuthTokenService.revokeAllTokensForApp.rejects(new Error('redis down'))
+
+      let thrown: unknown
+      try {
+        await service.regenerateSecret(fakeAppId, fakeOrgId, fakeUserId)
+      } catch (error) {
+        thrown = error
+      }
+      expect((thrown as Error)?.message).to.equal('redis down')
+      // Restoring the old secret would revive it, and could undo a concurrent rotation.
+      expect(mockApp.clientSecretEncrypted).to.not.equal('old-encrypted')
+      expect(mockApp.save.calledOnce).to.be.true
     })
 
     it('should throw NotFoundError when app not found', async () => {
@@ -2030,6 +2064,21 @@ describe('OAuthAppService - branch coverage', () => {
         expect((error as Error).message).to.include('must use HTTPS')
       }
     })
+
+    for (const uri of [
+      'https://ok.example/cb#',
+      'https://user:pw@ok.example/cb',
+      'https://*.example/cb',
+      'https:ok.example/cb',
+      'https://ok.example/c b',
+    ]) {
+      it(`refuses ${uri} in both checks, and an app keeps it if it has it`, () => {
+        const check = service as any
+        expect(() => check.validateRedirectUris([uri])).to.throw(InvalidRedirectUriError)
+        expect(() => check.validateDcrRedirectUris([uri])).to.throw(InvalidRedirectUriError)
+        expect(() => check.validateRedirectUris([uri], [uri])).to.not.throw()
+      })
+    }
 
     it('should reject URLs with fragments', () => {
       try {

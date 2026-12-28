@@ -130,6 +130,7 @@ from ai_models_setup import (  # noqa: E402
 from xdist_shared import shared_session_resource  # noqa: E402
 from integration_report import TestReportEntry, write_html_report  # noqa: E402
 from local_auth import (  # noqa: E402
+    install_test_license,
     obtain_local_oauth_credentials,
     obtain_user_session_token,
 )
@@ -345,14 +346,17 @@ def local_oauth_credentials() -> None:
     When running in local mode without CLIENT_ID/CLIENT_SECRET, obtain them from the backend
     (initAuth -> authenticate -> create OAuth app) and set them in env for the tests that
     exercise client_credentials. The app acts as a service account; PipeshubClient itself
-    signs in as the admin test user on the local stack.
+    signs in as the admin test user on the local stack. The local stack also gets the tests' licence here.
     """
     if os.getenv("PIPESHUB_TEST_ENV", "").strip().lower() != "local":
         return
-    if os.getenv("CLIENT_ID") and os.getenv("CLIENT_SECRET"):
-        return
     base_url = os.getenv("PIPESHUB_BASE_URL", "").rstrip("/")
     if not base_url:
+        return
+    # A run given only CLIENT_ID and CLIENT_SECRET cannot sign in as an admin: it uses the licence its stack has.
+    if all(os.getenv(f"PIPESHUB_TEST_USER_{field}", "").strip() for field in ("EMAIL", "PASSWORD")):
+        install_test_license(base_url)
+    if os.getenv("CLIENT_ID") and os.getenv("CLIENT_SECRET"):
         return
     client_id, client_secret = obtain_local_oauth_credentials(base_url)
     os.environ["CLIENT_ID"] = client_id
@@ -691,12 +695,13 @@ def pytest_collection_modifyitems(
     enterprise-search fans out across the remaining workers. No-op on a serial
     run, which leaves ordering identical to today.
 
-    Two xdist details this depends on, both verified against xdist 3.8:
+    Two xdist details this depends on, both verified against xdist 3.9:
 
-    * ``tryfirst`` is required. xdist's own ``pytest_collection_modifyitems`` in
-      ``remote.py`` is what turns the mark into the ``nodeid@group`` suffix the
-      scheduler reads, and it otherwise runs before this hook -- marks added
-      afterwards are silently ignored and every test spreads.
+    * xdist reads the marks in ``pytest_collection_finish``, after every
+      ``pytest_collection_modifyitems`` hook. 3.8 and older read them in their own
+      ``pytest_collection_modifyitems``, which ran before this one without
+      ``tryfirst`` and silently ignored marks added afterwards; ``tryfirst`` stays
+      so the order never depends on that.
     * Workers cannot be detected via ``--dist``. ``remote.setup_config`` resets
       ``config.option.dist`` to ``"no"`` on each worker, so a ``dist``-only guard
       no-ops in precisely the processes that matter. ``workerinput`` is the

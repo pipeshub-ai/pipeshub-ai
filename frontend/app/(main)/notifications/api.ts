@@ -53,8 +53,13 @@ export interface NotificationListParams {
 
 export const DEFAULT_NOTIFICATION_PAGE_SIZE = 20;
 
+/** For a read the person did not ask for: it says nothing when it fails. */
+export interface NotificationRequestOptions {
+  suppressErrorToast?: boolean;
+}
+
 export const NotificationsApi = {
-  async list(params: NotificationListParams = {}): Promise<NotificationListResponse> {
+  async list(params: NotificationListParams = {}, options?: NotificationRequestOptions): Promise<NotificationListResponse> {
     const limit = params.limit ?? DEFAULT_NOTIFICATION_PAGE_SIZE;
     const searchParams = new URLSearchParams({ limit: String(limit) });
     if (params.cursor) {
@@ -67,6 +72,7 @@ export const NotificationsApi = {
     }
     const { data } = await apiClient.get<NotificationListResponse>(
       `/api/v1/notifications?${searchParams.toString()}`,
+      options,
     );
     return {
       notifications: data.notifications ?? [],
@@ -85,9 +91,11 @@ export const NotificationsApi = {
     };
   },
 
-  async markRead(id: string): Promise<NotificationListItem> {
+  async markRead(id: string, options?: NotificationRequestOptions): Promise<NotificationListItem> {
     const { data } = await apiClient.patch<{ notification: NotificationListItem }>(
       `/api/v1/notifications/${encodeURIComponent(id)}/read`,
+      undefined,
+      options,
     );
     return data.notification;
   },
@@ -117,9 +125,10 @@ export const NotificationsApi = {
     await apiClient.delete(`/api/v1/notifications/${encodeURIComponent(id)}`);
   },
 
-  async getStats(): Promise<NotificationStatsResponse> {
+  async getStats(options?: NotificationRequestOptions): Promise<NotificationStatsResponse> {
     const { data } = await apiClient.get<NotificationStatsResponse>(
       '/api/v1/notifications/stats',
+      options,
     );
     return {
       unreadCount: data.unreadCount ?? 0,

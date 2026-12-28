@@ -92,7 +92,7 @@ describe('Labs response language', () => {
     expect((await picker()).textContent).toContain('French (Canada)');
   });
 
-  it('says the language was saved, not that the upload limit was', async () => {
+  it('says once that the settings were saved', async () => {
     useToastStore.getState().clearAll();
     page();
     await picker();
@@ -101,7 +101,7 @@ describe('Labs response language', () => {
     await waitFor(() => expect(post).toHaveBeenCalled());
     await waitFor(() => expect(useToastStore.getState().toasts.length).toBeGreaterThan(0));
     const titles = useToastStore.getState().toasts.map((t) => t.title);
-    expect(titles).toEqual([i18n.t('workspace.labs.toasts.languageSaveSuccess')]);
+    expect(titles).toEqual([i18n.t('workspace.labs.toasts.saveSuccess')]);
   });
 
   it('clears the language by sending an empty one', async () => {

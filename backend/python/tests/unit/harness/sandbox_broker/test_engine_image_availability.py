@@ -24,6 +24,7 @@ from harness_core.sandbox.types import (
 )
 from harness_core.testing.clock import ManualClock
 from harness_engines.release import release_allowlist
+from tests.support.eventually import until
 from tests.unit.agent_loop_lib.sandbox.contract.conftest import DOCKER_TEST_IMAGE
 
 if TYPE_CHECKING:
@@ -99,6 +100,64 @@ async def test_ei1_a_lookup_that_does_not_answer_decides_nothing() -> None:
     provider = FakeProvider(images=_Images(registry=set(), stall=True))
     availability = _availability(provider, ManualClock(), registry_timeout_s=0.01)
     assert await availability.unavailable() == ()
+
+
+@dataclass
+class HeldProvider(FakeProvider):
+    """A registry that answers only once ``answer`` is set; ``asked`` counts the lookups sent to it."""
+
+    answer: asyncio.Event = field(default_factory=asyncio.Event)
+    asked: int = 0
+
+    async def run_blocking(self, fn: Callable[..., object], *args: object) -> object:
+        self.asked += 1
+        _ = await self.answer.wait()
+        return fn(*args)
+
+
+def _watching_nowhere(provider: FakeProvider, clock: ManualClock, **kwargs: float) -> EngineImageAvailability:
+    return EngineImageAvailability(provider, {NOWHERE: "claude_code@1"}, clock, **kwargs)  # type: ignore[arg-type]
+
+
+async def test_health_does_not_wait_out_a_stalled_registry_and_reports_its_answer_later() -> None:
+    provider = HeldProvider()
+    availability = _watching_nowhere(provider, ManualClock(), health_wait_s=0.01)
+    # The registry timeout is 15 s here: a health call that waited for it would trip this bound.
+    assert await asyncio.wait_for(availability.unavailable(), 5) == ()
+    both = await asyncio.wait_for(asyncio.gather(availability.unavailable(), availability.unavailable()), 5)
+    assert both == [(), ()]
+    assert provider.asked == 1, "every health call shares the lookup in flight"
+    provider.answer.set()
+    assert await until(lambda: bool(availability._missing_since))  # pyright: ignore[reportPrivateUsage]
+    assert await availability.unavailable() == ("claude_code@1",)
+    assert provider.asked == 1
+
+
+async def test_a_stalled_recheck_keeps_an_engine_known_missing_unavailable() -> None:
+    provider, clock = HeldProvider(), ManualClock()
+    provider.answer.set()
+    availability = _watching_nowhere(provider, clock, recheck_s=60.0, registry_timeout_s=0.05, health_wait_s=0.01)
+    _ = await availability.unavailable()
+    assert await until(lambda: bool(availability._missing_since))  # pyright: ignore[reportPrivateUsage]
+    provider.answer.clear()
+    _ = clock.advance(61)
+    assert await availability.unavailable() == ("claude_code@1",), "while the recheck runs"
+    assert await until(lambda: not availability._lookups)  # pyright: ignore[reportPrivateUsage]
+    assert await availability.unavailable() == ("claude_code@1",), "after the recheck timed out"
+
+
+async def test_a_timed_out_lookup_is_not_sent_again_before_the_recheck_but_a_built_image_is_seen() -> None:
+    provider, clock = HeldProvider(), ManualClock()
+    availability = _watching_nowhere(provider, clock, recheck_s=60.0, registry_timeout_s=0.01, health_wait_s=5.0)
+    assert await availability.unavailable() == ()
+    assert await availability.unavailable() == ()
+    assert provider.asked == 1
+    _ = clock.advance(61)
+    assert await availability.unavailable() == ()
+    assert provider.asked == 2
+    provider.local.add(NOWHERE)
+    assert await availability.unavailable() == ()
+    assert NOWHERE in availability._present  # pyright: ignore[reportPrivateUsage]
 
 
 def test_ei1_the_broker_names_each_pinned_engine_by_its_run_image() -> None:

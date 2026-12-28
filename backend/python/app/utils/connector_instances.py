@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -41,7 +42,7 @@ async def fetch_user_connector_instances(
             personal_scope=ConnectorScope.PERSONAL.value,
         ) or []
     except Exception as exc:  # noqa: BLE001
-        logger.warning("connector instance lookup failed: %s", exc)
+        logger.warning("connector instance lookup failed: %s", error_text(exc))
         return []
 
 
@@ -61,5 +62,5 @@ async def fetch_shared_connector_instances(
     try:
         return await shared_connector_instances(graph_provider, user_id, org_id)
     except Exception as exc:
-        logger.warning("shared connector instance lookup failed: %s", exc)
+        logger.warning("shared connector instance lookup failed: %s", error_text(exc))
         return []

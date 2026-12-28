@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import enUS from '@/lib/i18n/locales/en-US.json';
 
@@ -103,5 +103,102 @@ describe('FilterDropdown groups', () => {
     expect(described('Bo')).toEqual(['Other members', 'Nothing by them here.']);
     expect(described('Cy')).toEqual(['Other members', 'Nothing by them here.']);
     expect(described('Ana')).toEqual([]);
+  });
+});
+
+describe('FilterDropdown server search: a search still waiting for its pause', () => {
+  it('is cancelled when the picker closes, so it cannot answer the emptied field', () => {
+    vi.useFakeTimers();
+    try {
+      const onSearch = vi.fn();
+      render(
+        <Theme>
+          <FilterDropdown label="Author" options={OPTIONS} selectedValues={[]} onSelectionChange={vi.fn()} onSearch={onSearch} searchable />
+        </Theme>,
+      );
+      const trigger = screen.getByRole('button', { name: /Author/ });
+      fireEvent.click(trigger);
+      fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'Pri' } });
+      // Close and reopen before the 300 ms pause is over.
+      fireEvent.click(trigger);
+      fireEvent.click(trigger);
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(onSearch.mock.calls.map((c) => c[0])).not.toContain('Pri');
+      expect(onSearch).toHaveBeenCalledWith('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is cancelled when the dropdown goes away', () => {
+    vi.useFakeTimers();
+    try {
+      const onSearch = vi.fn();
+      const { unmount } = render(
+        <Theme>
+          <FilterDropdown label="Author" options={OPTIONS} selectedValues={[]} onSelectionChange={vi.fn()} onSearch={onSearch} searchable />
+        </Theme>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Author/ }));
+      fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'Pri' } });
+      unmount();
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(onSearch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a search that waited its pause still runs', () => {
+    vi.useFakeTimers();
+    try {
+      const onSearch = vi.fn();
+      render(
+        <Theme>
+          <FilterDropdown label="Author" options={OPTIONS} selectedValues={[]} onSelectionChange={vi.fn()} onSearch={onSearch} searchable />
+        </Theme>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Author/ }));
+      fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'Pri' } });
+      act(() => void vi.advanceTimersByTime(300));
+      expect(onSearch).toHaveBeenCalledWith('Pri');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('FilterDropdown options from the keyboard', () => {
+  const open = (props: Partial<React.ComponentProps<typeof FilterDropdown>> = {}) => {
+    const onChange = vi.fn();
+    render(
+      <Theme>
+        <FilterDropdown label="Type" options={OPTIONS} selectedValues={[]} onSelectionChange={onChange} {...props} />
+      </Theme>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Type/ }));
+    return onChange;
+  };
+  const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+
+  it('arrow keys walk the named checkboxes, from the search field too, and Enter ticks one', () => {
+    const onChange = open({ searchable: true });
+    screen.getByRole('textbox').focus();
+    press('Enter');
+    expect(onChange).not.toHaveBeenCalled();
+    press('ArrowDown');
+    expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'PDF' }));
+    press('ArrowDown');
+    press('ArrowDown');      // stays on the last one
+    expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'Email' }));
+    press('Enter');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(['email']);
+    press('ArrowUp');
+    expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'PDF' }));
+  });
+
+  it('a row is as tall as its wrapped name, so it never runs over the next one', () => {
+    open();
+    expect(screen.getByRole('checkbox', { name: 'PDF' }).parentElement!.style.flexShrink).toBe('0');
   });
 });

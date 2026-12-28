@@ -8,7 +8,9 @@ pyyaml
 pytest
 coverage
 requests
-# backend/python/Dockerfile freezes the services into binaries.
+# Freezes the Python services into standalone binaries for a native build.
 pyinstaller
 # The hot-reload image's watchmedo.
 watchdog
+# .github/workflows/license-scan.yml lists the backend's licences with it.
+pip-licenses==5.0.0

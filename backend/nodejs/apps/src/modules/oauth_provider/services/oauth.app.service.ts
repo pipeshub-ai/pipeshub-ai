@@ -48,6 +48,11 @@ import {
   ALLOWED_CUSTOM_REDIRECT_URIS,
   FIRST_PARTY_DEVICE_CLIENT_ID,
 } from '../constants/constants';
+import {
+  OAUTH_APP_SECRET_REGENERATED,
+  OAUTH_APP_SUSPENDED,
+  notifyOwner,
+} from '../../notification/registry/account-events';
 
 const CLIENT_SECRET_LENGTH = 32;
 
@@ -113,6 +118,28 @@ function isScriptCapableRedirectUri(uri: string): boolean {
     return SCRIPT_CAPABLE_REDIRECT_SCHEMES.has(new URL(uri).protocol);
   } catch {
     return true;
+  }
+}
+
+/**
+ * Refuses an address no browser is sent to as written: a user name or password in it, a `*` (nothing is matched as a
+ * wildcard), a space, a `#` even with nothing after it, or `https:host` without its slashes.
+ */
+function assertPlainRedirectUri(uri: string, parsed: URL): void {
+  if (uri.includes('#')) {
+    throw new InvalidRedirectUriError(
+      `Redirect URI must not contain a fragment: ${uri}`,
+    );
+  }
+  if (
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    /[\s*]/.test(uri) ||
+    /^https?:(?!\/\/)/i.test(uri)
+  ) {
+    throw new InvalidRedirectUriError(
+      `Redirect URI must be a full address without a user name, a space or "*": ${uri}`,
+    );
   }
 }
 
@@ -381,12 +408,20 @@ export class OAuthAppService {
     orgId: string,
     userId: string,
     serviceAccountId: string | null,
+    isAdmin = false,
   ): Promise<OAuthAppResponse> {
     if (!isValidId(appId)) {
       throw new NotFoundError('OAuth app not found');
     }
     const repo = getOAuthAppRepository();
-    const app = await repo.findOwned(orgId, userId, appId);
+    // An administrator chooses an account for anyone's app. Putting an app back on
+    // its creator (null) stays with the creator.
+    const app = await this.findManageable(
+      orgId,
+      userId,
+      isAdmin && serviceAccountId !== null,
+      appId,
+    );
     if (!app) {
       throw new NotFoundError('OAuth app not found');
     }
@@ -433,9 +468,23 @@ export class OAuthAppService {
       });
     }
 
-    const updated = await repo.updateOwned(orgId, userId, appId, {
-      tokenIdentityUserId: newIdentity,
-    });
+    // Writes name the app's creator as its owner; the caller may be an administrator.
+    // Saved only beside the grant it was judged with: the creator may be
+    // editing the grants meanwhile. And only over the account read above: a
+    // rollback puts that one back, so a change saved in between would be lost.
+    const hadClientCredentials = app.allowedGrantTypes.includes(
+      OAuthGrantType.CLIENT_CREDENTIALS,
+    );
+    const updated = await repo.updateOwned(
+      orgId,
+      idOf(app.createdBy),
+      appId,
+      { tokenIdentityUserId: newIdentity },
+      {
+        overClientCredentials: hadClientCredentials,
+        overTokenIdentityUserId: previousIdentity ?? null,
+      },
+    );
     if (!updated) {
       throw new NotFoundError('OAuth app not found');
     }
@@ -456,9 +505,34 @@ export class OAuthAppService {
       // still carries the old one. Putting the identity back leaves the
       // application as it was rather than half-changed, and the caller is
       // told the change did not happen.
-      await repo.updateOwned(orgId, userId, appId, {
-        tokenIdentityUserId: previousIdentity,
-      });
+      //
+      // Only while the app still acts as what this request saved: a choice
+      // made since stands. And an app that had no account and no
+      // client_credentials is not left without an account once an edit has
+      // given it that grant, or its tokens would act as its creator. The
+      // owner is read again: the app may have passed to somebody else, and
+      // tokens of an app that had the grant but no account must not come to
+      // act as them.
+      const current = await repo.findInOrg(orgId, appId);
+      const wouldActAsNewOwner =
+        !previousIdentity &&
+        hadClientCredentials &&
+        idOf(current?.createdBy) !== idOf(app.createdBy);
+      if (current && !wouldActAsNewOwner) {
+        await repo.updateOwned(
+          orgId,
+          idOf(current.createdBy),
+          appId,
+          { tokenIdentityUserId: previousIdentity },
+          {
+            overTokenIdentityUserId: newIdentity ?? null,
+            ...(!previousIdentity && !hadClientCredentials
+              ? { overClientCredentials: false }
+              : {}),
+            ignoreStale: true,
+          },
+        );
+      }
       throw error;
     }
 
@@ -872,6 +946,14 @@ export class OAuthAppService {
         ? {
             overKnowledgeLimit: previousStoredLimit ?? null,
             overClientCredentials: hadClientCredentials,
+            // The grant is gained on the strength of this account.
+            ...(hasClientCredentials && !hadClientCredentials
+              ? {
+                  overTokenIdentityUserId: app.tokenIdentityUserId
+                    ? idOf(app.tokenIdentityUserId)
+                    : null,
+                }
+              : {}),
           }
         : undefined,
     );
@@ -1019,20 +1101,29 @@ export class OAuthAppService {
       orgId,
       userId,
       appId,
-      {
-        clientSecretEncrypted: this.encryptionService.encrypt(clientSecret),
-      },
+      { clientSecretEncrypted: this.encryptionService.encrypt(clientSecret) },
     );
 
     if (!app) {
       throw new NotFoundError('OAuth app not found');
     }
 
+    // Tokens issued under the old secret must not outlive it. A failed revocation keeps
+    // the new secret: putting the old one back would revive it, and a concurrent rotation
+    // could restore a secret that was already replaced. The caller gets an error and
+    // rotates again, which revokes again; a token minted while this ran is caught by the
+    // secret recheck in generateTokens.
+    await this.oauthTokenService.revokeAllTokensForApp(app.clientId);
+
     this.logger.info('OAuth app secret regenerated', {
       app_id: app._id,
       org_id: orgId,
     });
 
+    notifyOwner(OAUTH_APP_SECRET_REGENERATED, orgId, userId, {
+      subjectId: appId,
+      name: app.name,
+    });
     return {
       ...this.toAppResponse(app),
       clientSecret,
@@ -1069,6 +1160,10 @@ export class OAuthAppService {
       org_id: orgId,
     });
 
+    notifyOwner(OAUTH_APP_SUSPENDED, orgId, app.createdBy, {
+      subjectId: appId,
+      name: app.name,
+    });
     return this.toAppResponse(updated);
   }
 
@@ -1239,12 +1334,7 @@ export class OAuthAppService {
             `Redirect URI must use HTTPS (HTTP or an app scheme only on loopback): ${uri}`,
           );
         }
-        // Disallow fragments
-        if (parsed.hash) {
-          throw new InvalidRedirectUriError(
-            `Redirect URI must not contain a fragment: ${uri}`,
-          );
-        }
+        assertPlainRedirectUri(uri, parsed);
       } catch (error) {
         if (error instanceof InvalidRedirectUriError) throw error;
         throw new InvalidRedirectUriError(`Invalid redirect URI: ${uri}`);
@@ -1266,11 +1356,7 @@ export class OAuthAppService {
       } catch {
         throw new InvalidRedirectUriError(`Invalid redirect URI: ${uri}`);
       }
-      if (parsed.hash) {
-        throw new InvalidRedirectUriError(
-          `Redirect URI must not contain a fragment: ${uri}`,
-        );
-      }
+      assertPlainRedirectUri(uri, parsed);
       const appScheme =
         parsed.protocol !== 'https:' && parsed.protocol !== 'http:';
       if (
@@ -1315,11 +1401,11 @@ export class OAuthAppService {
    * administrator any app of the org. Writes after it name `app.createdBy` as
    * the owner, so an administrator's write still targets that exact app.
    *
-   * Only for reading, suspending, activating and deleting. Changing what an app
-   * is (redirect URIs, scopes, knowledge limit, secret, token identity) stays
-   * with its creator: an administrator who could change those on someone
-   * else's app could capture the codes of everyone consenting to it, or mint
-   * tokens that act as its creator.
+   * For reading, suspending, activating, deleting and choosing the account the
+   * app's tokens act as. Changing what an app is (redirect URIs, scopes,
+   * knowledge limit, secret) stays with its creator: an administrator who could
+   * change those on someone else's app could capture the codes of everyone
+   * consenting to it, or mint tokens that act as its creator.
    */
   private findManageable(
     orgId: string,

@@ -140,14 +140,12 @@ class AiModeResolver:
             document = await edition_services.read_effective_ai_models(self._config, org_id, max_age_seconds=max_age)
         except Exception as exc:
             return self._fallback(org_id, exc)
-        return await self._from_document(org_id, document, started, self._fetched_at(started, max_age))
+        return await self._from_document(org_id, document, started, await self._fetched_at(org_id, started, max_age))
 
-    def _fetched_at(self, started: float, max_age: float) -> float:
-        """When the document just read was read from the store. Unknown (a configuration service that does not say):
-        as old as the cache allows, so a blocking Cloud send reads the mode again first (``last_private``)."""
-        # shortcut: the deployment's one document; an edition that reads another per org reports this one's age.
-        cached_at = getattr(self._config, "cached_at", None)
-        stamp = cached_at(_AI_MODELS_KEY) if callable(cached_at) else None
+    async def _fetched_at(self, org_id: str, started: float, max_age: float) -> float:
+        """When the document just read for ``org_id`` was read from the store. Unknown (a configuration service that
+        does not say): as old as the cache allows, so a blocking Cloud send reads the mode again first (``last_private``)."""
+        stamp = await edition_services.effective_ai_models_cached_at(self._config, org_id)
         return min(started, stamp) if isinstance(stamp, (int, float)) else started - max_age
 
     async def resolve_for_chat(self, org_id: str) -> ResolvedMode:
