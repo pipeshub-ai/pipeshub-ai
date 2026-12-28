@@ -1,7 +1,6 @@
 """A pushed file titled like a generated one is read by its declared type: nothing pushed is skipped as generated."""
 from __future__ import annotations
 
-import contextlib
 from unittest.mock import AsyncMock
 
 import pytest
@@ -33,14 +32,12 @@ async def test_it_is_read_and_not_refused(
     world, marked = _refused_world("CODE_FILE", title, "text/plain", ext)
     service_parse = world.ep.parsing_client.parse = AsyncMock(side_effect=RuntimeError("stop at the service"))
 
-    with contextlib.suppress(Exception):  # the run ends where the service would read the file
-        await world.run(_event(
-            world, "CUSTOM SOURCE", mime="text/plain", ext=ext, name=title, buffer=content, event_type="newRecord",
-        ))
+    await world.run(_event(
+        world, "CUSTOM SOURCE", mime="text/plain", ext=ext, name=title, buffer=content, event_type="newRecord",
+    ))
 
     assert marked == []
-    if service == "true":
-        service_parse.assert_awaited()
-    else:
-        assert world.parses == 1
-        assert world.processor.process_md_document.call_args.kwargs["md_binary"].strip().encode() == content.strip()
+    # Text with no grammar is read here as its lines, with the parsing service on or off.
+    service_parse.assert_not_awaited()
+    assert world.parses == 1
+    assert world.processor.process_plain_text_document.call_args.args[2].strip().encode() == content.strip()

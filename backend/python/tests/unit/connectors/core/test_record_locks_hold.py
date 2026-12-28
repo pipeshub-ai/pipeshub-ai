@@ -17,7 +17,11 @@ def _blocks_that_save() -> list[tuple[str, str]]:
     root = Path(app.__file__).parent
     found = []
     for path in sorted(root.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+        source = path.read_text(encoding="utf-8-sig")
+        # Parsing all of app/ takes longer than the test timeout.
+        if not any(name in source for name in _LOCKS):
+            continue
+        for node in ast.walk(ast.parse(source)):
             if not isinstance(node, ast.AsyncWith):
                 continue
             called = {

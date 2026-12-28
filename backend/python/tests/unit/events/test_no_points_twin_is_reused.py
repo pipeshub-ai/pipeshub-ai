@@ -161,10 +161,11 @@ async def test_the_real_parser_check_shares_an_unlabelled_copy_only_when_it_hold
     world = _world(name, f"locale/fr/{name}", real_parser_check=True)
     world.ep.processor.load_stored_blocks = AsyncMock(
         **({"side_effect": stored} if isinstance(stored, Exception) else {"return_value": stored}))
+    world.ep.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": "md5-1"})
 
     with bind(OrgContext("org-1", None, "service", "envelope", "-")):
         decision = await world.ep._reuse_finished_duplicate(
-            world.state, _match({**_twin(name, f"locale/de/{name}"), **twin_fields}))
+            world.state, _match({**_twin(name, f"locale/de/{name}"), "md5Checksum": "md5-1", **twin_fields}))
 
     if stored is LINES and not twin_fields:
         world.ep.processor.load_stored_blocks.assert_awaited_once_with(TWIN_VRID, "org-1")

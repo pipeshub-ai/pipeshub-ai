@@ -23,6 +23,7 @@ from app.models.blocks import Block, BlocksContainer, BlockType
 from app.modules.parsers.code_parser import routing
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
 from app.modules.parsers.code_parser.routing import CodeFileRoute, SkipCause
+from app.modules.parsers.text.source_text import is_document_name
 from app.modules.pipeline import parser_identity as pi
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.services.parsing.client import ParsingClient
@@ -137,9 +138,14 @@ async def test_the_parsing_service_path_plans_it_the_same(
     with contextlib.suppress(Exception):  # what the service would do with the file is not this test's matter
         await world.run(_event(world, "CUSTOM SOURCE", mime=mime, ext=ext, name=title, buffer=TEXT, event_type="newRecord"))
 
-    world.ep.parsing_client.parse.assert_awaited()
-    named = parser if route is CodeFileRoute.CODE else None
-    assert world.ep.parsing_client.parse.await_args.kwargs.get("language") == named
+    if route is CodeFileRoute.TEXT and not is_document_name(title):
+        # Text with no grammar is read here as its lines, as it is without the service.
+        world.ep.parsing_client.parse.assert_not_awaited()
+        world.processor.process_plain_text_document.assert_called_once()
+    else:
+        world.ep.parsing_client.parse.assert_awaited()
+        named = parser if route is CodeFileRoute.CODE else None
+        assert world.ep.parsing_client.parse.await_args.kwargs.get("language") == named
     assert len(plans) >= 2, "the judgement before the duplicate check and the service path both plan"
     assert {(p.route, p.parser) for p in plans} == {(route, parser)}
 
@@ -269,7 +275,7 @@ async def test_utf_8_text_of_any_language_is_read_with_its_token_redacted() -> N
         world, "CUSTOM SOURCE", mime="text/plain", ext="txt", name="notes.txt", buffer=data, event_type="newRecord",
     ))
 
-    read = world.processor.process_md_document.call_args.kwargs["md_binary"]
+    read = world.processor.process_plain_text_document.call_args.args[2]
     assert TOKEN not in read
     assert CHINESE in read
     assert world.state["secretsRedacted"] == 1
