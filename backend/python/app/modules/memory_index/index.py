@@ -134,6 +134,7 @@ class IndexedItem:
     version: str
     epoch: str
     generation: int = 0
+    model: str = ""
 
 
 def _pin(org_id: str, partition: PartitionKey, **more: object) -> dict[str, object]:
@@ -159,7 +160,7 @@ class MemoryIndex:
         self.collection = registry.resolve_write_collection(RecordContext(org_id="", collection_type=CollectionType.MEMORY))
         # A store with one embedding space per org (pgvector) ties the model to each org's space and refuses a write of another;
         # the shared collection's manifest then names no model, so one org's model change never relabels every org's memory.
-        self._model_per_org = getattr(vector_db.get_capabilities(), "spaces_per_org", False) is True
+        self.model_per_org = getattr(vector_db.get_capabilities(), "spaces_per_org", False) is True
         # Qdrant and pgvector keep a BM25 sparse vector per point for the lexical leg; the others search the text itself.
         self.keeps_sparse = getattr(vector_db.get_capabilities(), "supports_sparse_vectors", False) is True
 
@@ -180,7 +181,7 @@ class MemoryIndex:
         await spawn_detached(self._registry.ensure_collection(ctx, dimension), name="memory-index-ensure")
 
     def _fenced_model(self, model: str) -> str | None:
-        return None if self._model_per_org else model
+        return None if self.model_per_org else model
 
     async def fence(self) -> Fence:
         return await self._epochs.capture(self.collection)
@@ -312,8 +313,11 @@ class MemoryIndex:
             return []
         await self._db.make_searchable(self.collection)
         flt = await self._db.filter_collection(must=_pin(org_id, partition))
-        fields = [f"metadata.{k}" for k in ("itemId", "itemVersion", "embedEpoch", "memoryGeneration", "itemLayout", "spanCount")]
-        points: dict[tuple[str, str], list[tuple]] = {}
+        fields = [
+            f"metadata.{k}"
+            for k in ("itemId", "itemVersion", "embedEpoch", "memoryGeneration", "itemLayout", "spanCount", "embeddingModel")
+        ]
+        points: dict[tuple[str, str], list[tuple[str, int, object, object, str]]] = {}
         offset: str | None = None
         while True:
             page = await self._db.scroll(self.collection, flt, _SCROLL_PAGE, offset=offset, with_payload=fields)
@@ -325,16 +329,17 @@ class MemoryIndex:
                     points.setdefault((str(meta["itemId"]), epoch), []).append((
                         str(meta.get("itemVersion") or ""),
                         int(gen) if isinstance(gen, (int, float, str)) and str(gen).lstrip("-").isdigit() else 0,
-                        meta.get("itemLayout"), meta.get("spanCount")))
+                        meta.get("itemLayout"), meta.get("spanCount"), str(meta.get("embeddingModel") or "")))
             offset = page.next_offset
             if not offset or not page.points:
                 break
         found: list[IndexedItem] = []
         for (item_id, epoch), held in points.items():
-            version, generation, _, count = held[0]
+            version, generation, _, count, model = held[0]
             # Current only when every span is there and all agree: a part cut short or of mixed layouts is written again.
             whole = len(set(held)) == 1 and isinstance(count, int) and count == len(held)
-            found.append(IndexedItem(item_id, version if whole else "", epoch, generation))
+            same_model = model if len({row[4] for row in held}) == 1 else ""
+            found.append(IndexedItem(item_id, version if whole else "", epoch, generation, same_model))
         return found
 
     async def present(self, org_id: str, partition: PartitionKey, items: Sequence[MemoryItem], fence: Fence) -> set[str]:

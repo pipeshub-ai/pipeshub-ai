@@ -33,6 +33,7 @@ class Watermark:
     at_ms: int
     generation: int = 0
     full_at_ms: int = 0
+    model: str = ""
 
 
 class ProjectionWatermarks:
@@ -99,10 +100,12 @@ class ProjectionWatermarks:
                 return False
             raw = await self._read(key)
             stored = _parse(raw)
-            same = stored is not None and (stored.epoch, stored.generation) == (mark.epoch, mark.generation)
+            same = stored is not None and (stored.epoch, stored.generation, stored.model) == (mark.epoch, mark.generation, mark.model)
             seq = max(mark.seq, stored.seq) if same else mark.seq
             full_at = mark.at_ms if full else (stored.full_at_ms if same else 0)
-            value = {"epoch": mark.epoch, "seq": seq, "at": mark.at_ms, "gen": mark.generation, "full": full_at}
+            value: dict[str, object] = {"epoch": mark.epoch, "seq": seq, "at": mark.at_ms, "gen": mark.generation, "full": full_at}
+            if mark.model:
+                value["model"] = mark.model
             if await self._config.compare_and_set_config(key, raw if raw is not None else None, value):
                 return True
         raise RuntimeError("the projection watermark could not be written")
@@ -135,4 +138,8 @@ class ProjectionWatermarks:
 def _parse(raw: object) -> Watermark | None:
     if not isinstance(raw, dict) or not isinstance(raw.get("epoch"), str) or not isinstance(raw.get("seq"), int):
         return None
-    return Watermark(raw["epoch"], raw["seq"], int(raw.get("at", 0)), int(raw.get("gen", 0)), int(raw.get("full", 0)))
+    model = raw.get("model")
+    return Watermark(
+        raw["epoch"], raw["seq"], int(raw.get("at", 0)), int(raw.get("gen", 0)), int(raw.get("full", 0)),
+        model if isinstance(model, str) else "",
+    )
