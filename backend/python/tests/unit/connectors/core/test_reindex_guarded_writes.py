@@ -291,7 +291,7 @@ async def test_a_refused_path_rewrite_is_not_logged_and_dropped() -> None:
 async def test_a_refused_linear_removal_ends_the_issue_check() -> None:
     """The issue moved to a team left out: removing it is refused, and the refusal leaves the issue check."""
     linear = LinearConnector.__new__(LinearConnector)
-    linear.logger, linear.connector_id = MagicMock(), "c"
+    linear.logger, linear.connector_id, linear.sync_filters = MagicMock(), "c", None
     issue = {"id": "i1", "team": {"id": "elsewhere"}, "updatedAt": "2026-01-02T00:00:00.000Z"}
     linear._get_fresh_datasource = AsyncMock(return_value=MagicMock(
         issue=AsyncMock(return_value=MagicMock(success=True, data={"issue": issue}))))
