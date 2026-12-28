@@ -273,7 +273,11 @@ async def test_reindex_pages_and_sets_vector_db_only():
 
 @pytest.mark.asyncio
 async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
-    """A manual-indexing record that was never indexed is not queued by a reindex (CC-T07-F1)."""
+    """A manual-indexing record with no indexed copy is not queued or embedded by a reindex (CC-T07-F1).
+
+    "Parse now" gives such a record a virtualRecordId without indexing it, so only
+    the indexed copy counts.
+    """
     from app.connectors.services import vector_store_rebuild as rebuild
 
     redis = FakeRedis()
@@ -283,13 +287,21 @@ async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
     off = ProgressStatus.AUTO_INDEX_OFF.value
     parked = MagicMock(id="r1", is_placeholder=False, virtual_record_id=None, indexing_status=off)
     parked_indexed = MagicMock(id="r2", is_placeholder=False, virtual_record_id="v2", indexing_status=off)
+    parsed_only = MagicMock(id="r4", is_placeholder=False, virtual_record_id="v4", indexing_status=off)
     pending = MagicMock(
         id="r3", is_placeholder=False, virtual_record_id=None,
         indexing_status=ProgressStatus.NOT_STARTED.value,
     )
     graph = AsyncMock()
     graph.reset_indexing_status_for_connector = AsyncMock()
-    graph.get_records_by_status = AsyncMock(side_effect=[[parked, parked_indexed, pending]])
+    graph.get_records_by_status = AsyncMock(
+        side_effect=[[parked, parsed_only, parked_indexed, pending]]
+    )
+    stored = {
+        "r2": {"indexingStatus": off, "virtualRecordId": "v2", "hasIndexedCopy": True},
+        "r4": {"indexingStatus": off, "virtualRecordId": "v4", "parseNowStatus": "STORED"},
+    }
+    graph.get_document = AsyncMock(side_effect=lambda key, _collection, **_: stored[key])
 
     processor = AsyncMock()
     processor.initialize = AsyncMock()

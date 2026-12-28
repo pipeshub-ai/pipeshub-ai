@@ -7,13 +7,19 @@ import os
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from app.config.constants.arangodb import FOLDER_MIME_TYPES, EventTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    CollectionNames,
+    EventTypes,
+    ProgressStatus,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.sync.sync_coordinator import get_coordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.exceptions.graph_db_exceptions import GraphQueryError
+from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.messaging.config import Topic
 from app.services.messaging.precision_check import VERDICT_KEY
 from app.services.vector_db.collection_epoch import CollectionEpochs
@@ -132,6 +138,19 @@ async def _reset_apps(
 ) -> None:
     for _org_id, connector_id in apps:
         await _reset_app(graph_provider, connector_id)
+
+
+async def _parked_record_has_index(graph_provider: IGraphDBProvider, record_id: str) -> bool:
+    """Whether an AUTO_INDEX_OFF record has an indexed copy to rebuild.
+
+    A virtualRecordId alone does not say so: "parse now" stores content under one
+    without embedding it, and a re-embed would index what the admin opted out of.
+    A publish would also mark a skipped record QUEUED for the stranded sweep.
+    """
+    doc = await graph_provider.get_document(
+        record_id, CollectionNames.RECORDS.value, raise_on_error=True
+    )
+    return bool(doc) and is_searchable_record(doc)
 
 
 class VectorStoreRebuildConflictError(Exception):
@@ -457,9 +476,9 @@ async def start_vector_store_reindex(
                 deduplicated = []
                 for r in records:
                     vrid = getattr(r, "virtual_record_id", None)
-                    # A parked record that was never indexed has nothing to rebuild; a
-                    # publish would only mark it QUEUED for the stranded sweep to index.
-                    if not vrid and r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                    if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value and not (
+                        vrid and await _parked_record_has_index(graph_provider, r.id)
+                    ):
                         continue
                     if vrid and vrid in seen_vrids:
                         continue
