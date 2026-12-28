@@ -97,6 +97,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
     ('connectors/sources/box/connector.py', 'keyword', '_NOBODY_TO_FETCH_AS'): 1,  # why nobody could fetch a file: shown on a FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
+    ('connectors/sources/github_teams/comments.py', 'keyword', '_NOT_OF_THIS_REPOSITORY'): 1,  # why a linked file of another repository has no content: shown on the FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', '_problem_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
