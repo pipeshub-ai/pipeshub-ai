@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import HTTPException
 
 from app import edition_services
-from app.connectors.sources.custom_source import problems, router
+from app.connectors.sources.custom_source import admin_router, problems, router
 from tests.unit.connectors.sources.custom_source.test_problems import ORG, SOURCE, Stores, row
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 pytestmark = pytest.mark.asyncio
 
@@ -133,3 +138,33 @@ async def test_a_state_that_cannot_be_read_is_refused_as_retryable(monkeypatch: 
     assert (refused.value.status_code, "Retry-After" in refused.value.headers) == (503, True)
     with pytest.raises(problems.ShownUnreadable):
         await walk(Stores(row("a")), 10)
+
+
+@pytest.mark.parametrize("route", ["public", "admin"])
+async def test_get_problems_is_refused_as_retryable(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    hooks = Hooks()
+    hooks.broken = True
+    use(monkeypatch, hooks)
+    stores = Stores(row("a"))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(graph_provider=stores)), query_params={})
+
+    async def bound(*_: object) -> object:
+        return CTX
+
+    async def source(*_: object) -> tuple:
+        return ORG, {}
+
+    @asynccontextmanager
+    async def place(*_: object) -> AsyncIterator[None]:
+        yield
+
+    for module in (router, admin_router):
+        monkeypatch.setattr(module, "ingest_rows_for", lambda _graph: stores)
+    monkeypatch.setattr(router, "_bind", bound)
+    monkeypatch.setattr(router, "_source_doc", source)
+    monkeypatch.setattr(router, "_process", lambda _request: SimpleNamespace(reading=None))
+    monkeypatch.setattr(router, "_place", place)
+    monkeypatch.setattr(admin_router, "_source", source)
+    with pytest.raises(HTTPException) as refused:
+        await (router.read_problems(request) if route == "public" else admin_router.list_problems(SOURCE, request))
+    assert (refused.value.status_code, "Retry-After" in refused.value.headers) == (503, True)
