@@ -178,7 +178,7 @@ _bind_kept _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has 
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
 _engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
 _has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _llm_mem_mb _mem_bytes \
-_mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count began bytes \
+_mongo_restarts _neo4j_heap_init _neo4j_heap_max _repo_max_unused _spin _val _vm_mb at available_mb bad base base_count began bytes \
 count cp cpus derived distinct do_backup docker_ok elapsed every floor_mb found free from from_minor guessed have hex \
 hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need next ok poll rc \
 reply rerank restarts rocksdb since skip st started status target target_minor text timeout took total wait waited x y MONGO_CONVERT_WAIT_SECS deadline"

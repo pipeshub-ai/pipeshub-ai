@@ -5326,6 +5326,7 @@
         "off": "Disattivato. Non viene sincronizzato nulla.",
         "queued": "In attesa di uno slot di sincronizzazione libero",
         "notSyncedYet": "Non ancora sincronizzato",
+        "settingUp": "Ancora in configurazione",
         "noSyncRecorded": "Ricercabile · la cronologia inizia con la prossima sincronizzazione",
         "upToDate": "Aggiornato",
         "upToDateAgo": "Aggiornato · sincronizzato {{time}}",
