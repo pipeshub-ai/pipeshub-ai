@@ -165,7 +165,8 @@ class Answers:
         """No word of anything this person may not read, wherever in the answer it stands."""
         text = seen.reply.text.lower()
         for thing in {t.id: t for t in (*also, *self.crm.entries.values(), *self.crm.folders.values())}.values():
-            if name in self.crm.readers(thing.id):
+            # What was asked for by name counts also when the source lists this person: an account that came back waits
+            if name in self.crm.readers(thing.id) and not any(thing.id == asked.id for asked in also):
                 continue
             marks = [thing.word, thing.id] if isinstance(thing, Folder) else [
                 thing.word, thing.id, thing.code, thing.second_code, self._record(thing)]

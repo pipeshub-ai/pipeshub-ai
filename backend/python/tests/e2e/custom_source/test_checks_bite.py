@@ -252,6 +252,23 @@ def test_an_account_that_comes_back_with_its_old_access_is_noticed(world: World,
         back.test_nothing_until_an_admin_confirms_and_the_source_sends_again(world, name, how)
 
 
+@pytest.mark.parametrize("way", ["search", "mcp", "chat"])
+def test_an_account_that_waits_and_finds_it_only_by_asking_is_noticed(world: World, standin: Standin, way: str) -> None:
+    """The source still lists the person, so the check may not go by the source's own list."""
+    import test_live_20_accounts_back as back
+    name = next(back.mia.__wrapped__(world))
+    note = world.crm.entry("note", "Welcome", only=(name, "dana"))
+    world.push.everything()
+    world.answers.finds(name, note)
+    steps = back.goes_and_comes_back(world, name, "switched off")
+    next(steps)
+    world.answers.people[name] = next(steps)
+    world.answers.finds_nothing(name, note, back.EVERY_WAY)
+    standin.leak = {way}
+    with pytest.raises(AssertionError, match="LEAK"):
+        world.answers.finds_nothing(name, note, back.EVERY_WAY)
+
+
 def test_a_hidden_name_in_the_search_by_name_is_noticed(world: World, standin: Standin) -> None:
     import test_live_21_names as by_name
     standin.leak = {"names"}
