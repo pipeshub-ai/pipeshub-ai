@@ -98,10 +98,11 @@ _TABLES = ("ingest_waiting", "ingest_uploads", "ingest_sessions", "ingest_detail
 # what names a row within one org
 _KEYS = {"ingest_waiting": ("entry_id", "address"), "ingest_uploads": ("upload_id",), "ingest_sessions": ("connector_id", "session_id"),
          "ingest_details": ("id",), "ingest_ledger": ("id",)}
-# A page of rows to delete. What it reads may not depend on the table's statistics, which may know nothing of the org or of the
-# source: so the page is a walk, in order, of the index that starts with what the statement filters on, its keys are read into
-# arrays, and the delete seeks them. "key IN (SELECT ... LIMIT)" is a join instead, which the planner may run as one scan of the
-# org's rows for each key.
+# A page of rows to delete. The table's statistics may know nothing of the org or of the source, and what a page reads should not
+# depend on them: the page is a walk in key order (for a source, of the index that starts with what the statement filters on),
+# its keys are read into arrays, and the delete seeks them. "key IN (SELECT ... LIMIT)" is a join instead, which the planner
+# may run as one scan of the org's rows for each key. For a source the page then stays bounded. For an org erase it is the rows
+# that stay bounded: with such statistics PostgreSQL may still walk all of the org's entries of an index to find them.
 
 
 def _a_page(name: str, table: str, key: tuple[str, ...], outer: str, where: str, order: str) -> str:
