@@ -2012,6 +2012,23 @@ export const viewerAccess = (
   };
 };
 
+/** `view`, a session's fields for `userId`, with the title that person is shown for `conversation`. */
+export const withDisplayTitle = <T extends object>(
+  view: T,
+  conversation: object,
+  userId: string,
+): T =>
+  'title' in view
+    ? {
+        ...view,
+        title: conversationExtensions().views.displayTitle(
+          view.title as string | undefined,
+          conversation,
+          userId,
+        ),
+      }
+    : view;
+
 /** With `access` the role comes from the guard's policy, so a write recipient or team member is not reported as `read`. */
 export const addComputedFields = <
   T extends {
@@ -2033,14 +2050,7 @@ export const addComputedFields = <
     userId,
   );
   return {
-    ...cleaned,
-    ...('title' in cleaned && {
-      title: conversationExtensions().views.displayTitle(
-        cleaned.title as string | undefined,
-        conversation,
-        userId,
-      ),
-    }),
+    ...withDisplayTitle(cleaned, conversation, userId),
     ...viewerAccess(conversation, userId),
     ...(access && { accessLevel: access.accessLevel, access }),
   };

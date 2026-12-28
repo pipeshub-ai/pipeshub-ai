@@ -21,6 +21,7 @@ import {
   addMessageToAgentConversation,
   archiveAgentConversation,
   archiveConversation,
+  deleteAgentConversationByIdWith,
   getAllAgentConversations,
   getAllConversations,
   listAllArchivesAgentConversation,
@@ -33,9 +34,14 @@ import {
   regenerateAgentAnswers,
   regenerateAnswers,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { getProjectConversations } from '../../../src/modules/projects/controller/project.controller';
+import { ProjectService } from '../../../src/modules/projects/services/project.service';
+import * as conversationArtifacts from '../../../src/modules/artifacts/services/conversation-artifacts.service';
 import { senderHistoryCheck } from '../../../src/modules/enterprise_search/utils/own-answers';
 import { withUnnamedWords } from '../../../src/modules/agent-harness/domain/sources-given';
+import { UNTITLED_CHAT } from '../../../src/libs/utils/quoted-selection';
 import { formatUntrustedThreadContextQuery } from '../../../src/integrations/slack-bot/src/helpers';
+import { DefaultConversationGuards } from '../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
 import { threadTurn } from '../../../src/modules/enterprise_search/services/conversation/http/thread-turn';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
@@ -1505,7 +1511,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           });
 
       for (const [form, content] of [['others write in', asked], ['its person is alone in', alone]] as const)
-        for (const kind of ['chat', 'agent'] as const)
+        for (const kind of ['chat', 'agent'] as const) {
           it(`stored by an earlier release, of a thread ${form}, ${kind === 'agent' ? "an agent's chat" : 'a plain chat'}, and someone else's since: the frames of their own turn hold nothing of the thread`, async () => {
             const org = fx.newId(), ann = fx.newId(), bob = fx.newId(), cem = fx.newId();
             const chat = await storedBefore(org, ann, bob, content, kind);
@@ -1517,7 +1523,32 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
               expect(out).to.not.match(/threadonly|SLACK THREAD|Slack thread context/);
               for (const name of ['threaded', 'following']) expect(out).to.not.include(`${name} answered`);
             }
+            if (kind === 'chat') return;
+            const remove = (req: never, res: never, next: never) => {
+              sinon.stub(conversationArtifacts, 'deleteConversationArtifacts').resolves();
+              return behindGuard(realGuards(), 'delete', deleteAgentConversationByIdWith(appConfig) as never, 'agent')(req, res, next);
+            };
+            const { conversation } = await handled(org, cem, remove, { params: paramsOf(chat) });
+            expect(conversation).to.include({ title: UNTITLED_CHAT, _id: chat.chatId });
+            expect(JSON.stringify(conversation)).to.not.match(/threadonly|SLACK THREAD|Slack thread context/);
           });
+
+          // The project's list holds plain chats only.
+          if (kind === 'chat') it(`stored by an earlier release, of a thread ${form}: its project's list names it for nobody by the thread's words`, async () => {
+            const org = fx.newId(), ann = fx.newId(), bob = fx.newId(), eve = fx.newId(), projectId = fx.newId();
+            const chat = await storedBefore(org, ann, bob, content, kind);
+            await inOrg(org, () => repo.setProjectLink({ kind }, chat.chatId, { projectId, projectVisibility: 'project' }), ann);
+            for (const user of [ann, bob, eve]) {
+              const list = async (req: never, res: never, next: never) => {
+                sinon.stub(ProjectService, 'assertAccess').resolves({ _id: projectId } as never);
+                await behind(new DefaultConversationGuards({ projects: { accessibleProjectIds: async () => [projectId] } } as never).listScope('chat', { archived: 'exclude' }), getProjectConversations(appConfig) as never)(req, res, next);
+              };
+              const { conversations } = await handled(org, user, list, { params: { projectId }, query: { page: 1, limit: 20 } });
+              expect(conversations.map((row: { _id: unknown; title: string }) => [String(row._id), row.title])).to.deep.equal([[chat.chatId, UNTITLED_CHAT]]);
+              expect(JSON.stringify(conversations)).to.not.match(/threadonly|SLACK THREAD|Slack thread context/);
+            }
+          });
+        }
     });
 
     it('a copy of a copy from before rows kept a note is read as that one is', async () => {
