@@ -281,15 +281,26 @@ def test_a_marked_route_counts_as_unmarked_while_custom_sources_are_off() -> Non
     assert _status(client, "POST", "/push/s1", push_token()) == 401
 
 
-def test_a_flag_that_cannot_be_read_leaves_the_route_unmarked() -> None:
+@pytest.mark.parametrize("failure", [ConnectionError, RuntimeError], ids=["unreachable", "other"])
+@pytest.mark.parametrize("per_route", [False, True], ids=["middleware", "dependency"])
+def test_a_flag_that_cannot_be_read_is_a_503_to_send_again_and_never_a_401(
+    failure: type[Exception], per_route: bool,
+) -> None:
+    """A 401 would tell a source that its credential is dead."""
     class Unreadable(_Config):
         async def get_config(self, key: str, *args: object, **kwargs: object) -> object:
             if key == PLATFORM_SETTINGS_KEY:
-                raise RuntimeError("store unreachable")
+                raise failure("the store gave no answer")
             return await super().get_config(key, *args, **kwargs)
 
-    client = TestClient(_marked_app(Unreadable(), per_route=False))
-    assert _status(client, "POST", "/push/s1", push_token()) == 401
+    client = TestClient(_marked_app(Unreadable(), per_route=per_route), raise_server_exceptions=False)
+    answer = client.post("/push/s1", headers={"Authorization": f"Bearer {push_token()}"})
+
+    assert answer.status_code == 503, answer.text
+    assert answer.headers["Retry-After"] == "1"
+    assert answer.json()["detail"]["reasonCode"] == "server_busy"
+    # A route that takes no push token does not ask, and refuses the token as before.
+    assert _status(client, "POST", "/other", push_token(*EVERY_OTHER_SCOPE)) == 401
 
 
 async def test_the_shared_token_check_refuses_it_by_default() -> None:

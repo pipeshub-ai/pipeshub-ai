@@ -1,6 +1,9 @@
 import type { RequestHandler } from 'express';
 import { configuredStores } from '../../libs/config/store-record';
-import { ConflictError } from '../../libs/errors/http.errors';
+import {
+  ConflictError,
+  ServiceUnavailableError,
+} from '../../libs/errors/http.errors';
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { Logger } from '../../libs/services/logger.service';
 import { loadConfigurationManagerConfig } from '../configuration_manager/config/config';
@@ -56,20 +59,30 @@ export function setCustomSourcesSettingsSource(
   resolveSource = fn;
 }
 
-/** The ENABLE_CUSTOM_SOURCES flag. Ask it once the caller's token is verified. Off unless it can be read as on, and wherever custom sources are not offered. */
+/** Never "off": a source told its token cannot push would give its credential up. */
+const unreadable = (): ServiceUnavailableError =>
+  new ServiceUnavailableError(
+    'The server cannot read its settings just now. Send this again shortly.',
+    { reasonCode: 'server_busy', retryAfter: '1' },
+  );
+
+/**
+ * The ENABLE_CUSTOM_SOURCES flag. Ask it once the caller's token is verified. Off unless it reads as on, and wherever
+ * custom sources are not offered; where it cannot be read, the call is refused as one to send again (503).
+ */
 export async function isCustomSourcesEnabled(): Promise<boolean> {
   if (!customSourcesOffered()) return false;
   try {
     const source = resolveSource();
-    if (!source) return false;
+    if (!source) throw new Error('No settings store can be read yet');
     const { featureFlags } = await getPlatformSettingsFromStore(
       await source.store(),
     );
     return featureFlags.ENABLE_CUSTOM_SOURCES === true;
   } catch (error) {
-    logger.warn('Could not read the custom sources flag; leaving it off', {
+    logger.warn('Could not read the custom sources flag', {
       error: error instanceof Error ? error.message : String(error),
     });
-    return false;
+    throw unreadable();
   }
 }

@@ -46,6 +46,18 @@ describe('the custom sources flag', () => {
     expect(await isCustomSourcesEnabled()).to.equal(false);
   });
 
+  it('cannot be read as off where the store gives no answer: the call is to be sent again', async () => {
+    store.get = async () => {
+      throw new Error('Command timed out');
+    };
+    const error = await isCustomSourcesEnabled().then(
+      () => undefined,
+      (e: unknown) => e as { statusCode?: number; metadata?: Record<string, unknown> },
+    );
+    expect(error?.statusCode).to.equal(503);
+    expect(error?.metadata).to.include({ reasonCode: 'server_busy', retryAfter: '1' });
+  });
+
   it('reads a stored choice', async () => {
     store.value = `encrypted:${JSON.stringify({ featureFlags: { ENABLE_CUSTOM_SOURCES: true } })}`;
     expect(await isCustomSourcesEnabled()).to.equal(true);

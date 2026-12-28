@@ -522,13 +522,19 @@ async def is_kb_push_enabled(config_service: ConfigurationService | None = None)
     )
 
 
-async def is_custom_sources_enabled(config_service: ConfigurationService | None = None) -> bool:
+async def is_custom_sources_enabled(
+    config_service: ConfigurationService | None = None, *, on_unreadable: OnUnreadable = "safe",
+) -> bool:
     """Whether custom sources accept pushed content. Defaults to DISABLED, and stays so on a graph store they are not
-    offered on, whatever is stored."""
+    offered on, whatever is stored. ``on_unreadable="raise"``: any failure to read raises, so a gate can say "send it
+    again" instead of "off"."""
     if config_service is None or not custom_source_stores.offered_here():
         return False
+    if on_unreadable == "raise" and config_service is not None:
+        # Read raising first: the flag reader answers some failures with "off". What it reads next is the cached copy.
+        await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=True, raise_on_error=True)
     return await read_platform_feature_flag(
-        CONFIG.ENABLE_CUSTOM_SOURCES, config_service, use_cache=True,
+        CONFIG.ENABLE_CUSTOM_SOURCES, config_service, use_cache=True, on_unreadable=on_unreadable,
     )
 
 
