@@ -5,7 +5,8 @@ carries that run's label (``provenance.py``); every agent-facing read of its con
 stages for code, ``load_skill_resource``, the start hooks' preload) appends ``{"skill", "label"}`` to the request's
 ``tool_state``, which the citation journal records with the call (``skillLabels``) and the run's own-work label joins
 (FOLLOWUPS1-1). A skill a person put in the catalog notes nothing. When the run's journal cannot record the label (an
-older Node), such a skill is not handed over at all.
+older Node), such a skill is not handed over at all. A source deleted since is noted as "not known", not by its id: the
+answer would lose its text with it.
 """
 
 from __future__ import annotations
@@ -27,7 +28,13 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.modules.providers.skills.base import Skill
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-__all__ = ["SKILL_LABELS_STATE", "LabelledSkillManager", "ReadableFilesSkillManager", "RequestSkillManager"]
+__all__ = [
+    "SKILL_LABELS_STATE",
+    "LabelledSkillManager",
+    "ReadableFilesSkillManager",
+    "RequestSkillManager",
+    "label_of_held_sources",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -36,17 +43,48 @@ logger = logging.getLogger(__name__)
 SKILL_LABELS_STATE = "skill_labels"
 
 
+async def _held(graph: IGraphDBProvider, ids: set[str]) -> set[str]:
+    """Those of ``ids`` the graph still holds. A skill outlives the records it was written from: an answer that named a
+    deleted one would lose its text with it. None when the graph can't say."""
+    from app.modules.indexing.conversation_redaction import (
+        container_ids,
+        gone_record_ids,
+    )
+
+    try:
+        missing = await gone_record_ids(graph, ids)
+        return ids - (set(missing) - await container_ids(graph, missing))
+    except Exception as exc:
+        log_failure(logger, "skills.sources_not_checked", exc, include_error_text=False)
+        return set()
+
+
+async def label_of_held_sources(graph: IGraphDBProvider, label: dict[str, Any]) -> dict[str, Any]:
+    """``label`` (as ``content_label`` gives it) with only the sources the graph still holds, "not known" when one of
+    them is gone. A live item is no record of the graph: it stays."""
+    from app.models.citation_source import LIVE_SOURCE_KIND
+
+    ids = {s["recordId"] for s in label["sources"] if s["kind"] != LIVE_SOURCE_KIND}
+    gone = ids - await _held(graph, ids)
+    if not gone:
+        return label
+    return {**label, "complete": False, "sources": [s for s in label["sources"] if s.get("recordId") not in gone]}
+
+
 class LabelledSkillManager:
-    def __init__(self, manager: Any, state: MutableMapping[str, Any]) -> None:  # noqa: ANN401 - a SkillManager or its wrapper
+    def __init__(self, manager: Any, state: MutableMapping[str, Any], graph: IGraphDBProvider) -> None:  # noqa: ANN401 - a SkillManager or its wrapper
         self._manager = manager
         self._state = state
+        self._graph = graph
 
     def __getattr__(self, item: str) -> Any:  # noqa: ANN401 - transparent delegation
         return getattr(self._manager, item)
 
     async def _note(self, skill: Skill) -> None:
+        from app.modules.agents.privacy.ledger import note_untagged
+
         label = content_label(skill.metadata)
-        if is_source_free(label):
+        if label is None or is_source_free(label):
             return
         noted = self._state.get(SKILL_LABELS_STATE)
         if not isinstance(noted, list):
@@ -54,6 +92,9 @@ class LabelledSkillManager:
                 f"Skill {skill.name!r} was written by an agent from a conversation and can't be used until "
                 "this deployment's server is upgraded"
             )
+        label = await label_of_held_sources(self._graph, label)
+        if not label["complete"]:
+            note_untagged("skill_sources")
         entry = {"skill": skill.name, "label": label}
         # One load reads a skill more than once (its body, then the bundle it stages): the label once is enough.
         if entry not in noted:
@@ -85,8 +126,7 @@ class RequestSkillManager(LabelledSkillManager):
     from joins the request's own reads, so the answer names it (``sourcesRead``)."""
 
     def __init__(self, manager: Any, state: MutableMapping[str, Any], graph: IGraphDBProvider) -> None:  # noqa: ANN401 - a SkillManager or its wrapper
-        super().__init__(manager, state)
-        self._graph = graph
+        super().__init__(manager, state, graph)
         self._named: list[dict[str, Any] | None] = []
 
     async def _note(self, skill: Skill) -> None:
@@ -105,28 +145,13 @@ class RequestSkillManager(LabelledSkillManager):
         state = cast("dict[str, Any]", self._state)
         label = label_from_wire(wire)
         records = {s.record_id for s in label.sources if s.record_id and s.kind != LIVE_SOURCE_KIND} if label else set()
-        held = await self._held(records)
+        held = await _held(self._graph, records)
         if held:
             note_named(state, records=sorted(held))
         if label is None or not label.complete or unnamed_reads(wire) or len(held) < len(label.sources):
             note_unnamed(state)
             note_untagged("skill_sources")
         self._named.append(wire)
-
-    async def _held(self, ids: set[str]) -> set[str]:
-        """Those of ``ids`` the graph still holds. A skill outlives the records it was written from: an answer that
-        named a deleted one would lose its text with it. None when the graph can't say."""
-        from app.modules.indexing.conversation_redaction import (
-            container_ids,
-            gone_record_ids,
-        )
-
-        try:
-            missing = await gone_record_ids(self._graph, ids)
-            return ids - (set(missing) - await container_ids(self._graph, missing))
-        except Exception as exc:
-            log_failure(logger, "skills.sources_not_checked", exc, include_error_text=False)
-            return set()
 
 
 class ReadableFilesSkillManager:

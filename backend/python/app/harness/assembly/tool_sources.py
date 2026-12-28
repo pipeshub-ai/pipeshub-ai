@@ -452,7 +452,7 @@ class SkillsSource:
             )
             manager = PinnedSkillManager(manager, pins, run.skill_digests)
             await manager.prime()
-        manager = LabelledSkillManager(manager, env.context.tool_state)
+        manager = LabelledSkillManager(manager, env.context.tool_state, env.context.graph_provider)
         self._manager, self._skills, self._digests = manager, run.skills, run.skill_digests
         before = set(registry.names())
         # SandboxSource loads first (default_sources): without run_code the skill tools say plainly that bundled
