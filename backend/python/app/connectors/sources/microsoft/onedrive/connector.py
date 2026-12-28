@@ -603,6 +603,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         self._drives_read: dict[str, str] = {}  # drive id -> owner's user id, for the drives synced in this run
         self._full_sync_incomplete = False
         self._changes_passed_over = 0  # by this run
+        self._records_passed_over: set[tuple[str | None, str]] = set()  # (drive id, item id) of those with a record
         self._unsynced_drive_owners: set[str] = set()  # source user ids whose drive this run skipped or failed
         # Source user ids of the active users this run synced drives for; None until the run reads them.
         self._drive_owners_in_scope: set[str] | None = None
@@ -1347,7 +1348,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
     async def _save_new_records(self, records: list[tuple[FileRecord, list[Permission]]], *, hold_page_on_failure: bool) -> None:
         """Save a batch of a delta page. With ``hold_page_on_failure`` a batch that fails raises DrivePageIncompleteError, so
         the page is read again; without, its files are saved one by one and only those that still fail are left out. A store
-        that does not answer holds the page however often it was tried: that is no fault of a file."""
+        that does not answer, or times out on every one of several files, holds the page however often it was tried: that
+        is no fault of a file."""
         try:
             await self._save_and_count_refused(records)
             return
@@ -1355,14 +1357,20 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             if hold_page_on_failure:
                 raise DrivePageIncompleteError("new items could not be saved just now") from e
             self.logger.warning("OneDrive items could not be saved together; saving them one by one: %s", failure_reason(e))
+        failed: list[tuple[Record, Exception]] = []
         for record, permissions in records:
             try:
                 await self._save_and_count_refused([(record, permissions)])
             except Exception as e:
                 if classify_error(e) == "unavailable":
                     raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
-                log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
-                self._pass_over_record(record)
+                failed.append((record, e))
+        # One file that always times out must not hold its drive for good; the store is at fault when none gets through.
+        if len(failed) == len(records) > 1 and all(retry_later(e) for _, e in failed):
+            raise DrivePageIncompleteError("new items could not be saved: the store times out") from failed[0][1]
+        for record, e in failed:
+            log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
+            self._pass_over_record(record)
 
     async def _save_and_count_refused(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
         """Save new files. One the schema refuses is left out without an error, so it is passed over here."""
@@ -1372,8 +1380,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 self._pass_over_record(record)
 
     def _pass_over_record(self, record: Record | None) -> None:
-        self._pass_over_change()
+        # The same run can read a drive twice (a change of how its access is stored): one file counts once.
+        item = (record.external_record_group_id, record.external_record_id) if record is not None else None
+        if item is None or item not in self._records_passed_over:
+            self._pass_over_change()
         if record is not None:
+            self._records_passed_over.add(item)
             self._queue_unknown_inheritance(record.external_record_group_id, record.external_record_id)
             if record.id:
                 self._keep_stored_record(record.id)
@@ -2359,6 +2371,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self.onedrive_users_synced = 0
             self._full_sync_incomplete = False
             self._changes_passed_over = 0
+            self._records_passed_over = set()
             self._reset_permission_scopes()
 
             self.sync_filters, self.indexing_filters = await load_connector_filters(

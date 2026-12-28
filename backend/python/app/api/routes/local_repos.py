@@ -43,7 +43,12 @@ from app.connectors.core.constants import ConnectorRequestKeys as K
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.modules.code_graph.enabled import CODE_GRAPH_ENABLED
 from app.services.graph_db.conditions import NOT_TRUE, Cond
-from app.connectors.core.sync.sync_dispatcher import SyncSpec, get_dispatcher, submit_or_owe
+from app.connectors.core.sync.sync_dispatcher import (
+    SubmitResult,
+    SyncSpec,
+    get_dispatcher,
+    submit_or_owe,
+)
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.connector import (
@@ -336,11 +341,13 @@ async def _kick_org(org_id: str, graph: Any, repo: store.Repo, connector_id: str
     if dispatcher is None:
         return  # a status poll starts it once there is one
     try:
-        await submit_or_owe(dispatcher, graph, SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
+        result = await submit_or_owe(dispatcher, graph, SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
     except Exception as exc:
         # The files are published, so the push is not reported as failed. Without a stamp the next status poll starts the sync.
         log_failure(logger, "local_repo.kick_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
         return
+    if result is SubmitResult.FAILED:
+        return  # not queued (the dispatcher logged why): unstamped, for the next status poll to start it
     # The sync is started whatever happens to the stamp, which only spaces out the status poll's restarts: a stamp that fails costs at most an
     # early restart, and must not report the started sync as refused.
     try:

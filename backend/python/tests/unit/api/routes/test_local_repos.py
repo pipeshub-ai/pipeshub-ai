@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
+import logging
 import os
 import shutil
 import sqlite3
@@ -26,6 +27,7 @@ from app.connectors.core.sync.sync_dispatcher import SubmitResult
 from app.connectors.sources.local_repo import store
 from app.core.org_context import OrgContext, set_request_context
 from app.services.graph_db.conditions import NOT_TRUE, Cond
+from tests.support.log_capture import failure_line
 
 KEY = "repo-key-0001"
 
@@ -2098,11 +2100,22 @@ def test_a_push_during_a_sync_is_accepted_when_the_follow_up_cannot_be_noted(wor
         raise ConnectionRefusedError("the store is down")
 
     monkeypatch.setattr(local_repos, "submit_or_owe", no_graph)
-    with caplog.at_level("WARNING", logger=local_repos.logger.name):
-        r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
     assert r.status_code == 202, r.text
-    assert any(r.getMessage() == "local_repo.kick_failed" for r in caplog.records)
     assert not repo.meta()["kickedAt"]  # so the next status poll starts it
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=local_repos.logger.name):
+        asyncio.run(local_repos._kick_org("org1", world.graph, repo, "c1"))
+    failure_line(caplog.records, "local_repo.kick_failed", "unavailable", logging.WARNING, "the store is down")
+
+
+def test_a_kick_that_was_not_queued_is_not_stamped(world, monkeypatch):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.update_meta(kickedAt=0)
+    monkeypatch.setattr(local_repos, "submit_or_owe", AsyncMock(return_value=SubmitResult.FAILED))
+    asyncio.run(local_repos._kick_org("org1", world.graph, repo, "c1"))
+    assert not repo.meta()["kickedAt"]
 
 
 def test_a_repository_whose_registration_is_gone_is_not_the_one_its_database_names(world):

@@ -867,8 +867,9 @@ class TestDriveDeltaSync:
         await connector.run_sync()
         assert "f-bad" in db.records
 
+    @pytest.mark.parametrize("failure", [ConnectionRefusedError("the store is down"), TimeoutError("the store is slow")], ids=type)
     async def test_new_files_are_not_passed_over_while_the_store_does_not_answer(
-        self, cloud, tenant, db, checkpoints, monkeypatch
+        self, cloud, tenant, db, checkpoints, monkeypatch, failure
     ) -> None:
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
         feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
@@ -877,7 +878,7 @@ class TestDriveDeltaSync:
         await connector.run_sync()
 
         async def no_answer(records, **kwargs) -> None:
-            raise ConnectionRefusedError("the store is down")
+            raise failure
 
         with monkeypatch.context() as down:
             down.setattr(connector.data_entities_processor, "on_new_records", no_answer)
@@ -906,6 +907,9 @@ class TestDriveDeltaSync:
         await connector.run_sync()
 
         assert sorted(db.records) == ["f1"] and unread_parts() == 1
+        connector._pass_over_record(SimpleNamespace(external_record_group_id="d", external_record_id="x", id=None))
+        connector._pass_over_record(SimpleNamespace(external_record_group_id="d", external_record_id="x", id=None))
+        assert unread_parts() == 2, "a file met twice in one run counts once"
 
     async def test_a_later_page_that_keeps_failing_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
         """Each run goes on at the page that failed: from the delta link, the pages before it would start its count again."""
