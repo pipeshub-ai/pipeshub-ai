@@ -1180,3 +1180,11 @@ describe('LocalStorageAdapter.writeUpload', () => {
     expect(left()).to.deep.equal([])
   })
 })
+
+describe('fitsType and a name every object has', () => {
+  it('judges such a file by its media type alone', () => {
+    for (const name of ['constructor', '__proto__', 'valueof', 'tostring']) {
+      expect(fitsType(name, 'text/plain', Buffer.from([0, 1])), name).to.equal(false)
+    }
+  })
+})
