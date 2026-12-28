@@ -410,6 +410,46 @@ class TestWhenTheContainerSearchStands:
             assert len(_vrids(page)) == (fails == "finds_less")
             assert page["status"] == (mod.Status.SUCCESS if fails == "finds_less" else mod.Status.EMPTY_RESPONSE).value
 
+    async def test_a_page_larger_than_the_fetch_cap_is_filled_past_files_being_indexed(self) -> None:
+        corpus = _corpus(6, records=1500)
+        limit = mod._OVERFETCH_ABSOLUTE_CAP + 100
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))
+        waiting = frozenset(first[:120])
+        indexed = set(corpus.vrids) - waiting
+
+        _, page, store = await _both(corpus, _Access(indexed, set(indexed), unindexed=waiting), limit)
+
+        assert True not in store.used_record_ids()
+        assert min(r.limit for r in store.requests) >= limit
+        assert len(_shown(page)) == limit
+
+    @pytest.mark.parametrize("case", ["further_search_served", "first_page_kept", "nothing_being_indexed"])
+    async def test_only_the_page_that_is_served_is_compared_and_once(self, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+        corpus = _corpus(6, records=400)
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))[:60]
+        waiting = frozenset(() if case == "nothing_being_indexed" else first[3:])
+        indexed = set(corpus.vrids) - waiting
+        store = _FakeStore(list(corpus.points))
+        monkeypatch.setattr(store, "supports_scope_filter", True, raising=False)
+        service = _service(store, _graph(_Access(indexed, set(indexed), unindexed=waiting)))
+        service._shadow, service._planner, compared = object(), None, MagicMock()
+        monkeypatch.setattr(service, "_submit_shadow", compared)
+        if case == "first_page_kept":
+            query = store.query_nearest_points
+
+            async def finds_less(collection_name: str, requests: list[HybridSearchRequest]) -> list[list[SearchResult]]:
+                found = await query(collection_name, requests)
+                return [b[:1] for b in found] if any(r.filter.must_not for r in requests) else found
+
+            monkeypatch.setattr(store, "query_nearest_points", finds_less)
+
+        page = await _search(service, 10)
+
+        compared.assert_called_once()
+        compared_filter, accessible = compared.call_args.args[1], compared.call_args.args[-1]
+        assert bool(compared_filter.must_not) == (case == "further_search_served")
+        assert _vrids(page) and _vrids(page) <= set(accessible)
+
     async def test_a_narrow_user_is_moved_though_files_are_being_indexed(self) -> None:
         corpus = _corpus(4, records=400)
         readable, waiting = set(corpus.vrids[:20]), frozenset(corpus.vrids[20:40])

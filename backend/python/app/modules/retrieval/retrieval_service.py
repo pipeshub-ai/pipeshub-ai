@@ -571,6 +571,8 @@ class _QueryPlan:
     # the page because the access check denied too much of it: the caller
     # searches again with the record-id filter.
     narrow_shortfall: bool = False
+    # Hands the kept attempt to the shadow comparison: the outermost `_search_and_adjudicate` calls it, once, for the page it returns.
+    compare_kept: Callable[[], None] | None = None
     # A provider answered some search of this request with less than its full search (``SearchResult.degraded``), and the reasons it gave.
     degraded: bool = False
     degraded_reasons: set[str] = field(default_factory=set)
@@ -3841,9 +3843,10 @@ class RetrievalService:
         """
         plan = plan if plan is not None else _QueryPlan()
         plan.narrow_shortfall = False
+        plan.compare_kept = None
         fetch_limit = limit if plan.scope_filter is not None and plan.served_exact else self._overfetch_limit(limit, containers)
         if searches_without_unindexed:
-            fetch_limit = min(_OVERFETCH_ABSOLUTE_CAP, fetch_limit * _OVERFETCH_MAX_MULTIPLIER_INT ** searches_without_unindexed)
+            fetch_limit = max(fetch_limit, min(_OVERFETCH_ABSOLUTE_CAP, fetch_limit * _OVERFETCH_MAX_MULTIPLIER_INT ** searches_without_unindexed))
         # `limit` is per query — `_run_searches` issues one request per expanded
         # query and concatenates the deduped batches — so every comparison below
         # is against the whole fan-out, not one query's share.
@@ -3999,6 +4002,8 @@ class RetrievalService:
                         log_failure(self.logger, "container_search.retry_without_unindexed_failed", exc, include_error_text=False)
                         break
                     if not surviving or len(without[0]) >= len(page_of(search_results, accessible)):
+                        if plan.compare_kept is not None and not searches_without_unindexed:
+                            plan.compare_kept()
                         return without
                     break  # it found less, or the graph went down in between: what the first search admitted stands
 
@@ -4021,8 +4026,13 @@ class RetrievalService:
 
         plan.failed_collections = best_failed
         plan.degraded, plan.degraded_reasons = best_partial
+        plan.compare_kept = None
         if compare and best_shadow is not None and self._shadow is not None and plan.dense is not None and self.vector_db_service.supports_scope_filter:
-            self._submit_shadow(queries, filter, best_shadow[0], org_id, user_id, user_key, scope_connector_ids, scopes, plan, best_shadow[1], best_shadow[2])
+            plan.compare_kept = functools.partial(
+                self._submit_shadow, queries, filter, best_shadow[0], org_id, user_id, user_key, scope_connector_ids, scopes, plan, *best_shadow[1:],
+            )
+            if not searches_without_unindexed:
+                plan.compare_kept()
         # Over-fetching is a means, not a promise: drop the headroom this path
         # added, best-scoring first, or by record under the record cut.
         # `budget` is the record-id path's *ceiling*, not its typical output —
