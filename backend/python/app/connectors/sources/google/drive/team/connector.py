@@ -2166,6 +2166,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if (failed := _failed_items.get()) is not None:
                     failed.add(file_id)
                 continue
+            except Exception:
+                if refused is not None:
+                    refused.clear(file_id)  # a timeout, say: no refusal either
+                raise
             if refused is not None:
                 refused.clear(file_id)
             if metadata.get("trashed"):
@@ -2186,9 +2190,20 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """``_fetch_failed_items`` for a feed, whose checkpoint counts the refusals."""
         self._read_again.update(ids)
         refused = FolderFailureRuns(sync_point.get(REFUSED_READS))
-        found = await self._fetch_failed_items(ids, source, refused)
-        if refused.changed:
-            await self.drive_delta_sync_point.update_sync_point(key, {REFUSED_READS: refused.to_stored()})
+
+        async def save() -> None:
+            if refused.changed:
+                await self.drive_delta_sync_point.update_sync_point(key, {REFUSED_READS: refused.to_stored()})
+
+        try:
+            found = await self._fetch_failed_items(ids, source, refused)
+        except Exception:
+            try:
+                await save()
+            except Exception as e:  # the failure that stopped the reads is the one to report
+                self.logger.warning(f"The count of refused items could not be saved: {error_text(e)}")
+            raise
+        await save()
         return found
 
     def _wait_in_trash(self, file_id: str, unread: str, *, in_drive: bool) -> None:

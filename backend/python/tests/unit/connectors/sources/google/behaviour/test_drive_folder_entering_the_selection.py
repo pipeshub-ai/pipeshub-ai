@@ -8,6 +8,7 @@ import copy
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from google_behaviour_fakes import google_error
 from test_drive_individual_sync_behaviour import Harness as PersonalDrive
 from test_drive_workspace_sync_behaviour import Workspace, no_pacing_delays  # noqa: F401
 
@@ -221,6 +222,42 @@ async def test_refusals_with_other_failures_between_them_are_not_in_a_row(
     drive.http.clear_faults()
     await drive.harness.sync()
     assert drive.stored("f") == [True] and not drive.harness.incomplete
+
+
+@pytest.mark.parametrize("between", ["nothing", "a timeout", "read, but not written"])
+async def test_only_five_refusals_in_a_row_end_the_waiting(selection: Callable[..., Selection], between: str) -> None:
+    drive = selection("f", "g")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    answer = {"now": "refused"}
+
+    def read(request: ApiRequest) -> object:
+        if answer["now"] == "no answer":
+            raise TimeoutError("timed out")
+        if answer["now"] == "refused":
+            return google_error(403, "insufficientFilePermissions")
+        return drive.world._files_get(request)
+
+    async def run(now: str) -> None:
+        answer["now"] = now
+        drive.harness.connector = None      # as after a restart: only what was saved counts
+        with contextlib.suppress(Exception):
+            await drive.harness.sync()
+
+    drive.http.route("GET", "/drive/v3/files/f", read)
+    for _ in range(5):      # the first one finds it, the next four are counted
+        await run("refused")
+    if between == "a timeout":
+        await run("no answer")
+    elif between == "read, but not written":
+        drive.harness.records.fail_writes_for.add("f")
+        await run("read")
+        drive.harness.records.fail_writes_for.clear()
+    await run("refused")
+    assert drive.stored("f") == [False]
+    await run("read")
+    await run("read")
+    assert drive.stored("f") == [between != "nothing"]
 
 
 @pytest.mark.parametrize("selection", [h for h in HOMES if h != "Workspace, My Drive"], indirect=True)

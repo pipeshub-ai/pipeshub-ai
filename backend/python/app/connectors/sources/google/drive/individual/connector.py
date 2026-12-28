@@ -967,7 +967,6 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 continue
             if item:
                 files.append(item)
-        await self._consume_files(files, user_id, user_email, drive_id)
         for entry in waiting[:MAX_CHILDREN_READ_AGAIN]:
             if entry not in self._refused_children:  # read, or failed otherwise: the refusals are not in a row
                 refused.clear(entry)
@@ -980,6 +979,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 )
         if refused.changed:
             await self.drive_delta_sync_point.update_sync_point(sync_key, {REFUSED_READS: refused.to_stored()})
+        await self._consume_files(files, user_id, user_email, drive_id)
         # Those still unread wait behind the ones no run has asked for yet.
         await self._write_unread_children(key, [*waiting[MAX_CHILDREN_READ_AGAIN:], *sorted(self._unread_children)])
 
