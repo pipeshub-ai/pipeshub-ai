@@ -6927,7 +6927,7 @@ class TestReindexSuppressesGoneRecords:
         same = _make_webpage_record(external_record_id="same")
         updated = _make_webpage_record(external_record_id="stale", external_revision_id="new")
 
-        async def check(record):
+        async def check(record, *_):
             if record.external_record_id == "gone":
                 return RECORD_GONE
             if record.external_record_id == "stale":
