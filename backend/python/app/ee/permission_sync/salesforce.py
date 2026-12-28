@@ -315,6 +315,7 @@ class SalesforcePermissionsMixin:
             if not sf_users:
                 self.logger.warning("Salesforce frozen users unreadable; record permissions are synced once they are read")
                 return
+            self.kept_unread_access = True      # one of them may be frozen since
         else:
             sf_users = [u for u in sf_users if u.get("Id") not in frozen]
 
@@ -536,6 +537,9 @@ class SalesforcePermissionsMixin:
                 self.data_entities_processor.note_records_grants_read(
                     self.connector_id, [node_id for node_id, collection in delete_targets
                                         if collection == CollectionNames.RECORDS.value])
+                for group_id in ext_id_to_rg_id.values():      # handed to the processor without their grants (_sync_accounts)
+                    self.data_entities_processor._note_access_read(
+                        self.connector_id, CollectionNames.RECORD_GROUPS.value, group_id)
         finally:
             # Even when the write raised: on Neo4j without explicit transactions each
             # delete commits on its own, and a rerun finds nothing left to delete.

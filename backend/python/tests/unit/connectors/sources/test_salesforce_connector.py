@@ -3957,6 +3957,42 @@ class TestSyncPermissionsEdges:
         mock_tx.batch_create_edges.assert_awaited()
 
 
+class TestSyncPermissionsEdgesConfirmsWhatItWrote:
+    """Accounts are handed to the processor without their grants; this step reads and writes them. A licence limit goes
+    only when the whole access of every account was read in the same full sync (``access_kept_unread``)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answered", [True, False])
+    async def test_accounts_are_confirmed_when_everybodys_access_was_read(self, answered: bool) -> None:
+        connector = _make_connector()
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        dep = connector.data_entities_processor
+        mock_tx = dep.data_store_provider.transaction.return_value
+        mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
+            [{"externalRecordId": "opp-1", "id": "deal-1", "connectorId": "conn-sf-1"}],
+            [{"externalGroupId": "acc-1", "id": "account-1", "connectorId": "conn-sf-1"},
+             {"externalGroupId": "acc-9", "id": "account-9", "connectorId": "another"}],
+            [{"email": "alice@example.com", "id": "user-1", "orgId": "org-sf-1"}],
+        ])
+        mock_tx.delete_edges_to = AsyncMock(return_value=1)
+        mock_tx.batch_create_edges = AsyncMock()
+        connector._sync_product_readers = AsyncMock()
+
+        async def read(*, user: dict, incomplete: set, **_: object) -> list[tuple[str, str, str, bool]]:
+            if not answered:
+                incomplete.add(user["Email"])
+            return [("alice@example.com", "acc-1", "READER", True)]
+
+        connector._sync_permissions_for_user = read
+        connector._stored_edges_of = AsyncMock(return_value=[])
+
+        await connector._sync_permissions_edges(api_version="59.0")
+
+        confirmed = [call.args for call in dep._note_access_read.call_args_list]
+        assert confirmed == ([("conn-sf-1", "recordGroups", "account-1")] if answered else [])
+        assert connector.kept_unread_access is not answered
+
+
 class TestSyncPermissionsEdgesReusedAddress:
 
     @pytest.mark.asyncio
@@ -4076,6 +4112,7 @@ class TestSyncPermissionsEdgesFrozenUnreadable:
         assert {c.args[0] for c in mock_tx.delete_edges_to.await_args_list} == {"deal-opp-1", "deal-opp-2"}
         written = [edge for c in mock_tx.batch_create_edges.await_args_list for edge in c.args[0]]
         assert [(edge["from_id"], edge["to_id"]) for edge in written] == [("user-1", "deal-opp-1")]
+        assert connector.kept_unread_access is True, "alice may be frozen by now, so a licence limit stays"
 
     def test_the_notice_names_the_permission(self) -> None:
         assert "Manage Users" in unreadable_list("frozen users")
