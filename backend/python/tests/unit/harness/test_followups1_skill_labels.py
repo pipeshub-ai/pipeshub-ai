@@ -102,7 +102,7 @@ OUT = SinkDescriptor(egress="external", args_leave_boundary=True)
 INSIDE = SinkDescriptor(egress="none", args_leave_boundary=False)
 SEARCH = "dynamic__web_search"
 SEARCH_EFFECT = ToolEffect("web@duckduckgo/web_search", "read", True, OUT)
-PRIVATE = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}]}
+PRIVATE = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}], "unnamedReads": False}
 HUMAN_MD = "---\nname: {name}\ndescription: Use when deploying\n---\n\nStep 1. Build.\n"
 
 
@@ -210,7 +210,7 @@ async def test_a_label_that_may_not_name_every_read_says_so_through_edits_and_lo
     context = _context()
     _ = await LabelledSkillManager(_manager(graph), context.tool_state, HELD).activate_skill("q4-summary")
     delta = CitationJournal(context).delta("c1")
-    assert delta is not None and delta["skillLabels"] == [{"skill": "q4-summary", "label": free}]
+    assert delta is not None and delta["skillLabels"] == [{"skill": "q4-summary", "label": {**free, "complete": False}}]
 
 
 async def test_a_skill_saved_before_labels_said_it_is_noted_as_not_known_until_every_label_says_no() -> None:
@@ -222,8 +222,8 @@ async def test_a_skill_saved_before_labels_said_it_is_noted_as_not_known_until_e
     _ = await LabelledSkillManager(_manager(graph), context.tool_state, HELD).activate_skill("q3-summary")
     delta = CitationJournal(context).delta("c1")
     assert delta is not None and brought_unnamed_reads(delta)
-    # For the flow rule it still brings nothing.
-    assert citation_sources(delta) == label_from_wire(older)
+    # The flow rule counts it as not known too.
+    assert citation_sources(delta) == label_from_wire({"complete": False, "sources": []})
     # A later edit doesn't speak for the text that was there.
     assert join_wire([older, free]) == older
     # One that says no adds nothing to a run.
@@ -280,7 +280,7 @@ async def test_loading_a_learned_skill_journals_its_label_and_a_person_s_journal
 async def test_a_source_that_is_gone_is_noted_as_not_known_and_not_by_its_id(held: dict[str, str] | None, kept: list[str]) -> None:
     live = {"kind": "live", "connector": "jira", "externalRecordId": "J-1"}
     label = {"complete": True, "sources": [*({"kind": "indexed", "recordId": r} for r in ("rec-1", "rec-2")), live], "unnamedReads": False}
-    noted = {"complete": False, "sources": [*({"kind": "indexed", "recordId": r} for r in kept), live], "unnamedReads": False}
+    noted = {"complete": False, "sources": [*({"kind": "indexed", "recordId": r} for r in kept), live], "unnamedReads": True}
     graph, records = FakeGraphProvider(), _Records(held)
     await _learned(graph, label)
     context = _context()
@@ -294,6 +294,21 @@ async def test_a_source_that_is_gone_is_noted_as_not_known_and_not_by_its_id(hel
     mounted = await mounted_skills((await _pin(graph, "q3-summary"),), graph, _claim(None), LOG)
     assert mounted.labels is not None
     assert mounted.labels.data == {"skillLabels": [{"skill": "q3-summary", "label": noted}]}
+
+
+@pytest.mark.parametrize("said", [{"unnamedReads": True}, {}], ids=["it says so", "saved before labels said it"])
+async def test_a_skill_that_may_leave_a_read_out_names_what_it_has_and_is_not_known_to_be_whole(said: dict[str, bool]) -> None:
+    label = {"complete": True, "sources": PRIVATE["sources"], **said}
+    graph = FakeGraphProvider()
+    await _learned(graph, label)
+    assert _label_of(graph) == label
+    noted = [{"skill": "q3-summary", "label": {**label, "complete": False}}]
+    context = _context()
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state, HELD).activate_skill("q3-summary")
+    assert context.tool_state[SKILL_LABELS_STATE] == noted
+    graph.get_existing_keys = HELD.get_existing_keys  # type: ignore[attr-defined]
+    mounted = await mounted_skills((await _pin(graph, "q3-summary"),), graph, _claim(None), LOG)
+    assert mounted.labels is not None and mounted.labels.data == {"skillLabels": noted}
 
 
 async def test_a_learned_skills_resource_brings_its_label_too() -> None:

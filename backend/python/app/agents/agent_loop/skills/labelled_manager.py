@@ -61,14 +61,17 @@ async def _held(graph: IGraphDBProvider, ids: set[str]) -> set[str]:
 
 async def label_of_held_sources(graph: IGraphDBProvider, label: dict[str, Any]) -> dict[str, Any]:
     """``label`` (as ``content_label`` gives it) with only the sources the graph still holds, "not known" when one of
-    them is gone. A live item is no record of the graph: it stays."""
+    them is gone or not every one is named. A live item is no record of the graph: it stays."""
+    from app.harness.labels import UNNAMED_READS_KEY, unnamed_reads
     from app.models.citation_source import LIVE_SOURCE_KIND
 
     ids = {s["recordId"] for s in label["sources"] if s["kind"] != LIVE_SOURCE_KIND}
     gone = ids - await _held(graph, ids)
-    if not gone:
-        return label
-    return {**label, "complete": False, "sources": [s for s in label["sources"] if s.get("recordId") not in gone]}
+    if gone:
+        kept = [s for s in label["sources"] if s.get("recordId") not in gone]
+        return {**label, "complete": False, "sources": kept, UNNAMED_READS_KEY: True}
+    # Nor is one whole that says, or does not deny, that its run read something it leaves out.
+    return {**label, "complete": False} if unnamed_reads(label) else label
 
 
 class LabelledSkillManager:
