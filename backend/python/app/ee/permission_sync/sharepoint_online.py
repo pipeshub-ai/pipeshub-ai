@@ -12,7 +12,6 @@ licence key a company-wide connector reads none of this (the processor's licence
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import logging
 import re
@@ -81,6 +80,7 @@ from app.services.notification.types import NotificationSeverity, NotificationTy
 from app.utils import error_class
 from app.utils.error_class import classify_error, error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.contracts.canonical_json import canonical_sha256
 
 SP_PRINCIPAL_USER = 1
 SP_PRINCIPAL_SECURITY_GROUP = 4
@@ -971,7 +971,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                         }
                         # Limited Access comes and goes with what is shared below the item, and opens nothing.
                         held = sorted(entry for entry in holders.items() if entry[1] != [SP_LIMITED_ACCESS_ROLE_ID])
-                        marks[item['Id']] = hashlib.sha256(json.dumps(held).encode()).hexdigest()[:16]
+                        marks[item['Id']] = canonical_sha256(held)[:16]
             except Exception as e:
                 busy = error_class.classify_error(e) in ("rate_limited", "unavailable", "timeout")
                 if busy or len(block) <= ASSIGNMENTS_PER_REQUEST // 2:
