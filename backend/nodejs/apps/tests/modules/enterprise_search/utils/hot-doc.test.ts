@@ -125,7 +125,9 @@ describe('hot session document', () => {
 
     it('sends one write at a time, and another beside one that hangs for a minute', async () => {
       const clock = sinon.useFakeTimers()
-      const update = sinon.stub(ChatSession, 'updateOne').returns(new Promise(() => undefined) as never)
+      const settle: Array<() => void> = []
+      const update = sinon.stub(ChatSession, 'updateOne')
+        .callsFake((() => new Promise<void>((resolve) => { settle.push(resolve) })) as never)
       const stream = new EventEmitter()
 
       await asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, async () => {
@@ -134,6 +136,13 @@ describe('hot session document', () => {
         expect(update.callCount).to.equal(1)
         await clock.tickAsync(15_000)
         expect(update.callCount).to.equal(2)
+        // The first one ends late: the second is still waited for.
+        settle[0]?.()
+        await clock.tickAsync(45_000)
+        expect(update.callCount).to.equal(2)
+        settle[1]?.()
+        await clock.tickAsync(15_000)
+        expect(update.callCount).to.equal(3)
         stream.emit('close')
       })
     })

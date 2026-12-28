@@ -3273,7 +3273,8 @@ const startHeartbeat = (
           error: error instanceof Error ? error.message : String(error),
         });
       } finally {
-        unansweredSince = undefined;
+        // One that took over a minute leaves the wait of the one sent after it.
+        if (unansweredSince === now) unansweredSince = undefined;
       }
     })();
   }, RUN_HEARTBEAT_MS);
