@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.connectors.core.attributes.visibility import field_visibility
+from app.core.org_context import spawn_in_request
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
     CatalogRolledBack,
@@ -49,7 +50,7 @@ from app.utils import error_class
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 
     from app.config.configuration_service import ConfigurationService
     from app.connectors.core.attributes.source import AttributeSource, FieldSpec
@@ -68,11 +69,11 @@ _EMPTY = ("", [])
 _T = TypeVar("_T")
 
 
-async def finish_despite_cancel(work: Awaitable[_T]) -> _T:
+async def finish_despite_cancel(work: Coroutine[Any, Any, _T]) -> _T:
     """``work``'s result, awaited to its end however often the caller is cancelled meanwhile; a cancel is raised after.
     For a stopping run's last catalog write: a store call may run in a worker thread that a cancel does not stop, so it
     is drained, never abandoned, and ends inside the run's lock and lease. Its bound is the store client's own timeout."""
-    task = asyncio.ensure_future(work)
+    task = spawn_in_request(work, name="attributes-last-write")
     cancelled = 0
     while not task.done():
         try:
