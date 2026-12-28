@@ -201,15 +201,19 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
-      # The deletion log, claim write, attrRev write cost and projection feed suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
-      - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
-      - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
-      - 'backend/python/tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py'
-      - 'backend/python/tests/integration/graph_db/test_projection_feed_real_backends.py'
+      # The shared graph suites, whose PostgreSQL cases run in shard 6 (scripts/pg_shared_graph_files.py finds them), and the attribute code
+      # the claim writes go through.
+      - 'backend/python/tests/integration/graph_db/test_*real_backend*.py'
+      - 'scripts/pg_shared_graph_files.py'
       - 'backend/python/app/modules/attributes/**'
       # postgres/test_drive_simulated_sync_pg.py runs cases of this file against the simulated Google Drive.
       - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
       - 'backend/python/tests/unit/connectors/sources/google/behaviour/**'
+      # postgres/test_records_back_at_the_source_pg.py runs OneDrive and Gmail syncs on the simulated sources of these folders.
+      - 'backend/python/tests/unit/connectors/sources/google/common/**'
+      - 'backend/python/tests/unit/connectors/sources/microsoft/behaviour/**'
+      - 'backend/python/app/connectors/sources/google/common/gmail_mailbox_sync.py'
+      - 'backend/python/app/connectors/sources/microsoft/onedrive/**'
       # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
       - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
       - 'backend/python/app/connectors/sources/drupal_wiki/**'
@@ -487,18 +491,22 @@ jobs:
           python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
-      # The deletion log, claim write, attrRev write cost and projection feed suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
-      # this their PostgreSQL ones. About two minutes, counted in SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
-      - name: PostgreSQL deletion log, claim write, attrRev write cost and projection feed suites
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
+      # The shared graph suites (tests/integration/graph_db/test_*.py) run once on each graph store: backend-matrix.yml runs their Neo4j and
+      # ArangoDB cases, this their PostgreSQL ones, in every file scripts/pg_shared_graph_files.py finds, so a PostgreSQL case added to a
+      # shared file runs with no change here (scripts/test_pg_shared_graph_files.py checks). Counted in SHARD_EXTRA_SECONDS
+      # (scripts/pg_runtime_shards.py). On shard 7, past the shards that take the plan-gate cases (PLAN_SHARDS), whose room those need;
+      # so a pull request runs them on PostgreSQL 18 only. Locally: scripts/pg_graph_it_local.sh.
+      - name: PostgreSQL cases of the shared graph suites
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 7 }}
         working-directory: backend/python
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
-          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_claims)"
-          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py tests/integration/graph_db/test_projection_feed_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
-          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/claims.collected" "${sel[@]}"
-          python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/claims-junit.xml"
-          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/claims-junit.xml" --collected "$RUNNER_TEMP/claims.collected"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_shared)"
+          mapfile -t files < <(python3 "$GITHUB_WORKSPACE/scripts/pg_shared_graph_files.py")
+          sel=("${files[@]}" -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/shared.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/shared-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/shared-junit.xml" --collected "$RUNNER_TEMP/shared.collected"
 
       # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
       - name: Upload test timings

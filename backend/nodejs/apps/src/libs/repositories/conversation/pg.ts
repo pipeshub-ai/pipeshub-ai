@@ -78,6 +78,7 @@ import {
   questionAfterEdit,
   HANDED_OVER,
   keepEarlierOwners,
+  attachingRow,
   carryingRow,
   rowsCarrying,
   whoPutFiles,
@@ -5519,16 +5520,18 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       // One statement for all the files: under row-level security the containment operator (`@>`) cannot use the
       // attachments index, so a statement per file would read the org's messages once for each of them.
-      const { rows: attaching } = await k.query<{
-        session_id: string;
-        record_id: string;
-        seq: number;
-        author: string | null;
-      }>(
+      const { rows: attaching } = await k.query<
+        RowAuthorship & {
+          session_id: string;
+          record_id: string;
+          seq: number;
+          filesPutBy: unknown;
+          copied: boolean;
+        }
+      >(
         SQL(`/* pipeshub:conversation.chats_attaching */ SELECT m.session_id, a->>'recordId' AS record_id, m.seq,
-             COALESCE((SELECT p->>'userId' FROM jsonb_array_elements(
-               CASE WHEN jsonb_typeof(m.harness->'filesPutBy') = 'array' THEN m.harness->'filesPutBy' ELSE '[]'::jsonb END) p
-               WHERE p->>'recordId' = a->>'recordId' LIMIT 1), @{WRITER}) AS author
+             m.sender_id AS "senderId", m.author_user_id AS "authorUserId", m.requested_by AS "requestedBy",
+             m.harness->'filesPutBy' AS "filesPutBy", COALESCE(m.harness->>'copied' = 'true', false) AS copied
            FROM conversation.chat_messages m CROSS JOIN LATERAL jsonb_array_elements(
              CASE WHEN jsonb_typeof(m.attachments) = 'array' THEN m.attachments ELSE '[]'::jsonb END) a
           WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb AND a->>'recordId' = ANY($2::text[]) AND @{LIVE}`),
@@ -5555,15 +5558,17 @@ export class PgConversationRepository
               AND (s.user_id = ANY($4::text[]) OR s.metadata->'@{HANDED}' IS NOT NULL OR @{WRITER} = ANY($4::text[]))`),
         [k.orgId, wanted, CHAT_ATTACHMENT_CONNECTOR, owners],
       );
-      const fileRow = (row: (typeof attaching)[number]): FileRow => ({
-        sessionId: row.session_id,
-        recordId: row.record_id,
-        seq: row.seq,
-        author: row.author,
-      });
       const rows = [
-        ...attaching.map(fileRow),
-        ...citing.map((row): FileRow => ({ ...fileRow(row), cited: true })),
+        ...attaching.map((row) =>
+          attachingRow(row, row.session_id, row.record_id),
+        ),
+        ...citing.map((row): FileRow => ({
+          sessionId: row.session_id,
+          recordId: row.record_id,
+          seq: row.seq,
+          author: row.author,
+          cited: true,
+        })),
       ];
       const named = new Set([
         ...rows.map((row) => row.sessionId),
@@ -5574,9 +5579,9 @@ export class PgConversationRepository
         id: string;
         agent_key: string | null;
         user_id: string;
-        handed_over: unknown;
+        metadata: Record<string, unknown> | null;
       }>(
-        SQL(`/* pipeshub:conversation.chats_among */ SELECT s.id, s.agent_key, s.user_id, s.metadata->'@{HANDED}' AS handed_over
+        SQL(`/* pipeshub:conversation.chats_among */ SELECT s.id, s.agent_key, s.user_id, s.metadata
            FROM conversation.chat_sessions s
           WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted ORDER BY s.id DESC`),
         [k.orgId, [...named]],
@@ -5588,7 +5593,8 @@ export class PgConversationRepository
           sessionId: chat.id,
           agentKey: chat.agent_key,
           ownerId: chat.user_id,
-          handedOver: chat.handed_over,
+          handedOver: chat.metadata?.[HANDED_OVER],
+          metadata: chat.metadata,
         })),
       );
     });

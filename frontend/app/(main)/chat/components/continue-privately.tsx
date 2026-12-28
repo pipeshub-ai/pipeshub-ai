@@ -95,6 +95,7 @@ export function ContinuePrivately({
   const copied = [
     t('chat.continuePrivately.copiesYourTurns'),
     t('chat.continuePrivately.copiesSources'),
+    ...(own ? [] : [t('chat.continuePrivately.copiesOthersTurns')]),
     ...(isOwner ? [t('chat.continuePrivately.copiesWorkspace')] : []),
   ];
 

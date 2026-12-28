@@ -43,7 +43,7 @@ import {
   chatsHolding,
   HANDED_OVER,
   keepEarlierOwners,
-  putByOf,
+  attachingRow,
   carryingRow,
   rowsCarrying,
   whoPutFiles,
@@ -4853,18 +4853,9 @@ export class MongoConversationRepository implements ConversationRepository {
       .read('primary')
       .lean<FileMessage[]>();
     for (const message of attaching) {
-      const writer = writerOf(message);
-      const noted = new Map(
-        putByOf(message.filesPutBy).map((f) => [f.recordId, f.userId]),
-      );
       for (const { recordId } of message.attachments ?? [])
         if (wanted.has(recordId))
-          rows.push({
-            sessionId: String(message.sessionId),
-            recordId,
-            seq: message.seq,
-            author: noted.get(recordId) ?? writer,
-          });
+          rows.push(attachingRow(message, String(message.sessionId), recordId));
     }
     const citations = await Citation.find(
       { 'metadata.orgId': orgId, 'metadata.recordId': { $in: [...wanted] } },
@@ -4918,7 +4909,7 @@ export class MongoConversationRepository implements ConversationRepository {
         orgId: oid(orgId),
         isDeleted: false,
       },
-      { agentKey: 1, userId: 1, [`metadata.${HANDED_OVER}`]: 1 },
+      { agentKey: 1, userId: 1, metadata: 1 },
     )
       .sort({ _id: -1 })
       .read('primary')
@@ -4938,6 +4929,7 @@ export class MongoConversationRepository implements ConversationRepository {
         agentKey: chat.agentKey,
         ownerId: String(chat.userId),
         handedOver: chat.metadata?.[HANDED_OVER],
+        metadata: chat.metadata,
       })),
     );
   }
