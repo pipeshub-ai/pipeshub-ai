@@ -2575,6 +2575,7 @@ func retrieval.org_space_replace_empty(text,integer,text) owner=pipeshub_vetted_
 func retrieval.points_member_keys() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=4ad58bfe8dca9b96d84ab6c6aa1919b4 ext=-
 func retrieval.postings_df_capture() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;enable_nestloop=off;jit=off body=3aafa56cc4be81c737ff962fda2dd794 ext=-
 func retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=30d790991bd94bae7c7f6ba070301b97 ext=-
+func retrieval.search_sparse_counted(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer,bigint[]) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=50aa81ffeb454cb042c7df4c5cf109b9 ext=-
 func retrieval.sweep_purged_collections() owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=725126c563fc63490dc1e327c7fce78d ext=-
 func retrieval.vrid_held_elsewhere(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5fe07c5cf707ea14417034c8fe0d83e3 ext=-
 func retrieval.vrid_orgs(text[]) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=053b81fdd72b9c2dc3be4dde01323756 ext=-
@@ -2875,6 +2876,7 @@ funcacl retrieval.org_space_replace_empty(text,integer,text) pipeshub_indexing E
 funcacl retrieval.points_member_keys() PUBLIC EXECUTE
 funcacl retrieval.postings_df_capture() PUBLIC EXECUTE
 funcacl retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) pipeshub_app EXECUTE
+funcacl retrieval.search_sparse_counted(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer,bigint[]) pipeshub_app EXECUTE
 funcacl retrieval.sweep_purged_collections() pipeshub_jobs EXECUTE
 funcacl retrieval.vrid_held_elsewhere(text) pipeshub_indexing EXECUTE
 funcacl retrieval.vrid_orgs(text[]) pipeshub_indexing EXECUTE
