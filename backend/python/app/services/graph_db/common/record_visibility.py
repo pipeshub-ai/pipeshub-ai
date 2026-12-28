@@ -185,10 +185,14 @@ def is_live_record(record: object) -> bool:
     return getattr(record, "is_deleted", False) is not True
 
 
-def returns_from_trash(stored: object) -> bool:
-    """Whether a ``Record`` the source has again was put in the trash by its connector. Only a save as a new item takes it
-    out; one a person deleted stays there."""
-    return stored is not None and not is_live_record(stored) and getattr(stored, "delete_source", None) == DeleteSource.CONNECTOR
+def in_connector_trash(record: object | None) -> bool:
+    """Whether a stored document or ``Record`` is in the trash because its connector put it there: the source had
+    deleted it, or a filter left it out. A sync that sees the item again writes it as new, which restores it: a metadata
+    or permission update leaves it in the trash. One a user deleted stays there until the purge."""
+    if record is None or is_live_record(record):
+        return False
+    source = record.get("deleteSource") if isinstance(record, Mapping) else getattr(record, "delete_source", None)
+    return source == DeleteSource.CONNECTOR
 
 
 def matches_visibility(record: object, visibility: RecordVisibility) -> bool:

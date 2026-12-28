@@ -3,19 +3,10 @@
 suspended. A person who holds a share of the file but is no member of the drive is not told its folder.
 On Neo4j and ArangoDB here, on PostgreSQL in ``graph_db/postgres/test_drive_unconfirmed_folder_pg.py``."""
 
-import uuid
-from collections.abc import Callable
 
-import google_behaviour_fakes as fakes
 import pytest
-from drive_world import FOLDER
-
-from app.connectors.core.base.sync_point.sync_point import (
-    generate_record_sync_point_key,
-)
 from app.connectors.sources.google.drive.team import connector as team_connector
-from app.connectors.sources.google.drive.team.connector import PLACES_LISTED
-from app.models.entities import RecordType
+from drive_world import FOLDER
 
 from .test_drive_returned_files import (  # noqa: F401
     ADMIN,
@@ -716,57 +707,3 @@ async def test_a_reindex_asks_again_where_a_file_is(sim: Sim) -> None:
     sim.connector._holders_checked.add("c")
     await sim.connector.reindex_records([])
     assert (sim.connector._manager_parents, sim.connector._holders_checked) == ({}, set())
-
-
-async def _stored_by_an_earlier_version(sim: Sim) -> None:
-    """Every person's and drive's checkpoint as it was before a listing by the present rules was noted on it."""
-    points = sim.connector.drive_delta_sync_point
-    ids = [u.user_id for u in sim.world.users.values()]
-    names = [("users", i) for i in ids] + [("drives", f"{i}_{drive_id}") for i in ids for drive_id in sim.world.drives]
-    with sim.bound():
-        for key in (generate_record_sync_point_key(RecordType.DRIVE.value, *name) for name in names):
-            if (await points.read_sync_point(key) or {}).get("pageToken"):
-                await points.update_sync_point(key, {PLACES_LISTED: False})
-
-
-async def test_what_an_earlier_version_left_filed_is_put_right_by_the_first_sync(
-    sim: Sim, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """No feed reports a file that did not change, so the first sync after the update lists everything once."""
-    await _drive(sim, (ALICE, BOB))
-    _limit(sim, monkeypatch, "G")
-    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
-    await _stored_while_managed(sim)
-    sim.world.files["c"].meta["parents"] = ["G"]
-    await sim.sync()
-    assert await sim.wrong(["c"]) == ["EXTRA alice c", "EXTRA bob c"], "nothing reported it"
-    await _stored_by_an_earlier_version(sim)
-    await _right_from_the_first_run(sim, "sync", ["c"])
-
-
-async def test_what_was_removed_before_the_first_sync_goes_though_a_drive_is_unread(
-    graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The first sync after the update reads the changes before it lists everything. Another org with the same ids and
-    people, where nothing was removed, is not touched."""
-    orgs = [uuid.uuid4().hex[:24] for _ in range(2)]
-    ours, theirs = (Sim(graph(org), org, fakes.FakeGoogleHttp(), monkeypatch=monkeypatch) for org in orgs)
-    async with _org(ours, hold=False), _org(theirs, hold=False):
-        for sim in (ours, theirs):
-            own(sim, {ALICE: "reader", BOB: "organizer"})
-            sim.world.add_drive("0AOTHER", "Other", {BOB: "organizer"})
-            sim.world.add_item("unread", "unread.txt", parent="0AOTHER")
-            for name in ("m0", "m1"):
-                sim.world.add_item(name, f"{name}.txt", parent="root-bob", owner=BOB, perms=[_person(CAROL)])
-            await sim.sync()
-            assert await sim.wrong() == []
-        await _stored_by_an_earlier_version(ours)
-        ours.world.delete("f0")
-        ours.world.delete("m0")
-        ours.world.unshare("m1", CAROL)
-        ours.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: r.query.get("driveId") == "0AOTHER")
-        await ours.sync()
-        assert ours.incomplete
-        removed = {name: (await ours.record(name)).is_deleted for name in ("f0", "f1", "m0", "m1", "unread")}
-        assert removed == {"f0": True, "f1": False, "m0": True, "m1": False, "unread": False}
-        assert await ours.wrong() == [] and await theirs.wrong() == []

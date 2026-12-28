@@ -10,15 +10,10 @@ from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from google.auth.exceptions import RefreshError
-from googleapiclient.errors import HttpError
-
 from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
     MimeTypes,
-    OriginTypes,
-    ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import FilterCollection
@@ -31,13 +26,12 @@ from app.ee.permission_sync.google_drive_workspace import (
 )
 from app.models.entities import (
     AppUser,
-    AppUserGroup,
-    FileRecord,
-    RecordGroup,
     RecordGroupType,
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -2672,7 +2666,7 @@ class TestForeignSharedDrive:
         """Ten thousand items cost no more than the cap: one small write each up to it, and none after it."""
         self._hidden_from_one(connector, {"amy@example.com": ["folder-F"], "bob@example.com": ["folder-F"]})
         connector._place_owed_item = AsyncMock(return_value=True)
-        connector._list_drive_once_more = AsyncMock()
+        connector._read_drive_again = AsyncMock()
         points = connector.drive_delta_sync_point
         written, update, failed = [], points.update_sync_point, connector._track_failed_items()
 
@@ -2690,7 +2684,7 @@ class TestForeignSharedDrive:
         connector._places_owed = None  # the run ends here; the next one reads the list again
         await connector._place_owed_items()
         assert [c.args[0] for c in connector._place_owed_item.await_args_list] == ["of-another"]
-        connector._list_drive_once_more.assert_awaited_once_with("own-drive")
+        connector._read_drive_again.assert_awaited_once_with("own-drive", reseed=False)
         assert (await points.read_sync_point("drive_places_owed")) == {"items": "{}", "whole": "[]"}
 
     async def test_a_folder_shown_after_the_others_were_asked_is_asked_for_again_unless_it_is_the_same(self, connector) -> None:
@@ -2705,20 +2699,37 @@ class TestForeignSharedDrive:
         assert reads["amy@example.com"].await_count == 2
         reads["bob@example.com"].assert_not_awaited()
 
-    async def test_a_reader_shown_the_folder_while_another_is_asked_counts(self, connector) -> None:
-        hidden, reads = self._hidden_from_one(connector, {"amy@example.com": ["folder-F"], "bob@example.com": ["folder-G"]})
+    @pytest.mark.parametrize("members", [("amy@example.com", "bob@example.com"), ("bob@example.com",)], ids=["a Manager", "a member"])
+    async def test_a_reader_shown_a_folder_while_others_are_asked_has_them_asked_again(self, connector, members) -> None:
+        """The answer that was on its way is not taken, nor what that reader was shown: it is asked for once more."""
+        hidden, reads = self._hidden_from_one(connector, dict.fromkeys(members, ["folder-F"]))
+        connector._who_is_shown_folders = AsyncMock(return_value=[members[0]])
+        asked, first = reads[members[0]], {"driveId": "own-drive", "parents": ["folder-F"]}
 
-        async def ask(**_: object) -> dict:
+        async def moved_meanwhile(**_: object) -> dict:
+            asked.side_effect = None
+            asked.return_value = {"driveId": "own-drive", "parents": ["folder-G"]}
+            await connector._parents_as_drive_manager({**hidden, "parents": ["folder-F"]}, "bob@example.com")
+            return first
+
+        asked.side_effect = moved_meanwhile
+        for _ in range(2):
+            assert await connector._parents_as_drive_manager(hidden, "carol@example.com") == ["folder-G"]
+        assert asked.await_count == 2
+        await connector._parents_as_drive_manager({"id": "file-1", "parents": ["my-folder"]}, "amy@example.com")
+        asked.return_value = {"driveId": "own-drive"}
+        assert await connector._parents_as_drive_manager(hidden, "carol@example.com") is None, "it left the drive in between"
+
+    async def test_an_item_shown_to_others_whenever_somebody_is_asked_is_filed_nowhere(self, connector) -> None:
+        hidden, reads = self._hidden_from_one(connector, {"amy@example.com": ["folder-F"]})
+
+        async def shown_again(**_: object) -> dict:
             await connector._parents_as_drive_manager({**hidden, "parents": ["folder-G"]}, "bob@example.com")
             return {"driveId": "own-drive", "parents": ["folder-F"]}
 
-        reads["amy@example.com"].side_effect = ask
-        for _ in range(2):
-            assert await connector._parents_as_drive_manager(hidden, "carol@example.com") == ["folder-G"]
-        await connector._parents_as_drive_manager({"id": "file-1", "parents": ["my-folder"]}, "amy@example.com")
-        reads["amy@example.com"].side_effect = None
-        reads["amy@example.com"].return_value = {"driveId": "own-drive"}
-        assert await connector._parents_as_drive_manager(hidden, "carol@example.com") is None, "it left the drive in between"
+        reads["amy@example.com"].side_effect = shown_again
+        assert await connector._parents_as_drive_manager(hidden, "carol@example.com") is None
+        assert reads["amy@example.com"].await_count == 3
 
     @pytest.mark.parametrize("limited", [False, True], ids=["an open folder", "a limited folder"])
     @pytest.mark.parametrize(("answer", "holds"), [

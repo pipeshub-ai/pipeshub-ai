@@ -42,8 +42,6 @@ from tests.integration.graph_permissions.connectors.test_drive_unconfirmed_folde
     test_the_group_of_a_limited_folder_has_its_file_again_once_one_of_them_reads_it,
     test_the_group_of_a_limited_folder_keeps_its_file,
     test_the_people_of_a_folder_keep_its_file_in_a_drive_without_a_member_to_ask,
-    test_what_an_earlier_version_left_filed_is_put_right_by_the_first_sync,
-    test_what_was_removed_before_the_first_sync_goes_though_a_drive_is_unread,
     test_where_the_members_are_refused_for_good_the_people_of_the_folder_tell_whether_a_file_moved,
 )
 

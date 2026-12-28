@@ -64,6 +64,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
 from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
+from app.connectors.sources.google.drive.utils.drive_returned import read_returned, returns_unconfirmed
 from app.connectors.sources.google.drive.utils.drive_run_report import (
     DriveRunReport,
     message_for_connection_failure,
@@ -158,7 +159,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import returns_from_trash
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.google.google import GOOGLE_HTTP_TIMEOUT_SECONDS, GoogleClient
 from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
@@ -544,6 +545,12 @@ class GoogleDriveIndividualConnector(BaseConnector):
             existing_record = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, file_id
             )
+            if returns_unconfirmed(existing_record, metadata):
+                now = await read_returned(self.drive_data_source, metadata, DRIVE_PERSONAL_SYNC_FILE_RESOURCE_FIELDS)
+                return now and await self._process_drive_item(
+                    now, user_id, user_email, drive_id, bypass_folder_filter=bypass_folder_filter,
+                    permission_type=permission_type, sharing_optional=sharing_optional,
+                )
 
             # Detect changes
             is_new = existing_record is None
@@ -669,7 +676,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
             # Compare permissions
             old_permissions = []
 
-            if returns_from_trash(existing_record):
+            if in_connector_trash(existing_record):
                 is_new, is_updated = True, False
 
             return RecordUpdate(

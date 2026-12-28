@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[3] / "unit" / "connectors" / "sources" / "google" / "behaviour"))
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 import os
@@ -18,12 +19,11 @@ from collections.abc import AsyncIterator, Callable
 import google_behaviour_fakes as fakes
 import googleapiclient.http
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from drive_world import FOLDER, GDOC, DriveWorld
-
 from app.config.constants.arangodb import CollectionNames, Connectors, DeleteSource
 from app.connectors.core.base.data_store.graph_data_store import GraphTransactionStore
+from app.connectors.core.base.sync_point.sync_point import (
+    generate_record_sync_point_key,
+)
 from app.connectors.core.sync.sync_runner import _unlink_what_full_sync_missed
 from app.connectors.sources.google.drive.individual import (
     connector as individual_connector,
@@ -37,6 +37,10 @@ from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import
     DriveSyncIncomplete,
 )
 from app.core.org_context import OrgContext, bind
+from app.models.entities import RecordType
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from drive_world import FOLDER, GDOC, DriveWorld
 
 from ...graph_db.postgres.pg_support import OrgBound
 from ..processor_harness import build_processor
@@ -672,7 +676,7 @@ async def _left_away_then_full_sync(sim: Sim, trash: str, monkeypatch: pytest.Mo
     await sim.sync()
     with monkeypatch.context() as earlier:
         for module in (team_connector, individual_connector):
-            earlier.setattr(module, "returns_from_trash", lambda _stored: False, raising=False)
+            earlier.setattr(module, "in_connector_trash", lambda _stored: False, raising=False)
         world._mutate("f0", lambda: world._bump("f0", trashed=False))
         await sim.sync()
     if trash == "trash emptied":
@@ -705,3 +709,310 @@ async def test_a_my_drive_file_an_earlier_version_left_away_is_back_after_a_full
     for file_id in ("f0", "f1"):
         my_drive.world.add_item(file_id, f"{file_id}.txt", parent="root-alice", owner=ALICE)
     await _left_away_then_full_sync(my_drive, trash, monkeypatch)
+
+
+def _listing_from_before(sim: Sim, lister: str, drive_id: str | None, row: dict) -> list[bool]:
+    """Their next listing still has the item as ``row``. Returns whether that was served."""
+    served = []
+
+    def behind(request: fakes.ApiRequest) -> object:
+        answer = sim.world._files_list(request)
+        if (
+            not served and isinstance(answer, dict) and request.identity == lister
+            and request.query.get("driveId") == drive_id and request.query.get("q", "").strip() == "trashed = false"
+        ):
+            served.append(True)
+            answer["files"] = [*(f for f in answer["files"] if f["id"] != row["id"]), row]
+        return answer
+
+    sim.http.route("GET", "/drive/v3/files", behind)
+    return served
+
+
+def _to_another_place(sim: Sim, file_id: str, parent: str, drive_id: str | None) -> None:
+    """Into another drive, or into the folder of a person's own. The old drive's feed reports it as well."""
+    world, before = sim.world, sim.world.files[file_id].meta.get("driveId")
+    owners = {} if drive_id else {"owners": [{"emailAddress": BOB}]}
+    world.files[file_id].meta.pop("owners", None)
+    world._mutate(file_id, lambda: world._bump(file_id, parents=[parent], driveId=drive_id, **owners))
+    if before:
+        world.log.append(type(world.log[-1])(len(world.log) + 1, file_id, before, set(world.users)))
+
+
+@pytest.mark.parametrize(("change", "sharing", "listing"), [
+    (change, sharing, listing)
+    for change, sharing in [
+        ("deleted", "refused"), ("behind a limited folder", "refused"), ("behind a limited folder", "read"),
+        *((f"{what} from the root behind a limited folder", s) for what in ("a file", "a folder") for s in ("read", "refused")),
+        ("no longer shared", "refused"), ("no longer shared", "as it was"),
+        *((c, s) for c in ("in another drive", "root to root", "from My Drive", "to My Drive", "a folder limited") for s in ("read", "refused")),
+    ]
+    for listing in ["of a drive read again", "of a full sync"]
+    if not (change in ("no longer shared", "from My Drive") and listing == "of a drive read again")  # not a drive's listing
+])
+async def test_a_listing_that_is_behind_drive_opens_nothing_again(sim: Sim, change: str, sharing: str, listing: str) -> None:
+    """One person's listing still has a file as it was before the change, which an earlier run or this one's feed read."""
+    world = sim.world
+    world.limited_folders_keep_members_out = True
+    own(sim, {ALICE: "organizer" if sharing == "read" else "reader", BOB: "reader", CAROL: "reader"}, files=1)
+    if sharing == "refused":
+        world.drives[OWN]["members"][ADMIN] = "reader"  # nobody manages it, so nobody is told a hidden folder
+    world.add_drive("0ATWO", "Two", {BOB: "organizer"})
+    world.folder("open", "Open", parent=OWN)
+    world.folder("limited", "Limited", parent=OWN)
+    world.files["limited"].meta["inheritedPermissionsDisabled"] = True
+    world.folder("dir", "Folder", parent="root-bob", owner=BOB, perms=[_person(ALICE)])
+    shares = [_person(CAROL)] if "from the root" in change else [_person(BOB)] if sharing == "read" else []
+    add = world.folder if change.startswith("a folder from") else world.add_item
+    add("f", "f.txt", parent=OWN if "root" in change else "open", perms=shares)
+    world.add_item("own", "own.txt", parent="dir", owner=BOB)
+    world.add_item("mine", "mine.txt", parent="root-carol", owner=CAROL, perms=[_person(ALICE), _person(BOB)])
+    await sim.sync()
+    await sim.sync()
+    assert await sim.wrong() == []
+    file_id, lister, drive_id = {
+        "no longer shared": ("mine", ALICE, None), "from My Drive": ("own", BOB, None), "a folder limited": ("open", BOB, OWN),
+    }.get(change, ("f", BOB, OWN))
+    row = world._for_viewer(world.files[file_id], lister)
+    old_list = {"permissions": [
+        {"id": f"p-{CAROL}", "type": "user", "role": "owner", "emailAddress": CAROL}, *map(dict, world.files[file_id].perms)
+    ]}
+    if change == "deleted":
+        world.delete(file_id)
+    elif change == "no longer shared":
+        world.unshare(file_id, ALICE)
+    elif change == "a folder limited":
+        world._mutate(file_id, lambda: world._bump(file_id, inheritedPermissionsDisabled=True))
+    elif change.endswith("behind a limited folder"):
+        world.move(file_id, "limited")
+    elif change == "to My Drive":
+        _to_another_place(sim, file_id, "dir", None)
+    else:
+        _to_another_place(sim, file_id, "0ATWO", "0ATWO")
+    await sim.sync()
+    assert not [w for w in await sim.wrong() if w.startswith("EXTRA")]
+    if listing == "of a drive read again":
+        await sim.connector._read_drive_again(OWN, reseed=True)
+    served = _listing_from_before(sim, lister, drive_id, row)
+    stale = [sharing == "as it was"]
+    sim.http.route("GET", f"/drive/v3/files/({file_id})/permissions", lambda request: (
+        old_list if stale[0] and request.identity == lister else world._permissions_list(request)))
+    if sharing == "refused":
+        sim.http.fail("GET", f"/drive/v3/files/{file_id}/permissions", 403, "insufficientFilePermissions")
+    await run(sim, "full sync" if listing == "of a full sync" else "sync")
+    assert served
+    assert not [w for w in await sim.wrong() if w.startswith("EXTRA")]
+    if sharing == "read":  # Bob's own share lets him open it, wherever it is
+        assert await sim.wrong([file_id]) == []
+    sim.http.clear_faults()
+    stale[0] = False
+    await sim.sync()
+    assert not [w for w in await sim.wrong() if w.startswith("EXTRA")]
+    await sim.full_resync()
+    assert await sim.wrong([file_id]) == [] and not sim.incomplete
+
+
+@pytest.mark.parametrize("listing", [
+    "from the start, for everybody", "of somebody new to the drive", "of somebody new to the drive, then suspended",
+])
+async def test_a_removed_file_stays_away_when_the_last_listing_of_the_run_is_behind(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, listing: str,
+) -> None:
+    """The others' feeds took it away in this run, and nobody may be left who corrects what comes after them."""
+    own(sim, {ALICE: "reader", BOB: "reader", CAROL: "reader"})
+    await sim.sync()
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(ALICE, "f0")
+    row, connector = sim.world._for_viewer(sim.world.files["f0"], BOB), sim.connector
+    sim.world.delete("f0")
+    if listing == "from the start, for everybody":
+        await connector._read_drive_again(OWN, reseed=True)
+    else:
+        await connector.drive_delta_sync_point.delete_sync_point(generate_record_sync_point_key(
+            RecordType.DRIVE.value, "drives", f"{sim.world.users[BOB].user_id}_{OWN}"))
+    in_batches = connector._process_users_in_batches
+
+    async def bob_last(users: list) -> None:
+        await in_batches(sorted(users, key=lambda u: u.email == BOB))
+
+    monkeypatch.setattr(connector, "_process_users_in_batches", bob_last)
+    served = _listing_from_before(sim, BOB, OWN, row)
+    sim.http.fail("GET", "/drive/v3/files/f0/permissions", 403, "insufficientFilePermissions")
+    await sim.sync()
+    assert served and not any([await sim.opens(p, "f0") for p in PEOPLE])
+    sim.http.clear_faults()
+    sim.world.users[BOB].suspended = listing.endswith("suspended")
+    for step in ("sync", "sync", "full_resync"):
+        await run(sim, step)
+        assert not any([await sim.opens(p, "f0") for p in PEOPLE]), step
+
+
+async def _leaves_the_selected_folder_and_returns(sim: Sim, what: str) -> None:
+    world, file_id = sim.world, "x" if what == "a file" else "inside"
+    sim.config["filters"] = {"sync": {"values": {"folder_ids": {"operator": "in", "type": "list", "value": ["selected"]}}}}
+    for folder, parent in (("selected", "root-alice"), ("elsewhere", "root-alice"), ("dir", "selected")):
+        world.add_item(folder, folder, mime=FOLDER, parent=parent, owner=ALICE)
+    world.add_item("x", "x.txt", parent="selected", owner=ALICE)
+    world.add_item("inside", "inside.txt", parent="dir", owner=ALICE)
+    await sim.sync()
+    assert await sim.opens(ALICE, "x") and await sim.opens(ALICE, "inside")
+    before = (await sim.record(file_id)).id
+    moved = "x" if what == "a file" else "dir"
+    world.move(moved, "elsewhere")
+    await sim.sync()
+    assert not await sim.opens(ALICE, moved) and not await sim.opens(ALICE, file_id)
+    world.move(moved, "selected")
+    for _ in range(2):  # by the change feed alone
+        await sim.sync()
+        assert await sim.opens(ALICE, moved) and await sim.opens(ALICE, file_id)
+    assert (await sim.record(file_id)).id == before
+    assert (await sim.record(moved)).parent_external_record_id == "selected"
+
+
+@pytest.mark.parametrize("what", ["a file", "a folder with a file"])
+async def test_what_returns_to_the_selected_folder_is_back_with_the_next_sync(sim: Sim, what: str) -> None:
+    await _leaves_the_selected_folder_and_returns(sim, what)
+
+
+@pytest.mark.parametrize("what", ["a file", "a folder with a file"])
+async def test_what_returns_to_the_selected_folder_of_my_drive_is_back_with_the_next_sync(my_drive: MyDrive, what: str) -> None:
+    await _leaves_the_selected_folder_and_returns(my_drive, what)
+
+
+async def test_an_older_entry_of_a_change_feed_brings_no_removed_file_back(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bob's entry is read before the file goes and written after the others' feeds took it away; then he leaves the
+    drive, so that his feed corrects nothing."""
+    world = sim.world
+    own(sim, {ALICE: "reader", BOB: "reader", CAROL: "reader"})
+    await sim.sync()
+    await sim.sync()
+    world.rename("f0", "renamed.txt")
+    files, log = copy.deepcopy(world.files), list(world.log)
+    world.delete("f0")
+    in_batches, served = sim.connector._process_users_in_batches, []
+
+    async def bob_last(users: list) -> None:
+        await in_batches(sorted(users, key=lambda u: u.email == BOB))
+
+    def before(request: fakes.ApiRequest) -> object:
+        if request.identity != BOB:
+            return world._changes_list(request)
+        now = world.files, world.log
+        world.files, world.log = files, log
+        try:
+            served.append(world._changes_list(request))
+        finally:
+            world.files, world.log = now
+        return served[-1]
+
+    monkeypatch.setattr(sim.connector, "_process_users_in_batches", bob_last)
+    sim.http.route("GET", "/drive/v3/changes", before)
+    sim.http.fail("GET", "/drive/v3/files/f0/permissions", 403, "insufficientFilePermissions")
+    await sim.sync()
+    assert served and not any([await sim.opens(p, "f0") for p in PEOPLE])
+    sim.http.route("GET", "/drive/v3/changes", world._changes_list)
+    sim.http.clear_faults()
+    world.drives[OWN]["members"].pop(BOB)
+    for step in ("sync", "sync", "full_resync"):
+        await run(sim, step)
+        assert not any([await sim.opens(p, "f0") for p in PEOPLE]), step
+
+
+async def _named_by_a_row_from_before(sim: Sim, asked: str) -> None:
+    """A listing still has the file our trash holds; Drive is asked for it by id."""
+    world = sim.world
+    await sim.sync()
+    row = world._for_viewer(world.files["f0"], ALICE)
+    world.trash("f0")
+    await sim.sync()
+    assert not await sim.opens(ALICE, "f0")
+    if asked == "it is gone":
+        world.delete("f0")
+        await sim.sync()
+    elif asked != "it is in Drive's trash":
+        world._mutate("f0", lambda: world._bump("f0", trashed=False))
+    if refusal := {
+        "no answer for now": (500, "backendError"), "too many requests": (403, "userRateLimitExceeded"),
+        "refused for good": (403, "insufficientFilePermissions"),
+    }.get(asked):
+        sim.http.fail("GET", "/drive/v3/files/f0", *refusal)
+    served = _listing_from_before(sim, ALICE, world.files["f0"].meta.get("driveId"), row)
+    await sim.full_resync()
+    back, later = asked == "it is there", asked in ("no answer for now", "too many requests")
+    assert served and await sim.opens(ALICE, "f0") is back and sim.incomplete is later
+    sim.http.clear_faults()
+    await sim.sync()
+    assert await sim.opens(ALICE, "f0") is (back or later) and not sim.incomplete
+    await sim.full_resync()
+    assert await sim.opens(ALICE, "f0") is (back or later or asked == "refused for good")
+
+
+ASKED = pytest.mark.parametrize("asked", [
+    "it is there", "it is in Drive's trash", "it is gone", "no answer for now", "too many requests", "refused for good",
+])
+
+
+@ASKED
+async def test_a_row_from_before_brings_a_file_back_only_when_drive_has_it(sim: Sim, asked: str) -> None:
+    own(sim, {ALICE: "organizer", BOB: "reader"})
+    await _named_by_a_row_from_before(sim, asked)
+
+
+@ASKED
+async def test_a_row_from_before_brings_a_my_drive_file_back_only_when_drive_has_it(my_drive: MyDrive, asked: str) -> None:
+    for file_id in ("f0", "f1"):
+        my_drive.world.add_item(file_id, f"{file_id}.txt", parent="root-alice", owner=ALICE)
+    await _named_by_a_row_from_before(my_drive, asked)
+
+
+@pytest.mark.parametrize("members", ["one manages it", "nobody manages it"])
+async def test_a_file_somebody_outside_its_drive_brings_back_is_open_to_them_alone_at_first(sim: Sim, members: str) -> None:
+    """Carol has a share of the file and is no member of the drive. Only her feed has its return, and nobody she could ask
+    lists its sharing."""
+    own(sim, {ALICE: "reader", BOB: "reader"})
+    if members == "nobody manages it":
+        sim.world.drives[OWN]["members"][ADMIN] = "reader"
+    sim.world.folder("F", "F", parent=OWN)
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await sim.sync()
+    await sim.sync()
+    assert await sim.wrong(["c"]) == []
+    sim.world.trash("c")
+    await sim.sync()
+    assert not any([await sim.opens(p, "c") for p in PEOPLE])
+    sim.world._mutate("c", lambda: sim.world._bump("c", trashed=False))
+    sim.world.log[-1].affected.intersection_update({CAROL})
+    sim.http.fail("GET", "/drive/v3/files/c/permissions", 403, "insufficientFilePermissions")
+    for step in ("sync", "sync"):
+        await run(sim, step)
+        assert [w for w in await sim.wrong(["c"]) if w.startswith("EXTRA")] == [], step
+    sim.http.clear_faults()
+    await sim.full_resync()
+    assert await sim.wrong(["c"]) == []
+
+
+async def _named_by_a_shortcut(sim: Sim, parent: str) -> None:
+    """Drive answers for a file in its trash when it is asked for by id, as the target of a shortcut is."""
+    world = sim.world
+    world.add_shortcut("link", "Link", parent=parent, owner=ALICE, target_id="f0")
+    await sim.sync()
+    world.trash("f0")
+    await sim.sync()
+    assert not await sim.opens(ALICE, "f0")
+    world.rename("link", "Old link")
+    for step in ("sync", "full_resync"):
+        await run(sim, step)
+        assert not await sim.opens(ALICE, "f0"), step
+    world._mutate("f0", lambda: world._bump("f0", trashed=False))
+    await sim.sync()
+    assert await sim.opens(ALICE, "f0")
+
+
+async def test_a_shortcut_brings_no_file_back_that_is_in_drives_trash(sim: Sim) -> None:
+    own(sim, {ALICE: "organizer", BOB: "reader"})
+    await _named_by_a_shortcut(sim, "root-alice")
+
+
+async def test_a_shortcut_brings_no_my_drive_file_back_that_is_in_drives_trash(my_drive: MyDrive) -> None:
+    my_drive.world.add_item("f0", "f0.txt", parent="root-alice", owner=ALICE)
+    await _named_by_a_shortcut(my_drive, "root-alice")

@@ -67,7 +67,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
-    returns_from_trash,
+    in_connector_trash,
 )
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.utils.error_class import error_text
@@ -177,7 +177,7 @@ def _role_rank(permission: Permission | None, stored_role: str | None = None) ->
 
 def _has_no_place_yet(stored: Record | None) -> bool:
     """Whether what is stored for an item says nothing of where it is."""
-    return stored is None or stored.is_placeholder is True or returns_from_trash(stored)
+    return stored is None or stored.is_placeholder is True or in_connector_trash(stored)
 
 
 class _NoFolder(Enum):
@@ -1774,7 +1774,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         return None
 
     async def _parents_as_drive_manager(
-        self, metadata: dict, user_email: str | None = None, stored: Record | None = None
+        self, metadata: dict, user_email: str | None = None, stored: Record | None = None, *, asks_left: int = 2
     ) -> list[str] | None:
         """The item's folder as somebody who is shown it sees it now, for a reader Drive leaves ``parents`` out for:
         members of its shared drive (Managers first), then the reader who was shown it last in this run. None when no
@@ -1823,13 +1823,18 @@ class GoogleDriveWorkspacePermissionsMixin:
                     elif failure:
                         raise failure
                 parents = None if isinstance(answer, _NoFolder) else answer
-                if self._manager_parents.get(file_id) is known:  # else a reader was shown the folder meanwhile
+                if self._manager_parents.get(file_id) is known:
                     # With a member group not listed, having nobody to ask is no answer either.
                     told = answer is not _NoFolder.REFUSED and not (
                         answer is _NoFolder.NOBODY and drive_id in self._drive_members_unread)
                     self._manager_parents[file_id] = (drive_id, parents, told, None)
-        seen_in, parents, *_ = self._manager_parents.get(file_id) or (None, None)
-        return parents if seen_in == drive_id else None
+                    return parents
+            else:
+                return known[1]
+        # Another reader was told a folder while these were asked: asked again, that reader too, or it is filed nowhere.
+        if not asks_left:
+            return None
+        return await self._parents_as_drive_manager(metadata, user_email, stored, asks_left=asks_left - 1)
 
     async def _ask_or_failure(
         self, file_id: str, drive_id: str, people: list[str]
@@ -1898,7 +1903,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         listed: set[str] = set()
         for drive_id in sorted(whole):
             try:
-                await self._list_drive_once_more(drive_id)
+                await self._read_drive_again(drive_id, reseed=False)
                 listed.add(drive_id)
             except Exception as e:
                 self.logger.warning(f"A shared drive could not be set to be listed again ({_failure_summary(e)}); next run")
@@ -2045,7 +2050,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             # A personal drive's item inherits nothing (`item_inherits_parent`), so a record that does was stored in a
             # shared drive, and its folder there is not the item's any more. One from the trash may have been moved.
             return existing_record is not None and (
-                returns_from_trash(existing_record)
+                in_connector_trash(existing_record)
                 or await self.data_entities_processor.inheritance_when_unreadable(
                     CollectionNames.RECORDS.value, existing_record.id, raise_on_error=True, written_back=False
                 )

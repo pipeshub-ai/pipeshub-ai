@@ -1177,8 +1177,6 @@
   "tests/integration/graph_db/postgres/test_drive_unconfirmed_folder_pg.py::test_the_people_of_a_folder_keep_its_file_in_a_drive_without_a_member_to_ask[alice@example.com-sync]": 11.78,
   "tests/integration/graph_db/postgres/test_drive_unconfirmed_folder_pg.py::test_the_people_of_a_folder_keep_its_file_in_a_drive_without_a_member_to_ask[carol@example.com-full_resync]": 12.87,
   "tests/integration/graph_db/postgres/test_drive_unconfirmed_folder_pg.py::test_the_people_of_a_folder_keep_its_file_in_a_drive_without_a_member_to_ask[carol@example.com-sync]": 10.7,
-  "tests/integration/graph_db/postgres/test_drive_unconfirmed_folder_pg.py::test_what_an_earlier_version_left_filed_is_put_right_by_the_first_sync": 9.45,
-  "tests/integration/graph_db/postgres/test_drive_unconfirmed_folder_pg.py::test_what_was_removed_before_the_first_sync_goes_though_a_drive_is_unread": 7.02,
   "tests/integration/graph_db/postgres/test_drive_unconfirmed_folder_pg.py::test_where_the_members_are_refused_for_good_the_people_of_the_folder_tell_whether_a_file_moved[in a limited folder-Bob can-moved-full_resync]": 5.2,
   "tests/integration/graph_db/postgres/test_drive_unconfirmed_folder_pg.py::test_where_the_members_are_refused_for_good_the_people_of_the_folder_tell_whether_a_file_moved[in a limited folder-Bob can-moved-sync]": 6.63,
   "tests/integration/graph_db/postgres/test_drive_unconfirmed_folder_pg.py::test_where_the_members_are_refused_for_good_the_people_of_the_folder_tell_whether_a_file_moved[in a limited folder-Bob can-stays-full_resync]": 5.24,
