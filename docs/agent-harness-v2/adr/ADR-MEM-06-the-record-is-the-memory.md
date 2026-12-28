@@ -1147,7 +1147,12 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   first request will journal (the ladder's plan from the journal and the last measurement, no model call) already
   applied. What is left: a summary that fails or is refused keeps those turns, and one run serves them again (serve
   when unsure); the forced compaction after a too-large refusal, and a reduction before a later request of the same
-  run, are not planned (the slot is journaled once; `recall_memories` reads each request and gives them back).
+  run, are not planned (the slot is journaled once; `recall_memories` reads each request and gives them back). A
+  shown resolved note in the tail the ladder sizes (from the `keep_recent_turns`-th last response on) makes the span
+  unknown at pre-run, since its size is its resolved text and the journal holds only its references: such a run,
+  when its first request compacts, filters no echo at pre-run (one run may be given a turn it still holds). With the
+  compiler on and a packet shown this is the usual case, since every such run journals a note. The upgrade is a
+  later PR that journals the note's size, which both plans then read.
   (2) Echoes still take candidate slots, as before (the search cannot leave them out); a refill is built only if
   passages of other conversations are measured as crowded out. (3) Words typed again in another conversation are left
   out with the echo: only their earlier date is lost.

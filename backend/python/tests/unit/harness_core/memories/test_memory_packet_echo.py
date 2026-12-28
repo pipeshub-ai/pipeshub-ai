@@ -393,16 +393,13 @@ class Refuses:
         raise CompactionFailed("no summary")
 
 
-def _reducer(compiled: bool, strategy: Any = None, *, noted: bool = False) -> dict[str, Any]:  # noqa: ANN401
-    host = {"host": NotedHost()} if noted else {}
-    made = compiler(strategy=strategy if strategy is not None else Summaries(), **host)
-    if not compiled:
-        return {"compactor": made, "auto_compact": True}
-    return {"context": made, "notes": Resolver()} if noted else {"context": made}
+def _reducer(compiled: bool, strategy: Any = None, host: Any = None) -> dict[str, Any]:  # noqa: ANN401
+    made = compiler(host, strategy=strategy if strategy is not None else Summaries())
+    return {"context": made} if compiled else {"compactor": made, "auto_compact": True}
 
 
 async def _first_request_compacts(
-    measured: int, *, compiled: bool = False, strategy: Any = None, noted: bool = False  # noqa: ANN401
+    measured: int, *, compiled: bool = False, strategy: Any = None  # noqa: ANN401
 ) -> tuple[World, Any]:
     """Run-1 said VENUE over two lookups; run-2's answer (ANSWER) was counted at ``measured`` tokens; run-3's packet
     is planned against the compaction its first request runs."""
@@ -413,23 +410,20 @@ async def _first_request_compacts(
     assert (await world.run(world.kernel(port), "run-1")).status == "completed"
     world.admit("run-2", text="and the headcount?", spec=_spec())
     _, port = scripted(answered(measured, text=ANSWER.text))
-    # With ``noted``, run-2 journals a resolved note (the compiler alone writes one) that run-3's plan reads unresolved.
-    noting = {"context": compiler(NotedHost()), "notes": Resolver()} if noted else {}
-    assert (await world.run(world.kernel(port, **noting), "run-2")).status == "completed"
+    assert (await world.run(world.kernel(port), "run-2")).status == "completed"
     world.admit("run-3", text="and the venue?", spec=_spec())
-    slot = await _packet_run(world, "run-3", [VENUE, ANSWER, DATE], **_reducer(compiled, strategy, noted=noted))
+    slot = await _packet_run(world, "run-3", [VENUE, ANSWER, DATE], **_reducer(compiled, strategy))
     return world, slot
 
 
-@pytest.mark.parametrize("compiled", [False, True], ids=["shaped", "compiler_on_noted"])
+@pytest.mark.parametrize("compiled", [False, True], ids=["shaped", "compiler_on"])
 async def test_pe19_driver_a_turn_the_first_request_compacts_is_given_a_kept_turn_is_not(
     compiled: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spied = Spied(monkeypatch)
-    world, slot = await _first_request_compacts(int(WINDOW * 0.9), compiled=compiled, noted=compiled)
+    world, slot = await _first_request_compacts(int(WINDOW * 0.9), compiled=compiled)
     (compacted,) = world.events("context.compacted", run_id="run-3")
-    if compiled:
-        assert world.events("context.noted", run_id="run-2"), "a resolved note is journaled before run-3"
+    assert world.events("context.noted") == [], "no note in the tail the ladder sizes"
     assert VENUE.candidate.ref in _refs(slot), "run-1's turn is only a summary in run-3's first request"
     assert ANSWER.candidate.ref not in _refs(slot), "run-2's kept turn is still in the request: not memory"
     (planned,) = spied.planned
@@ -461,3 +455,66 @@ def test_pe22_an_empty_summary_adds_nothing_held_counts() -> None:
     kept = HistoryItem(4, 5, (UserMessage(content=DATE.text), _said(ANSWER.text)))
     messages = compacted_history([old, asked, kept], (Compaction(SeqSpan(1, 3), ""),))[0]
     assert Held.of(messages) == Held.of([UserMessage(content="queued question"), *kept.messages])
+
+
+def _texts(note_chars: int) -> dict[str, str]:
+    return {"item_1": "Kept: " + "a" * note_chars, "item_2": "Kept: the team is Atlas."}
+
+
+async def _noted_run(note_chars: int, *, compiled: bool, early: bool) -> tuple[World, Any]:
+    """Run-1 said VENUE over two lookups; run-2's answer (ANSWER) was counted above the compaction line; a resolved note
+    is journaled by run-2 (in the tail the ladder sizes) or, with ``early``, by run-1 (before it)."""
+    world = World(extension_writers=WRITERS)
+    world.tools.add("lookup", _lookup, tags=[("category", "read")])  # type: ignore[arg-type]
+
+    def noting(port: Any, noted: bool) -> Any:  # noqa: ANN401
+        if not noted:
+            return world.kernel(port)
+        return world.kernel(port, context=compiler(NotedHost()), notes=Resolver(texts=_texts(note_chars)))
+
+    world.admit("run-1", text=VENUE.text, max_turns=12, spec=_spec())
+    _, port = scripted(looked_up(300, "q0"), looked_up(300, "q1"), answered(300, text="first answer"))
+    assert (await world.run(noting(port, early), "run-1")).status == "completed"
+    world.admit("run-2", text="and the headcount?", spec=_spec())
+    _, port = scripted(answered(int(WINDOW * 0.9), text=ANSWER.text))
+    assert (await world.run(noting(port, not early), "run-2")).status == "completed"
+    assert world.events("context.noted", run_id="run-1" if early else "run-2"), "the note is journaled"
+    world.admit("run-3", text="and the venue?", spec=_spec())
+    kernel = _reducer(compiled, host=NotedHost())
+    slot = await _packet_run(world, "run-3", [VENUE, ANSWER, DATE], notes=Resolver(texts=_texts(note_chars)), **kernel)
+    return world, slot
+
+
+@pytest.mark.parametrize("compiled", [False, True], ids=["shaped", "compiler_on"])
+async def test_pe23a_driver_a_note_in_the_sized_tail_leaves_nothing_counted_as_held(
+    compiled: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Unresolved at pre-run, the note's size is unknown, and it can move where the first request's span ends
+    # (planned 4-9 against a journaled 4-15 at 8,000 characters): so nothing is counted as held, at every size.
+    slots = []
+    for note_chars in (40, 4_000, 8_000):
+        with caplog.at_level(logging.INFO):
+            world, slot = await _noted_run(note_chars, compiled=compiled, early=False)
+        assert world.events("context.compacted", run_id="run-3"), "run-3's first request compacts"
+        note = packet_note(slot)
+        assert note is not None and note.refs[0] == PACKET_HEADER_REF
+        assert _refs(slot) == (DATE.candidate.ref, ANSWER.candidate.ref, VENUE.candidate.ref)
+        line = logged_line(caplog.records, logging.INFO, "run.pre_run_history_unresolved")
+        assert line.harness["notes"] == 1
+        caplog.clear()
+        slots.append(json.dumps(slot, sort_keys=True))
+    assert len(set(slots)) == 1, "the note's size cannot change what pre-run believes"
+
+
+@pytest.mark.parametrize("compiled", [False, True], ids=["shaped", "compiler_on"])
+async def test_pe23b_driver_a_note_before_the_sized_tail_keeps_the_filter_live(
+    compiled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spied = Spied(monkeypatch)
+    world, slot = await _noted_run(8_000, compiled=compiled, early=True)
+    (compacted,) = world.events("context.compacted", run_id="run-3")
+    (planned,) = spied.planned
+    assert planned is not None and planned.kind == "compact"
+    assert {"fromSeq": planned.span.from_seq, "toSeq": planned.span.to_seq} == compacted.data["range"]
+    assert VENUE.candidate.ref in _refs(slot), "run-1's turn is only a summary in run-3's first request"
+    assert ANSWER.candidate.ref not in _refs(slot), "run-2's kept turn is still in the request: not memory"

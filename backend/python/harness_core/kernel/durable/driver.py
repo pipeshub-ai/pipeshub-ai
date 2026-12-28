@@ -56,7 +56,12 @@ from harness_core.budget.errors import BudgetRefused, BudgetUnavailable
 from harness_core.budget.run_budget import RunBudget, budget_scope
 from harness_core.context.compiler import compacted_history, compile_context
 from harness_core.context.labels import labels_json, range_labels
-from harness_core.context.ladder import Reduction, forced_compaction, plan_reduction
+from harness_core.context.ladder import (
+    Reduction,
+    forced_compaction,
+    plan_reduction,
+    sized_from,
+)
 from harness_core.context.notes import (
     INVALID_NOTE,
     NOTES_SLOT,
@@ -2465,6 +2470,16 @@ class _ClaimedRun:
                     ctx, compact_only=self.k.context is None, resolve=False
                 )
                 if reduction is not None and reduction.kind == "compact":
+                    # shortcut: a shown note's size is its resolved text, which the journal does not hold, so where one
+                    # sits in the tail the ladder sizes, the span the first request journals is unknown here and no
+                    # echo is filtered (one run may be given a turn it holds; `recall_memories` reads each request).
+                    # Under the compiler with a packet this is the usual case; upgrade when a later PR journals the
+                    # note's size, which both plans then read.
+                    sized = sized_from(items, policy=ctx.policy, window_tokens=ctx.window_tokens)
+                    notes = 0 if sized is None else sum(1 for i in items if i.note is not None and i.first_seq >= sized)
+                    if notes:
+                        self.log.info("run.pre_run_history_unresolved", notes=notes)
+                        return None
                     # The turns the span covers leave the request; the empty summary adds nothing `Held` counts.
                     return compacted_history(items, (*compactions, Compaction(reduction.span, "")))[0]
             messages, _ = await self._shaped_history(resolve=False)
