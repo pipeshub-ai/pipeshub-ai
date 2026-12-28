@@ -25,6 +25,7 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import GraphWriteError
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.graph_db.neo4j import neo4j_provider as provider_module
 from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -237,8 +238,10 @@ class TestTheOptIn:
 
 async def _create_agent(provider: Neo4jProvider) -> None:
     provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "email": "a@b.co"})
-    # The knowledge source is one of the org's apps (read before the create transaction these tests count).
+    # The knowledge source is one of the org's apps, open to the caller (read before the create transaction these tests count).
     provider.get_org_apps = AsyncMock(return_value=[{"_key": "c1"}])
+    provider.get_user_connector_instances = AsyncMock(return_value=[{"_key": "c1"}])
+    provider.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"c1"})))
     request = MagicMock()
     request.state.user = {"userId": "user-1", "orgId": "org-1"}
     container = request.app.container
@@ -251,7 +254,9 @@ async def _create_agent(provider: Neo4jProvider) -> None:
         "toolsets": [{"name": "jira", "tools": [{"name": "search"}]}],
         "knowledge": [{"connectorId": "c1"}],
     }).encode())
-    await create_agent(request)
+    # The auth middleware binds the caller's org; this calls the route directly.
+    with bind(OrgContext("org-1", "user-1", "user", "jwt", "req-test")):
+        await create_agent(request)
 
 
 async def _create_team(provider: Neo4jProvider) -> None:
@@ -421,7 +426,9 @@ async def _create_agent_with_mcp_servers(provider: Neo4jProvider) -> dict:
         {"instanceId": "i1", "name": "github", "displayName": "GitHub", "tools": [{"name": "issues"}]},
         {"instanceId": "i2", "name": "linear", "tools": [{"name": "search"}]},
     ]}).encode())
-    response = await create_agent(request)
+    # The auth middleware binds the caller's org; this calls the route directly.
+    with bind(OrgContext("org-1", "user-1", "user", "jwt", "req-test")):
+        response = await create_agent(request)
     return json.loads(response.body)
 
 

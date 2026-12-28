@@ -43,17 +43,20 @@ from app.exceptions.indexing_exceptions import (
     ProcessingError,
     RecordDeletedError,
 )
+from app.models.blocks import DataFormat
 from app.models.entities import Record
 from app.modules.code_graph.connectors import (
     is_catalog_or_metrics,
     is_repo_file_without_points,
 )
-from app.modules.indexing import keep_old_copy, replay_set
+from app.modules.indexing import keep_old_copy, replay_set, run_copy
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
     SameBytesSkipPending,
     enrichment_cut_short,
+    indexed_checksum_fields,
     indexed_revision_fields,
+    note_run_checksum,
 )
 from app.modules.indexing.embed_resume import (
     DELIVERY_ID_KEY,
@@ -122,10 +125,12 @@ from app.modules.parsers.code_parser.secret_scan import (
 )
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
+from app.modules.parsers.pdf.page_ocr import needs_page_ocr_for_a_scan
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
 from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.signed_envelope import signed_content
+from app.modules.parsers.text.plain_text_parser import holds_plain_lines
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
@@ -576,6 +581,7 @@ class EventProcessor:
                 org_id=org_id,
                 provider=provider,
                 file_path=file_path,
+                record_id=record_id,
                 # Only a plain-tables parse names the flag, so every other request stays exactly as it was.
                 **({"skip_table_enrichment": True} if skip_table_enrichment else {}),
             )
@@ -852,7 +858,9 @@ class EventProcessor:
                     twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
                 )
                 return not parser_identity.is_source_text_key(twin_key)
-            return parser_identity.twin_may_share(parser_identity.source_text_key(doc.get("recordName")), twin, None)
+            return parser_identity.twin_may_share(
+                parser_identity.source_text_key(doc.get("recordName")), twin, None,
+            ) or await self._finished_twin_holds_its_lines(doc, twin)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether
             # the copy is the same parser's, whatever they are.
@@ -873,6 +881,27 @@ class EventProcessor:
                 "Duplicate %s is read by another parser than %s; indexing it itself", _record_key(twin), _record_key(doc),
             )
         return shares
+
+    async def _finished_twin_holds_its_lines(self, doc: Mapping[str, Any], twin: Mapping[str, Any]) -> bool:
+        """Whether an unlabelled, finished twin of a file that gets no points holds the file's own lines, by its stored blocks.
+
+        Not by its lack of points: re-embedding an older copy, a Markdown rendering, takes its points away and leaves its
+        blocks as they were. A copy that cannot be read is not shared.
+        """
+        if not (
+            twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
+            and parser_identity.known_identity(twin) is None
+            and _has_no_points_at_all(doc) and _has_no_points_at_all(twin)
+            and parser_identity.source_text_key(doc.get("recordName")) == parser_identity.source_text_key(twin.get("recordName"))
+        ):
+            return False
+        try:
+            stored = await self.processor.load_stored_blocks(str(twin.get("virtualRecordId") or ""), current_org_id())
+        except Exception as exc:
+            self.logger.warning("Stored copy of %s could not be read (%s); not sharing it", _record_key(twin), type(exc).__name__)
+            return False
+        return stored is not None and holds_plain_lines(
+            stored, DataFormat.CODE if packs_source_lines(doc.get("recordName")) else DataFormat.TXT)
 
     async def _skip_same_bytes(self, record: Mapping[str, Any], record_id: str, *, record_events: bool = False) -> bool:
         """Settle a same-bytes update without parsing or embedding; False when it must run in full.
@@ -1284,6 +1313,9 @@ class EventProcessor:
                 "PDF has %d pages, more than Docling takes (%s=%d); using the PdfPlumber+OpenCV processor",
                 inspected.page_count, MAX_PAGES_ENV, docling_max_pages(),
             )
+        elif ocr is None and await needs_page_ocr_for_a_scan(pdf_binary, self.logger):
+            # Docling keeps a scanned page as a picture without its text; the layout parser reads it with page OCR.
+            self.logger.debug("PDF holds a scanned page; using the PdfPlumber+OpenCV processor")
         else:
             docling_attempted = True
             docling_failed = False
@@ -1605,6 +1637,7 @@ class EventProcessor:
                 # parsingStatus is already COMPLETED from the write above.
                 "indexingStatus": ProgressStatus.EMPTY.value,
                 **indexed_copy_fields(ProgressStatus.EMPTY),
+                **indexed_checksum_fields(record_id),
                 **cleared_fields(),
                 "extractionStatus": ProgressStatus.NOT_STARTED.value,
                 "isDirty": False,
@@ -1784,6 +1817,7 @@ class EventProcessor:
         # (see ``write_with_revision_rule``). A store-only run drops the status fields, so its attempt start is a plain write that carries the
         # revision too.
         sets_revision = "contentRev" in fields and not (attempt_start and "indexingStatus" in fields)
+        run = run_copy.held(record_id)
         left_vrid = doc.get("virtualRecordId") if "virtualRecordId" in fields else None
         leaving = bool(left_vrid) and left_vrid != fields["virtualRecordId"] and scope_fields_enabled()
         doc.update(fields)
@@ -1795,9 +1829,24 @@ class EventProcessor:
             async with leaving_vrid(self.graph_provider, record_id, left_vrid, self.logger) if leaving else contextlib.nullcontext():
                 with stage("graph.attempt_start" if attempt_start else "graph.record_write"):
                     if attempt_start and "indexingStatus" in fields:
-                        success = await self.graph_provider.write_attempt_start(record_id, fields)
+                        if run is None:
+                            success = await self.graph_provider.write_attempt_start(record_id, fields)
+                        else:
+                            success = await self.graph_provider.write_attempt_start(
+                                record_id, fields, expected=run.expected(),
+                            ) or await run_copy.raise_if_left(self.graph_provider, run, run.vrid)
                     elif sets_revision:
-                        success = await write_with_revision_rule(self.graph_provider, record_id, CollectionNames.RECORDS.value, fields)
+                        success = await write_with_revision_rule(
+                            self.graph_provider, record_id, CollectionNames.RECORDS.value, fields, run.expected() if run else None,
+                        )
+                        if run is not None:
+                            wrote = fields["virtualRecordId"] if "virtualRecordId" in fields else run.vrid
+                            success = success or await run_copy.raise_if_left(
+                                self.graph_provider, run, wrote, fields.get("indexingStatus"))
+                            if success:
+                                run_copy.moved(record_id, wrote)
+                    elif run is not None:
+                        success = await run_copy.write_while_held(self.graph_provider, record_id, fields)
                     else:
                         success = await self.graph_provider.update_node(
                             record_id,
@@ -1809,6 +1858,8 @@ class EventProcessor:
                 raise
             # The write landed, so a retry sees the new id and cannot redo this; the failed connector stays not current, and the caller still owes the old id's clean-up.
             self.logger.error("Could not register the records still sharing VRID %s after updating %s: %s", left_vrid, record_id, error_text(e))
+        if success and "indexingStatus" in fields:
+            run_copy.status_stored(record_id)
         if not success:
             self.logger.warning(
                 f"Failed to update record {record_id} fields {tuple(fields)}"
@@ -1853,6 +1904,12 @@ class EventProcessor:
         """
         return None
 
+    def reextract_scope(self, org_id: str | None, record_id: str) -> contextlib.AbstractAsyncContextManager[object]:
+        """The scope a background re-extraction of a record's named entities runs in (``named_entity_completion``),
+        around its model calls. Nothing is bound here; an override can bind whom those calls are attributed to,
+        as indexing the record does."""
+        return contextlib.nullcontext()
+
     async def mark_record_status(
         self,
         doc: dict[str, Any],
@@ -1883,6 +1940,8 @@ class EventProcessor:
             fields["contentRev"] = content_rev
         if reason is not None:
             fields["reason"] = reason
+        if status in (ProgressStatus.COMPLETED, ProgressStatus.EMPTY):
+            fields.update(indexed_checksum_fields(record_id))
         if status == ProgressStatus.FAILED:
             fields.update(run_reference(doc, WriteKind.FAILED, get_epoch_timestamp_in_ms()))  # the failure stamp every FAILED writer sets
         success = await self.update_record_fields(doc, fields, attempt_start=status == ProgressStatus.IN_PROGRESS)
@@ -1958,7 +2017,7 @@ class EventProcessor:
             first = _first_non_space_byte(spool.path)
             if is_repository_connector(connector_name):
                 # A repository file is hashed as its bytes (see ``_hash_for_dedup``), streamed from the file.
-                return None if spool.size == 0 else spool.hash_file(hashlib.md5)
+                return None if spool.size == 0 else spool.hash_file(lambda: hashlib.md5(usedforsecurity=False))
             # A JSON object after any amount of leading space, or a file of nothing but space, is what the normaliser
             # rewrites (or empties): hashing the raw file would give the spool path a different value from the bytes.
             starts_object = first in (b"{", b"")
@@ -1967,7 +2026,7 @@ class EventProcessor:
             maybe_other_encoding = head.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")) or b"\x00" in head[:4]
             if "html" in (mime_type or "").lower() or record_type_html or starts_object or maybe_other_encoding:
                 return self._hash_for_dedup(spool.read_bytes(), record_type, mime_type)
-            return spool.hash_file(hashlib.md5)
+            return spool.hash_file(lambda: hashlib.md5(usedforsecurity=False))
 
         return await asyncio.to_thread(work)
 
@@ -1985,11 +2044,11 @@ class EventProcessor:
         any byte (a script, an id, the order of keys) must never share one.
         """
         if is_repository_connector(connector_name):
-            return hashlib.md5(content).hexdigest() if content else None
+            return hashlib.md5(content, usedforsecurity=False).hexdigest() if content else None
         normalized = self._normalize_content_for_dedup(content=content, record_type=record_type, mime_type=mime_type)
         if not normalized:
             return None
-        return hashlib.md5(normalized).hexdigest()
+        return hashlib.md5(normalized, usedforsecurity=False).hexdigest()
 
     def _normalize_content_for_dedup(
         self,
@@ -2428,6 +2487,7 @@ class EventProcessor:
             success = await self.update_record_fields(doc, {"md5Checksum": None})
             self._require_persisted(success, "Failed to clear md5Checksum for record", doc)
 
+        note_run_checksum(_record_key(doc), md5_checksum)
         if not md5_checksum:
             return DedupDecision(virtual_record_id=None, skip_indexing=False)
         duplicate_records = await self._find_duplicate_records(
@@ -2861,6 +2921,7 @@ class EventProcessor:
                         "isDirty": False,
                         "indexingStatus": twin.get("indexingStatus"),
                         **indexed_copy_fields(twin.get("indexingStatus")),
+                        **indexed_checksum_fields(target_key),
                         **_parsed_like(twin),
                         "processingStartedAt": None,
                         "lastIndexTimestamp": indexed_at,
@@ -2991,9 +3052,7 @@ class EventProcessor:
             leaving = bool(left_vrid) and "virtualRecordId" in prior_identity and left_vrid != prior_identity["virtualRecordId"] and scope_fields_enabled()
             # The record leaves the virtual record it attached to: fenced like any other move off a shared one (see leaving_vrid)
             async with leaving_vrid(self.graph_provider, record_key, left_vrid, self.logger) if leaving else contextlib.nullcontext():
-                restored = await self.graph_provider.update_node(
-                    record_key, CollectionNames.RECORDS.value, prior_identity
-                )
+                restored = await run_copy.write_while_held(self.graph_provider, record_key, prior_identity)
             if not restored:
                 raise IndexingError("record no longer exists")
         except Exception as e:
@@ -3161,6 +3220,7 @@ class EventProcessor:
             # A retry repeats the original message, which still holds the id from
             # before its first attempt; the record holds the one that attempt saved.
             virtual_record_id = record.get("virtualRecordId") or virtual_record_id
+            run_copy.enter(record_id, record)  # the content was read before this read of the record
 
             doc: dict[str, Any] = dict(record)
             # Read here, from the node as it was before this event wrote anything: `doc` is rewritten
@@ -3642,12 +3702,14 @@ class EventProcessor:
             # token and the refused mark are taken here, before the first write that names the vrid. A deferred run opens nothing.
             fresh_token = await membership_seq.open_first_index_token(virtual_record_id, deferred=defer_isolation) if first_index_vrid else None
             if swap_old_vrid and checkpoint is None and not rebuild_shared_vrid:
-                if virtual_record_id == swap_old_vrid and event_type in (
-                    EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
+                # A Force reindex of a collection file is sent as newRecord, so the request decides, not only the event type.
+                forced = refresh_requested(event_data)
+                if virtual_record_id == swap_old_vrid and (
+                    forced or event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
                 ):
                     # Kept in place for a diff: only a forced run (it re-embeds everything) and a first pass (no stored
                     # reconciliation metadata to diff against) replace the copy. Both used to purge the old points first.
-                    replace = refresh_requested(event_data)
+                    replace = forced
                     if not replace:
                         blob_storage = getattr(self.sink_orchestrator or getattr(self.processor, "sink_orchestrator", None), "blob_storage", None)
                         if blob_storage is not None:
@@ -3808,19 +3870,28 @@ class EventProcessor:
             if dispatch is not None and not lines_route and needs_preparing(dispatch.file_type):
                 # Ahead of both pipelines: the password check reads the file as it arrived, and
                 # each pipeline then parses the plain package or the decoded text.
-                prepared = await prepare_file(
-                    file_content, dispatch.file_type, extension=extension, mime_type=mime_type
-                )
+                refusal = binary_text_file(code_ext)
+                try:
+                    prepared = await prepare_file(
+                        file_content, dispatch.file_type, extension=extension, mime_type=mime_type
+                    )
+                except UnsupportedFormatError as e:
+                    prepared, refusal = None, e.message
                 if prepared is None:
                     await self.processor._mark_record(
                         record_id,
                         ProgressStatus.FILE_TYPE_NOT_SUPPORTED,
-                        reason=binary_text_file(code_ext),
+                        reason=refusal,
                     )
                     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     return
                 file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
+            elif not lines_route and (extra := file_types.extra_type_of_text(dispatch, code_ext)) is not None:
+                with contextlib.suppress(UnsupportedFormatError):
+                    prepared = await prepare_file(file_content, extra, extension=extension, mime_type=mime_type)
+                    file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
+                    route = Route.MD
             elif route in _TEXT_ROUTES and not lines_route and file_types.is_bounded_text(code_ext) and file_content:
                 # A .log/.cfg read as text (the text path, Markdown, the code parser) has the same
                 # cap, so its embedding cost is bounded. One whose content is a PDF, an image, JSON
@@ -3883,7 +3954,12 @@ class EventProcessor:
                         repository_file=record_type == RecordTypes.CODE_FILE.value,
                         repository_connector=is_repository_connector(connector or doc.get("connectorName")),
                     )
-                    if plan.route is CodeFileRoute.SKIP:
+                    if plan.route is CodeFileRoute.SKIP or (
+                        plan.route is CodeFileRoute.TEXT and not is_document_name(record_name)
+                    ):
+                        # The service would read source with no grammar as Markdown, and download pictures its text mentions.
+                        if is_clearable_parse_note(doc.get(INDEXING_NOTE_FIELD)):
+                            self.stale_fallback_notes[record_id] = doc  # an in-process run, as below
                         async for event in self.processor.process_code_document(
                             recordName=record_name,
                             recordId=record_id,
@@ -3912,6 +3988,9 @@ class EventProcessor:
                         if service_extension in file_types.CODE_LANGUAGE_BY_EXTENSION:
                             # No grammar: the extension alone would also decide another connector's file.
                             service_extension = file_types.LINE_SPAN_SERVICE_EXTENSION
+                if route is Route.EML:
+                    # The service would read a repository's .eml, stored as text/plain, as text: encoded attachments and all.
+                    service_mime_type = MimeTypes.EML.value
 
                 async for event in self._orchestrate_via_services(
                     record_id=record_id,
@@ -4362,13 +4441,14 @@ class EventProcessor:
                         virtual_record_id,
                         event_type=event_type,
                         prev_virtual_record_id=prev_virtual_record_id,
+                        image_type=str(image_type) if image_type else None,
                     )
                 async for event in image_events:
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
                     yield event
 
-            elif route is Route.MSG:
+            elif route in (Route.MSG, Route.EML):
                 async for event in self.processor.process_msg_document(
                     recordName=record_name,
                     recordId=record_id,
@@ -4379,6 +4459,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    extension=route.value,
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

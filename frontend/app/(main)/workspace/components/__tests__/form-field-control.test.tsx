@@ -41,7 +41,7 @@ describe('FormField names its control', () => {
     expect(help).toEqual(['Shown to members']);
   });
 
-  it('FFCTRL-2: a Select trigger and the SelectDropdown button are named by the label', () => {
+  it('FFCTRL-2: a Select trigger and the SelectDropdown are named by the label', () => {
     field(
       <Select.Root>
         <FormFieldSelectTrigger placeholder="Pick" />
@@ -53,6 +53,6 @@ describe('FormField names its control', () => {
     expect(screen.getByRole('combobox', { name: 'Team name' })).toBeTruthy();
     cleanup();
     field(<SelectDropdown value={null} onChange={() => {}} options={[{ value: 'a', label: 'A' }]} />);
-    expect(screen.getByRole('button', { name: 'Team name' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Team name' })).toBeTruthy();
   });
 });

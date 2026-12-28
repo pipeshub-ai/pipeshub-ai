@@ -27,7 +27,7 @@ const HEADER_TEXT_BUTTON: React.CSSProperties = {
   padding: '0 8px',
   gap: 6,
   margin: 0,
-  fontSize: '13px',
+  fontSize: '14px',
   fontWeight: 400,
   color: 'var(--neutral-11)',
   borderRadius: 'var(--radius-2)',
@@ -94,6 +94,7 @@ function BreadcrumbItem({
   onInfoClick?: () => void;
   onRename?: (nodeId: string, nodeType: string, newName: string) => Promise<void>;
 }) {
+  const { t } = useTranslation();
   const isClickable = !isLast && !!onClick;
   const canRename = isLast && !!onRename && crumb.nodeType !== 'kb' && crumb.nodeType !== 'all-records';
 
@@ -166,6 +167,7 @@ function BreadcrumbItem({
         />
       ) : (
         <Text
+          asChild
           size="2"
           weight="medium"
           truncate
@@ -177,35 +179,30 @@ function BreadcrumbItem({
             minWidth: 0,
             maxWidth: isLast ? undefined : 'calc(var(--space-9) * 3)',
           }}
-          onMouseEnter={(e) => {
-            if (isClickable) {
-              (e.target as HTMLElement).style.textDecoration = 'underline';
-            }
-          }}
-          onMouseLeave={(e) => {
-            if (isClickable) {
-              (e.target as HTMLElement).style.textDecoration = 'none';
-            }
-          }}
         >
-          {crumb.name}
+          {/* The open place is the page's heading; the ones above it are the way back. */}
+          {isLast ? (
+            <h1>{crumb.name}</h1>
+          ) : isClickable ? (
+            <button type="button" className="rt-reset crumb-link">{crumb.name}</button>
+          ) : (
+            <span>{crumb.name}</span>
+          )}
         </Text>
       )}
       {isLast && !isEditing && crumb.nodeType !== 'all-records' && (
-        <Box
-          onClick={(e) => {
-            e.stopPropagation();
-            onInfoClick?.();
-          }}
-          style={{
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            flexShrink: 0,
-          }}
+        <IconButton
+          variant="ghost"
+          color="gray"
+          size="1"
+          className="touch-hit ghost-box"
+          aria-label={t('common.showDetails')}
+          title={t('common.showDetails')}
+          onClick={onInfoClick}
+          style={{ flexShrink: 0 }}
         >
           <MaterialIcon name="info" size={16} color="var(--emerald-11)" />
-        </Box>
+        </IconButton>
       )}
     </Flex>
   );
@@ -312,22 +309,9 @@ export function Header({
       items.push(
         <DropdownMenu.Root key="hidden-crumbs">
           <DropdownMenu.Trigger>
-            <Box
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                padding: 'var(--space-1) var(--space-2)',
-                borderRadius: 'var(--radius-2)',
-                backgroundColor: 'var(--slate-a3)',
-                flexShrink: 0,
-              }}
-            >
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-11)', lineHeight: 1 }}>
-                ···
-              </Text>
-            </Box>
+            <IconButton variant="soft" color="gray" size="1" className="touch-hit" aria-label={t('common.more')} style={{ flexShrink: 0 }}>
+              <MaterialIcon name="more_horiz" size={16} />
+            </IconButton>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="start">
             {hiddenCrumbs.map((crumb) => (
@@ -400,8 +384,8 @@ export function Header({
         >
           {isSearchActive ? (
             <Flex align="center" gap="2">
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {t('kb.searchResults')}
+              <Text asChild size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                <h1>{t('kb.searchResults')}</h1>
               </Text>
             </Flex>
           ) : (
@@ -515,7 +499,7 @@ export function Header({
             )}
 
             {onPublish && (
-              <Button type="button" variant="soft" size="2" onClick={onPublish} aria-label={t('publications.open')}>
+              <Button type="button" variant="soft" size={isMobile ? '2' : '1'} onClick={onPublish} aria-label={t('publications.open')}>
                 <MaterialIcon name="campaign" size={16} />
                 {t('publications.open')}
               </Button>

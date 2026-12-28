@@ -3,7 +3,7 @@
  * repository: the org is `$1` in every statement and equals the unit's org; hits live in `conversation.citations`.
  */
 import { BadRequestError } from '../../errors/http.errors';
-import { insertCitation } from '../conversation/pg';
+import { insertCitations } from '../conversation/pg';
 import { stripNul } from '../strip-nul';
 import { CitationSqlRow, citationDto } from '../conversation/pg-rows';
 import {
@@ -30,6 +30,7 @@ import type {
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importSearchDocs } from './pg-import';
 import { kernelTx } from '../pg';
+import { dropVerificationsOf } from '../citation-verification/pg';
 import { redactableRecordIds } from '../conversation/record-redaction';
 
 interface SearchRow {
@@ -154,9 +155,9 @@ export class PgSemanticSearchRepository
   async create(input: NewSemanticSearch, tx?: Tx): Promise<SemanticSearchDto> {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, input.orgId);
-      const hits: string[] = [];
-      for (const h of input.hits ?? [])
-        hits.push((await insertCitation(k, h))._id);
+      const hits = (await insertCitations(k, input.hits ?? [])).map(
+        (c) => c._id,
+      );
       const now = new Date();
       const { rows } = await k.query<SearchRow>(
         sql(`/* pipeshub:search.create */ INSERT INTO conversation.semantic_searches AS s
@@ -264,8 +265,8 @@ export class PgSemanticSearchRepository
     });
   }
 
-  /** Returns the row as it was before the change, as the callers' responses expect. */
-  private async before(
+  /** One search as it stands at this point of the unit; null when none matches. */
+  private async rowNow(
     k: PgKernelTx,
     where: string,
     values: unknown[],
@@ -288,11 +289,8 @@ export class PgSemanticSearchRepository
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(tx, { write: true }, async (k) => {
-      const prev = await this.before(k, 's.org_id = $1 AND s.id = $2::text', [
-        k.orgId,
-        oid,
-      ]);
-      if (!prev) return null;
+      const where = 's.org_id = $1 AND s.id = $2::text';
+      if (!(await this.rowNow(k, where, [k.orgId, oid]))) return null;
       await k.query(
         `/* pipeshub:search.set_sharing */ UPDATE conversation.semantic_searches SET
             is_shared = CASE WHEN $3::boolean THEN $4::boolean ELSE is_shared END,
@@ -309,7 +307,7 @@ export class PgSemanticSearchRepository
         ],
       );
       await replaceMembers(k, 'search', oid, sharing.sharedWith);
-      return prev;
+      return this.rowNow(k, where, [k.orgId, oid]);
     });
   }
 
@@ -322,7 +320,7 @@ export class PgSemanticSearchRepository
     if (!oid) return null;
     return inUnit(tx, { write: true }, async (k) => {
       const where = 's.org_id = $1 AND s.id = $2::text';
-      if (!(await this.before(k, where, [k.orgId, oid]))) return null;
+      if (!(await this.rowNow(k, where, [k.orgId, oid]))) return null;
       // With nobody left the search stops being shared and loses its link.
       await k.query(
         `/* pipeshub:search.unshare */ UPDATE conversation.semantic_searches SET
@@ -332,7 +330,7 @@ export class PgSemanticSearchRepository
         [k.orgId, oid, remaining.length === 0, new Date()],
       );
       await replaceMembers(k, 'search', oid, remaining);
-      return this.before(k, where, [k.orgId, oid]);
+      return this.rowNow(k, where, [k.orgId, oid]);
     });
   }
 
@@ -344,17 +342,14 @@ export class PgSemanticSearchRepository
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(tx, { write: true }, async (k) => {
-      const prev = await this.before(k, 's.org_id = $1 AND s.id = $2::text', [
-        k.orgId,
-        oid,
-      ]);
-      if (!prev) return null;
+      const where = 's.org_id = $1 AND s.id = $2::text';
+      if (!(await this.rowNow(k, where, [k.orgId, oid]))) return null;
       await k.query(
         `/* pipeshub:search.archive */ UPDATE conversation.semantic_searches SET is_archived = true, archived_by = $3,
             nulls = array_remove(nulls, 'archived_by'), updated_at = $4 WHERE org_id = $1 AND id = $2::text`,
         [k.orgId, oid, byUserId, new Date()],
       );
-      return prev;
+      return this.rowNow(k, where, [k.orgId, oid]);
     });
   }
 
@@ -374,14 +369,16 @@ export class PgSemanticSearchRepository
         id: oid,
         archived: true,
       });
-      const prev = await this.before(k, where, p.values);
-      if (!prev) return null;
+      if (!(await this.rowNow(k, where, p.values))) return null;
       await k.query(
         `/* pipeshub:search.unarchive */ UPDATE conversation.semantic_searches SET is_archived = false, archived_by = NULL,
             nulls = array_append(array_remove(nulls, 'archived_by'), 'archived_by'), updated_at = $3 WHERE org_id = $1 AND id = $2::text`,
         [k.orgId, oid, new Date()],
       );
-      return prev;
+      return this.rowNow(k, 's.org_id = $1 AND s.id = $2::text', [
+        k.orgId,
+        oid,
+      ]);
     });
   }
 
@@ -393,11 +390,12 @@ export class PgSemanticSearchRepository
       [k.orgId, ids],
     );
     const hits = oidsOf(gone.rows.flatMap((r) => r.citation_ids));
-    if (hits.length)
-      await k.query(
-        '/* pipeshub:search.delete_hits */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
-        [k.orgId, hits],
-      );
+    if (!hits.length) return;
+    await k.query(
+      '/* pipeshub:search.delete_hits */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
+      [k.orgId, hits],
+    );
+    await dropVerificationsOf(k, hits);
   }
 
   async delete(
@@ -416,7 +414,7 @@ export class PgSemanticSearchRepository
         id: oid,
         archived: 'any',
       });
-      const prev = await this.before(k, where, p.values);
+      const prev = await this.rowNow(k, where, p.values);
       if (!prev) return null;
       await this.remove(k, [oid]);
       return prev;

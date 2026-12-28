@@ -38,7 +38,7 @@ def _stored(values: dict[str, Any]) -> dict[str, Any]:
 
 
 def _folders(operator: str, *values: str) -> dict[str, Any]:
-    return {"folder_paths": {"operator": operator, "value": list(values)}}
+    return {"folder_paths": {"operator": operator, "type": "list", "value": list(values)}}
 
 
 MODIFIED = {"modified": {"operator": "is_after", "value": {"start": 1700000000000}}}

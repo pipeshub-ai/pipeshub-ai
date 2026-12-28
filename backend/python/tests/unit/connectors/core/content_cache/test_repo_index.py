@@ -1,9 +1,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sqlite3
 import stat
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -113,12 +115,30 @@ def test_held_one_per_sha_chunks_and_sizes(index: RepoIndex) -> None:
     assert [(h.sha, h.chunk) for h in index.held()] == [(A, 3), (B, None)]
 
 
+def test_sizes_are_looked_up_by_sha_and_one_that_was_not_measured_is_left_out(index: RepoIndex) -> None:
+    shas = [f"{i:040x}" for i in range(1200)]  # more than one query holds
+    index.set_sizes((sha, i) for i, sha in enumerate(shas) if i != 700)
+    found = index.sizes(shas)
+    assert len(found) == 1199 and shas[700] not in found
+    assert found[shas[0]] == 0 and found[shas[1199]] == 1199, "an empty file has a size: 0 is not 'unknown'"
+
+
 def test_prune_set_pages_over_batch_boundary(index: RepoIndex) -> None:
     index.add_stored([row(b"%06d" % i, A) for i in range(12000)])
     index.add_kept([KeptEntry(b"%06d" % i, A, 0o100644) for i in range(0, 12000, 2)])
     index.mark_complete()
     gone = [r.path for r in index.prune_set()]
     assert gone == [b"%06d" % i for i in range(1, 12000, 2)], "an omitted path or a kept one returned as a prune candidate"
+
+
+def test_unchanged_records_are_the_live_ones_the_listing_has_with_the_same_content(index: RepoIndex) -> None:
+    index.add_kept([KeptEntry(p, A, 0o100644) for p in (b"same", b"same2", b"edited", b"new", b"trashed", b"stub")])
+    index.add_stored([
+        row(b"same", A), row(b"same2", A), row(b"edited", B), row(b"gone", A),
+        dataclasses.replace(row(b"trashed", A), trashed=True), dataclasses.replace(row(b"stub", A), placeholder=True),
+    ])
+    index.mark_complete()
+    assert list(index.unchanged_record_ids(batch=1)) == [["same"], ["same2"]]
 
 
 def test_close_then_use_raises_and_remove_deletes(tmp_path: Path) -> None:
@@ -165,3 +185,12 @@ def test_a_changed_file_with_nothing_to_publish_is_persisted_so_its_revision_fol
     index.mark_complete()
     got = {e.path: d for d, e in index.classify(lambda k, s: False) if isinstance(e, KeptEntry)}
     assert got == {b"changed": Decision.PERSIST_NOW, b"same": Decision.SKIP_UNCHANGED, b"trashed": Decision.SKIP_UNCHANGED}
+
+
+def test_the_stored_reason_comes_back_from_the_index(index: RepoIndex) -> None:
+    index.add_kept([KeptEntry(b"kept", A, 0o100644)])
+    index.add_stored([replace(row(b"kept", A), reason="stopped"), replace(row(b"gone", A), reason="stopped")])
+    index.mark_complete()
+    seen: list[str | None] = []
+    list(index.classify(lambda _kept, stored: bool(seen.append(stored.reason))))
+    assert (seen, [r.reason for r in index.prune_set()]) == (["stopped"], ["stopped"])

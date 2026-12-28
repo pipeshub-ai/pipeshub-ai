@@ -15,6 +15,7 @@ it: the access check, search, and the Knowledge Hub listing.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -33,11 +34,11 @@ from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
     SchemeKnowledge,
 )
-from app.connectors.sources.atlassian.jira_cloud.connector import JiraConnector
+from app.connectors.sources.atlassian.jira_cloud.connector import PEOPLE_REREAD_KEY, JiraConnector
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
-from app.models.entities import AppUser, RecordGroup, RecordGroupType
+from app.models.entities import AppUser, AppUserGroup, RecordGroup, RecordGroupType
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -668,6 +669,70 @@ async def test_a_reporter_who_browses_only_as_reporter_reads_their_issue_in_a_le
     assert not await _mismatches(world, {"PROJ-30": {"alice", "dave"}}, {"PROJ-30": by_key["PROJ-30"]})
 
 
+PICKER_FIELD, PICKER_LEVEL = "customfield_10050", "10105"
+
+
+async def _picker_group(world: dict[str, Any], members: list[str]) -> None:
+    """The group g-pick, with these members, in the graph and as the sync read it."""
+    users = {u.full_name: u for u in _users(world)}
+    group = AppUserGroup(app_name=Connectors.JIRA, connector_id=world["connector_id"], source_user_group_id="g-pick",
+                         name="pickers", org_id=world["org_id"])
+    await world["processor"].on_new_user_groups([(group, [users[n] for n in members])])
+    context = world["connector"]._issue_security[PROJECT_ID]
+    context.group_members, context.groups_complete = {"g-pick": [users[n] for n in members]}, True
+
+
+def _picked(issue_id: str, reporter: str) -> dict:
+    issue = _issue(issue_id, f"PROJ-{issue_id}", "Task", level=PICKER_LEVEL, reporter=reporter)
+    issue["fields"][PICKER_FIELD] = {"groupId": "g-pick", "name": "pickers"}
+    return issue
+
+
+async def test_a_reporter_in_the_group_a_group_picker_selects_reads_their_issue_alone(world: dict[str, Any]) -> None:
+    """Browse held by the reporter, and a level holding a group picker field ("Grant for a user in the group selected in the
+    specified custom field"). dave browses no project issue but his own: he reads PROJ-31 while he is in the group it
+    selects, as does carol (in it, browses the project); bob (browses, not in it) does not. On PROJ-32, reported by bob,
+    only carol reads. dave leaves the group, and the sync reads the level's issues again: he no longer reads PROJ-31."""
+    await _sync_project(world)
+    connector = world["connector"]
+    context = connector._issue_security[PROJECT_ID]
+    context.members_by_level[PICKER_LEVEL] = [{"type": "groupCustomField", "parameter": PICKER_FIELD, "value": PICKER_FIELD}]
+    context.browse_holders, context.level_readers = [{"type": "reporter"}], {}
+    await _picker_group(world, ["dave", "carol"])
+    await _write_levels(world, [PICKER_LEVEL])
+    await _write(world, [_picked("31", "dave"), _picked("32", "bob")])
+    by_key = await _ticket_ids(world)
+    picked = {k: by_key[k] for k in ("PROJ-31", "PROJ-32")}
+    assert not await _mismatches(world, {"PROJ-31": {"dave", "carol"}, "PROJ-32": {"carol"}}, picked)
+
+    await _picker_group(world, ["carol"])
+    connector._picker_groups_written, connector._picker_groups_used = {}, set()  # the next sync
+    await _write(world, [_picked("31", "dave"), _picked("32", "bob")], again=True)
+    assert not await _mismatches(world, {"PROJ-31": {"carol"}, "PROJ-32": {"carol"}}, picked)
+
+
+async def test_the_record_group_of_picked_groups_closes_at_once_when_its_level_stops_holding_the_picker(
+    world: dict[str, Any],
+) -> None:
+    """The level drops its group picker holder. Before any issue is read again, the sync writes the record group of g-pick
+    with no grant: carol, who read PROJ-32 through it, no longer does, though the issue was not written again."""
+    await _sync_project(world)
+    connector = world["connector"]
+    context = connector._issue_security[PROJECT_ID]
+    context.members_by_level[PICKER_LEVEL] = [{"type": "groupCustomField", "parameter": PICKER_FIELD, "value": PICKER_FIELD}]
+    context.browse_holders, context.level_readers = [{"type": "reporter"}], {}
+    await _picker_group(world, ["dave", "carol"])
+    await _write_levels(world, [PICKER_LEVEL])
+    await _write(world, [_picked("32", "bob")])
+    by_key = await _ticket_ids(world)
+    assert not await _mismatches(world, {"PROJ-32": {"carol"}}, {"PROJ-32": by_key["PROJ-32"]})
+
+    context.members_by_level[PICKER_LEVEL] = [_user_holder("alice")]
+    await connector._write_picker_groups(PROJECT_ID, PROJECT_KEY, context, [(PICKER_LEVEL, ["g-pick"])],
+                                         {u.source_user_id: u for u in _users(world)})
+    assert not await _mismatches(world, {"PROJ-32": set()}, {"PROJ-32": by_key["PROJ-32"]})
+
+
 async def test_a_reindex_after_a_level_is_cleared_opens_the_issue_and_its_sub_task_to_the_project(world: dict[str, Any]) -> None:
     """A level is set on a story (Jira copies it onto its sub-task) and the sync closes both to alice. The level is then
     cleared at the source and both are reindexed before the next sync: the project's readers read them again."""
@@ -730,6 +795,253 @@ async def test_a_withdrawn_reporter_reads_nothing_of_theirs_through_the_org_team
     await processor.on_new_app_users(_users(world))  # reactivated
     await _write(world, [_edited("plain task", "2024-06-18T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})])
     assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
+
+
+async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_was_granted(world: dict[str, Any]) -> None:
+    """dave reads PROJ-1 only as its reporter. His Jira account is deleted and his address given to a new account,
+    named on no issue: the same PipesHub user stays linked through it, but PROJ-1 (not read again, nothing on it
+    changed) is no longer his. An issue that names the new account, when read, is his again."""
+    await _sync_project(world)
+    processor, connector_id = world["processor"], world["connector_id"]
+    connector = world["connector"]
+    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "reporter"}]
+    by_key = await _ticket_ids(world)
+    readers = {issue["key"]: set(who) for issue, who in ISSUES.values()}
+    await _write(world, [_edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})])
+    assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
+
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-new",
+                       org_id=world["org_id"], email=_email("dave", world["run"]), full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave]
+    # The user list was cut short: it showed the new account, not the old one.
+    connector._user_read_unfinished = True
+    connector._seen_account_ids = connector._listed_account_ids = {u.source_user_id for u in listed}
+    await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
+    await connector._withdraw_ineligible_app_users(listed, {PEOPLE["dave"]})
+    assert not await _mismatches(world, readers, by_key)
+    # An issue naming the old account, read in that run, grants nothing to the address the new account holds.
+    await _write(world, [_edited("plain task", "2024-06-16T12:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})],
+                 users=listed)
+    assert not await _mismatches(world, readers, by_key)
+    connector._user_read_unfinished = False
+    linked = {u.email for u in await processor.get_all_app_users(connector_id)}
+    assert _email("dave", world["run"]) in linked, "the user stays linked through the new account"
+
+    await _write(world, [_edited("plain task", "2024-06-17T10:00:00.000+0000", reporter={"accountId": "acc-dave-new"})],
+                 users=listed)
+    assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
+
+    # Later syncs: Jira still lists the deleted account (inactive), but the stored link names the new one now, so
+    # nothing is taken from the new account's own grants.
+    for _ in range(2):
+        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+        assert {u.source_user_id for u in connector._stored_app_users if u.email == new_dave.email} == {"acc-dave-new"}
+        await connector._link_app_users(listed)
+        await connector._withdraw_ineligible_app_users(listed, {PEOPLE["dave"]})
+        assert not await _mismatches(world, {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}, by_key)
+
+
+async def _link(world: dict[str, Any], user_key: str, source_user_id: str) -> None:
+    """Write the user's link to the connector naming ``source_user_id``, as a stored link reads."""
+    now = get_epoch_timestamp_in_ms()
+    assert await world["graph"].batch_create_edges(
+        [{"from_id": user_key, "from_collection": CollectionNames.USERS.value, "to_id": world["connector_id"],
+          "to_collection": CollectionNames.APPS.value, "sourceUserId": source_user_id, "syncState": "NOT_STARTED",
+          "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USER_APP_RELATION.value)
+
+
+async def _add_person(world: dict[str, Any], name: str, email: str) -> str:
+    """Another PipesHub user of the org, linked to nothing."""
+    graph, org_id, run = world["graph"], world["org_id"], world["run"]
+    now = get_epoch_timestamp_in_ms()
+    key = f"{run}-{name}"
+    world["user_keys"].append(key)
+    assert await graph.batch_upsert_nodes(
+        [{"id": key, "userId": f"user-{run}-{name}", "orgId": org_id, "email": email,
+          "fullName": name, "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USERS.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": org_id,
+          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
+    world["user_ids"][name] = f"user-{run}-{name}"
+    return key
+
+
+async def _add_dave_twin(world: dict[str, Any]) -> str:
+    """A second PipesHub user whose address is dave's in other case, linked to its own Jira account."""
+    twin_key = await _add_person(world, "dave-twin", _email("dave", world["run"]).upper())
+    await _link(world, twin_key, "acc-dave-twin")
+    return twin_key
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["one_user_at_the_old_address", "two_users_share_it"])
+async def test_an_account_that_changes_its_email_leaves_nothing_at_its_old_address(
+    world: dict[str, Any], shared: bool,
+) -> None:
+    """dave reads PROJ-1 only as its reporter. His Jira account keeps its id and changes its email to another
+    address, held by another PipesHub user, and nobody shows dave's address any more. After a complete user read the
+    user at dave's address reads nothing of his and holds no link naming his account; the user at the new address
+    reads PROJ-1 once it is read again; later passes remove nothing; carol keeps her own grant (PROJ-14, reporter).
+    Two users sharing dave's address (in other case) are left as on main: both keep their links."""
+    await _sync_project(world)
+    processor, connector = world["processor"], world["connector"]
+    graph, org_id, connector_id, run = world["graph"], world["org_id"], world["connector_id"], world["run"]
+    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "reporter"}]
+    if shared:
+        await _add_dave_twin(world)
+    new_key = await _add_person(world, "dave-new", _email("dave-new", run))
+    by_key = await _ticket_ids(world)
+    readers = {issue["key"]: set(who) for issue, who in ISSUES.values()}
+    task = _edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})
+    await _write(world, [task])
+    ids, proj1 = list(by_key.values()), by_key["PROJ-1"]
+    dave_new = world["user_ids"]["dave-new"]
+    # Shared, the reporter grant goes to whichever of the two users the address resolves to.
+    holders = ("dave", "dave-twin") if shared else ("dave",)
+    assert proj1 in {r for n in holders for r in await graph.filter_accessible_record_ids([proj1], world["user_ids"][n], org_id)}
+
+    moved = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id=PEOPLE["dave"], org_id=org_id,
+                    email=_email("dave-new", run), full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), moved]
+    if shared:
+        listed.append(AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-twin",
+                              org_id=org_id, email=_email("dave", run).upper(), full_name="dave twin", is_active=True))
+    connector._user_read_unfinished = False
+    connector._seen_account_ids = connector._listed_account_ids = {u.source_user_id for u in listed}
+    before = {u.id for u in await processor.get_all_app_users(connector_id)}
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
+
+    linked = {u.id for u in await processor.get_all_app_users(connector_id)}
+    assert new_key in linked
+    if shared:
+        assert before <= linked, "an address two users share is left as it was"
+        return
+    assert not await _mismatches(world, readers, by_key)  # nothing of dave's at his old address, carol keeps PROJ-14
+    assert f"{run}-dave" not in linked
+    assert (await processor.get_user_by_source_id(PEOPLE["dave"], connector_id)).email == _email("dave-new", run)
+    assert PEOPLE["dave"] not in {u.source_user_id for u in connector._stored_app_users}
+
+    await _write(world, [task], again=True, users=listed)  # the reread of the unchanged issue naming dave's account
+    assert proj1 in await graph.filter_accessible_record_ids([proj1], dave_new, org_id)
+    assert not await _mismatches(world, readers, by_key)
+
+    withdrawn: list[str] = []
+    withdraw = processor.withdraw_user_from_connector
+
+    async def spy(c: str, node: str) -> int:
+        withdrawn.append(node)
+        return await withdraw(c, node)
+
+    processor.withdraw_user_from_connector = spy
+    for _ in range(2):
+        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+        await connector._link_app_users(listed)
+        assert not await _mismatches(world, readers, by_key)
+        assert proj1 in await graph.filter_accessible_record_ids(ids, dave_new, org_id)
+    assert withdrawn == []
+
+
+async def test_an_account_already_linked_elsewhere_that_takes_an_address_reads_its_issues_there_once_reread(
+    world: dict[str, Any],
+) -> None:
+    """dave's account is deleted and carol's account, linked at carol's address, now shows dave's address. carol's
+    account is not newly listed, yet an unchanged issue naming it (as assignee) granted carol's address: it is queued
+    for reread before dave's grants go, and once reread the user at dave's address reads it."""
+    await _sync_project(world)
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "assignee"}]
+    by_key = await _ticket_ids(world)
+    task = _edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]},
+                   assignee={"accountId": PEOPLE["carol"]})
+    await _write(world, [task])
+
+    moved = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id=PEOPLE["carol"], org_id=org_id,
+                    email=_email("dave", run), full_name="carol", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id not in {PEOPLE["dave"], PEOPLE["carol"]}), moved]
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)
+    assert PEOPLE["carol"] in connector._newly_listed_account_ids
+    saved = await connector.issues_sync_point.read_sync_point(PEOPLE_REREAD_KEY)
+    assert PEOPLE["carol"] in json.loads(saved["accounts"])
+
+    await _write(world, [task], again=True, users=listed)  # the reread of the unchanged issue naming carol's account
+    dave = world["user_ids"]["dave"]
+    assert by_key["PROJ-1"] in await world["graph"].filter_accessible_record_ids([by_key["PROJ-1"]], dave, org_id)
+
+
+@pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
+async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant(world: dict[str, Any], cut_short: bool) -> None:
+    """Two PipesHub users share dave's address (it differs only in case), each linked to its own Jira account, and dave's
+    account is replaced: acc-dave-new and acc-dave-twin are listed with the address. Jira shows PROJ-1's reporter right to
+    neither of them, so the grant written for the replaced account goes, once. Grants written for the two live accounts
+    are kept, nobody else's access changes, and later passes remove and write nothing."""
+    await _sync_project(world)
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "reporter"}]
+    await _add_dave_twin(world)
+    by_key = await _ticket_ids(world)
+    await _write(world, [_edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})])
+    ids = list(by_key.values())
+
+    async def reads() -> dict[str, set[str]]:
+        return {name: set(await world["graph"].filter_accessible_record_ids(ids, uid, org_id))
+                for name, uid in world["user_ids"].items()}
+
+    before = await reads()
+    # A grant naming the address goes to whichever of the two users the store resolves it to.
+    assert any(by_key["PROJ-1"] in before[name] for name in ("dave", "dave-twin"))
+    replaced = {by_key["PROJ-1"]}
+
+    linked = {u.id for u in await processor.get_all_app_users(connector_id)}
+    twin = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-twin", org_id=org_id,
+                   email=_email("dave", run), full_name="dave twin", is_active=True)
+    new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-new",
+                       org_id=org_id, email=_email("dave", run), full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave, twin]
+    removed: list[str] = []
+    node_removed: list[str] = []
+    remove = processor.remove_user_access_to_connector
+
+    async def spy(c: str, email: str, **kw: Any) -> int:  # noqa: ANN401
+        removed.append(email.lower())
+        return await remove(c, email, **kw)
+
+    processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
+    processor.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda _c, node: node_removed.append(node) or 0)
+    connector._user_read_unfinished = cut_short
+
+    async def link_pass() -> None:
+        stored = await processor.get_all_app_users(connector_id)
+        connector._stored_app_users = list(stored)
+        await connector._link_app_users(listed)
+        assert connector._stored_app_users == stored
+        assert linked <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a linked user lost the link"
+
+    await link_pass()
+    assert removed == [_email("dave", run)], "the replaced account's address changed hands"
+    after = await reads()
+    assert after == {**before, **{n: before[n] - replaced for n in ("dave", "dave-twin")}}, "only the replaced account's grant went"
+
+    # Grants written for the two live accounts afterwards are kept.
+    await _write(world, [_edited("unleveled epic", "2024-06-17T10:00:00.000+0000", reporter={"accountId": "acc-dave-new"}),
+                         _edited("unleveled story under the unleveled epic", "2024-06-17T10:00:00.000+0000",
+                                 reporter={"accountId": "acc-dave-twin"})], users=listed)
+    written = await reads()
+    new = {by_key["PROJ-6"], by_key["PROJ-10"]}
+    assert new <= written["dave"] | written["dave-twin"], "grants written for the live accounts are read"
+    # The rewritten issues name new reporters; everything else stays as it was, dave-twin's grants too.
+    assert {n: s - new for n, s in written.items()} == {n: s - new for n, s in after.items()}, "nobody's other grants changed"
+
+    for _ in range(2):
+        await link_pass()
+    assert removed == [_email("dave", run)] and node_removed == [], "a repeat pass removes nothing"
+    assert await reads() == written, "a repeat pass changes no grant"
 
 
 @pytest.mark.parametrize("read_in_full", [True, False], ids=["read_in_full", "read_cut_short"])

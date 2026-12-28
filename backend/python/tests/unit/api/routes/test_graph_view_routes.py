@@ -4,10 +4,13 @@ import logging
 import pytest
 
 from app.api import connection_limit
+from app.api.routes import graph_view as routes
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.plugins.telemetry.backend import METRICS_BACKEND
+from app.services.featureflag.config.config import CONFIG
+from tests.support.config_service import FakeConfigurationService
 from tests.unit.agents.actions.code_graph.conftest import ORG
 from tests.unit.modules.graph_view.world import (
     World,
@@ -34,6 +37,39 @@ def post(world: World, path: str, body: dict, user: dict | None = None):  # noqa
 ])
 def test_code_needs_code_read_on_an_oauth_token_and_nothing_new(path, user, status) -> None:
     assert post(World(personas()), path, BODY, user).status_code == status
+
+
+CODE_BODIES = {
+    "expand": BODY,
+    "revalidate": BODY,
+    "resolve": {"source": "code", "recordId": "r1"},
+    "path": {"source": "code", "fromId": "block:main", "toId": "block:main"},
+    "access-path": {"source": "code", "nodeId": "block:main"},
+    "search": {"source": "code", "query": "main"},
+}
+
+
+class _UnreadableSettings:
+    async def get_config(self, *a: object, **k: object) -> None:
+        raise ConnectionError("settings store down")
+
+
+@pytest.mark.parametrize("path", CODE_BODIES)
+@pytest.mark.parametrize("config", [FakeConfigurationService(), _UnreadableSettings()], ids=["off", "unreadable"])
+def test_the_code_graph_is_refused_while_labs_has_the_graph_off(path, config) -> None:
+    res = client(World(personas()), {"orgId": ORG, "userId": "bob"}, config=config).post(
+        f"/api/v1/graph/{path}", json=CODE_BODIES[path])
+    assert res.status_code == 403, res.text
+    assert res.json()["detail"] == routes.GRAPH_OFF and res.headers["cache-control"] == NO_STORE
+
+
+def test_the_same_code_request_is_served_once_labs_turns_the_graph_on() -> None:
+    world = World(personas())
+    on = FakeConfigurationService(flags={CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: True})
+    off = FakeConfigurationService(flags={CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False})
+    user = {"orgId": ORG, "userId": "bob"}
+    assert client(world, user, config=on).post("/api/v1/graph/expand", json=BODY).status_code == 200
+    assert client(world, user, config=off).post("/api/v1/graph/expand", json=BODY).status_code == 403
 
 
 def test_a_service_token_is_refused() -> None:

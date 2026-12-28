@@ -40,6 +40,9 @@ class PgLikeApps:
             return next((doc for (_, k), doc in self.apps.items() if k == key), None)
         return self.apps.get((ctx.org_id, key))
 
+    async def get_edges_to_node(self, *_a: object, **_kw: object) -> list[dict]:
+        return [{"from_id": current_or_system().org_id}]
+
 
 # What each release was given to delete the connector's credentials with; None keeps them.
 credentials_of: list[object] = []
@@ -95,8 +98,11 @@ async def test_a_gone_app_is_released_in_the_intents_org(released: list) -> None
 class AnyOrgApps:
     """``get_document`` as a store that ignores the bound org answers it: the app, whoever asks."""
 
-    def __init__(self, apps: dict[str, object]) -> None:
-        self.apps = apps
+    def __init__(self, apps: dict[str, object], links: tuple[str, ...] = ()) -> None:
+        self.apps, self.links = apps, links
+
+    async def get_edges_to_node(self, *_a: object, **_kw: object) -> list[dict]:
+        return [{"from_id": org} for org in self.links]
 
     async def get_document(self, key: str, collection: str, **_kw: object) -> object:
         app = self.apps.get(key)
@@ -105,14 +111,14 @@ class AnyOrgApps:
         return app
 
 
-async def tick_all(apps: dict[str, object], intents: dict[str, str]) -> tuple[str, Config, AsyncMock]:
+async def tick_all(apps: dict[str, object], intents: dict[str, str], links: tuple[str, ...] = ()) -> tuple[str, Config, AsyncMock]:
     config, finish = Config(), AsyncMock(return_value={"success": True})
     for n, (connector_id, org) in enumerate(intents.items()):
         await record_pending_storage_release(config, org_id=org, connector_id=connector_id, now_ms=NOW - GRACE_MS - 100 + n)
     lock = SimpleNamespace(try_acquire=AsyncMock(return_value=True))
     outcome = await StorageReleaseReconciler(
-        logger=MagicMock(), graph_provider=AnyOrgApps(apps), config_service=config, lock=lock, now_ms=lambda: NOW,
-        finish_kb_delete=finish, finish_connector_delete=finish,
+        logger=MagicMock(), graph_provider=AnyOrgApps(apps, links), config_service=config, lock=lock, now_ms=lambda: NOW,
+        finish_kb_delete=finish, start_connector_delete=finish,
     ).tick()
     return outcome, config, finish
 
@@ -123,6 +129,15 @@ async def test_an_intent_never_finishes_or_settles_another_orgs_connector(releas
     outcome, config, finish = await tick_all({"x": app}, {"x": ORG_A})
     assert outcome == "idle" and released == [] and len(config.kv) == 1
     finish.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("links", "finished"), [((ORG_A, ORG_B), False), ((ORG_A,), True), ((), True)])
+async def test_an_intent_finishes_a_connector_that_names_no_org_only_when_no_other_org_links_it(
+    released: list, links: tuple[str, ...], finished: bool,
+) -> None:
+    outcome, _, finish = await tick_all({"x": {"_key": "x", "type": "DRIVE", "status": "DELETING"}}, {"x": ORG_A}, links)
+    assert outcome == ("started" if finished else "idle") and released == []
+    assert finish.await_count == int(finished)
 
 
 async def test_a_connector_that_cannot_be_read_does_not_hold_up_another_orgs_release(released: list) -> None:
@@ -145,7 +160,7 @@ async def test_a_stale_intent_on_another_orgs_connector_is_dropped_so_its_own_or
     finish = AsyncMock()
     outcome = await StorageReleaseReconciler(
         logger=MagicMock(), graph_provider=AnyOrgApps({"x": app}), config_service=config, lock=lock, now_ms=lambda: NOW,
-        finish_connector_delete=finish,
+        start_connector_delete=finish,
     ).tick()
     assert outcome == "dropped" and config.kv == {}
     finish.assert_not_awaited()
@@ -167,3 +182,113 @@ async def test_an_intent_that_cannot_be_cleared_does_not_hold_up_the_later_ones(
         logger=MagicMock(), graph_provider=apps, config_service=config, lock=lock, now_ms=lambda: NOW,
     ).tick()
     assert outcome == "released" and [c for c, _ in released] == ["gone"]
+
+
+async def test_one_that_keeps_failing_does_not_keep_the_later_ones_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It used to end the tick, five minutes long, for every org."""
+    released: list[str] = []
+
+    async def release(*_a: object, connector_id: str, **_kw: object) -> bool:
+        released.append(connector_id)
+        return connector_id != "stuck"
+
+    monkeypatch.setattr(storage_release, "release_connector_storage", release)
+    monkeypatch.setattr(storage_release, "StorageCleanupHelper", lambda *_a: SimpleNamespace(close=AsyncMock()))
+    outcome, _, _ = await tick_all({}, {"stuck": ORG_A, "gone": ORG_B})
+    assert outcome == "released" and released == ["stuck", "gone"]
+
+
+async def test_deletes_are_started_before_a_release_that_can_take_hours(monkeypatch: pytest.MonkeyPatch, released: list) -> None:
+    due = [{"orgId": ORG_A, "connectorId": "files", "requestedAt": 1, "state": storage_release.ROWS_GONE},
+           {"orgId": ORG_B, "connectorId": "rows", "requestedAt": 1, "state": storage_release.ASKED}]
+    monkeypatch.setattr(storage_release, "list_pending_storage_releases", AsyncMock(return_value=due))
+    started: list[tuple[str, int]] = []
+
+    async def start(intent: dict) -> bool:
+        started.append((intent["connectorId"], len(released)))
+        return True
+
+    reconciler = StorageReleaseReconciler(
+        logger=MagicMock(), graph_provider=AnyOrgApps({}), config_service=Config(), now_ms=lambda: NOW, start_connector_delete=start,
+        lock=SimpleNamespace(try_acquire=AsyncMock(return_value=True)),
+    )
+    assert await reconciler.tick() == "released"
+    assert started == [("rows", 0)] and [connector_id for connector_id, _ in released] == ["files"]
+
+
+async def test_a_replica_that_lost_the_lead_during_a_failing_release_stops_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    released: list[str] = []
+
+    async def release(*_a: object, connector_id: str, **_kw: object) -> bool:
+        released.append(connector_id)
+        return False
+
+    monkeypatch.setattr(storage_release, "release_connector_storage", release)
+    monkeypatch.setattr(storage_release, "StorageCleanupHelper", lambda *_a: SimpleNamespace(close=AsyncMock()))
+    config = Config()
+    for n, connector_id in enumerate(("first", "second")):
+        await record_pending_storage_release(config, org_id=ORG_A, connector_id=connector_id, now_ms=NOW - GRACE_MS - 100 + n)
+    lock = SimpleNamespace(try_acquire=AsyncMock(side_effect=[True, False]))
+    reconciler = StorageReleaseReconciler(logger=MagicMock(), graph_provider=AnyOrgApps({}), config_service=config, lock=lock, now_ms=lambda: NOW)
+    assert await reconciler.tick() == "retrying" and released == ["first"]
+
+
+class Marked(AnyOrgApps):
+    """Connectors of every org, as Neo4j and ArangoDB answer the search: whatever org is bound."""
+
+    def __init__(self, apps: list[dict], linked: dict[str, list[str]]) -> None:
+        super().__init__({app["_key"]: app for app in apps})
+        self.linked = linked
+
+    async def get_all_orgs(self, **_kw: object) -> list[dict]:
+        return [{"_key": ORG_A}, {"_key": ORG_B}]
+
+    async def get_nodes_by_field_in(self, _collection: str, field: str, values: list, **_kw: object) -> list[dict]:
+        return [app for app in self.apps.values() if app.get(field) in values]
+
+    async def get_org_apps(self, org_id: str, **_kw: object) -> list[dict]:
+        return [self.apps[key] for key in self.linked.get(org_id, [])]
+
+
+async def test_a_mark_without_an_intent_is_found_for_the_org_that_owns_it_and_no_other() -> None:
+    old, young = NOW - GRACE_MS - 1, NOW - GRACE_MS + 60_000
+    graph = Marked([
+        {"_key": "a", "orgId": ORG_A, "type": "Drive", "name": "Sales", "status": "DELETING", "updatedAtTimestamp": old},
+        {"_key": "of-b", "orgId": ORG_B, "type": "Drive", "status": "DELETING", "updatedAtTimestamp": old},
+        {"_key": "legacy", "type": "Drive", "status": "DELETING", "updatedAtTimestamp": old},  # names no org; org B links to it
+        {"_key": "kb", "orgId": ORG_A, "type": "KB", "status": "DELETING", "updatedAtTimestamp": old},
+        {"_key": "just-asked", "orgId": ORG_A, "type": "Drive", "status": "DELETING", "updatedAtTimestamp": young},
+        {"_key": "noted", "orgId": ORG_A, "type": "Drive", "status": "DELETING", "updatedAtTimestamp": old},
+        {"_key": "live", "orgId": ORG_A, "type": "Drive", "status": "IDLE", "updatedAtTimestamp": old},
+    ], {ORG_B: ["of-b", "legacy"]})
+    config, started = Config(), []
+
+    async def start(intent: dict) -> bool:
+        started.append((intent["orgId"], intent["connectorId"], intent.get("state"), intent.get("previousIsActive"), intent.get("connectorName")))
+        return True
+
+    await record_pending_storage_release(config, org_id=ORG_A, connector_id="noted", now_ms=NOW)
+    lock = SimpleNamespace(try_acquire=AsyncMock(return_value=True), refresh=AsyncMock(return_value=True))
+    finish_kb = AsyncMock(side_effect=lambda org, kb: started.append((org, kb, None, None, None)) or {"success": False})
+    reconciler = StorageReleaseReconciler(
+        logger=MagicMock(), graph_provider=graph, config_service=config, lock=lock, now_ms=lambda: NOW,
+        start_connector_delete=start, finish_kb_delete=finish_kb,
+    )
+    await reconciler.tick()
+    assert started == []  # only a tick that is asked to search looks for them
+    await reconciler.tick(search=True)
+    # Without ``previousIsActive`` a delete is never put back: what was deleted before is not known.
+    assert sorted(started, key=str) == sorted([
+        (ORG_A, "a", storage_release.ASKED, None, "Sales"), (ORG_B, "of-b", storage_release.ASKED, None, None),
+        (ORG_B, "legacy", storage_release.ASKED, None, None), (ORG_A, "kb", None, None, None),
+    ], key=str)
+
+
+async def test_a_search_that_fails_does_not_stop_the_tick(released: list) -> None:
+    config = Config()
+    await record_pending_storage_release(config, org_id=ORG_A, connector_id="gone", now_ms=NOW - GRACE_MS - 1)
+    graph = AnyOrgApps({})
+    graph.get_all_orgs = AsyncMock(side_effect=ConnectionError("graph busy"))
+    lock = SimpleNamespace(try_acquire=AsyncMock(return_value=True))
+    reconciler = StorageReleaseReconciler(logger=MagicMock(), graph_provider=graph, config_service=config, lock=lock, now_ms=lambda: NOW)
+    assert await reconciler.tick(search=True) == "released"

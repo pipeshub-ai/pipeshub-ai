@@ -376,7 +376,7 @@ function CompareEditions({ plan }: { plan: CurrentPlan | undefined }) {
                   <Text
                     size="1"
                     weight="bold"
-                    style={{ color: 'var(--slate-11)', textTransform: 'uppercase', letterSpacing: '0.06em' }}
+                    style={{ color: 'var(--slate-11)' }}
                   >
                     {t(`${OVERVIEW}.groups.${group.key}`)}
                   </Text>

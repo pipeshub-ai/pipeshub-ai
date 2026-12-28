@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 from typing import Never
 
 import asyncpg
@@ -12,6 +13,7 @@ from app.core.db import (
     FailedTransaction,
     UowUsageError,
 )
+from app.core.db.uow import Tx
 
 from .test_failure_modes import as_org
 
@@ -348,7 +350,42 @@ async def test_do_block_cannot_end_the_transaction(env, make) -> None:
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"), pytest.raises((FailedTransaction, asyncpg.PostgresError)):
         async with db.uow(write=True) as tx:
             await tx.execute("INSERT INTO kx.log VALUES ('aaaaaaaaaaaaaaaaaaaaaaaa', 'do-commit')")
-            await tx.execute("DO $$ BEGIN COMMIT; END $$")
+            await tx._run("execute", "DO $$ BEGIN COMMIT; END $$", internal=True)      # not a statement a unit takes
     a = await env.admin()
     assert await a.fetchval("SELECT count(*) FROM kx.log WHERE note = 'do-commit'") == 0
     await a.close()
+
+
+# What decides where a string, a comment or a name ends, and what may stand around it.
+_PIECES = ("E'", "e'", "'", "'", "''", "U&'", 'U&"', "N'", "B'", "\\", "\\'", "\\\\", '"', '""', "$$", "$a$", "$é$", "$1$", "$", "/*", "*/", "/", "*", "--", "-", "\n", "\r", "\t",
+           "\v", " ", "x", "a", "é", "1", "1e", "0x1", "::text", "::", ",", "||", " AS a", "E'x'", "'y'", "'\n'", "'\r\n'")
+_HIDDEN = ("SET LOCAL app . x='hit'", "RESET ALL", "SET\"app.x\"='hit'", "SET LOCAL\"app\".\"x\"='hit'", "SET LOCAL U&\"app\\002ex\"='hit'",
+           "SELECT set_config('app.x','hit',false)", "SELECT\"set_config\"('app.x','hit',true)", "DO$q$BEGIN EXECUTE 'SET LOCAL ap'||'p.x=1';END$q$")
+
+
+def statement_with_a_hidden_change(r: random.Random) -> str:
+    around = ["".join(r.choices(_PIECES, k=r.randint(1, 8))) for _ in range(2)]
+    return f"SELECT {around[0]};{r.choice(_HIDDEN)};SELECT {around[1]}"
+
+
+async def test_what_the_server_runs_as_a_change_of_a_setting_is_refused(env) -> None:
+    """Random texts, judged by the server: the check may refuse too much here, but never miss a change that the server makes."""
+    r, changed, missed = random.Random(20261227), 0, []
+    con = await env.admin()
+    try:
+        for _ in range(15_000):
+            sql = statement_with_a_hidden_change(r)
+            await con.execute("BEGIN; SET LOCAL app.x = 'no'")
+            with contextlib.suppress(asyncpg.PostgresError):
+                await con.execute(sql)
+                if await con.fetchval("SELECT current_setting('app.x')") != "no":
+                    changed += 1
+                    try:
+                        Tx._check_usage(sql)
+                        missed.append(sql)
+                    except UowUsageError:
+                        pass
+            await con.execute("ROLLBACK")
+    finally:
+        await con.close()
+    assert changed > 50 and not missed, (changed, missed[:5])

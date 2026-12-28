@@ -153,6 +153,7 @@ function TeamConnectorsPageContent() {
     data: teamList,
     error: teamListError,
     isLoading: isTeamListLoading,
+    mutate: rereadTeamList,
   } = useSWR(ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors, SWR_POLICY.list60s);
 
   // The personal page writes the same store field, so the team list is applied on every mount too.
@@ -182,6 +183,8 @@ function TeamConnectorsPageContent() {
     void fetchRegistry();
   }, [fetchRegistry, catalogRefreshToken]);
 
+  // Without the list of set-up connectors every card would offer "Set up" again, so the page says it could not load.
+  const activeListMissing = Boolean(teamListError) && !teamList;
   const bothListsFailed = registryFailed && Boolean(teamListError);
   useEffect(() => {
     if (!bothListsFailed) return;
@@ -553,7 +556,7 @@ function TeamConnectorsPageContent() {
 
   // ── Render ─────────────────────────────────────────────────
   // If connectorType query param is present, show the connector type page
-  if (showConnectorTypePage) {
+  if (showConnectorTypePage && !activeListMissing) {
     return (
       <>
         <ConnectorDetailsLayout
@@ -616,12 +619,20 @@ function TeamConnectorsPageContent() {
           />
         }
         banner={<DemoDataRemovalNotice isAdmin={isAdmin} />}
-        registryConnectors={registryConnectors}
-        activeConnectors={activeConnectors}
+        registryConnectors={activeListMissing ? [] : registryConnectors}
+        activeConnectors={activeListMissing ? [] : activeConnectors}
         onSetup={handleSetup}
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}
         isLoading={isLoading}
+        onRetry={
+          registryFailed || teamListError
+            ? () => {
+                void fetchRegistry();
+                void rereadTeamList();
+              }
+            : undefined
+        }
         footer={
           isLoading ? null : (
             <EnterpriseFeatureNotice availableIn="enterprise"

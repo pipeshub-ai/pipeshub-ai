@@ -17,8 +17,10 @@ from app.api.middlewares.request_log import (
     install_request_logging,
     mark_request_failure,
 )
+from app.api.middlewares.turn_gate import TurnGate
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
+from app.api.routes.citation_verification import router as citation_verification_router
 from app.api.routes.code_graph import router as code_graph_router
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
 from app.api.routes.data_explorer import router as data_explorer_router
@@ -32,6 +34,7 @@ from app.api.routes.knowledge_publications import (
 from app.api.routes.knowledge_search import router as knowledge_search_router
 from app.api.routes.openai_models import router as openai_models_router
 from app.api.routes.record_access import router as record_access_router
+from app.api.routes.record_rows import router as record_rows_router
 from app.api.routes.records import router as records_router
 from app.api.routes.skills import router as skills_router
 from app.api.routes.speech import router as speech_router
@@ -68,6 +71,7 @@ from app.services.messaging.utils import MessagingUtils
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
+from app.utils import error_class
 from app.utils.env_flags import (
     AGENT_HARNESS_WORKER_ENABLED,
     env_flag,
@@ -78,6 +82,7 @@ from app.utils.gc_startup import freeze_startup_heap
 from app.utils.llm_api_mode_store import get_llm_api_mode_store
 from app.utils.log_redaction import log_safe_validation_errors
 from app.utils.logger import install_log_redaction
+from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.route_template import route_template
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -430,6 +435,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         app.state.lexical_reconcile_task = spawn_detached(_reconcile_lexical_scoring())
 
+        # An entry that lost its model is named again only when its vectors prove the configured model built them. A task
+        # of its own: its scan (bounded per collection) and the embedding of the sample must not hold up the reconciles.
+        async def _heal_unnamed_collections() -> None:
+            from app.services.vector_db.manifest_repair import heal_at_startup
+
+            # After the k-NN warm-up and the reconciles, whose listings can adopt a collection into an entry that names
+            # no model. asyncio.wait, not await: cancelling this task must not cancel them.
+            earlier = [t for t in (app.state.knn_warmup_task, app.state.lexical_reconcile_task) if t is not None]
+            if earlier:
+                await asyncio.wait(earlier)
+            try:
+                async with call_scope(
+                    service_principal("manifest_heal"), Workload.SYSTEM, config_service=container.config_service(), container=container,
+                ):
+                    await heal_at_startup(
+                        retrieval_service.collection_registry, container.config_service(), retrieval_service.graph_provider, logger,
+                    )
+            except Exception as heal_error:
+                logger.warning(f"Collection model heal failed (non-fatal): {error_text(heal_error)}")
+
+        app.state.manifest_heal_task = spawn_detached(_heal_unnamed_collections())
+
     # Prepare the coding sandbox backend before a user needs it. On Docker
     # that means pulling the sandbox image and creating the egress network —
     # otherwise the first `run_code` of a deployment pays for both inside a
@@ -443,6 +470,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from app.agent_loop_lib.sandbox.coding.registry import build_default_registry
         from app.agent_loop_lib.sandbox.coding.settings import (
             EnvSandboxSettingsLoader,
+            SandboxUnavailableError,
             SharedSandboxConfig,
         )
 
@@ -488,6 +516,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "available": False,
                 "reason": f"{type(warmup_error).__name__}: {warmup_error}",
             }
+            if isinstance(warmup_error, SandboxUnavailableError):
+                # Read from this process's environment, so a later use fails the same way: no retry to promise.
+                logger.warning(
+                    "Code execution is off until the sandbox settings are changed and this service is restarted: %s",
+                    error_text(warmup_error),
+                )
+                return
             logger.warning(
                 "Coding sandbox warmup failed (will retry on first use): %s",
                 error_text(warmup_error),
@@ -496,10 +531,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.sandbox_warmup_task = spawn_detached(_warmup_coding_sandbox())
 
     # The code-execution tools leave each run's files in a temp folder for the artifact upload; this removes them
-    # once they are older than ARTIFACT_TEMP_TTL_HOURS (CLEANUP-2).
+    # once they are older than ARTIFACT_TEMP_TTL_HOURS (CLEANUP-2), and repairs an artifact whose version bump was
+    # stored but not recorded (PENDING_RECONCILE).
+    from app.modules.transformers.blob_storage import BlobStorage
     from app.sandbox.artifact_cleanup import start_cleanup_task, stop_cleanup_task
 
-    start_cleanup_task()
+    start_cleanup_task(graph_provider, BlobStorage(logger, app_container.config_service(), graph_provider))
 
     # Sandboxes and conversions a killed worker left behind; a live sibling worker's are kept by their owner marker.
     try:
@@ -555,14 +592,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.containers.connector import kh_warm_before_serving
 
     await kh_warm_before_serving(graph_provider, logger)
+    # Record rows' reads planned and cached, at start and after a store restart, so a first answer does not run past its
+    # deadline; start-up waits a bounded time for the first run.
+    from app.modules.record_rows.warm import start_rows_warmup
+
+    app.state.rows_warmup_task = await start_rows_warmup(graph_provider, app_container.config_service(), logger)
     # Each answer allocates and drops many short-lived objects; a gen-0 threshold
     # of 10,000 (default 700) makes young collections rarer while generations 1
     # and 2 keep their default ratios.
     gc.set_threshold(10_000, 10, 10)
+    # Every chat shares this loop: a step that holds it makes every other request's awaits (a sign-in read's 1.5 s budget) look slow.
+    loop_lag_monitor = loop_lag_monitor_from_env(logger, "query-main")
+    if loop_lag_monitor is not None:
+        loop_lag_monitor.start()
 
     yield
     # Shutdown
     logger.info("Shutting down application")
+    if loop_lag_monitor is not None:
+        loop_lag_monitor.stop()
 
     from app.harness.inline import InlineClaimer
 
@@ -590,8 +638,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Cancel background warmup tasks if still running.
     for _warmup_attr in (
-        "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task",
-        "lexical_reconcile_task", "entity_store_warmup_task", "skills_seed_task",
+        "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task", "rows_warmup_task",
+        "lexical_reconcile_task", "manifest_heal_task", "entity_store_warmup_task", "skills_seed_task",
         "sandbox_alert_task", "orphan_view_sweep_task",
     ):
         warmup_task: asyncio.Task | None = getattr(app.state, _warmup_attr, None)
@@ -641,6 +689,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("All message consumers stopped")
     except Exception as e:
         logger.error(f"Error stopping message consumers: {error_text(e)}")
+
+    try:
+        from app.services.permissions.wiring import stop_scope_generation_follower
+
+        await stop_scope_generation_follower()
+    except Exception as e:
+        error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
 
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:
@@ -766,6 +821,7 @@ def _replaying(messages: list[dict], receive: Callable) -> Callable:
     return replay
 
 
+app.add_middleware(TurnGate)      # inside sign-in: only a caller who may ask waits for a turn
 app.add_middleware(AuthenticateRequests)
 app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=_is_open)
 
@@ -823,6 +879,7 @@ app.include_router(search_router, prefix="/api/v1")
 app.include_router(knowledge_search_router, prefix="/api/v1")
 app.include_router(entity_tools_router, prefix="/api/v1")
 app.include_router(records_router, prefix="/api/v1")
+app.include_router(record_rows_router, prefix="/api/v1")
 app.include_router(chatbot_router, prefix="/api/v1")
 app.include_router(speech_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1/agent")
@@ -837,6 +894,8 @@ app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(requir
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).
 if env_flag(AGENT_HARNESS_WORKER_ENABLED):
     app.include_router(harness_router, prefix="/api/v1/harness")
+    # Node's citation checks (MEM-V2-CIT-3b) run only for harness orgs: switched off, the route does not exist.
+    app.include_router(citation_verification_router, prefix="/api/v1")
 app.include_router(record_access_router, prefix="/api/v1")
 app.include_router(control_plane_drivers_router, prefix="/api/v1/control-plane/drivers")
 app.include_router(knowledge_publications_router, prefix="/api/v1")

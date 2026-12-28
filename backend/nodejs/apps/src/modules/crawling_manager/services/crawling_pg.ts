@@ -1,5 +1,6 @@
 import { ensurePgRuntime } from '../../../libs/db/runtime-boot';
 import { usesInProcessCache } from '../../../libs/services/redis.service';
+import { readPaused, type PausedSchedules } from './paused_schedules';
 
 /**
  * The crawl scheduler's backend. BullMQ on Redis stays the default when a Redis is configured; with none
@@ -14,11 +15,13 @@ export function usesPgScheduler(): boolean {
 }
 
 const PREFIX = 'crawl:reconcile:';
+const PAUSED = 'crawl:paused:';
 const sql = {
   mark: `/* pipeshub:crawl.mark */ INSERT INTO platform.kv_entries (key, value, updated_at) VALUES ($1, $2, now())
     ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = NULL, updated_at = now()`,
   get: `/* pipeshub:crawl.get */ SELECT convert_from(value, 'UTF8') AS v FROM platform.kv_entries WHERE key = $1`,
   clear: `/* pipeshub:crawl.clear */ DELETE FROM platform.kv_entries WHERE key = $1 AND value = $2`,
+  remove: `/* pipeshub:crawl.remove */ DELETE FROM platform.kv_entries WHERE key = $1 RETURNING key`,
   list: `/* pipeshub:crawl.list */ SELECT key, convert_from(value, 'UTF8') AS v FROM platform.kv_entries WHERE starts_with(key, $1) ORDER BY key`,
 };
 
@@ -26,6 +29,31 @@ const unit = <R>(
   write: boolean,
   fn: (tx: import('../../../libs/db/uow').Tx) => Promise<R>,
 ): Promise<R> => ensurePgRuntime().withUow({ preOrg: true, write }, fn);
+
+/** Paused schedules, as `redisPausedSchedules` keeps them on Redis. */
+export const pgPausedSchedules: PausedSchedules = {
+  async get(jobId) {
+    const r = await unit(false, (tx) =>
+      tx.query<{ v: string }>(sql.get, [PAUSED + jobId]),
+    );
+    return r.rows[0] && readPaused(r.rows[0].v);
+  },
+  async entries() {
+    const r = await unit(false, (tx) =>
+      tx.query<{ key: string; v: string }>(sql.list, [PAUSED]),
+    );
+    return r.rows.map((x) => [x.key.slice(PAUSED.length), readPaused(x.v)]);
+  },
+  async set(jobId, info) {
+    await unit(true, (tx) =>
+      tx.query(sql.mark, [PAUSED + jobId, Buffer.from(JSON.stringify(info))]),
+    );
+  },
+  async delete(jobId) {
+    const r = await unit(true, (tx) => tx.query(sql.remove, [PAUSED + jobId]));
+    return r.rows.length > 0;
+  },
+};
 
 /** Connector ids whose saved settings may not have reached their schedule; survives a restart. */
 export const pgReconcilePending = {

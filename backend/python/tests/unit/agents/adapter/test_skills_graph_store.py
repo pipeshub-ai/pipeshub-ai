@@ -103,6 +103,14 @@ class FakeGraphProvider:
         # As the providers project: the named fields only, `_key` the node's id, an absent field None.
         return [{f: doc.get("id" if f == "_key" else f) for f in return_fields} for doc in docs]
 
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[Any],
+        return_fields: list[str] | None = None, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        by = "id" if field_name == "_key" else field_name
+        docs = [dict(doc) for doc in self._col(collection).values() if doc.get(by) in field_values]
+        return [{f: doc.get("id" if f == "_key" else f) for f in return_fields} for doc in docs] if return_fields else docs
+
     async def batch_upsert_nodes(self, nodes: list[dict[str, Any]], collection: str, transaction: str | None = None) -> bool:
         col = self._col(collection)
         for node in nodes:
@@ -299,6 +307,8 @@ class TestRevisionRoundTrip:
 
         created = await store.create_skill("deploy-service", _SKILL_MD)
         assert created.version == "1.0.0"
+        saved = await store.get_skill("deploy-service")
+        assert saved is not None
 
         updated_md = _SKILL_MD.replace("Step 2. Push it.", "Step 2. Push it.\nStep 3. Verify health.")
         updated = await store.update_skill("deploy-service", updated_md)
@@ -307,6 +317,9 @@ class TestRevisionRoundTrip:
         versions = await store.list_versions("deploy-service")
         assert len(versions) == 1
         assert versions[0].version == "1.0.0"
+        # Dated by its own save, not by the save that replaced it.
+        assert versions[0].created_at == saved.metadata.updated_at
+        assert versions[0].created_at != updated.updated_at
 
         archived_skill = await store.get_version("deploy-service", "1.0.0")
         assert archived_skill is not None

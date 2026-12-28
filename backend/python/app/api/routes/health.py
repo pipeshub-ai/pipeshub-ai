@@ -1,12 +1,14 @@
 import asyncio
 import inspect
 import ipaddress
+import json
 import logging
 import os
 import re
 import shutil
 import socket
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from http import HTTPStatus
 from logging import Logger
 from typing import Any
 from urllib.parse import urlparse
@@ -14,6 +16,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Request  #type: ignore
 from fastapi.responses import JSONResponse  #type: ignore
+from google.auth.exceptions import RefreshError, TransportError
 from langchain_core.embeddings import Embeddings  #type: ignore
 from langchain_core.language_models.chat_models import BaseChatModel  #type: ignore
 from langchain_core.messages import BaseMessage, HumanMessage  #type: ignore
@@ -34,6 +37,7 @@ from app.services.vector_db.collections import CollectionType
 from app.utils.aimodels import (
     CredentialsRequiredError,
     ImageGenerationProvider,
+    LLMProvider,
     ModelSettingsError,
     STTProvider,
     TTSProvider,
@@ -49,12 +53,21 @@ from app.utils.aimodels import (
     openai_async_client_kwargs,
     require_public_endpoint,
 )
+from app.utils.cloud_identity import (
+    APPLICATION_DEFAULT_AUTH,
+    GOOGLE_METADATA_BUSY,
+    NO_GOOGLE_IDENTITY,
+    CloudIdentityError,
+    CloudIdentityUnavailableError,
+)
 from app.utils.embedding_model_name import normalize_embedding_model_name
 from app.utils.error_class import classify_error, error_text
+from app.utils.llm import embedding_identity
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.model_egress import EndpointRefused
 from app.utils.openai_hosts import (
     endpoint_path_problem,
+    endpoint_with_v1,
     is_openai_api_url,
     openai_wrong_host,
     openai_wrong_host_message,
@@ -62,6 +75,7 @@ from app.utils.openai_hosts import (
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     bedrock_access_denied_cause,
+    provider_denied_model,
     provider_error_code,
     provider_response_status,
 )
@@ -606,6 +620,13 @@ def _rejected_settings_message(
                 f"foundation model in every Region the profile routes to "
                 f"(arn:aws:bedrock:*::foundation-model/...).{extra}"
             )
+    if code == "auth_error" and exc is not None and provider_denied_model(exc):
+        # The key is fine: reading this as a rejected key sent admins to rotate a working one.
+        return (
+            f"{provider} won't let this API key use the model \"{model}\", or has no model by that name. "
+            "Enter the model name exactly as the proxy lists it (not a display name) and check that this "
+            "key may call it, then try again."
+        )
     if code == "auth_error":
         return (
             f"The API key for {name} was rejected by {provider}. "
@@ -622,6 +643,23 @@ def _rejected_settings_message(
         f"{provider} refused these {kind} settings. Check the model name and its options "
         "(such as reasoning effort or context length), then try again."
     )
+
+
+def _provider_answer(e: Exception) -> str:
+    """The text the server answered: its body's string values, without the SDK's ``Error code: 404 -`` prefix or the
+    body's JSON keys, either of which would match a model named ``code``."""
+    body = getattr(e, "body", None)
+    if body is None:
+        return str(e)
+
+    def text(value: object) -> str:
+        if isinstance(value, dict):
+            value = list(value.values())
+        if isinstance(value, list):
+            return " ".join(text(item) for item in value)
+        return value if isinstance(value, str) else ""
+
+    return text(body)
 
 
 async def _model_setup_failed_response(
@@ -642,6 +680,18 @@ async def _model_setup_failed_response(
         return _config_error(str(e), model_config, model, error_code="credentials_required")
     if isinstance(e, ModelSettingsError):
         return _config_error(str(e), model_config, model, error_code="invalid_settings")
+    if (unavailable := _identity_unavailable(e)) is not None:
+        return JSONResponse(
+            status_code=unavailable.status,
+            content={
+                "status": "error",
+                "message": str(unavailable),
+                "details": {"provider": provider, "model": model, "error_code": "identity_unavailable"},
+            },
+        )
+    # The token is fetched inside the SDK's request, so it may be wrapped in the SDK's own error.
+    if (identity := _cloud_identity_problem(e) or _identity_without_a_token(e, provider, configuration)) is not None:
+        return _config_error(str(identity), model_config, model, error_code="invalid_settings")
     if (refused := _refused_endpoint(e)) is not None:
         # An EndpointRefused is a ConnectError, so it would otherwise read as "couldn't reach": the
         # admin would check a network that was never tried, and the reason was only in the log.
@@ -655,9 +705,17 @@ async def _model_setup_failed_response(
     name = configuration.get("modelFriendlyName") or model_config.get("modelFriendlyName") or model or kind
     code = "model_not_found" if isinstance(e, ModelNotListedError) else provider_error_code(e)
     if code in _REJECTED_SETTINGS_CODES:
+        # A server that has the route but not the model names the model; a bare "Not Found" is a route it doesn't have.
+        v1 = (
+            endpoint_with_v1(provider, configuration.get("endpoint"))
+            if code == "model_not_found" and not isinstance(e, ModelNotListedError)
+            and (not model or model.lower() not in _provider_answer(e).lower())
+            else None
+        )
         return _config_error(
             _with_provider_reason(_rejected_settings_message(code, kind, model_config, model, e), provider, reason),
             model_config, model, error_code=code, reason=shown,
+            **({_V1_ENDPOINT: v1} if v1 else {}), **({"listed": False} if isinstance(e, ModelNotListedError) else {}),
         )
     # A model on this machine or network that never accepted the connection is unreachable, not slow:
     # "try again" cannot help, so it is answered below with what blocks a connection instead.
@@ -800,19 +858,68 @@ def _unstamped(model_config: dict) -> dict:
     return {k: v for k, v in model_config.items() if not k.startswith("_")}
 
 
-def _is_settings_failure(e: BaseException) -> bool:
+def _cloud_identity_problem(e: BaseException) -> CloudIdentityError | None:
+    seen: set[int] = set()
+    current: BaseException | None = e
+    while current is not None and id(current) not in seen:
+        if isinstance(current, CloudIdentityError):
+            return current
+        seen.add(id(current))
+        current = current.__cause__
+    return None
+
+
+def _identity_unavailable(e: BaseException) -> CloudIdentityUnavailableError | None:
+    seen: set[int] = set()
+    current: BaseException | None = e
+    while current is not None and id(current) not in seen:
+        if isinstance(current, CloudIdentityUnavailableError):
+            return current
+        # google-auth says this once its retries of a busy or silent metadata server are used up.
+        if isinstance(current, TransportError) and "Compute Engine Metadata server unavailable" in str(current):
+            return CloudIdentityUnavailableError(GOOGLE_METADATA_BUSY, HTTPStatus.SERVICE_UNAVAILABLE)
+        seen.add(id(current))
+        current = current.__cause__
+    return None
+
+
+def _identity_without_a_token(e: BaseException, provider: str | None, configuration: dict) -> CloudIdentityError | None:
+    """A Google server with no service account attached finds credentials and then gets no token for them. Read so only
+    for a keyless model: the same error from a service account key means the key was refused."""
+    if provider != LLMProvider.VERTEX_AI.value or configuration.get("authMethod") != APPLICATION_DEFAULT_AUTH:
+        return None
+    if _identity_unavailable(e) is not None:
+        return None
+    seen: set[int] = set()
+    current: BaseException | None = e
+    while current is not None and id(current) not in seen:
+        if isinstance(current, RefreshError) and not current.retryable:
+            return CloudIdentityError(NO_GOOGLE_IDENTITY)
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _is_settings_failure(e: BaseException, model_config: dict | None = None) -> bool:
     """Whether the settings are incomplete or invalid, or the provider refused them, has no credit left for them, or
-    could not be reached at all."""
-    if isinstance(e, (CredentialsRequiredError, ModelSettingsError)):
+    could not be reached at all. ``model_config`` is the model being checked, which says how it signs in."""
+    config = model_config or {}
+    configuration = config.get("configuration")
+    if isinstance(configuration, dict) and _identity_without_a_token(e, config.get("provider"), configuration):
+        return True
+    if isinstance(e, (CredentialsRequiredError, ModelSettingsError)) or _cloud_identity_problem(e) is not None:
         return True
     code = provider_error_code(e)
     return code in _REJECTED_SETTINGS_CODES or code in ("quota_exceeded", "budget_exceeded") or _looks_like_connectivity_error(e)
 
 
-def _is_upstream_failure(e: BaseException) -> bool:
+def _is_upstream_failure(e: BaseException, model_config: dict | None = None) -> bool:
     """Whether a model check failed because of what the provider or the network answered (a settings refusal, a timeout, an
     unreachable endpoint, any HTTP answer) rather than a fault of ours: those get the same reason and status as the chat check."""
-    return _is_settings_failure(e) or _timed_out(e) or provider_response_status(e) is not None
+    return (
+        _is_settings_failure(e, model_config) or _identity_unavailable(e) is not None or _timed_out(e)
+        or provider_response_status(e) is not None
+    )
 
 
 def _chosen_embedding_config(embedding_configs: list[dict]) -> dict:
@@ -1040,6 +1147,15 @@ def _unknown_provider_refusal(model_type: str, config: dict) -> JSONResponse | N
     )
 
 
+def _is_asked_for(field: dict, fields: list[dict], configuration: dict) -> bool:
+    """Whether this configuration asks for the field: a ``showWhen`` field only while the choice it names holds."""
+    condition = field.get("showWhen")
+    if not condition:
+        return True
+    chooser = next((other for other in fields if other["name"] == condition["field"]), {})
+    return (configuration.get(condition["field"]) or chooser.get("defaultValue")) == condition["equals"]
+
+
 def _missing_field_refusal(model_type: str, config: dict) -> JSONResponse | None:
     """A 400 for a config whose required setting (an endpoint, a deployment name) is empty, else None.
 
@@ -1054,10 +1170,12 @@ def _missing_field_refusal(model_type: str, config: dict) -> JSONResponse | None
     meta = ai_model_registry.get_provider(provider)
     if not isinstance(configuration, dict) or meta is None:
         return None
-    for field in meta.get("fields", {}).get(MODEL_TYPE_TO_CAPABILITY.get(model_type, ""), []):
+    fields = meta.get("fields", {}).get(MODEL_TYPE_TO_CAPABILITY.get(model_type, ""), [])
+    for field in fields:
         name = field["name"]
         if (
             not field.get("required")
+            or not _is_asked_for(field, fields, configuration)
             or field.get("isSecret")
             or field.get("fieldType") not in ("URL", "TEXT")
             or field.get("defaultValue") not in (None, "")
@@ -1091,8 +1209,9 @@ def _missing_credential_refusal(model_type: str, config: dict) -> JSONResponse |
     meta = ai_model_registry.get_provider(config.get("provider") or "")
     if not isinstance(configuration, dict) or meta is None:
         return None
-    for field in meta.get("fields", {}).get(MODEL_TYPE_TO_CAPABILITY.get(model_type, ""), []):
-        if not (field.get("required") and field.get("isSecret")):
+    fields = meta.get("fields", {}).get(MODEL_TYPE_TO_CAPABILITY.get(model_type, ""), [])
+    for field in fields:
+        if not (field.get("required") and field.get("isSecret") and _is_asked_for(field, fields, configuration)):
             continue
         value = configuration.get(field["name"])
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -1125,6 +1244,88 @@ def _config_error(
             },
         },
     )
+
+
+# Set in a failed check's details when the endpoint answered a bare 404 and lacks /v1; ``_with_v1_endpoint`` removes it.
+_V1_ENDPOINT = "v1_endpoint"
+# What each model type's check requests under an OpenAI-compatible base URL, to name the URL that was called.
+# Image, speech and transcription models are checked by listing the server's models, never by generating.
+_OPERATION_PATHS = {
+    "llm": "/chat/completions",
+    "decision": "/chat/completions",
+    "embedding": "/embeddings",
+    "imageGeneration": "/models",
+    "tts": "/models",
+    "stt": "/models",
+}
+
+
+def _json_body(response: object) -> dict[str, Any]:
+    try:
+        content = json.loads(getattr(response, "body", b""))
+    except (TypeError, ValueError):
+        return {}
+    return content if isinstance(content, dict) else {}
+
+
+async def _with_v1_endpoint(
+    model_type: str,
+    model_config: dict,
+    response: JSONResponse,
+    recheck: Callable[[dict], Awaitable[JSONResponse]] | None,
+    *,
+    save_corrected: bool = False,
+) -> JSONResponse:
+    """A check that failed because the endpoint lacks /v1, checked again with it added.
+
+    It passes with ``endpoint`` set to the corrected URL only when the caller saves that URL (``save_corrected``):
+    otherwise the saved model would keep the URL that fails. Else the admin is told the URL that was called."""
+    content = _json_body(response)
+    details = content.get("details")
+    v1 = details.pop(_V1_ENDPOINT, None) if isinstance(details, dict) else None
+    if not v1:
+        return response
+    configuration = model_config.get("configuration") or {}
+    retried = None
+    if recheck is not None:
+        retried = await recheck({**model_config, "configuration": {**configuration, "endpoint": v1}})
+        if retried.status_code == 200 and save_corrected:
+            return JSONResponse(status_code=200, content={**_json_body(retried), "endpoint": v1})
+    path = _OPERATION_PATHS.get(model_type, "")
+    called = f"{str(configuration.get('endpoint')).strip().rstrip('/')}{path}"
+    provider = _provider_display_name(model_config.get("provider"))
+    model = details.get("model") or ""
+    if retried is None:
+        message = (
+            f"{provider} answered \"Not Found\" at {called}. Most OpenAI-compatible servers serve their API "
+            f"under /v1: if this one does, change the endpoint to {v1}. Otherwise check the model name "
+            f"\"{model}\", then try again."
+        )
+    elif retried.status_code == 200:
+        details["error_code"] = "endpoint_missing_v1"
+        message = (
+            f"{called} answered \"Not Found\", but the same server answers at {v1}: the endpoint is missing /v1. "
+            f"Change it to {v1} in Workspace > AI Models, then try again."
+        )
+    elif (
+        (_json_body(retried).get("details") or {}).get("error_code") == "model_not_found"
+        # A model list that answered but lacks the model is the /v1 route's own answer, kept below.
+        and (_json_body(retried).get("details") or {}).get("listed") is not False
+    ):
+        message = (
+            f"{provider} answered \"Not Found\" at {called}, and at {v1}{path} too. Check that the endpoint is the "
+            f"server's OpenAI API base URL and that \"{model}\" is a model it serves, then try again."
+        )
+    else:
+        # The /v1 route exists, so its answer is the one that says what is wrong: keep its status and details.
+        content = _json_body(retried)
+        message = (
+            f"{called} answered \"Not Found\". With /v1 added ({v1}), it answered: "
+            f"{content.get('message') or 'an error'}"
+        )
+        response = retried
+    content["message"] = message
+    return JSONResponse(status_code=response.status_code, content=content)
 
 
 def _response_text(response: object) -> str:
@@ -1298,7 +1499,10 @@ async def llm_health_check(request: Request, llm_configs: list[dict] = Body(...)
     for llm_config in llm_configs:
         response = await _settings_refusal("llm", llm_config) or await perform_llm_health_check(llm_config, logger)
         if response.status_code != 200:
-            return response
+            # Nothing here saves a corrected endpoint, so a check that passes with /v1 still fails, naming the URL.
+            return await _with_v1_endpoint(
+                "llm", llm_config, response, lambda config: perform_llm_health_check(config, logger),
+            )
         await _probe_local_endpoint(llm_config, logger)
 
     return JSONResponse(
@@ -1340,7 +1544,7 @@ async def initialize_embedding_model(request: Request, embedding_configs: list[d
                 raise ModelSettingsError(_EMBEDDING_SETTINGS_INVALID)
     except Exception as e:
         logger.error(f"Failed to initialize embedding model: {error_text(e)}", exc_info=True)
-        if _is_settings_failure(e):
+        if _is_settings_failure(e, _chosen_embedding_config(embedding_configs)) or _identity_unavailable(e):
             raise
         raise HTTPException(
             status_code=500,
@@ -1385,12 +1589,7 @@ async def verify_embedding_health(dense_embeddings, logger) -> int:
 
     return embedding_size
 
-def _identity_of(config: dict | None) -> str | None:
-    """``provider:model`` of an embedding config, the way the entity store names what it embeds with (the first of a comma list)."""
-    if not config or not config.get("provider"):
-        return None
-    models = str((config.get("configuration") or {}).get("model") or "")
-    return f"{config['provider']}:{next((m.strip() for m in models.split(',') if m.strip()), '')}"
+_identity_of = embedding_identity
 
 
 async def _current_identity(retrieval_service: Any) -> str | None:  # noqa: ANN401
@@ -1465,7 +1664,7 @@ async def handle_model_change(
 
     if _spaces_per_org(retrieval_service):
         # The org's embedding space is tied to the model that first wrote to it: the org's points decide, not the records survey. Entity
-        # points do not count: they are a projection of the graph, which the entity index rebuild drops and re-embeds for the new model
+        # and memory points do not count (memory's projection is dropped by the rebuild and refilled by its reconciler): they are a projection of the graph, which the entity index rebuild drops and re-embeds for the new model
         # (``EntityVectorStore.recreate_stale_collection``), and an org that has them from its creation could otherwise never pick a
         # model. While the org holds no other point the change is allowed: the space is replaced on the first write that carries the new
         # model, and the database refuses if a point exists by then. This is a read only.
@@ -1473,7 +1672,7 @@ async def handle_model_change(
         current = f"{current_identity}:{existing_vector_size}" if current_identity and existing_vector_size else None
         try:
             holds_points = await retrieval_service.vector_db_service.org_holds_points(
-                except_collection=CollectionType.ENTITIES.value
+                except_collection=(CollectionType.ENTITIES.value, retrieval_service.collection_registry.memory_collection_name())
             )
             # Going (back) to the model and dimension the space already takes changes nothing: an admin can always return to it.
             accepts = not holds_points or await retrieval_service.vector_db_service.org_space_accepts(
@@ -1483,6 +1682,8 @@ async def handle_model_change(
             raise CollectionSurveyError(f"could not read the organisation's vector space: {type(e).__name__}") from e
         if accepts:
             if existing_vector_size != 0 or not changed:
+                if changed:
+                    await _reset_memory_projection(retrieval_service)
                 logger.info("The org's vector space accepts the embedding: allowed")
                 return
         else:
@@ -1524,6 +1725,9 @@ async def handle_model_change(
             },
         )
 
+    if existing_vector_size == 0 and changed:
+        # No records collection to rebuild, but the memory projection (it may be all the install holds) is of the outgoing model.
+        await _reset_memory_projection(retrieval_service)
     if existing_vector_size != 0:
         try:
             await recreate_collection(retrieval_service, embedding_size, logger, embedding_model=new_model_name)
@@ -1540,6 +1744,32 @@ async def handle_model_change(
                 "try again.",
                 "vector_store_rebuild_failed",
             ) from e
+
+async def _reset_memory_projection(retrieval_service) -> None:  # noqa: ANN001
+    """Remove the memory projection of the outgoing model: the org's own (a store with a space per org, where the model is the
+    org's) or the whole collection (an install-wide model). Refused, like a failed rebuild, when the store cannot do it."""
+    from app.modules.memory_index.index import MemoryIndex
+    from app.modules.memory_index.model_change import reset_for_model_change
+    from app.modules.memory_index.watermarks import ProjectionWatermarks
+    from app.services.vector_db.collection_epoch import CollectionEpochs
+
+    registry = retrieval_service.collection_registry
+    org_scoped = _spaces_per_org(retrieval_service)
+    try:
+        org_id = org_context.current_org_id() if org_scoped else None
+        index = MemoryIndex(
+            retrieval_service.vector_db_service, registry,
+            CollectionEpochs(retrieval_service.config_service, logging.getLogger(__name__)),
+            ProjectionWatermarks(retrieval_service.config_service),
+        ) if org_scoped else None
+        await reset_for_model_change(index, registry, org_id, org_scoped=org_scoped)  # type: ignore[arg-type]
+    except Exception as e:
+        raise _embedding_change_refused(
+            "The memory index could not be cleared for the new embedding model, so the model was not changed. "
+            "Check that the vector store is reachable and try again.",
+            "vector_store_rebuild_failed",
+        ) from e
+
 
 async def recreate_collection(retrieval_service, embedding_size, logger, *, embedding_model: str | None = None) -> None:
     """Rebuild every managed records collection for the new embedding dimension.
@@ -1738,10 +1968,12 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
         return JSONResponse(status_code=he.status_code, content=detail)
     except Exception as e:
         logger.error(f"Embedding health check failed: {error_text(e)}", exc_info=True)
-        if _is_upstream_failure(e):
-            config = _chosen_embedding_config(embedding_configs)
+        config = _chosen_embedding_config(embedding_configs)
+        if _is_upstream_failure(e, config):
             model = (config.get("configuration") or {}).get("model") or ""
-            return await _model_setup_failed_response("embedding model", config, model, e)
+            return await _with_v1_endpoint(
+                "embedding", config, await _model_setup_failed_response("embedding model", config, model, e), None,
+            )
         error_msg = EMBEDDING_UNAVAILABLE_MESSAGE
         return JSONResponse(
             status_code=500,
@@ -2936,6 +3168,8 @@ async def health_check(request: Request, model_type: str, model_config: dict = B
     """Health check endpoint to validate the health of the application."""
 
     logger = request.app.container.logger()
+    # The caller saves the endpoint the check returns (Node's add and edit), so a missing /v1 may be fixed for it.
+    save_corrected = model_config.pop("correctEndpoint", False) is True
     try:
         logger.info(f"Health check endpoint called for {model_type}")
 
@@ -2958,7 +3192,14 @@ async def health_check(request: Request, model_type: str, model_config: dict = B
                     "timestamp": get_epoch_timestamp_in_ms(),
                 },
             )
-        return await checker(request, model_config, logger)
+        response = await checker(request, model_config, logger)
+        # An embedding check can rebuild empty vector collections for the model, so it is not rerun for a URL nobody saves.
+        recheck_has_effects = model_type == "embedding" and not save_corrected
+        return await _with_v1_endpoint(
+            model_type, model_config, response,
+            None if recheck_has_effects else (lambda config: checker(request, config, logger)),
+            save_corrected=save_corrected,
+        )
 
     except Exception as e:
         logger.error("Health check failed: %s", type(e).__name__, exc_info=True)

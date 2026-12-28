@@ -347,6 +347,17 @@ class TestRecordNamedSpanOutput:
         assert span.output == {"output": "just text"}
 
 
+def test_nothing_is_masked_for_a_span_that_was_never_opened() -> None:
+    from app.agent_loop_lib.core.types import AgentResult, Goal
+    from app.agent_loop_lib.tools.base import ToolOutput
+
+    with patch("harness_core.models.transports.opik_tracing._masked") as masked:
+        record_tool_span_output(None, result=ToolOutput(success=True, data="x"))
+        record_agent_span_result(None, result=AgentResult(goal=Goal(description="test"), success=True, output="42"))
+        record_named_span_output(None, {"answer": "42"})
+    masked.assert_not_called()
+
+
 class TestOpikTracingTransportComplete:
     async def test_creates_llm_span_and_records_output(self) -> None:
         response = _response("The answer is 42.")

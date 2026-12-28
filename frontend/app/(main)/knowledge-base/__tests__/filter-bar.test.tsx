@@ -259,7 +259,9 @@ describe('FilterBar', () => {
     await openAuthor();
 
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'p' } });
-    await waitFor(() => expect(screen.getByText('Type at least 2 letters to find people.')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Type at least 3 letters to find people.')).toBeTruthy());
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'pr' } });
+    await waitFor(() => expect(screen.getByText('No people match. Type at least 3 letters to search part of a name.')).toBeTruthy());
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'pri' } });
     await waitFor(() => expect(asked.mock.calls.at(-1)![0].q).toBe('pri'));
     await waitFor(() => expect(screen.getByText('Priya Shah')).toBeTruthy());

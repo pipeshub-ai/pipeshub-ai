@@ -144,12 +144,13 @@ export function stripAnswerMarkers(content: string): string {
 }
 
 /**
- * Detect S3 / Azure Blob presigned URLs. Presigned URLs carry their own auth
+ * Detect S3, Azure Blob and Google Cloud Storage presigned URLs. Presigned URLs carry their own auth
  * in the query string, so we must NOT attach the user's bearer token — and
  * the download has to be a direct anchor click, not an axios blob fetch.
  */
-// The hosts PipesHub's storage backends sign URLs for: S3 (no custom endpoint)
-// and Azure Blob in the public and sovereign clouds. Plain label checks, not a
+// The hosts PipesHub's storage backends sign URLs for: S3 (no custom endpoint),
+// Azure Blob in the public and sovereign clouds, and Google Cloud Storage's one
+// host for path-style links. Plain label checks, not a
 // regex: a hostname comes from model output and must not be able to stall the tab.
 // shortcut: an emulator or private-endpoint host is not trusted here; add it if one ships.
 const AZURE_BLOB_SUFFIXES = [
@@ -158,6 +159,8 @@ const AZURE_BLOB_SUFFIXES = [
   '.blob.core.usgovcloudapi.net',
   '.blob.core.cloudapi.de',
 ];
+
+const GCS_HOST = 'storage.googleapis.com';
 
 const AWS_SUFFIXES = ['.amazonaws.com', '.amazonaws.com.cn'];
 
@@ -184,6 +187,7 @@ export function isSignedUrl(url: string): boolean {
   const params = parsed.searchParams;
   if (isS3Host(host)) return params.has('X-Amz-Signature') || params.has('AWSAccessKeyId');
   if (AZURE_BLOB_SUFFIXES.some((suffix) => host.endsWith(suffix))) return params.has('sig') && params.has('se');
+  if (host === GCS_HOST) return params.has('X-Goog-Signature');
   return false;
 }
 

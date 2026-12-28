@@ -112,6 +112,7 @@ function PersonalActionsPageContent() {
   const [isLoading, setIsLoading] = useState(true);
   // As on the team page: actions that cannot be read are one note, not a toast over "no actions match".
   const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [configureToolset, setConfigureToolset] = useState<BuilderSidebarToolset | null>(null);
   /** Adding a personal action of this type. */
   const [setupRow, setSetupRow] = useState<RegistryToolsetRow | null>(null);
@@ -202,9 +203,11 @@ function PersonalActionsPageContent() {
       if (filterCounts) setCatalogTabCounts(filterCounts);
       else setCatalogTabCounts(null);
       setStoredSettingsError(null);
+      setLoadFailed(false);
     } catch (error: unknown) {
       const kind = claimStoredSettingsError(error);
       setStoredSettingsError(kind);
+      setLoadFailed(!kind);
       if (kind) setMyToolsets([]);
       else toastApiFailure(error, t('workspace.actions.loadError'));
     } finally {
@@ -528,6 +531,7 @@ function PersonalActionsPageContent() {
         onCta={handleCta}
         onCardClick={handleCardClick}
         isLoading={isLoading}
+        onRetry={loadFailed ? () => void load() : undefined}
         loadingLabel={t('workspace.actions.loading')}
         // The note above already says why the list is empty.
         emptyLabel={storedSettingsError ? '' : t('workspace.actions.empty')}

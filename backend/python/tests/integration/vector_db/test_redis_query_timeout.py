@@ -186,20 +186,21 @@ class TestRedisKeyScan:
                 return await _count(redis_service, col) >= n
 
             await wait_for(indexed, timeout=120, poll=0.2)
-            real = redis_service.client.execute_command
+            client = redis_service.search_client  # the searches and cursor reads go through it
+            real = client.execute_command
 
             async def cut(*args, **kwargs) -> list:
                 if args[:2] == ("FT.CURSOR", "READ"):
                     return [[0], 0]  # the cursor "ends" after the first batch
                 return await real(*args, **kwargs)
 
-            redis_service.client.execute_command = cut
+            client.execute_command = cut
             try:
                 with pytest.raises(RuntimeError, match=r"of 3000 counted"):
                     await redis_service._keys_matching_filter(
                         col, FilterExpression(must=[FieldCondition(key="metadata.orgId", value="org1")]),
                     )
             finally:
-                redis_service.client.execute_command = real
+                client.execute_command = real
         finally:
             await redis_service.delete_collection(col)

@@ -204,3 +204,9 @@ def test_ci_8_the_longest_matching_title_wins(read: ReadRecords) -> None:
     assert read.ref_for("the Travel policy") == "ref4"
     assert read.ref_for("ref6 and ref5") == "ref6"
     assert read.ref_for("nothing at all") is None
+
+
+@pytest.mark.parametrize("group", ["ref124,ref125", "ref125,ref124", "[ref124, ref125]"])
+def test_a_dropped_group_leaves_a_figure_and_not_the_number_of_one_of_its_sources(group: str, read: ReadRecords) -> None:
+    assert rewrite(f"Fact [124]({group}).", read).text == "Fact."
+    assert rewrite(f"They closed [527]({group}) tickets.", read).text == "They closed 527 tickets."

@@ -13,8 +13,13 @@ import type { KnowledgeHubNode } from '@/knowledge-base/types';
 import { ProjectApi } from '@/chat/project-api';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { useKbStreamUpload } from '../hooks/use-kb-stream-upload';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { checkUploadReady } from '@/lib/api/upload-readiness';
 
 const FILES_LIST_LIMIT = 100;
+
+/** The list shows a file some seconds after its upload has finished, so it is read again until the new files are in it. */
+const RELOAD_AFTER_UPLOAD_MS = [2_000, 3_000, 5_000, 10_000];
 
 const INDEX_STATUS_COLOR: Record<string, string> = {
   COMPLETED: 'var(--emerald-11)',
@@ -43,6 +48,8 @@ interface FilesCardProps {
   projectId: string;
   linkedKnowledgeBaseId: string | null | undefined;
   canEdit: boolean;
+  /** False when the editor role comes only from a team. The collection then goes by the person's role inside that team, and a plain team member may only read. */
+  isDirectEditor?: boolean;
   /** Called once the first upload lazily creates the project's hidden KB, so the parent's `project` state stays in sync. */
   onKbCreated: (kbId: string) => void;
   /** Reports the current file count + total size so the parent's "Project setup" row can show them without a second fetch. */
@@ -82,6 +89,7 @@ export function FilesCard({
   projectId,
   linkedKnowledgeBaseId,
   canEdit,
+  isDirectEditor = true,
   onKbCreated,
   onSummaryChange,
 }: FilesCardProps) {
@@ -90,20 +98,34 @@ export function FilesCard({
   const [items, setItems] = useState<KnowledgeHubNode[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const [canUpload, setCanUpload] = useState<boolean | undefined>();
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<{ id: string; name: string } | null>(null);
 
-  const load = useCallback(async (kbId: string) => {
+  // The collection on screen; null once the card is gone.
+  const shownKbId = useRef<string | null | undefined>(linkedKnowledgeBaseId);
+  useEffect(() => {
+    shownKbId.current = linkedKnowledgeBaseId;
+    return () => {
+      shownKbId.current = null;
+    };
+  }, [linkedKnowledgeBaseId]);
+
+  const load = useCallback(async (kbId: string): Promise<number> => {
     setIsLoading(true);
     setLoadError(false);
     try {
       const res = await KnowledgeHubApi.getNodeChildren('app', kbId, {
         onlyContainers: false,
         limit: FILES_LIST_LIMIT,
+        include: 'permissions',
       });
       setItems(res.items ?? []);
+      setCanUpload(res.permissions?.canUpload);
+      return res.items?.length ?? 0;
     } catch {
       setLoadError(true);
+      return 0;
     } finally {
       setIsLoading(false);
     }
@@ -132,11 +154,33 @@ export function FilesCard({
     return kbId;
   }, [linkedKnowledgeBaseId, projectId, onKbCreated]);
 
+  const loadUntilShown = useCallback(
+    async (kbId: string, expected: number) => {
+      let shown = await load(kbId);
+      for (const delay of RELOAD_AFTER_UPLOAD_MS) {
+        if (shown >= Math.min(expected, FILES_LIST_LIMIT)) return;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (shownKbId.current !== kbId) return;
+        // Quiet: no skeleton over the list, and a failed read leaves it as it is.
+        const res = await KnowledgeHubApi.getNodeChildren('app', kbId, {
+          onlyContainers: false,
+          limit: FILES_LIST_LIMIT,
+        }).catch(() => undefined);
+        if (!res) continue;
+        if (shownKbId.current !== kbId) return;
+        setItems(res.items ?? []);
+        shown = res.items?.length ?? 0;
+      }
+    },
+    [load],
+  );
+
   const { uploadFiles } = useKbStreamUpload({ getKbId, projectId });
 
   const handleFilesSelected = useCallback(
     (fileList: FileList | null) => {
       if (!fileList || fileList.length === 0) return;
+      const expected = items.length + fileList.length;
       void uploadFiles(Array.from(fileList))
         .then((finished) =>
           // Cancelled by a sign-out: reloading would run in the next person's session.
@@ -144,12 +188,12 @@ export function FilesCard({
             ? // Re-resolve the kbId (idempotent — `ensureLinkedKb` short-circuits
               // once linked) since the very first upload creates it mid-flight and
               // this closure's `linkedKnowledgeBaseId` may still be stale.
-              getKbId().then((kbId) => load(kbId))
+              getKbId().then((kbId) => loadUntilShown(kbId, expected))
             : undefined,
         )
         .catch(() => setLoadError(true));
     },
-    [uploadFiles, getKbId, load],
+    [uploadFiles, getKbId, loadUntilShown, items.length],
   );
 
   const confirmRemove = useCallback(
@@ -170,6 +214,9 @@ export function FilesCard({
     [linkedKnowledgeBaseId, pendingRemove, t],
   );
 
+  // Through a team the collection decides, once it exists.
+  const canChangeFiles = canEdit && (isDirectEditor || (Boolean(linkedKnowledgeBaseId) && canUpload !== false));
+
   return (
     <Flex direction="column" gap="2">
       <Flex align="center" justify="between">
@@ -178,7 +225,7 @@ export function FilesCard({
             defaultValue: 'Files here are searched only within this project.',
           })}
         </Text>
-        {canEdit && (
+        {canChangeFiles && (
           <>
             <input
               ref={fileInputRef}
@@ -193,26 +240,33 @@ export function FilesCard({
             <Tooltip content={t('chat.projects.workspace.uploadFiles')}>
               <IconButton
                 size="1"
-                variant="soft"
-                radius="large"
+                variant="ghost"
+                color="gray"
                 aria-label={t('chat.projects.workspace.uploadFiles')}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() =>
+                  void checkUploadReady('files').then((ready) => {
+                    if (ready) fileInputRef.current?.click();
+                  })
+                }
               >
-                <MaterialIcon name="upload_file" size={14} color="var(--accent-11)" />
+                <MaterialIcon name="upload_file" size={16} color="var(--gray-11)" />
               </IconButton>
             </Tooltip>
           </>
         )}
       </Flex>
+      {canEdit && !canChangeFiles && (
+        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          {t('chat.projects.workspace.filesTeamEditorOnly')}
+        </Text>
+      )}
 
       {loadError ? (
-        <Text size="2" style={{ color: '#ef4444' }}>
+        <Text size="2" style={{ color: 'var(--red-11)' }}>
           {t('chat.projects.workspace.failedToLoadFiles', { defaultValue: 'Failed to load files' })}
         </Text>
       ) : isLoading ? (
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {t('common.loading', { defaultValue: 'Loading…' })}
-        </Text>
+        <ListSkeleton variant="menu-row" count={3} />
       ) : items.length === 0 ? (
         <Text size="2" style={{ color: 'var(--slate-11)' }}>
           {t('chat.projects.workspace.noFiles')}
@@ -253,7 +307,7 @@ export function FilesCard({
                   </Text>
                 )}
               </Flex>
-              {canEdit && (
+              {canChangeFiles && (
                 <button
                   type="button"
                   className="touch-hit"
@@ -302,7 +356,7 @@ export function FilesCard({
             <Flex gap="2" justify="end">
               <LoadingButton
                 type="button"
-                variant="soft"
+                variant="outline"
                 color="gray"
                 size="2"
                 onClick={() => setPendingRemove(null)}

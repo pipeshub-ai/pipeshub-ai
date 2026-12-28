@@ -27,6 +27,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
     STRICT_SCOPE_FILTER_KEY,
     IGraphDBProvider,
+    requested_scope_ids,
 )
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
@@ -575,17 +576,16 @@ class NamedNode:
         return self.doc.get("connectorName") == "KB"
 
     def _date(self, source: str, ingest: str) -> int | None:
-        # As the knowledge hub dates a node, an app included: a collection
-        # item's source date is the file's own, not when it was added. The hub
-        # reads ``connectorName`` for this, not the origin rule above.
-        if self.doc.get("connectorName") == "KB":
-            return self.doc.get(ingest) or None
-        return self.doc.get(source) or self.doc.get(ingest) or None
+        # As the knowledge hub dates a node, an app included: its own source date
+        # (a collection file's is the file's own date) first, else when it was added.
+        # A stored 0 is a date and stays 0, as the graph expressions read it; only a missing one falls back.
+        value = self.doc.get(source)
+        return value if value is not None else self.doc.get(ingest)
 
     @property
     def created_at(self) -> int | None:
-        """When the source says it was made, else when it was synced; for a
-        collection item, when it was added."""
+        """When the source says it was made (for a collection file, its own
+        date), else when it was synced or added."""
         return self._date("sourceCreatedAtTimestamp", "createdAtTimestamp")
 
     @property
@@ -604,10 +604,10 @@ _DATES = ["createdAtTimestamp", "updatedAtTimestamp", "sourceCreatedAtTimestamp"
 _NAMED_FIELDS = {
     CollectionNames.APPS.value: ["name", "type", "connectorName", *_DATES],
     CollectionNames.RECORD_GROUPS.value: [
-        "groupName", "groupType", "connectorName", "connectorId", "webUrl", *_DATES,
+        "groupName", "groupType", "connectorName", "connectorId", "webUrl", "hideWeburl", *_DATES,
     ],
     CollectionNames.RECORDS.value: [
-        "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl",
+        "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl", "hideWeburl",
         "indexingStatus", "reason", "uploadedBy", "sizeInBytes", "extension", *_DATES,
     ],
 }
@@ -764,6 +764,7 @@ async def unreadable_scope_error(
         if selection is not None and selection.is_empty:
             return "selection_empty", SELECTION_EMPTY_MESSAGE
         return None
+    from app.harness.knowledge.service import KnowledgePublications
     from app.modules.retrieval.retrieval_service import (
         ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE,
     )
@@ -774,5 +775,15 @@ async def unreadable_scope_error(
         user_id, org_id, {key: (filters or {})[key] for key in CONTAINER_SCOPE_FILTER_KEYS if key in (filters or {})},
     )
     if containers.fallback_reason is None and containers.is_empty:
+        # What is published to the user is searched too, though they hold no role on it: a source the turn names, else
+        # any collection the assistant would offer. A strict turn that names none reaches none.
+        publications = KnowledgePublications(graph_provider, getattr(graph_provider, "config_service", None))
+        if requested_scope_ids(filters) is not None:
+            reached = bool(await publications.containers_for(user_id, org_id, filters))
+        else:
+            strict = (filters or {}).get(STRICT_SCOPE_FILTER_KEY)
+            reached = not strict and bool(await publications.collections_for(user_id, org_id))
+        if reached:
+            return None
         return "accessible_records_not_found", ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE
     return None

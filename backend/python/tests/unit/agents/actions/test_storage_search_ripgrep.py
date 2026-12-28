@@ -42,9 +42,11 @@ def cpus(monkeypatch: pytest.MonkeyPatch) -> Iterator[callable]:
 
 
 class TestGrepThreads:
-    def test_unset_is_half_the_cpus(self, cpus) -> None:
+    def test_unset_is_two(self, cpus) -> None:
         cpus(8)
-        assert ss._grep_threads() == 4
+        assert ss._grep_threads() == 2
+        cpus(2)
+        assert ss._grep_threads() == 1      # still at most half the CPUs
 
     @pytest.mark.parametrize(("value", "expected"), [("1", 1), ("3", 3), ("4", 4), ("16", 4)])
     def test_set_is_capped_at_half_the_cpus(self, cpus, monkeypatch, value, expected) -> None:
@@ -56,7 +58,7 @@ class TestGrepThreads:
     def test_a_blank_or_bad_value_uses_the_default(self, cpus, monkeypatch, value) -> None:
         cpus(6)
         monkeypatch.setenv("GREP_THREADS", value)
-        assert ss._grep_threads() == 3
+        assert ss._grep_threads() == 2
 
     @pytest.mark.parametrize("n", [1, 0])
     def test_never_below_one(self, cpus, monkeypatch, n) -> None:

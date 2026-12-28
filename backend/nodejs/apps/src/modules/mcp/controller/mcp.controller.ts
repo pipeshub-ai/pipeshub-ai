@@ -67,13 +67,36 @@ import {
   toolTurnedOff,
   toolTurnedOffMessage,
 } from '../access-policy';
-import { McpToolCatalog, registeredTools } from '../tool-catalog';
+import {
+  inRepoToolWrites,
+  McpToolCatalog,
+  registeredTools,
+  withPackageTools,
+} from '../tool-catalog';
 import { extendMcpServer } from '../../../edition';
 import { mcpLinkRouting } from '../public-links';
+import { withSection } from '../instructions';
 
 const logger = Logger.getInstance({
   service: 'MCPController',
 });
+
+/** `withSection`, with a debug line when the section did not fit. */
+function servedWith(
+  instructions: string,
+  section: string,
+  name: string,
+): string {
+  const served = withSection(instructions, section);
+  if (section !== '' && served === instructions) {
+    logger.debug('mcp.instructions.section_left_out', {
+      section: name,
+      instructions_length: instructions.length,
+      section_length: section.length,
+    });
+  }
+  return served;
+}
 
 // ESM-only modules — imported eagerly at module load, Node caches the result
 const mcpServerModule = import('@pipeshub-ai/mcp/esm/mcp-server/server.js');
@@ -373,45 +396,48 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         },
       );
 
-      const { server: mcpServer } = createMCPServer({
-        logger: {
-          level: getLogLevel(),
-          info: logger.info.bind(logger),
-          debug: logger.debug.bind(logger),
-          warning: logger.warn.bind(logger),
-          error: logger.error.bind(logger),
-        },
-        dynamic: false,
-        allowedTools: [...PUBLIC_MCP_TOOLS],
-        // Always offer the citations card. This server is built per request, so it never
-        // sees the client's `initialize` and the package would guess from the last one
-        // made with this token. Claude's tool loader and its chat share a token and
-        // disagree, so the guess flips mid-chat. A client without MCP Apps gets the
-        // sources as text from the same call.
-        apps: true,
-        // Which write tools show is decided by the scopes the token holds (below), not by a guess from the kb scopes.
-        scopes: policy.allowWriteTools ? undefined : ['read'],
-        // Tools are listed only when the token holds every scope they need.
-        grantedOAuthScopes: held,
-        // Chat runs the person's connected actions only for a token allowed to run agents.
-        allowChatActions:
-          policy.allowWriteTools &&
-          (held === undefined || held.includes(OAuthScopeNames.AGENT_EXECUTE)),
-        // Without chat the package also cuts the instructions and descriptions that point at it.
-        ...(policy.disabledTools.includes('pipeshub_chat')
-          ? { chat: false }
-          : {}),
-        onToolCall: (call) => {
-          auditToolCall(req, call);
-        },
-        serverURL,
-        getSDK: () =>
-          new PipeshubCore({
-            security: { bearerAuth: token },
-            serverURL: links.serverURL,
-            httpClient,
-          }),
-      });
+      const { server: mcpServer, fromPackage } = withPackageTools(
+        createMCPServer({
+          logger: {
+            level: getLogLevel(),
+            info: logger.info.bind(logger),
+            debug: logger.debug.bind(logger),
+            warning: logger.warn.bind(logger),
+            error: logger.error.bind(logger),
+          },
+          dynamic: false,
+          allowedTools: [...PUBLIC_MCP_TOOLS],
+          // Always offer the citations card. This server is built per request, so it never
+          // sees the client's `initialize` and the package would guess from the last one
+          // made with this token. Claude's tool loader and its chat share a token and
+          // disagree, so the guess flips mid-chat. A client without MCP Apps gets the
+          // sources as text from the same call.
+          apps: true,
+          // Which write tools show is decided by the scopes the token holds (below), not by a guess from the kb scopes.
+          scopes: policy.allowWriteTools ? undefined : ['read'],
+          // Tools are listed only when the token holds every scope they need.
+          grantedOAuthScopes: held,
+          // Chat runs the person's connected actions only for a token allowed to run agents.
+          allowChatActions:
+            policy.allowWriteTools &&
+            (held === undefined ||
+              held.includes(OAuthScopeNames.AGENT_EXECUTE)),
+          // Without chat the package also cuts the instructions and descriptions that point at it.
+          ...(policy.disabledTools.includes('pipeshub_chat')
+            ? { chat: false }
+            : {}),
+          onToolCall: (call) => {
+            auditToolCall(req, call);
+          },
+          serverURL,
+          getSDK: () =>
+            new PipeshubCore({
+              security: { bearerAuth: token },
+              serverURL: links.serverURL,
+              httpClient,
+            }),
+        }),
+      );
 
       const codeDeps = {
         aiBackend: appConfig.aiBackend,
@@ -448,7 +474,11 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         };
         server._instructions = codeOnly
           ? CODE_GRAPH_INSTRUCTIONS.trimStart()
-          : (server._instructions ?? '') + CODE_GRAPH_INSTRUCTIONS;
+          : servedWith(
+              server._instructions ?? '',
+              CODE_GRAPH_INSTRUCTIONS,
+              'code',
+            );
       }
 
       if (
@@ -478,8 +508,11 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
           const server = mcpServer.server as unknown as {
             _instructions?: string;
           };
-          server._instructions =
-            (server._instructions ?? '') + entityInstructions(capabilities);
+          server._instructions = servedWith(
+            server._instructions ?? '',
+            entityInstructions(capabilities),
+            'entities',
+          );
         }
       }
 
@@ -492,6 +525,12 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         if (!served.has(name)) mounted[name]?.remove();
       }
       for (const name of policy.disabledTools) mounted[name]?.remove();
+      // The package hides its own write tools under the `read` scope; this app's tools are hidden here.
+      if (!policy.allowWriteTools) {
+        for (const [name, tool] of Object.entries(mounted)) {
+          if (!fromPackage.has(name) && inRepoToolWrites(tool)) tool.remove();
+        }
+      }
 
       // A client that hangs up cancels the call: closing aborts the running handlers' signals.
       res.on('close', () => {

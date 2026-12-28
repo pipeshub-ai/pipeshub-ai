@@ -527,6 +527,15 @@ describe('OAuthTokenService', () => {
       }
     })
 
+    it('refuses a token whose payload is not JSON as invalid, not as our failure', async () => {
+      const [header, , signature] = jwt.sign({ userId: 'user-1' }, testSecret).split('.')
+      const damaged = `${header}.${Buffer.from('{"userId":"us\u0001').toString('base64url')}.${signature}`
+      for (const read of [() => service.verifyAccessToken(damaged), () => service.verifyRefreshToken(damaged)]) {
+        const error = await read().then(() => null, (e: unknown) => e)
+        expect(error).to.be.instanceOf(InvalidTokenError)
+      }
+    })
+
     it('should verify a personal access token carrying the phpat_ prefix', async () => {
       const payload = {
         userId: 'user-1',
@@ -1953,6 +1962,54 @@ describe('OAuthTokenService - branch coverage', () => {
         expect(refreshCreate.called).to.be.false
         expect(accessFamily.calledOnce).to.be.true
         expect(refreshFamily.calledOnce).to.be.true
+      })
+
+      it('ends only the sign-in a replayed refresh token belongs to', async () => {
+        const signIn = new Types.ObjectId().toString()
+        sinon.stub(OAuthRefreshToken, 'findOne').resolves({
+          ...storedRefreshToken('client-a'),
+          previousTokenHash: signIn,
+          isRevoked: true,
+          revokedReason: 'rotated',
+        } as any)
+        const access = sinon.stub(OAuthAccessToken, 'updateMany').resolves({ modifiedCount: 1 } as any)
+        const refresh = sinon.stub(OAuthRefreshToken, 'updateMany').resolves({ modifiedCount: 1 } as any)
+
+        let error: unknown
+        try {
+          await service.refreshTokens(app('client-a'), signRefreshToken('client-a'))
+        } catch (e) {
+          error = e
+        }
+        expect(error).to.be.instanceOf(InvalidGrantError)
+        expect(access.callCount + refresh.callCount).to.equal(2)
+        expect(String((access.firstCall.args[0] as any).parentRefreshTokenId)).to.equal(signIn)
+        expect((refresh.firstCall.args[0] as any).previousTokenHash).to.deep.equal({ $eq: signIn })
+      })
+
+      it('keeps the sign-in through a refresh, on both new tokens', async () => {
+        const signIn = new Types.ObjectId().toString()
+        sinon.stub(OAuthRefreshToken, 'findOne').resolves({ ...storedRefreshToken('client-a'), previousTokenHash: signIn } as any)
+        const accessCreate = sinon.stub(OAuthAccessToken, 'create').resolves({ _id: new Types.ObjectId() } as any)
+        const refreshCreate = sinon.stub(OAuthRefreshToken, 'create').resolves({} as any)
+
+        await service.refreshTokens(app('client-a'), signRefreshToken('client-a'))
+
+        expect(String((accessCreate.firstCall.args[0] as any).parentRefreshTokenId)).to.equal(signIn)
+        expect((refreshCreate.firstCall.args[0] as any).previousTokenHash).to.equal(signIn)
+      })
+
+      it('a refresh that asks for less still gives a new refresh token, with the scopes of the used one', async () => {
+        sinon.stub(OAuthRefreshToken, 'findOne').resolves(storedRefreshToken('client-a') as any)
+        const accessCreate = sinon.stub(OAuthAccessToken, 'create').resolves({ _id: new Types.ObjectId() } as any)
+        const refreshCreate = sinon.stub(OAuthRefreshToken, 'create').resolves({} as any)
+
+        const result = await service.refreshTokens(app('client-a'), signRefreshToken('client-a'), ['user:read'])
+
+        expect(result.scope).to.equal('user:read')
+        expect((accessCreate.firstCall.args[0] as any).scopes).to.deep.equal(['user:read'])
+        expect((jwt.decode(result.refreshToken as string) as any).scope).to.equal('user:read offline_access')
+        expect((refreshCreate.firstCall.args[0] as any).scopes).to.deep.equal(['user:read', 'offline_access'])
       })
 
       it('does not family-revoke when a different client presents a rotated token', async () => {

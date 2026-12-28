@@ -2,6 +2,7 @@
 
 import { createContext, useEffect } from 'react';
 import { create } from 'zustand';
+import { lastRowAbove } from '../message-area/chat-rows';
 
 /**
  * The right column beside a chat ("About this answer"): open or shut, and which answer it describes. In memory only:
@@ -34,10 +35,8 @@ export const READING_END_PX = 120;
  * answers.
  */
 export function readingKeyAt(answers: ReadonlyArray<{ key: string; top: number }>, line: number, atBottom = false): string | null {
-  if (atBottom) return answers[answers.length - 1]?.key ?? null;
-  let reading = answers[0]?.key ?? null;
-  for (const answer of answers) if (answer.top <= line) reading = answer.key;
-  return reading;
+  const at = atBottom ? answers.length - 1 : Math.max(0, lastRowAbove(answers.length, (i) => answers[i].top, line));
+  return answers[at]?.key ?? null;
 }
 
 export function usePanelOpen(): boolean {

@@ -733,7 +733,11 @@ class ResourceGovernor:
             self._logger.info(
                 "ResourceGovernor record limits changed: %s (%s)",
                 ", ".join(f"{pool.value}:{old}->{new}" for pool, old, new in changed),
-                ", ".join(f"{pool.value}={result.reasons[pool]}" for pool, _, _ in changed),
+                ", ".join(
+                    f"{pool.value}={result.reasons[pool]}"
+                    + (f" in_use={loads[pool].in_use} {result.memory[pool].describe()}" if pool in result.memory else "")
+                    for pool, _, _ in changed
+                ),
             )
 
     def _apply_record_policy(

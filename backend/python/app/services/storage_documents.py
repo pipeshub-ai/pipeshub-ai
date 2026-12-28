@@ -144,7 +144,7 @@ class StorageDocumentInfo:
     initiator_user_id: str | None = None
     mime_type: str | None = None
     retired: bool = False
-    #: The object's own URL as stored (``s3.url`` / ``azureBlob.url``); the signed-URL hop is pinned to it.
+    #: The object's own URL as stored (``s3.url`` / ``azureBlob.url`` / ``gcs.url``); the signed-URL hop is pinned to it.
     object_url: str | None = None
     #: False when a writer window is open or reads disagreed (the counter state is not settled); None without a fingerprint.
     settled: bool | None = None
@@ -159,7 +159,7 @@ class StorageDocumentInfo:
 
     @property
     def if_match_header(self) -> str | None:
-        """The ``If-Match`` value for a signed GET of an S3 or Azure object (None for local files and unverified answers).
+        """The ``If-Match`` value for a signed GET of a cloud object (None for local files and unverified answers).
 
         A local document is checked through the ``ifMatch`` query parameter of the download route instead, which
         carries the bare digest (``object_etag``).
@@ -221,7 +221,7 @@ def parse_document_info(body: object, *, verify: bool) -> StorageDocumentInfo | 
     obj = obj if isinstance(obj, dict) else None
     vendor = document.get("storageVendor")
     initiator = document.get("initiatorUserId")
-    remote = document.get("s3") if vendor == "s3" else document.get("azureBlob") if vendor == "azureBlob" else None
+    remote = document.get(vendor) if vendor in ("s3", "azureBlob", "gcs") else None
     object_url = remote.get("url") if isinstance(remote, dict) and isinstance(remote.get("url"), str) else None
     trusted = bool(verify and fp and fp.get("verified") is True and fp.get("trusted") is True and obj)
     if trusted:
@@ -436,7 +436,7 @@ class StorageDocuments:
     ) -> BoundRead:
         """Open a streamed read of the object ``info`` verified: the whole body, or one range of it.
 
-        The read is bound to the object's ETag, so the bytes are those the fingerprint named: S3 and Azure
+        The read is bound to the object's ETag, so the bytes are those the fingerprint named: a cloud object
         through a signed GET with ``If-Match``, a local file through the download route's ``ifMatch``. Raises
         ``BoundReadChanged`` when the object is another one now, ``BoundReadOutOfRange`` for a range past the
         end, and ``StorageUploadError`` for any other answer or a transport failure.

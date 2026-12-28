@@ -236,7 +236,7 @@ class KWorld:
         return "topic" if ident in self.spec.topics else self.spec.taxonomy.get(ident, ("", ""))[0]
 
 
-async def _context(state: object, graph: KWorld, *, org_id: str, user_id: str, **k: object) -> NS:
+async def _context(graph: KWorld, *, org_id: str, user_id: str, **k: object) -> NS:
     return NS(user=user_id)
 
 
@@ -247,12 +247,12 @@ async def _probe(graph: KWorld, context: NS, entities: list[tuple[str, str]], **
 
 async def _entity_records(graph: KWorld, context: NS, *, entity_id: str, entity_type: str, limit: int = 20, **k: object) -> NS:
     rows = await graph.readable(context.user, entity_type, entity_id)
-    return NS(records=rows[:limit], next_cursor="more" if len(rows) > limit else None, capped=False)
+    return NS(records=rows[:limit], next_offset=1 if len(rows) > limit else None, capped=False)
 
 
 async def _person_records(graph: KWorld, context: NS, *, nodes: list[tuple[str, str]], limit: int = 20, **k: object) -> NS:
     rows = [r for _coll, ident in nodes for r in await graph.readable(context.user, "user", ident)]
-    return NS(records=rows[:limit], next_cursor=None, capped=False)
+    return NS(records=rows[:limit], next_offset=None, capped=False)
 
 
 async def _entity_search(store: object, graph: KWorld, context: NS, query: str, *, entity_types: list[str], **k: object) -> list:
@@ -549,6 +549,17 @@ def test_a_placeholder_opens_from_its_folder_and_not_from_a_virtual_id() -> None
     assert "record:S" in ids_of(opened)
     res = client(world(), "ada").post("/api/v1/graph/resolve", json={"source": "knowledge", "virtualRecordId": "v-stub"})
     assert res.status_code == 404
+
+
+def test_a_virtual_id_the_check_could_not_decide_is_not_a_missing_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = world()
+
+    async def undecided(*_: object, **__: object) -> AccessCheck:
+        return AccessCheck(undecided=frozenset({"v-stub"}))
+
+    monkeypatch.setattr(graph, "check_access", undecided)
+    res = client(graph, "ada").post("/api/v1/graph/resolve", json={"source": "knowledge", "virtualRecordId": "v-stub"})
+    assert res.status_code == 503
 
 
 def test_eve_sees_app_level_records_and_not_the_record_level_neighbour() -> None:
@@ -992,4 +1003,4 @@ def test_the_knowledge_graph_is_refused_while_labs_has_it_off(monkeypatch) -> No
     graph = world()
     for res in (expand(graph, "ada", ["record:R1"]), search(graph, "ada", "Alpha"),
                 revalidate(graph, "ada", ["record:R1"]), access_path(graph, "ada", "record:R1")):
-        assert res.status_code == 403 and res.json()["detail"] == routes.KNOWLEDGE_OFF
+        assert res.status_code == 403 and res.json()["detail"] == routes.GRAPH_OFF

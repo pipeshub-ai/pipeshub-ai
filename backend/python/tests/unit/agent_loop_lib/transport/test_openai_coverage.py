@@ -35,6 +35,13 @@ from app.agent_loop_lib.transport.openai import OpenAITransport
 from app.agents.agent_loop.converters import MALFORMED_TOOL_CALL_ARGS_KEY
 
 
+@pytest.fixture(autouse=True)
+def _sdk_chat_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests stand in for `chat.completions.create`, so a Chat stream takes the SDK's path here; the raw path
+    that a real client takes has its own tests (`test_openai_raw_chat_stream.py`)."""
+    monkeypatch.setattr(OpenAITransport, "_open_chat_stream", lambda _self, _kwargs: None)
+
+
 def _transport(**kwargs: Any) -> OpenAITransport:
     return OpenAITransport(api_key="sk-test", **kwargs)
 

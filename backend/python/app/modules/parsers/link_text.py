@@ -35,7 +35,11 @@ _PLACEHOLDER = "\x00{}\x00"
 # Python's ``\s`` adds Unicode spaces (``&nbsp;``, em space), which split a
 # destination for a reader and for most markdown renderers alike.
 _UNSAFE_DESTINATION_CHAR_RE = re.compile(r"[\x00-\x20()<>\x7f]|\s")
+# Open parentheses in a link target, as in markdown-it: without a limit each "[a](" left open is read to the end.
+_MAX_DESTINATION_PARENS = 32
 _ESCAPED_CHAR_RE = re.compile(r"\\(.)")
+# An escaped character, a paragraph's end, or a bracket.
+_BRACKET_TOKEN_RE = re.compile(r"\\.|\n(?=\n)|[\[\]]", re.DOTALL)
 _PLACEHOLDER_RE = re.compile(r"\x00(\d+)\x00")
 
 
@@ -102,6 +106,7 @@ def _strip_bracket_links(text: str, reference_labels: dict[str, str]) -> str:
     out: list[str] = []
     i = 0
     length = len(text)
+    closing = _matching_brackets(text)
     while i < length:
         char = text[i]
         if char == "\\" and i + 1 < length:
@@ -114,7 +119,7 @@ def _strip_bracket_links(text: str, reference_labels: dict[str, str]) -> str:
             i += 1
             continue
         open_at = i + 1 if is_image else i
-        close_at = _matching(text, open_at, "[", "]")
+        close_at = closing.get(open_at)
         if close_at is None:
             out.append(char)
             i += 1
@@ -133,7 +138,7 @@ def _strip_bracket_links(text: str, reference_labels: dict[str, str]) -> str:
         # is subscripting (`grid[0][1]`), not a link.
         follows_word = open_at > 0 and (text[open_at - 1].isalnum() or text[open_at - 1] == "_")
         if after < length and text[after] == "[" and not follows_word:
-            ref_end = _matching(text, after, "[", "]")
+            ref_end = closing.get(after)
             if ref_end is not None:
                 ref = text[after + 1 : ref_end].strip().lower() or label.strip().lower()
                 if ref in reference_labels or not reference_labels:
@@ -141,7 +146,7 @@ def _strip_bracket_links(text: str, reference_labels: dict[str, str]) -> str:
                     out.append(_visible_label(label, reference_labels, destination))
                     i = ref_end + 1
                     continue
-        if label.strip().lower() in reference_labels:
+        if reference_labels and label.strip().lower() in reference_labels:
             destination = None if is_image else reference_labels[label.strip().lower()]
             out.append(_visible_label(label, reference_labels, destination))
             i = after
@@ -174,25 +179,21 @@ def _inline_destination(inside: str) -> str:
     return re.split(r"[ \t\n]", inside, maxsplit=1)[0]
 
 
-def _matching(text: str, start: int, opener: str, closer: str) -> int | None:
-    """Index of the ``closer`` balancing ``text[start]``, skipping escapes."""
-    depth = 0
-    i = start
-    while i < len(text):
-        char = text[i]
-        if char == "\\":
-            i += 2
-            continue
-        if char == "\n" and i + 1 < len(text) and text[i + 1] == "\n":
-            return None
-        if char == opener:
-            depth += 1
-        elif char == closer:
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return None
+def _matching_brackets(text: str) -> dict[int, int]:
+    """Each ``[`` that closes within its paragraph, with the index of its ``]``; escaped brackets are text.
+
+    One pass for all of them: looking ahead from each ``[`` read the paragraph again for every one left open."""
+    pairs: dict[int, int] = {}
+    open_brackets: list[int] = []
+    for token in _BRACKET_TOKEN_RE.finditer(text):
+        kind = token.group()
+        if kind == "[":
+            open_brackets.append(token.start())
+        elif kind == "]" and open_brackets:
+            pairs[open_brackets.pop()] = token.start()
+        elif kind == "\n":
+            open_brackets.clear()
+    return pairs
 
 
 def link_destination_end(text: str, start: int) -> int | None:
@@ -226,6 +227,8 @@ def link_destination_end(text: str, start: int) -> int | None:
                 break
             if char == "(":
                 depth += 1
+                if depth > _MAX_DESTINATION_PARENS:
+                    return None
             elif char == ")":
                 if depth == 0:
                     return i

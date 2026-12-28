@@ -4,13 +4,13 @@
  */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { AxiosError, AxiosHeaders } from 'axios';
 import '@/lib/__tests__/test-i18n';
 import { processError } from '@/lib/api/api-error';
 
-import type { User } from '../types';
+import type { User, UsersFilter } from '../types';
 
 const PENDING = {
   id: 'p1',
@@ -18,7 +18,8 @@ const PENDING = {
   name: '',
   email: 'pat@example.com',
   hasLoggedIn: false,
-  isActive: true,
+  // As the server sends it for someone who has never signed in
+  isActive: false,
   role: 'Member',
 } as User;
 
@@ -52,7 +53,7 @@ vi.mock('../api', () => ({
 }));
 
 vi.mock('../../mail/api', () => ({ SmtpApi: { isConfigured: vi.fn(async () => true) } }));
-vi.mock('../../profile/api', () => ({ ProfileApi: {} }));
+vi.mock('../../profile/api', () => ({ ProfileApi: { updateUser: vi.fn(async () => ({})) } }));
 vi.mock('../components', () => ({
   InviteUsersSidebar: () => null,
   UserProfileSidebar: () => null,
@@ -63,11 +64,11 @@ vi.mock('../../components', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../components')>();
   return {
     ...actual,
-    EntityRowActionMenu: ({ actions }: { actions: (false | { label: string; onClick?: () => void })[] }) => (
+    EntityRowActionMenu: ({ actions }: { actions: (false | { label: string; onClick?: () => void; subMenu?: { onValueChange: (v: string) => void } })[] }) => (
       <div>
         {actions.filter(Boolean).map((a) =>
           a ? (
-            <button key={a.label} type="button" onClick={() => a.onClick?.()}>
+            <button key={a.label} type="button" onClick={() => (a.subMenu ? a.subMenu.onValueChange('Admin') : a.onClick?.())}>
               {`row:${a.label}`}
             </button>
           ) : null
@@ -79,6 +80,8 @@ vi.mock('../../components', async (importOriginal) => {
 
 import UsersPage from '../page';
 import { useUsersStore } from '../store';
+import { UsersApi } from '../api';
+import { ProfileApi } from '../../profile/api';
 import { useToastStore } from '@/lib/store/toast-store';
 
 function refusal(message: string) {
@@ -125,6 +128,66 @@ describe('Users page — row actions the server refuses', () => {
     await waitFor(() =>
       expect(shown()).toEqual([['error', 'Failed to resend invite', 'SMTP is not configured. Reference: req-3']])
     );
+  });
+
+  it('a pending invite can be edited, and ticked ones offer the invite actions, not removal', async () => {
+    renderPage();
+    expect(await screen.findByText('row:Edit invite')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'pat@example.com' }));
+    expect(await screen.findByRole('button', { name: /^(?!row:).*Cancel invite/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Remove from workspace/ })).toBeNull();
+
+    // A search can hide the ticked row, so it is no longer ticked
+    act(() => useUsersStore.getState().setSearchQuery('ada'));
+    expect(useUsersStore.getState().selectedUsers.size).toBe(0);
+    act(() => useUsersStore.getState().setSearchQuery(''));
+  });
+
+  it('a list that cannot be read says so and loads on "Try again"', async () => {
+    vi.mocked(UsersApi.fetchMergedUsers).mockRejectedValueOnce(refusal('Down'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('row:Resend invite')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('a pending person becomes admin only after a question, and the search stays', async () => {
+    act(() => useUsersStore.getState().setSearchQuery('pat@'));
+    renderPage();
+    fireEvent.click(await screen.findByText('row:Change role'));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Change role?' });
+    expect(ProfileApi.updateUser).not.toHaveBeenCalled();
+    vi.mocked(UsersApi.fetchMergedUsers).mockClear();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Change role' }));
+    await waitFor(() => expect(UsersApi.fetchMergedUsers).toHaveBeenCalled());
+    expect(vi.mocked(UsersApi.fetchMergedUsers).mock.lastCall?.[0]).toMatchObject({ search: 'pat@' });
+    act(() => useUsersStore.getState().setSearchQuery(''));
+  });
+
+  it('the Status filter keeps deactivated people out of Active and lists them on their own', async () => {
+    renderPage();
+    const asked = async (statuses: NonNullable<UsersFilter['statuses']>) => {
+      act(() => useUsersStore.getState().setFilters({ statuses }));
+      await act(async () => undefined);
+      const { hasLoggedIn, isBlocked, isDisabled } = vi.mocked(UsersApi.fetchMergedUsers).mock.lastCall?.[0] ?? {};
+      return { hasLoggedIn, isBlocked, isDisabled };
+    };
+    expect(await asked(['Active'])).toEqual({ hasLoggedIn: 'true', isBlocked: 'false', isDisabled: 'false' });
+    expect(await asked(['Deactivated'])).toEqual({ isDisabled: 'true' });
+    expect(await asked(['Active', 'Deactivated'])).toEqual({ hasLoggedIn: 'true', isBlocked: 'false', isDisabled: 'true' });
+    expect(await asked(['Active', 'Pending', 'Blocked'])).toEqual({ isDisabled: 'false' });
+    expect(await asked(['Active', 'Pending', 'Blocked', 'Deactivated'])).toEqual({});
+    act(() => useUsersStore.getState().clearFilters());
+  });
+
+  it('steps back to the last page when the page it is on has nobody left', async () => {
+    useUsersStore.setState({ page: 2, limit: 10 });
+    vi.mocked(UsersApi.fetchMergedUsers).mockResolvedValueOnce({ users: [], totalCount: 10 });
+    renderPage();
+    expect(await screen.findByText('row:Resend invite')).toBeTruthy();
+    expect(useUsersStore.getState().page).toBe(1);
+    useUsersStore.setState({ limit: 25 });
   });
 
   it('cancel invite shows the reason', async () => {

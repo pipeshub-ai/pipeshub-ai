@@ -309,6 +309,7 @@ class TestPermissionSchemeGaps:
         conn = _make_connector()
         conn.data_source = MagicMock()
         conn.creator_email = "owner@example.com"
+        conn._own_key = "JIRAUSER10100"
         conn._app_roles_forbidden = True
         sch = _ok_resp({"id": 1})
         grants = _ok_resp({
@@ -327,6 +328,7 @@ class TestPermissionSchemeGaps:
         assert len(perms) == 1
         assert perms[0].entity_type == EntityType.USER
         assert perms[0].email == "owner@example.com"
+        assert perms[0].external_id == "JIRAUSER10100"     # the authenticated account's user key
 
 
 class TestUserAndGroupGaps:
@@ -927,7 +929,8 @@ class TestPerAttachmentFailure:
 
         await conn._keep_stored_records("pid", conn._issues_not_written, close=conn._issues_failed_to_build)
 
-        conn.data_entities_processor.note_kept_records.assert_called_once_with("conn-dc-gaps", ["rec-attachment_2"])
+        noted = [(c.args[1], c.kwargs["access_read"]) for c in conn.data_entities_processor.note_kept_records.call_args_list]
+        assert noted == [(["rec-attachment_2"], False), ([], True)], "kept unread; nothing under a closed issue"
 
     @pytest.mark.asyncio
     async def test_all_attachments_built_writes_them_all(self) -> None:

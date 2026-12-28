@@ -58,7 +58,7 @@ export function ConfigSuccessDialog({
         onCloseAutoFocus={focusPageHeading}
       >
         <Flex direction="column" gap="3">
-          <Dialog.Title size="4" weight="bold" style={{ color: 'var(--gray-12)', margin: 0 }}>
+          <Dialog.Title style={{ color: 'var(--gray-12)', margin: 0 }}>
             {t('workspace.connectors.successDialog.title')}
           </Dialog.Title>
 

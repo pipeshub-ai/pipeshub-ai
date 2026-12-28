@@ -78,6 +78,9 @@ class _PostgresClient:
 
 
 class _MariaDBClient(_PostgresClient):
+    async def execute_read_only_query(self, query: str, **kwargs: object) -> tuple[list[str], list[tuple], bool]:
+        return (*await super().execute_read_only_query(query, **kwargs), False)
+
     async def __aenter__(self) -> "_MariaDBClient":
         return self
 

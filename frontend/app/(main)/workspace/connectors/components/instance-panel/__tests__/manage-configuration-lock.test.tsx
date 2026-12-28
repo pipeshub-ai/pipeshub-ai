@@ -14,7 +14,10 @@ vi.mock('@/config', () => ({
 }));
 vi.mock('next/navigation', () => ({ usePathname: () => '/workspace/connectors/personal' }));
 vi.mock('../../../api', () => ({ ConnectorsApi: {} }));
-vi.mock('../../../utils/fetch-instance-stats', () => ({ fetchInstanceStats: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('../../../utils/fetch-instance-stats', async (original) => ({
+  ...(await original<typeof import('../../../utils/fetch-instance-stats')>()),
+  fetchInstanceStats: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('../overview-tab', () => ({ OverviewTab: () => null }));
 vi.mock('../settings-tab', () => ({ SettingsTab: () => null }));
 vi.mock('../tables-tab', () => ({ TablesTab: () => null }));

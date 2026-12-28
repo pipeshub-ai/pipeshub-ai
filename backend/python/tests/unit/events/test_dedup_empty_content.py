@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -187,6 +188,7 @@ class Records:
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
+        self.apps: dict[str, dict[str, Any]] = {}
         self.find_duplicate_calls = 0
 
     def add(self, key: str, **fields: Any) -> None:  # noqa: ANN401
@@ -199,14 +201,25 @@ class Records:
 
     async def get_document(self, key: str, collection: str, **_: object) -> dict[str, Any] | None:
         if collection == CollectionNames.APPS.value:  # a live connector: a twin of a deleting one is not reused
-            return {"_key": key, "isActive": True}
+            return self.apps.setdefault(key, {"_key": key, "isActive": True}).copy()
         row = self.rows.get(key) if collection == CollectionNames.RECORDS.value else None
         return dict(row) if row is not None else None
 
     async def update_node(self, key: str, collection: str, fields: dict[str, Any], **_: object) -> bool:
         if collection == CollectionNames.RECORDS.value and key in self.rows:
             self.rows[key].update(fields)
+        elif collection == CollectionNames.APPS.value:
+            self.apps.setdefault(key, {"_key": key, "isActive": True}).update(fields)
         return True
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[Any], **_: object) -> list[dict[str, Any]]:
+        rows = self.rows if collection == CollectionNames.RECORDS.value else {}
+        return [dict(r) for r in rows.values() if r.get(field) in values]
+
+    async def increment_node_field(self, key: str, collection: str, field: str, *_: object, **__: object) -> int:
+        doc = self.apps.setdefault(key, {"_key": key, "isActive": True})
+        doc[field] = int(doc.get(field) or 0) + 1
+        return doc[field]
 
     async def find_duplicate_records(self, record_key: str, md5_checksum: str, org_id: str, **_: object) -> list[dict]:
         self.find_duplicate_calls += 1
@@ -216,9 +229,11 @@ class Records:
         ]
 
     async def update_node_fields_if_match(
-        self, key: str, collection: str, fields: dict[str, Any], match: dict[str, Any], **_: object,
+        self, key: str, collection: str, fields: dict[str, Any], match: dict[str, Any], *_: object, **__: object,
     ) -> bool:
-        row = self.rows.get(key) if collection == CollectionNames.RECORDS.value else None
+        tables = {CollectionNames.RECORDS.value: self.rows, CollectionNames.APPS.value: self.apps}
+        row = tables[collection].setdefault(key, {"_key": key, "isActive": True}) if collection == CollectionNames.APPS.value \
+            else tables.get(collection, {}).get(key)
         if row is None or any(row.get(k) != v for k, v in match.items()):
             return False
         row.update(fields)
@@ -247,6 +262,10 @@ class Records:
         graph.copy_document_relationships = AsyncMock(return_value=True)
         graph.copy_named_entity_mentions = AsyncMock(return_value=0)
         graph.write_attempt_start = attempt_start_via(graph)
+        # what the scope fence reads and writes when a record leaves a virtual record others still stand for
+        graph.get_nodes_by_field_in = AsyncMock(side_effect=self.get_nodes_by_field_in)
+        graph.increment_node_field = AsyncMock(side_effect=self.increment_node_field)
+        graph.store_time = AsyncMock(side_effect=time.time)
         return graph
 
 
@@ -314,6 +333,8 @@ async def test_a_blank_page_in_a_shared_group_moves_out_when_updated() -> None:
 
     assert vrid != "vr-shared"
     assert records.find_duplicate_calls == 0
+    # the copy it left keeps its stamp until the two pages still on it are stamped again: they are the connector's pending roots
+    assert set(json.loads(records.apps.get("conn-1", {}).get("scopeProjectionPendingRoots") or "{}")) == {"blank-b", "blank-c"}
 
 
 @pytest.mark.asyncio

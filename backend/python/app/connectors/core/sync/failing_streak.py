@@ -29,7 +29,7 @@ _DAY_MS = 86_400_000
 
 def next_streak(previous: object, outcome: SyncRunOutcome) -> int | None:
     """The failed syncs in a row after this run, or None when the run says nothing about the source (stopped, skipped)."""
-    if outcome is SyncRunOutcome.SUCCEEDED:
+    if outcome in (SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL):
         return 0
     if outcome is not SyncRunOutcome.FAILED:
         return None

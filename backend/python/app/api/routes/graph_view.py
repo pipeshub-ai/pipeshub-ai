@@ -2,7 +2,8 @@
 
 Every node and edge in a response went through ``VisibilityPolicy``. The scope
 is the source's own (``code:read`` for code), checked per request because it
-depends on the body. Nothing here is stored by a client or a proxy.
+depends on the body. Nothing here is stored by a client or a proxy. Both
+sources are refused while the Labs switch for the graph is off.
 """
 from __future__ import annotations
 
@@ -52,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 NO_STORE = {"Cache-Control": "private, no-store"}
 UNAVAILABLE = "Graph unavailable."
-KNOWLEDGE_OFF = "The knowledge graph is turned off. An administrator can turn it on in Labs."
+GRAPH_OFF = "The graph is turned off. An administrator can turn on Knowledge Graph in Labs."
 
 
 class _NoStoreRoute(APIRoute):
@@ -96,8 +97,8 @@ async def _service(
             KnowledgeSource(graph_provider, org_id, user_id, entity_store=entity_store), is_admin=admin),
     })
     await require_scopes(service.scope_for(body.source))(request)
-    if body.source == "knowledge" and not await is_knowledge_graph_view_enabled(request.app.container.config_service()):
-        raise HTTPException(403, KNOWLEDGE_OFF)
+    if not await is_knowledge_graph_view_enabled(request.app.container.config_service()):
+        raise HTTPException(403, GRAPH_OFF)
     access = RecordAccess(graph_provider, org_id, user_id)
     if body.source == "knowledge":
         # Without a connected app's limit there is nothing to narrow, so no group is read for it.

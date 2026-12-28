@@ -73,6 +73,8 @@ class ExplodingSink:
 
 @pytest.fixture
 def sink() -> Iterator[RecordingSink]:
+    # Its first import installs the process's own sink, so it has to come before the recording one.
+    import app.plugins.telemetry.modules.harness_gateway_metrics  # noqa: F401
     from app.plugins.telemetry.modules import security_metrics
 
     recording = RecordingSink()

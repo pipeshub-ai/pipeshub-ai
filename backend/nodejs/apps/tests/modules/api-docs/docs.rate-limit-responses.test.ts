@@ -75,11 +75,11 @@ const logger = { warn: sinon.stub(), debug: sinon.stub(), info: sinon.stub(), er
 async function limited(limiter: express.RequestHandler): Promise<{ status: number; retryAfter: string | null; body: Node }> {
   const app = express()
   app.use(limiter)
-  app.get('/x', (_req, res) => { res.status(200).json({ ok: true }) })
+  app.get('/api/x', (_req, res) => { res.status(200).json({ ok: true }) })
   const server = app.listen(0, '127.0.0.1')
   await new Promise((done) => server.once('listening', done))
   try {
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/x`
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/x`
     expect((await fetch(url)).status).to.equal(200)
     const res = await fetch(url)
     return { status: res.status, retryAfter: res.headers.get('retry-after'), body: (await res.json()) as Node }

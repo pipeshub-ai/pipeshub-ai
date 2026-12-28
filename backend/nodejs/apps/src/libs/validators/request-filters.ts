@@ -169,7 +169,9 @@ const MAX_EMAIL_LENGTH = 320;
  * that Python's `strip` treats differently; the query service trims exactly this set.
  */
 const asciiTrimLower = (value: string): string =>
-  value.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '').toLowerCase();
+  value
+    .replace(/^[ \t\n\r\f\v]+|(?<![ \t\n\r\f\v])[ \t\n\r\f\v]+$/g, '')
+    .toLowerCase();
 
 const sortedUnique = (values: string[]): string[] =>
   [...new Set(values)].sort();
@@ -391,6 +393,8 @@ const appliedFilterNodeSchema = z.object({
   mimeType: z.string().optional(),
   // Named in the question with @, so it is shown as a chip there.
   mentioned: z.boolean().optional(),
+  // For one named with @: whether it is also part of the chat's own selection, which a reopened chat goes on with.
+  picked: z.boolean().optional(),
 });
 
 /**
@@ -403,6 +407,8 @@ export const appliedFiltersSchema = z.object({
   recordGroups: z.array(appliedFilterNodeSchema).optional(),
   records: z.array(appliedFilterNodeSchema).optional(),
   recordsExact: z.array(appliedFilterNodeSchema).optional(),
+  // Project chats: whether the chat's sources were narrowed. The lists alone can't say so once a source is named.
+  narrowed: z.boolean().optional(),
   people: z.array(appliedPeopleClauseSchema).max(5).optional(),
   // The date bounds the turn ran with, for the composer's chip on replay. The turn's own top-level fields are what
   // search holds to; the server stores these from them (stored-scope.ts), never the other way round.

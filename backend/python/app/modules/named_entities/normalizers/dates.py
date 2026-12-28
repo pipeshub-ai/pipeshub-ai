@@ -23,7 +23,7 @@ from app.modules.named_entities.domain.values import DateRangeValue, DurationVal
 from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from dateparser.conf import Settings
     from dateparser.date import DateDataParser
@@ -97,6 +97,232 @@ class NormalizationContext:
     # reference time. Only where that time is when the text was written: a record's
     # creation, never an upload's (its own date comes from its content, afterwards).
     anchor_years: bool = False
+    # Read "07/03/2026" as March 7, not July 3 (``writes_day_first``).
+    day_first: bool = False
+
+
+# A date in numbers with its year last: "26/08/2026", "n.7-3-26". A year-first date is matched whole and has no groups, so
+# nothing inside "2024-01-01/2024-03-31" is taken for one. The dotted form is left out: it is day first anywhere.
+# "07/03-2026" is a date, "10/12-15" more likely a span of days.
+_YEAR_LAST = re.compile(r"(?<!\w)(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|(\d{1,2})([/-])(\d{1,2})(?:\2|[/-](?=\d{4}))(\d{4}|\d{2}))\b")
+# What a text needs before its language decides. The detector is made for whole paragraphs: with "San Francisco" in it a
+# short English line is detected as Italian. So most of its words must each be likelier in that language than in English,
+# and it must use everyday words of such a language, more of them than of English.
+# Left out of both lists are words the two sides share, and parts of many names: "il" (Illinois), "della", "de", "las".
+_WORD = re.compile(r"[^\W\d_]+")
+_LANGUAGE_LETTERS = 15  # "Due date" alone is detected as Italian
+_LEAD_OVER_ENGLISH = 10  # how many times likelier than English
+_WORDS_OF_LANGUAGE = 0.75
+_WORDS_READ = 80
+_DAY_FIRST_WORDS = frozenset("""
+    una sono anche più che gli questo questa alla alle allo agli dalla nella nelle sul sulla è entro presso dopo
+    prima fino viene nostro nostra vostro vostra grazie scade scadenza decorre contratto pagamento fattura consegna ricevuta
+    riunione verbale preventivo trasporto importo canone offerta durata mesi giorni ordine locazione fornitura emessa mittente
+    destinatario firmato ciao buongiorno gentile cordiali saluti confermo confermare appuntamento
+    que por para como una este esta está muy pero también antes desde hasta según será más entre sus usted nuestro
+    nuestra gracias debe vence vencimiento contrato factura entrega reunión empieza importe pago plazo días estimado estimada saludo saludos recordamos recordatorio pedido oferta
+    vous nous votre notre pour une dans avec cette est sont pas depuis être leur merci bonjour toute échéance
+    contrat facture réunion livraison montant durée mois jours commande paiement loyer cordialement veuillez confirmons envoi
+    und für auf mit ist wird werden nicht eine einer einen sie wir ihr ihre unser unsere bitte auch vom zum zur nach durch sind
+    über vertrag rechnung lieferung beginnt erfolgt betrag zahlung monate tage bestellung angebot hallo grüße grüßen freundlichen termin
+    uma com não pelo pela até às são você nosso nossa obrigado seu sua reunião começa prazo dias proposta prezado prezada cumprimentos atenciosamente fatura encomenda
+    het een voor niet naar dat wij uw onze ook tussen deze wordt zijn bij aan met factuur overeenkomst bedrag betaling maanden
+    dagen bestelling groet groeten vriendelijke afspraak
+    oraz jest że dnia przez nie się dla przy która który proszę umowa umowy faktura kwota miesięcy dni zamówienie dzień dobry cześć pozdrawiam poważaniem prosimy spotkanie
+""".split())
+# Not "office": "Rinnovo Microsoft Office" is Italian.
+_ENGLISH_WORDS = frozenset(
+    "the and of for to are were been by with from this that these it not have you your our they their if can shall any please"
+    " after before until today tomorrow yesterday visit here there about which would could should".split()
+)
+# A small word right before a date counts as one of these words too: there it is no part of a name. Not "9 am 07/03/2026", and
+# not "al" (Mobile, AL).
+_BEFORE_DATE = re.compile(
+    r"(?<!\d)(?<!\d )\b(?:il|dal|entro|fino|le|du|avant|el|del|antes|am|ab|vom|bis|em|op|od|do|dnia)\s+(?=\d{1,2}[/-]\d{1,2}[/-]\d)"
+)
+# What a mail's header adds in front of its text: labels, in English whatever the mail is written in, names and addresses.
+# Of the subject, only the label goes.
+# Bounded, so that a long run of blank lines or of letters without a space takes no longer than other text.
+_MAIL_HEADER = re.compile(
+    r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
+)
+# In English and in each language read as day first here.
+_HEADER_LABEL = re.compile(
+    r"[^\w\n]{0,9}(?:(?P<subject>subject|oggetto|betreff|objet|asunto|assunto|onderwerp|temat|тема|الموضوع|موضوع|विषय|বিষয়)"
+    r"|(?P<sender>from|da|von|de|van|od|от|من|منجانب|प्रेषक|প্রেরক)|sent|to|cc|bcc|date|inviato|data|a|gesendet"
+    r"|datum|an|envoyé|à|enviado(?: el)?|enviada em|fecha|para|verzonden|aan|wysłano|do|отправлено|дата|кому|копия"
+    r"|تم الإرسال|تاريخ الإرسال|التاريخ|إلى|بھیجا گیا|بنام|भेजा गया|दिनांक|प्रति|প্রেরিত|তারিখ|প্রাপক)\s*:(?P<value>.*)", re.IGNORECASE | re.DOTALL,
+)
+# Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
+_OTHER_LABEL = re.compile(r"[^\w\n]{0,9}(?P<subject>)[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(?P<value>.*)", re.DOTALL)
+# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". The date
+# stands at its start, after a weekday at most, and no whole sentence in it. In some languages Gmail begins with the weekday and may
+# end with the address.
+_WROTE = r"\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze|كتب)\b"
+_NO_SMALL_LETTER = r"(?-i:[^\W\d_a-zß-ÿа-яё])"
+_QUOTED_BY = re.compile(
+    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia|في)\b(?:[^\w\n]{1,5}[^\W\d_]{1,20}){0,2}[^\w\n]{1,5}\d"
+    r"(?:(?![^\W\d_]{3}[.!?]\s)[^\n]){0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?"
+    + _WROTE + r"[^\n]{0,100}(?:\n[^\n]{0,100})??:[ \t]*$"
+    r"|^[^\w\n]{0,9}(?P<gmail>пн|вт|ср|чт|пт|сб|вс|सोम|मंगल|बुध|गुरु|शुक्र|शनि|रवि|সোম|মঙ্গল|বুধ|বৃহস্পতি|শুক্র|শনি|রবি|پیر|منگل|بدھ|جمعرات|جمعہ|ہفتہ|اتوار"
+    r"|pon|wt|śr|czw|pt|sob|niedz)\.?[,،] \d[^\n]{0,80}\d:\d\d[^\n]{0,200}(?:,|\s" + _NO_SMALL_LETTER
+    + r"[^\s<]{0,60})\s{1,3}<[^\n]{0,200}@[^\n]{0,200}:[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+# There the address stands right before "wrote", or nothing but a name between the day or time and it; in some languages the name
+# follows. "On 08/26/2026 the board wrote:" and "On 08/26/2026 I wrote to john@example.com:" are the document's own lines.
+_NAME = r"[\"'“]?(?!(?:I|We|The|Il|Der|El)\s)" + _NO_SMALL_LETTER
+_BY_AN_AUTHOR = re.compile(
+    r"@\S*\s+(?:het volgende\s+)?" + _WROTE + r"(?:\(a\))?\s?:"
+    + r"|(?:\d|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:heeft\s+)?" + _NAME + r"[\w.'’-]*[\"'”]?,?\s+(?:" + _NO_SMALL_LETTER
+    + r"[\w.'’-]*[\"'”]?,?\s+){0,4}(?:het volgende\s+)?" + _WROTE + r"(?:\(a\))?\s?:"
+    + r"|(?:\d|\d Uhr|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:schrieb|schreef)(?:\s[^\n<]{0,100}\s?<\s?\S*@\S*|\s+\S*@\S*|\s+" + _NAME + r"[\w.'’-]*[\"'”]?(?:\s+"
+    + _NO_SMALL_LETTER + r"[\w.'’-]*[\"'”]?){0,4})\s?:"
+    + r"|كتب\s[^\n]*@\S*:"
+)
+# A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
+_TITLE = re.compile(r"^(.{1,300})\n\n(?=# \1$)|^#{1,6} .*$|^[^\w\n]{0,9}subject[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+# What a document opens with above its own header: nothing, or its title.
+_OPENING = re.compile(r"\s*(?:(.{1,300})\n\n(?=# \1$))?(?:#{1,6} .*\s*)*", re.MULTILINE)
+# The line a date is in, and its whole sentence: a PDF may break the line right before the date.
+_AROUND_A_DATE = (re.compile(r"\n|(?<=[.!?])\s+"), re.compile(r"\n\s*\n|(?<=[.!?])\s+"))
+_TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
+# Languages whose own order for such a date is not day first, or not one order.
+_NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
+
+
+def _readings(found: re.Match[str]) -> tuple[date | None, date | None]:
+    """A year-last date read day first, and read month first; ``None`` for a day the calendar does not have."""
+    if not found[1]:
+        return None, None
+    first, second, year = int(found[1]), int(found[3]), int(found[4])
+    if len(found[4]) == 2:
+        year += 2000 if year < 69 else 1900  # the century dateparser gives it
+    return _calendar_day(year, second, first), _calendar_day(year, first, second)
+
+
+def _calendar_day(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def writes_day_first(texts: Sequence[str]) -> bool:
+    """Whether a document writes the day before the month. A date that reads only one way settles it ("26/08/2026"),
+    else the document's language does, when there is text enough to tell it."""
+    # Some exports hold a line break as the two characters "\\n".
+    text = "\n\n".join(texts).replace("\\n", "\n").replace("\r\n", "\n")
+    if not _YEAR_LAST.search(text):
+        return False
+    # Leaves a mark: a header below it is not what the document opens with.
+    own = _QUOTED_BY.sub(lambda line: "\n…\n" if line["gmail"] or _BY_AN_AUTHOR.search(line[0]) else line[0], text)
+    own = _without_quoted_headers(own)
+    settled = _settled(own)
+    if settled is not None:
+        return settled
+    whole = _MAIL_HEADER.sub("\n", own)
+    # A short mail may tell its language by the subject alone. English text with a date of its own needs no title.
+    below = _MAIL_HEADER.sub("\n", _TITLE.sub("", own))
+    if _YEAR_LAST.search(below) and _lead_over_english(_WORD.findall(below.casefold())) < 0:
+        whole = below
+    # Below a cover note in English, the text around the dates still tells. The day a quoted mail was sent tells last: a
+    # mail program wrote it, not the author of the text above. It is what is left to go by in English, which has no one order.
+    return (
+        _in_a_day_first_language(whole)
+        or any(_in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE)
+        or bool(_settled(text))
+    )
+
+
+def _without_quoted_headers(text: str) -> str:
+    """``text`` without the headers of the mails it quotes: two header lines or more, the sender's among them, blank lines aside. Others may be
+    the document's own ("Date: 08/26/2026", "To: warehouse"), and so is a header with nothing but the title above it."""
+    lines = text.split("\n")
+    opening = text.count("\n", 0, _OPENING.match(text).end())
+
+    def text_from(at: int) -> int:
+        while at < len(lines) and not lines[at].strip():
+            at += 1
+        return at
+
+    kept, start = [], 0
+    while start < len(lines):
+        fields, end, at, apart, sender = 0, start, start, False, False
+        while at < len(lines) and (label := _HEADER_LABEL.match(lines[at]) or (fields and _OTHER_LABEL.match(lines[at]))):
+            known, at = label.re is _HEADER_LABEL, at + 1
+            sender = sender or bool(known and label["sender"])
+            if re.search(r"\w", label["value"]):
+                while at < len(lines) and lines[at][:1].isspace() and lines[at].strip() and not _HEADER_LABEL.match(lines[at]):
+                    at += 1  # a long address goes on in an indented line
+            else:
+                # An HTML mail can have a label and its value as two texts. Below an empty subject, though, the mail's text begins:
+                # a text that ends as a sentence or a greeting does, or a second text that nothing follows, is the mail's.
+                value = text_from(at)
+                if value < len(lines) and not _HEADER_LABEL.match(lines[value]) and (
+                    not label["subject"]
+                    or (lines[value].rstrip()[-1] not in ".!?,;:" and (value == at or (apart and text_from(value + 1) < len(lines))))
+                ):
+                    at, apart = value + 1, True
+            at = text_from(at)
+            if known:
+                fields, end = fields + 1, at
+        end = max(end, start + 1)
+        kept += [""] if fields > 1 and sender and start > opening else lines[start:end]
+        start = end
+    return "\n".join(kept)
+
+
+def _settled(text: str) -> bool | None:
+    """The order the dates that read only one way are in; ``None`` without one, or with both."""
+    readings = [_readings(found) for found in _YEAR_LAST.finditer(text)]
+    day_first = any(by_day and not by_month for by_day, by_month in readings)
+    month_first = any(by_month and not by_day for by_day, by_month in readings)
+    return day_first if day_first != month_first else None
+
+
+def _lead_over_english(words: list[str]) -> int:
+    """How many more everyday words of a day-first language there are than of English."""
+    return sum(word in _DAY_FIRST_WORDS for word in words) - sum(word in _ENGLISH_WORDS for word in words)
+
+
+def _in_a_day_first_language(text: str) -> bool:
+    from app.modules.parsers.text_splitting import (
+        _DETECTION_SAMPLE_CHARS,
+        language_confidences,
+    )
+
+    sample = text.strip()[:_DETECTION_SAMPLE_CHARS]
+    words = _WORD.findall(sample.casefold())
+    if sum(map(len, words)) < _LANGUAGE_LETTERS:
+        return False
+    likely = language_confidences(sample)
+    language = next(iter(likely), "en")
+    # A language the detector does not know gives every other one 0.
+    if language in _NOT_DAY_FIRST or likely[language] <= _LEAD_OVER_ENGLISH * likely.get("en", 0):
+        return False
+    if language in _TOLD_BY_SCRIPT:
+        return True
+    before_date = len(_BEFORE_DATE.findall(sample.casefold()))
+    more = _lead_over_english(words) + before_date
+    if more <= 0:
+        return False
+    each = [word for word in dict.fromkeys(words) if len(word) > 2][:_WORDS_READ]
+    leaning = 0
+    for word in each:
+        alone = {} if word in _DAY_FIRST_WORDS else language_confidences(word)
+        leaning += word in _DAY_FIRST_WORDS or alone.get(language, 0) > alone.get("en", 0)
+    if more >= 3:
+        return leaning * 3 >= 2 * len(each)
+    if before_date > 0:
+        return leaning >= _WORDS_OF_LANGUAGE * len(each)
+    # "Merci beaucoup San Francisco office" is an English note too: one listed word tells only in a longer text.
+    return len(each) >= (5 if more >= 2 else 7) and leaning > _WORDS_OF_LANGUAGE * len(each)
+
+
+def _day_first_as_iso(found: re.Match[str]) -> str:
+    by_day, _ = _readings(found)
+    return by_day.isoformat() if by_day else found[0]
 
 
 def _zone(name: str) -> ZoneInfo:
@@ -125,6 +351,8 @@ def normalize_temporal(
     text = (surface or "").strip()
     if not text:
         return None
+    if ctx.day_first:
+        text = _YEAR_LAST.sub(_day_first_as_iso, text)
     if kind is EntityKind.DURATION or _DURATION.match(text):
         return _duration(text)
     quarter = _QUARTER.match(text.replace(" ", ""))

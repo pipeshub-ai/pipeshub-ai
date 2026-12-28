@@ -21,7 +21,7 @@ CHILD_GRANT_REFUSED = "child_grant_too_large"
 
 @dataclass
 class Observation:
-    """Facts about one turn under test (a regenerate's own turn, when the row regenerates)."""
+    """Facts about one turn under test (a regenerate's own turn, when the row regenerates and Node allows it)."""
 
     route: str = "unknown"
     reason: str | None = None
@@ -64,6 +64,10 @@ class Observation:
     audit_types: list[Json] = field(default_factory=list[Json])
     firings: list[Json] = field(default_factory=list[Json])
     previous_run_id: str | None = None
+    previous_effects: int = 0
+    """The writes of the turn that a regenerate replaces."""
+    regenerate_refused: bool = False
+    """Node refused to regenerate this turn's answer because it ran an action."""
     saved_messages: list[str] = field(default_factory=list[str])
     admin_view: Json = field(default_factory=dict[str, Any])
     health: int | None = None

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { logoutAndRedirect } from '@/config';
 import { renderHook } from '@testing-library/react';
 import { useNotificationSocket } from '../websocket-manager';
-import { resetCatchUp } from '../catch-up';
+import { resetCatchUp, takeUnreadAtStart } from '../catch-up';
 import { useNotificationStore } from '../store';
 import type { NotificationListItem } from '../api';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -16,6 +16,7 @@ const authState = {
 
 const onMissedMock = vi.fn();
 const onStartMock = vi.fn();
+const onForceLogoutMock = vi.fn();
 
 vi.mock('@/config', async () => ({
   useAuthStore: (fn: (s: typeof authState) => unknown) => fn(authState),
@@ -25,6 +26,7 @@ vi.mock('@/config', async () => ({
       .defaultNotificationExtension,
     onMissedNotifications: (...args: unknown[]) => onMissedMock(...args),
     onUnreadAtStart: (...args: unknown[]) => onStartMock(...args),
+    onForceLogout: (...args: unknown[]) => onForceLogoutMock(...args),
   },
 }));
 
@@ -187,6 +189,65 @@ describe('useNotificationSocket', () => {
       expect(onStartMock).toHaveBeenCalledTimes(2);
     });
 
+    it('the first connect asks for no counts when its page is all there is unread: that is the count, live ones included', async () => {
+      useNotificationStore.setState({ unreadCount: 0, statsLoaded: false });
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      let answer: (rows: NotificationListItem[]) => void = () => {};
+      listMock.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = (notifications) => resolve({ notifications, cursor: null, hasMore: false }))),
+      );
+      const connected = connectEvent();
+      socketHandlers.get('newNotification')?.(row('live', '2026-10-22T14:00:00.000Z'));
+      answer([row('b', '2026-10-22T13:30:00.000Z'), row('a', '2026-10-22T13:00:00.000Z')]);
+      await connected;
+      expect(getStatsMock).not.toHaveBeenCalled();
+      expect(useNotificationStore.getState()).toMatchObject({ unreadCount: 3, statsLoaded: true });
+    });
+
+    it('keeps that page for the chat the app opens on only while the line holds: what comes after a drop is not in it', async () => {
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      unreadPage([row('a', '2026-10-22T13:00:00.000Z')]);
+      await connectEvent();
+      socketHandlers.get('disconnect')?.('transport close');
+      expect(await takeUnreadAtStart()).toBeNull();
+    });
+
+    it.each([
+      ['read here', () => {}, 0],
+      ['counted', () => useNotificationStore.getState().setStats({ unreadCount: 0, readCount: 9, archivedCount: 0 }), 1],
+    ])('what was %s while that page was on its way stands: the page is older', async (_what, meanwhile, statsRead) => {
+      const known = row('b', '2026-10-22T13:30:00.000Z');
+      useNotificationStore.setState({ notifications: [{ ...known, status: 'read' }], unreadCount: 0, statsLoaded: false });
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      let answer: () => void = () => {};
+      const others = statsRead ? [row('a', '2026-10-22T13:00:00.000Z')] : [];
+      listMock.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = () => resolve({ notifications: [known, ...others], cursor: null, hasMore: false }))),
+      );
+      const connected = connectEvent();
+      meanwhile();
+      answer();
+      await connected;
+      expect(useNotificationStore.getState().unreadCount).toBe(0);
+      expect(getStatsMock).toHaveBeenCalledTimes(statsRead);
+    });
+
+    it('asks for them when more is unread than the page holds', async () => {
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      getStatsMock.mockResolvedValueOnce({ unreadCount: 57, readCount: 0, archivedCount: 0 });
+      listMock.mockResolvedValueOnce({ notifications: [row('a', '2026-10-22T13:00:00.000Z')], cursor: 'next' as never, hasMore: true });
+      await connectEvent();
+      expect(useNotificationStore.getState().unreadCount).toBe(57);
+    });
+
     it('a row that already came live is not handed on again', async () => {
       renderHook(() => {
         useNotificationSocket();
@@ -212,7 +273,7 @@ describe('useNotificationSocket', () => {
   });
 
   describe('the server ends the session', () => {
-    it('signs out and stops the socket on force_logout session_ended', () => {
+    it('hands on why, signs out and stops the socket on force_logout session_ended', () => {
       renderHook(() => {
         useNotificationSocket();
       });
@@ -220,10 +281,29 @@ describe('useNotificationSocket', () => {
       const onForceLogout = sock.on.mock.calls.find(([event]) => event === 'force_logout')?.[1] as (p: unknown) => void;
 
       disconnectMock.mockClear();
-      onForceLogout({ reason: 'session_ended' });
+      onForceLogout({ reason: 'session_ended', message: 'This account is disabled' });
 
       expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
+      expect(onForceLogoutMock).toHaveBeenCalledWith('This account is disabled');
+      expect(onForceLogoutMock.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(logoutAndRedirect).mock.invocationCallOrder[0]!,
+      );
       expect(disconnectMock).toHaveBeenCalled();
+    });
+
+    it('signs out also when handing on the reason fails', () => {
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      const sock = connectMock.mock.results[0].value as { on: ReturnType<typeof vi.fn> };
+      const onForceLogout = sock.on.mock.calls.find(([event]) => event === 'force_logout')?.[1] as (p: unknown) => void;
+      onForceLogoutMock.mockImplementationOnce(() => {
+        throw new Error('storage is blocked');
+      });
+
+      expect(() => onForceLogout({ reason: 'session_ended' })).toThrow('storage is blocked');
+
+      expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
     });
   });
 

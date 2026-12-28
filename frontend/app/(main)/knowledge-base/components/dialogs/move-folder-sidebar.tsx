@@ -2,6 +2,8 @@
 
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { sidePanelFrame } from '@/app/components/ui/responsive';
+import { Fold } from '@/app/components/ui/fold';
+import { pressable } from '@/app/components/ui/pressable';
 import { useTranslation } from 'react-i18next';
 
 import React, { useState, useMemo } from 'react';
@@ -108,9 +110,9 @@ function FolderTreeItem({
                 justifyContent: 'center',
                 cursor: hasChildren ? 'pointer' : 'default',
               }}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (hasChildren) {
+              {...(hasChildren && {
+                ...pressable((e) => {
+                  e.stopPropagation();
                   // If children not yet loaded, trigger lazy load first, then toggle
                   if (node.children.length === 0 && onExpand) {
                     onExpand(node.id).then(() => {
@@ -120,8 +122,10 @@ function FolderTreeItem({
                     // Children already loaded, just toggle
                     onToggle(node.id);
                   }
-                }
-              }}
+                }),
+                'aria-expanded': isExpanded,
+                'aria-label': `${t(isExpanded ? 'common.collapse' : 'common.expand')} ${node.name}`,
+              })}
             >
               {hasChildren && (
                 isLoading ? (
@@ -151,6 +155,8 @@ function FolderTreeItem({
             {/* Folder name */}
             <Text
               size="2"
+              // The row takes the click; the name is what the keyboard reaches.
+              {...(!isCurrent && !isDisabled && { ...pressable(() => onSelect(node.id)), 'aria-pressed': isSelected })}
               style={{
                 color: getTextColor(),
                 fontWeight: isCurrent ? 500 : 400,
@@ -179,8 +185,8 @@ function FolderTreeItem({
       </Box>
 
       {/* Children */}
-      {isExpanded &&
-        node.children.map((child) => (
+      <Fold open={Boolean(isExpanded)}>
+        {node.children.map((child) => (
           <FolderTreeItem
             key={child.id}
             node={child}
@@ -195,6 +201,7 @@ function FolderTreeItem({
             loadingNodeIds={loadingNodeIds}
           />
         ))}
+      </Fold>
     </>
   );
 }
@@ -331,7 +338,8 @@ export function MoveFolderSidebar({
 
   const showRoot = rootMatchesSearch || filteredChildren.length > 0;
   const isRootSelected = selectedFolderId === '__collection_root__';
-  const isRootCurrent = currentFolderId === null;
+  // At the top of a collection the page's current folder is the collection itself
+  const isRootCurrent = currentFolderId === null || currentFolderId === collectionTree?.id;
   const isRootExpanded = !!expandedFolders['__collection_root__'];
   const [isRootHovered, setIsRootHovered] = useState(false);
 
@@ -455,10 +463,14 @@ export function MoveFolderSidebar({
                         justifyContent: 'center',
                         cursor: filteredChildren.length > 0 ? 'pointer' : 'default',
                       }}
-                      onClick={(e: React.MouseEvent) => {
-                        e.stopPropagation();
-                        if (filteredChildren.length > 0) handleToggle('__collection_root__');
-                      }}
+                      {...(filteredChildren.length > 0 && {
+                        ...pressable((e) => {
+                          e.stopPropagation();
+                          handleToggle('__collection_root__');
+                        }),
+                        'aria-expanded': isRootExpanded,
+                        'aria-label': `${t(isRootExpanded ? 'common.collapse' : 'common.expand')} ${collectionTree.name}`,
+                      })}
                     >
                       {filteredChildren.length > 0 && (
                         <MaterialIcon
@@ -475,6 +487,7 @@ export function MoveFolderSidebar({
                     />
                     <Text
                       size="2"
+                      {...(!isRootCurrent && { ...pressable(handleSelectRoot), 'aria-pressed': isRootSelected })}
                       style={{
                         color: isRootCurrent ? 'var(--accent-11)' : 'var(--slate-12)',
                         fontWeight: 500,
@@ -544,15 +557,10 @@ export function MoveFolderSidebar({
             loading={isMoving}
             loadingLabel={t('moveFolder.moving')}
             onClick={handleMove}
-            style={{
-              background: 'var(--emerald-9)',
-              color: 'white',
-            }}
           >
             <MaterialIcon
               name="drive_file_move"
               size={16}
-              color="white"
             />
             {t('action.move')}
           </LoadingButton>

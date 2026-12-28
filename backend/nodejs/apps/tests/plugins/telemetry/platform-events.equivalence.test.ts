@@ -15,6 +15,8 @@ import { inboxFailed } from '../../../src/libs/context/envelope';
 import telemetryPlugin from '../../../src/plugins/telemetry';
 import { eventBuffer } from '../../../src/plugins/telemetry/event-buffer';
 import { metricsBackend } from '../../../src/plugins/telemetry/metrics-backend';
+import { setCollectionConsent } from '../../../src/plugins/telemetry/flag';
+import { COLLECTION_NEEDS_CONSENT } from '../../../src/edition';
 import { resetClientMetrics } from '../../../src/plugins/telemetry/modules/client-metrics';
 
 /**
@@ -35,6 +37,15 @@ const headers = {
 };
 
 function announceEverything(): void {
+  // Data Collection setting, first: where recording waits for consent an opt-out stops recording and drops
+  // what was gathered (see flag.ts), so the opt-outs come before anything else and consent is given again
+  // for the rest of the comparison. Where it does not wait, the order changes nothing.
+  emitPlatformEvent('org.data_collection_setting.changed', { orgId: 'org-1', enabled: false });
+  emitPlatformEvent('org.data_collection_setting.changed', { orgId: { toString: () => 'org-obj' }, enabled: false });
+  emitPlatformEvent('org.data_collection_setting.changed', { orgId: 'org-2', enabled: true });
+  emitPlatformEvent('org.data_collection_setting.changed', { orgId: undefined, enabled: true });
+  setCollectionConsent(true);
+
   // sign-in, account set-up, organisation creation
   emitPlatformEvent('user.signed_in', { orgId: 'org-1', userId: 'user-1', email: 'Ada@Example.COM', firstSignIn: true, authMethod: 'password' });
   emitPlatformEvent('user.signed_in', { orgId: undefined, userId: undefined, email: undefined, firstSignIn: false, authMethod: 'google' });
@@ -80,11 +91,6 @@ function announceEverything(): void {
     orgId: 'org-1', userId: 'user-1', emailDomain: emailDomain('ada@example.com'), limited: false, itemCount: 0, ...requestClient({}),
   });
 
-  // Data Collection setting
-  emitPlatformEvent('org.data_collection_setting.changed', { orgId: 'org-1', enabled: false });
-  emitPlatformEvent('org.data_collection_setting.changed', { orgId: 'org-2', enabled: true });
-  emitPlatformEvent('org.data_collection_setting.changed', { orgId: undefined, enabled: true });
-  emitPlatformEvent('org.data_collection_setting.changed', { orgId: { toString: () => 'org-obj' }, enabled: false });
 
   // relational database
   emitPlatformEvent('db.query.completed', { service: 'node_api', site: 'users.find_by_id', access: 'read', durationSeconds: 0.004 });
@@ -140,6 +146,14 @@ const covered = (golden: { metrics: string[] }): ((line: string) => boolean) => 
   return (line) => ADDED_SINCE.test(line) || families.has(familyOf(line));
 };
 
+/**
+ * The Data Collection gauge is left out: where recording waits for consent an opt-out resets the registry and an
+ * opt-in writes one install-wide series, so its lines differ from the capture by design (see index.ts).
+ */
+const consentGauge = (line: string): boolean =>
+  COLLECTION_NEEDS_CONSENT && line.startsWith('pipeshub_metric_collection_enabled{');
+const recorded: string[] = golden.metrics.filter((line: string) => !consentGauge(line));
+
 /** Finished requests from a browser, a script, an SDK and the MCP server. */
 function announceClientRequests(): void {
   const done = (requestHeaders: Record<string, string>, status = 200): void =>
@@ -189,9 +203,9 @@ describe('telemetry plug-in: platform events produce what the direct calls produ
     const text = await metricsBackend.serialize();
     const lines = text
       .split('\n')
-      .filter((line) => line !== '' && covered(golden)(line))
+      .filter((line) => line !== '' && !consentGauge(line) && covered(golden)(line))
       .sort();
-    expect(lines.filter((line) => !ADDED_SINCE.test(line))).to.deep.equal(golden.metrics);
+    expect(lines.filter((line) => !ADDED_SINCE.test(line))).to.deep.equal(recorded);
     // What the golden file does not know is exactly the metrics added since, with no sample yet.
     expect(lines.filter((line) => ADDED_SINCE.test(line))).to.deep.equal([
       '# HELP pipeshub_usage_sdk_requests_total API requests made through a PipesHub SDK or the PipesHub MCP server',
@@ -205,9 +219,9 @@ describe('telemetry plug-in: platform events produce what the direct calls produ
     const text = await metricsBackend.serialize();
     const lines = text
       .split('\n')
-      .filter((line) => line !== '' && covered(golden)(line))
+      .filter((line) => line !== '' && !consentGauge(line) && covered(golden)(line))
       .sort();
-    expect(lines.filter((line) => !ADDED_SINCE.test(line))).to.deep.equal(golden.metrics);
+    expect(lines.filter((line) => !ADDED_SINCE.test(line))).to.deep.equal(recorded);
     expect(lines.filter((line) => ADDED_SINCE.test(line) && !line.startsWith('#'))).to.deep.equal([
       'pipeshub_usage_sdk_requests_total{service="node_api",channel="mcp",sdk_language="other",sdk_version="1.4.2",outcome="failure",org="org-1",domain="example.com"} 1',
       'pipeshub_usage_sdk_requests_total{service="node_api",channel="sdk",sdk_language="python",sdk_version="2.0.1",outcome="success",org="org-1",domain="example.com"} 2',

@@ -17,6 +17,8 @@ import pytest
 
 from app.connectors.core.registry.filters import SyncFilterKey
 from app.connectors.sources.github_teams.filters import FiltersHelper
+from app.connectors.sources.github_teams.users import UsersSync
+from app.utils.api_call import ApiCallError
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -76,10 +78,8 @@ class TestOrgFilterOptions:
         c.runtime.ds_call.return_value = failed_response("403 forbidden")
         helper = FiltersHelper(c)
 
-        resp = await helper.get_filter_options(SyncFilterKey.ORG_IDS.value)
-
-        assert resp.success is False
-        assert resp.options == []
+        with pytest.raises(ApiCallError):
+            await helper.get_filter_options(SyncFilterKey.ORG_IDS.value)
 
 
 def _with_orgs(c: object, orgs: list[str] | None = None, ok: bool = True) -> None:
@@ -237,9 +237,8 @@ class TestRepoFilterOptions:
         c.runtime.ds_call.return_value = failed_response("boom")
         helper = FiltersHelper(c)
 
-        resp = await helper.get_filter_options(SyncFilterKey.REPO_IDS.value)
-
-        assert resp.success is False
+        with pytest.raises(ApiCallError):
+            await helper.get_filter_options(SyncFilterKey.REPO_IDS.value)
 
 
 class TestGetFilterOptionsDispatch:
@@ -293,13 +292,14 @@ class TestClampPerPage:
 class TestRepoPickerEdgeCases:
     async def test_org_scope_failure_returns_error(self) -> None:
         c = make_mock_connector()
-        c.users._resolve_target_orgs = AsyncMock(return_value=([], False))
-        helper = FiltersHelper(c)
+        c.sync_filters = None
+        c.runtime.ds_call.return_value = failed_response("down", status_code=503)
+        c.users = UsersSync(c)
 
-        resp = await helper.get_filter_options(SyncFilterKey.REPO_IDS.value)
-
-        assert resp.success is False
-        assert "organizations" in (resp.message or "").lower()
+        with pytest.raises(ApiCallError) as raised:
+            await FiltersHelper(c).get_filter_options(SyncFilterKey.REPO_IDS.value)
+        assert raised.value.status_code == 503
+        assert await c.users._resolve_target_orgs() == ([], False)  # a sync still gets its "not ok"
 
     async def test_search_includes_user_qualifier_when_login_known(self) -> None:
         c = make_mock_connector()
@@ -355,9 +355,8 @@ class TestRepoPickerEdgeCases:
         c.runtime.ds_call.return_value = failed_response("403")
         helper = FiltersHelper(c)
 
-        resp = await helper.get_filter_options(SyncFilterKey.REPO_IDS.value)
-
-        assert resp.success is False
+        with pytest.raises(ApiCallError):
+            await helper.get_filter_options(SyncFilterKey.REPO_IDS.value)
 
 
 class TestRepoPickerPagination:

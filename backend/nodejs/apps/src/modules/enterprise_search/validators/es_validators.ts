@@ -45,6 +45,7 @@ import {
   MAX_ROLE_MODELS,
   ROLE_KEY,
 } from '../../agent-harness/domain/agent-definition';
+import { wellFormed } from '../utils/well-formed';
 
 export { NAMED_ENTITY_KINDS, REASONING_EFFORT_VALUES, REQUEST_FILTER_KEYS };
 
@@ -130,6 +131,9 @@ const modelFieldsSchema = {
   reasoningEffort: z.enum(REASONING_EFFORT_VALUES).optional(),
 };
 
+/** The most actions one turn may name. */
+const MAX_TURN_TOOLS = 1024;
+
 /** Execution-context fields shared by every stream/regenerate body schema. */
 const contextFieldsSchema = {
   timezone: z
@@ -144,7 +148,13 @@ const contextFieldsSchema = {
       ),
     )
     .optional(),
-  tools: z.array(z.string().min(1)).optional(),
+  // Refused here, before the turn is stored; the query service refuses the same number (`_MAX_TOOLS`).
+  tools: z
+    .array(z.string().min(1))
+    .max(MAX_TURN_TOOLS, {
+      error: `Too many actions: maximum ${String(MAX_TURN_TOOLS)} actions are allowed per request.`,
+    })
+    .optional(),
   // AG-UI is the only supported wire protocol (see
   // utils/agui.ts::resolveProtocol, which always resolves to `agui`
   // regardless of this field). Kept accepted-but-inert for callers still
@@ -275,6 +285,7 @@ const attachmentRefSchema = z.object({
 // Spaces alone are no question: they started a blank chat.
 const chatQuerySchema = z
   .string(messageWhenMissing('Query is required'))
+  .overwrite(wellFormed)
   .max(100000, {
     message: 'Query exceeds maximum length of 100000 characters',
   })
@@ -461,7 +472,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
 });
 
 /**
- * The Slack bot's own fields on its internal stream routes, the assistant's and an agent's alike: who is
+ * The Slack bot's own fields on its internal routes, the assistant's and an agent's alike: who is
  * behind its service credential (the caller context), the thread the turn came from (ADR-OWD-09 D-SLACK-ASK), and the
  * Agent mode's request for the agent harness. Without them the validation dropped each one before the route read it.
  */
@@ -630,7 +641,7 @@ export const cancelAgentConversationStreamParamsSchema =
     body: cancelRunBodySchema,
   });
 
-/** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination/filtering. */
+/** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination. */
 export const getAgentConversationByIdSchema = z.object({
   params: z.object({
     ...agentKeyParam,
@@ -647,6 +658,7 @@ export const getAgentConversationByIdSchema = z.object({
       .string()
       .optional()
       .transform((value) => (value === 'asc' ? 'asc' : 'desc')),
+    // Checked, but not applied: every message of the page is returned.
     startDate: z
       .preprocess(
         (value) => (value === '' ? undefined : value),
@@ -1295,22 +1307,7 @@ export const listAgentsQuerySchema = z.object({
       .trim()
       .min(1)
       .max(1000, { message: 'Search parameter too long (max 1000 characters)' })
-      .optional()
-      .superRefine((value, ctx) => {
-        if (!value) {
-          return;
-        }
-
-        try {
-          validateNoXSS(value, 'search parameter');
-          validateNoFormatSpecifiers(value, 'search parameter');
-        } catch (error: any) {
-          ctx.addIssue({
-            code: 'custom',
-            message: error.message,
-          });
-        }
-      }),
+      .optional(),
     sort_by: z
       .string()
       .trim()
@@ -1483,6 +1480,8 @@ export const enterpriseSearchSearchSchema = z.object({
     // also refuses a longer query before it gets here.
     query: z
       .string()
+      .trim()
+      .overwrite(wellFormed)
       .min(1, { message: 'Search query is required' })
       .max(100000, {
         message: 'Search query exceeds maximum length of 100000 characters',
@@ -1530,6 +1529,7 @@ export const enterpriseSearchRetrieveSchema = z.object({
       // words a missing query gets.
       query: z
         .string()
+        .overwrite(wellFormed)
         .max(100000, {
           message: 'Query exceeds maximum length of 100000 characters',
         })
@@ -2055,6 +2055,38 @@ export const carriedAttachmentsSchema = z.object({
         .array(z.string().min(1).max(128))
         .min(1)
         .max(CARRIED_ATTACHMENTS_MAX),
+      /** Who uploaded each, where the record says so. */
+      uploaders: z
+        .record(z.string().min(1).max(128), z.string().min(1).max(128))
+        .optional(),
+    })
+    .strict(),
+});
+
+export const READABLE_CHAT_FILES_MAX = 200;
+
+const fileReaderId = z.string().min(1).max(128);
+
+/** Which of these chat files `readerId` may open now through a chat that holds them (the org is the token's). */
+export const readableChatFilesSchema = z.object({
+  body: z
+    .object({
+      readerId: fileReaderId,
+      /** The reader's teams, which open a project's chats. */
+      teamIds: z.array(fileReaderId).max(10_000),
+      files: z
+        .array(
+          z
+            .object({
+              recordId: fileReaderId,
+              ownerId: fileReaderId,
+              /** The chat a made file was made in. */
+              conversationId: fileReaderId.optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(READABLE_CHAT_FILES_MAX),
     })
     .strict(),
 });

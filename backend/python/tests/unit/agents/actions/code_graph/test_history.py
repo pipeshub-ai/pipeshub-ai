@@ -25,6 +25,7 @@ class PRGraph(QueryGraphProvider):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.prs: dict[str, dict] = {}
+        self.app_types[CONN] = "GitHub Teams"
 
     def pr(self, key: str, title: str, merged_at: int | None, *, connector: str = "GITHUB TEAMS", **fields) -> None:
         self.records[key] = {"_key": key, "orgId": ORG, "connectorId": CONN, "recordName": title,

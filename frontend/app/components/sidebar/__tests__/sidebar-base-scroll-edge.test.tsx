@@ -81,7 +81,7 @@ describe('SidebarBase scroll edge', () => {
     expect(divider()!.nextElementSibling).toBe(scrollArea());
     // The gap below the rows is outside the scroll area, so the lists are cut where they start.
     expect(pinnedBlock.style.padding).toBe('var(--space-4) var(--space-2) var(--space-3)');
-    expect(scrollArea().style.padding).toBe('0 var(--space-2) var(--space-4)');
+    expect(scrollArea().style.padding).toBe('0 var(--space-2) calc(var(--space-4) + var(--rail-overlay, 0px))');
     // On a short rail the lists keep three rows and the whole column scrolls.
     expect(scrollArea().style.minHeight).toBe('96px');
     expect(scrollArea().parentElement!.style.overflowY).toBe('auto');
@@ -94,7 +94,7 @@ describe('SidebarBase scroll edge', () => {
 
   it.each([false, true])('without a pinned block the layout is as before (drawer: %s)', (isMobile) => {
     render(sidebar({ isMobile }));
-    expect(scrollArea().style.padding).toBe('var(--space-4) var(--space-2)');
+    expect(scrollArea().style.padding).toBe('var(--space-4) var(--space-2) calc(var(--space-4) + var(--rail-overlay, 0px))');
     expect(scrollArea().style.position).toBe('');
     expect(scrollArea().parentElement!.style.overflowY).toBe(isMobile ? 'hidden' : '');
   });

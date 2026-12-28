@@ -55,7 +55,11 @@ export interface ArtifactEraserConfig {
 
 /** The query service answered something other than an erase report. */
 export class ArtifactErasureFailedError extends Error {
-  constructor(public readonly statusCode: number) {
+  /** `headers`: the answer's Retry-After, relayed by `handleBackendError`. */
+  constructor(
+    public readonly statusCode: number,
+    public readonly headers?: Record<string, string>,
+  ) {
     super(`Artifact erasure answered ${String(statusCode)}`);
     this.name = 'ArtifactErasureFailedError';
   }
@@ -144,10 +148,13 @@ export class HarnessArtifactEraser
       orgId,
       'attachments/erase',
       {
-        attachments: attachments.map(({ recordId, ownerId }) => ({
-          recordId,
-          ownerId,
-        })),
+        attachments: attachments.map(
+          ({ recordId, ownerId, onlyIfRecorded }) => ({
+            recordId,
+            ownerId,
+            ...(onlyIfRecorded ? { onlyIfRecorded } : {}),
+          }),
+        ),
       },
       attachmentsErasedSchema,
     );
@@ -279,7 +286,10 @@ export class HarnessArtifactEraser
       timeoutMs: ERASE_TIMEOUT_MS,
     }).execute();
     if (response.statusCode !== 200) {
-      throw new ArtifactErasureFailedError(response.statusCode);
+      throw new ArtifactErasureFailedError(
+        response.statusCode,
+        response.headers,
+      );
     }
     const parsed = answer.safeParse(response.data);
     if (!parsed.success) throw new ArtifactErasureFailedError(200);

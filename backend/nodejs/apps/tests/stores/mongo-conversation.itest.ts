@@ -22,6 +22,9 @@ import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-har
 import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeCitationVerificationContract } from './contract/citation-verification.contract';
+import { MongoCitationVerificationStore } from '../../src/libs/repositories/citation-verification/mongo';
+import { CitationVerificationModel } from '../../src/modules/enterprise_search/schema/citation.verification.schema';
 import { planOf, readsOf, seedProjectWorld, type ProjectWorld } from './project-sections-world';
 import { Logger } from '../../src/libs/services/logger.service';
 import {
@@ -31,11 +34,24 @@ import {
   forgetMissingIndexWarnings,
 } from '../../src/libs/repositories/conversation/list/mongo-hints';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryServeGateContract } from './contract/memory-serve-gate.contract';
+import { describeChatRecordsContract } from './contract/chat-records.contract';
+import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
+import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
+import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
+import { MongoMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/mongo';
+import { MongoOutboxRepository } from '../../src/libs/repositories/outbox/mongo';
+import { BrokerTopic } from '../../src/libs/types/messaging.types';
+import { AgentMemoryPartHolderModel } from '../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
+import { registrationOf } from '../../src/modules/agent-harness/domain/memory-parts';
+import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
 import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
-import type { ConversationChange } from '../../src/libs/repositories/conversation';
+import type { ConversationChange, ConversationListSection } from '../../src/libs/repositories/conversation';
 import { CONVERSATION_ORG_ARGS, OrgLedger, inOrg, scoped } from './pg-store-harness';
+import { mostExamined } from './most-examined';
+import { CURRENT_REDACTION_VERSION } from '../../src/libs/repositories/conversation/record-redaction';
 import {
   Fold,
   closureFromStored,
@@ -75,6 +91,25 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
   // Each call runs as a request of its org does, as on PostgreSQL: methods that name no org act for the bound one.
   const ledger = new OrgLedger();
+  describeChatRecordsContract({
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+  });
+
+  describe('citation verification contract (CIT-03)', () => {
+    describeCitationVerificationContract({
+      store: new MongoCitationVerificationStore(),
+      newOrg: () => new mongoose.Types.ObjectId().toHexString(),
+      countRows: (orgId) => CitationVerificationModel.countDocuments({ orgId }),
+      plantRow: async (orgId, citationId, asOrg) => {
+        await CitationVerificationModel.collection.insertOne({
+          _id: `${orgId}:${citationId}`, orgId: asOrg, citationId, status: 'verified', lastVerifiedAt: null, verifiedRevision: null,
+          checks: [], policy: { mode: 'on_event', maxAgeMs: null }, lastAttemptAt: null, lastAttemptStatus: null, version: 1,
+        } as never);
+      },
+    });
+  });
+
   describeConversationContract({
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     unbound: new MongoConversationRepository(),
@@ -83,6 +118,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     editionPolicies: true,
     aclVersions: true,
     newId: () => new mongoose.Types.ObjectId().toHexString(),
+    verifications: new MongoCitationVerificationStore(),
     storeRawAppliedFilters: async (sessionId, appliedFilters) => {
       const { matchedCount } = await ChatSessionMessage.collection.updateMany(
         { sessionId: new mongoose.Types.ObjectId(sessionId) },
@@ -97,6 +133,11 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       );
       expect(matchedCount).to.equal(1);
     },
+  });
+
+  describeMemoryServeGateContract({
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
   });
 
   describeConversationChangeContract({
@@ -206,6 +247,97 @@ describe('MongoConversationRepository against a real MongoDB', function () {
         mongoose.set('debug', false);
       }
     },
+  });
+
+  const partsFixture: MemoryPartsFixture = {
+    repo: new MongoConversationRepository(),
+    registry: new MongoPartRegistry(),
+    docStore: 'mongo',
+    marking: {
+      registry: (marks) => new MongoPartRegistry(marks),
+      feed: new MongoMemoryIndexFeed(),
+      outbox: new MongoOutboxRepository(),
+      wakeUps: (partitionKey) => OutboxEvent.countDocuments({ topic: BrokerTopic.MEMORY_INDEX_EVENTS, key: partitionKey }),
+    },
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+    rewritePartsLikeOldCode: async (orgId, messageId, parts) => {
+      const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },
+        { $set: { parts } },
+      );
+      expect(modifiedCount).to.equal(1);
+    },
+    dropContentRow: async (orgId, contentKey) => {
+      const { deletedCount } = await mongoose.connection
+        .collection<{ _id: string }>('agentMemoryParts')
+        .deleteOne({ _id: `${orgId}:${contentKey}` });
+      expect(deletedCount).to.equal(1);
+    },
+    standalone: () => process.env.REPLICA_SET_AVAILABLE !== 'true',
+    dropHolderRow: async (orgId, sessionId, messageId) => {
+      const { deletedCount } = await mongoose.connection
+        .collection<{ _id: string }>('agentMemoryPartHolders')
+        .deleteOne({ _id: `${orgId}:${sessionId}:${messageId}` });
+      expect(deletedCount).to.equal(1);
+    },
+    rewriteLikeOldCode: async (orgId, messageId, text) => {
+      const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },
+        { $set: { content: text } },
+      );
+      expect(modifiedCount).to.equal(1);
+    },
+  };
+  describeMemoryPartsContract(partsFixture);
+  describePartRegistryContract(partsFixture);
+
+  it('an edit says who wrote the new text on a row whose stored metadata is null', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const [row] = await repo.listMessages(s._id, { orgId: org });
+    await ChatSessionMessage.collection.updateOne({ _id: new mongoose.Types.ObjectId(row!.dto._id) }, { $set: { metadata: null } });
+    const edited = await inOrg(org, () =>
+      repo.updateUserQueryContent(row!.dto._id, org, s._id, 'edited', undefined, undefined, { userId: user, saidBy: user }),
+    );
+    expect(edited).to.include({ content: 'edited' });
+    expect(edited!.metadata?.partAuthorId).to.equal(user);
+  });
+
+  it('without transactions, a put that writes back a lost holder\'s content between the repair\'s check and its delete keeps the holder', async () => {
+    const registry = new MongoPartRegistry();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const registration = registrationOf(
+      's1',
+      'author',
+      { messageId: 'm1', messageType: 'user_query', content: 'restored meanwhile', createdAt: 1_000 },
+      { contentRev: 0, suspended: false, projectId: null, agentKey: null },
+    )!;
+    const before = process.env.REPLICA_SET_AVAILABLE;
+    process.env.REPLICA_SET_AVAILABLE = 'false';
+    try {
+      await runWithOrgContext(makeOrgContext({ orgId: org, userId: org, kind: 'user', source: 'jwt' }), async () => {
+        await registry.putHolders(org, [registration]);
+        await partsFixture.dropContentRow!(org, registration.part.contentKey);
+        // The put runs just before the repair's delete: after the repair found the content gone.
+        const deleteMany = AgentMemoryPartHolderModel.deleteMany.bind(AgentMemoryPartHolderModel);
+        const raced = sinon.stub(AgentMemoryPartHolderModel, 'deleteMany').callsFake(((filter: never) => {
+          raced.restore();
+          return registry.putHolders(org, [registration]).then(() => deleteMany(filter));
+        }) as never);
+        await registry.repairOrphans(org);
+        expect(await registry.counts(org)).to.deep.equal({ parts: 1, holders: 1 });
+        expect(await registry.holdersOfSession(org, 's1')).to.have.length(1);
+      });
+    } finally {
+      sinon.restore();
+      if (before === undefined) delete process.env.REPLICA_SET_AVAILABLE;
+      else process.env.REPLICA_SET_AVAILABLE = before;
+    }
   });
 
   it("the audience descriptor names an edition's team share rows, and a row with neither a person nor a team names nobody", async () => {
@@ -1206,6 +1338,43 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     expect(JSON.stringify(cited)).to.not.include('COLLSCAN');
   });
 
+  it('the check before an agent run, and marking records finished, read no more as deleted records pile up', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const orgId = org.toHexString();
+    await RedactedRecord.syncIndexes();
+    const yesterday = new Date(Date.now() - 86_400_000);
+    await RedactedRecord.collection.insertMany(
+      Array.from({ length: 5000 }, (_, i) => ({
+        _id: `${orgId}/old-${i}`, orgId: org, recordId: `old-${i}`, at: yesterday, version: CURRENT_REDACTION_VERSION, doneAt: yesterday, request: 'r',
+      })) as never[],
+    );
+    const examinedBy = (fn: () => Promise<unknown>) => mostExamined(mongo.getConnection(), 'redactedRecords', fn);
+    const minuteAgo = () => Date.now() - 60_000;
+    expect(await examinedBy(async () => {
+      expect(await repo.redactionsSince(orgId, minuteAgo())).to.equal(false);
+    })).to.be.at.most(10);
+
+    const ids = Array.from({ length: 200 }, (_, i) => `new-${i}`);
+    await repo.requestRedaction(orgId, ids, 'now');
+    expect(await repo.redactionsSince(orgId, minuteAgo())).to.equal(true);
+    // The records just requested come first in the check's own index: reading them through it means reading on through every row.
+    expect(await examinedBy(async () => {
+      await repo.finishRedaction(orgId, ids, 'now');
+      expect(await repo.listRedactedRecordIds(orgId, ids, { finished: true })).to.have.length(200);
+      expect((await repo.listUnfinishedRedactions(orgId, null, 100)).recordIds).to.deep.equal([]);
+    })).to.be.at.most(401);
+    expect(await repo.redactionsSince(orgId, minuteAgo())).to.equal(true);
+    expect(await repo.redactionsSince(orgId, Date.now() + 60_000)).to.equal(false);
+
+    // Finished by an older release: redacted again, so a run is checked. By a newer one beside this one: finished.
+    await RedactedRecord.collection.insertOne({ _id: `${orgId}/v1`, orgId: org, recordId: 'v1', at: yesterday, version: CURRENT_REDACTION_VERSION - 1, doneAt: yesterday } as never);
+    expect(await repo.redactionsSince(orgId, Date.now() + 60_000)).to.equal(true);
+    await RedactedRecord.collection.updateOne({ _id: `${orgId}/v1` } as never, { $set: { version: CURRENT_REDACTION_VERSION + 1, doneAt: new Date() } });
+    expect(await repo.redactionsSince(orgId, Date.now() + 60_000)).to.equal(false);
+    expect(await repo.redactionsSince(orgId, minuteAgo())).to.equal(true);
+  });
+
   it("a legacy chat not dropped yet that cites a deleted record loses every tool result it holds; one that does not is left", async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId();
@@ -1220,7 +1389,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       messages: [
         { messageType: 'user_query', content: 'q' },
         { messageType: 'bot_response', content: 'the answer', parts: [tool(SECRET), { type: 'text', content: 'the answer' }], ...(citing ? { citations: [{ citationId: new mongoose.Types.ObjectId(cit!._id) }] } : {}) },
-        { messageType: 'bot_response', content: 'older', parts: [tool(SECRET)] },
+        { messageType: 'bot_response', content: 'older', reasoning: [{ content: SECRET }], parts: [tool(SECRET)] },
       ],
     });
     const chat = await Conversation.collection.insertOne(legacyChat(true));
@@ -1235,12 +1404,38 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       // It cites the deleted record: the whole answer goes.
       expect(raw!.messages[1].parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: '' }]);
       expect(raw!.messages[1]).to.deep.include({ content: '', sourceRemoved: true });
-      // It cannot say what it read, in a chat that cites the record: it goes whole too. The question stays.
-      expect(raw!.messages[2]).to.deep.include({ content: '', sourceRemoved: true });
+      // It cannot say what it read, in a chat that cites the record: its tool results and reasoning go, its text stays. So does the question.
+      expect(raw!.messages[2]).to.deep.equal({ messageType: 'bot_response', content: 'older', reasoning: [], parts: [{ type: 'tool_call', toolName: 'search' }] });
       expect(raw!.messages[0]).to.deep.equal({ messageType: 'user_query', content: 'q' });
     }
     expect(JSON.stringify(await Conversation.collection.findOne({ _id: other.insertedId }))).to.include('185000');
     expect(await repo.redactRecordText(org.toHexString(), ['gone'])).to.deep.equal({ citations: 0, messages: 0 });
+  });
+
+  it('rows a stopped copy of a legacy chat left behind are judged by the chat they came from', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const SECRET = 'Carol earns 185000';
+    const [cit] = await repo.createCitations([{
+      content: SECRET, chunkIndex: 1, citationType: 'vectordb|document',
+      metadata: { orgId: org.toHexString(), recordId: 'gone', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' },
+    }]);
+    const older = { messageType: 'bot_response', content: 'older', parts: [{ type: 'reasoning', content: SECRET }, { type: 'tool_call', toolName: 'search', resultPreview: SECRET }, { type: 'text', content: 'older' }] };
+    const chat = await Conversation.collection.insertOne({
+      orgId: org,
+      messages: [{ messageType: 'bot_response', content: SECRET, citations: [{ citationId: new mongoose.Types.ObjectId(cit!._id) }] }, older],
+    } as never);
+    // The copy stopped before the citing answer: only the legacy chat says that this session cites the record.
+    // row-writer-exempt: the test plays a copy that stopped half way
+    const row = await ChatSessionMessage.collection.insertOne({ orgId: org, sessionId: chat.insertedId, seq: 2, ...older } as never);
+
+    await repo.redactRecordText(org.toHexString(), ['gone']);
+
+    const raw = await ChatSessionMessage.collection.findOne({ _id: row.insertedId });
+    expect(JSON.stringify(raw)).to.not.include('185000');
+    expect(raw!.content).to.equal('older');
+    expect(raw!.parts).to.deep.equal([{ type: 'reasoning', content: '' }, { type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'older' }]);
+    expect(raw).to.not.have.property('sourceRemoved');
   });
 
   it("a concurrent change to an answer's references is read again, never overwritten with what the redaction read before it", async () => {
@@ -1405,5 +1600,41 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       expect(raw!.parts).to.deep.equal(regenerated);
     });
   }
-});
 
+  it("memory v2: an answer another run rewrote with the same words while it was being marked is not marked (review of #9236)", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const asOrg = <T>(fn: () => Promise<T>): Promise<T> =>
+      runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn);
+    const { session, answer } = await asOrg(async () => {
+      const opened = await repo.openSession(
+        { orgId: org, userId: user, initiator: user, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' },
+        { messageType: 'user_query', content: 'which venue?', createdAt: new Date(), updatedAt: new Date() },
+      );
+      const [row] = await repo.appendMessages(opened._id, org, [
+        { messageType: 'bot_response', content: 'the lakeside one', createdAt: new Date(), updatedAt: new Date(), runId: 'run-a' } as never,
+      ]);
+      return { session: opened._id, answer: row!._id };
+    });
+    const realFindOne = ChatSessionMessage.findOne.bind(ChatSessionMessage);
+    const findOne = sinon.stub(ChatSessionMessage, 'findOne').callsFake(((...args: Parameters<typeof ChatSessionMessage.findOne>) => {
+      const query = realFindOne(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const row = await exec();
+        // row-writer-exempt: the test plays another run's identical rewrite landing between the read and the mark
+        await ChatSessionMessage.collection.updateOne({ _id: new mongoose.Types.ObjectId(answer) }, { $set: { runId: 'run-b' } });
+        return row;
+      }) as never;
+      return query;
+    }) as never);
+    try {
+      expect(await asOrg(() => repo.markAnswerServable(org, session, 'run-a', { messageId: answer, contentRev: 0 }))).to.equal(false);
+    } finally {
+      findOne.restore();
+    }
+    const raw = await ChatSessionMessage.collection.findOne({ _id: new mongoose.Types.ObjectId(answer) });
+    expect(raw).to.not.have.property('memoryServable');
+  });
+});

@@ -5,7 +5,6 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Flex, Box, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { SecondaryPanel, SidebarBackHeader } from '@/app/components/sidebar';
 import { useChatStore } from '@/chat/store';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
@@ -18,6 +17,7 @@ import { AGENT_CONVERSATIONS_PAGE_SIZE } from '../constants';
 import { buildChatHref } from '@/chat/build-chat-url';
 import { useDebouncedSearch } from '@/knowledge-base/hooks/use-debounced-search';
 import type { Conversation } from '@/chat/types';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 interface AgentMoreChatsSidebarProps {
   agentId: string;
@@ -190,9 +190,7 @@ export const AgentMoreChatsSidebar = React.memo(function AgentMoreChatsSidebar({
 
         <Flex direction="column" gap="1" className="no-scrollbar" style={{ flex: 1, overflowY: 'auto' }}>
           {isLoading ? (
-            <Flex align="center" justify="center" style={{ padding: 'var(--space-5) var(--space-3)' }}>
-              <LottieLoader variant="loader" size={28} showLabel />
-            </Flex>
+            <ListSkeleton variant="sidebar-row" count={8} statusLabel={t('nav.loadingChats')} />
           ) : visibleRows.length > 0 ? (
             visibleRows.map((conv) => (
               <ChatSectionElement
@@ -214,9 +212,7 @@ export const AgentMoreChatsSidebar = React.memo(function AgentMoreChatsSidebar({
           {showSentinel && (
             <Box ref={sentinelRef} style={{ padding: 'var(--space-2) 0', textAlign: 'center' }}>
               {isLoadingMore && (
-                <Flex align="center" justify="center" gap="2" style={{ padding: 'var(--space-1) 0' }}>
-                  <LottieLoader variant="loader" size={20} showLabel />
-                </Flex>
+                <ListSkeleton variant="sidebar-row" count={2} statusLabel={t('nav.loadingChats')} />
               )}
             </Box>
           )}

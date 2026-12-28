@@ -218,6 +218,8 @@ export function runErrorText(
       return i18n.t('chatStream.runError.capabilityLost');
     case 'model_no_longer_configured':
       return i18n.t('chatStream.runError.modelNoLongerConfigured');
+    case 'history_changed':
+      return i18n.t('chatStream.runError.historyChanged');
     case 'mcp_unavailable':
       return i18n.t('chatStream.runError.mcpUnavailable');
     // A Private AI mode turns built agents off: Node relays the refusal's code with general words, so it is worded here.
@@ -323,16 +325,19 @@ const isToolErrorCode = (code: unknown): code is ToolErrorCode =>
 /**
  * A failed call's sentence: by its code (an older worker's failure without one reads as `failed`), and "nothing
  * was sent" for a write whose outcome is definite. A recovered call (`recoveredFailures`) says the agent made it
- * again with success, so it never reads like one still failing.
+ * again with success, so it never reads like one still failing. A failure with a code carries in its preview only
+ * the words the tool wrote for people, so they are said; one saved without a code may hold raw detail, so they are not.
  */
 export function toolFailureText(
-  failure: { errorCode?: string | null; nothingSent?: boolean },
+  failure: { errorCode?: string | null; nothingSent?: boolean; resultPreview?: string },
   tool: string,
   recovered = false,
 ): string {
   if (recovered) return i18n.t('chatStream.toolFailure.recovered', { tool });
   const code = isToolErrorCode(failure.errorCode) ? failure.errorCode : 'failed';
-  const text = TOOL_FAILURES[code](tool);
+  const said = failure.errorCode ? (failure.resultPreview ?? '').trim() : '';
+  const reason = said && !/[.!?]$/.test(said) ? `${said}.` : said;
+  const text = !reason ? TOOL_FAILURES[code](tool) : code === 'failed' ? reason : `${TOOL_FAILURES[code](tool)} ${reason}`;
   return failure.nothingSent === true ? `${text} ${i18n.t('chatStream.toolFailure.nothingSent')}` : text;
 }
 
@@ -431,6 +436,7 @@ const RUN_ERROR_NEXT: Readonly<Record<string, NextActionKind>> = {
   provider_unavailable: 'wait_then_retry',
   rate_limited: 'wait_then_retry',
   model_no_longer_configured: 'retry',
+  history_changed: 'retry',
   binary_mismatch: 'ask_admin',
   candidate_image: 'ask_admin',
   engine_unavailable: 'ask_admin',

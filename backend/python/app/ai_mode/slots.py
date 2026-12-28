@@ -9,7 +9,9 @@ A lease is a scheduling control, never an isolation control: conversations are k
 (``cache_params``), whatever slot they land on.
 
 Leases are per process. Another process calling the same endpoint can land on a busy slot; llama.cpp then queues the
-request until the slot frees, and the conversation salt keeps the two conversations' caches apart.
+request until the slot frees, and the conversation salt keeps the two conversations' caches apart. The same holds for
+``acquire_free``: it keeps a judge out of the way of this process's calls only. The first judge that calls a model needs
+admission shared by every process on the endpoint (the query service, the harness worker, the model gateway).
 """
 
 from __future__ import annotations
@@ -168,6 +170,27 @@ class SlotLease:
             return None
         if unused_only and self._slots[index].conversation is not None:
             return None
+        slot = self._slots[index]
+        generation = next(self._generation)
+        slot.holder, slot.expires_at, slot.conversation = generation, now + (self._ttl_s if ttl_s is None else ttl_s), None
+        return Lease(index, generation, 0.0)
+
+    def acquire_free(self, *, ttl_s: float | None = None) -> Lease | None:
+        """A slot for a call that must neither wait nor disturb a conversation's cached history (a judge of the extent
+        seam), or None: when anyone waits for a slot, when every free slot holds a conversation, or, with three slots
+        or more, when it would leave no call to be granted beside it (a chat call may use any free slot; after a
+        shrink, a lease on a slot past the new count still takes one of the calls allowed). The slot holds no
+        conversation while and after it is held, and no conversation's affinity moves."""
+        now = self._now()
+        self._grant_waiters(now)
+        left = self.total_slots - self.held()
+        if self._waiters or left < (2 if self.total_slots >= 3 else 1):
+            return None
+        free = [i for i, slot in enumerate(self._slots[: self.total_slots]) if slot.holder is None]
+        empty = [i for i in free if self._slots[i].conversation is None]
+        if not empty:
+            return None
+        index = min(empty, key=lambda i: self._slots[i].released_at)
         slot = self._slots[index]
         generation = next(self._generation)
         slot.holder, slot.expires_at, slot.conversation = generation, now + (self._ttl_s if ttl_s is None else ttl_s), None
