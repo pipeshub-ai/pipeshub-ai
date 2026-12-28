@@ -1,6 +1,8 @@
 """An item that comes to another drive while nobody can read its sharing keeps the grants Drive confirms there, and no
 other: from a My Drive to a shared drive, the way back, and between shared drives."""
 
+from unittest.mock import AsyncMock
+
 import pytest
 from google_behaviour_fakes import ApiRequest
 from test_drive_workspace_sync_behaviour import (  # noqa: F401
@@ -317,3 +319,24 @@ async def test_a_check_owed_after_the_sharing_was_read_elsewhere_in_the_run_is_s
     ws.http.clear_faults()
     await ws.sync()
     assert CAROL not in _people(ws, "f")
+
+
+@pytest.mark.parametrize("access", ["copied", "copied, limited until a full sync", "not copied"])
+async def test_a_move_counts_as_settled_only_when_its_holders_were_asked(drives: Workspace, access: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    assert CAROL in _people(ws, "f")
+    if access == "not copied":
+        ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    elif access != "copied":
+        ws.records.access_limit = "CREATOR"
+    _to(ws, "f", "sd-2", "sd-2", perms=[])
+    ws.http.requests.clear()
+    await _full_sync(ws)
+    asked = [r for r in ws.http.requests if r.identity == CAROL and r.path.endswith("/files/f")]
+    settled = ws.records.records["f"].id in ws.records.settled_records
+    if access == "not copied":  # the processor keeps what is stored, whatever it is handed
+        assert not asked and not settled
+    else:
+        assert asked and settled and CAROL not in _people(ws, "f")
