@@ -21,6 +21,7 @@ on:
       - 'integration-tests/sdk_tests/**'
       - '.github/workflows/sdk-tests.yml'
       - 'Dockerfile'
+      - 'contracts/supply-chain/release-bases.json'
   # Daily at 01:00 IST (Asia/Kolkata); Actions cron is UTC -> 19:30 UTC.
   schedule:
     - cron: '30 19 * * *'
@@ -35,6 +36,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
   # The open-api commit whose generation settings this job uses (gen.yaml, workflow.yaml, the
   # overlay, filter_sdk_spec.py and the Speakeasy CLI version in generate-sdks.yml), so the SDK
@@ -70,6 +73,15 @@ jobs:
       name: ${{ github.event_name == 'schedule' && 'integration-test-daily' || 'integration-test-dev' }}
 
     steps:
+      # The stack is a throwaway one on this runner, so its key is made fresh for the run: the services refuse a
+      # published key at a first start, and a stored secret that holds one stops every run. Every `docker compose`
+      # call needs it, also the ones that run after a failure, so it is the first step.
+      - name: Make the stack's key
+        run: |
+          key=$(openssl rand -base64 32)
+          echo "::add-mask::$key"
+          echo "SECRET_KEY=$key" >> "$GITHUB_ENV"
+
       # Without the key no SDK can be generated, so the 10-minute app build would be for nothing.
       - name: Check the Speakeasy API key
         env:
@@ -224,32 +236,27 @@ jobs:
           python3 integration-tests/sdk_tests/check_operation_surface.py streamRecordBuffer "$SDK_WORK_DIR" "$SDK_BASE_DIR"
 
       # The app Dockerfile uses these as FROM stages. From GHCR first, as integration-tests.yml does;
-      # Docker Hub is the fallback per image.
+      # The repository that release-bases.json names is the fallback, per image.
       - name: Pull pre-built base images
         run: |
           for pair in PYTHON_DEPS_IMAGE=python-deps RUNTIME_BASE_IMAGE=runtime; do
-            image="ghcr.io/pipeshub-ai/pipeshub-ai-base:${pair#*=}"
+            image="$(python3 -I scripts/base_ref.py "${pair#*=}" --repository ghcr.io/pipeshub-ai/pipeshub-ai-base)"
             if ! docker pull "$image"; then
-              image="pipeshubai/pipeshub-ai-base:${pair#*=}"
-              echo "::warning::Could not pull the GHCR base image, so this run uses ${image} from Docker Hub."
+              image="$(python3 -I scripts/base_ref.py "${pair#*=}")"
+              echo "::warning::Could not pull the GHCR base image, so this run uses ${image}, from the repository release-bases.json names."
               docker pull "$image" || true
             fi
             echo "${pair%%=*}=${image}" >> "$GITHUB_ENV"
           done
 
-      # The integration compose file requires SECRET_KEY on every `docker compose` call, not only
-      # `up`, so each compose step below (build, up, logs, down) sets it.
       - name: Build the app
         working-directory: deployment/docker-compose
         env:
           DOCKER_BUILDKIT: "1"
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" build pipeshub-ai
 
       - name: Start the app
         working-directory: deployment/docker-compose
-        env:
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" up -d
 
       - name: Wait for the app
@@ -385,8 +392,6 @@ jobs:
       - name: Collect Docker logs
         if: ${{ always() }}
         working-directory: deployment/docker-compose
-        env:
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: |
           mkdir -p "$SDK_REPORTS_DIR/docker-logs"
           docker compose -f "$COMPOSE_FILE" ps -a > "$SDK_REPORTS_DIR/docker-logs/_containers.txt" 2>&1 || true
@@ -421,6 +426,4 @@ jobs:
       - name: Stop the app
         if: ${{ always() }}
         working-directory: deployment/docker-compose
-        env:
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" down -v

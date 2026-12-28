@@ -10,7 +10,14 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import FOLDER_MIME_TYPES, RecordRelations
+from fastapi import HTTPException
+
+from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    RecordRelations,
+    RecordTypes,
+)
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.connectors.sources.localKB.api.knowledge_hub_models import OriginType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     MAX_PAGE_WALK,
@@ -21,14 +28,27 @@ from app.models.entities import (
     answered_link,
     learn_app_types,
     link_source_of,
+    record_page,
     shown_web_url,
 )
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import error_text
+from app.utils.mail_thread import ThreadMail, mail_thread
+from app.utils.time_conversion import format_epoch_ms_for_llm
 
-from .models import NavigationView, NodeRef, NodeRow, PaginationInfo
+from .models import (
+    EARLIER_IN_THREAD,
+    LATER_IN_THREAD,
+    NavigationView,
+    NodeRef,
+    NodeRow,
+    PaginationInfo,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.config.configuration_service import ConfigurationService
     from app.connectors.sources.localKB.api.knowledge_hub_models import (
         KnowledgeHubNodesResponse,
@@ -100,16 +120,16 @@ def cursor_page_held_to_dates(
     return all(getattr(item.nodeType, "value", item.nodeType) == "app" for item in items)
 
 
-# All RecordRelations that represent containment (excluded from "Related" section)
-_CONTAINMENT_RELATIONS = frozenset({
-    RecordRelations.PARENT_CHILD.value,
-    RecordRelations.ATTACHMENT.value,
-})
-
-# All cross-reference relation types (everything else)
+# Every relation that is not containment: the "Related" section.
 _CROSS_REF_RELATIONS = [
-    r.value for r in RecordRelations if r.value not in _CONTAINMENT_RELATIONS
+    r.value for r in RecordRelations if r.value not in CONTAINMENT_RELATIONS
 ]
+
+# Beside a listed mail thread: its SIBLING links name some of the same mails.
+_LINKS_BESIDE_A_THREAD = [r for r in _CROSS_REF_RELATIONS if r != RecordRelations.SIBLING.value]
+_MAIL_TYPES = frozenset({RecordTypes.MAIL.value, RecordTypes.GROUP_MAIL.value})
+# Mails listed on each side of an opened mail; the rest are reached by opening the last one listed.
+_THREAD_REACH = 5
 
 _MAX_RELATED = 10
 _MIN_LIMIT = 50
@@ -165,6 +185,7 @@ def _node_item_to_row(item: Any) -> NodeRow:
         node_type=node_type or "record",
         sub_type=sub_type,
         is_record=node_type in ("record", "folder"),
+        is_placeholder=getattr(item, "isPlaceholder", None) is True,
         has_children=getattr(item, "hasChildren", False),
         detail=", ".join(detail_parts) or None,
         web_url=getattr(item, "webUrl", None),
@@ -189,6 +210,30 @@ def _linked_dict_to_row(d: dict[str, Any]) -> NodeRow:
                               connector_id=d.get("connectorId")),
         indexing_status=d.get("indexingStatus"),
     )
+
+
+def _thread_mail_to_row(mail: ThreadMail, detail: str) -> NodeRow:
+    facts = [
+        f"From: {mail.sender}" if mail.sender else None,
+        f"Sent: {format_epoch_ms_for_llm(mail.sent_at)}" if mail.sent_at else None,
+    ]
+    return NodeRow(
+        id=mail.id,
+        name=mail.name,
+        node_type="record",
+        sub_type=mail.record_type,
+        is_record=True,
+        has_children=False,
+        detail=detail,
+        web_url=record_page(mail.id),
+        indexing_status=mail.indexing_status,
+        context_summary=", ".join(fact for fact in facts if fact) or None,
+    )
+
+
+def _within(value: int, bounds: dict[str, int | None] | None) -> bool:
+    after, before = (bounds or {}).get("gte"), (bounds or {}).get("lte")
+    return (after is None or value >= after) and (before is None or value <= before)
 
 
 def _condensed_summary(context_block: str) -> str | None:
@@ -269,6 +314,7 @@ class GraphNavigator:
             return None
         if record is None:
             return None
+        await prepare_shown_fields([record])
         try:
             block = record.to_llm_context(frontend_url=self._frontend_url)
         except Exception as e:
@@ -277,6 +323,37 @@ class GraphNavigator:
         # A provider that hands back something other than a typed Record
         # must not take the whole navigation down with it.
         return block if isinstance(block, str) else None
+
+    async def _thread_rows(
+        self,
+        node_id: str,
+        dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None,
+        within: Callable[[list[str]], Awaitable[set[str]]] | None,
+    ) -> list[NodeRow]:
+        """The mails before and after an opened mail in its thread, oldest first, inside ``dates`` (the turn's).
+
+        A thread that cannot be read leaves the mail's links, as before; an access check that cannot answer raises.
+        """
+        try:
+            mails = await mail_thread(self._graph, node_id, self._org_id, self._user_id, within=within)
+        except (PermissionVerificationUnavailableError, HTTPException):  # HTTPException: the API's own ``within``
+            raise
+        except Exception as e:
+            logger.error("Mail thread read failed for %s: %s", node_id, error_text(e), exc_info=True)
+            return []
+        created, modified = dates or (None, None)
+        opened = next((i for i, mail in enumerate(mails) if mail.id == node_id), 0)
+        earlier = [m for m in mails[:opened] if _within(m.sent_at, created) and _within(m.modified_at, modified)]
+        later = [m for m in mails[opened + 1:] if _within(m.sent_at, created) and _within(m.modified_at, modified)]
+        rows = [
+            *(_thread_mail_to_row(m, EARLIER_IN_THREAD) for m in earlier[-_THREAD_REACH:]),
+            *(_thread_mail_to_row(m, LATER_IN_THREAD) for m in later[:_THREAD_REACH]),
+        ]
+        if len(earlier) > _THREAD_REACH:
+            rows[0].detail = f"{EARLIER_IN_THREAD}; open it for the mails before it"
+        if len(later) > _THREAD_REACH:
+            rows[-1].detail = f"{LATER_IN_THREAD}; open it for the mails after it"
+        return rows
 
     def _enrich_rows_from_typed_records(
         self,
@@ -328,6 +405,7 @@ class GraphNavigator:
         everywhere: bool = False,
         cursor_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
         related_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
+        thread_within: Callable[[list[str]], Awaitable[set[str]]] | None = None,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -354,6 +432,9 @@ class GraphNavigator:
         `related_dates` (`created_at`, `updated_at`): bounds the opened
         record's linked records are read inside (the turn's dates), in the
         store's read before its cut. None: read as without dates.
+
+        `thread_within`: of an opened mail's thread, the ids the caller may
+        name (`mail_thread`'s `within`). None: all the user can open.
         """
         if author_ids is not None and (not author_ids or not all(isinstance(i, str) and i.strip() for i in author_ids)):
             raise ValueError("author_ids must name at least one author")
@@ -421,6 +502,8 @@ class GraphNavigator:
                     node_info["nodeType"],
                     node_info.get("subType"),
                 )
+                # The catalog may not have learned this app (a failed or earlier lookup), and the link is fixed here.
+                await learn_app_types(self._graph, [node_info.get("connectorId")])
                 web_url = answered_link(
                     node_info.get("webUrl"), node_info.get("hideWeburl"), node_info.get("connector"), node_id,
                     connector_id=node_info.get("connectorId"), is_record=node_info["nodeType"] in ("record", "folder"),
@@ -513,22 +596,25 @@ class GraphNavigator:
 
         # Enrich rows with typed record context
         if response.typed_records:
+            await prepare_shown_fields(response.typed_records.values())
             self._enrich_rows_from_typed_records(rows, response.typed_records)
 
         # ── Linked records (page 1, record/folder nodes only) ──────────
         if first_page and node_id and parent_type in ("record", "folder"):
+            if current and current.sub_type in _MAIL_TYPES:
+                related = await self._thread_rows(node_id, related_dates, thread_within)
             try:
                 linked = await self._graph.get_linked_records(
                     record_id=node_id,
                     org_id=self._org_id,
                     user_key=self._user_key,
-                    relation_types=_CROSS_REF_RELATIONS,
+                    relation_types=_LINKS_BESIDE_A_THREAD if related else _CROSS_REF_RELATIONS,
                     limit=_MAX_RELATED,
                     **({"created_at": related_dates[0], "updated_at": related_dates[1]} if related_dates else {}),
                 )
                 # The link rule reads each record's app.
                 await learn_app_types(self._graph, [d.get("connectorId") for d in linked])
-                related = [_linked_dict_to_row(d) for d in linked if d.get("id")]
+                related += [_linked_dict_to_row(d) for d in linked if d.get("id")]
             except PermissionVerificationUnavailableError:
                 # Fail closed like the listing itself: an unanswerable access
                 # check must not look like "no linked records".
@@ -537,6 +623,8 @@ class GraphNavigator:
                 logger.error("get_linked_records failed for %s: %s", node_id, error_text(e), exc_info=True)
 
         return NavigationView(
+            cursor_after=response.cursor_after,
+            depth=depth,
             current=current,
             breadcrumbs=breadcrumbs,
             rows=rows,

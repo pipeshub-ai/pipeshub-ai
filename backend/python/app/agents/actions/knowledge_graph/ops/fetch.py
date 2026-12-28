@@ -17,6 +17,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import (
+    askers_own_uploads,
     ids_by_turn_dates,
     ids_by_turn_filters,
     ids_outside_scope,
@@ -35,6 +36,7 @@ from app.modules.retrieval.selection_scope import (
     unavailable_message,
 )
 from app.utils.error_class import log_failure
+from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.tools.base import ToolOutput
@@ -46,6 +48,11 @@ logger = logging.getLogger(__name__)
 _DEFAULT_FULL_RECORD_MAX_BLOCKS = 200
 
 FETCH_RECORD_TOOL_NAME = "knowledgegraph__fetch_record"
+
+# The latest records shown whose access is read again before the reply for an unknown id lists some of them.
+_KNOWN_RECORDS_CHECKED = 200
+# The most a fetch waits for that check: the reply stands without the list.
+_KNOWN_RECORDS_SECONDS = 2.0
 
 DEFAULT_FETCH_REASON = "Fetching full record content for comprehensive answer"
 
@@ -301,6 +308,32 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
     return [record_id for record_id in outside if record_id not in published]
 
 
+async def _readable_known_names(context: "AgentContext", requested: list[str]) -> dict[str, str]:
+    """The records this conversation returned earlier that can still be read, with their names, in the order shown.
+    Empty when that cannot be checked, or not in time: the reply then lists none, never an earlier list."""
+    known = (context.tool_state or {}).get("known_record_names")
+    if not isinstance(known, dict):
+        return {}
+    skip = set(requested)
+    asked = [rid for rid in known if rid not in skip][-_KNOWN_RECORDS_CHECKED:]
+    if not asked:
+        return {}
+    from app.harness.knowledge.caller import caller_user_id_of
+    from app.harness.knowledge.read_gate import RecordReadGate
+
+    gate = RecordReadGate(
+        context.graph_provider, context.org_id, context.user_id,
+        caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
+    )
+    try:
+        async with asyncio.timeout(extra_s(_KNOWN_RECORDS_SECONDS)):
+            decided = await gate.decide_many(asked)
+    except Exception as exc:
+        log_failure(logger, "fetch_record.recovery_list_unchecked", exc, include_error_text=False)
+        return {}
+    return {rid: known[rid] for rid in asked if decided.get(rid, "denied") != "denied"}
+
+
 async def _ids_outside_filters(context: "AgentContext", outside: list[str]) -> list[str]:
     """Of ``outside`` (``_ids_outside_scope``), those only the people or dates set on the turn leave out, of records
     the reader (and, on a caller's behalf, the caller) can read: these are said to be outside the filters. Any other
@@ -421,6 +454,21 @@ def _kept_part(rendered: str, kept: str) -> str:
     while length < min(len(tail), len(rendered)) and tail[length] == rendered[length]:
         length += 1
     return rendered[:length]
+
+
+def records_shown(
+    records: list[dict[str, Any]], unread: set[str], kept_text: dict[str, str],
+    imaged: set[str] | frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """The records of a read that reached the model: not one named as unread for room, nor one the final cut took
+    whole (``kept_text`` holds what the cut left of each record it shortened) unless an image of it was returned
+    (``imaged``), since the images go back after the text cut."""
+    shown = []
+    for record in records:
+        key = str(record.get("id") or record.get("virtual_record_id") or "")
+        if key not in unread and (kept_text.get(key) != "" or key in imaged):
+            shown.append(record)
+    return shown
 
 
 def _blocks_in(record: dict[str, Any], shown: set[int], kept: str) -> set[int]:
@@ -554,6 +602,9 @@ async def _execute_fetch_record(
     """
     from app.agent_loop_lib.tools.base import ToolOutput
     from app.agents.actions.knowledge_graph.ops.id_recovery import unresolved_id_hint
+    from app.agents.actions.knowledge_graph.ops.results import (
+        dedupe_append_tool_records,
+    )
     from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
     from app.agents.agent_loop.private_turn import (
         PARTIAL_READ_STATE_KEY,
@@ -569,8 +620,13 @@ async def _execute_fetch_record(
     )
     from app.agents.agent_loop.tool_adapter import _to_tool_output
     from app.harness.knowledge.caller import caller_user_id_of
+    from app.modules.agents.chat_extension import get_chat_extension
     from app.modules.agents.qna.chat_state import remember_record_ids
     from app.modules.pipeline.parse_now import ParseNow, optional_redis
+    from app.modules.retrieval.context.hit_choice import (
+        keep_shown_locations,
+        within_choice,
+    )
     from app.modules.retrieval.context.targeted import (
         focused_read_chars,
         targeted_retrieval_enabled,
@@ -580,6 +636,7 @@ async def _execute_fetch_record(
         ImageBudget,
         _renderable_block_indices,
         image_dict_to_part,
+        note_read_neighbours,
         record_image_uris,
         record_to_message_content,
     )
@@ -684,6 +741,14 @@ async def _execute_fetch_record(
         return ToolOutput(success=True, data=NO_ROOM_NOTE), citation_ref_mapper
 
     config_service = getattr(context, "config_service", None) or getattr(context.graph_provider, "config_service", None)
+
+    async def by_turn(ids: set[str]) -> set[str] | None:
+        return await ids_by_turn_filters(context.tool_state, context.graph_provider, context.org_id, ids)
+
+    choice = get_chat_extension().hit_choice(context.tool_state)
+    if choice is not None:
+        # The records asked for are read whatever it says; what their headers name beside them follows it.
+        await choice.matches(record_ids, lambda record_id: [record_id], best=len(record_ids))
     structured_tool = create_fetch_full_record_tool(
         virtual_records,
         org_id=context.org_id,
@@ -692,7 +757,10 @@ async def _execute_fetch_record(
         caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
         connection_sources=connection_sources_of((context.tool_state or {}).get("filters")),
         # The turn's people and dates: the links named beside a record keep to them.
-        admit_ids=lambda ids: ids_by_turn_filters(
+        admit_ids=within_choice(choice, by_turn),
+        admit_links=within_choice(choice, by_turn, around=True),
+        # Read as a service agent, a run still opens the files its asker uploaded to this chat.
+        asker_uploads=lambda ids: askers_own_uploads(
             context.tool_state, context.graph_provider, context.org_id, ids,
         ),
         # A continuation reads what the first page left stored; it never starts a parse.
@@ -719,6 +787,9 @@ async def _execute_fetch_record(
             await structured_tool.coroutine(record_ids=readable, reason=reason)
             if readable else {"ok": False, "not_available_ids": []}
         )
+        if isinstance(result, dict):
+            await keep_shown_locations(choice, result.get("records") or [])
+            await keep_shown_locations(choice, (result.get("not_indexed_records") or {}).values(), text="context")
         # A ref this turn did not show reads like an id that does not exist.
         outside = [*outside, *refused_refs]
         if outside and isinstance(result, dict):
@@ -733,27 +804,31 @@ async def _execute_fetch_record(
         error = unavailable_message() if isinstance(exc, PermissionVerificationUnavailableError) else str(exc)
         return ToolOutput(success=False, error=error), citation_ref_mapper
 
-    def _recovery_hint() -> str:
-        reasons = result.get("unavailable_reasons", {})
-        unresolved = [
-            rid for rid in result.get("not_available_ids", [])
-            if reasons.get(rid, UNAVAILABLE) == UNAVAILABLE
-        ]
-        return unresolved_id_hint(
-            unresolved,
-            requested=record_ids,
-            known_record_names=context.tool_state.get("known_record_names"),
-            shortener=record_id_shortener,
-        )
+    reasons_now = (result.get("unavailable_reasons") or {}) if isinstance(result, dict) else {}
+    unresolved_now = [
+        rid for rid in (result.get("not_available_ids") or [])
+        if reasons_now.get(rid, UNAVAILABLE) == UNAVAILABLE
+    ] if isinstance(result, dict) else []
+    recovery_hint = unresolved_id_hint(
+        unresolved_now,
+        requested=record_ids,
+        known_record_names=await _readable_known_names(context, record_ids),
+        shortener=record_id_shortener,
+    ) if unresolved_now else ""
 
-    # A record still being indexed is described by name and status (KN-09) whatever branch answers below; it is named
-    # among the call's records as a read one is, so the answer's label lists it and only its readers see the answer.
-    pending = result.get("not_indexed_records") if isinstance(result, dict) else None
-    if isinstance(pending, dict) and pending:
+    def name_pending() -> None:
+        """A record still being indexed is described by name and status (KN-09): it is named among the call's records
+        as a read one is, so the answer's label lists it and only its readers see the answer."""
+        pending = result.get("not_indexed_records") if isinstance(result, dict) else None
+        if not isinstance(pending, dict) or not pending:
+            return
         remember_record_ids(
             context.tool_state, pending,
             names={str(rid): str(entry.get("name") or "") for rid, entry in pending.items() if isinstance(entry, dict)},
         )
+        for entry in pending.values():
+            if isinstance(entry, dict):
+                note_read_neighbours(context.tool_state, {"context_metadata": entry.get("context")})
 
     if isinstance(result, dict) and result.get("ok") and result.get("records"):
         parts: list[str] = []
@@ -774,6 +849,7 @@ async def _execute_fetch_record(
         image_budget: ImageBudget = context.tool_state.setdefault("image_budget", ImageBudget())
         admission = admission_from_state(context.tool_state)
         collected_images: list[dict[str, Any]] = []
+        images_of: dict[str, list[dict[str, Any]]] = {}
         # The model's query names the part it needs; the question would pull
         # the ranking back toward the passages search already showed.
         selection_query = focus or build_selection_query(context.query, reason)
@@ -800,10 +876,12 @@ async def _execute_fetch_record(
         ):
             # Many records not available: one counted line keeps the room for what was read.
             unavailable_note = _UNAVAILABLE_COUNT_NOTE.format(count=len(not_available))
+        else:
+            name_pending()
         budget.charge_framing_chars(
             len(CITE_BLOCK_REFS_HINT)
             + len(unavailable_note)
-            + len(_recovery_hint())
+            + len(recovery_hint)
         )
 
         estimates = [estimate_render_chars(record, start_block) for record in records]
@@ -884,6 +962,7 @@ async def _execute_fetch_record(
             # on a worker thread first so the render only reads the cache.
             if context.is_multimodal_llm:
                 await admission.warm(record_image_uris(record))
+            images_before = len(collected_images)
             content_list, ref_mapper = record_to_message_content(
                 record,
                 ref_mapper=ref_mapper,
@@ -899,6 +978,7 @@ async def _execute_fetch_record(
             rendered = "".join(
                 item["text"] for item in content_list if item.get("type") == "text"
             )
+            images_of[record_key] = collected_images[images_before:]
             outcome = budget.outcome(record_key)
             if include_blocks is not None and outcome.stop_reason == "selection":
                 selected_before.add(record_key)
@@ -937,7 +1017,7 @@ async def _execute_fetch_record(
             # denser text (CJK after ASCII) is cut here to what is left once every note after it is counted.
             within = fetch_text_within(text, private_tokens, (
                 (focus_note if focus and selected_now else "") + entity_note + CITE_BLOCK_REFS_HINT
-                + unavailable_note + _recovery_hint()
+                + unavailable_note + recovery_hint
             ))
             if within != text:
                 # The cut keeps a prefix: a record whose render it does not hold whole was not read to its end, and
@@ -956,7 +1036,7 @@ async def _execute_fetch_record(
             text = record_id_shortener.shorten_record_ids_in_text(text)
         text += CITE_BLOCK_REFS_HINT
         text += unavailable_note
-        text += _recovery_hint()
+        text += recovery_hint
         if private_tokens is not None:
             note_fetch_spent(context, text)
 
@@ -965,6 +1045,15 @@ async def _execute_fetch_record(
             for record in result["records"] if record.get("id")
         }
         remember_record_ids(context.tool_state, read_now, names=read_now)
+        # A read shows the record's own text, so it joins the run's shown records as a search's records do. A record
+        # reached by id (from a listing, a lookup or a navigation) was otherwise held there only as a listing's row.
+        imaged = {
+            key for key, images in images_of.items()
+            if context.is_multimodal_llm and any(image_dict_to_part(image) is not None for image in images)
+        }
+        context.tool_state["tool_records"] = dedupe_append_tool_records(
+            context.tool_state.get("tool_records"), records_shown(result["records"], unread, kept_text, imaged),
+        )
         for record in result["records"]:
             rid = record.get("id")
             if not rid:
@@ -979,6 +1068,8 @@ async def _execute_fetch_record(
                 )
                 if record_key in unread else budget.outcome(record_key)
             )
+            if record_key not in unread:
+                note_read_neighbours(context.tool_state, record)
             # A continuation that rendered nothing (an offset past the end)
             # read nothing, so it cannot finish a record.
             complete = (
@@ -1045,12 +1136,13 @@ async def _execute_fetch_record(
         return ToolOutput(success=True, data=text), ref_mapper
 
     if isinstance(result, dict) and not result.get("ok") and result.get("not_available_ids"):
+        name_pending()
         message = str(result.get("error") or "None of the requested records were available.")
         message += _unavailable_note(
             result["not_available_ids"], result.get("unavailable_reasons", {}), record_id_shortener,
             result.get("not_indexed_records"), turn_filter_name(context.tool_state),
         )
-        message += _recovery_hint()
+        message += recovery_hint
         reasons = result.get("unavailable_reasons") or {}
         if all(reasons.get(rid) == OUTSIDE_FILTERS for rid in result["not_available_ids"]):
             # The tool worked: the user's own filters leave these out. Not a failure, and not a missing record.

@@ -92,9 +92,9 @@ class _Buffered:
         self.handbacks: list[int] = []
         enqueue = consumer._scheduler.enqueue
 
-        def counted(key, item, not_before=None):  # noqa: ANN202
+        def counted(key, item, **kwargs):  # noqa: ANN202
             self.handbacks.append(int(item[3].payload.get(HANDBACKS_KEY) or 0))
-            return enqueue(key, item, not_before=not_before)
+            return enqueue(key, item, **kwargs)
 
         consumer._scheduler.enqueue = counted
 

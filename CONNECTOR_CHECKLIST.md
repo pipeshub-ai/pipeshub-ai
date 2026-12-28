@@ -38,6 +38,9 @@ Copy this list into the PR description and tick each item, or say why it does no
 - [ ] Composed content (tickets, threads, CRM objects) streams as `MimeTypes.BLOCKS`; each comment carries its own link.
 - [ ] Content that arrives later (a comment, an attachment, a transcript) changes the parent's revision or is its own record, so the next sync indexes it.
 - [ ] Links between records, and people on a record (assignee, reporter, creator, mentions), are emitted through `related_external_records` and the ticket/message people fields ([02-low-level-design.md](./docs/connectors/02-low-level-design.md)).
+- [ ] The connector type has an address family, or is listed in `NO_ADDRESS_FAMILY` and its addresses are read as generic ones (`connectors/core/registry/address_families.py`; [02-low-level-design.md](./docs/connectors/02-low-level-design.md), "Address families"). A new family's scheme lives beside the connector; shared link code never names it. (`test_address_schemes.py`, `test_link_neutrality_guard.py`.)
+- [ ] A connector that writes work records (tickets, projects, sprints, releases) returns `connector_declaration()`: per record type, the person roles it writes, roles the source does not have, how the members of each root type are stored, and the source fields behind a normalised field. It says only what the connector writes, keyed per instance where the source differs per site, passes `ConnectorDeclaration.validate()`, and a unit test pins it. A change to what the connector writes raises its `version` and the changed part's `since`. ([docs/record-query.md](./docs/record-query.md), "Connector declarations")
+- [ ] The source's own fields (custom fields), if kept, go through the attribute adapter kit: an `AttributeSource` subclass with a case in `tests/unit/connectors/attributes/cases.py` that passes the conformance suite. A field the source hides from anyone who can open the record, or whose audience the source does not state, is restricted ([02-low-level-design.md](./docs/connectors/02-low-level-design.md)).
 
 ## 4. Streaming and preview
 
@@ -85,6 +88,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 - [ ] A deleted, trashed or archived item disappears after the next sync, from the source's own signal where it has one, otherwise from the full-sync cleanup.
 - [ ] A deleted container takes everything under it (`on_record_group_deleted`).
 - [ ] An item moved out of the synced area, or excluded by a narrowed filter, disappears.
+- [ ] An item restored at the source comes back after the next sync, even unchanged. Its record is in the trash, where a lookup by its source id still finds it, so a record that is `in_connector_trash` is written as new (`on_new_records`): a metadata or permission update leaves it there. (`RestoredItemContract` in `backend/python/tests/support/trash_store.py`.)
 - [ ] Records are deleted only on a confirmed signal from the source. A timeout, 5xx, 429 or 403 never deletes anything.
 
 ## 9. Connector lifecycle

@@ -97,7 +97,7 @@ from app.agent_loop_lib.tools.builtin.sandbox.input_staging import (
 )
 from app.agents.actions.util.attachments import resolve_attachments
 from app.agents.agent_loop.artifact_provenance import (
-    note_staged_inputs,
+    note_artifact_inputs,
     note_unlabelled_workspace,
     record_output_provenance,
     run_code_provenance,
@@ -109,6 +109,7 @@ from app.harness.adapters.sandbox_workspace import (
     SandboxWorkspaceMaterializer,
 )
 from app.models.entities import ArtifactType, ArtifactVisibility
+from app.modules.agents.context.told_files import own_files_only
 from app.sandbox.artifact_upload import infer_artifact_type
 from app.sandbox.models import SandboxLanguage
 from app.sandbox.package_policy import (
@@ -765,7 +766,7 @@ def coding_sandbox_artifact_staging(context: "AgentContext", *, inmemory_store: 
         )
         if resolved:
             ctx.metadata["staged_input_artifacts"] = resolved
-            note_staged_inputs(context, resolved)
+            await note_artifact_inputs(context, registry, context.artifact_actor, resolved)
         if missing:
             ctx.metadata["input_artifacts_not_found"] = missing
         set_staged_input_files_for_task(files)
@@ -905,7 +906,7 @@ async def _resolve_input_artifacts(
             continue
         try:
             metadata: ArtifactMetadata = await registry.resolve(
-                actor=actor, ref=ref, conversation_id=context.conversation_id,
+                actor=actor, ref=ref, conversation_id=context.conversation_id, told=context.told_files,
             )
             # Resolve name/id and bytes as one immutable registry version. A
             # concurrent version publish after resolve must not silently mount
@@ -1499,6 +1500,7 @@ async def _register_and_deliver(
                 conversation_id=context.conversation_id,
                 source_tool=source_tool,
                 connector_name=Connectors.CODING_SANDBOX,
+                told=own_files_only(context.tool_state),
             )
         except Exception as exc:
             logger.exception("coding sandbox artifact registration failed for %s", rel_path)

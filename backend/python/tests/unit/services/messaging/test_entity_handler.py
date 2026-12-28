@@ -25,7 +25,10 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.identity import IdentityMixin
 from app.services.graph_db.taxonomy import global_department_key
-from app.services.messaging.kafka.handlers.entity import EntityEventService
+from app.services.messaging.kafka.handlers.entity import (
+    EntityEventService,
+    _login_user_key,
+)
 from app.utils.logger import log_record_fields
 from tests.unit.attempt_start import attempt_start_via
 
@@ -529,6 +532,44 @@ class TestUserAdded:
         user_data = call_args[0][0][0]
         assert user_data["id"] == "existing-key"
 
+    @pytest.mark.parametrize("extra", [{"kind": "service"}, {}], ids=["kind", "address-only"])
+    @pytest.mark.asyncio
+    async def test_a_service_account_never_takes_the_graph_user_at_its_address(self, extra: dict) -> None:
+        """Its address may have been another account's: it gets a graph user of its own."""
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value=None)
+        graph_provider.get_user_by_email = AsyncMock(return_value=MagicMock(id="left-behind"))
+        graph_provider.get_document = AsyncMock(return_value={"_key": "org-1"})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._get_or_create_knowledge_base = AsyncMock(return_value={})
+
+        assert await svc.process_event("userAdded", {
+            "orgId": "org-1", "userId": "sa-2", "email": "svc-sync-org-1@service.pipeshub.internal",
+            "fullName": "Sync", "syncAction": "none", **extra,
+        }) is True
+
+        (node,) = graph_provider.batch_upsert_nodes.call_args_list[0][0][0]
+        assert node["id"] == _login_user_key("org-1", "sa-2")
+        assert (node["userId"], node["fullName"]) == ("sa-2", "Sync")
+        (edge,) = graph_provider.batch_create_edges.call_args_list[0][0][0]
+        assert (edge["from_id"], edge["to_id"]) == (node["id"], "org-1")
+
+    @pytest.mark.asyncio
+    async def test_a_redelivered_service_account_keeps_its_own_graph_user(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "own-node"})
+        graph_provider.get_document = AsyncMock(return_value={"_key": "org-1"})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._get_or_create_knowledge_base = AsyncMock(return_value={})
+
+        assert await svc.process_event("userAdded", {
+            "orgId": "org-1", "userId": "sa-2", "email": "svc-sync-org-1@service.pipeshub.internal",
+            "kind": "service", "isDisabled": False, "syncAction": "none",
+        }) is True
+
+        (node,) = graph_provider.batch_upsert_nodes.call_args_list[0][0][0]
+        assert (node["id"], node["kind"], node["isDisabled"]) == ("own-node", "service", False)
+
     @pytest.mark.asyncio
     async def test_org_not_found_returns_false(self):
         """When org doesn't exist, returns False."""
@@ -556,8 +597,29 @@ class TestUserUpdated:
     """Tests for __handle_user_updated."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("held", "active", "stored"), [
+        ("removed+u-1@removed.invalid", False, "removed+u-1@removed.invalid"),  # gave its address up: keeps what it got
+        ("removed+u-1@removed.invalid", True, "removed+u-1@removed.invalid"),  # its removal is not applied yet
+        ("old@test.com", False, "alice@test.com"),
+    ])
+    async def test_a_late_update_leaves_a_given_up_address_alone(self, held: str, active: bool, stored: str) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "user-key-1", "email": held, "isActive": active})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._relink_source_accounts = AsyncMock()
+
+        assert await svc.process_event("userUpdated", {"userId": "u-1", "orgId": "org-1", "email": "alice@test.com"}) is True
+
+        assert "email" not in graph_provider.batch_upsert_nodes.call_args[0][0][0]
+        writes = [c.args for c in graph_provider.update_node_fields_if_match.await_args_list]
+        assert writes == ([] if stored == held else [
+            ("user-key-1", CollectionNames.USERS.value, {"email": stored}, {"email": held, "isActive": active}),
+        ])
+        svc._relink_source_accounts.assert_awaited_once_with("org-1", stored, user_key="user-key-1")
+
+    @pytest.mark.asyncio
     async def test_success(self):
-        existing_user = {"id": "user-key-1", "_key": "user-key-1"}
+        existing_user = {"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com"}
 
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(return_value=existing_user)
@@ -612,7 +674,7 @@ class TestUserUpdated:
         that is the field a bound agent's identity is checked against."""
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(
-            return_value={"id": "user-key-1", "_key": "user-key-1", "isActive": False},
+            return_value={"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com", "isActive": False},
         )
         graph_provider.batch_upsert_nodes = AsyncMock()
 
@@ -668,7 +730,7 @@ class TestUserUpdated:
         """The window the guard has to survive: the delete commits after the
         read and before the upsert. Written against a store that merges the way
         both providers do, rather than against the call arguments."""
-        store = {"user-key-1": {"id": "user-key-1", "isActive": True}}
+        store = {"user-key-1": {"id": "user-key-1", "email": "alice@test.com", "isActive": True}}
 
         async def read_then_delete(user_id: str, **_: object) -> dict:
             seen = dict(store["user-key-1"])
@@ -708,7 +770,7 @@ class TestUserUpdated:
         no reason to spend a second write on every rename."""
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(
-            return_value={"id": "user-key-1", "_key": "user-key-1", "isActive": True},
+            return_value={"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com", "isActive": True},
         )
         graph_provider.batch_upsert_nodes = AsyncMock()
 
@@ -813,7 +875,7 @@ class TestUserDeleted:
         svc = _make_entity_service(graph_provider=graph_provider)
         assert await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-old", "email": "alice@test.com"}) is True
         written = graph_provider.batch_upsert_nodes.call_args[0][0][0]
-        assert (written["id"], written["email"], written["isActive"]) == ("key-old", "old@test.com", False)
+        assert (written["id"], written["isActive"], "email" in written) == ("key-old", False, False)
 
     @pytest.mark.asyncio
     async def test_a_failed_skill_erasure_fails_the_event_so_it_is_redelivered(self) -> None:
@@ -2126,6 +2188,25 @@ class TestUserAddedConnectorLink:
         async with connector_sync_lock("c1"):
             assert await svc._link_connector("c1") is False
         c.link_new_users.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_deleting_the_connector_or_turning_it_off_stops_the_pass(self, no_debounce: None) -> None:
+        """Both stop the reindexes of the connector; a pass that ran on wrote groups for a connector that was gone."""
+        from app.connectors.core.sync.task_manager import reindex_task_manager
+
+        started, wrote = asyncio.Event(), []
+
+        async def link() -> None:
+            started.set()
+            await asyncio.sleep(30)
+            wrote.append("groups")
+
+        svc = _link_service({"c1": _connector(link=link)})
+        link_pass = asyncio.create_task(svc._link_connector("c1"))
+        await asyncio.wait_for(started.wait(), 5)
+        await reindex_task_manager.cancel_by_prefix("reindex:c1:")
+        assert await asyncio.wait_for(link_pass, 5) is True
+        assert wrote == [] and not connector_sync_lock("c1").locked()
 
     @pytest.mark.asyncio
     async def test_a_pass_stamps_its_start_on_the_claim_stores_clock(self, no_debounce: None) -> None:

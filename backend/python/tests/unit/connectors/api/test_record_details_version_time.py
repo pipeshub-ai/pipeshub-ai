@@ -80,10 +80,11 @@ async def test_a_time_not_valid_for_the_content_held_is_never_answered(stored: d
     assert not set(BOOKKEEPING) & record.keys()
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stored", [VALID, *STALE])
-def test_published_record_details_follows_the_same_rule(stored: dict) -> None:
+async def test_published_record_details_follows_the_same_rule(stored: dict) -> None:
     doc = {"_key": RECORD_ID, **FILE, **stored}
-    record = router_mod._published_record_details(RECORD_ID, doc)["record"]
+    record = (await router_mod._published_record_details(RECORD_ID, doc))["record"]
     assert record.get("sourceVersionTimestamp") == (SAVED if stored is VALID else None)
     assert not set(BOOKKEEPING) & record.keys()
 

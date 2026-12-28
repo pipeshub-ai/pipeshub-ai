@@ -88,6 +88,24 @@ async def test_a_metadata_key_merge_keeps_the_rest_of_the_metadata() -> None:
     assert "SET payload = pt.payload || $3::jsonb," in shallow
 
 
+@pytest.mark.asyncio
+async def test_a_write_that_could_drop_the_metadata_puts_the_promoted_keys_back() -> None:
+    """An overwrite, or a merge naming the whole metadata object, would otherwise leave a promoted column (``said_at`` that a
+    range reads, the partition, owner, item, status) holding a value the payload no longer carries."""
+    tx = RecordingTx()
+    await writes.merge_payload(tx, A, 1, {"only": 1}, None, [uuid.UUID(int=1)], replace=True)
+    await writes.merge_payload(tx, A, 1, {"metadata": {"note": "x"}}, None, [uuid.UUID(int=1)])
+    await writes.merge_payload(tx, A, 1, {"metadata.note": "x"}, None, [uuid.UUID(int=1)])
+    await writes.merge_payload(tx, A, 1, {"k": 1}, None, [uuid.UUID(int=1)])
+    overwrite, whole, by_key, shallow = tx.sql
+    for sql in (overwrite, whole):
+        assert "jsonb_object_agg(m.k, m.v)" in sql and "'saidAt'" in sql and "'{metadata}'" in sql
+    for sql in (by_key, shallow):      # neither can drop a key: the stored metadata is merged into, never replaced
+        assert "jsonb_object_agg" not in sql
+    with pytest.raises(PgVectorError, match="metadata is an object"):
+        writes._merge_args({"metadata": "flat"})
+
+
 def test_a_payload_merge_cannot_move_a_point() -> None:
     with pytest.raises(PgVectorError, match="may not change"):
         writes._merge_args({"metadata": {"blockId": "other"}})
@@ -96,10 +114,10 @@ def test_a_payload_merge_cannot_move_a_point() -> None:
         writes._merge_args({"metadata.blockId": "other"})
 
 
-def test_the_only_string_built_statements_are_the_six_that_splice_a_compiled_filter() -> None:
+def test_the_only_string_built_statements_are_the_seven_that_splice_a_compiled_filter() -> None:
     """The runtime's static SQL checks over the whole package (no session SQL, every literal statement tagged). A statement built from
-    parts is allowed in exactly six places, where a compiled filter's structure is spliced in (every value in it a ``$n`` bound
-    parameter, which ``test_sql_filters`` pins): four in ``writes.py``, and the scroll and the filtered count in ``reads.py``. Any other built statement fails here
+    parts is allowed in exactly seven places, where a compiled filter's structure is spliced in (every value in it a ``$n`` bound
+    parameter, which ``test_sql_filters`` pins): five in ``writes.py``, and the scroll and the filtered count in ``reads.py``. Any other built statement fails here
     and in the shared guard."""
     import ast
 
@@ -115,7 +133,8 @@ def test_the_only_string_built_statements_are_the_six_that_splice_a_compiled_fil
         return next(f.name for f in ast.walk(tree) if isinstance(f, ast.AsyncFunctionDef) and f.lineno <= line <= f.end_lineno)
 
     assert sorted((Path(f.path).name, owner(f.path, f.line)) for f in built) == [
-        ("reads.py", "count_filtered"), ("reads.py", "scroll"), ("writes.py", "delete_batch"), ("writes.py", "group_keys_matching"), ("writes.py", "merge_payload"),
+        ("reads.py", "count_filtered"), ("reads.py", "scroll"), ("writes.py", "delete_batch"), ("writes.py", "delete_batch"), ("writes.py", "group_keys_matching"),
+        ("writes.py", "merge_payload"),
         ("writes.py", "point_ids_matching")]
     for name in ("reads.py", "writes.py"):
         text = (root / name).read_text()

@@ -45,6 +45,7 @@ NODE_PORTS: dict[str, str] = {
     "RunLists": "describeExecutionStoreContract",
     "ConversationSeenMarks": "describeConversationSeenContract",
     "PartRegistry": "describePartRegistryContract",
+    "MemoryIndexFeed": "describeMemoryIndexFeedContract",
     "ActorGroupMembership": "describeActorGroupMembershipContract",
     "AgentErasureQueue": "describeAgentErasureQueueContract",
     "AuditAnchorSink": "describeAuditAnchorSinkContract",
@@ -93,6 +94,7 @@ NODE_PORTS: dict[str, str] = {
     "CodingEnginePreferences": "describeCodingEnginePreferencesContract",
     # MEMSW: the person's switch lives with their engine choice; CP-7 of that contract holds it.
     "PersonalMemoryChoice": "describeCodingEnginePreferencesContract",
+    "PersonalAgentMemoryOptIns": "describeCodingEnginePreferencesContract",
     # The control plane (03-interfaces §2-§5, CP-SKEL): in-memory adapters in test support; the WP named in
     # The same suite runs on each production adapter.
     "ControlPlaneTransaction": "transactionContract",

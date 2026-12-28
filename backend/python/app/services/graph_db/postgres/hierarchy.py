@@ -17,12 +17,12 @@ from app.services.graph_db.common.name_match import name_query_key
 from app.services.graph_db.common.utils import (
     CANONICAL_PARENT_RELATION_TYPES,
     PATH_MAX_CANDIDATES,
+    counted_in_stats,
     deleted_record_taxonomy_refs,
     select_canonical_chain_names,
 )
 from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     PgBase,
     _arango,
     _check_type_edge,
@@ -35,6 +35,7 @@ from app.services.graph_db.postgres.base import (
 )
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg.reader import seeks
+from app.services.graph_db.postgres.link_keys import _hard_delete_marks
 from app.services.graph_db.postgres.records import _TYPE_COLLS
 from app.services.graph_db.taxonomy import RECORD_ENRICHMENT_EDGE_COLLECTIONS
 from app.utils import error_class
@@ -51,16 +52,24 @@ _EDGE_COLLS = sorted({*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_L
 _NODE_COLLS = ["records", "blocks", *_TYPE_COLLS]
 
 
-async def _remove_records(tx: Tx, org: str, ids: list[str]) -> int:
-    """Remove records with their type documents, blocks and every edge touching any of them; returns the records removed."""
+def _removed(record: dict) -> dict:
+    return {"record_id": record["id"], "name": record.get("recordName", "Unknown"), "counted": counted_in_stats(record)}
+
+
+async def _remove_records(tx: Tx, org: str, ids: list[str], *, find_blocks: bool = True) -> int:
+    """Remove records with their type documents, blocks and every edge touching any of them; returns the records removed. ``find_blocks`` False leaves the blocks
+    to the caller: finding them reads every block of the org."""
     if not ids:
         return 0
     # The records are locked before anything attached to them is read: a writer that is adding a block or a type document holds its record's row until it
     # commits, so the reads below (statements of their own, with fresh snapshots) see what it wrote instead of leaving it without an owner.
     await tx.execute("""/* pipeshub:graph.records_remove_lock_records */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
         ORDER BY id FOR UPDATE""", org, ids)
-    extra = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.records_remove_blocks */ SELECT id FROM graph.nodes
-        WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])""", org, ids)]
+    # A token on each key the records live at, and their link state and key edges gone, in this unit.
+    await _hard_delete_marks(tx, org, ids)
+    # custom plan: a generic one compares every block with every id in turn, one after the other
+    extra = [r["id"] for r in await tx.fetch_custom_plan("""/* pipeshub:graph.records_remove_blocks */ SELECT id FROM graph.nodes
+        WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])""", org, ids)] if find_blocks else []
     linked = [r["to_id"] for r in await tx.fetch("""/* pipeshub:graph.records_remove_types */ SELECT e.to_id FROM graph.edges e
         WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_id = ANY($2::text[]) AND e.to_coll = ANY($3::text[])""", org, ids, _TYPE_COLLS)]
     everything = sorted({*ids, *extra, *linked})
@@ -150,7 +159,7 @@ class HierarchyMixin(PgBase):
         for e in edges:
             fc, fi, tc, ti, props = _edge(e)
             _check_type_edge(collection, fc)
-            _VALIDATOR.validate_edge(collection, props)
+            self._validator.validate_edge(collection, props)
             key = _ekey(collection, props)
             rows.setdefault((fc, fi, tc, ti, key), {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": key, "doc": props})      # the first of a duplicate wins, as MERGE ... ON CREATE
         # as batch_create_edges: the app locks of lock_grants are taken before the first row is written
@@ -192,13 +201,19 @@ class HierarchyMixin(PgBase):
                         FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) ORDER BY id FOR SHARE""", org, [source_key, target_key])}
                     if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
                         raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
-                await tx.execute("""/* pipeshub:graph.copy_document_relationships */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                # The nodes the source links are held until the commit, as batch_create_edges holds the ones it links (_hold_taxonomy_nodes): with the source being
+                # deleted, one of them could go under the copy. One that is gone gets no link.
+                await tx.execute("""/* pipeshub:graph.copy_document_relationships */ WITH s AS MATERIALIZED (SELECT * FROM graph.edges e
+                      WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_coll = 'records' AND e.from_id = $5),
+                    held AS MATERIALIZED (SELECT n.coll, n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = ANY(ARRAY(SELECT DISTINCT s.to_coll FROM s))
+                      AND n.id = ANY(ARRAY(SELECT DISTINCT s.to_id FROM s)) ORDER BY n.coll, n.id FOR KEY SHARE)
+                    INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                     SELECT s.org_id, s.coll, 'records', $3, s.to_coll, s.to_id, s.ekey,
                            jsonb_strip_nulls(jsonb_build_object('createdAtTimestamp', coalesce(s.doc->'createdAtTimestamp', to_jsonb($4::bigint)),
                                                                 'extractedName', s.doc->'extractedName', 'extractedNames', s.doc->'extractedNames'))
-                    FROM graph.edges s WHERE s.org_id = $1 AND s.coll = ANY($2::text[]) AND s.from_coll = 'records' AND s.from_id = $5
-                      AND EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = $1 AND d.coll = 'records' AND d.id = $3)
-                      AND NOT EXISTS (SELECT 1 FROM graph.edges t WHERE t.org_id = s.org_id AND t.coll = s.coll AND t.from_id = $3 AND t.to_id = s.to_id)
+                    FROM s JOIN held ON held.coll = s.to_coll AND held.id = s.to_id
+                    WHERE EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = $1 AND d.coll = 'records' AND d.id = $3)
+                      AND NOT EXISTS (SELECT 1 FROM graph.edges t WHERE t.org_id = $1 AND t.coll = s.coll AND t.from_id = $3 AND t.to_id = s.to_id)
                     ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, colls, target_key, get_epoch_timestamp_in_ms(), source_key)
                 return True
 
@@ -220,14 +235,16 @@ class HierarchyMixin(PgBase):
                                                   org, colls, from_collection, from_id, to_collection, kind), transaction, write=True)
 
     async def delete_edges_by_relationship_types(self, from_id: str, from_collection: str, collection: str, relationship_types: list[str],
-                                                 transaction: str | None = None, *, raise_on_error: bool = False) -> int:
+                                                 transaction: str | None = None, *, raise_on_error: bool = False,
+                                                 keep_address_matched: bool = False) -> int:
         """``nodeRelations`` is the hierarchy and the links, ``recordLinks`` the links only (Neo4j's ``NODE_RELATION|RECORD_LINK`` and ``RECORD_LINK``)."""
         org = current_org_id()
         colls, kind = _edge_scope(collection)
         try:
             return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_edges_by_relationship_types */ WITH d AS (DELETE FROM graph.edges e WHERE e.org_id = $1
-                AND e.coll = ANY($2::text[]) AND e.from_coll = $3 AND e.from_id = $4 AND e.doc->>'relationshipType' = ANY($5::text[]) AND ($6::int = 0 OR ($6::int = 1 AND e.ekey = '') OR ($6::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> ''))) RETURNING 1)
-                SELECT count(*) FROM d""", org, colls, from_collection, from_id, relationship_types, kind), transaction, write=True)
+                AND e.coll = ANY($2::text[]) AND e.from_coll = $3 AND e.from_id = $4 AND e.doc->>'relationshipType' = ANY($5::text[]) AND ($6::int = 0 OR ($6::int = 1 AND e.ekey = '') OR ($6::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+                AND (NOT $7::boolean OR NOT e.doc ? 'matchedBy') RETURNING 1)
+                SELECT count(*) FROM d""", org, colls, from_collection, from_id, relationship_types, kind, keep_address_matched), transaction, write=True)
         except Exception as e:
             if raise_on_error:
                 raise
@@ -561,7 +578,7 @@ class HierarchyMixin(PgBase):
                 await self.commit_transaction(txn)
             gone = {r.get("externalRecordId") for r, _ in recs}
             reparented = [{k: v for k, v in r.items() if k != "parent_external_id"} for r in reparented if r.get("parent_external_id") in gone]
-            return {"success": True, "deleted_records": [{"record_id": r["id"], "name": r.get("recordName", "Unknown")} for r, _ in recs],
+            return {"success": True, "deleted_records": [_removed(r) for r, _ in recs],
                     "failed_records": failed, "total_requested": len(record_ids), "successfully_deleted": len(roots), "failed_count": len(failed),
                     "eventData": await self._delete_events(recs, refs), "reparented": reparented}
         except BaseException as e:   # a cancel too: the unit must be rolled back and its connection given up
@@ -586,7 +603,7 @@ class HierarchyMixin(PgBase):
             await self._q(lambda tx: _remove_records(tx, org, keys), txn, write=True)
             if transaction is None:
                 await self.commit_transaction(txn)
-            return {"success": True, "deleted_records": [{"record_id": r["id"], "name": r.get("recordName", "Unknown")} for r, _ in recs], "failed_records": [],
+            return {"success": True, "deleted_records": [_removed(r) for r, _ in recs], "failed_records": [],
                     "total_requested": 1, "successfully_deleted": len(roots), "failed_count": 0, "eventData": await self._delete_events(recs, refs)}
         except BaseException as e:   # a cancel too: the unit must be rolled back and its connection given up
             if transaction is None:
@@ -888,10 +905,9 @@ class HubMixin(PgBase):
         has_more = len(page) > limit
         page = page[:limit] if direction == "next" else page[len(page) - limit:] if has_more else page
         if not names_only and page:
-            async def roles(tx: Tx) -> list:
-                return [await self._app_role(tx, org, user_key, r["id"]) for r in page]
-            for r, role in zip(page, await self._q(roles, transaction), strict=True):
-                r["userRole"] = role
+            roles = await self._q(lambda tx: self._app_roles(tx, org, user_key, [r["id"] for r in page]), transaction)
+            for r in page:
+                r["userRole"] = roles[r["id"]]
         return {"partitions": [{"partitionId": "__root__", "partitionKind": "ROOT", "appId": None, "rows": page,
                                 "ids": [{"id": r["id"], "nodeType": r["nodeType"]} for r in wanted] if include_ids else [], "hasMore": has_more, "exhausted": not has_more,
                                 "total": None if after is not None else total, "countsByType": None}], "scope": None}

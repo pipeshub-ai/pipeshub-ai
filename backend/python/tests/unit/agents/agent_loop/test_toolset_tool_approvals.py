@@ -481,3 +481,97 @@ class TestAnsweringTheCard:
 
         assert _Jira.deleted == []
         assert "no longer available" in _result_of(answered.sent[0]).content
+
+
+class _Own:
+    """PipesHub's own tools, which no approval target knows."""
+
+    @staticmethod
+    def called(path: str, *tags: Tag, context: Any = None, **arguments: Any) -> bool:  # noqa: ANN401
+        ctx = ToolCallContext(tool_path=path, tool_input=dict(arguments), tags=tags)
+        return approvals.acts_outside_chat(context or _context(), ctx)
+
+
+class TestACallThatActsSaysSo:
+    """A call that changes something outside the chat is told as allowed before it runs, whoever allowed it, so its
+    reply isn't generated again (`IMessagePart.approved`)."""
+
+    async def _run(self, context: Any, *calls: ToolCall, **kwargs: Any) -> _Request:  # noqa: ANN401
+        return await run_request(context, list(_tools(context).values()), *calls, _DONE, **kwargs)
+
+    async def test_a_change_that_runs_by_default_is_told_before_it_runs(self) -> None:
+        request = await self._run(_context(), ToolCall(id="c1", name="jira__create_issue", arguments={"title": "x"}))
+        assert _Jira.created == ["x"]
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == [{"tool": "jira__create_issue", "tool_call_id": "c1"}]
+        order = [e.event_type for e in request.events.events if e.payload.get("tool_call_id") == "c1"]
+        assert order.index(EventType.TOOL_CALL) < order.index(EventType.TOOL_CALL_ALLOWED) < order.index(EventType.TOOL_RESULT)
+
+    async def test_a_delete_a_saved_rule_let_through_is_told(self) -> None:
+        store = _Store()
+        await _set_rules(store, delete_issue="allow")
+        request = await self._run(_context(store), ToolCall(id="c1", name="jira__delete_issue", arguments={"key": "K"}))
+        assert _Jira.deleted == ["K"]
+        assert len(request.events.of(EventType.TOOL_CALL_ALLOWED)) == 1
+
+    async def test_a_read_is_not_told(self) -> None:
+        request = await self._run(_context(), ToolCall(id="c1", name="jira__search_issues", arguments={"jql": "x"}))
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == []
+
+    @pytest.mark.parametrize("rule", ["ask", "block"])
+    async def test_a_call_that_waits_or_is_blocked_is_not_told(self, rule: str) -> None:
+        store = _Store()
+        await _set_rules(store, create_issue=rule)
+        request = await self._run(_context(store), ToolCall(id="c1", name="jira__create_issue", arguments={"title": "x"}))
+        assert _Jira.created == []
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == []
+
+    async def test_a_change_is_told_where_nobody_watches(self) -> None:
+        context = _context(client_name="api")
+        request = await self._run(context, ToolCall(id="c1", name="jira__create_issue", arguments={"title": "x"}))
+        assert _Jira.created == ["x"]
+        assert len(request.events.of(EventType.TOOL_CALL_ALLOWED)) == 1
+
+    async def test_a_change_is_told_with_approvals_turned_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(approvals.TOOLSET_ENABLED_ENV, "false")
+        request = await self._run(_context(), ToolCall(id="c1", name="jira__delete_issue", arguments={"key": "K"}))
+        assert _Jira.deleted == ["K"]
+        assert len(request.events.of(EventType.TOOL_CALL_ALLOWED)) == 1
+
+    async def test_a_durable_run_says_it_in_its_journal_instead(self) -> None:
+        context = _context()
+        context.tool_state[approvals.KERNEL_ASKS] = True
+        request = await self._run(context, ToolCall(id="c1", name="jira__create_issue", arguments={"title": "x"}))
+        assert _Jira.created == ["x"]
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == []
+
+    def test_one_plain_sql_read_does_not_act_and_anything_else_does(self) -> None:
+        context = _context()
+        path = "/tools/mariadb/execute_query"
+        context.tool_state[approvals.TOOLSET_TOOLS_BY_PATH] = {
+            path: approvals.ApprovalTarget(
+                source="toolset", instance_id="i", tool_name="execute_query", owner="MariaDB", kind="write", tool=MagicMock(),
+            ),
+        }
+        assert not _Own.called(path, context=context, query="SELECT * FROM t")
+        assert _Own.called(path, context=context, query="UPDATE t SET a = 1")
+        assert _Own.called(path, context=context)
+
+    @pytest.mark.parametrize("path", [
+        "/tools/artifacts/save_artifact", "/tools/artifacts/update_artifact", "/tools/artifacts/promote_artifact",
+        "/tools/image_generator/generate_image", "/dynamic/sql/execute_sql_query",
+    ])
+    def test_what_stays_in_the_chat_does_not_act(self, path: str) -> None:
+        assert not _Own.called(path, Tag(key="effect", value="write"))
+
+    def test_another_write_of_ours_acts(self) -> None:
+        assert _Own.called("/toolsets/skills/skill_manage", Tag(key="effect", value="write"), Tag(key="sink", value="none"))
+        assert _Own.called("/tools/artifacts/another_tool", Tag(key="effect", value="write"))
+
+    def test_code_acts_only_where_it_reaches_the_network(self) -> None:
+        run_code = ("/toolsets/coding_sandbox/run_code", Tag(key="effect", value="execute"))
+        assert _Own.called(*run_code)
+        assert not _Own.called(*run_code, Tag(key="sink", value="none"))
+        assert not _Own.called("/toolsets/coding_sandbox/install_packages", Tag(key="effect", value="execute"))
+
+    def test_a_tool_of_ours_that_names_no_effect_does_not_act(self) -> None:
+        assert not _Own.called("/agents/web_agent")

@@ -1,3 +1,4 @@
+import { unnamedWordsGiven } from '../services/conversation/turn/turn-run';
 import { NextFunction, Response } from 'express';
 import { ProjectService } from '../../projects/services/project.service';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -34,6 +35,7 @@ import {
 import { AGUI_PROTOCOL, AGUIEventType, frameAGUI } from '../utils/agui';
 import { startAIStream } from '../utils/ai-stream';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { userFacingChatError } from '../utils/chat-error-messages';
 import { emitTurnStarted } from '../utils/compare-turn';
 import { createFirstTurn } from '../utils/first-turn';
@@ -65,6 +67,7 @@ import {
   keepRunAlive,
   streamFrameOf,
 } from '../utils/utils';
+import { liveSourcesFor } from '../utils/own-answers';
 import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 
@@ -221,6 +224,15 @@ export const firstSendStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        liveSources: liveSourcesFor(
+          appConfig,
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
+          String(conversation._id),
+        ),
         // Provenance (Author, Last modified by) is never stored, so the first answer's citations get the caller's as a
         // fetch and a follow-up's final frame give them.
         finalView: (saved, answerId) =>
@@ -252,10 +264,17 @@ export const firstSendStream = (
           conversationId,
           // A new conversation has no stored history; history is never taken from the client (CE-19).
           previousConversations: [],
+          ...unnamedWordsGiven(run),
           isNewConversation: true,
           extraPayload: turns.aiPayloadFields(conversation),
           project: link.project,
+          inProject: link.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,
+          measurementFrames:
+            body.includeRetrievalContext === true &&
+            (await mayReceiveMeasurementFrames(
+              'user' in req ? req.user : undefined,
+            )),
         },
       );
       if (link.projectId) {

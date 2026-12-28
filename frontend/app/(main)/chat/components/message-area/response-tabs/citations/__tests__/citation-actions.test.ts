@@ -110,6 +110,22 @@ describe('small citation helpers', () => {
     expect(getCitationCopyHref(citation({ webUrl: '  ' }))).toBeUndefined();
   });
 
+  it('copies only the links the other source actions open', () => {
+    for (const webUrl of [
+      'javascript:alert(1)',
+      'data:text/html,x',
+      'vbscript:x',
+      'file:///etc/passwd',
+      'ht\ttps://x.example/doc',
+      'https://user:pw@x.example/doc',
+      '//x.example/doc',
+    ]) {
+      expect(getCitationCopyHref(citation({ webUrl })), webUrl).toBeUndefined();
+    }
+    expect(getCitationCopyHref(citation({ webUrl: 'http://wiki.example/page#s' }))).toBe('http://wiki.example/page#s');
+    expect(getCitationCopyHref(citation({ webUrl: '/record/r1?x=1' }))).toBe('/record/r1?x=1');
+  });
+
 });
 
 describe('clicking a citation', () => {
@@ -155,10 +171,31 @@ describe('clicking a citation', () => {
       },
     );
 
-    it('opens an uploaded file in its collection', async () => {
-      fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'UPLOAD' }, knowledgeBase: { id: 'kb 1' } } } });
+    const collection = { [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'UPLOAD' }, knowledgeBase: { id: 'kb 1' } } } };
+    const newTab = () => {
+      const tab = { opener: window as Window | null, location: { replace: vi.fn() } };
+      openWindow.mockReturnValue(tab);
+      return tab;
+    };
+
+    it('opens an uploaded file in its collection in a new tab, and the chat stays', async () => {
+      fakeApi(collection);
+      const tab = newTab();
+      const opened = actions().onOpenInCollection(citation({ origin: 'UPLOAD' }));
+      // Within the click, before the server answers: a later one is blocked as a pop-up.
+      expect(openWindow).toHaveBeenCalledWith('', '_blank');
+      await opened;
+      expect(tab.location.replace).toHaveBeenCalledWith('/knowledge-base/?view=all-records&nodeType=app&nodeId=kb%201');
+      expect(tab.opener).toBeNull();
+      expect(openWindow).toHaveBeenCalledTimes(1);
+      expect(push).not.toHaveBeenCalled();
+    });
+
+    it('opens the collection in this window when no tab can be opened', async () => {
+      fakeApi(collection);
+      openWindow.mockReturnValue(null);
       await actions().onOpenInCollection(citation({ origin: 'UPLOAD' }));
-      expect(push).toHaveBeenCalledWith('/knowledge-base?view=all-records&nodeType=app&nodeId=kb%201');
+      expect(push).toHaveBeenCalledWith('/knowledge-base/?view=all-records&nodeType=app&nodeId=kb%201');
     });
 
     it('works out the origin when the citation does not say', async () => {
@@ -182,8 +219,9 @@ describe('clicking a citation', () => {
 
     it('falls back to all records when the record cannot be loaded', async () => {
       fakeApi({ [`GET ${KB}/record/r1`]: { status: 500 } });
+      const tab = newTab();
       await actions().onOpenInCollection(citation({ origin: 'UPLOAD' }));
-      expect(push).toHaveBeenCalledWith('/knowledge-base?view=all-records');
+      expect(tab.location.replace).toHaveBeenCalledWith('/knowledge-base/?view=all-records');
     });
   });
 

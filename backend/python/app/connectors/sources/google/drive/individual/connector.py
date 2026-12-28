@@ -133,6 +133,7 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     FolderFailureRuns,
     SharedFolderWalkHolds,
     build_tracked_folder_ids,
+    drive_error_reasons,
     fetch_ancestor_metadata,
     fetch_folder_children,
     has_entered_scope,
@@ -157,6 +158,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.google.google import GOOGLE_HTTP_TIMEOUT_SECONDS, GoogleClient
 from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
@@ -492,9 +494,14 @@ class GoogleDriveIndividualConnector(BaseConnector):
         *,
         bypass_folder_filter: bool = False,
         permission_type: PermissionType = PermissionType.OWNER,
+        sharing_optional: bool = False,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Google Drive file and detect changes.
+
+        ``sharing_optional``: a sharing read that fails leaves the shares unknown (stored ones kept) instead of
+        failing the item. A reindex sets it: it has no checkpoint to hold, so a failed item would be requeued at
+        its stored revision and a changed one would never be written.
 
         Args:
             metadata: Google Drive file metadata dictionary
@@ -539,13 +546,14 @@ class GoogleDriveIndividualConnector(BaseConnector):
             )
 
             # Detect changes
-            is_new = existing_record is None
+            # A file back from Drive's trash is written as new: only that write takes its record out of ours.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
             permissions_changed = False
 
-            if existing_record:
+            if not is_new:
                 if existing_record.record_name != metadata.get("name", "Untitled"):
                     metadata_changed = True
                     is_updated = True
@@ -623,24 +631,36 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 is_shared=is_shared,
             )
             held = held_metadata(existing_record)
-            if apply_source_metadata(file_record, existing_record, self._drive_metadata.fields_for(metadata, held)):
+            fields_changed = apply_source_metadata(
+                file_record, existing_record, self._drive_metadata.fields_for(metadata, held)
+            )
+            if fields_changed and not is_new:
                 is_updated = True
                 metadata_changed = True
 
-            if metadata.get("driveId"):
-                # Drive leaves `permissions` off shared-drive items; their own list says which grants were
-                # made on them, and carries the addresses Drive hid from the owner and the last modifier.
-                item_grants = await self._item_grants(metadata)
-                if item_grants is not None:
-                    people = drive_file_people(metadata, item_grants)
-                    file_record.shared_with = drive_shared_with(
-                        item_grants, owner_ids=set(), parent_grants=None, has_details=True
-                    )
-            elif grants is not None:
-                file_record.shared_with = await self._shared_with(metadata, grants, people.owners)
+            try:
+                if metadata.get("driveId"):
+                    # Drive leaves `permissions` off shared-drive items; their own list says which grants were
+                    # made on them, and carries the addresses Drive hid from the owner and the last modifier.
+                    item_grants = await self._item_grants(metadata)
+                    if item_grants is not None:
+                        people = drive_file_people(metadata, item_grants)
+                        file_record.shared_with = drive_shared_with(
+                            item_grants, owner_ids=set(), parent_grants=None, has_details=True
+                        )
+                elif grants is not None:
+                    file_record.shared_with = await self._shared_with(metadata, grants, people.owners)
+            except Exception as e:
+                if not sharing_optional:
+                    raise
+                detail = type(e).__name__
+                if isinstance(e, HttpError):
+                    detail = f"HTTP {e.resp.status} {', '.join(sorted(drive_error_reasons(e)))}".rstrip()
+                self.logger.info(f"Sharing of file {file_id} not read ({detail}); its stored shares are kept")
+                file_record.shared_with = None
             set_drive_people(file_record, people)
 
-            if existing_record and not content_changed:
+            if not is_new and not content_changed:
                 self.logger.debug(f"No content change for file {file_record.record_name} setting indexing status as prev value")
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status
@@ -2650,7 +2670,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 file_metadata,
                 user_id,
                 user_email,
-                record_group_id
+                record_group_id,
+                sharing_optional=True,
             )
 
             if not record_update or record_update.is_deleted:

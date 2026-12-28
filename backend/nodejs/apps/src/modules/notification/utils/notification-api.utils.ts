@@ -1,9 +1,11 @@
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { isValidId } from '../../../libs/repositories/ids';
+import { shownNotice } from '../../../libs/utils/shown-notice';
 import type {
   NotificationRow,
   NotificationScope,
 } from '../../../libs/repositories/notification/types';
+import { hasKnowledgeLimit } from '../../oauth_provider/types/knowledge_limit';
 
 export const NOTIFICATION_RETENTION_DAYS = 30;
 export const DEFAULT_PAGE_SIZE = 20;
@@ -53,19 +55,21 @@ export function resolveNotificationAuthContext(
 
 /**
  * `chat.*` notices quote chat titles and messages, so a token without `conversation:read` never sees
- * or changes one; other notices about a chat it sees through `rowForToken`. Browser sessions carry no
- * scopes and see every notice.
+ * or changes one; other notices about a chat it sees through `rowForToken`. A token limited to certain
+ * knowledge never sees, counts or changes a notice of an agent run, a workflow or a file made in one
+ * (`RUN_NOTICE_TYPES`). Browser sessions carry no scopes and no limit, and see every notice.
  */
 export function buildTokenScopeFilter(
   user: Record<string, unknown> | undefined,
-): Pick<NotificationScope, 'hideChatNotices'> {
-  if (user?.isOAuth !== true) {
-    return {};
-  }
-  const scopes = Array.isArray(user.oauthScopes) ? user.oauthScopes : [];
-  return scopes.includes(OAuthScopeNames.CONVERSATION_READ)
-    ? {}
-    : { hideChatNotices: true };
+): Pick<NotificationScope, 'hideChatNotices' | 'withoutRuns'> {
+  const scopes = Array.isArray(user?.oauthScopes) ? user.oauthScopes : [];
+  return {
+    ...(user?.isOAuth === true &&
+    !scopes.includes(OAuthScopeNames.CONVERSATION_READ)
+      ? { hideChatNotices: true }
+      : {}),
+    ...(hasKnowledgeLimit(user) ? { withoutRuns: true } : {}),
+  };
 }
 
 /** Kinds about a chat that keep its id only in their words and `dedupeKey`. */
@@ -89,12 +93,14 @@ const NOT_THE_CHAT = new Set([
 
 /**
  * The row as a token without `conversation:read` may see it: a notice that leads to a chat keeps what happened and when,
- * without the chat's title, id, link or text. Every other row, and every row for any other caller, is returned as stored.
+ * without the chat's title, id, link or text. Every other row, and every row for any other caller, is returned whole, as
+ * it is shown (`shownNotice`).
  */
 export function rowForToken(
   user: Record<string, unknown> | undefined,
-  row: NotificationRow,
+  stored: NotificationRow,
 ): NotificationRow {
+  const row = shownNotice(stored);
   if (buildTokenScopeFilter(user).hideChatNotices !== true) return row;
   const fields = Object.keys(row.payload ?? {});
   const aboutAChat =
@@ -159,7 +165,10 @@ export function decodeCursor(raw: string): NotificationCursor {
 }
 
 export function toIdString(value: unknown): string | null {
-  if (value == null || typeof (value as { toString?: () => string }).toString !== 'function') {
+  if (
+    value == null ||
+    typeof (value as { toString?: () => string }).toString !== 'function'
+  ) {
     return null;
   }
   const asString = String(value);
@@ -186,8 +195,7 @@ export function paginateResults<T>(
   const hasMore = rows.length > limit;
   const notifications = hasMore ? rows.slice(0, limit) : rows;
   const last = notifications[notifications.length - 1] as
-    | { createdAt?: unknown; _id?: unknown }
-    | undefined;
+    { createdAt?: unknown; _id?: unknown } | undefined;
   const createdAt = last ? toDate(last.createdAt) : null;
   const objectId = last ? toIdString(last._id) : null;
   const cursor =

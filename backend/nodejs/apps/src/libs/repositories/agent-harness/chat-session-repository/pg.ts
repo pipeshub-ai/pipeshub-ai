@@ -1,7 +1,12 @@
+import { shownTitle } from '../../../../libs/utils/quoted-selection';
 import {
   getConversationRepository,
   type HarnessSessionRow,
 } from '../../conversation';
+import {
+  wasEverAnothers,
+  wasFirstAnothers,
+} from '../../conversation/chat-files';
 import type { Tx } from '../../uow';
 import {
   ChatSessionRepository,
@@ -115,8 +120,11 @@ export class PgHarnessChatSessionRepository implements ChatSessionRepository<Tx>
     const owner = sessionIs.owner(row, scope.actorId);
     return {
       audience: owner ? 'owner' : 'shared',
+      ...(owner && wasFirstAnothers(row.session, scope.actorId)
+        ? { takenOver: true }
+        : {}),
       ...(owner && typeof row.session.title === 'string'
-        ? { title: row.session.title }
+        ? { title: shownTitle(row.session.title) }
         : {}),
     };
   }
@@ -147,6 +155,20 @@ export class PgHarnessChatSessionRepository implements ChatSessionRepository<Tx>
         ? {}
         : { unanswered: true }),
     };
+  }
+
+  async readByOthers(
+    orgId: string,
+    sessionId: string,
+  ): Promise<boolean | null> {
+    if (!hasValidIds(orgId, sessionId)) return null;
+    const row = await getConversationRepository().findHarnessSession(
+      sessionId,
+      orgId,
+    );
+    return row === null || !sessionIs.live(row)
+      ? null
+      : readByOthers(row.session);
   }
 
   async createDurableSession(
@@ -221,8 +243,12 @@ export class PgHarnessChatSessionRepository implements ChatSessionRepository<Tx>
     return {
       ownerId: row.session.userId,
       shared:
-        row.session.isShared === true &&
-        (row.session.sharedWith ?? []).length > 0,
+        (row.session.isShared === true &&
+          (row.session.sharedWith ?? []).length > 0) ||
+        wasEverAnothers(row.session, row.session.userId),
+      ...(wasFirstAnothers(row.session, row.session.userId)
+        ? { takenOver: true }
+        : {}),
       readByOthers: readByOthers(row.session),
       accounted: accountedOfRow(row),
     };

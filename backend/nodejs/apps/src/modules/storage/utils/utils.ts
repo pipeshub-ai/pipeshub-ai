@@ -9,6 +9,7 @@ import {
   PreconditionFailedError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { StorageValidationError } from '../../../libs/errors/storage.errors';
 import { localEtagOf, normalizeEtag } from './storage-fingerprint';
 import { Logger } from '../../../libs/services/logger.service';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
@@ -20,7 +21,11 @@ import {
   StorageVendor,
 } from '../types/storage.service.types';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
-import { ErrorMetadata, withCause } from '../../../libs/errors/base.error';
+import {
+  ErrorMetadata,
+  withCause,
+  withLogMessage,
+} from '../../../libs/errors/base.error';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { storageCause } from '../providers/vendor-failure';
 import { createReadStream } from 'fs';
@@ -51,6 +56,16 @@ export const storageUnavailable = (
 ): ServiceUnavailableError =>
   withCause(new ServiceUnavailableError(message), storageCause(failure));
 
+/**
+ * A document name as an HTTP header value: printable ASCII is sent as it is, anything else (and `%`) percent-encoded,
+ * so that `decodeURIComponent` gives the name back. A header cannot carry most other characters at all.
+ */
+export const documentNameHeader = (name: string): string =>
+  // Through UTF-8 first: `encodeURIComponent` throws on half a surrogate pair.
+  Buffer.from(name, 'utf8')
+    .toString('utf8')
+    .replace(/[^\x20-\x24\x26-\x7e]+/g, (run) => encodeURIComponent(run));
+
 /** Write a file to the storage vendor, or fail with a message the uploader can act on. */
 export async function writeToStorage(
   adapter: StorageServiceAdapter,
@@ -60,6 +75,8 @@ export async function writeToStorage(
   try {
     response = await adapter.uploadDocumentToStorageService(payload);
   } catch (error) {
+    // A path the store cannot hold is the caller's to change, not an outage.
+    if (error instanceof StorageValidationError) throw error;
     throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
   }
   if (response.statusCode !== HTTP_STATUS.OK || !response.data) {
@@ -216,6 +233,7 @@ export function isValidStorageVendor(vendor: string): vendor is StorageVendor {
   const validStorageTypes = [
     StorageVendor.S3,
     StorageVendor.AzureBlob,
+    StorageVendor.Gcs,
     StorageVendor.Local,
   ];
   return validStorageTypes.includes(vendor as StorageVendor);
@@ -332,10 +350,16 @@ export function storedCopies(document: Document): Document[] {
       ? (document as unknown as { toObject: () => Document }).toObject()
       : document;
   const locations = [
-    { s3: base.s3, azureBlob: base.azureBlob, local: base.local },
+    {
+      s3: base.s3,
+      azureBlob: base.azureBlob,
+      gcs: base.gcs,
+      local: base.local,
+    },
     ...(base.versionHistory ?? []).map((version) => ({
       s3: version.s3,
       azureBlob: version.azureBlob,
+      gcs: version.gcs,
       local: version.local,
     })),
   ];
@@ -345,6 +369,7 @@ export function storedCopies(document: Document): Document[] {
     const key =
       location.s3?.url ??
       location.azureBlob?.url ??
+      location.gcs?.url ??
       location.local?.localPath ??
       location.local?.url;
     if (key === undefined || key === '' || seen.has(key)) {
@@ -527,6 +552,8 @@ export function getStorageVendor(storageType: string): StorageVendor {
       return StorageVendor.S3;
     case 'azureBlob':
       return StorageVendor.AzureBlob;
+    case 'gcs':
+      return StorageVendor.Gcs;
     case 'local':
       return StorageVendor.Local;
     default:
@@ -540,6 +567,9 @@ export function getStorageVendor(storageType: string): StorageVendor {
  * is sent, and the response always carries `ETag`.
  */
 export type ByteRange = { start: number; end: number };
+
+/** What a file stream reads, and sends, at a time. */
+const STREAM_CHUNK_BYTES = 64 * 1024;
 
 /**
  * Reads one `Range: bytes=...` header against a file of `size` bytes (RFC 9110 section 14.1.2).
@@ -570,6 +600,29 @@ export function parseByteRange(
     return null;
   if (start >= size) return 'unsatisfiable';
   return { start, end: Math.min(end, size - 1) };
+}
+
+/**
+ * Whether the folder a stored local file sits in is there. Only then does a file the open cannot find mean the file is
+ * gone: a missing folder (an unmounted or unprovisioned storage root) is storage failing, not a missing document.
+ */
+function storedFolderPresent(stored: string): boolean {
+  try {
+    let file = stored.startsWith('file://')
+      ? decodeURIComponent(stored.slice(7))
+      : stored;
+    if (file.startsWith('//')) file = file.slice(1);
+    if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(file)) {
+      file = file.slice(1);
+    }
+    const folder = file.slice(
+      0,
+      Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')),
+    );
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false; // unknown is not "gone"
+  }
 }
 
 export function serveFileFromLocalStorage(
@@ -622,6 +675,9 @@ export function serveFileFromLocalStorage(
   }
 
   // Open the file once: its identity and its bytes then come from the same descriptor.
+  // Looked at before the open too: a folder that appears between the failed open and the check after it was not
+  // there when the file was looked for, so that is no proof the file is gone.
+  const folderBefore = storedFolderPresent(localFilePath);
   let fd: number;
   try {
     fd = fs.openSync(filePath, fs.constants.O_RDONLY);
@@ -629,8 +685,19 @@ export function serveFileFromLocalStorage(
     // Only a path that is not there is a missing file. Any other failure (EACCES, EMFILE, EIO) is the disk
     // failing us, a 500 like any failed vendor read: a 404 would tell the reader the document is gone.
     const code = (err as NodeJS.ErrnoException).code;
+    // ENOTDIR (a file where a folder should be) is no missing file: its folder is not there either.
+    const missing = code === 'ENOENT';
+    if (missing && !(folderBefore && storedFolderPresent(localFilePath))) {
+      throw withLogMessage(
+        withCause(
+          new InternalServerError('The file could not be read from storage'),
+          storageCause(err),
+        ),
+        'storage.local_folder_missing',
+      );
+    }
     throw withCause(
-      code === 'ENOENT' || code === 'ENOTDIR'
+      missing
         ? new NotFoundError(
             `File not found: ${document.documentName}${document.extension}`,
           )
@@ -687,6 +754,18 @@ export function serveFileFromLocalStorage(
     `attachment; filename*=UTF-8''${filenameStar}`,
   );
 
+  // Handle streaming errors
+  const failed = (error: Error): void => {
+    logger[levelFor(classifyError(error))]('Streaming a local file failed', {
+      error,
+    });
+    if (!res.headersSent) {
+      res
+        .status(HTTP_STATUS.INTERNAL_SERVER)
+        .json({ error: 'Error streaming file' });
+    }
+  };
+
   // Stream the file
   if (range) {
     res.status(206);
@@ -696,24 +775,44 @@ export function serveFileFromLocalStorage(
     );
     res.setHeader('Content-Length', String(range.end - range.start + 1));
   }
-  const fileStream = createReadStream(
-    filePath,
-    range ? { fd, start: range.start, end: range.end } : { fd },
+  // The stream closes the file it is made for, so there is none where the file is closed here.
+  const stream = (): void => {
+    const fileStream = createReadStream(
+      filePath,
+      range ? { fd, start: range.start, end: range.end } : { fd },
+    );
+    fileStream.pipe(res);
+    releaseOnClientClose(res, fileStream);
+    fileStream.on('error', failed);
+  };
+  if (range || size >= STREAM_CHUNK_BYTES) {
+    stream();
+    return;
+  }
+  // The stream of a small file is one chunk: read and sent here in one go, the same bytes for less work. The byte more
+  // that is asked for shows a file that has grown since it was opened; that one, or a read that fell short, is streamed.
+  fs.read(
+    fd,
+    Buffer.allocUnsafe(size + 1),
+    0,
+    size + 1,
+    0,
+    (error, bytesRead, buffer) => {
+      if (!error && bytesRead !== size) {
+        stream();
+        return;
+      }
+      if (error) {
+        failed(error);
+      } else if (!res.destroyed) {
+        if (bytesRead > 0) res.write(buffer.subarray(0, bytesRead));
+        res.end();
+      }
+      fs.close(fd, (closeError) => {
+        if (closeError) failed(closeError);
+      });
+    },
   );
-  fileStream.pipe(res);
-  releaseOnClientClose(res, fileStream);
-
-  // Handle streaming errors
-  fileStream.on('error', (error) => {
-    logger[levelFor(classifyError(error))]('Streaming a local file failed', {
-      error,
-    });
-    if (!res.headersSent) {
-      res
-        .status(HTTP_STATUS.INTERNAL_SERVER)
-        .json({ error: 'Error streaming file' });
-    }
-  });
 }
 
 /**

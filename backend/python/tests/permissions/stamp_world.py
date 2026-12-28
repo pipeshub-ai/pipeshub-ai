@@ -26,7 +26,7 @@ def stamp_graph(world: World, prefix: str = "", vrids: dict[str, str] | None = N
             continue
         if n.kind == "app":
             group_level = any(m.kind == "group" and m.connector == n.id and m.model == "RECORD_GROUP_LEVEL" for m in world.nodes)
-            apps[prefix + n.id] = StampApp(n.app_type, n.model == "APP_LEVEL" or n.app_type == "KB", group_level)
+            apps[prefix + n.id] = StampApp(n.app_type, n.opens, group_level)
             nodes[prefix + n.id] = StampNode(prefix + n.id, "app", prefix + n.id)
             continue
         vrid = (vrids or {}).get(n.id) or n.vrid
@@ -82,6 +82,10 @@ class WorldGraph:
         key = node_id.split("/", 1)[1]
         n = self.stamps.node_map.get(key)
         return [{"_from": node_id, "_to": f"recordGroups/{g}"} for g in (n.groups if n else ())]
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], *args: object, **kwargs: object) -> list[dict]:
+        assert collection == "apps" and field == "_key"
+        return [dict(self.app_docs[v]) for v in values if v in self.app_docs]
 
     async def update_node(self, key: str, collection: str, updates: dict, *args: object) -> bool:
         self.app_docs.setdefault(key, {"_key": key}).update(updates)

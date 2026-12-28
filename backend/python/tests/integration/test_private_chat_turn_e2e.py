@@ -141,6 +141,9 @@ def _prompt_tokens(call: list[BaseMessage], tools: list[dict[str, Any]]) -> int:
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
     monkeypatch.delenv("SANDBOX_MODE", raising=False)
+    # The turns pinned here are today's: no extent judge runs.
+    for name in ("PIPESHUB_PRIVATE_EXTENT_JUDGES", "PIPESHUB_PRIVATE_EXTENT_SHADOW", "PIPESHUB_PRIVATE_EXTENT_AB"):
+        monkeypatch.delenv(name, raising=False)
 
 
 class TestFirstTurn:
@@ -148,7 +151,7 @@ class TestFirstTurn:
         model = _Model()
         await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model)
         call = model.calls[0]
-        assert isinstance(call[0], SystemMessage) and call[0].content == COMPACT_SYSTEM_PROMPT
+        assert isinstance(call[0], SystemMessage) and call[0].content == fx.asker_scope_line() + COMPACT_SYSTEM_PROMPT
         assert {t["name"] for t in model.tool_dicts[0]} <= {SEARCH_TOOL, FETCH_TOOL}
         [human] = _humans(call)
         assert human.startswith(f"{KIT_Q1}\n\n<doc id=\"ref")
@@ -649,7 +652,7 @@ class TestWorkspaceInstructions:
         model = _Model()
         await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model, config=_CpuConfigWithInstructions())
         system, first = model.calls[0][0], model.calls[0][1]
-        assert system.content == f"{COMPACT_SYSTEM_PROMPT}\n\n## Workspace instructions\nAnswer in British English."
+        assert system.content == f"{fx.asker_scope_line()}{COMPACT_SYSTEM_PROMPT}\n\n## Workspace instructions\nAnswer in British English."
         assert isinstance(first, HumanMessage) and _text(first).startswith(KIT_Q1)
 
 
@@ -685,7 +688,7 @@ class TestAgentRoute:
         model = _Model()
         events = await _agent_turn("agentIdPlaceholder", {"query": KIT_Q1, "chatMode": "agent"}, model)
         assert "RUN_ERROR" not in events, events.get("RUN_ERROR")
-        assert model.calls[0][0].content == COMPACT_SYSTEM_PROMPT
+        assert model.calls[0][0].content == fx.asker_scope_line() + COMPACT_SYSTEM_PROMPT
         assert {t["name"] for t in model.tool_dicts[0]} <= {SEARCH_TOOL, FETCH_TOOL}
         assert "<doc id=" in _humans(model.calls[0])[-1]
 

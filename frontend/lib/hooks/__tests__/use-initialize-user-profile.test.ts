@@ -41,6 +41,17 @@ describe('useInitializeUserProfile isAdmin', () => {
     expect(await resolvedIsAdmin()).toBe(false);
   });
 
+  it('asks for the groups only when the user record does not say the role', async () => {
+    const groupsAsked = () => get.mock.calls.filter(([url]) => String(url).startsWith('/api/v1/userGroups')).length;
+    answer({ role: 'Member' }, [{ type: 'admin' }]);
+    expect(await resolvedIsAdmin()).toBe(false);
+    expect(groupsAsked()).toBe(0);
+
+    answer({ fullName: 'A' }, [{ type: 'admin' }]);
+    expect(await resolvedIsAdmin()).toBe(true);
+    expect(groupsAsked()).toBe(1);
+  });
+
   it('leaves the role unknown when the user record fails and no admin group says otherwise', async () => {
     answer(new Error('500'), [{ type: 'everyone' }]);
     expect(await resolvedIsAdmin()).toBeNull();
@@ -83,8 +94,13 @@ describe('useInitializeUserProfile isAdmin', () => {
     expect(useUserStore.getState().profile?.isAdmin).toBe(true);
   });
 
-  it('still trusts an admin group when the user record fails', async () => {
+  it('does not take an admin group for the role when the user record fails', async () => {
     answer(new Error('500'), [{ type: 'admin' }]);
+    expect(await resolvedIsAdmin()).toBeNull();
+  });
+
+  it('reads an admin group when the user record loads without a role', async () => {
+    answer({ fullName: 'A' }, [{ type: 'admin' }]);
     expect(await resolvedIsAdmin()).toBe(true);
   });
 

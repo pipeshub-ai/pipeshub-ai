@@ -173,6 +173,19 @@ class TestStripPartialConfidenceTrailer:
 
         assert strip_partial_confidence_trailer("Just an answer") == "Just an answer"
 
+    @pytest.mark.parametrize(("line", "hidden"), [
+        ("**" * 30 + "Confidence: Hi", True),
+        (" " * 60 + "Confidence:", True),
+        ("Confidence: High" + "*" * 60, True),
+        ("Confidence: High" + " " * 60 + "as measured", False),
+        ("Confidence in these numbers is low because only two of the regions reported", False),
+    ])
+    def test_a_long_last_line_is_hidden_only_while_it_can_become_a_trailer(self, line: str, hidden: bool) -> None:
+        from app.utils.streaming import strip_partial_confidence_trailer
+
+        text = f"Body.\n\n{line}"
+        assert strip_partial_confidence_trailer(text) == ("Body." if hidden else text)
+
 
 class TestCleanupContentNonString:
     """Cover lines 2013-2018 — non-str input gets coerced with a warning."""

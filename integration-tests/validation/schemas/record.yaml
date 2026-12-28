@@ -27,6 +27,9 @@ fields:
       is_service_account:
         required: false
         type: boolean
+      is_account_id:
+        required: false
+        type: boolean
   created_by:
     required: false
     type: object
@@ -43,6 +46,9 @@ fields:
       is_service_account:
         required: false
         type: boolean
+      is_account_id:
+        required: false
+        type: boolean
   last_modified_by:
     required: false
     type: object
@@ -57,6 +63,9 @@ fields:
         required: false
         type: string
       is_service_account:
+        required: false
+        type: boolean
+      is_account_id:
         required: false
         type: boolean
   owners:
@@ -123,6 +132,9 @@ fields:
   parsing_status:
     required: false
     type: string
+  source_version:
+    required: false
+    type: integer
   source_version_at:
     required: false
     type: integer
@@ -219,6 +231,13 @@ fields:
   purge_last_failed_at:
     required: false
     type: integer
+  # Digests of where the record lives and what it refers to; internal, present only once a save wrote them.
+  link_keys_digest:
+    required: false
+    type: string
+  link_refs_digest:
+    required: false
+    type: string
   md5_hash:
     required: false
     type: string
@@ -298,6 +317,9 @@ fields:
     required: false
     type: string
   source_updated_at:
+    required: false
+    type: integer
+  source_version:
     required: false
     type: integer
   summary_document_id:

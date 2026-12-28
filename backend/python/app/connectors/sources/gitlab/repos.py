@@ -91,7 +91,10 @@ from app.modules.parsers.code_parser.path_policy import (
     PathPolicy,
     exclude_meaning_stale,
 )
-from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.common.record_visibility import (
+    in_connector_trash,
+    is_live_record,
+)
 from app.utils.error_class import log_skipped_part
 from app.utils.user_errors import unsupported_file_type
 
@@ -1914,7 +1917,8 @@ class ReposSync:
             c.note_sync_problem(f"code of project {project_path}: stored code could not be kept: {e}")
             return
         record_ids = [rid for n in nodes if (only is None or n.get("externalRecordId") in only) and (rid := n.get("id") or n.get("_key"))]
-        c.data_entities_processor.note_kept_records(c.connector_id, record_ids)
+        # Read through the project's code group, written with its members every sync: code has no grant of its own.
+        c.data_entities_processor.note_kept_records(c.connector_id, record_ids, access_read=True)
 
     async def remove_code(self, project_id: int, before_removing: Callable[[int], Awaitable[None]]) -> int:
         """The project's repository is turned off in GitLab: remove every stored file and folder and return
@@ -2467,9 +2471,8 @@ class ReposSync:
             return True
         c = self.c
         new_paths = [new_p for _, new_p in renames]
-        await self._ensure_folder_records_for_paths(project_id, project_path, new_paths, ref=ref)
+        all_ok = await self._ensure_folder_records_for_paths(project_id, project_path, new_paths, ref=ref)
 
-        all_ok = True
         by_parent: dict[str | None, list[str]] = {}
         for repo_path in new_paths:
             parent = repo_path.rpartition("/")[0] if "/" in repo_path else None
@@ -2550,8 +2553,7 @@ class ReposSync:
         unique_paths = list(dict.fromkeys(paths))
         if not unique_paths:
             return True
-        await self._ensure_folder_records_for_paths(project_id, project_path, unique_paths, ref=ref)
-        all_ok = True
+        all_ok = await self._ensure_folder_records_for_paths(project_id, project_path, unique_paths, ref=ref)
         nodes: list[dict[str, Any]] = []
         by_parent: dict[str | None, list[str]] = {}
         for repo_path in unique_paths:
@@ -2643,8 +2645,8 @@ class ReposSync:
 
     async def _ensure_folder_records_for_paths(
         self, project_id: int, project_path: str, file_paths: list[str], ref: str = "HEAD"
-    ) -> None:
-        """Create missing folder records for parent directories of changed files.
+    ) -> bool:
+        """Create missing folder records for parent directories of changed files; False when they could not be saved.
 
         No API call is needed: a file at ``a/b/c.py`` implies ``a`` and ``a/b``
         exist in the tree, and the folder's name and web paths are derivable
@@ -2662,7 +2664,7 @@ class ReposSync:
             for i in range(1, len(parts)):
                 prefixes.add("/".join(parts[:i]))
         if not prefixes:
-            return
+            return True
 
         external_group_id = f"{project_id}-code-repository"
         code_files_enabled = self._code_files_indexing_enabled()
@@ -2672,7 +2674,8 @@ class ReposSync:
         stored = await self._stored_by_external_ids([_code_tree_web_path(project_path, p) for p in ordered])
         for prefix in ordered:
             web_path = _code_tree_web_path(project_path, prefix)
-            if web_path in stored:
+            # One emptied earlier is in the trash (_cleanup_emptied_folders); it holds a file again, so it comes back.
+            if web_path in stored and not in_connector_trash(stored[web_path]):
                 continue
             parent_prefix = prefix.rpartition("/")[0] if "/" in prefix else None
             tree_record = self._build_folder_record(
@@ -2692,8 +2695,7 @@ class ReposSync:
                 external_record_id=web_path, new_permissions=[], old_permissions=[],
             ))
 
-        if record_updates:
-            await self._process_records(record_updates)
+        return await self._process_records(record_updates)
 
     async def _cleanup_emptied_folders(
         self, project_id: int, project_path: str, removed_paths: list[str]

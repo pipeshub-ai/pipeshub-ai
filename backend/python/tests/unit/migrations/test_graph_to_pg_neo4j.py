@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -37,6 +38,14 @@ def test_every_collection_has_one_label_and_every_edge_collection_one_type() -> 
     assert {n for n, _ in EDGE_COLLECTIONS} <= set(types.values())
     assert types["RECORD_LINK"] == "recordLinks" and types["NODE_RELATION"] == "nodeRelations"
     assert not (DERIVED_LABELS | NOT_GRAPH.keys()) & (labels.keys() | types.keys())
+
+
+def test_every_label_the_provider_constrains_is_copied_or_left_out_on_purpose() -> None:
+    """``ensure_schema`` gives every node collection it writes a unique id constraint (memory's own too): each such label maps to a
+    collection, or the copy would refuse a store that merely ran the schema."""
+    constrained = {re.search(r"FOR \(\w+:(\w+)\)", c)[1] for c in _reader()._p._generate_unique_id_constraints()}
+    assert "Memoryitems" in constrained
+    assert sorted(constrained - label_map().keys() - NOT_GRAPH.keys()) == []
 
 
 def test_a_node_reads_as_the_provider_reads_it() -> None:
@@ -74,6 +83,26 @@ async def test_an_unknown_label_stops_the_copy_and_a_store_private_one_is_left_o
     assert await r.streams() == [Stream(EDGE, "permission"), Stream(NODE, "records")]
     found["label"].append("Mystery")
     with pytest.raises(UnknownShape, match="Mystery"):
+        await r.streams()
+
+
+async def test_an_empty_deletion_log_is_left_out_and_one_with_rows_stops_the_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    r, held, types = _reader(), {"n": 0}, []
+
+    async def read(query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        if "db.labels" in query:
+            return [{"label": "Record"}, {"label": "DeletionLog"}]
+        if "db.relationshipTypes" in query:
+            return types
+        return [{"count(n)": held["n"]}] if "`DeletionLog`" in query else []
+    monkeypatch.setattr(r, "_read", read)
+    assert await r.streams() == [Stream(NODE, "records")]
+    held["n"] = 1
+    with pytest.raises(UnknownShape, match="DeletionLog"):
+        await r.streams()
+    held["n"] = 0
+    types.append({"t": "DeletionLog"})          # the exception is for the label, not for a relationship of that name
+    with pytest.raises(UnknownShape, match="relationship types"):
         await r.streams()
 
 

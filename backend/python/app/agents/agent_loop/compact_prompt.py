@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from app.agent_loop_lib.core.messages import CONTEXT_NOTE_RULE
 from app.agent_loop_lib.tools.base import Tool
+from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
 from app.agents.chat_modes.private_mode import FETCH_TOOL, SEARCH_TOOL
 from app.ai_mode.tokens import estimate_tokens
 from app.utils.output_language import build_response_language
@@ -46,6 +47,7 @@ COMPACT_SYSTEM_PROMPT: Final = f"""You answer questions about a workspace's docu
 - Cite every fact you take from a document right after it, with the document's id: [source](ref1).
 - Use only ids you were shown in this turn: a <doc id="..."> or a Citation ID in a search result. Never cite a title, a record id, a link or an id you made up.
 - One citation per fact is enough. Put several when a sentence combines facts from several documents.
+- {DISAGREEING_SOURCES_RULE}
 
 ## Tools
 - If the documents you have are not enough, call {SEARCH_TOOL} with a short query of the key terms, then answer from what it returns.
@@ -265,7 +267,13 @@ def grant_profile_tools(registry: ToolRegistry, allowed: tuple[str, ...], *, com
                 continue
             tags = registry.tags_for_name(name)
             registry.withdraw(name)
-            registry.register_tool(CompactSchemaTool(tool, *spec), extra_tags=tuple(t for t in tags if t not in tool.tags))
+            description, properties, required = spec
+            # Inputs the chat extension gave the tool for this run (`compact_inputs`) stay offered.
+            properties = {**properties, **getattr(tool, "compact_inputs", {})}
+            registry.register_tool(
+                CompactSchemaTool(tool, description, properties, required),
+                extra_tags=tuple(t for t in tags if t not in tool.tags),
+            )
     return granted
 
 

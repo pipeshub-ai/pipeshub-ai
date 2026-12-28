@@ -472,3 +472,25 @@ async def test_the_selection_is_kept_under_the_runs_own_lease_token() -> None:
 
     await _run(runner, build)
     assert seen["selection"] == ["rec-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_whose_connector_is_gone_is_not_built_and_leaves_no_state() -> None:
+    """A state written after the delete was asked for a full rebuild every week, for good."""
+    runner, graph = _runner(OWED)
+    graph.connectors["conn"] = None
+    build = AsyncMock()
+    assert await _run(runner, build) is False
+    build.assert_not_awaited()
+    assert graph.points == {}
+
+
+@pytest.mark.asyncio
+async def test_a_repo_whose_connector_is_being_deleted_is_not_built_and_stays_owed() -> None:
+    """The delete removes its state; one that is put back is still owed the build."""
+    runner, graph = _runner(OWED)
+    graph.connectors["conn"] = "DELETING"
+    build = AsyncMock()
+    assert await _run(runner, build) is False
+    build.assert_not_awaited()
+    assert _point(graph)["edgeBuildPending"] is True

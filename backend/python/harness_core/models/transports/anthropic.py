@@ -48,6 +48,7 @@ from harness_core.models.transports.prompt_cache import (
 from harness_core.models.transports.provider_conflicts import (
     is_prompt_cache_param_conflict,
 )
+from harness_core.models.transports.reply_end import check_reply_end
 
 logger = logging.getLogger(__name__)
 
@@ -427,11 +428,14 @@ class AnthropicTransport(LLMTransport):
 
         def _int_field(obj: Any, name: str) -> int:
             value = getattr(obj, name, 0) if obj is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         output_tokens = _int_field(usage, "output_tokens")
         cache_read = _int_field(usage, "cache_read_input_tokens")
         cache_write = _int_field(usage, "cache_creation_input_tokens")
+        cache_write_1h = _int_field(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens")
+        # An Anthropic-compatible server that omits both fields says nothing about its cache.
+        reported = any(isinstance(getattr(usage, name, None), int) for name in ("cache_read_input_tokens", "cache_creation_input_tokens"))
         # Anthropic's input_tokens counts only what came after the last cache
         # breakpoint; TokenUsage.input_tokens includes cached tokens.
         input_tokens = _int_field(usage, "input_tokens") + cache_read + cache_write
@@ -447,6 +451,8 @@ class AnthropicTransport(LLMTransport):
             output_tokens=output_tokens,
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
+            cache_write_1h_tokens=min(cache_write_1h, cache_write),
+            cache_reported=reported,
         )
 
     def _check_output(
@@ -795,7 +801,12 @@ class AnthropicTransport(LLMTransport):
                 usage = self._usage_from(final)
                 message = self._parse_response(final)
                 self._check_output(final, message, usage, "stream")
-                stop_reason = _STOP_REASON_MAP.get(getattr(final, "stop_reason", None), StopReason.END_TURN)
+                ended = getattr(final, "stop_reason", None)
+                check_reply_end(
+                    "Anthropic API error (stream)", message, model=resolved_model,
+                    address=getattr(self._client, "base_url", ""), ended=bool(ended), tool_choice=tool_choice,
+                )
+                stop_reason = _STOP_REASON_MAP.get(ended, StopReason.END_TURN)
                 emitted = True
                 yield StreamCompleteEvent(
                     response=ModelResponse(message=message, usage=usage, stop_reason=stop_reason, model=resolved_model)

@@ -14,6 +14,7 @@ EDGE_COUNT_CAP = 100_000
 SEARCH_MAX = 500
 NEIGHBOURS_MAX = 200
 READ_TIMEOUT_S = 15.0
+READ_ON_S = 5.0              # reading on past hits that are not shown; well inside READ_TIMEOUT_S
 
 REASONS = ("debugging", "incident", "support", "development")
 

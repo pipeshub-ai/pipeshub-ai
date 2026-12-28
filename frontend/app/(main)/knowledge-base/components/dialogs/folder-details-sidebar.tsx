@@ -10,6 +10,7 @@ import type { KnowledgeHubApiResponse, KnowledgeHubNode } from '../../types';
 import { isKbCollectionsHubApp } from '../../utils/all-records-transformer';
 import { useTranslation } from 'react-i18next';
 import { DetailList, DetailRow } from '@/app/components/data-display/detail-list';
+import { formatCappedCount } from '@/app/components/data-display/capped-count';
 import { indexingStatusLabel, permissionLabel } from '@/app/(main)/record/utils/record-labels';
 import { formatDateTime } from '@/lib/utils/formatters';
 
@@ -41,14 +42,14 @@ export function FolderDetailsSidebar({ open, onOpenChange, tableData, node }: Fo
   const currentNode = node ?? tableData?.currentNode;
   const breadcrumbs = tableData?.breadcrumbs;
   const permissions = node ? { role: node.permission?.role } : tableData?.permissions;
-  const counts = node ? undefined : tableData?.counts;
+  const listed = node ? undefined : tableData?.pagination;
 
   const nodeType = currentNode ? formatNodeType(currentNode.nodeType, currentNode) : undefined;
   const rawOrigin = node ? node.connector || node.origin : breadcrumbs?.[0]?.name;
   const originName = rawOrigin && COLLECTION_ORIGINS.has(rawOrigin) ? t('recordView.labels.collection') : rawOrigin;
   // The root app's subType names the connector ("Confluence", "KB"), which picks the same icon as the hub rows.
   const rootApp = breadcrumbs?.[0]?.nodeType === 'app' ? breadcrumbs[0] : undefined;
-  const totalItems = counts?.total != null ? counts.total.toString() : undefined;
+  const totalItems = listed && (listed.totalCapped ? `${formatCappedCount(listed.totalItems)}+` : listed.totalItems.toString());
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>

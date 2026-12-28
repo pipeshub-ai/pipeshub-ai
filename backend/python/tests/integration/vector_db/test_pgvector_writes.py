@@ -328,6 +328,29 @@ async def test_deletes_run_in_batches(store, monkeypatch) -> None:
     assert await live(store, A) == 0 and await postings(store, A) == 0 and await count_delta(store, A) == 0
 
 
+async def test_a_delete_spares_a_file_another_connector_joined_while_it_waited_for_a_row(store) -> None:
+    """The delete of everything that is c1's alone waits for a point somebody writes; c2 joins a file further down meanwhile."""
+    await store.upsert_points("records", [point(A, "p1", "r1", conn=["c1"]), point(A, "p2", "r2", conn=["c1"])])
+    only_c1 = await store.filter_collection(must={"orgId": A, "connectorIds": "c1"}, max_values={"connectorIds": 1})
+    writer = await store.env.admin()
+    try:
+        async with writer.transaction():
+            await writer.execute("SELECT 1 FROM retrieval.points WHERE org_id = $1 AND vrid = 'r1' FOR UPDATE", A)
+            deleting = asyncio.create_task(store.delete_points("records", only_c1))
+            waits = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%pgvector.delete_lock%'"
+            async with asyncio.timeout(30):
+                while not (await sql(store, waits))[0][0]:
+                    assert not deleting.done(), "the delete never waited"
+                    await asyncio.sleep(0.02)
+            await store.set_payload("records", {"connectorIds": ["c1", "c2"]}, flt(A, virtualRecordId="r2"))
+        await deleting
+    finally:
+        await writer.close()
+    kept = await sql(store, "SELECT p.vrid FROM retrieval.points p WHERE org_id = $1 AND NOT EXISTS "
+                            "(SELECT 1 FROM retrieval.point_tombstones t WHERE t.org_id = $1 AND t.point_sk = p.point_sk)", A)
+    assert [r["vrid"] for r in kept] == ["r2"]
+
+
 async def test_a_point_deleted_in_safe_mode_comes_back_when_written_again(store) -> None:
     await store.upsert_points("records", [point(A, "p1")])
     await store.delete_points("records", flt(A, virtualRecordId="r1"))
@@ -360,7 +383,8 @@ async def test_payload_updates_by_id_and_by_filter_stay_inside_the_org(store) ->
         store, "SELECT pt.org_id, p.block_id AS block, pt.payload::text AS payload FROM retrieval.point_text pt JOIN retrieval.points p USING (org_id, point_sk)")}
     assert '"tag": "x"' in payloads[(A, "p1")] and '"tag"' not in payloads[(B, "p1")]
     assert '"flag": true' in payloads[(A, "p2")] and '"flag"' not in payloads[(A, "p1")]
-    assert payloads[(B, "p1")] == '{"only": 1}'
+    # The overwrite replaces the payload; the promoted keys stay, as the columns a filter reads keep them (embeddingModel is not one).
+    assert json.loads(payloads[(B, "p1")]) == {"only": 1, "metadata": {"orgId": B, "virtualRecordId": "r1", "blockId": "p1"}}
     with pytest.raises(PgVectorError, match="may not change"):
         await store.set_payload("records", {"metadata": {"blockId": "z"}}, flt(A, blockId="p1"))
 
@@ -616,7 +640,8 @@ async def test_an_overwrite_replaces_the_whole_payload_text_included(store) -> N
     await store.upsert_points("records", [point(A, "p1", text="keep me?")])
     await store.overwrite_payload("records", {"only": 1}, flt(A, blockId="p1"))
     row = (await sql(store, "SELECT page_content, payload::text AS payload FROM retrieval.point_text WHERE org_id = $1", A))[0]
-    assert row["payload"] == '{"only": 1}' and row["page_content"] is None
+    assert json.loads(row["payload"]) == {"only": 1, "metadata": {"orgId": A, "virtualRecordId": "r1", "blockId": "p1"}}
+    assert row["page_content"] is None
     await store.set_payload("records", {"more": 2}, flt(A, blockId="p1"))                                      # a merge keeps what it does not carry
     await store.upsert_points("records", [point(A, "p1", text="back")])
     await store.set_payload("records", {"more": 2}, flt(A, blockId="p1"))

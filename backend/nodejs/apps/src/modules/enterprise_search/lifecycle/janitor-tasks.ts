@@ -165,12 +165,15 @@ export function defaultPurgeSteps(
 export async function eraseStoredOutputs(
   steps: Pick<ConversationPurgeSteps, 'artifacts' | 'purgeFolders'>,
   chat: { orgId: string; ownerId?: string; id: string },
+  signal?: AbortSignal,
 ): Promise<boolean> {
   for (let page = 0; ; page += 1) {
     if (page === ARTIFACT_PAGES_PER_SESSION) return false;
+    signal?.throwIfAborted();
     const erased = await steps.artifacts.eraseConversation(chat.orgId, chat.id);
     if (!erased.remaining) break;
   }
+  signal?.throwIfAborted();
   await steps.purgeFolders(chat.orgId, chat.ownerId, chat.id);
   return true;
 }

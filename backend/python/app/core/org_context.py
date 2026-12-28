@@ -17,7 +17,7 @@ import inspect
 import logging
 import os
 import sys
-from collections.abc import Callable, Coroutine, Iterator, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -33,6 +33,7 @@ from app.utils.request_context import (
     sanitize_root_id,
     set_context,
 )
+from app.utils.wrap_coroutines import wrap_coroutines
 
 
 class MissingOrgContext(RuntimeError):
@@ -342,40 +343,34 @@ def system_unscoped[F: Callable[..., object]](fn: F) -> F:
     return fn
 
 
-def instrument_org_methods(cls: type) -> None:
-    """Wrap the coroutine methods `cls` defines that take an `org_id` argument with :func:`ambient_org`."""
-    for name, fn in list(vars(cls).items()):
-        if name.startswith("_") or not inspect.iscoroutinefunction(fn) or getattr(fn, "_org_checked", False):
-            continue
-        params = list(inspect.signature(fn).parameters)
-        if "org_id" not in params:
-            continue
-        idx = params.index("org_id")
+def instrument_org_methods(cls: type, names: Iterable[str] | None = None) -> None:
+    """Wrap the coroutine methods `cls` defines (or the ones in `names`) that take an `org_id` argument with :func:`ambient_org`."""
 
-        def make(fn: Callable = fn, idx: int = idx, site: str = f"{cls.__name__}.{name}") -> Callable:
-            optional = getattr(fn, "_org_optional", False)
-            unscoped = getattr(fn, "_system_unscoped", False)
+    def make(fn: Callable, name: str) -> Callable:
+        idx = list(inspect.signature(fn).parameters).index("org_id")
+        site = f"{cls.__name__}.{name}"
+        optional = getattr(fn, "_org_optional", False)
+        unscoped = getattr(fn, "_system_unscoped", False)
 
-            @functools.wraps(fn)
-            async def wrapper(*args: object, **kwargs: object) -> object:
-                explicit = kwargs["org_id"] if "org_id" in kwargs else (args[idx] if len(args) > idx else None)
-                if unscoped and not explicit:
-                    # An unscoped read is the system scope's alone: from a scope bound to an org (whose None would read the ambient org on
-                    # most methods, and every org's rows on this one) or from none, it is refused.
-                    ctx = _ctx.get()
-                    if explicit is None and ctx is not None and ctx.kind == "system":
-                        return await fn(*args, **kwargs)
-                    platform_events.emit("org_context.violated", kind="unscoped", site=site)
-                    if enforcing():
-                        raise MissingOrgContext(f"{site}: an unscoped read is allowed inside system(...) only")
-                    if log_once(f"org_context:unscoped:{site}"):
-                        _logger.warning("org_context_unscoped site=%s caller=%s", site, _caller(2))
+        @functools.wraps(fn)
+        async def wrapper(*args: object, **kwargs: object) -> object:
+            explicit = kwargs["org_id"] if "org_id" in kwargs else (args[idx] if len(args) > idx else None)
+            if unscoped and not explicit:
+                # An unscoped read is the system scope's alone: from a scope bound to an org (whose None would read the ambient org on
+                # most methods, and every org's rows on this one) or from none, it is refused.
+                ctx = _ctx.get()
+                if explicit is None and ctx is not None and ctx.kind == "system":
                     return await fn(*args, **kwargs)
-                if explicit or not optional:  # an optional filter of None or "" reads nothing of another org
-                    ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
+                platform_events.emit("org_context.violated", kind="unscoped", site=site)
+                if enforcing():
+                    raise MissingOrgContext(f"{site}: an unscoped read is allowed inside system(...) only")
+                if log_once(f"org_context:unscoped:{site}"):
+                    _logger.warning("org_context_unscoped site=%s caller=%s", site, _caller(2))
                 return await fn(*args, **kwargs)
+            if explicit or not optional:  # an optional filter of None or "" reads nothing of another org
+                ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
+            return await fn(*args, **kwargs)
 
-            wrapper._org_checked = True
-            return wrapper
+        return wrapper
 
-        setattr(cls, name, make())
+    wrap_coroutines(cls, make, mark="_org_checked", names=names, select=lambda _name, fn: "org_id" in inspect.signature(fn).parameters)

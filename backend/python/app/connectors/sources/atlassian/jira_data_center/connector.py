@@ -37,6 +37,7 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
 )
 from app.connectors.core.base.connector.failure_notices import (
+    ProductAccessLostError,
     ReconnectRequiredError,
     notify_init_failed,
     notify_reconnect,
@@ -61,6 +62,7 @@ from app.connectors.core.base.error.stream_errors import (
 )
 from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -112,7 +114,9 @@ from app.connectors.sources.atlassian.core.people import (
     WITHDRAW_CONFIRMATIONS,
     absent_accounts_due,
     atlassian_person,
+    holds_application_role,
     jira_user,
+    product_access_needs_confirming,
     ticket_people,
 )
 from app.connectors.sources.atlassian.core.read_outcome import (
@@ -120,6 +124,7 @@ from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
     is_inconclusive_status,
 )
+from app.connectors.sources.atlassian.jira.declaration import jira_declaration
 from app.connectors.sources.atlassian.jira.work_fields import (
     WORK_SYSTEM_FIELDS,
     WorkFieldIds,
@@ -166,7 +171,10 @@ from app.models.entities import (
     get_epoch_timestamp_in_ms,
 )
 from app.models.permission import EntityType, Permission
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
@@ -178,6 +186,7 @@ from app.sources.external.jira.jira import JiraDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.error_class import log_skipped_part
+from app.utils.logging_fields import log_event
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms
@@ -508,8 +517,14 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     _enforces_issue_security: bool = True
 
     user_link_steps = ("_link_users_and_groups",)
+    # What a read of the application roles sets: a confirming read is adopted only when it agrees.
+    _ROLE_READ_STATE = (
+        "_app_roles_mapping", "_app_roles_forbidden", "_app_roles_unread", "_app_roles_read",
+        "_projects_naming_unread_roles",
+    )
+
     _SYNC_STATE = (
-        "_kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
+        "_kept_unread_access", "kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
         "_dc_name_to_source_id", "_app_roles_forbidden", "_app_roles_unread", "_projects_naming_unread_roles",
         "_app_roles_mapping", "_licensed_keys", "_app_roles_read",
         "_unproven_handover_keys", "_groups_naming_unproven", "_projects_naming_unproven",
@@ -603,6 +618,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # a read that may pass on a later run (408, 429, 5xx, a transport error);
         # full_sync_coverage() then reports the read as incomplete.
         self._kept_unread_access: bool = False
+        # Set when a sync left stored access in place of what it could not read: an access limit then stays.
+        self.kept_unread_access: bool = False
         # Stored nodes this sync kept after a lasting refusal (403), as (entity, external id):
         # a user group or role; ("project_roles", key) or ("project_issues", key) for a project
         # whose role list or issue search was refused; ("projects", "") for every project when
@@ -637,6 +654,14 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Keys of the active members of the application roles' groups (Jira product access);
         # None when they could not all be read.
         self._licensed_keys: set[str] | None = None
+        # Set when this run's product access read was confirmed and drops more linked accounts than go at once.
+        self._product_access_mass_drop: bool = False
+        # Set when a first product access read left the connector's own account out and could not be confirmed: its
+        # stored links stay, and no new one is made for it on that uncertain read.
+        self._own_access_unconfirmed: bool = False
+        # Linked accounts before this run's product access withdrawal, and how many it took out (for its log line).
+        self._linked_before: int = 0
+        self._withdrawn_count: int = 0
         # Hierarchy link field ids: None = before init, "" = not found, else customfield id
         self._epic_link_field_id: str | None = None
         self._parent_link_field_id: str | None = None
@@ -869,10 +894,18 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if issue_ids is None:
             return
         unclosed = await close_kept_issues(self.data_entities_processor, stored, close & issue_ids, self.logger)
-        self.data_entities_processor.note_kept_records(self.connector_id, [
-            record.id for record in stored
+        kept = [
+            record for record in stored
             if record.external_record_id not in unclosed and record.parent_external_record_id not in unclosed
-        ])
+        ]
+        closed = (close & issue_ids) - unclosed
+        # What is filed under a closed issue reads through it, so nobody reads it either.
+        for under_closed in (False, True):
+            self.data_entities_processor.note_kept_records(
+                self.connector_id,
+                [record.id for record in kept if (record.parent_external_record_id in closed) is under_closed],
+                access_read=under_closed,
+            )
 
     def _project_access_may_be_partial(self, project_key: str) -> bool:
         """Whether this project's access list may be partial: the user list was not read in
@@ -1126,7 +1159,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         """Whether ``error`` ended the run because Jira no longer accepts the sign-in, after telling its owner."""
         if not isinstance(error, ReconnectRequiredError):
             return False
-        if not await switched_off_after_rejection(self, error):
+        # The token still works: counting it as rejected could switch the connector off.
+        if isinstance(error, ProductAccessLostError) or not await switched_off_after_rejection(self, error):
             await notify_reconnect(self, str(error))
         return True
 
@@ -1198,6 +1232,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             # Fetch and sync users
             self._kept_unread_access = False
+            self.kept_unread_access = False
             self._kept_after_refusal = []
             self._role_ids = {}  # no role list read this sync: a comment restricted to a role grants nobody
             self._principals_stored = {}
@@ -1218,9 +1253,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     await self._link_app_users(jira_users, links)
                     self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
                 await self._withdraw_unlisted_app_users(jira_users)
-            await self.register_authenticated_source_user(
-                own_email, own_key, listing=self._user_listing,
-            )
+            await self._stop_if_account_unlicensed()
+            await self._tell_mass_withdrawal()
+            if not self._own_access_unconfirmed:
+                # Otherwise a read that left the account out, unconfirmed, would make a link it may not have.
+                await self.register_authenticated_source_user(
+                    own_email, own_key, listing=self._user_listing,
+                )
 
             # Fetch and sync user groups (returns mapping for role resolution). Saving a
             # group replaces its members, so on an unfinished user read a group whose
@@ -1758,6 +1797,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         with self._keep_sync_state(*self._SYNC_STATE):
             self._kept_unread_access = False
             self._kept_after_refusal = []
+            # As a full sync does: product access confirms, and stops on, the connector's own account by its key.
+            await self._read_own_account()
             await self._read_server_version()
             jira_users = await self._eligible_users(await self._fetch_users())
             jira_users, links = await self._without_unproven_handovers(jira_users)
@@ -1765,6 +1806,14 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             await self._note_newly_listed(jira_users)
             if jira_users:
                 await self._link_app_users(jira_users, links)
+            try:
+                await self._stop_if_account_unlicensed()
+            except ProductAccessLostError as e:
+                # No run_sync handler tells the owner here: the pass's caller only logs.
+                await self._notify_if_signed_out(e)
+                raise
+            # Here too: the next full sync reads the stored accounts this pass already took out.
+            await self._tell_mass_withdrawal()
             await self._sync_user_groups(jira_users)
 
     async def _fetch_users(self) -> list[AppUser]:
@@ -2406,11 +2455,17 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         but the connector's own account, which uses Jira.
         """
         self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
+        self._product_access_mass_drop = False
+        self._own_access_unconfirmed = False
+        self._withdrawn_count, self._linked_before = 0, len(self._stored_app_users)
         # On a version whose REST API was not checked, product access is not taken from it.
-        self._licensed_keys = await self._read_licensed_keys() if self._dc_profile.supported else None
+        licensed = await self._read_licensed_keys() if self._dc_profile.supported else None
+        self._licensed_keys = await self._confirmed_licensed_keys(licensed) if licensed is not None else None
         eligible = self._licensed_keys
         if eligible is None:
-            eligible = {u.source_user_id for u in self._stored_app_users} | {self._own_key}
+            eligible = {u.source_user_id for u in self._stored_app_users}
+            if not self._own_access_unconfirmed:
+                eligible.add(self._own_key)
             self.logger.warning("Jira product access could not be read: linking no new Jira user this sync")
         kept = [u for u in jira_users if u.source_user_id in eligible]
         if len(kept) < len(jira_users):
@@ -2418,6 +2473,99 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         jira_users = kept
         await self._withdraw_ineligible_app_users(jira_users)
         return jira_users
+
+    async def _confirmed_licensed_keys(self, licensed: set[str]) -> set[str] | None:
+        """``licensed``, or None (unread) when it would take the connector's own account out, or many linked accounts at
+        once, and this sync cannot confirm it: ``/myself?expand=applicationRoles`` must agree on the connector's own
+        account, and a second read of the roles and their groups must give the same set. Acted on at once when both
+        agree, since waiting would keep access Jira took away."""
+        linked = {u.source_user_id for u in self._stored_app_users if u.source_user_id}
+        me = self._own_key
+        if not product_access_needs_confirming(licensed, linked, me):
+            return licensed
+        self._product_access_mass_drop = me in licensed if me else False
+        holds_role = await self._own_application_roles() if me else None
+        again: set[str] | None = None
+        first_read = {name: getattr(self, name) for name in self._ROLE_READ_STATE}
+        if holds_role is not None and holds_role == (me in licensed):
+            self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
+            again = await self._read_licensed_keys()
+        if again == licensed:
+            return licensed
+        # A confirming read that failed or disagreed decides nothing, project grants included: the first read stands.
+        for name, value in first_read.items():
+            setattr(self, name, value)
+        self._own_access_unconfirmed = bool(me) and me not in licensed
+        self._product_access_mass_drop = False
+        self._kept_unread_access = True
+        log_event(
+            self.logger, "jira.product_access.read_disagrees", level=logging.WARNING,
+            connector_id=self.connector_id, linked_count=len(linked), withdrawn_count=len(linked - licensed),
+            licensed_count=len(licensed), second_read_count=None if again is None else len(again),
+            own_account_role_read=holds_role is not None,
+        )
+        return None
+
+    async def _own_application_roles(self) -> bool | None:
+        """Whether Jira shows the connector's own account holding an application role; None when it does not say."""
+        try:
+            response = await (await self._get_fresh_datasource()).get_current_user_v2(expand="applicationRoles")
+            if not response or response.status != HttpStatusCode.OK.value:
+                return None
+            data = self._safe_json_parse(response, "GET /rest/api/2/myself?expand=applicationRoles")
+            if not isinstance(data, dict) or (data.get("accountId") or data.get("key") or data.get("name")) != self._own_key:
+                return None
+            return holds_application_role(data)
+        except Exception as e:
+            log_skipped_part(self.logger, e, "Could not read the Jira account's product access")
+            return None
+
+    def _own_account_unlicensed(self) -> bool:
+        return bool(self._own_key) and self._licensed_keys is not None and self._own_key not in self._licensed_keys
+
+    async def _stop_if_account_unlicensed(self) -> None:
+        """Raise once Jira says, confirmed, that the connector's own account has no product access. Every later read
+        would answer as for an anonymous visitor (no issue, no grant), and a removal pass would take that for content
+        gone, so nothing after this runs. Access was already withdrawn by then, and the authenticator's link goes
+        first; records stay."""
+        if not self._own_account_unlicensed():
+            return
+        try:
+            await self.data_entities_processor.unlink_authenticator(self.connector_id)
+        except Exception as e:
+            # The error below still tells the owner; the next pass unlinks again.
+            error_class.log_failure(
+                self.logger, "jira.product_access.authenticator_unlink_failed", e, connector_id=self.connector_id)
+        log_event(
+            self.logger, "jira.product_access.connector_account_unlicensed", level=logging.WARNING,
+            connector_id=self.connector_id, linked_count=self._linked_before, withdrawn_count=self._withdrawn_count,
+            licensed_count=len(self._licensed_keys or ()),
+        )
+        raise ProductAccessLostError(
+            "Jira says the account this connector signs in as no longer has Jira product access, so it cannot read "
+            "issues. Syncing stopped there, and nothing it could not read was removed. Give the account Jira access, "
+            "or reconnect the connector with an account that has it."
+        )
+
+    async def _tell_mass_withdrawal(self) -> None:
+        """One warning when a confirmed product access read took many linked accounts out at once."""
+        if not self._product_access_mass_drop or not self._withdrawn_count:
+            return
+        log_event(
+            self.logger, "jira.product_access.mass_withdrawal", level=logging.WARNING,
+            connector_id=self.connector_id, linked_count=self._linked_before, withdrawn_count=self._withdrawn_count,
+            licensed_count=len(self._licensed_keys or ()),
+        )
+        await self.notify(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=self._notification_title("removed users without Jira access"),
+            message=(
+                f"{self._withdrawn_count} of {self._linked_before} linked Jira users no longer have Jira product "
+                "access, so they lost access to Jira in PipesHub. Jira was read twice and agreed. If this is not "
+                "expected, check the application access settings in Jira."
+            ),
+        )
 
     async def _read_licensed_keys(self) -> set[str] | None:
         if not self._app_roles_read:
@@ -2571,7 +2719,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         ]
         if gone:
             # Its own grants go with it, as for an account the user list no longer shows.
-            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
+            # Counted only when written: a skipped write (the permission write gate) withdrew nobody.
+            if not await self.data_entities_processor.withdraw_app_user_access(
+                    self.connector_id, gone, drop_grants=True):
+                return
+            self._withdrawn_count = len(gone)
             # No longer linked: a user list cut short must not count them as linked accounts it did not show.
             self._stored_app_users = [u for u in self._stored_app_users if u not in gone]
 
@@ -2812,6 +2964,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._parent_levels = {}
         self._sprints_seen.clear()
 
+        self.progress.set_units("project", 0, len(projects))
         for project, _ in projects:
             try:
                 project_stats = await self._sync_project_issues(
@@ -2830,6 +2983,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
                 continue
             finally:
+                self.progress.advance_units("project")
                 self._retry_given_up = False
             await self._sync_project_work_periods(project)
 
@@ -3623,6 +3777,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 if isinstance(item[0], CommentRecord) and item[0].parent_external_record_id in issues:
                     item[0].parent_node_id = issues[item[0].parent_external_record_id].id
                 if await self._keeps_stored_grants(item[0]):
+                    self.kept_unread_access = True
                     # Here to keep its grants: no reindex unless the save sees a new revision.
                     await self.data_entities_processor.on_record_content_update(item[0], content_changed=False)
                 else:
@@ -3818,17 +3973,28 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
                 return
             fields_list = self._safe_json_parse(response, "work field discovery")
-            if isinstance(fields_list, list):
-                self._note_work_field_ids(fields_list)
+            if isinstance(fields_list, list) and self._note_work_field_ids(fields_list):
+                # Sync and reindex both read the ids here, and a reindex can rewrite points from them: the stored
+                # declaration must name the same fields.
+                await self.publish_declaration()
         except Exception as e:
             self.logger.warning("Could not read the Jira field list; sprints and story points use the last ids read: %s", e)
 
-    def _note_work_field_ids(self, fields_list: list[Any]) -> None:
-        self._work_field_ids = work_field_ids(fields_list)
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return jira_declaration(self._work_field_ids)
+
+    def _note_work_field_ids(self, fields_list: list[Any]) -> bool:
+        """Keep the ids this field list names; False, keeping the last ids read, when it is malformed."""
+        ids = work_field_ids(fields_list)
+        if ids is None:
+            self.logger.warning("Jira field list malformed; sprints and story points use the last ids read")
+            return False
+        self._work_field_ids = ids
         self.logger.debug(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )
+        return True
 
     def _get_issue_search_fields(self) -> list[str]:
         fields = list(ISSUE_SEARCH_FIELDS)
@@ -4883,12 +5049,15 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     external_record_id=issue_id
                 )
 
-                if stored_only and (existing_record is None or existing_record.is_placeholder):
+                # One that went to the trash with its project is not stored: read again now that the project is back, it
+                # is written as new, with the grants read here. An access pass leaves it, as no filter applies there.
+                is_new = existing_record is None or in_connector_trash(existing_record)
+
+                if stored_only and (is_new or existing_record.is_placeholder):
                     skipped_unchanged_count += 1
                     continue
 
                 record_id = existing_record.id if existing_record else str(uuid4())
-                is_new = existing_record is None
                 # Stub created by _handle_parent_record when a child arrived before this
                 # ancestor was in scope — promote it like a new record so revision/content
                 # replace the placeholder breadcrumb.

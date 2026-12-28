@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
 async def _reference_current(tx, org: str, app_ids: list[str]) -> set[str]:
-    """``drainer.current_apps`` as it was read before, one statement per question: the reference the single statement must agree with."""
+    """``drainer.current_apps`` one statement per question: the reference the single statement must agree with. A row the drain cannot read waits under its connector as any row does."""
     states = {r["id"]: r["cross_app"] for r in await tx.fetch("""SELECT k.id, s.mode, s.cross_app FROM kg.projection_state s
         JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])""", org, sorted(set(app_ids)))
         if r["mode"] in ("shadow", "enforce")}
@@ -26,8 +26,6 @@ async def _reference_current(tx, org: str, app_ids: list[str]) -> set[str]:
         WHERE q.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[]) AND q.kind = 'app' AND q.fenced""", org, sorted(states))}
     states = {a: x for a, x in states.items() if a not in hidden}
     if not states:
-        return set()
-    if await tx.fetchval(r"SELECT EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258))", org):
         return set()
     pending = [r["app_id"] for r in await tx.fetch("SELECT DISTINCT app_id FROM kg.graph_changes WHERE org_id = $1", org)]
     if "" in pending:
@@ -109,10 +107,21 @@ async def test_one_statement_answers_what_the_separate_reads_answered(pg_db, mon
         assert serving == {"app1", "app2"}
 
 
+async def test_kg_does_not_serve_a_connector_limited_to_its_creator_with_an_app_level_model_stored(pg_db) -> None:
+    """Its stamps may have been compiled when that model opened every record; the live walk, which ignores it, answers instead."""
+    org = await _two_connectors(pg_db)
+    for fields in ('{"permissionModel": "APP_LEVEL", "accessLimit": "CREATOR"}', '{"permissionModel": "RECORD_LEVEL", "accessLimit": "CREATOR"}'):
+        await _admin(f"UPDATE graph.nodes SET doc = (doc::jsonb || '{fields}')::json WHERE org_id = $1 AND coll = 'apps' AND id = 'app1'", org)
+        await _admin("DELETE FROM kg.graph_changes WHERE org_id = $1", org)      # the change itself hides the connector until it is drained
+        with ctx(org):
+            serving = await pg_db.run(lambda tx: drainer.serving_apps(tx, org, ["app1", "app2"]))
+        assert serving == ({"app2"} if "APP_LEVEL" in fields else {"app1", "app2"}), fields
+
+
 @pytest.mark.parametrize("app", ["", "app1"])
 async def test_a_long_log_is_not_read_row_by_row(pg_db, app) -> None:
     """Behind a large import the log holds millions of rows, and every page of the Knowledge Hub asks whether kg serves its connectors: the connectors the log waits on are
-    found by index, and while a change of the whole org waits, nothing reads the rows themselves."""
+    found by index, and nothing reads the rows themselves."""
     org = await _two_connectors(pg_db)
     await _admin("INSERT INTO kg.graph_changes (org_id, app_id, ends) SELECT $1, v.app, ARRAY['3:x' || i] FROM generate_series(1, 20000) i, (VALUES ('app1'), ('app2')) v(app)", org)
     if not app:
@@ -124,8 +133,7 @@ async def test_a_long_log_is_not_read_row_by_row(pg_db, app) -> None:
         plan = await pg_db.run(explain)
         assert await pg_db.run(lambda tx: drainer.current_apps(tx, org, ["app1", "app2"])) == set()
     reads = [(n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) * n["Actual Loops"] for n in plan_gate.scans(plan, "graph_changes")]
-    whole = [r for r in reads if r > 10]
-    assert reads and len(whole) == (1 if app else 0), reads      # one read of every row, for the unreadable ones, only when no change of the whole org waits
+    assert reads and max(reads) <= 10, reads
 
 
 async def test_whether_kg_serves_the_connectors_is_one_statement(pg_db, monkeypatch) -> None:

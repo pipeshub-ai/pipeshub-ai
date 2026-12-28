@@ -84,13 +84,28 @@ an earlier install may have left. A test pins this list to Chart.yaml. */ -}}
 {{- $found = append $found (dict "name" $sts.metadata.name "role" $role) -}}
 {{- end -}}
 {{- end -}}
-{{- include "pipeshub-ai.renameCheck.fail" (dict "olds" (include "pipeshub-ai.renameCheck.olds" (dict "found" $found "fullname" (include "pipeshub-ai.fullname" .))) "fullname" (include "pipeshub-ai.fullname" .) "release" .Release.Name) -}}
+{{- $fullname := include "pipeshub-ai.fullname" . -}}
+{{- include "pipeshub-ai.renameCheck.fail" (dict "olds" (include "pipeshub-ai.renameCheck.olds" (dict "found" $found "fullname" $fullname)) "app" (include "pipeshub-ai.renameCheck.appOld" (dict "found" $found "fullname" $fullname)) "fullname" $fullname "release" .Release.Name) -}}
 {{- end -}}
 {{- end -}}
 
-{{/* Fails when .olds (comma-separated installed fullnames) is not empty. */}}
+{{/* The fullname the running app Deployment or its volume claim carries, when it differs from .fullname; else "". */}}
+{{- define "pipeshub-ai.renameCheck.appOld" -}}
+{{- $old := "" -}}
+{{- range .found -}}
+{{- if and (eq .role "app") (ne .name $.fullname) (not $old) -}}{{- $old = .name -}}{{- end -}}
+{{- end -}}
+{{- $old -}}
+{{- end -}}
+
+{{/*
+Fails when .olds (comma-separated installed fullnames) is not empty. .app is the app's old fullname, if it changed:
+.olds can list several prefixes and the store ones do not name the app's Secret, so only .app is used to name it.
+*/}}
 {{- define "pipeshub-ai.renameCheck.fail" -}}
 {{- if .olds -}}
-{{- fail (printf "release %q is installed with the resource name prefix %q, but this render would use %q (fullnameOverride, nameOverride or the chart name changed). Renaming makes Helm create empty StatefulSets and PVCs under the new names and delete the old ones, so the stores' data would be orphaned. Nothing was changed. To keep the data, set fullnameOverride (and nameOverride) back so the prefix is %q. To rename on purpose after you have migrated or backed up the data, set allowRename=true for that one upgrade." .release .olds .fullname .olds) -}}
+{{- $from := "the Secret the running app Deployment reads SECRET_KEY from" -}}
+{{- if .app -}}{{- $from = printf "%s (Secret %s-secrets when the chart wrote it)" $from .app -}}{{- end -}}
+{{- fail (printf "release %q is installed with the resource name prefix %q, but this render would use %q (fullnameOverride, nameOverride or the chart name changed). Renaming makes Helm create empty StatefulSets and PVCs under the new names and delete the old ones, so the stores' data would be orphaned. Nothing was changed. To keep the data, set fullnameOverride (and nameOverride) back so the prefix is %q. To rename on purpose after you have migrated or backed up the data, set allowRename=true for that one upgrade, and first copy secretKey from %s to pass it: the rename deletes or replaces the chart's Secret, and without the key the stored credentials cannot be read." .release .olds .fullname .olds $from) -}}
 {{- end -}}
 {{- end -}}

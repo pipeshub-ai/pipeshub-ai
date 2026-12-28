@@ -164,6 +164,19 @@ export const APPROVAL_NOT_APPROVABLE_FEATURE = 'approval_not_approvable';
 export const AGENT_READS_FEATURE = 'agent_reads';
 
 /**
+ * `x.pipeshub.citations.recorded` right before an answer, listing all that reached it (`withAllNamed`). Without it the
+ * worker sends none, and an answer that ran code can't say that it names all it was made from.
+ */
+export const ANSWER_SOURCES_FEATURE = 'answer_sources';
+
+/**
+ * `unnamedReads` on a label a worker sends: a child admission's `inheritedLabel` and `skillLabels` of
+ * `x.pipeshub.citations.recorded`. Without it the worker sends neither label, as without `child_labels` and
+ * `skill_labels`.
+ */
+export const LABEL_UNNAMED_READS_FEATURE = 'label_unnamed_reads';
+
+/**
  * MEM-V2 V1.5: `context.noted`, a resolved note journaled as its key, references and hash. Never in
  * `NODE_CAPABILITIES`: a claim names it only while every live worker can fold it (`ExecutionService.resolvedNotesSafe`).
  */
@@ -180,6 +193,27 @@ export const LIVE_FRAMES_FEATURE = 'live_frames';
  * Without it the worker leaves the notice out (this Node's schema would refuse the code); the model still gets the note.
  */
 export const MEMORY_UNAVAILABLE_NOTICE_FEATURE = 'memory_unavailable_notice';
+
+/**
+ * Memory v2 B1: `POST …/internal/runs/{runId}/memories/packet`, the pre-run memory packet's gate. Never in
+ * `NODE_CAPABILITIES`: only a Node whose deployment turned the packet on (`HARNESS_MEMORY_PACKET`) binds the service and
+ * names it (`nodeCapabilitiesOf`), and a worker pushes no packet under any other.
+ */
+export const MEMORY_PACKET_FEATURE = 'memory_packet';
+
+/**
+ * Named beside `MEMORY_PACKET_FEATURE` only while `HARNESS_MEMORY_PACKET_ANSWERS` is on: the gate then also serves
+ * `recall_memories` the person's answers that drew on nothing, so the worker's tool searches both speakers. Without it
+ * the worker searches the person's words only, and no answer the gate would refuse takes a candidate's place.
+ */
+export const MEMORY_PACKET_ANSWERS_FEATURE = 'memory_packet_answers';
+
+/**
+ * Memory v2 F: the worker keeps no directive from quoted or pasted text and shows the after-turn pass only what the
+ * person typed. Named only while the deployment turned it on (`HARNESS_MEMORY_STANDING`), with Node's settlement
+ * holding every directive a run proposes for its person.
+ */
+export const MEMORY_STANDING_FEATURE = 'memory_standing';
 
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
@@ -219,6 +253,8 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     CAPABILITY_ANNOUNCEMENTS_FEATURE,
     APPROVAL_NOT_APPROVABLE_FEATURE,
     AGENT_READS_FEATURE,
+    LABEL_UNNAMED_READS_FEATURE,
+    ANSWER_SOURCES_FEATURE,
     MEMORY_UNAVAILABLE_NOTICE_FEATURE,
   ],
 });

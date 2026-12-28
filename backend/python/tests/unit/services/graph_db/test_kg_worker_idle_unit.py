@@ -9,9 +9,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.services.graph_db.postgres import connector_stats
+from app.services.graph_db.postgres import connector_stats, record_status
 from app.services.graph_db.postgres.kg import (
     bootstrap,
+    catchup,
     counts,
     depth,
     gone,
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 ORG = "o"
+GONE_RUN = gone.run  # the real pass; the rig fakes it
 
 
 class _NoUow:
@@ -79,7 +81,7 @@ class Rig:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.listeners: list[_Listener] = []
         self.org_lists = 0
-        self.calls: dict[str, list[float]] = {"depth": [], "bootstrap": [], "verify": []}
+        self.calls: dict[str, list[float]] = {"depth": [], "bootstrap": [], "verify": [], "restamp": [], "catchup": []}
         monkeypatch.setattr(worker_mod, "PgListener", lambda *a, **k: _Listener(self.listeners, *a, **k))
         loop = asyncio.get_running_loop()
         monkeypatch.setattr(time, "monotonic", lambda: loop.time())     # the due times follow the virtual clock, not a busy runner's
@@ -92,13 +94,15 @@ class Rig:
                 self.calls[name].append(loop.time())
                 return 0
             return call
-        for mod, name in ((net, "demote_pending"), (restamp, "run_jobs"), (counts, "run"), (gone, "run"), (connector_stats, "run"), (legacy, "publish"),
-                          (worker_mod, "drain_or_retry")):
+        for mod, name in ((net, "demote_pending"), (counts, "run"), (gone, "run"), (connector_stats, "run"), (record_status, "run"),
+                          (legacy, "publish"), (worker_mod, "drain_or_retry")):
             monkeypatch.setattr(mod, name, nothing)
         monkeypatch.setattr(worker_mod, "lag", AsyncMock(return_value=0))
         monkeypatch.setattr(depth, "run_due", recorder("depth"))
         monkeypatch.setattr(bootstrap, "bring_to_enforce", recorder("bootstrap"))
         monkeypatch.setattr(net, "verify_due", recorder("verify"))
+        monkeypatch.setattr(restamp, "run_jobs", recorder("restamp"))
+        monkeypatch.setattr(catchup, "run", recorder("catchup"))
         monkeypatch.setattr(gone, "_fast", set())
 
         async def orgs() -> list[str]:
@@ -125,8 +129,8 @@ async def test_an_idle_worker_with_its_listeners_up_looks_about_once_a_minute(ri
     rig.worker.start()
     await asyncio.sleep(60)
     assert rig.worker.passes <= 2, rig.worker.passes                     # was one pass every poll (5 s) plus the recheck: about 11
-    assert rig.org_lists <= 10, rig.org_lists                            # was about 58: every pass of the four loops listed the orgs (the probe names one org)
-    for name in ("depth", "bootstrap", "verify"):
+    assert rig.org_lists <= 14, rig.org_lists                            # was about 58: every pass of the loops listed the orgs (the probe names one org)
+    for name in ("depth", "bootstrap", "verify", "restamp", "catchup"):
         assert len(rig.calls[name]) <= 2, (name, rig.since_start(name))
 
 
@@ -183,6 +187,15 @@ async def test_a_notification_starts_a_pass_within_the_recheck(rig: Rig) -> None
     rig.listeners[0].on_notify("")
     await asyncio.sleep(RECHECK_S)
     assert rig.worker.passes == before + 1
+
+
+async def test_a_restamp_job_announced_to_a_resting_worker_is_taken_at_once(rig: Rig) -> None:
+    rig.worker.start()
+    await asyncio.sleep(20)
+    seen = len(rig.calls["restamp"])
+    rig.listeners[1].on_notify("")                                       # what the job hides stays hidden until it is done
+    await asyncio.sleep(0.01)
+    assert len(rig.calls["restamp"]) == seen + 1, rig.since_start("restamp")
 
 
 async def test_a_notification_wakes_the_bootstrap_and_depth_loops_within_the_poll(rig: Rig) -> None:
@@ -334,3 +347,28 @@ async def test_a_notification_during_the_org_listing_has_the_next_call_read_agai
     await w._orgs()
     await w._orgs()
     assert provider.get_all_orgs.await_count == 2
+
+
+async def test_a_sweep_the_org_lock_holds_back_waits_for_the_poll_not_the_recheck(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sweep after a purge runs every pass only while its pages run: one whose org another unit holds cannot run, so the worker
+    tries again at the poll, not every recheck, and it does not rest past the poll either."""
+    monkeypatch.setattr(gone, "run", GONE_RUN)
+    monkeypatch.setattr(gone, "purge_apps", AsyncMock(return_value=0))
+    held = AsyncMock(return_value=None)                                  # another unit holds the org
+    monkeypatch.setattr(gone, "sweep", held)
+    gone._fast.add(ORG)
+    rig.worker.start()
+    await asyncio.sleep(60)
+    assert rig.worker.passes <= 60 / rig.worker._poll + 2, rig.worker.passes   # was a pass every recheck (about 200)
+    assert held.await_count >= 60 / rig.worker._poll - 2, held.await_count     # and it keeps trying at the poll
+    assert ORG in gone._fast                                             # the sweep is still owed
+
+
+async def test_a_notification_ends_the_verifiers_rest(rig: Rig) -> None:
+    """A connector enforced while the periodic verify rests is found within its floor, not at the end of the long rest."""
+    rig.worker.start()
+    await asyncio.sleep(20)                                              # resting: the listeners are trusted
+    seen = len(rig.calls["verify"])
+    rig.listeners[0].on_notify("")
+    await asyncio.sleep(net.verify_rest(0.0) + 0.01)
+    assert len(rig.calls["verify"]) == seen + 1, rig.since_start("verify")

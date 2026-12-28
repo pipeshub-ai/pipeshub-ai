@@ -85,6 +85,12 @@
         "recordIds": [
           "rec-refund"
         ],
+        "complete": true,
+        "callsCounted": true,
+        "memories": false
+      },
+      "sourcesGiven": {
+        "recordIds": [],
         "complete": true
       },
       "_id": "oid-8",

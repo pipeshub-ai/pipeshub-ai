@@ -41,6 +41,8 @@ if TYPE_CHECKING:
     from harness_core.contracts.generated.run_spec import RunSpec
 
 PIPESHUB = "x.pipeshub"
+#: How Node's ``withheldWorkspaceId`` marks the workspace of a run whose history leaves answers out.
+_WITHHELD = ":fork:withheld-"
 # A claim whose pin this worker cannot read is refused: it never runs on what the documents say now instead.
 RESOLVED_CONFIG_INVALID = "resolved_config_invalid"
 TURN_DATES_INVALID = "turn_dates_invalid"
@@ -226,6 +228,8 @@ class RunContext(_Frozen):
     caller_email: str | None = None
     caller_display_name: str | None = None
     sub_agent: SubAgentRef | None = None
+    # Another run started this one (``runKind: child``): it works for its parent's run, never as its own.
+    child: bool = False
     max_children: int = 0
     audience: AudienceRef | None = None
     # A chat others read when the run was admitted (``x.pipeshub.history``): earlier turns reach the model as their
@@ -234,6 +238,9 @@ class RunContext(_Frozen):
     # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly
     # ``previous_conversations`` as Node shaped them, and nothing else of the session's journal.
     history_pinned: bool = False
+    # Set while the pinned history leaves out answers the actor can't open now: the files of the turns left out hold them
+    # too, so the run, and its children, work in the workspace of their own that Node pinned (`withheldWorkspaceId`).
+    withheld_workspace_id: str | None = None
     memory: MemoryPinRef | None = None
     # The claim's attempt (sandboxes are labelled with it so the sweeper reaps what a dead attempt left).
     attempt_id: str | None = None
@@ -310,6 +317,8 @@ class RunContext(_Frozen):
         A run whose host pinned its history (a group chat turn) works in its asker's own one, the owner's too. When
         the chat's owner changes, Node retires the session's until its tree's manifests, heads and write leases are
         deleted (the sealed objects and the session's key stay), and refuses it meanwhile. Node's ``principalWorkspaceId`` names the same."""
+        if self.withheld_workspace_id is not None:
+            return self.withheld_workspace_id
         collaborator = self.audience is not None and self.audience.session_role == "collaborator"
         return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator or self.history_pinned)
 
@@ -342,6 +351,14 @@ class RunContext(_Frozen):
         runs out (WP56-WEB-4); any other loop run is one answer and keeps an answer's
         count (WP-56)."""
         return "run" if self.deep or self.sub_agent is not None or self.unattended else "answer"
+
+    def invocation(self, *, assistant: bool) -> Literal["assistant", "saved_agent", "sub_agent"]:
+        """Who drives the run (``AgentContext.invocation``), as the classic chat path sets it: the built-in assistant
+        (``assistant``: a chat turn, or an agent run as the placeholder agent) or a saved agent. A child run or a
+        sub-agent works for its parent's run, so it is a ``sub_agent`` whatever it runs as."""
+        if self.child or self.sub_agent is not None:
+            return "sub_agent"
+        return "assistant" if assistant else "saved_agent"
 
     @property
     def loop_mode(self) -> str:
@@ -455,6 +472,7 @@ class RunContext(_Frozen):
             ),
             history_answers_only=ext.history is not None and not _pins_history(ext),
             history_pinned=_pins_history(ext),
+            withheld_workspace_id=_withheld_workspace_id(ext),
             caller_email=snapshot.caller.email if snapshot is not None and snapshot.caller else None,
             caller_display_name=(
                 snapshot.caller.display_name if snapshot is not None and snapshot.caller else None
@@ -479,6 +497,7 @@ class RunContext(_Frozen):
                 if ext.sub_agent is not None
                 else None
             ),
+            child=spec.run_kind == "child",
             max_children=spec.budgets.max_children,
             audience=(
                 AudienceRef(
@@ -500,6 +519,15 @@ class RunContext(_Frozen):
                 else None
             ),
         )
+
+
+def _withheld_workspace_id(ext: PipeshubRunSpecExtension) -> str | None:
+    """The pinned workspace of a run whose history leaves answers out, or of its child; None for any other run."""
+    pinned = ext.workspace
+    if pinned is None:
+        return None
+    named = (pinned.workspace_id, pinned.fork_of.workspace_id)
+    return pinned.workspace_id if any(_WITHHELD in name for name in named) else None
 
 
 def _pins_history(ext: PipeshubRunSpecExtension) -> bool:

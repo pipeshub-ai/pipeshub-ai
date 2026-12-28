@@ -16,6 +16,7 @@ from typing import Any
 
 from app.config import file_types
 from app.config.constants.arangodb import Connectors, MimeTypes, PermissionModel, ProgressStatus
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_builder import (
     CommonFields,
     ConnectorBuilder,
@@ -93,6 +94,11 @@ class LocalRepoConnector(FolderConnector):
         began = time.monotonic()
         try:
             await super().run_sync()
+            # In snapshot mode the files read are the lease's: a commit can land between the pin and the lease.
+            empty = self._lease["g"] == 0 if self._lease is not None else (
+                self._pinned is not None and self._pinned[0].name == store.EMPTY_GENERATION)
+            if empty:
+                self.last_sync_summary = {ConnectorStateKeys.NOTHING_SENT_YET: True}
             if self._reads_snapshots():
                 await asyncio.to_thread(self._repo().note_sync_cost, time.monotonic() - began)
         finally:
@@ -113,8 +119,8 @@ class LocalRepoConnector(FolderConnector):
     async def _take_lease(self) -> None:
         """Read the current generation and take a lease on it in one transaction; a timer renews it while the sync reads."""
         repo = self._repo()
-        seconds = await asyncio.to_thread(repo.lease_seconds)
         try:
+            seconds = await asyncio.to_thread(repo.lease_seconds)
             lease_id, g = await asyncio.to_thread(repo.pin_lease, seconds, f"sync:{self.connector_id}")
         except FileNotFoundError as exc:
             raise scan.PathRefused(REPOSITORY_REMOVED) from exc
@@ -164,11 +170,14 @@ class LocalRepoConnector(FolderConnector):
             return super()._list_entries(sync_filters, skipped)
         repo, g = self._repo(), lease["g"]
 
-        self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
-        self._resend_done = set()  # the requests whose file was read and decided this run
-        rows = repo.snapshot_entries(g)
-        entries = [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
-                   if _ext_allowed(e.rel, sync_filters)]
+        try:
+            self._resend = {scan.safe_name(p): p for p in repo.resend_paths()}
+            self._resend_done = set()  # the requests whose file was read and decided this run
+            rows = repo.snapshot_entries(g)
+            entries = [e for e in snapshot_walk.entries(rows, lambda folder: self._read_ignore_file(repo, g, folder), self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES)
+                       if _ext_allowed(e.rel, sync_filters)]
+        except FileNotFoundError as exc:  # removed while it was listed: the one refusal, not the store's path
+            raise scan.WalkFailed(f"{REPOSITORY_REMOVED}; nothing was deleted") from exc
         self._resend_done |= set(self._resend) - {e.rel for e in entries}  # a request for a file that is no longer listed has nothing to be sent again: forgotten
         return entries
 
@@ -361,7 +370,11 @@ class LocalRepoConnector(FolderConnector):
         self._resend = {rel: p for rel, p in (sent or {}).items() if rel not in done}
         # What `status` shows: the files left out altogether, by reason.
         repo = store.Repo(self.data_entities_processor.org_id, self.created_by, self._repo_key)
-        excluded = {rel: why for rel, why in {**repo.meta().get("excludedFiles", {}), **self._excluded}.items() if walked is None or rel in walked}
+        try:
+            stored = repo.meta()
+        except FileNotFoundError:
+            return  # removed during the sync: there is no status to keep
+        excluded = {rel: why for rel, why in {**stored.get("excludedFiles", {}), **self._excluded}.items() if walked is None or rel in walked}
         # a file that has a record now is no longer excluded
         excluded = {rel: why for rel, why in excluded.items() if rel not in live}
         await asyncio.to_thread(repo.update_meta, excludedFiles=excluded)  # not save_meta: a repository removed during the sync stays removed

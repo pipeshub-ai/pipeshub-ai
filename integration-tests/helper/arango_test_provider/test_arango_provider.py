@@ -152,12 +152,16 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         return len(result) if result else 0
 
     async def fetch_record_group_names(
-        self, connector_id: str, group_type: str | None = None
+        self, connector_id: str, group_type: str | None = None, *, live_only: bool = False,
     ) -> List[str]:
         """Names of a connector's RecordGroups, optionally of one type.
 
         See the Neo4j provider for why a test wants group names rather than a
         substring search over record names.
+
+        With ``live_only=True`` a group is left out once the source no longer has it: one a full
+        sync unlinked from the App, or one kept only for its records in the trash
+        (``isDeletedAtSource``) until the purge.
         """
         if not self.http_client:
             raise RuntimeError("Provider not connected")
@@ -166,6 +170,15 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         if group_type:
             type_filter = "FILTER g.groupType == @gtype"
             bind["gtype"] = group_type
+        if live_only:
+            type_filter += f"""
+                FILTER g.isDeletedAtSource != true
+                FILTER LENGTH(
+                    FOR v IN OUTBOUND g {CollectionNames.BELONGS_TO.value}
+                        FILTER IS_SAME_COLLECTION('{CollectionNames.APPS.value}', v)
+                        LIMIT 1
+                        RETURN 1
+                ) > 0"""
         query = f"""
             FOR g IN {CollectionNames.RECORD_GROUPS.value}
                 FILTER g.connectorId == @cid
@@ -476,6 +489,18 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         """
         result = await self.http_client.execute_aql(query, {"cid": connector_id, "limit": limit})
         return [(rec.get("path"), rec.get("record_name")) for rec in result] if result else []
+
+    async def fetch_record_external_ids(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
+        """The external id of every record of a connector, one entry per record: an id stored twice is there twice."""
+        if not self.http_client:
+            raise RuntimeError("Provider not connected")
+        query = f"""
+            FOR r IN {CollectionNames.RECORDS.value}
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
+                FILTER r.externalRecordId != null
+                RETURN r.externalRecordId
+        """
+        return list(await self.http_client.execute_aql(query, {"cid": connector_id}) or [])
 
     async def fetch_record_names(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
         """Return all record_name values for a connector."""

@@ -142,7 +142,7 @@ class TestNeo4jProvider(Neo4jProvider):
         return int(result[0]["c"]) if result else 0
 
     async def fetch_record_group_names(
-        self, connector_id: str, group_type: str | None = None
+        self, connector_id: str, group_type: str | None = None, *, live_only: bool = False,
     ) -> List[str]:
         """Names of a connector's RecordGroups, optionally of one type.
 
@@ -150,6 +150,10 @@ class TestNeo4jProvider(Neo4jProvider):
         projects — become RecordGroups, so this is how a test asks "did site X
         sync" by the site's own name rather than by searching record names for
         a substring, which can match a file called after the site instead.
+
+        With ``live_only=True`` a group is left out once the source no longer has it: one a full
+        sync unlinked from the App, or one kept only for its records in the trash
+        (``isDeletedAtSource``) until the purge.
         """
         if not self.client:
             raise RuntimeError("Provider not connected")
@@ -158,6 +162,8 @@ class TestNeo4jProvider(Neo4jProvider):
         if group_type:
             type_filter = " AND g.groupType = $gtype"
             params["gtype"] = group_type
+        if live_only:
+            type_filter += " AND NOT coalesce(g.isDeletedAtSource, false) AND (g)-[:BELONGS_TO]->(:App)"
         result = await self.client.execute_query(
             f"MATCH (g:RecordGroup) WHERE g.connectorId = $cid{type_filter} "
             "RETURN coalesce(g.name, g.groupName) AS name",
@@ -367,6 +373,20 @@ class TestNeo4jProvider(Neo4jProvider):
             {"cid": connector_id, "limit": limit}
         )
         return [(rec.get("path"), rec.get("record_name")) for rec in result]
+
+    async def fetch_record_external_ids(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
+        """The external id of every record of a connector, one entry per record: an id stored twice is there twice."""
+        if not self.client:
+            raise RuntimeError("Provider not connected")
+        result = await self.client.execute_query(
+            f"""
+            MATCH (r:Record {{connectorId: $cid}})
+            WHERE {_listed("r", include_trashed=include_trashed)} AND r.externalRecordId IS NOT NULL
+            RETURN r.externalRecordId AS external_id
+            """,
+            {"cid": connector_id}
+        )
+        return [rec["external_id"] for rec in result]
 
     async def fetch_record_names(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
         """Return all record_name values for a connector."""

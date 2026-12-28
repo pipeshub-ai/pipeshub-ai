@@ -43,6 +43,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_SOFT_DELETE: False,
     CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION: False,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
+    CONFIG.ENABLE_KH_EXACT_TOTALS: False,
     # Main's flags, at their release defaults (`PLATFORM_FLAG_DEFAULTS`, `UNLISTED_FLAG_DEFAULTS`; the artifact
     # read modes are off unless set).
     CONFIG.ENABLE_API_TOOLSETS: False,
@@ -86,6 +87,8 @@ class FakeConfigurationService:
             config_node_constants.ENDPOINTS.value: {},
             # No AI mode chosen: the AI-mode resolver reads the AI models document and finds none, a cloud install.
             config_node_constants.AI_MODELS.value: None,
+            # A licence is in force, as the Node backend publishes it.
+            "/services/licence/permissionSync": {"allowed": True},
             **rig_config_nodes_extra(),
             **(nodes or {}),
         }
@@ -153,6 +156,12 @@ class FakeConfigurationService:
         if key in self._nodes:
             return False
         return await self.set_config(key, value)
+
+    async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        """``ConfigurationService.compare_and_set_config``: None expects the key absent."""
+        if self._nodes.get(key) != expected:
+            return False
+        return await self.set_config(key, new)
 
     async def delete_config(self, key: str) -> bool:
         return self._nodes.pop(key, None) is not None

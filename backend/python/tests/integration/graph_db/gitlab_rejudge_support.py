@@ -83,6 +83,8 @@ class Rejudge(GitLabProjectsPermissionsMixin):
             connector_id=world.connector_id,
             data_store_provider=GraphDataStore(logger, graph),
             data_entities_processor=processor,
+            _is_admin=False,
+            _is_auditor=False,
             _remembered_token_ids={TOKEN_ID},
             current_token_ids=lambda: {TOKEN_ID},
             token_ids_known=lambda: True,

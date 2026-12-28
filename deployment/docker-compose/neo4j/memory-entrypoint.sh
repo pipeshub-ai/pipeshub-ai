@@ -34,15 +34,19 @@ die() { echo "neo4j memory: $*" >&2; exit 1; }
 # for the two transaction-memory settings); otherwise a size below 1 MiB is refused.
 NL='
 '
+bad_size() { die "cannot read the memory size '$1': use digits and k, m, g or t, optionally with iB or B (2g, 1536m, 2GiB)"; }
 size_mib() {
   case $1 in *"$NL"*) die "cannot read the memory size '$1': it has a line break" ;; esac
-  printf %s "$1" | grep -E "$SIZE_PATTERN" >/dev/null || die "cannot read the memory size '$1': use digits and k, m, g or t, optionally with iB or B (2g, 1536m, 2GiB)"
+  printf %s "$1" | grep -E "$SIZE_PATTERN" >/dev/null || bad_size "$1"
   s=$(printf %s "$1" | tr 'A-Z' 'a-z')
   s=${s%b}; s=${s%i}
   unit=${s##*[0-9]}
   n=${s%"$unit"}
   ip=${n%%.*} frac=
   case $n in *.*) frac=${n#*.} ;; esac
+  # BSD grep (macOS) drops the {1,12} and {1,6} bounds of SIZE_PATTERN inside its optional unit group, so 17 digits or a 7-digit
+  # fraction pass it and then wrap 64 bits below: the lengths are checked here too.
+  [ ${#ip} -le 12 ] && [ ${#frac} -le 6 ] || bad_size "$1"
   while [ ${#ip} -gt 1 ] && [ "${ip#0}" != "$ip" ]; do ip=${ip#0}; done  # 010 is ten, not octal eight
   fnum=$frac
   while [ ${#fnum} -gt 1 ] && [ "${fnum#0}" != "$fnum" ]; do fnum=${fnum#0}; done

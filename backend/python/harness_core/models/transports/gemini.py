@@ -64,6 +64,7 @@ from harness_core.models.transports.content_filter import (
 )
 from harness_core.models.transports.failures import transport_error
 from harness_core.models.transports.openai_responses import normalise_tool_call
+from harness_core.models.transports.reply_end import check_reply_end
 from harness_core.models.transports.tool_results import (
     relocated_images,
     relocated_message,
@@ -581,29 +582,32 @@ class GeminiTransport(LLMTransport):
 
         def _int(name: str) -> int:
             value = getattr(usage, name, 0) if usage is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         # thoughts_token_count is billed output that never appears as text, so
         # excluding it would under-report what a reasoning turn actually cost.
         output = _int("candidates_token_count") + _int("thoughts_token_count")
+        # The API leaves a zero count out of its JSON, so a body with usage and no cached count read nothing.
         return self._record_usage(
-            _int("prompt_token_count"), output, _int("cached_content_token_count"),
+            _int("prompt_token_count"), output, _int("cached_content_token_count") if usage is not None else None,
             reasoning=_int("thoughts_token_count"),
         )
 
     def _record_usage(
-        self, input_tokens: int, output_tokens: int, cache_read: int, *, reasoning: int = 0,
+        self, input_tokens: int, output_tokens: int, cache_read: int | None, *, reasoning: int = 0,
     ) -> TokenUsage:
+        """``cache_read`` None: the response said nothing about its cache."""
         self.total_input_tokens += input_tokens
         self.total_output_tokens += output_tokens
-        self.total_cache_read_tokens += cache_read
+        self.total_cache_read_tokens += cache_read or 0
         self.total_llm_calls += 1
         return TokenUsage(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            cache_read_tokens=cache_read,
+            cache_read_tokens=cache_read or 0,
             cache_write_tokens=0,
             reasoning_tokens=reasoning,
+            cache_reported=cache_read is not None,
         )
 
     def _stop_reason(self, chunk: Any, has_tool_calls: bool, context: str) -> StopReason:
@@ -768,6 +772,7 @@ class GeminiTransport(LLMTransport):
         signed: list[dict[str, Any]] = []
         last_chunk: Any = None
         usage_chunk: Any = None
+        ended = False
 
         try:
             stream = await self._client.aio.models.generate_content_stream(
@@ -777,6 +782,8 @@ class GeminiTransport(LLMTransport):
             )
             async for chunk in stream:
                 last_chunk = chunk
+                candidates = getattr(chunk, "candidates", None) or []
+                ended = ended or bool(candidates and getattr(candidates[0], "finish_reason", None))
                 if getattr(chunk, "usage_metadata", None) is not None:
                     usage_chunk = chunk
                 for part in self._candidate_parts(chunk):
@@ -810,6 +817,10 @@ class GeminiTransport(LLMTransport):
             content="".join(text_parts) or None, tool_calls=tool_calls or None,  # pyright: ignore[reportArgumentType]
         ), GEMINI_GENERATE_CONTENT, signed)
         stop_reason = self._stop_reason(last_chunk, bool(tool_calls), "stream")
+        check_reply_end(
+            "Gemini transport error (stream)", message, model=resolved_model, address="", ended=ended,
+            tool_choice=tool_choice,
+        )
         if stop_reason == StopReason.MAX_TOKENS:
             message.truncated = True
         usage = (

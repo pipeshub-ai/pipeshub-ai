@@ -12,7 +12,9 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.common.grant_locks import lock_targets
 from app.utils.db_query_log import CALLER_FRAME, caller_origin
 
@@ -23,7 +25,7 @@ if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
     from app.core.org_context import OrgContext
 
-_HIER = ("PARENT_CHILD", "ATTACHMENT")
+_HIER = CONTAINMENT_RELATIONS
 _IN_FAILED_TRANSACTION = "25P02"      # a statement sent after an earlier one aborted the transaction
 _VALIDATOR = NodeSchemaValidator()
 # The bound of the vetted lookups of graph_0007 and graph_0008 (value mentions: one more): a read that returns that many rows may be partial, and the caller reads with its own statement.
@@ -93,6 +95,15 @@ def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[st
     arrays the lock binds: arrays the primary key takes as index conditions (a join to unnest() can be planned as a scan of the org's nodes)."""
     targets = lock_targets(grants)
     return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
+
+
+async def _hold_taxonomy_nodes(tx: Tx, org: str, nodes: set[tuple[str, str]]) -> None:
+    """Lock the ``(collection, id)`` taxonomy nodes a transaction is about to link, until it ends, as a foreign key would: writers that link one node do not wait
+    for each other, and a delete of the node (which checks for links under its own lock) sees the link or has taken the node before it was written."""
+    held = await tx.fetch("""/* pipeshub:graph.hold_taxonomy_nodes */ SELECT coll, id FROM graph.nodes WHERE org_id = $1 AND coll = ANY($2::text[]) AND id = ANY($3::text[])
+        ORDER BY coll, id FOR KEY SHARE""", org, sorted({c for c, _ in nodes}), sorted({i for _, i in nodes}))
+    if gone := nodes - {(r["coll"], r["id"]) for r in held}:
+        raise TaxonomyNodeGoneError(f"{len(gone)} of the {len(nodes)} taxonomy nodes to link are gone")
 
 
 def _timeout_ms(timeout: float | None) -> int | None:
@@ -266,6 +277,10 @@ class _Rollback(Exception):
 
 
 class PgBase:
+    # Every graph write is checked with this. A provider whose build adds node fields (an App's access settings) names the
+    # validator of its own registry here, as the Neo4j provider's ``validator``; the shared check would refuse those fields.
+    _validator: NodeSchemaValidator = _VALIDATOR
+
     def __init__(self, logger: Logger, db: KernelDB, config_service: Any = None) -> None:  # noqa: ANN401
         self.logger, self._db = logger, db
         from app.services.graph_db.postgres.kg.flush import install as install_kg
@@ -275,16 +290,19 @@ class PgBase:
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
     async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False,
-                 isolation: str = "read_committed", timeout_ms: int | None = None, generic_plan: bool = False,
+                 isolation: str = "read_committed", timeout_ms: int | None = None, generic_plan: bool = False, custom_plan: bool = False,
                  settings: Mapping[str, str] | None = None) -> Any:  # noqa: ANN401
         """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only);
         ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own); ``generic_plan``: the unit's statements keep one
-        plan per server connection (``KernelDB.run``), set with the unit's prologue; ``settings``: the planner settings of its first read (the same)."""
+        plan per server connection (``KernelDB.run``), set with the unit's prologue; ``custom_plan``: each is planned for its own values;
+        ``settings``: the planner settings of its first read (the same)."""
         if transaction:
             return await self._txn(transaction).run(fn)
         limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
         if generic_plan:
             limit["generic_plan"] = True
+        if custom_plan:
+            limit["custom_plan"] = True
         if settings:
             limit["settings"] = settings
         # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
@@ -299,7 +317,7 @@ class PgBase:
             merged[key] = {**merged.get(key, {}), **d}
         lacking = {}
         for key, d in merged.items():
-            if missing := _VALIDATOR.validate_node_upsert(collection, d):
+            if missing := self._validator.validate_node_upsert(collection, d):
                 if not isinstance(key, str):
                     raise SchemaValidationError(collection, f"a document without an id lacks required fields {missing}")
                 lacking[key] = missing
@@ -422,6 +440,11 @@ def _field(name: str) -> str:
     return "id" if name == "_key" else name
 
 
+def _expected(expected: dict) -> dict:
+    """What a conditional write compares, by its stored field names."""
+    return {_field(name): value for name, value in expected.items()}
+
+
 def _match(filters: dict | None, in_filters: dict | None, first: int, n: str = "n") -> tuple[str, list]:
     """Equality and membership predicates on ``{n}.doc`` as SQL using parameters ``$first``... and their values."""
     sql, args = "", []
@@ -494,8 +517,8 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
     f = filters or {}
     if not 0 < len(f) <= 32 or not all(0 < len(k) <= 200 for k in f):
         return None
-    rec, conn, name, path, group, key, parent = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
-        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId"))
+    rec, conn, name, path, group, key, parent, thread = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
+        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId", "threadId"))
     if collection == "blocks" and 0 < len(rec) <= 200:
         return "blocks_by_record", (rec,)
     if collection == "blocks" and 0 < len(conn) <= 200 and 0 < len(name) <= 1000:
@@ -508,6 +531,8 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
         return "record_groups_by_repo_key", (key,)
     if collection == "recordGroups" and 0 < len(conn) <= 200 and 0 < len(parent) <= 1000:
         return "record_groups_by_parent", (conn, parent)
+    if collection == "mails" and 0 < len(thread) <= 1000:       # graph_0052
+        return "mails_by_thread", (thread,)
     return None
 
 

@@ -28,6 +28,7 @@ import {
 } from './components';
 import type { MentionNode } from '@/chat/utils/node-mentions';
 import { CollectionStatsPanel } from './components/collection-stats-panel';
+import { ConnectorSyncStatus } from './components/connector-sync-status';
 import type { UploadFileItem } from './components';
 import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeListingExtras, interpretExtraListing } from '@/config';
 import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
@@ -42,6 +43,7 @@ import { folderDepthOf, uploadPathOf } from './utils/folder-depth';
 import { uploadStreamErrorMessage } from './utils/upload-stream-error';
 import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
+import { useExactTotal, withTotal } from './hooks/use-exact-total';
 import { hasIndexingInFlight, preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
 import { useOpenCollectionInList } from './hooks/use-open-collection-in-list';
 import type {
@@ -52,9 +54,11 @@ import type {
   PageViewMode,
   AllRecordItem,
   KnowledgeHubApiResponse,
+  KnowledgeHubQueryParams,
   KnowledgeHubNode,
   RecordDetailsResponse,
   Breadcrumb,
+  AllRecordsFilter,
 } from './types';
 import {
   effectiveHasChildrenAfterSidebarExpand,
@@ -86,6 +90,8 @@ import {
   parseAllRecordsParams,
   buildFilterUrl,
   buildNavUrl as buildNavUrlFn,
+  parseOverviewCount,
+  listsFewerThanOverview,
 } from './url-params';
 import { getIsAllRecordsMode, buildNavUrl as buildCleanNavUrl, pushKbUrl, replaceKbUrl } from './utils/nav';
 import { FOLDER_REINDEX_DEPTH, REINDEX_SELF_DEPTH, SIDEBAR_PAGINATION_PAGE_SIZE } from './constants';
@@ -163,6 +169,10 @@ function KnowledgeBasePageContent() {
   const { t } = useTranslation();
   const router = useRouter();
   const searchParams = useSearchParams();
+  // Read once: the URL sync rewrites the address from the filters and drops it.
+  const [overviewCount] = useState(() => parseOverviewCount(searchParams));
+  // What the All Records listing on the store answered; a listing left there before this page opened answered nothing here.
+  const [allRecordsAnswered, setAllRecordsAnswered] = useState<{ filter: AllRecordsFilter; searchQuery: string } | null>(null);
   const canCreateCollection = useUserPermission('createCollection');
   const canEditCollection = useUserPermission('editCollection');
   const canDeleteCollection = useUserPermission('deleteCollection');
@@ -707,7 +717,11 @@ function KnowledgeBasePageContent() {
   // Superseded table fetches are aborted so a slower earlier response cannot
   // overwrite the latest one, or clear its loading flag.
   const allRecordsFetchRef = useRef<AbortController | null>(null);
+  // Which listing (node, filters, page) each view's rows are: a refresh of it that fails keeps them, after the API client's toast.
+  const shownAllRecordsRef = useRef('');
+  const shownTableRef = useRef('');
   const [allRecordsRefused, setAllRecordsRefused] = useState(false);
+  const [collectionRefused, setCollectionRefused] = useState(false);
   // A busy answer (503) is retried by itself, a few times, after the seconds the server asked for.
   const allRecordsBusyTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const allRecordsBusyTries = useRef(0);
@@ -720,6 +734,7 @@ function KnowledgeBasePageContent() {
   );
   const fetchTableDataRef = useRef<((nodeType: string, nodeId: string, retryOf?: number | null, statusOnly?: boolean) => Promise<void>) | null>(null);
   const collectionsFetchRef = useRef<AbortController | null>(null);
+  const exactTotal = useExactTotal();
 
   useEffect(() => {
     return () => {
@@ -756,6 +771,7 @@ function KnowledgeBasePageContent() {
     if (allRecordsBusyTimer.current) clearInterval(allRecordsBusyTimer.current);
     const fetchGeneration = ++allRecordsFetchGeneration;
     const stillSignedIn = kbSessionToken();
+    let listing = '';
     try {
       setIsLoadingAllRecordsTable(true);
       setAllRecordsTableError(null);
@@ -783,6 +799,7 @@ function KnowledgeBasePageContent() {
         delete params.cursor;
         params.page = page;
       }
+      listing = JSON.stringify([nodeType, nodeId, params]);
 
       // Check if we have URL parameters for drill-down (nodeType and nodeId)
       let data;
@@ -817,7 +834,17 @@ function KnowledgeBasePageContent() {
       // An edition's extra parameters may have the listing start over; it says so once.
       const answered = interpretExtraListing({ data, bag: pickExtras(currentAllRecordsFilter.extra, extraKeysRef.current) });
       if (answered?.action === 'restart') toast.info(answered.message);
-      setAllRecordsTableData(data);
+      const pagination = exactTotal([nodeType, nodeId], params, data.pagination, (asked, signal) => (
+        nodeType && nodeId
+          ? KnowledgeHubApi.loadFolderData(nodeType as NodeType, nodeId, asked, { signal, background: true })
+          : KnowledgeHubApi.getAllRootItems(asked, { signal, background: true })
+      ), (counted) => {
+        const shown = useKnowledgeBaseStore.getState().allRecordsTableData;
+        if (shown && stillSignedIn()) setAllRecordsTableData({ ...shown, pagination: withTotal(shown.pagination, counted) });
+      });
+      setAllRecordsTableData({ ...data, pagination });
+      shownAllRecordsRef.current = data.items?.length ? listing : '';
+      setAllRecordsAnswered({ filter: currentAllRecordsFilter, searchQuery: currentAllRecordsSearchQuery });
       settlePreparing(preparingKey(true, nodeType, nodeId), data.preparing, () => void fetchAllRecordsTableDataRef.current?.(nodeType, nodeId, page, true, fetchGeneration));
       // An app's tree lives in the app children cache, which this does not fill.
       if (nodeType && nodeId && nodeType !== 'app') {
@@ -849,6 +876,7 @@ function KnowledgeBasePageContent() {
       }
       if (extraNotice?.action === 'show') {
         // No automatic retry: Retry, when it can help, is the person's.
+        shownAllRecordsRef.current = '';
         setAllRecordsRefused(!extraNotice.retryable);
         setAllRecordsTableError(extraNotice.message);
         return;
@@ -880,6 +908,11 @@ function KnowledgeBasePageContent() {
       // A view too large to list answers 422 with the sentence to show; asking again cannot change that, nor a 404.
       const refused = isProcessedError(error) && error.statusCode === 422;
       const gone = isProcessedError(error) && error.statusCode === 404;
+      // A 503 raises no toast (`quietListingRefusals`), so it is still said in place of the rows.
+      // Nor do rows stay that the reader may no longer see (403).
+      const told = !refused && !gone && !(isProcessedError(error) && (error.statusCode === 503 || error.statusCode === 403));
+      if (told && shownAllRecordsRef.current === listing && useKnowledgeBaseStore.getState().allRecordsTableData) return;
+      shownAllRecordsRef.current = '';
       setAllRecordsRefused(refused || gone);
       setAllRecordsTableError(gone ? t('accessNotice.noAccess.title') : refused ? error.message : t('kb.allRecordsLoadFailed'));
     } finally {
@@ -902,6 +935,7 @@ function KnowledgeBasePageContent() {
     syncAllRecordsPaginationMeta,
     settlePreparing,
     isPreparingCurrent,
+    exactTotal,
     t,
   ]);
   fetchAllRecordsTableDataRef.current = fetchAllRecordsTableData;
@@ -1052,6 +1086,7 @@ function KnowledgeBasePageContent() {
         setTableDataError(null);
       }
 
+      let listing = '';
       try {
         // Get the latest state from store to avoid stale closure
         const currentState = useKnowledgeBaseStore.getState();
@@ -1067,6 +1102,7 @@ function KnowledgeBasePageContent() {
           currentSort,
           currentPagination
         );
+        listing = JSON.stringify([nodeType, nodeId, params]);
 
         const answer = await KnowledgeHubApi.loadFolderData(
           nodeType as NodeType,
@@ -1079,7 +1115,14 @@ function KnowledgeBasePageContent() {
 
         pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
 
-        setTableData(data);
+        const pagination = exactTotal([nodeType, nodeId], params, data.pagination, (asked, signal) => (
+          KnowledgeHubApi.loadFolderData(nodeType as NodeType, nodeId, asked, { signal, background: true })
+        ), (counted) => {
+          const shown = useKnowledgeBaseStore.getState().tableData;
+          if (shown && stillSignedIn()) setTableData({ ...shown, pagination: withTotal(shown.pagination, counted) });
+        }, statusOnly && data === answer);
+        setTableData({ ...data, pagination });
+        shownTableRef.current = data.items?.length ? listing : '';
         // Asked again quietly while the source is being prepared, a row is still being indexed or a moved row is still named
         // (no event says when it ends).
         if (key) settlePreparing(key, data.preparing || data !== answer || Date.now() < uploadedUntilRef.current || hasIndexingInFlight(data.items), () => {
@@ -1207,7 +1250,11 @@ function KnowledgeBasePageContent() {
           if (status !== 422) settlePreparing(key, true, () => { if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, true); });
         } else {
           console.error('Failed to fetch table data:', error);
-          setTableDataError('Failed to load items. Please try again.');
+          // A view refused as too large (422) stays refused: it is said in place of the rows.
+          if (status !== 422 && shownTableRef.current === listing && useKnowledgeBaseStore.getState().tableData) return;
+          setCollectionRefused(status === 422);
+          const fallback = 'Failed to load items. Please try again.';
+          setTableDataError(status === 422 ? getUserFacingErrorMessage(error, fallback) : fallback);
           setTableData(null);
         }
       } finally {
@@ -1241,6 +1288,7 @@ function KnowledgeBasePageContent() {
       settlePreparing,
       isPreparingCurrent,
       withoutMovedOut,
+      exactTotal,
     ]
   );
   useEffect(() => {
@@ -1270,6 +1318,7 @@ function KnowledgeBasePageContent() {
     const stillSignedIn = kbSessionToken();
     setIsLoadingTableData(true);
     setTableDataError(null);
+    let view = '';
     try {
       const currentState = useKnowledgeBaseStore.getState();
       const currentPagination = currentState.collectionsPagination;
@@ -1282,6 +1331,7 @@ function KnowledgeBasePageContent() {
         currentSort,
         currentPagination
       );
+      view = JSON.stringify(['all', params]);
 
       const useFlattenedSearch = hasKnowledgeHubFlatteningFilters(
         currentFilter,
@@ -1293,27 +1343,33 @@ function KnowledgeBasePageContent() {
       const namedCollections = params.q && !hasKnowledgeHubFlatteningFilters(currentFilter) && !currentFilter.nodeTypes?.length
         ? KnowledgeHubApi.searchNodes({ q: params.q, origins: 'COLLECTION', flattened: false, limit: 200, signal: controller.signal })
         : null;
-      const listing = KnowledgeHubApi.getNavigationNodes(
-        useFlattenedSearch
-          ? {
-              // File-level filters: search records across collections (not app nodes).
-              ...params,
-              origins: 'COLLECTION',
-            }
-          : {
-              // Default list: browse collection app nodes.
-              ...params,
-              nodeTypes: 'app',
-              origins: 'COLLECTION',
-              flattened: false,
-            },
-        { signal: controller.signal }
-      );
-      const [found, named] = await Promise.all([listing, namedCollections]);
+      const query: KnowledgeHubQueryParams = useFlattenedSearch
+        ? {
+            // File-level filters: search records across collections (not app nodes).
+            ...params,
+            origins: 'COLLECTION',
+          }
+        : {
+            // Default list: browse collection app nodes.
+            ...params,
+            nodeTypes: 'app',
+            origins: 'COLLECTION',
+            flattened: false,
+          };
+      const [found, named] = await Promise.all([KnowledgeHubApi.getNavigationNodes(query, { signal: controller.signal }), namedCollections]);
       if (controller.signal.aborted || !stillSignedIn()) return;
-      const data = named ? withCollectionsInFront(found, named.items) : found;
+      const inFront = named?.items ?? [];
+      const pagination = exactTotal('collections', query, found.pagination, (asked, signal) => (
+        KnowledgeHubApi.getNavigationNodes(asked, { signal, background: true })
+      ), (counted) => {
+        const shown = useKnowledgeBaseStore.getState().tableData;
+        const total = { ...counted, totalItems: counted.totalItems + inFront.length };
+        if (shown && stillSignedIn()) setTableData({ ...shown, pagination: withTotal(shown.pagination, total) });
+      });
+      const data = withCollectionsInFront({ ...found, pagination }, inFront);
 
       setTableData(data);
+      shownTableRef.current = data.items?.length ? view : '';
       setSelectedNode(null);
       if (data.pagination) {
         setCollectionsPagination(
@@ -1329,6 +1385,11 @@ function KnowledgeBasePageContent() {
         useKnowledgeBaseStore.getState().setCollectionsCursor(null);
         return;
       }
+      const refused = isProcessedError(error) && (error.statusCode === 422 || error.statusCode === 403);
+      if (!refused && shownTableRef.current === view && useKnowledgeBaseStore.getState().tableData) return;
+      // The error stands in the rows' place from here on: a later failure must not bring them back.
+      shownTableRef.current = '';
+      setCollectionRefused(false);
       setTableDataError(
         getUserFacingErrorMessage(
           error,
@@ -1344,7 +1405,7 @@ function KnowledgeBasePageContent() {
         setIsLoadingTableData(false);
       }
     }
-  }, [setIsLoadingTableData, setTableDataError, setTableData, setSelectedNode, setCollectionsPagination, t]);
+  }, [setIsLoadingTableData, setTableDataError, setTableData, setSelectedNode, setCollectionsPagination, exactTotal, t]);
 
   useEffect(() => {
     if (isAllRecordsMode) return;
@@ -3507,10 +3568,20 @@ function KnowledgeBasePageContent() {
     return [rootCrumb, ...apiBreadcrumbs];
   }, [allRecordsTableData?.breadcrumbs, t]);
 
+  // The connector being browsed in All Records, at any depth; collections have no sync to show.
+  const browsedConnector = useMemo(() => {
+    if (!isAllRecordsMode) return null;
+    const crumb = allRecordsTableData?.breadcrumbs?.find((b) => b.nodeType === 'app');
+    return crumb && !isKbCollectionsHubApp(crumb) ? crumb : null;
+  }, [isAllRecordsMode, allRecordsTableData?.breadcrumbs]);
+
   // Dialogs drawn from a value stay a moment after it clears, so they close with their animation.
   const deleteShown = useLingeringValue(itemToDelete);
   const reindexShown = useLingeringValue(reindexScopePending);
   const previewShown = useLingeringValue(previewFile);
+
+  // Refused as too large, so nothing is known of the open node: search it, but offer nothing that acts on it.
+  const nodeUnread = !isAllRecordsMode && !!nodeId && collectionRefused && !tableData;
 
   return (
     <Flex style={{ height: '100%', width: '100%' }} onDragOver={handleFileDrag} onDrop={handleFileDrag}>
@@ -3525,10 +3596,11 @@ function KnowledgeBasePageContent() {
         }}
       >
         {/* KB Header - mode-aware; shown in collections mode when browsing a node,
-            listing all collections, or when filters/search are active (even with 0 results) */}
+            listing all collections, or when filters/search are active (even with 0 results). A view refused
+            as too large keeps it: its message says to search. */}
         {(isAllRecordsMode
           ? (allRecordsBreadcrumbs && allRecordsBreadcrumbs.length > 0)
-          : ((nodeId && tableData?.breadcrumbs) ||
+          : ((nodeId && (tableData?.breadcrumbs || collectionRefused)) ||
             (!nodeId &&
               hasCollections &&
               ((tableData?.items?.length ?? 0) > 0 || hasActiveFilters || hasSearchQuery || isSearchOpen)))) && (
@@ -3545,10 +3617,10 @@ function KnowledgeBasePageContent() {
               onIndexingStatusClick={handleCollectionIndexingStatusClick}
               isSearchActive={isSearchOpen && !!(isAllRecordsMode ? allRecordsSearchQuery : searchQuery)?.trim()}
               // Collections mode only props
-              onCreateFolder={isAllRecordsMode || !canAddFolderHere ? undefined : handleCreateFolder}
-              onUpload={isAllRecordsMode || !selectedKbId ? undefined : handleUpload}
+              onCreateFolder={isAllRecordsMode || !canAddFolderHere || nodeUnread ? undefined : handleCreateFolder}
+              onUpload={isAllRecordsMode || !selectedKbId || nodeUnread ? undefined : handleUpload}
               onShare={shareAdapter && isSelectedKbOwner ? handleShare : undefined}
-              onPublish={canPublishSelectedKb ? () => setIsPublicationsOpen(true) : undefined}
+              onPublish={canPublishSelectedKb && !nodeUnread ? () => setIsPublicationsOpen(true) : undefined}
               // Locked only when nothing it offers is allowed: no create here, and no upload (which needs an open collection).
               createPermissionDenied={!isAllRecordsMode && !canCreateHere && (!selectedKbId || !canEditCollection)}
               folderPermissionDenied={!isAllRecordsMode && !canCreateHere}
@@ -3575,6 +3647,10 @@ function KnowledgeBasePageContent() {
               />
             )}
 
+            {browsedConnector && (
+              <ConnectorSyncStatus connectorId={browsedConnector.id} source={browsedConnector.name} />
+            )}
+
             {/* KB Filter Bar - mode-aware */}
             <FilterBar pageViewMode={pageViewMode} />
           </>
@@ -3584,6 +3660,14 @@ function KnowledgeBasePageContent() {
         {isAllRecordsMode && (allRecordsTableData?.notReady?.length ?? 0) > 0 && (
           <Flex role="status" px="4" py="2">
             <Text size="2" color="gray">{t('kb.sourcesNotReady', { count: allRecordsTableData?.notReady?.length ?? 0 })}</Text>
+          </Flex>
+        )}
+
+        {/* Judged on the listing on screen and the filters it was asked for, never on one still loading. */}
+        {isAllRecordsMode && !isLoadingAllRecordsTable && allRecordsAnswered &&
+          listsFewerThanOverview(overviewCount, allRecordsAnswered.filter, allRecordsAnswered.searchQuery, allRecordsTableData?.pagination) && (
+          <Flex role="status" px="4" py="2">
+            <Text size="2" color="gray">{t('kb.fewerThanOverview')}</Text>
           </Flex>
         )}
 
@@ -3605,7 +3689,8 @@ function KnowledgeBasePageContent() {
               ? allRecordsTableError
               : (tableDataError ?? (showCollectionsListError ? t('kb.collectionsLoadFailed', { action: t('action.tryAgain') }) : null))
           }
-          errorRetryable={!(isAllRecordsMode && allRecordsRefused)}
+          // The refusal counts only with its own error: the list of collections can fail for another reason once the refused view is left.
+          errorRetryable={!(isAllRecordsMode ? allRecordsRefused : collectionRefused && tableDataError !== null)}
           preparing={!!(isAllRecordsMode ? allRecordsTableData : tableData)?.preparing}
           pagination={isAllRecordsMode ? allRecordsTableData?.pagination : tableData?.pagination}
           permissions={isAllRecordsMode ? allRecordsTableData?.permissions : tableData?.permissions}

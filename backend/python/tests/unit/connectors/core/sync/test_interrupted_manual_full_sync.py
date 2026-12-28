@@ -16,12 +16,16 @@ startup drain owns those) and not being deleted.
 """
 
 import asyncio
+import contextlib
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    LicenceNotCheckedError,
+)
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.sync_coordinator import Admission, SyncLease
@@ -50,6 +54,7 @@ def _no_claim_store():  # noqa: ANN202
 def _app(**fields: object) -> dict:
     return {
         "_key": "c1",
+        "orgId": "o1",
         "type": "Slack",
         "scope": "personal",
         "isActive": True,
@@ -303,6 +308,62 @@ class TestTheRunRecordsWhyItStopped:
         assert _OWED not in idle
 
 
+class TestTheLicenceIsNotCheckedYet:
+    """On the first start of a version with licences the boot resume can run before the backend's first check."""
+
+    async def _run(self, monkeypatch: pytest.MonkeyPatch, answers: list, *, stop: bool = False) -> tuple[AsyncMock, AsyncMock]:
+        from app.connectors.core.sync import sync_runner
+
+        lease = SyncLease("c1", "tok", 1)
+
+        remaining = iter(answers)
+
+        async def answer(*_args: object, **_kwargs: object) -> bool:
+            if stop:
+                lease.stop_requested.set()
+            value = next(remaining)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        gate = AsyncMock()
+        gate.apply_licence_gate = answer
+        monkeypatch.setattr(sync_runner, "_access_gate", lambda _connector: gate)
+        monkeypatch.setattr(sync_runner, "_LICENCE_ANSWER_TRIES", 2)
+        monkeypatch.setattr(sync_runner, "_LICENCE_ANSWER_WAIT_S", 0)
+        gp = _graph_provider()
+        connector = MagicMock()
+        connector.run_sync = AsyncMock()
+        coordinator = AsyncMock()
+        coordinator.shutting_down = False
+        with contextlib.suppress(LicenceNotCheckedError):
+            await run_sync_task(
+                connector, "c1", gp, _LOG,
+                start_status=AppStatus.FULL_SYNCING.value, lease=lease, coordinator=coordinator,
+            )
+        await asyncio.sleep(0)
+        return gp, connector.run_sync
+
+    @pytest.mark.asyncio
+    async def test_the_run_waits_for_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, run_sync = await self._run(monkeypatch, [LicenceNotCheckedError("not yet"), False])
+        run_sync.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_without_an_answer_the_full_sync_is_still_owed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        gp, run_sync = await self._run(monkeypatch, [LicenceNotCheckedError("not yet")] * 3)
+        run_sync.assert_not_awaited()
+        idle = _idle_write(gp)
+        assert idle.get(_FULL) is True
+        assert idle.get(_OWED) is True
+
+    @pytest.mark.asyncio
+    async def test_a_stop_while_waiting_holds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        gp, run_sync = await self._run(monkeypatch, [LicenceNotCheckedError("not yet")] * 3, stop=True)
+        run_sync.assert_not_awaited()
+        assert _OWED not in _idle_write(gp)
+
+
 class TestTheBootSweep:
     @pytest.mark.asyncio
     async def test_a_full_sync_killed_outright_is_still_owed(self) -> None:
@@ -405,6 +466,7 @@ async def _consume(
     graph = AsyncMock()
     graph.get_document = _app_reads(reads or [], doc)
     graph.update_node = AsyncMock()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
     graph.batch_upsert_nodes = AsyncMock()
     graph.delete_sync_points_by_connector_id = AsyncMock(return_value=(1, True))
     graph.delete_connector_sync_edges = AsyncMock(return_value=(1, True))
@@ -437,7 +499,7 @@ async def _consume(
 def _queue_writes(graph: AsyncMock) -> list[dict]:
     return [
         c.args[2]
-        for c in graph.update_node.await_args_list
+        for c in [*graph.update_node.await_args_list, *graph.update_node_fields_if_match.await_args_list]
         if c.args[2].get(_OWED) is True or c.args[2].get("status") == AppStatus.QUEUED.value
     ]
 
@@ -472,8 +534,8 @@ class TestTheBootResumeIsCheckedAgainWhenConsumed:
         graph, coordinator = await _consume(
             await _published_payload(boot_resume=True),
             owed,
-            # before admission, at the top of the start, then after init
-            reads=[owed, owed, _STOPPED_SINCE_BOOT],
+            # twice before admission, at the top of the start, then after init
+            reads=[owed, owed, owed, _STOPPED_SINCE_BOOT],
         )
         graph.delete_sync_points_by_connector_id.assert_not_awaited()
         coordinator.spawn.assert_not_awaited()
@@ -562,7 +624,24 @@ class TestAFailedReadNeitherDropsNorStartsTheResume:
         graph, coordinator = await _consume(
             await _published_payload(boot_resume=True),
             owed,
-            # before admission, at the top of the start, then after init
+            # twice before admission, at the top of the start, then after init
+            reads=[owed, owed, owed, RuntimeError("db blip")],
+            acked=False,
+        )
+        assert _asked_to_raise(graph, 3)
+        graph.delete_sync_points_by_connector_id.assert_not_awaited()
+        coordinator.spawn.assert_not_awaited()
+        coordinator.end.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_at_the_top_of_the_start_redelivers_and_deletes_nothing(self) -> None:
+        """That read says whose the connector is, so nothing starts without its
+        answer. The event is delivered again."""
+        owed = _app(**_INTERRUPTED)
+        graph, coordinator = await _consume(
+            await _published_payload(boot_resume=True),
+            owed,
+            # twice before admission, then at the top of the start
             reads=[owed, owed, RuntimeError("db blip")],
             acked=False,
         )
@@ -572,18 +651,16 @@ class TestAFailedReadNeitherDropsNorStartsTheResume:
         coordinator.end.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_a_failed_read_at_the_top_of_the_start_still_runs_in_full(self) -> None:
+    async def test_a_full_sync_owed_since_the_top_of_the_start_runs_in_full(self) -> None:
         """The event carries fullSync false, so only the app doc says the resume
-        is a full sync. That read does not ask to raise, so a failed one answers
-        None; the owed check after init reads the doc again and decides."""
+        is a full sync; the owed check after init reads it again and decides."""
         owed = _app(**_INTERRUPTED)
         graph, coordinator = await _consume(
             await _published_payload(boot_resume=True),
             owed,
-            # before admission, at the top of the start, then after init
-            reads=[owed, RuntimeError("db blip"), owed],
+            # twice before admission, at the top of the start, then after init
+            reads=[owed, owed, _app(**{**_INTERRUPTED, _FULL: False}), owed],
         )
-        assert not _asked_to_raise(graph, 1)
         # The prep runs in full: it deletes sync points. Since #4119 it no longer
         # deletes edges up front; the full sync unlinks what it missed at the end.
         graph.delete_sync_points_by_connector_id.assert_awaited_once()

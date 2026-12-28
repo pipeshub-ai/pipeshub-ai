@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import socket
+import struct
 import threading
 import time
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar
+from unittest.mock import MagicMock
 
 import asyncpg
 import pytest
@@ -37,11 +40,11 @@ from app.core.db import (
     sql_lint,
 )
 from app.core.db import capabilities as caps
-from app.core.db.pool import PooledConnection
-from app.core.db.uow import OrgLimits, Tx
+from app.core.db.pool import PooledConnection, create_pool
+from app.core.db.uow import OrgLimits, Tx, database_key, pin_profile_epoch
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
 BACKEND = Path(__file__).resolve().parents[5]
 
@@ -129,7 +132,7 @@ def test_write_prologue_references_the_fence_output_in_the_outer_select() -> Non
     from app.core.db import uow
 
     outer = uow.PROLOGUE_WRITE.split("FROM pre")[0]
-    assert "s.fence" in outer and "kernel.assert_profile_epoch($8) AS fence" in uow.PROLOGUE_WRITE
+    assert "s.fence" in outer and "kernel.assert_profile_epoch($9) AS fence" in uow.PROLOGUE_WRITE
     # the org is set in the materialized pre, which the fence's subquery reads, so it is set before the fence runs
     pre = uow.PROLOGUE_WRITE.split("SELECT pre.r")[0]
     assert "MATERIALIZED" in pre and "set_config('app.org_id', $2, true) AS org" in pre
@@ -141,6 +144,71 @@ def test_every_prologue_turns_jit_off_for_its_unit() -> None:
     from app.core.db import uow
 
     assert all("set_config('jit', 'off', true)" in p for p in (uow.PROLOGUE_READ, uow.PROLOGUE_WRITE))
+
+
+def test_every_prologue_sets_the_attr_rev_switch_for_its_unit() -> None:
+    from app.core.db import uow
+
+    assert all("set_config('pipeshub.attr_rev_write', $8, true)" in p for p in (uow.PROLOGUE_READ, uow.PROLOGUE_WRITE))
+
+
+@pytest.mark.parametrize(("switch", "value"), [(False, "off"), (True, "on")])
+async def test_the_prologue_gives_the_unit_the_code_switch(monkeypatch: pytest.MonkeyPatch, switch: bool, value: str) -> None:
+    from app.core.db import uow
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
+    sent: list[tuple] = []
+
+    class Con:
+        async def fetchrow(self, sql: str, *args: object) -> dict:
+            sent.append((sql, args))
+            return {"r": "none", "started": None}
+
+    db = _db()
+    db.profile_epoch = 7
+    await db._prologue(Con(), _tx(), "pipeshub_query", "org", "r", 1000, 100, None, write=True, custom_plan=False)  # type: ignore[arg-type]
+    sql, args = sent[0]
+    assert sql == uow.PROLOGUE_WRITE and args[7] == value and args[8] == 7
+
+
+class _ReleaseTx:
+    def __init__(self, here: str | None, defaults: list[str] | None) -> None:
+        self.row = {"here": here, "defaults": defaults}
+
+    async def fetchrow(self, sql: str, *args: object) -> dict:
+        assert "pipeshub:kernel.release_settings" in sql
+        return self.row
+
+
+@pytest.mark.parametrize(("switch", "here", "defaults", "refused"), [
+    (False, "off", None, False),
+    (True, "on", None, False),
+    (True, "on", ["pipeshub.attr_rev_write=on"], False),
+    (False, "on", None, False),                                 # off: nothing is checked, every unit sets 'off' itself
+    (False, "off", ["pipeshub.attr_rev_write=on"], False),
+    (True, "on", ["pipeshub.attr_rev_write=off"], True),        # the database's or the login's default says otherwise
+    (True, "off", None, True),                                  # the unit did not get the switch
+    (True, None, None, True),
+])
+async def test_start_refuses_a_database_whose_attr_rev_setting_disagrees_with_the_code(
+        monkeypatch: pytest.MonkeyPatch, switch: bool, here: str | None, defaults: list[str] | None, refused: bool) -> None:
+    from app.core.db import uow
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
+    check = uow._check_release_settings(_ReleaseTx(here, defaults))  # type: ignore[arg-type]
+    if refused:
+        with pytest.raises(DbConfigError, match="attr_rev_write"):
+            await check
+    else:
+        await check
+
+
+def test_the_startup_check_reads_only_the_database_and_login_defaults() -> None:
+    from app.core.db import uow
+
+    assert "s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = session_user))" in uow.RELEASE_SETTINGS_SQL
 
 
 def test_request_id_is_sanitised() -> None:
@@ -222,10 +290,10 @@ class _GoesSilent:
         self.units = 0
 
     def transaction(self, **_: object) -> _GoesSilent:
-        self.units += 1
         return self
 
     def _begin(self) -> None:
+        self.units += 1
         if self.units > 1:
             raise TimeoutError
 
@@ -259,7 +327,7 @@ class _GoesSilent:
 @pytest.mark.parametrize(("write", "idempotent", "opts"), [
     (False, True, {}),
     (True, True, {}),
-    (True, False, {"settings": {"app.x": "1"}, "lineage": True}),  # its own set_config statements answered: not statements of the unit
+    (True, False, {"settings": {"jit": "off"}, "lineage": True}),  # its own set_config statements answered: not statements of the unit
 ])
 async def test_a_unit_whose_first_statement_gets_no_reply_after_begin_runs_once_more(write: bool, idempotent: bool, opts: dict) -> None:
     """BEGIN answered, so the silence is the path, not the pooler's queue: one re-run on a new connection. Its BEGIN gets no reply
@@ -783,6 +851,87 @@ def test_statements_that_change_the_units_identity_are_refused_at_runtime() -> N
         assert not refused(sql), sql
 
 
+@pytest.mark.parametrize("sql", [
+    # the name is not written in plain letters
+    "SELECT set_config($1, $2, true)", "SELECT set_config('app' || '.org_id', 'x', true)", "SELECT set_config('app' '.org_id', 'x', true)",
+    "SELECT set_config('jit'::text, 'off', true)", "SELECT set_config(E'jit', 'off', true)", "SELECT set_config(U&'j\\0069t', 'off', true)",
+    "SELECT set_config/**/('jit', 'off', true)", "SELECT set_config(/**/'jit', 'off', true)", "SELECT \"set_config\"('jit', 'off', true)",
+    "SELECT U&\"set\\005fconfig\"('jit', 'off', true)", "SELECT set_config(k, 'x', true) FROM unnest($1::text[]) k",
+    "SELECT set_config(setting_name => 'jit', new_value => 'off', is_local => true)", "SELECT set_config('jit', 'off', true), set_config($1, $2, true)",
+    "SET LOCAL \"app\".\"org_id\" = 'x'", "SET LOCAL \"app.org_id\" = 'x'", "SET/**/LOCAL/**/U&\"app\\002eorg_id\" = 'x'", "SET \"jit\" TO off", "SET LOCAL app .org_id = 'x'",
+    "SET\"app.org_id\"='x'", "SET\"app\".\"org_id\"='x'", "SET\"role\"='x'", "SET LOCAL\"jit\"=off", "SET LOCAL app.\"org_id\"='x'",
+    # the unit's own
+    "SELECT set_config('app.org_id', 'x', true)", "SELECT set_config('APP.Org_Lineage', 'x', true)", "SELECT set_config('Role', 'x', true)",
+    "SELECT set_config('session_authorization', 'x', true)", "SELECT set_config('app.anything', 'x', false)", "SET LOCAL app.org_id TO DEFAULT", "SET ROLE NONE",
+    "SET SESSION AUTHORIZATION DEFAULT", "SET LOCAL role = 'x'", "SET LOCAL standard_conforming_strings = off", "SET TIME ZONE 'UTC'",
+    # it would outlast the unit
+    "SELECT set_config('jit', 'off', false)", "SELECT set_config('jit', $1, $2)", "SELECT set_config('jit', 'off', 'f')", "SELECT set_config('jit', 'off', not true)",
+    "SELECT set_config('jit', 'off', /* true) */ false)", "SELECT set_config('jit', ', true)', false)", "SELECT set_config('jit', least($1, true), false), set_config('jit', 'off', true)",
+    "SELECT set_config('jit', 'off', true), set_config('jit', coalesce($1, 'off'), 1 = 1)", "SET jit = off", "SET SESSION jit = off", "SET\njit TO DEFAULT",
+    # stricter than needed, on purpose: a name that contains one of the words is renamed, a text passed as a parameter
+    "SELECT 1 AS data$set_config", "SELECT 1 AS pg_settings$metadata", "SELECT 'pg_settings'",
+    # statements that change a setting without naming it, or run a text
+    "RESET ALL", "RESET/**/app.org_id", "reset -- x\n role", "RESET ROLE", "RESET SESSION AUTHORIZATION", "DISCARD ALL", "DISCARD PLANS",
+    "DO $$BEGIN END$$", "DO/**/$x$BEGIN END$x$", "DO LANGUAGE plpgsql 'BEGIN END'", "do $$BEGIN EXECUTE 'SET LOCAL app' || '.org_id = 1'; END$$",
+    "UPDATE pg_settings SET setting = 'x' WHERE name = 'jit'", "UPDATE ONLY pg_catalog.\"pg_settings\" SET setting = 'x'",
+    "WITH u AS (UPDATE/**/pg_settings SET setting = 'x' RETURNING 1) SELECT 1", "CREATE TEMP VIEW v AS SELECT 1",
+    "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET jit = off AS 'SELECT 1'", "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql AS ''",
+    "ALTER ROLE x SET jit = off", "ALTER DATABASE d SET jit = off", "ALTER SYSTEM SET jit = off", "CALL p()", "LOAD 'x'", "COPY t FROM PROGRAM 'x'",
+    "DECLARE c CURSOR FOR SELECT 1", "SELECT query_to_xml('SELECT ' || $1, true, true, '')", "SELECT * FROM ts_stat($1)", "SELECT * FROM pg_catalog.ts_stat($1)",
+    "SELECT * FROM \"ts_stat\"($1)", "SELECT query_to_xml_and_xmlschema($1, true, true, '')", "SELECT 1 FROM t WHERE toolset_config = 1 AND set_config($1, $2, true) = ''",
+    "SELECT ts_rewrite('a'::tsquery, $1)",
+    # behind something that looks like a string, a comment or a name to one reader and not to the other
+    "SELECT 1; RESET ALL", "SELECT '/*'; RESET ALL; SELECT '*/'", "SELECT \"a'b\"; RESET ALL; SELECT 'x'", "SELECT E'\\''; RESET ALL; SELECT 'x'",
+    "SELECT 1 -- x\r; RESET ALL", "SELECT 1 AS a$$; RESET ALL; SELECT 2 AS b$$", "/* /* */ ' */ RESET ALL -- '", "SELECT '--'; RESET ALL",
+    "SELECT '/*', set_config/**/('app.org_id', 'x', true), '*/'", "SELECT $a1$ ' $a1$; RESET ALL; SELECT ' '", "SELECT $é$ ' $é$; RESET ALL; SELECT ' '",
+    "SELECT E'x'\n'\\'';RESET ALL;SELECT 'x'", "SELECT E'x' \t-- it's\r\n -- '\n '\\'';RESET ALL;SELECT 'x'", "SELECT e'x'\n'y'\r'\\'';RESET ALL;SELECT 'x'",
+    "SELECT E'x' '\\'; RESET ALL; SELECT ''", "SELECT E'x' /* \n */ '\\'; RESET ALL; SELECT ''", "SELECT 'x'\n'\\'; RESET ALL; SELECT ''",
+])
+async def test_a_unit_refuses_to_change_a_setting_except_by_its_plain_name(sql: str) -> None:
+    con = MagicMock()
+    tx = Tx(con, _db(), klass="query", idempotent=False, request_id="r")
+    for op in (tx.execute, tx.fetch, tx.fetchrow, tx.fetchval, tx.fetch_custom_plan):
+        with pytest.raises(UowUsageError):
+            await op(sql)
+    with pytest.raises(UowUsageError):
+        await tx.executemany(sql, [])
+    with pytest.raises(UowUsageError):
+        async with tx.savepoint("s", prelude=sql):
+            pass
+    assert not con.mock_calls and not tx.failed
+
+
+@pytest.mark.parametrize("sql", [
+    "/* pipeshub:a.b */ SELECT set_config('jit', 'off', true), set_config ( 'work_mem' , $1, true)", "SET LOCAL jit = off", "set local work_mem to '8MB'",
+    "SELECT set_config('statement_timeout', least($1::bigint, coalesce(nullif((extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::bigint, 0), $1))::text, true)",
+    "SELECT set_config('jit', 'off', TRUE )", "SELECT set_config('application_name', 'worker''s job', true)", "SELECT set_config('pipeshub.deletion_scope', $1, true)", "SET LOCAL auto_explain.log_format = json",
+    "SELECT 'RESET ALL; DO x' AS s, \"reset\" FROM t -- RESET ALL", "SELECT $q$; RESET ALL; $q$", "SELECT E'it\\'s; RESET ALL'", "SELECT E'it'\n'\\'s; RESET ALL'", "SELECT a.reset, a.do FROM a",
+    "INSERT INTO t (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET \"role\" = $2", "INSERT INTO t (id) VALUES ($1) ON CONFLICT DO NOTHING",
+    "WITH x AS (DELETE FROM t RETURNING 1) SELECT count(*) FROM x", "(SELECT 1) UNION (SELECT 2)", "(SELECT 1)", "EXPLAIN (FORMAT JSON) SELECT 1", "ANALYZE graph.nodes",
+    # names that only contain one of the words
+    "SELECT documents_status, my_pg_settings, \"slots_status\", ts_statistics, toolset_config, toolset_config_missing FROM x", "SELECT menu&\"flags\" FROM x",
+    "INSERT INTO t (id) VALUES ($1) ON CONFLICT ON CONSTRAINT webhook_endpoints_state_check DO NOTHING", "SELECT compare_and_set_config($1), reset_config, do_x FROM t",
+    "LOCK TABLE t IN SHARE MODE", "CREATE TEMP TABLE t (a int) ON COMMIT DROP", "MERGE INTO t USING s ON true WHEN MATCHED THEN DO NOTHING", "VALUES (1)", "SELECT 1;", "",
+])
+def test_a_unit_runs_every_other_statement(sql: str) -> None:
+    Tx._check_usage(sql)
+
+
+def test_a_refused_name_is_named_in_the_message() -> None:
+    with pytest.raises(UowUsageError, match="pg_settings, .* may not stand in a statement"):
+        Tx._check_usage("SELECT 'pg_settings'")
+
+
+@pytest.mark.parametrize("name", ["app.org_id", "app.org_lineage", "APP.x", "role", "Session_Authorization", "jit'", "a b", "", "standard_conforming_strings"])
+@pytest.mark.parametrize("write", [False, True])
+async def test_a_unit_does_not_start_under_its_own_settings(name: str, write: bool) -> None:
+    db = _db()
+    db._pool = SimpleNamespace(acquire=MagicMock(side_effect=AssertionError("no connection is taken for it")))
+    db._home_loop = asyncio.get_running_loop()
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(UowUsageError, match="may not start"):
+        await db.run(lambda tx: tx.fetchval("SELECT 1"), write=write, settings={name: "x"})
+
+
 @pytest.mark.parametrize("sql", ["BEGIN", "commit", "ROLLBACK", "END", "abort", "SAVEPOINT s", "RELEASE s", "ROLLBACK TO SAVEPOINT s",
                                  "START TRANSACTION", "PREPARE TRANSACTION 'x'", "COMMIT PREPARED 'x'", "/* c */ rollback",
                                  "-- c\nCOMMIT", "SELECT 1; COMMIT", "  \n begin ; select 1"])
@@ -924,6 +1073,94 @@ def test_pools_of_ended_loops_are_terminated_and_do_not_pile_up(monkeypatch: pyt
     assert len(made) == 20 and _FakePool.terminated == 19  # the last loop's pool goes at the next lookup or at close()
     asyncio.run(db.close())
     assert _FakePool.terminated == 20 and len(db._side_pools) == 0
+
+
+class _PgListener:
+    """Just enough of a PostgreSQL server for asyncpg to connect. ``open`` counts the connections the client has not ended."""
+
+    def __init__(self) -> None:
+        self.open = 0
+        self._lock = threading.Lock()
+        self._srv = socket.create_server(("127.0.0.1", 0))
+        self.dsn = f"postgresql://u@127.0.0.1:{self._srv.getsockname()[1]}/d?sslmode=disable"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        with suppress(OSError):
+            while True:
+                threading.Thread(target=self._serve, args=(self._srv.accept()[0],), daemon=True).start()
+
+    def _serve(self, con: socket.socket) -> None:
+        with con, con.makefile("rb") as sent:
+            sent.read(struct.unpack("!i", sent.read(4))[0] - 4)  # the start-up message
+            version = b"server_version\x0017.0\x00"
+            with self._lock:
+                self.open += 1
+            con.sendall(b"R" + struct.pack("!ii", 8, 0) + b"S" + struct.pack("!i", 4 + len(version)) + version + b"Z" + struct.pack("!i", 5) + b"I")
+            with suppress(OSError):
+                while (kind := sent.read(1)) not in (b"", b"X"):  # any query goes unanswered; X or the end of the stream is a goodbye
+                    assert kind
+                    sent.read(struct.unpack("!i", sent.read(4))[0] - 4)
+            with self._lock:
+                self.open -= 1
+
+    def settles_at(self, count: int) -> bool:
+        end = time.monotonic() + 5
+        while self.open != count and time.monotonic() < end:
+            time.sleep(0.01)
+        return self.open == count
+
+    def close(self) -> None:
+        self._srv.close()
+
+
+@pytest.fixture
+def pg_listener() -> Iterator[_PgListener]:
+    listener = _PgListener()
+    yield listener
+    listener.close()
+
+
+@pytest.mark.parametrize("side", [False, True], ids=["own pools", "side pool"])
+@pytest.mark.parametrize("busy", [False, True], ids=["idle", "a statement running"])
+def test_every_connection_of_a_closed_loop_is_given_back(pg_listener: _PgListener, side: bool, busy: bool) -> None:
+    """The first connection that cannot be ended on a closed loop must not keep the others open."""
+    db = KernelDB(DbConfig(service="indexing", dsn=pg_listener.dsn))
+    ended, running = asyncio.new_event_loop(), asyncio.new_event_loop()
+
+    def five(loop: asyncio.AbstractEventLoop) -> asyncpg.Pool:
+        return loop.run_until_complete(create_pool(pg_listener.dsn, max_size=5, min_size=5, statement_cache_size=0, application_name="t", reply_s=15))
+
+    async def leave_a_statement_running(pool: asyncpg.Pool) -> None:
+        con = await pool.acquire()
+        unanswered.append(asyncio.ensure_future(con.execute("SELECT 1")))
+        await asyncio.sleep(0.05)
+
+    unanswered: list[asyncio.Future[str]] = []
+    gone, kept = five(ended), five(running)
+    if busy:
+        ended.run_until_complete(leave_a_statement_running(gone))
+    ended.close()
+    assert pg_listener.settles_at(10)
+    if side:
+        done: asyncio.Future[asyncpg.Pool] = running.create_future()
+        done.set_result(gone)
+        db._side_pools[ended] = {False: done}
+        with db._side_lock:
+            db._drop_side(ended)
+    else:
+        db._pool = gone
+        db.terminate()
+    assert pg_listener.settles_at(5), f"{pg_listener.open - 5} connections of the closed loop are still open"
+
+    async def still_works() -> bool:
+        async with kept.acquire() as con:
+            return not con.is_closed()
+
+    assert running.run_until_complete(still_works())  # the pool of a loop that runs is untouched
+    running.run_until_complete(kept.close())
+    running.close()
+    assert pg_listener.settles_at(0)
 
 
 def test_the_number_of_live_side_loops_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1440,6 +1677,18 @@ async def test_a_pool_refused_for_its_configuration_or_timing_out_raises_the_err
     assert raised.value is refusal
 
 
+async def test_a_cached_statement_does_not_expire_on_a_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """asyncpg would time each one with ``call_later``, which keeps the context, and so the memory, of the request that prepared it."""
+    from unittest.mock import AsyncMock
+
+    from app.core.db import pool as pool_mod
+
+    driver = AsyncMock()
+    monkeypatch.setattr(pool_mod.asyncpg, "create_pool", driver)
+    await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=100, application_name="t", reply_s=1)
+    assert driver.await_args.kwargs["max_cached_statement_lifetime"] == 0
+
+
 def test_a_side_pool_refused_while_the_server_starts_is_retried_by_run(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock
 
@@ -1679,3 +1928,55 @@ def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypa
     monkeypatch.setenv("PG_CORE_URL", dsn)
     monkeypatch.setenv("PG_RESERVED_DATABASE", database)
     assert DbConfig.from_env("query").reserved_dsn == want
+
+
+def test_a_process_pins_each_databases_profile_epoch_and_refuses_another() -> None:
+    """A database opened after a profile switch, on any loop or thread, must not write at the new epoch: the process restarts."""
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 7 to 8 after this process started: restart it"):
+        pin_profile_epoch(("core", 1), 8)
+    assert pin_profile_epoch(("vectors", 1), 3) == 3          # another database has an epoch of its own
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(("vectors", 1), 4)
+
+
+@pytest.mark.parametrize(("may", "key", "statements"), [(True, ("pipeshub", 7722), 2), (False, ("pipeshub", None), 1)])
+async def test_the_database_key_is_the_name_and_cluster_and_the_name_alone_where_the_cluster_is_not_readable(may, key, statements) -> None:
+    # pg_control_system() taken away from the login must not fail the start: the statement that runs it is not sent
+    from unittest.mock import AsyncMock
+    tx = SimpleNamespace(fetchrow=AsyncMock(return_value={"name": "pipeshub", "may": may}), fetchval=AsyncMock(return_value=7722))
+    assert await database_key(tx) == key
+    assert tx.fetchrow.await_count + tx.fetchval.await_count == statements
+
+
+def _login_on(name: str, cluster: int, *, may: bool) -> SimpleNamespace:
+    """A transaction on database ``name`` of cluster ``cluster`` whose role may (or may not) read the cluster's identifier."""
+    from unittest.mock import AsyncMock
+    return SimpleNamespace(fetchrow=AsyncMock(return_value={"name": name, "may": may}), fetchval=AsyncMock(return_value=cluster))
+
+
+@pytest.mark.parametrize("first_may", [True, False])
+async def test_a_grant_or_revoke_between_two_starts_does_not_give_one_database_a_second_pin(first_may) -> None:
+    # EXECUTE on pg_control_system() changes between two starts: the second start must still be held to the first one's epoch
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=first_may)), 1) == 1
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 1 to 2"):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 2)
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 1) == 1   # nothing moved: it starts
+
+
+async def test_databases_of_one_name_on_two_known_clusters_keep_their_own_epochs() -> None:
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 6)
+
+
+async def test_a_database_whose_cluster_is_unknown_is_held_to_every_pin_of_its_name() -> None:
+    # it may be either database of that name: refused unless it matches both, never admitted on a guess
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    for epoch in (2, 5):
+        with pytest.raises(ProfileEpochMismatch):
+            pin_profile_epoch(await database_key(_login_on("pipeshub", 3, may=False)), epoch)
+    assert pin_profile_epoch(await database_key(_login_on("other", 3, may=False)), 9) == 9         # another name is another database

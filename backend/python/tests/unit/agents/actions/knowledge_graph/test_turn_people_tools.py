@@ -798,7 +798,7 @@ class TestSelectedNodes:
 
 
 class TestTotalsUnderPeople:
-    async def _list(self, person: str | None, total: int) -> str:
+    async def _list(self, person: str | None, total: int, page: int = 1) -> str:
         state = _kg_state(person)
         with patch(
             "app.connectors.sources.localKB.handlers.knowledge_hub_service.KnowledgeHubService.get_nodes",
@@ -807,7 +807,7 @@ class TestTotalsUnderPeople:
                 for node_id in (DOM_REC, ROB_REC)
             ])),
         ):
-            ok, text = await KnowledgeGraph(state=state).list_files()
+            ok, text = await KnowledgeGraph(state=state).list_files(page=page)
         assert ok, text
         return text
 
@@ -820,8 +820,9 @@ class TestTotalsUnderPeople:
         text = await self._list(None, total=40)
         assert "38 more items" in text
 
-    async def test_list_files_on_the_last_page_offers_no_more(self) -> None:
-        text = await self._list(DOMINIC, total=2)
+    @pytest.mark.parametrize(("total", "page"), [(2, 1), (22, 2)])
+    async def test_list_files_on_the_last_page_offers_no_more(self, total: int, page: int) -> None:
+        text = await self._list(DOMINIC, total=total, page=page)
         assert "Later pages" not in text and "more items" not in text
 
     def _view(self, *, rows_filtered: bool, rows: list[str]) -> NavigationView:
@@ -1220,7 +1221,12 @@ class TestTheGateReadsOncePerToolCall:
             fn = getattr(fn, "__wrapped__", None)
         return False
 
-    @pytest.mark.parametrize("tool", ["navigate", "lookup_record", "list_files"])
+    @pytest.mark.parametrize("tool", [
+        "navigate", "lookup_record", "list_files", "search", "summarize", "search_timeline",
+        "search_entities", "_search_entities_with_queries", "search_by_entities", "find_co_mentioned_entities",
+        "find_records", "find_records_by_entity", "find_records_by_person", "find_records_by_value",
+        "_merged_find_records_by_entity", "_merged_find_records_by_person", "_merged_find_records_by_value",
+    ])
     def test_each_tool_runs_as_one_call(self, tool: str) -> None:
         assert self._runs_as_one_call(getattr(KnowledgeGraph, tool)), tool
 

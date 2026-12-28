@@ -71,7 +71,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         template = {"description": "d", "startMessage": "s", "systemPrompt": "p", "orgId": ids["org"], "isActive": True, "createdBy": ids["owner"], "createdAtTimestamp": now}
         assert await graph.batch_upsert_nodes([{"_key": ids["tpl_bare"], "name": "bare", **template},                       # no isDeleted field at all
                                                {"_key": ids["tpl_dead"], "name": "dead", "isDeleted": True, **template}], TEMPLATES)
-        agent = {"description": "d", "startMessage": "s", "systemPrompt": "p", "models": [], "createdBy": ids["owner"], "createdAtTimestamp": now, "updatedAtTimestamp": now}
+        agent = {"description": "d", "startMessage": "s", "systemPrompt": "p", "models": [], "orgId": ids["org"], "createdBy": ids["owner"], "createdAtTimestamp": now, "updatedAtTimestamp": now}
         assert await graph.batch_upsert_nodes([{"_key": ids["agent_bare"], "name": "bare", **agent},
                                                {"_key": ids["agent_dead"], "name": "dead", "isDeleted": True, **agent}], AGENTS)
         assert await graph.batch_create_edges([_owner(ids["owner"], TEMPLATES, ids["tpl_bare"]), _owner(ids["owner"], TEMPLATES, ids["tpl_dead"]),

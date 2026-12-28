@@ -11,7 +11,7 @@ import { JournalEvent } from '../../../../src/modules/agent-harness/domain/journ
 import { inlineContentRef } from '../../../../src/modules/agent-harness/domain/run-content';
 import {
   ArtifactAccess,
-  markerArtifactIds,
+  markerArtifactRefs,
 } from '../../../../src/modules/agent-harness/projection/artifact-access';
 import {
   foldTimeline,
@@ -402,13 +402,13 @@ describe('agent-harness projection: the durable run after a reload (U3)', () => 
   it('TL-8: an engine’s final files are markers in the saved answer; drafts, discards and record-less cards are not', () => {
     const completion = buildCompletion(foldTimeline(engineJournal(), RUN));
     const answer = String(completion?.['answer']);
-    expect(markerArtifactIds(answer)).to.deep.equal(['art-final']);
+    expect(markerArtifactRefs(answer)).to.deep.equal([{ artifactId: 'art-final', version: 2 }]);
     expect(answer).to.equal(
       'The report is in out/report.md.\n\n::artifact[art-final.md](record:art-final){text/markdown||art-final|file|2}',
     );
     const parts = completion?.['parts'] as Array<Record<string, unknown>>;
     const final = parts.find((p) => p['isFinal'] === true);
-    expect(markerArtifactIds(final?.['content'])).to.deep.equal(['art-final']);
+    expect(markerArtifactRefs(final?.['content'])).to.deep.equal([{ artifactId: 'art-final', version: 2 }]);
   });
 
   it('TL-8: a loop run’s answer is unchanged', () => {

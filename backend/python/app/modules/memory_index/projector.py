@@ -11,6 +11,12 @@
   lives at most one period.
 - **Owner sweep** (``sweep``): partitions whose owner is gone are deleted whole, whatever the watermarks say.
 - The watermark moves only when the pass ended under the epoch it began with and every item verified.
+- **A pass an org-scoped reset overtook writes nothing more** (``_write``): the org's generation is read again after each
+  embed, right before the write, and a pass of a generation that is gone, or of one whose reset is still in progress, stops
+  incomplete. The check and the write are two calls to two stores, not one transaction: a reset that lands between them
+  still lets that one batch through, as a point of an older generation that the next full pass writes again (``reconcile``).
+  So does a pass that begins after the reset and before the new model is saved. On a store with one embedding space per org
+  such a point holds the org's space to the outgoing model until it is deleted.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ if TYPE_CHECKING:
     from app.modules.memory_index.items import MemoryItem, PartitionKey
     from app.modules.memory_index.watermarks import ProjectionWatermarks
     from app.services.vector_db.collection_epoch import Fence
+    from app.services.vector_db.models import SparseVector
 
 DEFAULT_RECONCILE_PERIOD_SECONDS = 86400.0  # design 10.1 N3: daily by default, configurable
 _LIST_PAGE = 1000
@@ -44,6 +51,15 @@ class MemoryEmbedder(Protocol):
     dimension: int
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+    # A search's question, embedded as a query: a local embedding server encodes it ahead of indexing batches.
+    async def embed_query(self, text: str) -> list[float]: ...
+
+
+class SparseMemoryEmbedder(Protocol):
+    async def embed_documents(self, texts: list[str]) -> list[SparseVector]: ...
+
+    async def embed_query(self, text: str) -> SparseVector: ...
 
 
 @dataclass(frozen=True)
@@ -67,6 +83,10 @@ class PassResult:
     deleted: int = 0
 
 
+class _Superseded(Exception):
+    """An org-scoped reset since the pass read its generation: nothing more of this pass may be written."""
+
+
 class MemoryProjector:
     def __init__(
         self,
@@ -78,6 +98,7 @@ class MemoryProjector:
         *,
         period_seconds: float = DEFAULT_RECONCILE_PERIOD_SECONDS,
         clock: Callable[[], float] = time.time,
+        sparse: SparseMemoryEmbedder | None = None,
     ) -> None:
         self._index = index
         self._authority = authority
@@ -86,15 +107,24 @@ class MemoryProjector:
         self._logger = logger
         self._period = period_seconds
         self._clock = clock
+        self._sparse = sparse if getattr(index, "keeps_sparse", False) else None
 
     # -- one wake-up -----------------------------------------------------------------------------------------
 
     async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
-        """Bring one partition up to the authority's current ``seq``: the changes since its watermark, or a full pass."""
+        """Bring one partition up to the authority's current ``seq``: the changes since its watermark, or a full pass.
+
+        A wake-up is a hint (unsigned while ENVELOPE_SIGN is off): a partition without a watermark that the authority never
+        marked (``seq`` 0) gets no pass and no state, so a forged key cannot make one. Node marks a partition before it sends
+        its first wake-up. Points held under such a key are the round's sweep's."""
+        mark = await self._watermarks.get(self._index.collection, org_id, partition)
+        if mark is None:
+            first = await self._authority.changes_since(org_id, partition, 0)
+            if first is not None and first.seq == 0:
+                return PassResult(complete=True)
         await self._index.ensure(org_id, self._embedder.dimension, self._embedder.model)
         fence = await self._index.fence()
         generation = await self._index.generation(org_id)
-        mark = await self._watermarks.get(self._index.collection, org_id, partition)
         if mark is None or mark.epoch != fence.token or mark.generation != generation:
             return await self.reconcile(org_id, partition)
         feed = await self._authority.changes_since(org_id, partition, mark.seq)
@@ -119,7 +149,10 @@ class MemoryProjector:
             absent = [i for i in pending if i not in live]
             await self._index.delete_items(org_id, partition, absent)
             deleted += len(absent)
-            written = await self._write(org_id, list(live.values()), fence, generation)
+            try:
+                written = await self._write(org_id, list(live.values()), fence, generation)
+            except _Superseded:
+                return PassResult(complete=False, projected=projected, deleted=deleted)
             projected += len(written)
             now = await self._authority.read(org_id, partition, pending)
             unsettled: list[str] = []
@@ -143,8 +176,14 @@ class MemoryProjector:
         written: dict[str, MemoryItem] = {}
         for start in range(0, len(items), _EMBED_BATCH):
             batch = items[start:start + _EMBED_BATCH]
-            vectors = await self._embedder.embed([item.canonical_line[a:b] for item in batch for a, b in item.point_spans()])
-            await self._index.upsert(org_id, batch, vectors, fence, self._embedder.model, generation)
+            texts = [item.canonical_line[a:b] for item in batch for a, b in item.point_spans()]
+            vectors = await self._embedder.embed(texts)
+            sparse = await self._sparse.embed_documents(texts) if self._sparse is not None else None
+            # Read after the embed (the slow step), right before the write: a reset for a new embedding model since this pass
+            # began deleted the org's points so that its space can be replaced, and these vectors are the outgoing model's.
+            if await self._index.reset_since(org_id, generation):
+                raise _Superseded
+            await self._index.upsert(org_id, batch, vectors, fence, self._embedder.model, generation, sparse)
             written.update((item.item_id, item) for item in batch)
         return written
 

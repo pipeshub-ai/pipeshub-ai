@@ -52,6 +52,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: True,
     CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY: False,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
+    CONFIG.ENABLE_KH_EXACT_TOTALS: False,
     CONFIG.ENABLE_API_TOOLSETS: False,
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
     CONFIG.ENABLE_ARTIFACT_WRITE: False,
@@ -647,10 +648,17 @@ async def is_user_context_enabled(config_service: Optional["ConfigurationService
     return await _platform_flag(config_service, CONFIG.ENABLE_USER_CONTEXT)
 
 
-async def is_knowledge_publications_enabled(config_service: "ConfigurationService | None" = None) -> bool:
+async def is_knowledge_publications_enabled(
+    config_service: "ConfigurationService | None" = None, *, raise_on_error: bool = False,
+) -> bool:
     """Org-level gate for knowledge publications (P2.13, D21). Defaults to DISABLED; an unreadable setting
-    reads as off, which is today's retrieval: no publication is read or created."""
-    return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS)
+    reads as off, which is today's retrieval: no publication is read or created. With ``raise_on_error`` it raises
+    instead, for a caller that must tell "off" from "not known"."""
+    flag = CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS
+    if not raise_on_error or config_service is None or pinned_stage(flag) is not None:
+        return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS)
+    settings = await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=False, raise_on_error=True)
+    return _flags_from_settings(settings, {flag: platform_flag_default(flag)})[flag]
 
 
 async def is_knowledge_graph_view_enabled(config_service: "ConfigurationService | None" = None) -> bool:
@@ -699,6 +707,14 @@ async def is_kh_scope_listing_enabled(config_service: Optional["ConfigurationSer
     if config_service is None:
         return False
     return await read_platform_feature_flag(CONFIG.ENABLE_KH_SCOPE_LISTING, config_service, use_cache=True)
+
+
+async def is_kh_exact_totals_enabled(config_service: Optional["ConfigurationService"]) -> bool:
+    """Whether All Records counts every item of a long list (``ENABLE_KH_EXACT_TOTALS``) or stops at a cap. Defaults to
+    DISABLED. Read on every listing page, through the config cache; a save in Labs invalidates it everywhere."""
+    if config_service is None:
+        return False
+    return await read_platform_feature_flag(CONFIG.ENABLE_KH_EXACT_TOTALS, config_service, use_cache=True)
 
 
 async def is_search_rerank_enabled(config_service: ConfigurationService | None = None) -> bool:

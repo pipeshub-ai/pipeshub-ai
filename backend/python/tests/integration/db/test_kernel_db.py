@@ -35,6 +35,7 @@ from app.core.db import (
     UnsupportedIsolation,
     catalog,
     sql_lint,
+    uow,
 )
 from app.core.db import config as db_config
 from app.core.db.uow import connection_closed
@@ -205,6 +206,8 @@ async def test_copy_into_temp_stages_rows_and_the_org_comes_from_the_setting(mak
 async def test_session_role_left_behind_is_detected_and_the_connection_discarded(env, make) -> None:
     port = env.start_bouncer(reset=False, pool_size=1)
     db = await make(port=port)
+    db._lane.close()  # the reads of the start give their connection back now, not under the spy
+    await asyncio.gather(*db._ending)
     closed_on_release: list[bool] = []
     real = db._release
 
@@ -249,7 +252,7 @@ async def test_prologue_failure_runs_no_statement_and_the_fence_stops_old_writer
         await db.run(fn)
     await admin.execute("GRANT pipeshub_query TO pipeshub_query_login WITH INHERIT FALSE, SET TRUE")
     assert body == []
-    # the profile moves on; this process's writes fail, its reads continue, a new process starts fine
+    # the profile moves on; this process's writes fail, its reads continue, a database it opens now is refused, a new process starts fine
     await admin.execute("UPDATE platform.deployment_profile SET epoch = 2")
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
         with pytest.raises(ProfileEpochMismatch):
@@ -257,12 +260,49 @@ async def test_prologue_failure_runs_no_statement_and_the_fence_stops_old_writer
         assert body == []
         await db.run(fn)
         assert body == [1]
+    with pytest.raises(ProfileEpochMismatch, match="restart it"):
+        await make()
+    uow._boot_epoch.clear()                       # a new process pins the epoch it starts at
     fresh = await make()
     assert fresh.profile_epoch == 2
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
         await fresh.run(fn, write=True)
     assert body == [1, 1]
     await admin.close()
+
+
+async def test_a_second_database_starts_at_its_own_epoch_and_each_is_refused_after_its_own_move(env, make) -> None:
+    # a second database (a separately configured vector store) has a profile of its own, so the epoch is pinned per database
+    other = f"{env.db}_b"
+    env.cluster.psql("postgres", f"CREATE DATABASE {other} TEMPLATE tpl")
+    env.cluster.psql(other, "UPDATE platform.deployment_profile SET epoch = 5")
+    second: list[KernelDB] = []
+
+    async def start_other() -> KernelDB:
+        db = KernelDB(DbConfig(service="query", dsn=env.dsn("query").replace(f"/{env.db}", f"/{other}")))
+        await db.start()
+        second.append(db)
+        return db
+
+    admin = await env.admin()
+    try:
+        port = env.start_bouncer()
+        assert (await make()).profile_epoch == 1
+        assert (await start_other()).profile_epoch == 5
+        assert (await make(port=port)).profile_epoch == 1          # through the pooler it is the same database, at the same pin
+        await admin.execute("UPDATE platform.deployment_profile SET epoch = 2")
+        for through in (None, port):
+            with pytest.raises(ProfileEpochMismatch, match="moved from epoch 1 to 2 after this process started: restart it"):
+                await make(port=through)
+        assert (await start_other()).profile_epoch == 5            # the other database did not move
+        env.cluster.psql(other, "UPDATE platform.deployment_profile SET epoch = 6")
+        with pytest.raises(ProfileEpochMismatch, match="moved from epoch 5 to 6"):
+            await start_other()
+    finally:
+        await admin.close()
+        for db in second:
+            await db.close()
+        env.cluster.psql("postgres", f"DROP DATABASE IF EXISTS {other} WITH (FORCE)")
 
 
 # ---- retries ------------------------------------------------------------------------------------------------
@@ -273,7 +313,7 @@ async def test_serialization_conflict_is_retried_and_both_commit(make) -> None:
     async def txn(tx, name: str) -> None:
         attempts[name] += 1
         if attempts[name] == 1:  # the server reports a conflict on the first attempt
-            await tx.execute("DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$")
+            await tx._run("execute", "DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$", internal=True)      # not a statement a unit takes
         await tx.execute("INSERT INTO kx.docs (org_id, id, title) VALUES ('aaaaaaaaaaaaaaaaaaaaaaaa', $1, 'ser')", f"ser-{name}")
 
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
@@ -513,6 +553,8 @@ async def test_prepared_statements_behind_the_pooler(env, monkeypatch, max_prepa
         errors += 1
         db = None
     if db is not None:
+        if not works:
+            db._lane = None  # units that share a transaction stay on one server connection, which hides the failure most of the time
         assert db.cfg.statement_cache_size == (100 if pooler == "none" or prepared else 0)  # on for a direct connection or when the pooler tracks them
 
         async def one(i) -> None:
@@ -527,7 +569,39 @@ async def test_prepared_statements_behind_the_pooler(env, monkeypatch, max_prepa
 
         await asyncio.gather(*(one(i) for i in range(400)))
         await db.close()
+    # The pooler opens its second server connection on demand: on a busy host the units above may all be over, on the first one, before that login is. Here one client is made
+    # to go on to the other.
+    errors += await _errors_of_a_client_moved_to_the_other_server(env, port, pooler)
     assert (errors == 0) is works, f"errors={errors}"
+
+
+async def _errors_of_a_client_moved_to_the_other_server(env, port, pooler) -> int:
+    """The same statement in two transactions of one client, the second on the pooler's other server connection (of the two it may open): the errors it met. Two other
+    clients hold the server connections, so which one the client gets does not hang on timing."""
+    held = [await asyncpg.connect(env.dsn("query", port), statement_cache_size=0) for _ in range(2)]
+    db = KernelDB(DbConfig(service="query", dsn=env.dsn("query", port), pooler=pooler, pool_max=1))
+
+    async def read() -> int:
+        with as_org(ORGS[0]):
+            async with db.uow() as tx:
+                await tx.fetchval("SELECT count(*) FROM kx.docs WHERE id = $1", "none")
+                return await tx.fetchval("SELECT pg_backend_pid()")
+    try:
+        await db.start()
+        for con in held:
+            await con.execute("BEGIN; SELECT 1")
+        await held[0].execute("COMMIT")
+        first = await read()                              # on the only server connection that is free
+        await held[0].execute("BEGIN; SELECT 1")          # which is taken again
+        await held[1].execute("COMMIT")
+        assert await read() != first                      # on the other one
+    except (DbError, asyncpg.PostgresError, asyncpg.InterfaceError):
+        return 1
+    finally:
+        for con in held:
+            await con.close()
+        await db.close()
+    return 0
 
 
 async def test_application_name_follows_each_client_through_the_pooler(env, make) -> None:

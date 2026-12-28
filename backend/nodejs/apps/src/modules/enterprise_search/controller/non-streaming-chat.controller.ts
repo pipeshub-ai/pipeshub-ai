@@ -23,6 +23,7 @@ import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { refuseRunWhileShuttingDown } from '../utils/active-runs';
 import { StoredId, TurnSession } from '../types/conversation.interfaces';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import {
   ClientLeftError,
   completeTurn,
@@ -60,6 +61,7 @@ import {
   holdLease,
   openTurnGate,
   outcomeForError,
+  reservedOrBesideGate,
   TurnGate,
   unleasedGate,
 } from '../services/conversation/turn/turn-gate';
@@ -67,7 +69,10 @@ import {
   outcomeForStatus,
   TurnOutcome,
 } from '../services/conversation/turn/turn-lifecycle';
-import { TurnRun } from '../services/conversation/turn/turn-run';
+import {
+  TurnRun,
+  unnamedWordsGiven,
+} from '../services/conversation/turn/turn-run';
 import { RUN_ID_HEADER } from '../utils/turn-stream';
 import { readSessionOf } from '../services/conversation/http/conversation-context';
 import { givesEarlierResults } from '../utils/earlier-turns';
@@ -155,6 +160,15 @@ const nonStreamingTurn =
       };
       if (mode !== 'create') {
         gate = openTurnGate(req, onLost);
+        if (!gate.lease) {
+          gate = await reservedOrBesideGate(
+            target.kind === 'agent'
+              ? { kind: 'agent', agentKey: target.agentKey }
+              : { kind: 'chat' },
+            String(req.params.conversationId),
+            { orgId: String(orgId), userId: String(userId) },
+          );
+        }
       }
       const { attachments } = body as FollowUpBody;
 
@@ -221,12 +235,15 @@ const nonStreamingTurn =
         outcome = 'failed';
         run = turn.run;
         conversation = turn.conversation;
+        const context = await followUpContext(req, turn, deps);
         ({
           previousConversations,
           project,
           aiPayload,
           historyLabel: previousLabel,
-        } = await followUpContext(req, turn, deps));
+        } = context);
+        if (context.sourcesGiven !== undefined)
+          run = { ...run, sourcesGiven: context.sourcesGiven };
         // Given what earlier turns' tools returned: the rows this turn writes say so.
         if (
           givesEarlierResults(
@@ -256,13 +273,23 @@ const nonStreamingTurn =
             ...(previousLabel !== undefined
               ? { historyLabel: previousLabel }
               : {}),
+            ...(mode !== 'create' && run.sourcesGiven !== undefined
+              ? { sourcesGiven: run.sourcesGiven }
+              : {}),
+            ...(mode === 'create' && unnamedWordsGiven(run)),
             isNewConversation: mode === 'create',
             extraPayload: {
               ...turns.aiPayloadFields(conversation),
               ...aiPayload,
             },
             project,
+            inProject: conversation.projectId != null,
             guestAgent: responder.respondingAgentKey !== undefined,
+            measurementFrames:
+              body.includeRetrievalContext === true &&
+              (await mayReceiveMeasurementFrames(
+                'user' in req ? req.user : undefined,
+              )),
           },
         ),
         headers: await resolvedProxyHeaders(req, {

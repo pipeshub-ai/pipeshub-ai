@@ -31,6 +31,11 @@ class Status(Enum):
     # The embedding model's provider refused the query (a rejected key, an unknown model, input it does not take).
     # Trying the same search again does not fix it.
     EMBEDDING_REFUSED = "embedding_refused"
+    # The embedding model did not answer the query in time (indexing can be keeping it busy). Trying again later fixes it.
+    EMBEDDING_TIMED_OUT = "embedding_timed_out"
+    # The embedding model could not serve the query: its server answered a 5xx (a local model that is not installed is
+    # one) or could not be reached.
+    EMBEDDING_UNAVAILABLE = "embedding_unavailable"
     # The search ran past its deadline (SEARCH_DEADLINE_SECONDS) outside the
     # vector store, and was stopped so its caller hears why instead of timing out.
     SEARCH_TIMED_OUT = "search_timed_out"
@@ -42,3 +47,6 @@ class Status(Enum):
     SELECTION_EMPTY = "selection_empty"
     # ``codeVectorScope: summary`` before the code files already indexed are marked for it (symbol_unit_kind): nothing was searched.
     CODE_VECTOR_SCOPE_NOT_READY = "code_vector_scope_not_ready"
+    # Every match was left out because storage could not say whether its stored text exists: nothing could be read. Not
+    # EMPTY_RESPONSE: nothing is known to be missing.
+    STORAGE_UNAVAILABLE = "storage_unavailable"

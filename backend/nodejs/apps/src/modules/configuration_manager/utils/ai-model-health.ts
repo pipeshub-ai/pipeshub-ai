@@ -36,7 +36,8 @@ export function correctedEndpoint(
   if (typeof endpoint !== 'string' || typeof sent !== 'string') {
     return undefined;
   }
-  return endpoint === `${sent.trim().replace(/\/+$/, '')}/v1`
+  // The lookbehind keeps this linear on a long run of slashes.
+  return endpoint === `${sent.trim().replace(/(?<!\/)\/+$/, '')}/v1`
     ? endpoint
     : undefined;
 }
@@ -58,6 +59,7 @@ export async function healthCheckModel(
   ok: boolean;
   message: string;
   unavailable?: Error;
+  status?: number;
   endpoint?: string;
 }> {
   const options: AICommandOptions = {
@@ -91,5 +93,6 @@ export async function healthCheckModel(
   return {
     ok: false,
     message: data.message || data.error?.message || 'Health check failed',
+    status: response?.statusCode,
   };
 }

@@ -32,6 +32,7 @@ from app.connectors.core.base.token_service.oauth_service import (
     RefreshTokenInvalidError,
 )
 from app.connectors.core.sync.run_context import get_run_sync_id, note_backoff_wait
+from app.connectors.core.sync.sync_progress import report_throttled
 from app.sources.client.github.github import GitHubResponse
 from app.utils import error_class
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
@@ -279,7 +280,7 @@ class RuntimeHelper:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.warning("Could not refresh GitHub token: %s", e)
+            self.logger.warning("Could not renew the GitHub sign-in: %s", e)
             return False
 
     async def force_refresh_oauth_token(self) -> RefreshOutcome:
@@ -382,8 +383,8 @@ class RuntimeHelper:
             return
         detail = response.api_message or response.error or "Bad credentials"
         self.logger.error(
-            "GitHub rejected the connector's credentials on %s (HTTP 401: %s) and they cannot be renewed (%s). "
-            "The token was revoked, expired or is wrong, or its OAuth app was removed. The sync stops until "
+            "GitHub rejected the connector's sign-in on %s (HTTP 401: %s) and it cannot be renewed (%s). "
+            "It was revoked, expired or is wrong, or its OAuth app was removed. The sync stops until "
             "the connector is reconnected.", label, detail, why,
         )
         c.run_state.reject(
@@ -564,6 +565,7 @@ class RuntimeHelper:
                     "GitHub rate limit on %s (%s); waiting %.0fs, until %s, resets at %s (attempt %s/%s).",
                     label, reason, wait, self._utc(time.time() + wait), resets_at, attempt, _GITHUB_MAX_RETRIES,
                 )
+                report_throttled(wait)
                 note_backoff_wait(wait)
                 await asyncio.sleep(wait)
             elif self._is_retryable_error(response):

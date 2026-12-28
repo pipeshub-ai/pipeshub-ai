@@ -27,7 +27,8 @@ export function ForkOriginHeader({
       gap="1"
       wrap="wrap"
       data-testid="fork-origin-header"
-      style={{ color: 'var(--slate-11)', minWidth: 0 }}
+      // Older messages land below it: the browser must not hold it in place of the row being read.
+      style={{ color: 'var(--slate-11)', minWidth: 0, overflowAnchor: 'none' }}
     >
       <MaterialIcon name="subdirectory_arrow_right" size={14} color="var(--slate-11)" />
       <Text size="2">{t('chat.forkedFrom')}</Text>

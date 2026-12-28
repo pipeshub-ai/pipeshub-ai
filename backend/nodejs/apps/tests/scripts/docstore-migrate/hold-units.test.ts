@@ -1,9 +1,24 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import sinon from 'sinon'
 import { createServer, Socket } from 'node:net'
 import { PassThrough } from 'node:stream'
 import { ForcedStop, Stop, forcedEscape, readWord, takeDocsHold, trapSignals, waitForWord } from '../../../src/scripts/docstore-migrate/hold'
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime'
+
+/**
+ * Runs `emits` with no other handler of these signals. The tests emit them in their own process: another file of the same
+ * worker may have loaded the app, whose handler shuts the process down.
+ */
+function withoutOtherSignalHandlers(emits: () => void): void {
+  const others = (['SIGTERM', 'SIGINT'] as const).map((signal) => ({ signal, handlers: process.rawListeners(signal) as NodeJS.SignalsListener[] }))
+  for (const { signal } of others) process.removeAllListeners(signal)
+  try {
+    emits()
+  } finally {
+    for (const { signal, handlers } of others) for (const handler of handlers) process.on(signal, handler)
+  }
+}
 
 describe('docstore-migrate: the words of a held cut-over', () => {
   it('only an exact `flip <run job> <generation>` is a flip', () => {
@@ -41,9 +56,14 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(await stopped).to.deep.equal({ kind: 'abort', resumable: true, why: 'the cut was held and got SIGTERM' })
     expect(await waitForWord(new PassThrough(), 5000, stop), 'a stop that already fired ends the wait at once').to.deep.include({ resumable: true })
 
-    const t0 = Date.now()
-    expect(await waitForWord(new PassThrough(), 50)).to.deep.include({ kind: 'abort', resumable: false, why: 'the freeze budget was used up while the cut was held' })
-    expect(Date.now() - t0).to.be.lessThan(2000)
+    const clock = sinon.useFakeTimers()
+    try {
+      const spent = waitForWord(new PassThrough(), 50)
+      await clock.tickAsync(50)
+      expect(await spent).to.deep.include({ kind: 'abort', resumable: false, why: 'the freeze budget was used up while the cut was held' })
+    } finally {
+      clock.restore()
+    }
     expect(await waitForWord(new PassThrough(), -5)).to.deep.include({ kind: 'abort', resumable: false })
   })
 
@@ -67,7 +87,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(await w, 'a long line within the cap is read').to.deep.equal({ kind: 'flip', runJob: '4', gen: '2' })
   })
 
-  it('the third signal calls the trap\'s escape once; the first two only trip the stop', () => {
+  it('the third signal calls the trap\'s escape once; the first two only trip the stop', () => withoutOtherSignalHandlers(() => {
     const stop = new Stop()
     let forced = 0
     const off = trapSignals(stop, () => void (forced += 1))
@@ -82,7 +102,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     } finally {
       off()
     }
-  })
+  }))
 
   it('the way out tries the unfreeze, then by default fails the cut-over with ForcedStop instead of ending the process', async () => {
     for (const unfreezeFails of [false, true]) {
@@ -111,7 +131,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(settled).to.equal('pending')
   })
 
-  it('SIGINT and SIGTERM trip the stop until the trap is taken off, and a second signal does not end the process', () => {
+  it('SIGINT and SIGTERM trip the stop until the trap is taken off, and a second signal does not end the process', () => withoutOtherSignalHandlers(() => {
     const termBefore = process.listenerCount('SIGTERM')
     const intBefore = process.listenerCount('SIGINT')
     const stop = new Stop()
@@ -123,7 +143,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(process.listenerCount('SIGTERM'), 'still trapped after the first signal').to.equal(termBefore + 1)
     off()
     expect([process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]).to.deep.equal([termBefore, intBefore])
-  })
+  }))
 
   it('the hold connection gives up on a server that never answers instead of waiting for the OS', async function () {
     this.timeout(30_000)
@@ -136,7 +156,7 @@ describe('docstore-migrate: the words of a held cut-over', () => {
       const t0 = Date.now()
       const e = await takeDocsHold(rt).then(() => null, (x: unknown) => x)
       expect(e, 'the connect was refused').to.be.instanceOf(Error)
-      expect(Date.now() - t0).to.be.lessThan(20_000)
+      expect(Date.now() - t0).to.be.lessThan(20_000) // wall-clock-ok: a real socket; only guards against the OS connect timeout
     } finally {
       for (const s of sockets) s.destroy()
       await new Promise((r) => silent.close(r))

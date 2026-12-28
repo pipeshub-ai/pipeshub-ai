@@ -9,7 +9,10 @@ from typing_extensions import TypedDict
 from app.config.configuration_service import ConfigurationService
 from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import PICKED_SOURCES_KEY
-from app.modules.agents.context.told_files import PICKED_FILES_KEY
+from app.modules.agents.context.told_files import (
+    PICKED_FILES_KEY,
+    THIS_RUN_FILES_KEY,
+)
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.connectors import agent_knowledge_has_code_connector
 from app.modules.retrieval.retrieval_service import RetrievalService
@@ -217,6 +220,10 @@ class ChatState(TypedDict):
     agent_key: str | None
     # The conversation history's confidentiality label as Node joined it (FG2); None: unknown.
     history_label: dict[str, Any] | None
+    # The records the earlier answers sent with the turn used, and whether they are all named; None: unknown.
+    sources_given: dict[str, Any] | None
+    # The ids of what the asker of an agent named with @ or attached in this question; None: not said.
+    asker_sources: list[str] | None
     # The turn's flow rules as Node resolved them (CPD-10, ``X-PipesHub-Resolved``); None: read per request.
     resolved_flow_rules: tuple[FlowRule, ...] | None
 
@@ -720,6 +727,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "agent_knowledge": agent_knowledge,
         PICKED_SOURCES_KEY: chat_query.get("pickedSourceIds"),
         PICKED_FILES_KEY: chat_query.get("pickedFileIds"),
+        THIS_RUN_FILES_KEY: bool(chat_query.get("thisRunFilesOnly")),
         "agent_skills": chat_query.get("skills"),
         "agent_owner_key": chat_query.get("agentOwnerKey"),
         "connector_configs": chat_query.get("connector_configs") or {},
@@ -783,6 +791,8 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "is_service_account": bool(chat_query.get("is_service_account", False)),
         "credential_owner": chat_query.get("credentialOwner"),
         "history_label": chat_query.get("historyLabel"),
+        "sources_given": chat_query.get("sourcesGiven"),
+        "asker_sources": chat_query.get("askerSources"),
         "resolved_flow_rules": chat_query.get("resolvedFlowRules"),
         "is_placeholder_agent": bool(
             chat_query.get("isPlaceholderAgent", False)

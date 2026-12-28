@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -17,6 +17,8 @@ from app.models.entities import (
     UserGroup,
 )
 from app.models.permission import Permission
+from app.modules.attributes.claims import ClaimWriteOutcome
+from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 
 
@@ -67,6 +69,17 @@ class DataStoreProvider(ABC):
         read and write in one statement and be visible immediately.
         """
         pass
+
+    async def write_claim_chunk(
+        self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
+    ) -> ClaimWriteOutcome:
+        """Write one values-pass chunk of the connector's records as connector claims (``values_pass.write_chunk``):
+        read-merge-CAS per record on ``attrRev``, each round one statement.
+
+        Deliberately not transactional, like ``compare_and_set_indexing_status``: a CAS round must see writes other
+        processes committed, so it runs after the transaction that upserted the records has committed, never inside one.
+        """
+        raise NotImplementedError
 
     @abstractmethod
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
@@ -342,6 +355,15 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        """The ``keys`` that exist in ``collection``, as this transaction sees them; raises when the read fails."""
+
+    @abstractmethod
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        """Before those records are created, in the same transaction: remove the access edges an earlier record of the same key
+        left. One that is stored keeps its edges. Returns how many went; raises when the delete fails."""
+
+    @abstractmethod
     async def create_edges_if_absent(self, edges: list[dict], collection: str) -> None:
         pass
 
@@ -480,6 +502,11 @@ class BaseDataStore(ABC):
         missing field); False when it does not or the sync point is missing. A store that cannot say so refuses."""
         raise NotImplementedError(f"{type(self).__name__} has no compare-and-set for sync points")
 
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict) -> bool:
+        """Create a sync point only when there is none; True for the one caller that created it. A store that cannot say
+        so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} cannot create a sync point if absent")
+
     @abstractmethod
     async def get_edges_from_node(
         self, from_node_id: str, edge_collection: str, *, raise_on_error: bool = False,
@@ -518,6 +545,7 @@ class BaseDataStore(ABC):
         relationship_types: list[str],
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """
         Delete edges from a record by relationship types.
@@ -612,6 +640,16 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def get_records_by_weburls(self, weburls: list[str], org_id: str) -> list[dict]:
         """Records of the org stored under any of ``weburls``; see IGraphDBProvider."""
+        pass
+
+    @abstractmethod
+    async def replace_record_refs(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> list[str]:
+        """Store what the records refer to, in this transaction; see IGraphDBProvider."""
+        pass
+
+    @abstractmethod
+    async def attach_link_keys(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> dict[str, list[str]]:
+        """Store where the records can be found, in this transaction; see IGraphDBProvider."""
         pass
 
     @abstractmethod

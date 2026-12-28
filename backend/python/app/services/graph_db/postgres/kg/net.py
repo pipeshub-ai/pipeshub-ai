@@ -76,10 +76,6 @@ SLOW_PAUSE_S = 1800.0            # after a comparison whose walk ran past its li
 HOLD_S = 300.0                   # after a demotion by the net, the bootstrap leaves the connector alone this long
 
 
-# A copy of another epoch is not served, and its verify compares columns that code did not write: the bootstrap brings it up to date first (``bootstrap.bring_to_enforce``).
-ENFORCED = """/* pipeshub:kg.net_enforced */ SELECT k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
-    WHERE s.org_id = $1 AND k.coll = 1 AND s.mode = 'enforce' AND s.code_epoch = $2 ORDER BY k.id"""
-
 _SAMPLES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, set[asyncio.Task]] = weakref.WeakKeyDictionary()     # per loop: a loop that died leaves no sample counted as in flight
 _RETRY: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task] = weakref.WeakKeyDictionary()
 # Connectors this process has found different from the walk: (org, connector) -> when the copy was last verified (None: not known). ``read`` never answers a node of one from kg, whatever
@@ -269,6 +265,10 @@ async def shutdown() -> None:
 
 # ---- the sample ------------------------------------------------------------------------------------------------------------------------------
 
+SAMPLE_LIMITS = ("/* pipeshub:kg.sample_limits */ SELECT set_config('statement_timeout', '10s', true), set_config('enable_sort', 'on', true), "
+                 "set_config('enable_incremental_sort', 'on', true), set_config('enable_seqscan', 'on', true)")
+
+
 async def compare(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> tuple[set[str], str]:
     """In the caller's snapshot: the connectors whose answers differ between kg and the walk for the ids (nodes kg decided), and what the difference is (``over`` if kg admitted something
     the walk denied, else ``under``)."""
@@ -280,8 +280,7 @@ async def compare(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> t
         return set(), "undecided"
     # the walk is slower than the reader's own limit, and its plans are its own (PROFILE turned sorts and sequential scans off for the reader's seeks).
     # 10 s stays below the client's reply bound of a query unit (core/db/config.py REPLY_SLACK_MS); a raise past it is cut as a lost connection
-    await tx.fetchval("/* pipeshub:kg.sample_limits */ SELECT set_config('statement_timeout', '10s', true), set_config('enable_sort', 'on', true), "
-                      "set_config('enable_incremental_sort', 'on', true), set_config('enable_seqscan', 'on', true)")
+    await tx.fetchval(SAMPLE_LIMITS)
     walked = {r["id"] for r in await access_sql.accessible_rows(tx, org, sorted(decided), [], access)}
     over, under = d.admit - walked, d.deny & walked
     return {d.apps[i] for i in over | under}, ("over" if over else "under" if under else "same")
@@ -373,8 +372,10 @@ async def settle() -> None:
 # ---- the periodic verify --------------------------------------------------------------------------------------------------------------------
 
 # A copy of another epoch is not served, and its verify compares columns that code did not write: the bootstrap brings it up to date first (``bootstrap.bring_to_enforce``).
+# Nor is a connector that is being deleted verified: nobody reads its copy, which may lag behind its removal (``flush.settle_removed``).
 ENFORCED = """/* pipeshub:kg.net_enforced */ SELECT k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
-    WHERE s.org_id = $1 AND k.coll = 1 AND s.mode = 'enforce' AND s.code_epoch = $2 ORDER BY k.id"""
+    LEFT JOIN graph.nodes a ON a.org_id = k.org_id AND a.coll = 'apps' AND a.id = k.id
+    WHERE s.org_id = $1 AND k.coll = 1 AND s.mode = 'enforce' AND s.code_epoch = $2 AND a.doc->>'status' IS DISTINCT FROM 'DELETING' ORDER BY k.id"""
 OLDER_EPOCH = """/* pipeshub:kg.net_older_epoch */ SELECT count(*) FROM kg.projection_state WHERE org_id = $1 AND app_sk <> 0 AND mode = 'enforce' AND code_epoch <> $2"""
 
 

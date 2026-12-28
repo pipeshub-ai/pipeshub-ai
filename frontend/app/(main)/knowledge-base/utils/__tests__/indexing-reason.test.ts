@@ -2,8 +2,11 @@
  * A stored failure reason can speak to the person who added the file. Anyone else reads the line named for it: told
  * "you", another reader would take it for themselves. None is named by default.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { TFunction } from 'i18next';
+import enUS from '@/lib/i18n/locales/en-US.json';
 import { indexingReasonFor, isSpokenToUploader, setReasonsSpokenToUploader } from '../indexing-reason';
 
 const t = ((key: string, options?: { name?: string }) =>
@@ -79,5 +82,16 @@ describe('indexingReasonFor, with the wait for parsing capacity', () => {
 
   it('leaves other reasons as stored', () => {
     expect(indexingReasonFor('Waiting for something else', t)).toBe('Waiting for something else');
+  });
+});
+
+describe('indexingReasonFor, with indexing stopped by hand', () => {
+  it('does not tell the reader of a repository file to reindex that one file, which is refused', () => {
+    const stored = 'Indexing of this file was stopped by an administrator. Reindex it to start again.';
+    expect(indexingReasonFor(stored, t)).toBe('t(kb.indexingStatus.stoppedByAdmin)');
+    expect(enUS.kb.indexingStatus.stoppedByAdmin).toContain('whole repository');
+    // The words are the server's: a change there must be made here too.
+    const server = readFileSync(join(process.cwd(), '../backend/python/app/utils/user_errors.py'), 'utf8');
+    expect(server).toContain(`INDEXING_STOPPED = "${stored}"`);
   });
 });

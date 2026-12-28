@@ -1,3 +1,4 @@
+import { threadTurn } from '../services/conversation/http/thread-turn';
 import { requireChatCompareEnabled } from '../utils/chat-compare-feature';
 import {
   chooseCompare,
@@ -32,15 +33,26 @@ import {
   runHistoryRecords,
   recordApprovals,
   AGENT_HARNESS_ADMITTED_HISTORY_CHECK,
+  AGENT_HARNESS_OWN_ANSWER_CHECK,
+  AGENT_HARNESS_OWN_BROUGHT_CHECK,
+  AGENT_HARNESS_OWN_SOURCE_CHECK,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
   webSurface,
 } from '../../agent-harness/transport/chat-turn-route';
 import { Container } from 'inversify';
+import {
+  ownAnswerCheck,
+  ownBroughtCheck,
+  ownSourceCheck,
+  senderHistoryCheck,
+} from '../utils/own-answers';
 import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
+import { keepChatScopeForMcp } from '../utils/mcp-chat-scope';
 import { forkConversation as forkConversationPrivately } from '../controller/session-fork.controller';
 import {
   grepRecords,
@@ -237,11 +249,13 @@ import {
   agentConversationShareParamsSchema,
   agentConversationUnshareParamsSchema,
   carriedAttachmentsSchema,
+  readableChatFilesSchema,
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { carriedAttachments } from '../lifecycle/carried-attachments';
+import { readableChatFiles } from '../services/conversation/sharing/readable-chat-files';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -332,6 +346,28 @@ export function createConversationalRouter(container: Container): Router {
         artifacts: artifactEraser,
       }),
     );
+  }
+  // What a turn's model is given of its sender's earlier answers, and what a finished run's views show its actor.
+  const configOf = (): AppConfig => container.get<AppConfig>('AppConfig');
+  if (!container.isBound(AGENT_HARNESS_SENDER_HISTORY_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_SENDER_HISTORY_CHECK)
+      .toConstantValue(senderHistoryCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_ANSWER_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_ANSWER_CHECK)
+      .toConstantValue(ownAnswerCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_SOURCE_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_SOURCE_CHECK)
+      .toConstantValue(ownSourceCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_BROUGHT_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_BROUGHT_CHECK)
+      .toConstantValue(ownBroughtCheck);
   }
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
@@ -464,11 +500,12 @@ export function createConversationalRouter(container: Container): Router {
     hydrateScopedUser(appConfig),
     ValidationMiddleware.validate(
       withBodyFields(
-        enterpriseSearchCreateSchema,
+        slackStreamCreateSchema,
         extensions.requestFields('firstSend'),
       ),
     ),
     defaultChatModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     createConversation(appConfig, turnDeps),
@@ -572,6 +609,14 @@ export function createConversationalRouter(container: Container): Router {
     carriedAttachments,
   );
 
+  // The Python services' access check: which files of shared chats a person may open now.
+  router.post(
+    '/internal/files/readable',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_FILE_READERS),
+    ValidationMiddleware.validate(readableChatFilesSchema),
+    readableChatFiles(guards),
+  );
+
   /**
    * @route DELETE /api/v1/conversations/attachments/:recordId
    * @desc  Delete a previously uploaded chat attachment (fire-and-forget from the UI).
@@ -618,6 +663,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     defaultChatModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     slackChatRun,
@@ -667,11 +713,12 @@ export function createConversationalRouter(container: Container): Router {
     hydrateScopedUser(appConfig),
     ValidationMiddleware.validate(
       withBodyFields(
-        addMessageParamsSchema,
+        slackAddMessageStreamSchema,
         extensions.requestFields('followUp'),
       ),
     ),
     defaultChatModel,
+    threadTurn,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
     addMessage(appConfig, turnDeps),
@@ -698,6 +745,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     harnessTurnRoleGuard,
+    keepChatScopeForMcp,
     defaultChatModel,
     chatTurn,
     turnRoleGuard,
@@ -718,6 +766,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     defaultChatModel,
+    threadTurn,
     slackChatRun,
     legacyChatTurn,
     guards.authorize('send', 'chat'),
@@ -929,7 +978,7 @@ export function createConversationalRouter(container: Container): Router {
     ValidationMiddleware.validate(compareBranchParamsSchema),
     // Reading is enough to reach the chat; the handler compares only on the caller's own.
     guards.authorize('read', 'chat'),
-    createCompareBranchHandler(compareArtifacts),
+    createCompareBranchHandler(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -959,7 +1008,7 @@ export function createConversationalRouter(container: Container): Router {
     requireChatCompareEnabled,
     ValidationMiddleware.validate(compareChooseParamsSchema),
     guards.authorize('read', 'chat'),
-    chooseCompare(compareArtifacts),
+    chooseCompare(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -972,7 +1021,7 @@ export function createConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
     ValidationMiddleware.validate(forkConversationParamsSchema),
     guards.authorize('fork', 'chat'),
-    forkConversation(appConfig),
+    forkConversation(appConfig, turnDeps.runJournal),
   );
 
   /**
@@ -1469,6 +1518,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     ),
     agentModel,
     turnRoleGuard,
+    keepChatScopeForMcp,
     agentTurn,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
@@ -1490,6 +1540,7 @@ export function createAgentConversationalRouter(container: Container): Router {
       ),
     ),
     agentModel,
+    threadTurn,
     slackAgentRun,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
@@ -1514,6 +1565,7 @@ export function createAgentConversationalRouter(container: Container): Router {
       ),
     ),
     agentModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     slackAgentRun,
@@ -1590,7 +1642,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     ValidationMiddleware.validate(forkAgentConversationParamsSchema),
     guards.authorize('fork', 'agent'),
-    forkAgentConversation(appConfig),
+    forkAgentConversation(appConfig, turnDeps.runJournal),
   );
 
   /**

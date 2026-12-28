@@ -1,4 +1,5 @@
 import { localeOf } from './request-locale';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { framesOf } from '../projection/frame-version';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -758,6 +759,15 @@ export function chatTurnMiddleware(
       expandedCommand(res),
       pinnedHostFields(req),
     );
+    // The run's measurement frames carry per-call cache counts: only an admin or a service account gets them.
+    if (
+      input?.includeRetrievalContext === true &&
+      !(await mayReceiveMeasurementFrames(
+        (req as Request & { user?: Record<string, unknown> }).user,
+      ))
+    ) {
+      delete input.includeRetrievalContext;
+    }
     // A knowledge-limited token's turn stays with today's loop, which holds it to the limit; so does one a guard in
     // front of the harness kept there (a chat other people read or write in).
     if (
@@ -776,12 +786,14 @@ export function chatTurnMiddleware(
     // on today's loop, which reads them itself.
     let pinnedHistory: ReadonlyArray<Record<string, unknown>> | undefined;
     let turnRows: PinnedTurnRows | undefined;
+    let unnamedWords: true | undefined;
     const pinned = pinnedTurnHistory(req);
     if (pinned !== undefined) {
       try {
         const built = await pinned();
         pinnedHistory = built.previousConversations;
         turnRows = built.rows;
+        unnamedWords = built.unnamedWords;
       } catch {
         if (await refusedAsGatedAnswer(identity)) return;
         service.declined({ ...who, chatMode }, 'surface_request_not_supported');
@@ -807,6 +819,7 @@ export function chatTurnMiddleware(
         ...(repository !== undefined ? { repository } : {}),
         ...(sentGates.kind === 'gates' ? { gates: sentGates.gates } : {}),
         ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
+        ...(unnamedWords !== undefined ? { unnamedWords } : {}),
         ...(pinnedHistory !== undefined && turnRows !== undefined
           ? { turnRows }
           : {}),

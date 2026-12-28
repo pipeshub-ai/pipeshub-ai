@@ -1636,6 +1636,24 @@ describe('ConfigurationManager Controller', () => {
       expect(decideForOrg.called).to.equal(false)
     })
 
+    it('with the harness switched off still answers knowledge publications where the org turned them on, to list and revoke', async () => {
+      const stored = `encrypted:${JSON.stringify({ featureFlags: { ENABLE_KNOWLEDGE_PUBLICATIONS: true, ENABLE_AGENT_HARNESS: true } })}`
+      const handler = getEffectivePlatformFeatureFlags(
+        createMockKeyValueStore({ get: sinon.stub().resolves(stored) }),
+        { decide: sinon.stub(), decideForOrg: sinon.stub() } as never,
+        HARNESS_OFF,
+        async () => false,
+      )
+      const res = createMockResponse()
+
+      await handler(createMockRequest(), res, createMockNext())
+
+      const { featureFlags, agentHarness } = res.json.firstCall.args[0]
+      expect(featureFlags).to.have.property('ENABLE_KNOWLEDGE_PUBLICATIONS', true)
+      expect(featureFlags).to.not.have.property('ENABLE_AGENT_HARNESS')
+      expect(agentHarness).to.equal(null)
+    })
+
     it('does not advertise the harness without an org identity', async () => {
       const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub() }
       const handler = getEffectivePlatformFeatureFlags(
@@ -1784,6 +1802,16 @@ describe('ConfigurationManager Controller', () => {
       expect(scopeFlag).to.exist
       expect(scopeFlag.defaultEnabled).to.equal(false)
       expect(scopeFlag.hidden).to.not.equal(true)
+    })
+
+    it('should include ENABLE_KH_EXACT_TOTALS in Labs, defaulting to disabled', async () => {
+      const res = createMockResponse()
+
+      await getAvailablePlatformFeatureFlags()(createMockRequest(), res, createMockNext())
+
+      const flag = res.json.firstCall.args[0].flags.find((f: any) => f.key === 'ENABLE_KH_EXACT_TOTALS')
+      expect(flag?.defaultEnabled).to.equal(false)
+      expect(flag.hidden).to.not.equal(true)
     })
 
     it('should include ENABLE_KNOWLEDGE_GRAPH_VIEW in Labs, defaulting to disabled', async () => {
@@ -3842,6 +3870,21 @@ describe('ConfigurationManager Controller', () => {
   // Kafka Config
   // -----------------------------------------------------------------------
   describe('createKafkaConfig', () => {
+    it('refuses while KAFKA_CONFIG_FROM_ENV makes the environment the source, and writes nothing', async () => {
+      const kvs = createMockKeyValueStore()
+      const next = createMockNext()
+      const fromEnv = process.env.KAFKA_CONFIG_FROM_ENV
+      process.env.KAFKA_CONFIG_FROM_ENV = 'true'
+      try {
+        await createKafkaConfig(kvs)(createMockRequest({ body: { brokers: ['localhost:9092'] } }), createMockResponse(), next)
+      } finally {
+        if (fromEnv === undefined) delete process.env.KAFKA_CONFIG_FROM_ENV
+        else process.env.KAFKA_CONFIG_FROM_ENV = fromEnv
+      }
+      expect(kvs.set.called).to.equal(false)
+      expect(next.firstCall.args[0].message).to.contain('KAFKA_CONFIG_FROM_ENV')
+    })
+
     it('should save Kafka config successfully', async () => {
       const kvs = createMockKeyValueStore()
       const handler = createKafkaConfig(kvs)
@@ -5658,7 +5701,7 @@ describe('ConfigurationManager Controller', () => {
   })
 
   describe('setGoogleAuthConfig (additional)', () => {
-    it('should default enableJit to true when not provided', async () => {
+    it('leaves just-in-time sign-up off when the admin does not say', async () => {
       const kvs = createMockKeyValueStore()
       const handler = setGoogleAuthConfig(kvs)
       const req = createMockRequest({ body: { clientId: 'gcid' } })
@@ -5669,7 +5712,7 @@ describe('ConfigurationManager Controller', () => {
 
       const encryptedArg = mockEncService.encrypt.firstCall.args[0]
       const parsed = JSON.parse(encryptedArg)
-      expect(parsed.enableJit).to.be.true
+      expect(parsed.enableJit).to.be.false
     })
 
     it('should call next on error', async () => {
@@ -5726,7 +5769,43 @@ describe('ConfigurationManager Controller', () => {
     // The Azure AD fallback is the community sign-in lists' rename (azureAd -> microsoft).
     useCommunitySignInLists()
 
-    it('should default enableJit to true', async () => {
+    it('keeps the stored just-in-time choice when a save does not name one', async () => {
+      const saved = async (handlerOf: typeof setGoogleAuthConfig, path: string, body: Record<string, unknown>, stored: boolean) => {
+        mockEncService.encrypt.resetHistory()
+        const record = `encrypted:${JSON.stringify({ clientId: 'old', tenantId: 'old', enableJit: stored })}`
+        const kvs = createMockKeyValueStore({ get: sinon.stub().callsFake(async (p: string) => (p === path ? record : null)) })
+        const next = createMockNext()
+        await handlerOf(kvs)(createMockRequest({ body }), createMockResponse(), next)
+        expect(next.called).to.be.false
+        return JSON.parse(mockEncService.encrypt.firstCall.args[0]).enableJit
+      }
+      for (const stored of [true, false]) {
+        expect(await saved(setGoogleAuthConfig, '/services/auth/google', { clientId: 'g' }, stored)).to.equal(stored)
+        expect(await saved(setMicrosoftAuthConfig, '/services/auth/microsoft', { clientId: 'm', tenantId: 't' }, stored)).to.equal(stored)
+      }
+      expect(await saved(setGoogleAuthConfig, '/services/auth/google', { clientId: 'g', enableJit: false }, true)).to.equal(false)
+    })
+
+    it('keeps the just-in-time choice another save made while this one was being written', async () => {
+      const record = (enableJit: boolean) => `encrypted:${JSON.stringify({ clientId: 'old', tenantId: 'old', enableJit })}`
+      for (const [handlerOf, path] of [[setGoogleAuthConfig, '/services/auth/google'], [setMicrosoftAuthConfig, '/services/auth/microsoft']] as const) {
+        mockEncService.encrypt.resetHistory()
+        let stored = record(true)
+        const compareAndSet = sinon.stub().callsFake(async (_key: string, expected: string) => {
+          // The first write loses to a save that switched it off.
+          if (compareAndSet.callCount === 1) stored = record(false)
+          return expected === stored
+        })
+        const kvs = createMockKeyValueStore({ get: sinon.stub().callsFake(async (p: string) => (p === path ? stored : null)), compareAndSet })
+        const next = createMockNext()
+        await handlerOf(kvs)(createMockRequest({ body: { clientId: 'new', tenantId: 't' } }), createMockResponse(), next)
+        expect(next.called).to.be.false
+        expect(compareAndSet.callCount).to.equal(2)
+        expect(JSON.parse(mockEncService.encrypt.lastCall.args[0]).enableJit).to.equal(false)
+      }
+    })
+
+    it('leaves just-in-time sign-up off for Microsoft when the admin does not say', async () => {
       const kvs = createMockKeyValueStore()
       const handler = setMicrosoftAuthConfig(kvs)
       const req = createMockRequest({ body: { clientId: 'ms-cid', tenantId: 'ms-tid' } })
@@ -5737,7 +5816,7 @@ describe('ConfigurationManager Controller', () => {
 
       const encryptedArg = mockEncService.encrypt.firstCall.args[0]
       const parsed = JSON.parse(encryptedArg)
-      expect(parsed.enableJit).to.be.true
+      expect(parsed.enableJit).to.be.false
       expect(parsed.authority).to.include('ms-tid')
     })
 
@@ -9683,7 +9762,7 @@ describe('ConfigurationManager Controller', () => {
     it('should return 400 for unsupported storage type', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({
-          storageType: 'gcs',
+          storageType: 'gcp',
         })),
       })
 

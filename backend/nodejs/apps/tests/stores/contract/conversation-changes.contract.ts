@@ -111,6 +111,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         const other = await open(w.org, w.user, {}, { ...userMsg('with a file'), attachments: [{ recordId: 'up-1', recordName: 'f' }] } as NewMessage);
         const before = (await fx.changeRowsOf(w.org, w.s._id)).length;
         await repo.appendFeedback(w.answer, w.org, { isHelpful: true, feedbackProvider: w.user, source: 'user' } as never);
+        await repo.markAnswerActed(w.answer, w.org);
         await repo.renameSession({ kind: 'chat' }, w.s._id, w.org, 'renamed');
         await repo.setTitle(w.s._id, 'titled');
         await repo.setHarnessFields(w.s._id, w.org, { harnessVersion: 'durable-v1' });
@@ -173,6 +174,21 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         await repo.replaceMessage(w.answer, w.org, botMsg('the launch is on the 3rd', { createdAt: new Date(Date.now() + 60_000) }));
         expect((await versionOf(w.org, w.answer))?.contentRev).to.equal(0);
         expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
+      });
+
+      it("the same words asked by a chat's new owner tell its readers: the question is theirs now", async () => {
+        const w = await chat();
+        const heir = fx.newId();
+        await repo.transferOwners(w.org, [w.s._id], w.user, heir);
+        const before = (await kinds(w.org, w.s._id)).length;
+        const edit = (userId: string) =>
+          repo.updateUserQueryContent(w.question, w.org, w.s._id, 'hi', { attachments: [], putBy: userId }, undefined, { userId });
+        await edit(heir);
+        expect((await kinds(w.org, w.s._id)).slice(before)).to.deep.equal(['messages.rewritten']);
+        expect((await fx.changeRowsOf(w.org, w.s._id)).at(-1)!.messageIds).to.deep.equal([w.question]);
+        expect((await versionOf(w.org, w.question))?.contentRev, 'its words are as they were').to.equal(0);
+        await edit(heir);
+        expect((await kinds(w.org, w.s._id)).length, 'theirs already').to.equal(before + 1);
       });
 
       it('a question edit that differs only by U+0000 is the same text: no revision, no notice', async () => {
@@ -737,6 +753,23 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         }
       });
 
+      it('an owner hand-over that lands while the read is under way pairs the new owner with the author it recorded', async () => {
+        const w = await chat();
+        const heir = fx.newId();
+        const read = await fx.betweenReads(
+          () => repo.currentPartVersions(w.org, [w.question, w.answer]),
+          async () => {
+            expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.deep.equal([w.s._id]);
+          },
+        );
+        expect(read).to.have.length(2);
+        for (const v of read) {
+          // A row naming no author is registered under the owner beside it unless it carries the recorded one.
+          expect(v.session.ownerId, v.messageType).to.equal(heir);
+          expect((v.metadata as Record<string, unknown> | undefined)?.partAuthorId, v.messageType).to.equal(w.user);
+        }
+      });
+
       it("answers the org's messages only, and leaves out unknown and malformed ids", async () => {
         const a = await chat(), b = await chat();
         const got = await repo.currentPartVersions(a.org, [a.question, a.answer, b.answer, fx.newId(), 'not-an-id', a.answer]);
@@ -764,6 +797,55 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         const w = await chat();
         await repo.softDelete(w.s._id, { orgId: w.org, userId: w.user });
         expect((await versionOf(w.org, w.answer))?.session.live).to.equal(false);
+      });
+    });
+
+    describe("an answer's label and its memory mark (memory v2, answer passages)", () => {
+      const label = { complete: true, sources: [], integrity: 'first_party' as const };
+      const answered = async () => {
+        const w = await chat();
+        const runId = `run-${fx.newId()}`;
+        const [answer] = await repo.appendMessages(w.s._id, w.org, [botMsg('the venue is by the lake', { runId, label } as never)]);
+        return { ...w, runId, answer: answer!._id };
+      };
+
+      it('the current version carries the stored label; a row with none carries none', async () => {
+        const w = await answered();
+        expect((await versionOf(w.org, w.answer))?.label).to.deep.equal(label);
+        expect(await versionOf(w.org, w.question)).to.not.have.property('label');
+        expect(await versionOf(w.org, w.question)).to.not.have.property('memoryServable');
+      });
+
+      it("marks the run's live answer at its revision and question, writing no change row", async () => {
+        const w = await answered();
+        const before = await kinds(w.org, w.s._id);
+        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, { messageId: w.question, contentRev: 0 })).to.equal(true);
+        expect((await versionOf(w.org, w.answer))?.memoryServable).to.deep.equal({
+          v: 1,
+          contentRev: 0,
+          question: { messageId: w.question, contentRev: 0 },
+        });
+        expect((await versionOf(w.org, w.answer))?.contentRev).to.equal(0);
+        expect(await kinds(w.org, w.s._id)).to.deep.equal(before);
+      });
+
+      it('a mark never names words the row does not hold: a regenerate leaves it naming the older revision or gone', async () => {
+        const w = await answered();
+        await repo.markAnswerServable(w.org, w.s._id, w.runId, { messageId: w.question, contentRev: 0 });
+        await repo.replaceMessage(w.answer, w.org, botMsg('the venue is in town', { runId: w.runId } as never));
+        const now = await versionOf(w.org, w.answer);
+        expect(now?.contentRev).to.equal(1);
+        const mark = now?.memoryServable as { contentRev?: number } | undefined;
+        expect(mark === undefined || mark.contentRev === 0).to.equal(true);
+      });
+
+      it('no live answer of the run, another run or a retired answer: nothing is marked', async () => {
+        const w = await answered();
+        const q = { messageId: w.question, contentRev: 0 };
+        expect(await repo.markAnswerServable(w.org, w.s._id, 'run-other', q)).to.equal(false);
+        await repo.retireMessages(w.s._id, w.org, [w.answer], w.user);
+        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, q)).to.equal(false);
+        expect(await versionOf(w.org, w.answer)).to.not.have.property('memoryServable');
       });
     });
   });

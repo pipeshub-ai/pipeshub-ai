@@ -28,10 +28,11 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast, override
 
-from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES
+from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES, noted_inputs
 from app.agents.agent_loop.connected_sources import ConnectedSources
 from app.harness.activity import journals_commands
 from app.harness.approvals import engine_guarded, layer_ask_answers
+from app.harness.artifact_saves import with_save_review
 from app.harness.artifacts.events import EventPublicationLog, presented_event
 from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.harness.assembly.assembler import (
@@ -49,8 +50,7 @@ from app.harness.assembly.loop import model_name
 from app.harness.assembly.model import admitted, helper_model_scope, metered
 from app.harness.assembly.teardown import close_environment
 from app.harness.assembly.tool_environment import build_tool_environment
-from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.citations import CitationJournal
+from app.harness.citations import CitationJournal, citations_event
 from app.harness.classification import (
     ModelGuard,
     classification_guarded,
@@ -102,6 +102,8 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    inherited_records,
+    inherited_unnamed_reads,
     spec_pins_history,
 )
 from app.harness.memories import (
@@ -142,7 +144,7 @@ from app.harness.skills.pinned_labels import (
 )
 from app.harness.step_display import GatewaySteps
 from app.harness.tool_provenance import added_rules
-from app.harness.web_reachability import PageReview
+from app.harness.web_reachability import PageReview, SitesOnRecord
 from app.harness.websites import LiveFlowHold, RunSites, sites_instructions
 from app.harness.workspace.node_store import (
     NodeKeyProvider,
@@ -151,11 +153,14 @@ from app.harness.workspace.node_store import (
 )
 from app.harness.write_identity.ports import write_identity_port
 from app.harness.write_identity.settings import use_write_identity
+from app.modules.agents.context.told_files import own_files_only
 from app.services.artifact_registry.models import Actor
 from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
 from app.utils.output_language import build_response_language
+from app.utils.record_access import knowledge_reader_of
 from app.utils.run_model_scope import hold_run_model_scope
+from app.utils.time_conversion import resolve_zone
 from harness_core import bindings
 from harness_core.access.types import spec_route_id
 from harness_core.activity import BoundedCommandActivity
@@ -189,6 +194,7 @@ from harness_core.gateway.asking import asks_person
 from harness_core.gateway.types import RunAttemptBinding, grant_digest
 from harness_core.ids import RandomIds
 from harness_core.invoker import InvocationScope
+from harness_core.journal.children import workspace_of_run
 from harness_core.journal.types import (
     AGENT_READS,
     KNOWLEDGE_EXPORTS,
@@ -312,7 +318,9 @@ class DurableEngineServices:
     clock: Clock
     placeholder_key: bytes = field(repr=False)
     # Skills a run pins, resolved and seeded by the controller; ``None``: the run gets none.
-    skill_bundles_for: Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str], SkillBundleBuilder] | None = None
+    skill_bundles_for: (
+        Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str, str], SkillBundleBuilder] | None
+    ) = None
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     # P9: spans of sandbox acquires and tool calls (``HARNESS_OTEL``; none by default).
     tracer: HarnessTracer = NOOP_TRACER
@@ -704,7 +712,8 @@ class PipesHubEngineAssembler:
                 )
                 content = await container.content_store()
                 citations = CitationJournal(
-                    env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+                    env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS),
+                    attempt_id=claim.attempt_id,
                 )
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
@@ -812,7 +821,7 @@ class PipesHubEngineAssembler:
             live = LiveFlowHold(sites, egress_control, shelf, log)
             runtime = dataclasses.replace(
                 runtime,
-                sites=live.sites,
+                sites=SitesOnRecord(live.sites, PageReview(org_reachability(policy), log=log), attempt.append),
                 egress_flow=live.narrow,
                 instructions=runtime.instructions
                 + sites_instructions(told)
@@ -915,19 +924,23 @@ class PipesHubEngineAssembler:
             shelf_relay=shelf,
         )
 
-        def citations_for(invocation_id: str) -> NewEvent | None:
+        def citations_for(invocation_id: str | None) -> NewEvent | None:
             delta = citations.delta(invocation_id)
-            return NewEvent(CITATIONS_EVENT, delta, critical=False) if delta is not None else None
+            return citations_event(delta, log=log) if delta is not None else None
 
         binding = attempt_binding(claim)
         cited = JournalCitationSink(env.context.tool_state, citations_for)
+        reads_as_agent = knowledge_reader_of(env.context) != (claim.run.actor_id if claim.run is not None else "")
         # The kernel feeds this ledger the session's stream: the flow rule reads what the run has read from it, and the
         # conversation's grants come from it and from what the child's admission pinned of its parent's.
         sessions = SessionSourceLedger(
             tool_names={effect.tool_id: name for name, effect in granted.items()},
             inherited=inherited_label(claim.spec),
             inherited_fields=inherited_fields(claim.spec),
+            inherited_records=inherited_records(claim.spec),
+            inherited_unnamed=inherited_unnamed_reads(claim.spec),
             pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
+            reads_as_agent=reads_as_agent,
         )
         ledger = GrantingLedger(sessions, inherited_grants(claim.spec, enabled=conversation_grants))
 
@@ -1089,7 +1102,8 @@ class PipesHubEngineAssembler:
                 sources_of=call_provenance, log=log,
                 late_rule=engine_late_rule(registry, lazy) if lazy is not None else None,
                 # WP83-FU-3: a page from an address only the org reaches is not public.
-                review=PageReview(reachability, log=log) if reachability is not None else None,
+                # A save that made a new artifact carries no content; any other save stays unknown.
+                review=with_save_review(PageReview(reachability, log=log) if reachability is not None else None),
             ),
             # C7.14: the same connector read asked again in this run is answered from the first answer.
             read_cache=RunReadCache(
@@ -1116,10 +1130,21 @@ class PipesHubEngineAssembler:
             or endpoint.internal_name(name),
             tags_of=lambda name: _tool_tags(registry, endpoint.internal_name(name)),
             steps=steps,
+            given=(lambda: citations_for(None)) if claim.input_artifacts or citations.unsaid else None,
         )
-        actor = Actor(org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "")
+        told = own_files_only(env.context.tool_state)
+        actor = Actor(
+            org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "",
+            # A run kept to its own files knows them by it.
+            run_id=env.context.run_id if told is not None else None,
+        )
         publisher = WorkspaceArtifactPublisher(
-            RegistryArtifactStore(env.context.artifact_registry, actor),
+            RegistryArtifactStore(
+                env.context.artifact_registry, actor,
+                read_as_agent=reads_as_agent,
+                read_back=lambda: noted_inputs(env.context.tool_state),
+                told=told,
+            ),
             TaskCardPublicationLog(attempt, presenter),
             objects,
             object_scope=lambda b: session_scope(b.tenant, claim.session_id),
@@ -1148,7 +1173,7 @@ class PipesHubEngineAssembler:
             inputs=run_input_source(
                 env.context.artifact_registry, actor, objects,
                 object_scope=lambda b: session_scope(b.tenant, claim.session_id),
-                deployment_max_bytes=controller.input_max_bytes, pinned_max_mb=input_max_mb,
+                deployment_max_bytes=controller.input_max_bytes, pinned_max_mb=input_max_mb, state=env.context.tool_state,
             ),
             ledger=ledger,
             secrets=route.secret_values,
@@ -1213,7 +1238,8 @@ class PipesHubEngineAssembler:
             from harness_core.skills.memory import InMemorySkillContentSource
 
             return StoredSkillBundleBuilder(source=InMemorySkillContentSource(), objects=objects, workspaces=workspaces)
-        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id)
+        workspace_id = workspace_of_run(claim.spec, claim.session_id)
+        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id, workspace_id)
 
 
 def granted_capabilities(catalog: Any) -> Callable[[], Awaitable[Mapping[str, JsonValue]]]:  # noqa: ANN401 - Catalog
@@ -1303,7 +1329,7 @@ async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> R
         log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
         return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     given = source_free(recalled)
-    rendered = render_memories(given)
+    rendered = render_memories(given, zone=resolve_zone(run.timezone))
     log.info(
         "memory.recalled",
         pinned=len(recalled),

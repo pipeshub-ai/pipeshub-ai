@@ -57,7 +57,7 @@ async def test_an_uncompilable_entry_fails_the_repository_before_any_write() -> 
 
     sync._full_sync.assert_not_awaited()
     sync._incremental_sync.assert_not_awaited()
-    # Before anything is READ too (QA-GH2D0-7d): no branch lookup, no .gitattributes, no checkpoint.
+    # Before anything is READ too: no branch lookup, no .gitattributes, no checkpoint.
     c.runtime.ds_call.assert_not_awaited()
     sync._load_linguist_exclusions.assert_not_awaited()
     c.record_sync_point.read_sync_point.assert_not_awaited()

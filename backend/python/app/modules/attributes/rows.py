@@ -66,6 +66,16 @@ def _strings(value: object, name: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _list(row: Mapping[str, Any], name: str, default: list[Any] | None = None) -> list[Any]:
+    """Only an absent or null field takes the default: an empty list may mean something the default does not."""
+    value = row.get(name)
+    if value is None:
+        return list(default or [])
+    if not isinstance(value, list):
+        raise CatalogRowError(f"{name} is not a list")
+    return value
+
+
 def _flag(row: Mapping[str, Any], name: str) -> bool:
     value = row.get(name, False)
     if not isinstance(value, bool):
@@ -98,17 +108,17 @@ def definition_from_row(row: object) -> AttributeDefinition:
             connector_name=str(row.get("connectorName") or ""), connector_id=str(row["connectorId"]),
             origin=str(row.get("origin") or "connector"), description=str(row.get("description") or ""),
             visibility=Visibility(row.get("visibility") or Visibility.RECORD.value),
-            aliases=_strings(row.get("aliases") or [], "aliases"),
-            hidden_aliases=_strings(row.get("hiddenAliases") or [], "hiddenAliases"),
+            aliases=_strings(_list(row, "aliases"), "aliases"),
+            hidden_aliases=_strings(_list(row, "hiddenAliases"), "hiddenAliases"),
             subject=Subject(row.get("subject") or Subject.RECORD.value),
             cardinality=Cardinality(row.get("cardinality") or Cardinality.ONE.value),
             value_class=ValueClass(row["valueClass"]) if row.get("valueClass") else None,
-            enum_values=tuple((str(a), str(b)) for a, b in row.get("enumValues") or []),
+            enum_values=tuple((str(a), str(b)) for a, b in _list(row, "enumValues")),
             unit=str(row.get("unit") or ""), semantic_label=str(row.get("semanticLabel") or ""),
             capabilities=_capabilities(row.get("capabilities")),
-            claim_methods=tuple(ClaimMethod(m) for m in row.get("claimMethods") or [ClaimMethod.CONNECTOR.value]),
+            claim_methods=tuple(ClaimMethod(m) for m in _list(row, "claimMethods", [ClaimMethod.CONNECTOR.value])),
             row_only=_flag(row, "rowOnly"), volatile=_flag(row, "volatile"), history=_flag(row, "history"),
-            applicability=tuple(ApplicabilityContext(**c) for c in row.get("applicability") or []),
+            applicability=tuple(ApplicabilityContext(**c) for c in _list(row, "applicability")),
             values_chunk=_count(row.get("valuesChunk"), "valuesChunk"),
             status=DefinitionStatus(row.get("status") or DefinitionStatus.ACTIVE.value),
             supersedes=str(row.get("supersedes") or ""),

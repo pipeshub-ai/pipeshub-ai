@@ -1,4 +1,6 @@
 import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
+import { createMemoryIndexFeed } from '../../../libs/repositories/agent-harness/memory-index-feed';
+import { createMemoryIndexMarks } from './memory-parts';
 import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-user-link';
 import { createInboxStore } from '../../../libs/repositories/agent-harness/inbox';
 import { createSandboxSnapshotIndex } from '../../../libs/repositories/agent-harness/sandbox-snapshots';
@@ -50,6 +52,7 @@ import {
 import type { ExecutionStore } from '../ports/execution-store';
 import { AgentDataEraser, AgentErasureQueue } from '../ports/agent-erasures';
 import { MemoryEraser, MemoryStore } from '../ports/memory-store';
+import type { OrgMemberLookup } from '../ports/org-members';
 import { PersonalInstanceEraser } from '../ports/personal-instances';
 import { SandboxFolderEraser, SandboxReaper } from '../ports/sandbox-reaper';
 import {
@@ -68,6 +71,7 @@ import {
   AGENT_HARNESS_EXECUTION_SERVICE,
   AGENT_HARNESS_EXECUTION_STORE,
   AGENT_HARNESS_MEMORY_STORE,
+  AGENT_HARNESS_ORG_MEMBERS,
   AGENT_HARNESS_RETENTION_SWEEPER,
   AGENT_HARNESS_SANDBOX_REAPER,
   AGENT_HARNESS_SESSION_ERASURES,
@@ -181,7 +185,7 @@ export const bindSessionErasure: HarnessBinder = ({
             context.container,
             AGENT_HARNESS_MEMORY_STORE,
           ),
-          parts: createPartRegistry(),
+          parts: createPartRegistry(createMemoryIndexMarks()),
           extension: boundOrNull<DataEraserExtension>(
             context.container,
             DATA_ERASER_EXTENSION,
@@ -247,7 +251,11 @@ export function orgPrincipalErasers(deps: {
     },
     {
       store: 'agentMemoryParts',
-      eraseOrg: (orgId) => createPartRegistry().eraseOrg(orgId),
+      eraseOrg: (orgId) => createPartRegistry(null).eraseOrg(orgId),
+    },
+    {
+      store: 'agentMemoryIndexFeed',
+      eraseOrg: (orgId) => createMemoryIndexFeed().eraseOrg(orgId),
     },
     { store: 'engineSignIns', eraseOrg: (orgId) => signIns.eraseOrg(orgId) },
     { store: 'inbox', eraseOrg: (orgId) => createInboxStore().eraseOrg(orgId) },
@@ -293,13 +301,8 @@ function principalErasureRunner(
       recorder !== null && typeof recorder.ownerChanged === 'function'
         ? (recorder as SessionOwnerRecorder<StoreSession>)
         : null,
-    unsent:
-      erasure.unsentAttachments !== undefined
-        ? {
-            uploads: erasure.unsentAttachments.uploads,
-            eraser: erasure.unsentAttachments.eraser,
-          }
-        : null,
+    unsent: erasure.unsentAttachments ?? null,
+    members: boundOrNull<OrgMemberLookup>(container, AGENT_HARNESS_ORG_MEMBERS),
     controlPlane: controlPlaneUserEraser(container),
     ownerWorkspaces: boundOrNull<WorkspaceService>(
       container,

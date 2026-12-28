@@ -46,12 +46,12 @@ services:
           soft: -1
           hard: -1
     ports:
-      - "8091:8091"
-      - "8081:8081"
-      - "8088:8088"
+      - "127.0.0.1:8091:8091"
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8088:8088"
       - "${APP_BIND_ADDRESS:-127.0.0.1}:3000:3000"
-      - "3020:3020"
-      - "8001:8000"
+      - "127.0.0.1:3020:3020"
+      - "127.0.0.1:8001:8000"
     deploy:
       resources:
         limits:
@@ -88,6 +88,8 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - LOG_FORMAT=${LOG_FORMAT:-text}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
+      # The compatibility profile only reports the CSP; STRICT_MODE=true sends the hardened header set the browser tests check.
+      - STRICT_MODE=${STRICT_MODE:-false}
       # The Web and RSS connectors crawl the web-fixtures service, which is on the private Docker network.
       - WEB_CONNECTOR_ALLOWED_HOSTS=web-fixtures
       # The Jira Cloud API-token connector only talks to Atlassian sites; jira-sim stands in for one.
@@ -106,6 +108,8 @@ services:
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
       # Signs service tokens. Fixed so the storage suite can mint tokens this
       # stack accepts; the app only reads it on the first boot of a fresh volume.
@@ -120,6 +124,9 @@ services:
       # Public endpoints
       - CONNECTOR_PUBLIC_BACKEND=${CONNECTOR_PUBLIC_BACKEND:-}
       - FRONTEND_PUBLIC_URL=${FRONTEND_PUBLIC_URL:-}
+      # The key of the tests' own licence (integration-tests/helper/test_license.json); its private half was not kept.
+      # Released images ignore this variable: they trust only the keys built into them.
+      - PIPESHUB_LICENSE_PUBLIC_KEY=${PIPESHUB_LICENSE_PUBLIC_KEY:-MCowBQYDK2VwAyEA0ZrEl5svKHzCtKDRh2JQBkOCI4kphPYVe0w+M+RYu5U=}
 
       # Internal service URLs
       - QUERY_BACKEND=http://localhost:8000
@@ -194,6 +201,8 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # the code a refused change of stores prints (backend/nodejs/apps/src/libs/config/store-record.ts)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
 
       # ArangoDB config
       - ARANGO_URL=http://arango:8529
@@ -250,9 +259,12 @@ services:
       - MAX_REQUESTS_PER_MINUTE=${MAX_REQUESTS_PER_MINUTE:-5000}
       - MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE=${MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE:-1000}
       - MAX_AUTH_REQUESTS_PER_MINUTE=${MAX_AUTH_REQUESTS_PER_MINUTE:-1000}
+      - INVITE_MAILS_PER_HOUR=${INVITE_MAILS_PER_HOUR:-}
 
       # Set to true to replace secrets in config API responses with **** markers
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # MCP OAuth scopes
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -265,7 +277,7 @@ services:
       # twenty. Only forgot-password links use it; invites have their own lifetime.
       - PASSWORD_RESET_LINK_EXPIRY=${PASSWORD_RESET_LINK_EXPIRY:-60s}
       # The trash purge, shortened from every 14 days on records 14 days old, so
-      # resilience/test_soft_delete_trash.py can watch it run. The minimum age
+      # the connector suites can watch it run. The minimum age
       # stays above the few minutes the other trash tests keep a record in the
       # trash, or the purge would take it out from under them.
       - SOFT_DELETE_PURGE_INTERVAL_SECONDS=${SOFT_DELETE_PURGE_INTERVAL_SECONDS:-0}
@@ -407,7 +419,7 @@ services:
     # The base file attaches its own network; this file uses the default one.
     networks: !reset null
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     environment:
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-password}
 
@@ -682,7 +694,7 @@ services:
         hard: 65536
     restart: always
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     command: >
@@ -703,8 +715,8 @@ services:
     image: axllent/mailpit:v1.30.6@sha256:7f33095f80e901f6ad08028f06ca284aa58fe84942be5496008d041d3b9f4d4d
     restart: always
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
@@ -761,7 +773,7 @@ services:
         hard: 65536
     restart: always
     ports:
-      - "8529:8529"
+      - "127.0.0.1:8529:8529"
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-your_password}
       # ArangoDB sizes itself from the host's RAM, not the container's; tell it the limit set below (the same literal).
@@ -773,6 +785,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -788,7 +801,7 @@ services:
         hard: 65536
     restart: always
     ports:
-      - "2181:2181"
+      - "127.0.0.1:2181:2181"
     environment:
       - ZOOKEEPER_CLIENT_PORT=2181
       - ZOOKEEPER_TICK_TIME=2000
@@ -809,8 +822,8 @@ services:
     depends_on:
       - zookeeper
     ports:
-      - "9092:9092"
-      - "29092:29092"
+      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:29092:29092"
     environment:
       - KAFKA_BROKER_ID=1
       - KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181
@@ -837,8 +850,8 @@ services:
     image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     stop_grace_period: 120s
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
     # Refuses a Qdrant release this volume cannot be opened with, and records the one that opens it
     # (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh).
     command:
@@ -1042,7 +1055,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 600s
 
 
   # The SMB connector syncs from this Samba share. Behind its own profile so

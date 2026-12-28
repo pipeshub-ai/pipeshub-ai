@@ -37,6 +37,7 @@ from tests.integration.graph_to_pg.support import (
     TEST_JOB,
     Rig,
     accept_file,
+    add_chat_node,
     add_external_org,
     end_jobs,
     identity,
@@ -139,15 +140,20 @@ def _half(cursor: str | None) -> bool:
 
 async def test_a_copied_world_is_equal_and_grants_the_same_access_before_and_after_the_typed_graph_takes_over(rig: Neo4jRig, capsys) -> None:
     assert passed(await world_verify(rig.manifest, rig.source))            # the world is right on its own store first
+    chat = await add_chat_node(rig.source, rig.org)                           # memory's own nodes are copied too
     await _copy(rig, capsys)
     assert await rig.pg(lambda tx: tx.fetchval("SELECT n.doc->>'isExternal' FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'organizations' "
                                                "AND n.id = $2", rig.org, rig.external)) == "true"
+    assert await rig.pg(lambda tx: tx.fetchval("SELECT n.doc->>'kind' FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'memoryItems' "
+                                               "AND n.id = $2", rig.org, chat)) == "chat"
     code, report = await rig.run(capsys, "verify", "--sample", "6", "--seed", "7")
     assert code == 0, report
     access = report["access"]
     assert (access["over"], access["under"], access["seed"]) == (0, 0, 7) and access["admitted"] > 0, access
     assert report["unexplained"] == 0 and all(c["source"] == c["target"] for c in report["collections"].values()), report["collections"]
     assert report["collections"]["edge:permission"]["source"] > 0 and report["unread_rows"] == {}
+    memory = report["collections"].get("node:memoryItems")
+    assert memory is not None and memory["source"] == memory["target"] >= 1, report["collections"]   # the chat node is counted, not just copied
     target = (await rig.build()).target
     assert passed(await world_verify(rig.manifest, target))                # the manifest's access facts hold on PostgreSQL (the walk)
     db = KernelDB(DbConfig.from_env("connectors"))

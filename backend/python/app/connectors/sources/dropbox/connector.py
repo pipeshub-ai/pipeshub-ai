@@ -39,6 +39,8 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    ReindexSuperseded,
+    members_with_grants,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
@@ -132,6 +134,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.dropbox.dropbox_ import (
     DropboxClient,
     DropboxResponse,
@@ -465,9 +468,12 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     parents.note_gone(entry.path_lower)
                 return None
 
-            if not (self._pass_date_filters(entry, modified_after, modified_before, created_after, created_before)
-                    and self._pass_extension_filter(entry)):
+            in_date_range = self._pass_date_filters(
+                entry, modified_after, modified_before, created_after, created_before
+            )
+            if not (in_date_range and self._pass_extension_filter(entry)):
                 self.logger.debug(f"Skipping item {entry.name} (ID: {entry.id}): outside the sync filters.")
+                self.progress.note_filtered("date" if not in_date_range else "extension")
                 self._note_delete_outcome(await apply_out_of_scope_entry(
                     self.data_entities_processor, self.connector_id, entry.id, self.logger,
                 ))
@@ -587,7 +593,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             return RecordUpdate(
                 record=file_record,
-                is_new=existing_record is None,
+                # One restored in Dropbox is written as new: with no grants of its own while its members can't be read.
+                is_new=existing_record is None or in_connector_trash(existing_record),
                 is_updated=existing_record is not None,
                 is_deleted=False,
                 metadata_changed=metadata_changed,
@@ -597,6 +604,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 new_permissions=new_permissions,
                 external_record_id=entry.id
             )
+        except ReindexSuperseded:
+            raise
         except Exception as ex:
             log_unexpected(self.logger, f"Error processing Dropbox entry {getattr(entry, 'id', entry.path_lower)}: {type(ex).__name__}", ex)
             self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", error_kind(ex))
@@ -1074,6 +1083,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             known_shared_folders = frozenset(plan)
 
             # Process users in concurrent batches
+            self.progress.set_units("user", 0, len(users_to_sync))
             for i in range(0, len(users_to_sync), self.max_concurrent_batches):
                 batch = users_to_sync[i:i + self.max_concurrent_batches]
 
@@ -1091,6 +1101,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         # The member's Dropbox id, not their email; the error's type and frames, not its text.
                         log_unexpected(self.logger, f"Sync of Dropbox member {user.source_user_id} failed", result)
                         self._health.skipped(f"files of Dropbox member {user.source_user_id}", error_kind(result))
+                # Counted before the auth check below: these users were attempted.
+                self.progress.advance_units("user", len(batch))
                 if self._health.auth_error is not None:
                     return
 
@@ -1566,8 +1578,11 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             self._note_delete_outcome(outcome)
         self.logger.info(f"Completed sync loop for: {sync_log_name} | entries={entries_read}")
 
-    async def _write_updates(self, updates: List[RecordUpdate], sync_log_name: str) -> None:
+    async def _write_updates(self, updates: List[RecordUpdate], sync_log_name: str) -> set[str]:
         """Write a page's records in the order Dropbox listed them.
+
+        Returns the Dropbox ids of the records that were saved with their members: one the graph's schema refused is
+        left out without an error.
 
         Records whose own members were read (or are known to be none) are written with them, in one batch: a
         moved, renamed or edited record and a folder made in the same change land together, so a child never
@@ -1575,11 +1590,13 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         grants: it is written as a metadata or content update, which leaves them alone.
         """
         batch: list[tuple[FileRecord, list[Permission]]] = []
+        saved: set[str] = set()
 
         async def flush() -> None:
             if batch:
                 self.logger.debug(f"[{sync_log_name}] Processing batch of {len(batch)} records.")
-                await self.data_entities_processor.on_new_records(list(batch))
+                written = await self.data_entities_processor.on_new_records(list(batch))
+                saved.update(record.external_record_id for record in written or ())
                 batch.clear()
 
         for update in updates:
@@ -1594,9 +1611,13 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             else:
                 await self.data_entities_processor.on_record_metadata_update(update.record)
         await flush()
+        return saved
 
-    async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
-        """Write one re-read record (after a sharing event, or a reindex that found it changed), or delete one."""
+    async def _handle_record_updates(self, record_update: RecordUpdate) -> bool:
+        """Write one re-read record (after a sharing event, or a reindex that found it changed), or delete one.
+
+        True when the record was saved with its members.
+        """
         if record_update.is_deleted:
             # The update carries Dropbox's id; records are deleted by their key.
             existing = await self.data_entities_processor.get_record_by_external_id(
@@ -1604,9 +1625,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             if existing:
                 await self.data_entities_processor.on_record_deleted(record_id=existing.id)
-            return
-        await self._write_updates([record_update], "re-read")
+            return False
+        saved = await self._write_updates([record_update], "re-read")
         await self._repath_moved_folders()
+        return record_update.external_record_id in saved
 
     async def _repath_moved_folders(self) -> bool:
         """Rewrite the stored paths below each folder that moved; False when a walk stopped at its cap."""
@@ -1724,8 +1746,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
     full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
-        """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing."""
-        return FullSyncCoverage(complete=self._health.complete)
+        """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing. Files whose
+        members are still to be read again do not count: they are kept as stored (``_owe_file``)."""
+        return FullSyncCoverage(complete=self._health.source_read)
 
     async def run_sync(self) -> None:
         """Runs a sync from the Dropbox account root: each folder from its cursor, or in full after a full-sync request.
@@ -1750,7 +1773,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self._health.skipped("the sync", error_kind(ex))
             raise
         finally:
-            self.last_sync_summary = {"skipped": len(self._health.problems), "relisted": len(self._health.relisted)}
+            self.last_sync_summary = {"skipped": len(self._health.problems) + len(self._health.owed_files), "relisted": len(self._health.relisted)}
             await SyncNotices(self).report(self._health, activity_log_missing=self._activity_log_missing)
         self._health.raise_if_incomplete()
 
@@ -1828,6 +1851,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self.logger.debug("Initializing cursor for sharing events...")
                 activity_log_missing = await self._initialize_event_cursor(sharing_sync_key, EventCategory.sharing) \
                     or activity_log_missing
+                # A full sync starts without a cursor; the files still to be read again are kept through it.
+                if not await self._copies_no_source_access():
+                    await (await self._retry_owed_file_member_reads()).save()
             else:
                 self.logger.info("Running an INCREMENTAL sync for sharing events...")
                 await self._sync_sharing_changes_with_cursor(sharing_sync_key, sharing_sync_point.get('cursor'))
@@ -1835,7 +1861,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             # People outside the team that something is shared with reach the app only through this membership.
             if self._external_emails:
                 await self.data_entities_processor.on_external_app_users(sorted(self._external_emails), self.connector_id)
-            if self._health.complete:
+            # Judged by the stored grants, which a file still to be read again keeps.
+            if self._health.source_read:
                 await self.data_entities_processor.reap_external_app_users(self.connector_id)
         finally:
             # Deletes owed so far are kept even when this run stops part way.
@@ -2438,31 +2465,39 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self.logger.error("Dropbox client not initialized. Call init() first.")
                 raise Exception("Dropbox client not initialized. Call init() first.")
 
-            # Check records at source for updates
-            org_id = self.data_entities_processor.org_id
-            updated: list[RecordUpdate] = []
-            non_updated_records = []
+            def is_external(email: str) -> bool:
+                # A connector that has not listed the team since it started cannot tell outsiders apart.
+                return bool(self._team_emails) and email.lower() not in self._team_emails
 
-            for record in records:
-                try:
-                    update = await self._check_and_fetch_updated_record(org_id, record)
-                    if update is not None:
-                        updated.append(update)
-                    if update is None or not update.content_changed:
-                        # Unchanged content raises no index event when written, so it is re-indexed here.
-                        non_updated_records.append(record)
-                except Exception as e:
-                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {type(e).__name__}")
-                    continue
+            # A grant saved here brings its membership with it, as a sync gives it: without it a first share made by a
+            # reindex is unreachable until the next sync, and a sync's reaper may drop the membership it already had.
+            with members_with_grants(is_external):
+                # Check records at source for updates
+                org_id = self.data_entities_processor.org_id
+                updated: list[RecordUpdate] = []
+                non_updated_records = []
 
-            # Write records that changed at source; their content events re-index them.
-            if updated:
-                await self._write_updates(updated, "reindex")
-                await self._grant_external_membership([p for u in updated for p in (u.new_permissions or [])])
-                # A folder that moved is stored at its new path now, so no later listing sees the move: the
-                # paths below it are rewritten here.
-                await self._repath_moved_folders()
-                self.logger.debug(f"Updated {len(updated)} records in DB that changed at source")
+                for record in records:
+                    try:
+                        update = await self._check_and_fetch_updated_record(org_id, record)
+                        if update is not None:
+                            updated.append(update)
+                        if update is None or not update.content_changed:
+                            # Unchanged content raises no index event when written, so it is re-indexed here.
+                            non_updated_records.append(record)
+                    except ReindexSuperseded:
+                        raise
+                    except Exception as e:
+                        log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {type(e).__name__}")
+                        continue
+
+                # Write records that changed at source; their content events re-index them.
+                if updated:
+                    await self._write_updates(updated, "reindex")
+                    # A folder that moved is stored at its new path now, so no later listing sees the move: the
+                    # paths below it are rewritten here.
+                    await self._repath_moved_folders()
+                    self.logger.debug(f"Updated {len(updated)} records in DB that changed at source")
 
             # Publish reindex events for non-updated records
             if non_updated_records:
@@ -2472,23 +2507,6 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         except Exception as e:
             log_unexpected(self.logger, f"Error during Dropbox reindex: {type(e).__name__}", e)
             raise
-
-    async def _grant_external_membership(self, permissions: list[Permission]) -> None:
-        """App membership for the people outside the team that a reindex just granted, as a sync gives it.
-
-        Without it a first share made by a reindex is unreachable until the next sync, and a sync's reaper that
-        runs while the grant is written may drop the membership it already had. Non-fatal, like the sync's.
-        """
-        if not self._team_emails:
-            # A connector that has not listed the team since it started cannot tell outsiders apart.
-            return
-        emails = self._external_grant_emails(permissions)
-        if not emails:
-            return
-        try:
-            await self.data_entities_processor.on_external_app_users(sorted(emails), self.connector_id)
-        except Exception as e:
-            log_unexpected(self.logger, f"Could not give app membership to people outside the team: {type(e).__name__}", e)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record
@@ -2570,6 +2588,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             record_update.record.id = record.id
             return record_update
 
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             log_unexpected(self.logger, f"Error checking Dropbox record {record.id} at source: {type(e).__name__}", e)
             return None

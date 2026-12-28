@@ -112,9 +112,10 @@ def test_the_first_look_records_the_account_before_the_connector_has_any_directo
     assert _who(root, "r1") is None
 
 
-def test_the_first_look_keeps_what_is_already_there_and_records_the_account(tmp_path: Path) -> None:
-    _fill(tmp_path, "r1")  # a cache from before the state file existed
-    assert CacheAccess(tmp_path).check("o", "c", A) and _who(tmp_path, "r1") == "x"
+def test_the_first_look_drops_what_no_account_is_named_for_and_records_the_account(tmp_path: Path) -> None:
+    _fill(tmp_path, "r1")  # a cache from before the state file existed: whose code it is cannot be told
+    acc = CacheAccess(tmp_path)
+    assert acc.check("o", "c", A) and acc.owns("o", "c", A) and _who(tmp_path, "r1") is None
     assert _state(tmp_path) == f"{A} settled"
 
 
@@ -479,7 +480,7 @@ async def test_the_sweeper_empties_what_was_set_aside_even_when_it_cannot_be_wri
     async def live(_org: str, _connector: str) -> str:
         return "ACTIVE"
 
-    for place in (tmp_path / ".trash" / "aaaa", _cdir(tmp_path) / ".trash.bbbb"):
+    for place in (tmp_path / ".trash" / ("a" * 16), _cdir(tmp_path) / ".trash.bbbb"):
         (place / "content.git" / "objects").mkdir(parents=True)
         (place / "content.git" / "objects" / "pack").write_text("A")
         place.chmod(0o500)
@@ -526,8 +527,6 @@ def test_the_stuck_warning_is_per_connector_and_per_run(tmp_path: Path, monkeypa
     from app.connectors.core.base.content_cache import access as access_mod
 
     stuck = {layout.repo_dir(tmp_path, RepoKey("o", c, "r1")) for c in ("c", "c2")}
-    for p in stuck:
-        (p / "content.git").mkdir(parents=True)
     real_rmtree = shutil.rmtree
     monkeypatch.setattr(access_mod.shutil, "rmtree", lambda p, *a, **k: None if os.fspath(p) in {os.fspath(x) for x in stuck} else real_rmtree(p, *a, **k))
     monkeypatch.setattr(access_mod.os, "rename", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("no")))
@@ -535,8 +534,8 @@ def test_the_stuck_warning_is_per_connector_and_per_run(tmp_path: Path, monkeypa
     acc = CacheAccess(tmp_path)
     for connector in ("c", "c2"):
         assert acc.check("o", connector, A)
-        for p in stuck:
-            (p / "content.git").mkdir(parents=True, exist_ok=True)
+    for p in stuck:
+        (p / "content.git").mkdir(parents=True)
     with caplog.at_level("WARNING"):
         for connector in ("c", "c2", "c", "c2"):
             acc.check("o", connector, B)

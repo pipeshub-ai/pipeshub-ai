@@ -21,8 +21,12 @@ import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
+  UnauthorizedError,
 } from '../../../../libs/errors/http.errors';
 import { SessionService } from '../../../../modules/auth/services/session.service';
+import { signInStart } from '../../../../libs/utils/session-clock';
+import { SESSION_EXPIRED_MESSAGE } from '../../../../libs/utils/user-session.utils';
+import { hasSessionStart } from '../../../../libs/utils/userActivities.utils';
 import { SessionRotation } from '../../../../modules/auth/session-rotation';
 import {
   SamlDesktopHandoffService,
@@ -30,6 +34,7 @@ import {
   isValidDesktopState,
 } from '../services/samlDesktopHandoff.service';
 import { ValidationMiddleware } from '../../../../libs/middlewares/validation.middleware';
+import { routerBuiltOnFirstUse } from '../../../../libs/http/serving-router';
 import {
   SamlController,
   SamlRequestContext,
@@ -104,9 +109,9 @@ export const SAML_ERROR_CODES: readonly string[] = [
 export const samlErrorCode = (code: string): string =>
   SAML_ERROR_CODES.includes(code) ? code : 'unknown';
 
-/** What every SAML route answers while the licence key does not cover SSO. */
+/** What every SAML route answers while the licence does not cover SSO, or too many users have turned it off. */
 export const SAML_NOT_AVAILABLE =
-  'SAML single sign-on is not available: the license key here does not cover SSO. Sign in another way, or ask an admin to enter a license key that covers it.';
+  'SAML single sign-on is not available: the license here does not cover it, or this installation has more users than its license covers. Sign in another way, or ask an admin to check the License page.';
 
 /** Refuses the request while the edition's sign-in gate holds SAML back; the saved settings stay as they are. */
 export const requireSamlAvailable = async (
@@ -292,6 +297,13 @@ export function createSamlRouter(container: Container): Router {
 
   router.post(
     '/signIn/callback',
+    // Before the assertion is checked, so that a 503 here uses nothing up.
+    (req: AuthSessionRequest, _res: Response, next: NextFunction) => {
+      signInStart().then((at) => {
+        (req as SamlRequestContext).signInStart = at;
+        next();
+      }, next);
+    },
     (req: AuthSessionRequest, res: Response, next: NextFunction) => {
       try {
         // Override next so that passport parse failures redirect to /login
@@ -438,6 +450,24 @@ export function createSamlRouter(container: Container): Router {
           return refuse('auth_failed', 'account_changed');
         }
 
+        // A sign-in started for one address (an organisation's IdP is run by its own admin) cannot finish as another.
+        // The sign-in page sends the typed address with the start; the session has one only when it was made with it.
+        const signedInAs = verifiedEmail.trim().toLowerCase();
+        const startedFor: unknown[] = [started.email, samlSession.email];
+        if (
+          startedFor.some(
+            (address) =>
+              typeof address === 'string' &&
+              address.trim() !== '' &&
+              address.trim().toLowerCase() !== signedInAs,
+          )
+        ) {
+          logger.warn(
+            'SAML callback: the assertion names a different address than the sign-in was started for',
+          );
+          return refuse(SAML_ERROR_ACCOUNT_CHANGED, 'account_changed');
+        }
+
         // Scoped to the org whose IdP signed the assertion: an email-only
         // lookup could sign into an account elsewhere.
         const orgMember = await forOrg(orgId, 'saml-sign-in', () =>
@@ -479,6 +509,14 @@ export function createSamlRouter(container: Container): Router {
           refuse(SAML_ERROR_ACCOUNT_CHANGED, 'account_changed');
           return;
         }
+        // The session begins at the first step, and the later ones carry that start. A later step without one had its first
+        // step before the upgrade that added it, so nothing says when that was: sign in again.
+        if (currentStep > 0 && !hasSessionStart(samlSession.sst)) {
+          throw authRefusal(
+            new UnauthorizedError(SESSION_EXPIRED_MESSAGE),
+            'session_ended',
+          );
+        }
 
         if (samlSession.userId === 'NOT_FOUND' && !user) {
           const jitConfig = samlSession.jitConfig as
@@ -502,6 +540,12 @@ export function createSamlRouter(container: Container): Router {
           );
         }
 
+        // One start for both tokens.
+        const sessionStart = hasSessionStart(samlSession.sst)
+          ? samlSession.sst
+          : ((req as SamlRequestContext).signInStart as number);
+        samlSession.sst = sessionStart;
+
         // More steps remain: record that SAML passed this one and issue nothing, as password and OTP do.
         const authConfig = (samlSession.authConfig ?? []) as unknown[];
         if (currentStep < authConfig.length - 1) {
@@ -512,7 +556,10 @@ export function createSamlRouter(container: Container): Router {
           return redirectSamlError(req, res, 'sign_in_next_step');
         }
 
-        await sessionService.completeAuthentication(samlSession);
+        const signedIn = { userId: user._id, orgId };
+        await forOrg(orgId, 'saml-sign-in', () =>
+          sessionService.completeAuthentication(samlSession, signedIn),
+        );
         // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
         const lifecycleRefusal =
           (await orgLifecycle().orgLifecycleHook?.signInRefusal(user._id, {
@@ -525,6 +572,7 @@ export function createSamlRouter(container: Container): Router {
         const accessToken = await generateAuthToken(
           user,
           appConfig().jwtSecret,
+          sessionStart,
         ).catch((error: unknown) => {
           if (error instanceof Error) {
             if (error.message === SERVICE_ACCOUNT_SIGN_IN_MESSAGE) {
@@ -553,7 +601,11 @@ export function createSamlRouter(container: Container): Router {
               accessToken,
             );
         }
-        const { refreshToken } = await sessions.start(user._id, orgId);
+        const { refreshToken } = await sessions.start(
+          user._id,
+          orgId,
+          sessionStart,
+        );
 
         const code = await samlDesktopHandoffService.issue(
           { accessToken, refreshToken },
@@ -771,23 +823,12 @@ export function mountSaml(
       .inSingletonScope();
   }
   // Built on the first request, so mounting needs nothing from the container yet.
-  const lazy = (build: () => Router): RequestHandler => {
-    let router: Router | undefined;
-    return (req, res, next) => {
-      try {
-        router ??= build();
-        void router(req, res, next);
-      } catch (error) {
-        next(error);
-      }
-    };
-  };
   app.use(
     '/api/v1/saml',
-    lazy(() => createSamlRouter(container)),
+    routerBuiltOnFirstUse(() => createSamlRouter(container)),
   );
   app.use(
     '/api/v1/configurationManager',
-    lazy(() => createSamlConfigRouter(container)),
+    routerBuiltOnFirstUse(() => createSamlConfigRouter(container)),
   );
 }

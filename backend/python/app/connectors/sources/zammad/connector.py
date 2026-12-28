@@ -127,6 +127,7 @@ from app.sources.client.zammad.zammad import (
     ZammadClient,
 )
 from app.sources.external.zammad.zammad import ZammadDataSource
+from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Config path for Zammad connector
@@ -1802,7 +1803,8 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 record_ids, f"{reason}; it is in group {ticket['group_id']}, which is not synced"
             )
         if f"group_{ticket['group_id']}" == held_in_group:
-            self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
+            # Just read back in the group it is stored in, and that group is what grants a ticket.
+            self.data_entities_processor.note_kept_records(self.connector_id, record_ids, access_read=True)
             return True
         await self.data_entities_processor.on_new_records(await self._ticket_records(ticket))
         return True
@@ -2053,7 +2055,10 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                         self.connector_id, external_record_id, raise_on_error=True
                     )
                     if stored is not None:
-                        self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
+                        # It is read through its ticket, which is written.
+                        self.data_entities_processor.note_kept_records(
+                            self.connector_id, [stored.id], access_read=True
+                        )
                         if kept is not None:
                             kept.add(external_record_id)
                     self.logger.warning(
@@ -3351,7 +3356,13 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             elif record.record_type == RecordType.WEBPAGE:
                 content_bytes = await self._process_kb_answer_blockgroups_for_streaming(record)
             elif record.record_type == RecordType.FILE:
-                content_bytes = await self._process_file_for_streaming(record)
+                # An attachment's own bytes, not blocks.
+                return create_stream_record_response(
+                    iter([await self._process_file_for_streaming(record)]),
+                    filename=record.record_name,
+                    mime_type=record.mime_type,
+                    fallback_filename=record.external_record_id,
+                )
             else:
                 raise HTTPException(
                     status_code=HttpStatusCode.BAD_REQUEST.value,

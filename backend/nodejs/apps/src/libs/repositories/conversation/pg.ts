@@ -11,9 +11,20 @@
  * parameters. Author-only message columns (tools, reasoning, parts, reference data) are projected per row inside
  * SQL, so another viewer's copy is never read from the table.
  */
+import {
+  shownTitle,
+  THREAD_TITLE,
+  UNTITLED_CHAT,
+} from '../../../libs/utils/quoted-selection';
+import { THREAD_FORMS } from '../../../libs/utils/thread-text';
+import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
-import { orgContextStorage, system } from '../../context/orgContext';
+import {
+  forEnumeratedOrg,
+  orgContextStorage,
+  system,
+} from '../../context/orgContext';
 import type { Tx as PgKernelTx } from '../../db';
 import { CONVERSATION_STATUS } from '../../../modules/enterprise_search/constants/constants';
 import { BadRequestError, InternalServerError } from '../../errors/http.errors';
@@ -38,7 +49,7 @@ import {
   sealAnswerForStorage,
 } from '../../../modules/enterprise_search/services/conversation/privacy/label';
 import type {
-  IChatAttachmentRef,
+  FilePutBy,
   IMessage,
 } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import { durableSessionAdmits } from './durable-session';
@@ -57,23 +68,48 @@ import {
   storedModelInfo,
 } from './pg-rows';
 import { storedCitationMetadata } from './stored-shapes';
-import { cleanCitation, logDroppedCitationFields } from './citation-fields';
+import {
+  asOfItsOwner,
+  chatsHolding,
+  questionAfterEdit,
+  HANDED_OVER,
+  keepEarlierOwners,
+  carryingRow,
+  rowsCarrying,
+  whoPutFiles,
+  type CarryingRow,
+  type FileRow,
+  type HandedChat,
+  type RowAuthorship,
+} from './chat-files';
+import { asItsWriters, TURN_WRITER } from './hand-overs/turn-writer';
+import {
+  cleanBlockFill,
+  cleanCitation,
+  logDroppedCitationFields,
+} from './citation-fields';
 import type {
   AgentArchiveGroup,
   ArchivedSearchResult,
   AttachmentsAndCitedRecords,
+  ChatFileRef,
+  ChatHoldingFiles,
   ChatSessionDto,
+  CitationBlockFill,
   CitationDto,
   ConversationRepository,
   MessageDto,
   ConversationChange,
   ConversationChangeKind,
+  AnswerQuestionRef,
   PartVersionDto,
   SessionStateDto,
   ConversationStateDto,
   MessageRow,
   NewCitation,
   NewMessage,
+  QuestionFiles,
+  QuestionWriter,
   NewSession,
   ContentMatches,
   VisibleSummaryRow,
@@ -98,6 +134,7 @@ import type {
   RecordRedactionDto,
   UserSessionDto,
   MessageLabelRow,
+  RunStepsRow,
   AnswerConsentDto,
   EndedAnswerShare,
   AnswerClosureDoc,
@@ -126,10 +163,14 @@ import type {
   ConversationListQuery,
   ConversationListSection,
   ContentCandidates,
+  ContentSearchLimits,
+  SessionPlaces,
   ListAccess,
   ListScope,
+  OwnedForHandover,
 } from './types';
 import {
+  CHAT_ATTACHMENT_CONNECTOR,
   MAX_ANSWER_LOOKUP,
   MAX_CONVERSATION_ERRORS,
   SessionExistsError,
@@ -140,6 +181,7 @@ import { importConversationDocs } from './pg-import';
 import * as answerShares from './answer-shares/pg';
 import { unusedCitationIds } from './citations';
 import {
+  NOTE_KEYS,
   REDACT_PAGE,
   namesGraphRecord,
   readRecordIds,
@@ -155,6 +197,7 @@ import {
   CURRENT_REDACTION_VERSION,
 } from './record-redaction';
 import { kernelTx } from '../pg';
+import { dropVerificationsOf } from '../citation-verification/pg';
 import { orgOrJobsUnit } from '../agent-harness/pg-documents/org-or-jobs';
 import { appendPgChanges } from './change-rows/pg';
 import {
@@ -164,6 +207,7 @@ import {
   sharingOf,
 } from './changes';
 import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
+import { readsDeleted } from '../../../modules/agent-harness/domain/sources-given';
 
 const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
 const ACTIVE_RUN_SETTLE_MS = 15_000;
@@ -177,17 +221,47 @@ const SESSION_COLS = `s.id, s.session_type, s.user_id, s.initiator, s.title, s.i
 const SHARED_WITH = `COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', m.user_id, 'accessLevel', m.access_level, '_id', m.entry_id) ORDER BY m.pos)
   FROM conversation.chat_session_members m WHERE m.org_id = $1 AND m.session_id = s.id), '[]'::jsonb) AS shared_with`;
 
+/** Of a row whose chat was handed over, whose the chat is and was (`asOfItsOwner`). */
+const HANDED_CHAT = `(SELECT jsonb_build_object('ownerId', h.user_id, 'handedOver', h.metadata->'${HANDED_OVER}')
+  FROM conversation.chat_sessions h WHERE h.org_id = m.org_id AND h.id = m.session_id AND h.metadata ? '${HANDED_OVER}') AS handed`;
+/** The row `m` was written while its chat was its present owner's (`ownerAt`), or names them as its sender. */
+const IN_OWNERS_TIME = `NOT EXISTS (SELECT 1 FROM conversation.chat_sessions h,
+    LATERAL (SELECT e->>'from' AS owner FROM jsonb_array_elements(h.metadata->'${HANDED_OVER}') WITH ORDINALITY AS t(e, i)
+      WHERE (e->>'seq')::bigint >= m.seq ORDER BY i LIMIT 1) before
+  WHERE h.org_id = m.org_id AND h.id = m.session_id AND h.metadata ? '${HANDED_OVER}' AND before.owner <> h.user_id
+    AND m.sender_id IS DISTINCT FROM h.user_id)`;
+/** The row `m` names who asked, or is its chat's present owner's: one that names no one is the owner's of its time. */
+const NAMED_OR_OWNERS = `(COALESCE(m.requested_by, m.author_user_id) IS NOT NULL OR ${IN_OWNERS_TIME})`;
+/** The row `m` is not someone else's, or nobody's, by its turn's question (`TURN_WRITER`), read by its chat's owner. */
+const NOT_OTHERS_TURN = `(SELECT s.user_id = COALESCE(${TURN_WRITER}, s.user_id)
+  FROM conversation.chat_sessions s WHERE s.org_id = m.org_id AND s.id = m.session_id)`;
+
 // The label columns (provenance, label_history) are left out on purpose: no statement that returns rows names them.
 const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.content_format, m.status, m.confidence,
   m.citations, m.follow_up_questions, m.feedback, m.metadata, m.model_info, m.applied_filters, m.attachments, m.reference_data,
   m.tools, m.reasoning, m.parts, m.unavailable_tools, m.label_ver, m.created_at, m.updated_at, m.sender_id, m.harness, m.author_user_id,
-  m.requested_by, m.in_reply_to, m.change_rev, m.consent`;
+  m.requested_by, m.in_reply_to, m.change_rev, m.consent, ${HANDED_CHAT}, ${TURN_WRITER} AS turn_writer`;
 /**
  * What the reader check reads of a message (`MESSAGE_LABEL_FIELDS`): the label and its archive, the text and steps it
- * is hashed over, who asked, the run that wrote it, and its share with whom it covers. Never returned to a client.
+ * is hashed over, who asked, the run that wrote it with what that read and was given, and its share with whom it covers. Never returned to a client.
  */
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
-  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.consent, m.consent_to`;
+  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read,
+  m.harness->'sourcesGiven' AS sources_given, COALESCE(m.harness->>'copied' = 'true', false) AS copied, m.consent, m.consent_to, m.sender_id,
+  ${HANDED_CHAT}, ${TURN_WRITER} AS turn_writer`;
+/** A list of steps with only what `STEP_KEYS` names of each; `below` is what is read of its sub-steps. */
+const stepsOf = (list: string, step: string, below: string): string =>
+  `CASE WHEN jsonb_typeof(${list}) = 'array' THEN (SELECT jsonb_agg(CASE WHEN jsonb_typeof(${step}) = 'object'
+      THEN jsonb_strip_nulls(jsonb_build_object(${STEP_KEYS.map((key) => `'${key}', ${step}->'${key}'`).join(', ')})) ||
+        CASE WHEN ${step}->'parts' IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('parts', ${below}) END
+      ELSE ${step} END ORDER BY ${step}_at) FROM jsonb_array_elements(${list}) WITH ORDINALITY AS ${step}_list(${step}, ${step}_at))
+    ELSE ${list} END`;
+/** The steps `listStepsOfRuns` reads: two levels cut to what is needed, the rest as stored. */
+const STEPS_OF_ROW = stepsOf(
+  'm.parts',
+  's',
+  stepsOf("s->'parts'", 'u', "u->'parts'"),
+);
 interface LabelSqlRow {
   id: string;
   session_id: string;
@@ -203,10 +277,16 @@ interface LabelSqlRow {
   requested_by: string | null;
   author_user_id: string | null;
   run_id: string | null;
+  sources_read: unknown;
+  sources_given: unknown;
+  copied: boolean;
   consent: unknown;
   consent_to: unknown[];
+  sender_id: string | null;
+  handed: HandedChat | null;
+  turn_writer: string | null;
 }
-const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
+const storedLabelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   _id: r.id,
   sessionId: r.session_id,
   orgId,
@@ -221,13 +301,24 @@ const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   ...(r.removed_at !== null && { removedAt: r.removed_at }),
   ...(r.requested_by !== null && { requestedBy: r.requested_by }),
   ...(r.author_user_id !== null && { authorUserId: r.author_user_id }),
+  ...(r.sender_id !== null && { senderId: r.sender_id }),
   ...(r.run_id !== null && { runId: r.run_id }),
+  ...(r.sources_read != null && { sourcesRead: r.sources_read }),
+  ...(r.sources_given != null && { sourcesGiven: r.sources_given }),
+  ...(r.copied && { copied: true }),
   ...(r.consent !== null && { consent: r.consent }),
   ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
 });
+const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow =>
+  asOfItsOwner(
+    asItsWriters(storedLabelRow(r, orgId), r.turn_writer),
+    r.handed ?? undefined,
+  );
 /** A removed row stays, emptied, as a marker that it changed; every read of a chat's rows skips it. */
 const LIVE_ROW = 'm.removed_at IS NULL';
 
+/** Who a message row names as its writer (`writerOf`). */
+const ROW_WRITER = `COALESCE(m.sender_id, m.author_user_id, CASE WHEN m.harness->>'copied' = 'true' THEN NULL ELSE m.requested_by END)`;
 const CITATION_COLS = `c.id, c.content, c.chunk_index, c.citation_type, c.metadata, c.version, c.created_at, c.updated_at`;
 
 /** The user is `$5` wherever these are used. */
@@ -243,16 +334,31 @@ const INITIATOR_OR_WRITER = `(s.user_id = $5::text AND (s.initiator = $5::text O
 const AGENT_READ = `(s.user_id = $5::text OR (s.is_shared AND NOT s.is_archived AND ${IS_MEMBER}))`;
 const AGENT_WRITE = `(s.user_id = $5::text OR (s.is_shared AND NOT s.is_archived AND ${IS_WRITER}))`;
 
+const quotedSql = (text: string): string => `'${text.replace(/'/g, "''")}'`;
+/** A row's words as they are read (`asTyped`): of a question kept with what its thread said, the typed ones. */
+const TYPED_WORDS = `CASE ${THREAD_FORMS.map(
+  ({ open, mark }) =>
+    `  WHEN m.content ~ ${quotedSql(`^${open}`)} AND m.content ~ ${quotedSql(mark)} THEN regexp_replace(m.content, ${quotedSql(`^.*${mark}`)}, '')`,
+).join(
+  '\n',
+)} ${THREAD_FORMS.map(({ open }) => `WHEN m.content ~ ${quotedSql(`^${open}`)} THEN ''`).join(' ')} ELSE m.content END`;
+
 const MACROS = {
   S: `${SESSION_COLS}, ${SHARED_WITH}`,
   SC: SESSION_COLS,
   M: MESSAGE_COLS,
   L: LABEL_COLS,
   LIVE: LIVE_ROW,
+  NAMED: NAMED_OR_OWNERS,
+  NOT_OTHERS_TURN,
+  OWNERS_TIME: IN_OWNERS_TIME,
   C: CITATION_COLS,
   OW: OWNER,
   W: IS_WRITER,
   MEM: IS_MEMBER,
+  WRITER: ROW_WRITER,
+  HANDED: HANDED_OVER,
+  TYPED: TYPED_WORDS,
 };
 const SQL = (text: string, extra: Record<string, string> = {}): string =>
   fill(text, { ...extra, ...MACROS });
@@ -311,6 +417,15 @@ const SORT_COLUMNS: Record<string, string> = {
   _id: 'id',
 };
 
+/** Whether a title is a Slack thread's words, and the title as it is shown (`shownTitle`), which a list goes by. */
+const isThreadTitle = (alias: string): string =>
+  `COALESCE(${alias}title ~ '${THREAD_TITLE}', false)`;
+/** Whether a title holds the words `like` matches, as it is shown: a stored one is read through its index. */
+const titleLikeSql = (alias: string, like: string): string =>
+  `((${alias}title ILIKE ${like} AND NOT ${isThreadTitle(alias)}) OR ('${UNTITLED_CHAT}' ILIKE ${like} AND ${isThreadTitle(alias)}))`;
+const shownTitleSql = (alias: string): string =>
+  `CASE WHEN ${isThreadTitle(alias)} THEN '${UNTITLED_CHAT}' ELSE ${alias}title END`;
+
 /** Ties follow the first sort key's direction (descending when there is none): equal timestamps keep creation order. */
 const tieDirection = (sort: Record<string, 1 | -1>): 'ASC' | 'DESC' =>
   Object.values(sort)[0] === 1 ? 'ASC' : 'DESC';
@@ -318,10 +433,10 @@ const tieDirection = (sort: Record<string, 1 | -1>): 'ASC' | 'DESC' =>
 /** The document store's order: missing values first when ascending, last when descending; the id breaks ties. */
 function orderBy(sort: Record<string, 1 | -1>, alias: string): string {
   const parts = Object.entries(sort)
-    .filter(([key]) => SORT_COLUMNS[key])
+    .filter(([key]) => Object.hasOwn(SORT_COLUMNS, key))
     .map(
       ([key, dir]) =>
-        `${alias}${SORT_COLUMNS[key]} ${dir === 1 ? 'ASC NULLS FIRST' : 'DESC NULLS LAST'}`,
+        `${key === 'title' ? shownTitleSql(alias) : `${alias}${SORT_COLUMNS[key]}`} ${dir === 1 ? 'ASC NULLS FIRST' : 'DESC NULLS LAST'}`,
     );
   if (!('_id' in sort)) parts.push(`${alias}id ${tieDirection(sort)}`);
   return parts.join(', ');
@@ -410,7 +525,7 @@ export function planOf(q: PlanQuery, p: Params): Plan {
       `s.project_id = ${p.add(oidOf(q.projectFilter.id) ?? '')}::text`,
     );
   if (q.search !== undefined) {
-    const title = `s.title ILIKE ${p.add(likeOf(q.search))}`;
+    const title = titleLikeSql('s.', p.add(likeOf(q.search)));
     const ids = oidsOf(q.contentMatchIds ?? []);
     common.push(
       ids.length ? `(${title} OR s.id = ANY(${p.add(ids)}::text[]))` : title,
@@ -599,43 +714,61 @@ const citationRecordIdOf = (v: unknown): string | undefined => {
 };
 
 /**
- * One citation row, in the org the unit runs as (the `orgId` inside its metadata is data from the answering service and
- * is kept as given). A citation without a record id, or with a named id that is not a valid id, is refused, as the
+ * Citation rows, in one statement, in the org the unit runs as (the `orgId` inside their metadata is data from the answering
+ * service and is kept as given). A citation without a record id, or with a named id that is not a valid id, is refused, as the
  * MongoDB schema refuses it: the answer that names the id could not find a row stored under another one.
  */
+export async function insertCitations(
+  k: PgKernelTx,
+  raws: readonly NewCitation[],
+): Promise<CitationDto[]> {
+  if (!raws.length) return [];
+  const cs = raws.map((raw) => {
+    const c = stripNul(raw, 'conversation', 'citation');
+    const metadata = storedCitationMetadata(c);
+    const { content, dropped } = cleanCitation(c.content, c.metadata);
+    logDroppedCitationFields(dropped, 'postgres');
+    const named = c.id !== undefined ? oidOf(c.id) : undefined;
+    if (c.id !== undefined && named === undefined) {
+      throw new BadRequestError('Invalid citation id');
+    }
+    const recordId = citationRecordIdOf(metadata.recordId);
+    if (recordId === undefined) {
+      throw new BadRequestError('A citation needs a record id');
+    }
+    return { ...c, content, id: named ?? newObjectId(), recordId, metadata };
+  });
+  const { rows } = await k.query<CitationSqlRow>(
+    SQL(`/* pipeshub:conversation.create_citations */ INSERT INTO conversation.citations AS c
+      (org_id, id, content, chunk_index, citation_type, record_id, record_name, metadata, created_at, updated_at)
+      SELECT $1::text, n.id, n.content, n.chunk_index, n.citation_type, n.record_id, n.record_name, n.metadata::jsonb, $9::timestamptz, $9::timestamptz
+      FROM unnest($2::text[], $3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::text[])
+        AS n(id, content, chunk_index, citation_type, record_id, record_name, metadata)
+      RETURNING @{C}`),
+    [
+      k.orgId,
+      cs.map((c) => c.id),
+      cs.map((c) => c.content),
+      cs.map((c) => c.chunkIndex),
+      cs.map((c) => c.citationType),
+      cs.map((c) => c.recordId),
+      cs.map(({ metadata: m }) =>
+        typeof m.recordName === 'string' ? m.recordName : null,
+      ),
+      cs.map((c) => JSON.stringify(c.metadata)),
+      new Date(),
+    ],
+  );
+  const stored = new Map(rows.map((r) => [r.id, r]));
+  return cs.map((c) => citationDto(stored.get(c.id) as CitationSqlRow, true));
+}
+
+/** One citation row, as {@link insertCitations} stores it. */
 export async function insertCitation(
   k: PgKernelTx,
   raw: NewCitation,
 ): Promise<CitationDto> {
-  const c = stripNul(raw, 'conversation', 'citation');
-  const metadata = storedCitationMetadata(c);
-  const { content, dropped } = cleanCitation(c.content, c.metadata);
-  logDroppedCitationFields(dropped, 'postgres');
-  const named = c.id !== undefined ? oidOf(c.id) : undefined;
-  if (c.id !== undefined && named === undefined) {
-    throw new BadRequestError('Invalid citation id');
-  }
-  const recordId = citationRecordIdOf(metadata.recordId);
-  if (recordId === undefined) {
-    throw new BadRequestError('A citation needs a record id');
-  }
-  const { rows } = await k.query<CitationSqlRow>(
-    SQL(`/* pipeshub:conversation.create_citation */ INSERT INTO conversation.citations AS c
-      (org_id, id, content, chunk_index, citation_type, record_id, record_name, metadata, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $9) RETURNING @{C}`),
-    [
-      k.orgId,
-      named ?? newObjectId(),
-      content,
-      c.chunkIndex,
-      c.citationType,
-      recordId,
-      typeof metadata.recordName === 'string' ? metadata.recordName : null,
-      JSON.stringify(metadata),
-      new Date(),
-    ],
-  );
-  return citationDto(rows[0] as CitationSqlRow, true);
+  return (await insertCitations(k, [raw]))[0] as CitationDto;
 }
 
 /** A ledger as stored: its three fields only. */
@@ -654,7 +787,7 @@ const authorshipParams = (
     v != null ? (oidOf(String(v)) ?? null) : null,
   ) as [string | null, string | null, string | null];
 
-/** Takes `k` change stamps from the session's `rev` under its row lock; the first of them. */
+/** Takes `n` change stamps from the session's `rev` under its row lock; the first of them. */
 async function takeChangeRevs(
   k: PgKernelTx,
   sessionId: string,
@@ -757,6 +890,7 @@ const DETAIL_FIELDS = [
   'projectVisibility',
   'metadata',
   'agentKey',
+  'isTemporary',
 ] as const;
 
 /** An edition's row conditions are document-store terms: this store refuses them rather than show rows they would hide. */
@@ -1184,17 +1318,21 @@ export class PgConversationRepository
       );
       const row = rows[0];
       if (!row) return null;
-      const d = sessionDto(row, k.orgId, LEAN_SHAPE);
+      // Only the newest stored failure, whose run `failReason` is from: cut before the read leaves out another person's.
+      const newest = {
+        ...row,
+        conversation_errors: row.conversation_errors.slice(-1),
+      };
+      const d = sessionDto(newest, k.orgId, LEAN_SHAPE);
       const out: Record<string, unknown> = { rev: row.rev };
       for (const f of DETAIL_FIELDS) {
         const v = (d as unknown as Record<string, unknown>)[f];
         if (v !== undefined) out[f] = v;
       }
-      // Only the newest saved failure: whose run `failReason` is from.
       if (d.conversationErrors?.length)
-        out.conversationErrors = d.conversationErrors.slice(-1);
+        out.conversationErrors = d.conversationErrors;
       if (row.failed_run_by !== null) out.failedRunBy = row.failed_run_by;
-      return out as unknown as SessionDetailDto;
+      return keepEarlierOwners(d, out) as unknown as SessionDetailDto;
     });
   }
 
@@ -1515,7 +1653,7 @@ export class PgConversationRepository
       assertOrg(k, q.orgId);
       const m = {
         BASE: `s.org_id = $1 AND NOT s.is_deleted AND s.is_archived AND NOT s.is_temporary AND (s.archived_by IS NOT NULL OR 'archived_by' = ANY(s.nulls))
-          AND (s.title ILIKE $3 OR s.id = ANY($4::text[]))`,
+          AND (${titleLikeSql('s.', '$3')} OR s.id = ANY($4::text[]))`,
         CHATS: `(s.session_type = 'chat' AND (s.user_id = $2::text OR (s.is_shared AND EXISTS (SELECT 1 FROM conversation.chat_session_members w
           WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $2::text))))`,
         AGENTS: `(s.session_type = 'agent' AND s.user_id = $2::text AND ($5::text[] IS NULL OR NOT COALESCE(s.agent_key = ANY($5::text[]), false)))`,
@@ -1648,7 +1786,7 @@ export class PgConversationRepository
   async findContentCandidates(
     q: Parameters<ConversationRepository['findContentCandidates']>[0],
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates> {
     const none: ContentCandidates = {
       sessionIds: [],
@@ -1693,15 +1831,16 @@ export class PgConversationRepository
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1))
         .slice(0, limits.sessions)
         .map(([id]) => id);
-      // A row with no author is the owner's: only the owner added turns before authorship was stored. A participant's
+      // A row with no author is the owner's of its time (`NAMED_OR_OWNERS`). A participant's
       // harness turn names them by `sender_id` alone: theirs, never the owner's words (NB-16).
       const words = await k.query<{ session_id: string }>(
-        `/* pipeshub:conversation.content_candidate_words */ SELECT DISTINCT m.session_id FROM conversation.chat_messages m
+        SQL(`/* pipeshub:conversation.content_candidate_words */ SELECT DISTINCT m.session_id FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
             AND (m.sender_id IS NULL OR m.sender_id = $3::text)
-            AND m.message_type NOT IN ('tool_call', 'bot_response', 'error') AND m.content ILIKE $4
-          LIMIT $5`,
+            AND m.message_type NOT IN ('tool_call', 'bot_response', 'error') AND m.content ILIKE $4 AND @{TYPED} ILIKE $4
+            AND @{NAMED}
+          LIMIT $5`),
         [k.orgId, ids, owner, like, limits.sessions + 1],
       );
       const sessionIds = words.rows
@@ -1712,25 +1851,24 @@ export class PgConversationRepository
       const answers = await k.query<{
         id: string;
         session_id: string;
-        message_type: string;
-        requested_by: string | null;
-        label_ver: string | null;
-        content: string;
-        parts: unknown[];
+        seq: number;
       }>(
-        `/* pipeshub:conversation.content_candidate_answers */ SELECT m.id, m.session_id, m.message_type, m.requested_by, m.label_ver,
-            m.content, m.parts FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
-            AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
-            AND (m.sender_id IS NULL OR m.sender_id = $3::text)
-            AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
-          ORDER BY m.id DESC LIMIT $5`,
+        SQL(`/* pipeshub:conversation.content_candidate_answers */ SELECT a.id, a.session_id, a.seq FROM (
+            SELECT m.id, m.session_id, m.seq, row_number() OVER (PARTITION BY m.session_id ORDER BY m.id DESC) AS nth
+            FROM conversation.chat_messages m
+            WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
+              AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
+              AND (m.sender_id IS NULL OR m.sender_id = $3::text)
+              AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4 AND @{TYPED} ILIKE $4
+              AND @{NAMED} AND @{NOT_OTHERS_TURN}
+          ) a WHERE a.nth <= $6 ORDER BY a.id DESC LIMIT $5`),
         [
           k.orgId,
           ids.filter((id) => !matched.has(id)),
           owner,
           like,
           limits.answers,
+          limits.answersPerSession,
         ],
       );
       return {
@@ -1739,11 +1877,7 @@ export class PgConversationRepository
         answers: answers.rows.map((r) => ({
           _id: r.id,
           sessionId: r.session_id,
-          messageType: r.message_type,
-          ...(r.requested_by !== null && { requestedBy: r.requested_by }),
-          ...(r.label_ver !== null && { labelVer: r.label_ver }),
-          content: r.content,
-          parts: r.parts,
+          seq: r.seq,
         })),
       };
     });
@@ -1832,12 +1966,15 @@ export class PgConversationRepository
     const cap = Math.min(Math.max(limit, 1), 10000);
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
-      // Every row of a chat here is its owner's: this store keeps no turns of other members.
+      // The owner's own rows alone: a row names whoever else wrote it, or is its owner's of that time (`NAMED_OR_OWNERS`).
       const { rows } = await k.query<{ session_id: string }>(
-        `/* pipeshub:conversation.search_content */ SELECT m.session_id FROM conversation.chat_messages m
+        SQL(`/* pipeshub:conversation.search_content */ SELECT m.session_id FROM conversation.chat_messages m
           JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
-          WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3
-          GROUP BY m.session_id ORDER BY max(m.created_at) DESC, m.session_id DESC LIMIT $4`,
+          WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3 AND @{TYPED} ILIKE $3
+            AND (m.author_user_id IS NULL OR m.author_user_id = $2::text) AND (m.requested_by IS NULL OR m.requested_by = $2::text)
+            AND (m.sender_id IS NULL OR m.sender_id = $2::text) AND m.removed_at IS NULL
+            AND @{NAMED} AND @{NOT_OTHERS_TURN}
+          GROUP BY m.session_id ORDER BY max(m.created_at) DESC, m.session_id DESC LIMIT $4`),
         [k.orgId, owner, `%${likeEscape(text)}%`, cap + 1],
       );
       return {
@@ -1859,10 +1996,12 @@ export class PgConversationRepository
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ content: string }>(
-        `/* pipeshub:conversation.artifact_marker_contents */ SELECT m.content FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.seq <= $3 AND m.removed_at IS NULL AND m.sender_id IS NULL
+        SQL(`/* pipeshub:conversation.artifact_marker_contents */ SELECT m.content FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.seq <= $3 AND m.removed_at IS NULL
             AND strpos(m.content, '::artifact[') > 0
-          ORDER BY m.seq`,
+            AND CASE WHEN @{WRITER} IS NULL THEN @{OWNERS_TIME} ELSE @{WRITER} =
+              (SELECT s.user_id FROM conversation.chat_sessions s WHERE s.org_id = m.org_id AND s.id = m.session_id) END
+          ORDER BY m.seq`),
         [k.orgId, sid, lastSeq],
       );
       return rows.map((r) => r.content);
@@ -2196,7 +2335,7 @@ export class PgConversationRepository
       // that holds no run matches nothing.
       const r = await k.query(
         `/* pipeshub:conversation.patch_turn_session */ UPDATE conversation.chat_sessions s SET
-            last_activity_at = $3,
+            last_activity_at = COALESCE($3::timestamptz, s.last_activity_at),
             title = COALESCE($4, s.title),
             status = COALESCE($5, s.status),
             fail_reason = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, s.fail_reason) END,
@@ -2213,7 +2352,9 @@ export class PgConversationRepository
         [
           k.orgId,
           oid,
-          new Date(patch.lastActivityAt),
+          patch.lastActivityAt === undefined
+            ? null
+            : new Date(patch.lastActivityAt),
           patch.title ?? null,
           patch.status ?? null,
           patch.clearFailReason === true,
@@ -2434,11 +2575,18 @@ export class PgConversationRepository
       const citationIds = rows
         .flatMap((r) => r.citations.map((c) => c.citationId))
         .filter((x): x is string => !!x);
-      if (citationIds.length) {
+      // Only the citations no other chat names, as every other path drops them (`dropCitations`).
+      const gone = oidsOf(
+        await unusedCitationIds(citationIds, (wanted) =>
+          namedCitations(k, wanted, oid),
+        ),
+      );
+      if (gone.length) {
         await k.query(
           '/* pipeshub:conversation.delete_temporary_citations */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
-          [k.orgId, citationIds],
+          [k.orgId, gone],
         );
+        await dropVerificationsOf(k, gone);
       }
       await k.query(
         '/* pipeshub:conversation.hard_delete_temporary */ DELETE FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text',
@@ -2629,6 +2777,7 @@ export class PgConversationRepository
     orgId: string,
     userId: string,
     deletedAt: number,
+    keep: readonly string[] = [],
   ): Promise<number> {
     const owner = oidOf(userId);
     if (!owner) return 0;
@@ -2639,6 +2788,7 @@ export class PgConversationRepository
       null,
       undefined,
       deletedAt,
+      keep,
     );
   }
 
@@ -2666,14 +2816,14 @@ export class PgConversationRepository
               WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted RETURNING id`
             : `/* pipeshub:conversation.soft_delete_by_owner */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
-              WHERE org_id = $1 AND user_id = $2::text AND NOT is_deleted RETURNING id`,
+              WHERE org_id = $1 AND user_id = $2::text AND NOT is_deleted AND id <> ALL($6::text[]) RETURNING id`,
         [
           k.orgId,
           value,
           (deletedBy && oidOf(deletedBy)) || null,
           now,
           deletedAt ?? now.getTime(),
-          ...(by === 'agent' ? [kept] : []),
+          ...(by === 'project' ? [] : [kept]),
         ],
       );
       await this.sessionsChanged(
@@ -2745,7 +2895,9 @@ export class PgConversationRepository
     id: string,
     actor: SessionActor,
     settleMs: number = ACTIVE_RUN_SETTLE_MS,
+    lookup: Pick<SessionLookup, 'editionFilter'> = {},
   ): Promise<RunReservation | null> {
+    refuseEditionFilter(lookup.editionFilter);
     const oid = oidOf(id);
     if (!oid) return null;
     const deadline = Date.now() + settleMs;
@@ -2816,6 +2968,20 @@ export class PgConversationRepository
         [k.orgId, r.sessionId, r.previousStatus, r.runId, new Date(), LIVE],
       ),
     );
+  }
+
+  async holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean> {
+    return inUnit(tx, { write: true }, async (k) => {
+      const held = await k.query(
+        `/* pipeshub:conversation.hold_run */ UPDATE conversation.chat_sessions SET last_activity_at = $4
+          WHERE org_id = $1 AND id = $2::text AND active_run_id = $3`,
+        [k.orgId, r.sessionId, r.runId, new Date()],
+      );
+      return (held.rowCount ?? 0) === 1;
+    });
   }
 
   async touchRun(id: string, runId?: string): Promise<void> {
@@ -3041,6 +3207,7 @@ export class PgConversationRepository
         provenance: unknown;
         label_history: unknown;
         run_id: string | null;
+        sources_read: unknown;
         parts: unknown;
         consent: unknown;
         consent_to: unknown;
@@ -3049,7 +3216,7 @@ export class PgConversationRepository
         created_at: Date | string | null;
       }>(
         `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations, m.content_rev, m.created_at
+            m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read, m.parts, m.consent, m.consent_to, m.citations, m.content_rev, m.created_at
           FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL FOR UPDATE`,
         [k.orgId, oid],
       );
@@ -3064,6 +3231,7 @@ export class PgConversationRepository
         ...(current.run_id !== null && { runId: current.run_id }),
         // A row saved without a lease names its run only in its steps: the archive keeps that run, as the Mongo store's does.
         parts: current.parts,
+        sourcesRead: current.sources_read ?? undefined,
         consent: current.consent ?? undefined,
         consentTo: current.consent_to,
       });
@@ -3160,13 +3328,14 @@ export class PgConversationRepository
         provenance: unknown;
         label_history: unknown;
         run_id: string | null;
+        sources_read: unknown;
         parts: unknown;
         consent: unknown;
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
       }>(
         `/* pipeshub:conversation.retire_rows_read */ SELECT m.id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations
+            m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read, m.parts, m.consent, m.consent_to, m.citations
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.id = ANY($3::text[]) AND m.removed_at IS NULL
           ORDER BY m.seq FOR UPDATE`,
@@ -3184,6 +3353,7 @@ export class PgConversationRepository
             labelHistory: row.label_history,
             ...(row.run_id !== null && { runId: row.run_id }),
             parts: row.parts,
+            sourcesRead: row.sources_read ?? undefined,
             consent: row.consent ?? undefined,
             consentTo: row.consent_to,
           },
@@ -3247,6 +3417,7 @@ export class PgConversationRepository
       '/* pipeshub:conversation.drop_citations */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
       [k.orgId, gone],
     );
+    await dropVerificationsOf(k, gone);
   }
 
   async deleteMessages(
@@ -3285,9 +3456,10 @@ export class PgConversationRepository
     messageId: string,
     orgId: string,
     sessionId: string,
-    content: string,
-    attachments?: IChatAttachmentRef[],
+    content: string | null,
+    files?: QuestionFiles,
     tx?: Tx,
+    writer?: QuestionWriter,
   ): Promise<MessageDto | null> {
     const mid = oidOf(messageId);
     const sid = oidOf(sessionId);
@@ -3301,28 +3473,83 @@ export class PgConversationRepository
       });
       if (changeRev === null) return null;
       // Read and held first, so the revision the write leaves says whether this write changed the text.
-      const held = await k.query<{ content_rev: number | null }>(
-        `/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text FOR UPDATE`,
+      const held = await k.query<{
+        content_rev: number | null;
+        seq: number;
+        attachments: unknown;
+        files_put_by: unknown;
+        sender_id: string | null;
+        author_user_id: string | null;
+        requested_by: string | null;
+        copied: boolean;
+        owner_id: string;
+        handed_over: unknown;
+      }>(
+        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
+            m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
+            s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
+          FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
+          WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text FOR UPDATE OF m`),
         [k.orgId, mid, sid],
       );
+      const before = held.rows[0];
+      if (!before) return null;
+      const { becomes, filesPutBy } = questionAfterEdit(
+        {
+          seq: before.seq,
+          attachments: before.attachments,
+          filesPutBy: before.files_put_by,
+          senderId: before.sender_id,
+          authorUserId: before.author_user_id,
+          requestedBy: before.requested_by,
+          copied: before.copied,
+        },
+        { ownerId: before.owner_id, handedOver: before.handed_over },
+        files,
+        writer?.userId,
+      );
+      const asks =
+        becomes && writer
+          ? storedMessage(
+              stripNul(
+                {
+                  messageType: 'user_query',
+                  appliedFilters: writer.appliedFilters,
+                  referenceData: writer.referenceData,
+                } satisfies Partial<NewMessage>,
+                'conversation',
+                'message',
+              ) as NewMessage,
+            )
+          : null;
       const { rows } = await k.query<
         MessageSqlRow & { content_rev_after: number | null }
       >(
-        SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = $4,
+        SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = COALESCE($4::text, m.content),
             attachments = COALESCE($5::jsonb, m.attachments), updated_at = $6, change_rev = $7,
-            content_rev = CASE WHEN m.content IS DISTINCT FROM $4 THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END
+            harness = CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END,
+            content_rev = CASE WHEN m.content IS DISTINCT FROM COALESCE($4::text, m.content) THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END,
+            author_user_id = COALESCE($9::text, m.author_user_id),
+            requested_by = CASE WHEN $9::text IS NULL THEN m.requested_by END,
+            sender_id = CASE WHEN $9::text IS NULL THEN m.sender_id END,
+            applied_filters = CASE WHEN $9::text IS NULL THEN m.applied_filters ELSE $10::jsonb END,
+            metadata = CASE WHEN $9::text IS NULL AND (NOT $13::boolean OR m.content IS NOT DISTINCT FROM COALESCE($4::text, m.content)) THEN m.metadata
+              WHEN $14::text IS NULL THEN m.metadata - $12::text
+              ELSE COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($12::text, $14::text) END,
+            reference_data = CASE WHEN $9::text IS NULL THEN m.reference_data ELSE $11::jsonb END
           WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query'
             AND @{LIVE} RETURNING @{M}, m.content_rev AS content_rev_after`),
         [
           k.orgId,
           mid,
           sid,
-          stripNul(content, 'conversation', 'message'),
-          attachments
+          content === null
+            ? null
+            : stripNul(content, 'conversation', 'message'),
+          files
             ? JSON.stringify(
                 stripNul(
-                  storedAttachments(attachments),
+                  storedAttachments(files.attachments),
                   'conversation',
                   'message',
                 ),
@@ -3330,12 +3557,70 @@ export class PgConversationRepository
             : null,
           new Date(),
           changeRev,
+          filesPutBy
+            ? JSON.stringify(
+                stripNul({ filesPutBy }, 'conversation', 'message'),
+              )
+            : null,
+          asks && writer ? writer.userId : null,
+          asks?.appliedFilters ? JSON.stringify(asks.appliedFilters) : null,
+          asks ? JSON.stringify(asks.referenceData) : null,
+          PART_AUTHOR_FIELD,
+          writer?.saidBy !== undefined,
+          writer?.saidBy ?? null,
         ],
       );
       if (!rows[0]) return null;
-      if (rows[0].content_rev_after !== held.rows[0]?.content_rev)
+      // A question that is somebody else's now is told as new words are: its readers keep whose it is.
+      if (rows[0].content_rev_after !== before.content_rev || asks !== null)
         await this.rewritten(k, [{ sessionId: sid, messageId: mid }]);
       return messageDto(rows[0], k.orgId).dto;
+    });
+  }
+
+  async whoPutQuestionFiles(
+    orgId: string,
+    sessionId: string,
+    messageId: string,
+    tx?: Tx,
+  ): Promise<FilePutBy[]> {
+    const [mid, sid] = [oidOf(messageId), oidOf(sessionId)];
+    if (!oidOf(orgId) || !mid || !sid) return [];
+    return inUnit(tx, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        seq: number;
+        attachments: unknown;
+        files_put_by: unknown;
+        sender_id: string | null;
+        author_user_id: string | null;
+        requested_by: string | null;
+        copied: boolean;
+        owner_id: string;
+        handed_over: unknown;
+      }>(
+        SQL(`/* pipeshub:conversation.who_put_question_files */ SELECT m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
+            m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
+            s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
+          FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
+          WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query' AND @{LIVE}`),
+        [k.orgId, mid, sid],
+      );
+      const row = rows[0];
+      return row
+        ? whoPutFiles(
+            {
+              seq: row.seq,
+              attachments: row.attachments,
+              filesPutBy: row.files_put_by,
+              senderId: row.sender_id,
+              authorUserId: row.author_user_id,
+              requestedBy: row.requested_by,
+              copied: row.copied,
+            },
+            { ownerId: row.owner_id, handedOver: row.handed_over },
+          )
+        : [];
     });
   }
 
@@ -3365,6 +3650,24 @@ export class PgConversationRepository
         [k.orgId, oid, JSON.stringify(entry), new Date()],
       );
       return rows[0] ? messageDto(rows[0], k.orgId).dto : null;
+    });
+  }
+
+  async markAnswerActed(
+    messageId: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<void> {
+    const oid = oidOf(messageId);
+    if (!oid) return;
+    await inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:conversation.mark_answer_acted */ UPDATE conversation.chat_messages m
+            SET metadata = COALESCE(m.metadata, '{}'::jsonb) || '{"ranAction": "yes"}'::jsonb, updated_at = $3
+          WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL`,
+        [k.orgId, oid, new Date()],
+      );
     });
   }
 
@@ -3559,6 +3862,40 @@ export class PgConversationRepository
     });
   }
 
+  async listStepsOfRuns(
+    orgId: string,
+    sessionId: string,
+    runIds: string[],
+  ): Promise<RunStepsRow[]> {
+    const session = oidOf(sessionId);
+    if (!session || runIds.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        run_id: string;
+        removed: boolean;
+        parts: unknown[] | null;
+        sources_read: unknown;
+      }>(
+        SQL(
+          `/* pipeshub:conversation.list_steps_of_runs */ SELECT m.harness->>'runId' AS run_id, m.removed_at IS NOT NULL AS removed,
+            @{STEPS} AS parts, m.harness->'sourcesRead' AS sources_read
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
+            AND m.harness->>'runId' = ANY($3::text[])`,
+          { STEPS: STEPS_OF_ROW },
+        ),
+        [k.orgId, session, runIds],
+      );
+      return rows.map((r) => ({
+        runId: r.run_id,
+        removed: r.removed,
+        ...(r.parts !== null && { parts: r.parts }),
+        ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+      }));
+    });
+  }
+
   async findOpeningMessage(
     sessionId: string,
     orgId: string,
@@ -3611,6 +3948,7 @@ export class PgConversationRepository
       withCitations?: boolean;
       order?: 'asc' | 'desc';
       withLabels?: boolean;
+      withSenders?: boolean;
       afterSeq?: number;
       maxSeq?: number;
       messageTypes?: readonly string[];
@@ -3625,6 +3963,7 @@ export class PgConversationRepository
       withCitations = false,
       order = 'asc',
       withLabels = false,
+      withSenders = false,
       afterSeq,
       maxSeq,
     } = q;
@@ -3652,23 +3991,32 @@ export class PgConversationRepository
       const docs = withCitations
         ? await citationDocs(k, citationIdsOf(rows))
         : undefined;
-      return rows.map((r) => messageDto(r, k.orgId, docs));
+      return rows.map((r) => messageDto(r, k.orgId, docs, withSenders));
     });
   }
 
   async listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>> {
     const out = new Map<string, MessageRow[]>();
     const ids = oidsOf(sessionIds);
-    if (!ids.length) return out;
+    const { places } = q;
+    if (!ids.length || places?.length === 0) return out;
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, q.orgId);
       const { rows } = await k.query<MessageSqlRow>(
         SQL(`/* pipeshub:conversation.list_messages_of_sessions */ SELECT @{M} FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND @{LIVE} ORDER BY m.seq`),
-        [k.orgId, ids],
+          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND @{LIVE}
+            AND ($3::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($3::text[], $4::bigint[], $5::bigint[]) AS p(session_id, from_seq, to_seq)
+              WHERE p.session_id = m.session_id AND m.seq BETWEEN p.from_seq AND p.to_seq)) ORDER BY m.seq`),
+        [
+          k.orgId,
+          ids,
+          places?.map((p) => p.sessionId) ?? null,
+          places?.map((p) => p.fromSeq) ?? null,
+          places?.map((p) => p.toSeq) ?? null,
+        ],
       );
       const docs = q.withCitations
         ? await citationDocs(k, citationIdsOf(rows))
@@ -3751,14 +4099,22 @@ export class PgConversationRepository
     const sid = oidOf(sessionId);
     if (!sid) return [];
     return inUnit(undefined, { write: false }, async (k) => {
-      const { rows } = await k.query<MessageSqlRow>(
-        SQL(`/* pipeshub:conversation.attachments_and_cited */ SELECT m.id, m.attachments, m.citations FROM conversation.chat_messages m
+      const { rows } = await k.query<MessageSqlRow & { files_put_by: unknown }>(
+        SQL(`/* pipeshub:conversation.attachments_and_cited */ SELECT m.id, m.message_type, m.sender_id, m.author_user_id, m.requested_by,
+            m.harness->'filesPutBy' AS files_put_by, m.attachments, m.citations FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text ORDER BY m.seq`),
         [k.orgId, sid],
       );
       const docs = await citationDocs(k, citationIdsOf(rows));
       return rows.map((r) => ({
         _id: r.id,
+        messageType: r.message_type,
+        ...(r.sender_id !== null ? { senderId: r.sender_id } : {}),
+        ...(r.author_user_id !== null
+          ? { authorUserId: r.author_user_id }
+          : {}),
+        ...(r.requested_by !== null ? { requestedBy: r.requested_by } : {}),
+        ...(r.files_put_by !== null ? { filesPutBy: r.files_put_by } : {}),
         attachments: r.attachments,
         citations: r.citations.map((c) => {
           const d = docs.get(String(c.citationId));
@@ -3862,11 +4218,7 @@ export class PgConversationRepository
   // ---- citations
   async createCitations(cs: NewCitation[], tx?: Tx): Promise<CitationDto[]> {
     if (!cs.length) return [];
-    return inUnit(tx, { write: true }, async (k) => {
-      const out: CitationDto[] = [];
-      for (const c of cs) out.push(await insertCitation(k, c));
-      return out;
-    });
+    return inUnit(tx, { write: true }, (k) => insertCitations(k, cs));
   }
 
   async getCitations(ids: string[], orgId: string): Promise<CitationDto[]> {
@@ -3895,6 +4247,56 @@ export class PgConversationRepository
       const r = await k.query(
         '/* pipeshub:conversation.delete_citations */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
         [k.orgId, want],
+      );
+      await dropVerificationsOf(k, want);
+      return r.rowCount ?? 0;
+    });
+  }
+
+  async citationsAfter(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationDto[]> {
+    const { after, limit } = page;
+    const from = after === undefined ? null : oidOf(after);
+    if (!oidOf(orgId) || limit <= 0 || from === undefined) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<CitationSqlRow>(
+        SQL(`/* pipeshub:conversation.citations_after */ SELECT @{C} FROM conversation.citations c
+          WHERE c.org_id = $1 AND ($2::text IS NULL OR c.id > $2::text) ORDER BY c.id LIMIT $3`),
+        [k.orgId, from, limit],
+      );
+      return rows.map((r) => citationDto(r, false));
+    });
+  }
+
+  async fillCitationBlocks(
+    orgId: string,
+    fills: readonly CitationBlockFill[],
+  ): Promise<number> {
+    const rows = fills.flatMap((f) => {
+      const clean = cleanBlockFill(f);
+      const id = oidOf(f.citationId);
+      return clean && id ? [{ id, ...clean }] : [];
+    });
+    if (!oidOf(orgId) || rows.length === 0) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // Only a citation without one: the answer path's own references are never overwritten.
+      const r = await k.query(
+        `/* pipeshub:conversation.fill_citation_blocks */ UPDATE conversation.citations c
+          SET metadata = c.metadata || jsonb_strip_nulls(jsonb_build_object('blockId', f.block_id, 'blockHash', f.block_hash)),
+            updated_at = now()
+          FROM unnest($2::text[], $3::text[], $4::text[]) AS f(id, block_id, block_hash)
+          WHERE c.org_id = $1 AND c.id = f.id AND NOT (c.metadata ? 'blockId')
+            AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb AND NOT c.metadata @> '{"sourceKind": "chat"}'::jsonb`,
+        [
+          k.orgId,
+          rows.map((f) => f.id),
+          rows.map((f) => f.blockId),
+          rows.map((f) => f.blockHash ?? null),
+        ],
       );
       return r.rowCount ?? 0;
     });
@@ -4047,15 +4449,18 @@ export class PgConversationRepository
           author_user_id: string | null;
           requested_by: string | null;
           foreign_turn: boolean | null;
+          copied: boolean | null;
           msg_metadata: Record<string, unknown> | null;
+          label: unknown;
+          memory_servable: unknown;
           removed: boolean;
         }
       >(
         // The audience through the two share seams (conversation_0017), which an edition that keeps share rows of its own
         // replaces: its people and its teams are then read here as well.
         `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.content, m.parts, m.message_type, m.created_at, m.sender_id,
-            m.author_user_id, m.requested_by, (m.harness->>'foreignTurn')::boolean AS foreign_turn, m.metadata AS msg_metadata,
-            m.removed_at IS NOT NULL AS removed,
+            m.author_user_id, m.requested_by, (m.harness->>'foreignTurn')::boolean AS foreign_turn, (m.harness->>'copied')::boolean AS copied, m.metadata AS msg_metadata,
+            m.label, m.harness->'memoryServable' AS memory_servable, m.removed_at IS NOT NULL AS removed,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
             s.is_shared, s.is_archived, s.session_type,
             ARRAY(SELECT w.user_id::text FROM conversation.session_members w
@@ -4080,13 +4485,52 @@ export class PgConversationRepository
         ...(r.author_user_id != null ? { authorUserId: r.author_user_id } : {}),
         ...(r.requested_by != null ? { requestedBy: r.requested_by } : {}),
         ...(r.foreign_turn === true ? { foreignTurn: true } : {}),
+        ...(r.copied === true ? { copied: true } : {}),
         ...(r.msg_metadata != null ? { metadata: r.msg_metadata } : {}),
         ...(r.parts !== null && r.parts !== undefined
           ? { parts: r.parts }
           : {}),
+        ...(r.label != null ? { label: r.label } : {}),
+        ...(r.memory_servable != null
+          ? { memoryServable: r.memory_servable }
+          : {}),
         removed: r.removed,
         session: conversationStateOf(r),
       }));
+    });
+  }
+
+  async markAnswerServable(
+    orgId: string,
+    sessionId: string,
+    runId: string,
+    question: AnswerQuestionRef,
+  ): Promise<boolean> {
+    const sid = oidOf(sessionId);
+    if (!sid || !oidOf(orgId)) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const changeRev = await takeChangeRevs(k, sid, 1);
+      // The revision is the row's own in the same statement: the mark never names other words than it holds.
+      const r = await k.query(
+        SQL(`/* pipeshub:conversation.mark_answer_servable */ UPDATE conversation.chat_messages m SET
+            harness = COALESCE(m.harness, '{}'::jsonb) || jsonb_build_object('memoryServable', jsonb_build_object(
+              'v', 1, 'contentRev', COALESCE(m.content_rev, 0), 'question', $4::jsonb)),
+            change_rev = $5
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.harness->>'runId' = $3::text
+            AND m.message_type = 'bot_response' AND @{LIVE}`),
+        [
+          k.orgId,
+          sid,
+          runId,
+          JSON.stringify({
+            messageId: question.messageId,
+            contentRev: question.contentRev,
+          }),
+          changeRev,
+        ],
+      );
+      return (r.rowCount ?? 0) === 1;
     });
   }
 
@@ -4176,6 +4620,7 @@ export class PgConversationRepository
             erasure_requested_at = COALESCE($5::bigint, s.erasure_requested_at),
             status = COALESCE($6, s.status),
             last_activity_at = COALESCE($7::timestamptz, s.last_activity_at),
+            active_run_id = CASE WHEN $3::text IS NULL THEN s.active_run_id END, -- bound: a harness run takes the chat
             updated_at = $8
           WHERE s.org_id = $1 AND s.id = $2::text`,
         [
@@ -4539,8 +4984,11 @@ export class PgConversationRepository
             reference_data: unknown;
             citations: unknown;
             sources_read: unknown;
+            sources_given: unknown;
             has_sources_read: boolean;
             source_removed: unknown;
+            not_found: unknown;
+            limits: unknown;
             label_ver: string | null;
             provenance: unknown;
             run_id: string | null;
@@ -4549,18 +4997,20 @@ export class PgConversationRepository
             // Locked to the end of the unit: a regenerate waits, and is never overwritten with the old answer's text.
             `/* pipeshub:conversation.redact_row_parts */ SELECT m.id, m.session_id, m.message_type, m.content, m.parts,
                 m.reasoning, m.follow_up_questions, m.reference_data, m.citations,
-                m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
-                m.harness->'sourceRemoved' AS source_removed, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
+                m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given,
+                coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
+                m.harness->'sourceRemoved' AS source_removed, m.harness->'notFound' AS not_found, m.harness->'limits' AS limits, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
               FROM conversation.chat_messages m
-              WHERE m.org_id = $1 AND m.id = ANY($2::text[]) FOR UPDATE`,
+              WHERE m.org_id = $1 AND m.id = ANY($2::text[]) ORDER BY m.session_id, m.seq FOR UPDATE`,
             [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
           );
           for (const r of rows) {
             // The rules that found the row, judged again on the locked row: a regenerate that committed before the lock
             // may have replaced its answer with one that reads another record only.
-            const reads =
-              Array.isArray(r.sources_read) &&
-              r.sources_read.some((x) => gone.has(String(x)));
+            const reads = readsDeleted(
+              { sourcesRead: r.sources_read, sourcesGiven: r.sources_given },
+              gone,
+            );
             const cites =
               Array.isArray(r.citations) &&
               r.citations.some((c: { citationId?: unknown } | null) =>
@@ -4586,14 +5036,16 @@ export class PgConversationRepository
                 referenceData: r.reference_data,
                 citations: r.citations,
                 ...(r.has_sources_read && {
-                  sourcesRead: { recordIds: r.sources_read },
+                  sourcesRead: r.sources_read,
                 }),
                 sourceRemoved: r.source_removed ?? undefined,
+                notFound: r.not_found ?? undefined,
+                limits: r.limits ?? undefined,
                 labelVer: r.label_ver ?? undefined,
                 provenance: r.provenance ?? undefined,
               },
               goneRecords,
-              reads || !r.has_sources_read,
+              reads,
             );
             // The approvals a redaction expired on it, this one or an earlier one, for the caller to refuse in their
             // own stores.
@@ -4609,8 +5061,8 @@ export class PgConversationRepository
                   reasoning = coalesce($5::jsonb, reasoning), follow_up_questions = coalesce($6::jsonb, follow_up_questions),
                   reference_data = coalesce($7::jsonb, reference_data), provenance = coalesce($8::jsonb, provenance),
                   citations = coalesce($11::jsonb, citations),
-                  harness = CASE WHEN $9::jsonb IS NULL THEN harness
-                    ELSE coalesce(harness, '{}'::jsonb) || jsonb_build_object('sourceRemoved', $9::jsonb) END,
+                  harness = (CASE WHEN $9::jsonb IS NULL THEN harness
+                    ELSE coalesce(harness, '{}'::jsonb) || jsonb_build_object('sourceRemoved', $9::jsonb) END) - $12::text[],
                   updated_at = $10,
                   content_rev = CASE WHEN $3::text IS NOT NULL OR $4::jsonb IS NOT NULL
                     THEN COALESCE(content_rev, 0) + 1 ELSE content_rev END
@@ -4627,6 +5079,7 @@ export class PgConversationRepository
                 json('sourceRemoved'),
                 now,
                 json('citations'),
+                NOTE_KEYS.filter((key) => change[key] === null),
               ],
             );
             await this.rewritten(k, [
@@ -4721,6 +5174,7 @@ export class PgConversationRepository
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
     return inUnit(undefined, { write: false }, async (k) => {
@@ -4735,8 +5189,14 @@ export class PgConversationRepository
           WHERE c.org_id = $1 AND ($2::text IS NULL OR c.record_id > $2::text)
             AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb
             AND NOT c.metadata @> '{"sourceKind": "chat"}'::jsonb
+            AND ($4::text[] IS NULL OR c.record_id = ANY($4::text[]))
           ORDER BY c.record_id LIMIT $3`,
-        [k.orgId, after, limit],
+        [
+          k.orgId,
+          after,
+          limit,
+          among === undefined ? null : redactableRecordIds(among),
+        ],
       );
       const recordIds = [
         ...new Set(
@@ -4815,17 +5275,31 @@ export class PgConversationRepository
           }
         }
         const sessions = new Set(citing);
+        // Each row once, however many of the records it names: its lists can be long.
         const { rows: readers } = await k.query<{
           id: string;
           session_id: string;
+          sources_read: unknown;
+          sources_given: unknown;
         }>(
-          `/* pipeshub:conversation.rows_naming_records_reading */ SELECT DISTINCT m.id, m.session_id
-          FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
-            ON m.org_id = $1 AND m.harness ? 'sourcesRead'
-           AND (m.harness->'sourcesRead'->'recordIds') @> jsonb_build_array(x.id)`,
+          `/* pipeshub:conversation.rows_naming_records_reading */ SELECT m.id, m.session_id,
+            m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.id IN (
+            SELECT r.id FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages r
+              ON r.org_id = $1 AND r.harness ? 'sourcesRead'
+             AND (r.harness->'sourcesRead'->'recordIds') @> jsonb_build_array(x.id))`,
           [orgId, [...recordIds]],
         );
+        const gone = new Set(recordIds);
         for (const r of readers) {
+          if (
+            !readsDeleted(
+              { sourcesRead: r.sources_read, sourcesGiven: r.sources_given },
+              gone,
+            )
+          )
+            continue;
           rows.add(r.id);
           sessions.add(r.session_id);
         }
@@ -4934,25 +5408,149 @@ export class PgConversationRepository
     });
   }
 
+  /** The org's rows that carry one of `recordIds` (`rowsCarrying`), outside `except` when given. */
+  private async carryingRows(
+    orgId: string,
+    recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string>,
+    except: string | null = null,
+    liveOnly = false,
+  ): Promise<CarryingRow[]> {
+    const rows = await inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const found: CarryingRow[] = [];
+      // One statement per record keeps each on the attachments index (a containment test per value).
+      for (const recordId of new Set(recordIds)) {
+        // Without a macro of `SQL`: the check of what row security keeps from an index plans the text as it is here.
+        const { rows: attaching } = await k.query<
+          RowAuthorship & {
+            session_id: string;
+            seq: number;
+            filesPutBy: unknown;
+            copied: boolean;
+            chat_id: string | null;
+            metadata: unknown;
+          }
+        >(
+          `/* pipeshub:conversation.attachment_carriers */ SELECT m.session_id, m.seq, m.sender_id AS "senderId",
+              m.author_user_id AS "authorUserId", m.requested_by AS "requestedBy", m.harness->'filesPutBy' AS "filesPutBy",
+              COALESCE(m.harness->>'copied' = 'true', false) AS copied, s.id AS chat_id, s.metadata
+             FROM conversation.chat_messages m
+             LEFT JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
+            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
+              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
+              AND ($3::text IS NULL OR m.session_id <> $3::text)
+              AND (NOT $4::boolean OR (s.id IS NOT NULL AND NOT s.is_deleted))`,
+          [k.orgId, recordId, except, liveOnly],
+        );
+        for (const row of attaching)
+          found.push(
+            carryingRow(
+              row,
+              row.session_id,
+              recordId,
+              row.chat_id === null ? null : { metadata: row.metadata },
+            ),
+          );
+      }
+      return found;
+    });
+    return rowsCarrying(rows, ownerOf);
+  }
+
   async findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string> = new Map(),
   ): Promise<Map<string, string>> {
-    const carried = new Map<string, string>();
-    if (!oidOf(orgId) || recordIds.length === 0) return carried;
+    if (!oidOf(orgId) || recordIds.length === 0) return new Map();
+    const rows = await this.carryingRows(orgId, recordIds, ownerOf);
+    return new Map(rows.map((row) => [row.recordId, row.sessionId]));
+  }
+
+  async listOwnedChatsHolding(
+    orgId: string,
+    files: readonly ChatFileRef[],
+  ): Promise<ChatHoldingFiles[]> {
+    if (!oidOf(orgId) || files.length === 0) return [];
+    const wanted = [...new Set(files.map((file) => file.recordId))];
+    const owners = oidsOf([...new Set(files.map((file) => file.ownerId))]);
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
-      for (const recordId of new Set(recordIds)) {
-        const { rows } = await k.query<{ session_id: string }>(
-          `/* pipeshub:conversation.attachment_carrier */ SELECT m.session_id FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
-              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
-            LIMIT 1`,
-          [k.orgId, recordId],
-        );
-        if (rows[0]) carried.set(recordId, rows[0].session_id);
-      }
-      return carried;
+      // One statement for all the files: under row-level security the containment operator (`@>`) cannot use the
+      // attachments index, so a statement per file would read the org's messages once for each of them.
+      const { rows: attaching } = await k.query<{
+        session_id: string;
+        record_id: string;
+        seq: number;
+        author: string | null;
+      }>(
+        SQL(`/* pipeshub:conversation.chats_attaching */ SELECT m.session_id, a->>'recordId' AS record_id, m.seq,
+             COALESCE((SELECT p->>'userId' FROM jsonb_array_elements(
+               CASE WHEN jsonb_typeof(m.harness->'filesPutBy') = 'array' THEN m.harness->'filesPutBy' ELSE '[]'::jsonb END) p
+               WHERE p->>'recordId' = a->>'recordId' LIMIT 1), @{WRITER}) AS author
+           FROM conversation.chat_messages m CROSS JOIN LATERAL jsonb_array_elements(
+             CASE WHEN jsonb_typeof(m.attachments) = 'array' THEN m.attachments ELSE '[]'::jsonb END) a
+          WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb AND a->>'recordId' = ANY($2::text[]) AND @{LIVE}`),
+        [k.orgId, wanted],
+      );
+      // A citation speaks for whoever asked, so the files' owners' chats, those handed over and what the owners asked in
+      // any other chat are read.
+      const { rows: citing } = await k.query<{
+        session_id: string;
+        record_id: string;
+        seq: number;
+        author: string | null;
+      }>(
+        SQL(`/* pipeshub:conversation.chats_citing */ WITH cited AS MATERIALIZED (
+             SELECT c.id, c.record_id FROM conversation.citations c
+              WHERE c.org_id = $1 AND c.record_id = ANY($2::text[]) AND upper(c.metadata->>'connector') = $3)
+           SELECT m.session_id, cited.record_id, m.seq, @{WRITER} AS author
+             FROM conversation.chat_sessions s
+             JOIN conversation.chat_messages m ON m.org_id = s.org_id AND m.session_id = s.id
+            CROSS JOIN LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(m.citations) = 'array' THEN m.citations ELSE '[]'::jsonb END) x
+             JOIN cited ON cited.id = x->>'citationId'
+            WHERE s.org_id = $1 AND NOT s.is_deleted AND EXISTS (SELECT 1 FROM cited)
+              AND (s.user_id = ANY($4::text[]) OR s.metadata->'@{HANDED}' IS NOT NULL OR @{WRITER} = ANY($4::text[]))`),
+        [k.orgId, wanted, CHAT_ATTACHMENT_CONNECTOR, owners],
+      );
+      const fileRow = (row: (typeof attaching)[number]): FileRow => ({
+        sessionId: row.session_id,
+        recordId: row.record_id,
+        seq: row.seq,
+        author: row.author,
+      });
+      const rows = [
+        ...attaching.map(fileRow),
+        ...citing.map((row): FileRow => ({ ...fileRow(row), cited: true })),
+      ];
+      const named = new Set([
+        ...rows.map((row) => row.sessionId),
+        ...oidsOf(files.flatMap((file) => file.conversationId ?? [])),
+      ]);
+      if (named.size === 0) return [];
+      const { rows: chats } = await k.query<{
+        id: string;
+        agent_key: string | null;
+        user_id: string;
+        handed_over: unknown;
+      }>(
+        SQL(`/* pipeshub:conversation.chats_among */ SELECT s.id, s.agent_key, s.user_id, s.metadata->'@{HANDED}' AS handed_over
+           FROM conversation.chat_sessions s
+          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted ORDER BY s.id DESC`),
+        [k.orgId, [...named]],
+      );
+      return chatsHolding(
+        files,
+        rows,
+        chats.map((chat) => ({
+          sessionId: chat.id,
+          agentKey: chat.agent_key,
+          ownerId: chat.user_id,
+          handedOver: chat.handed_over,
+        })),
+      );
     });
   }
 
@@ -4970,7 +5568,7 @@ export class PgConversationRepository
           WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted`,
         [k.orgId, want],
       );
-      for (const row of rows) found.set(row.id, row.title ?? '');
+      for (const row of rows) found.set(row.id, shownTitle(row.title) ?? '');
       return found;
     });
   }
@@ -4978,19 +5576,102 @@ export class PgConversationRepository
   async listOwnedForHandover(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>> {
+    tx?: Tx,
+  ): Promise<OwnedForHandover[]> {
     const user = oidOf(userId);
     if (!oidOf(orgId) || !user) return [];
-    return inUnit(undefined, { write: false }, async (k) => {
+    return inUnit(tx, { write: tx !== undefined }, async (k) => {
       assertOrg(k, orgId);
-      const { rows } = await k.query<{ id: string; shared: boolean }>(
+      // Held in a statement of its own: a share being written is waited for, and the read below then sees its rows.
+      if (tx !== undefined)
+        await k.query(
+          `/* pipeshub:conversation.lock_owned */ SELECT 1 FROM conversation.chat_sessions s
+            WHERE s.org_id = $1 AND s.user_id = $2::text AND NOT s.is_deleted ORDER BY s.id FOR UPDATE`,
+          [k.orgId, user],
+        );
+      const { rows } = await k.query<{
+        id: string;
+        shared: boolean;
+        project_id: string | null;
+      }>(
         `/* pipeshub:conversation.owned_for_handover */ SELECT s.id, s.is_shared AND EXISTS (
-             SELECT 1 FROM conversation.chat_session_members m WHERE m.org_id = s.org_id AND m.session_id = s.id) AS shared
+             SELECT 1 FROM conversation.chat_session_members m WHERE m.org_id = s.org_id AND m.session_id = s.id) AS shared,
+             CASE WHEN s.project_visibility = 'project' THEN s.project_id END AS project_id
            FROM conversation.chat_sessions s
           WHERE s.org_id = $1 AND s.user_id = $2::text AND NOT s.is_deleted ORDER BY s.id`,
         [k.orgId, user],
       );
-      return rows.map((r) => ({ sessionId: r.id, shared: r.shared }));
+      return rows.map((r) => ({
+        sessionId: r.id,
+        shared: r.shared,
+        ...(r.project_id ? { projectId: r.project_id } : {}),
+      }));
+    });
+  }
+
+  async closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+    tx?: Tx,
+  ): Promise<number> {
+    const [user, projects] = [oidOf(userId), oidsOf([...projectIds])];
+    if (!oidOf(orgId) || !user || projects.length === 0) return 0;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:conversation.close_to_projects */ UPDATE conversation.chat_sessions s SET project_visibility = 'private', updated_at = $4
+          WHERE s.org_id = $1 AND s.user_id = $2::text AND s.project_id = ANY($3::text[]) AND s.project_visibility = 'project' RETURNING s.id`,
+        [k.orgId, user, projects, new Date()],
+      );
+      if (rows.length > 0)
+        await this.sessionsChanged(
+          k,
+          'session.visibility',
+          rows.map((r) => r.id),
+        );
+      return rows.length;
+    });
+  }
+
+  async unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]> {
+    const [user, project] = [oidOf(userId), oidOf(projectId)];
+    if (!oidOf(orgId) || !user || !project) return [];
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        SQL(`/* pipeshub:conversation.unlink_taken_from */ UPDATE conversation.chat_sessions s SET project_id = NULL, project_visibility = NULL, updated_at = $4
+          WHERE s.org_id = $1 AND s.user_id <> $2::text AND s.project_id = $3::text AND NOT s.is_deleted
+            AND s.metadata->'@{HANDED}' @> jsonb_build_array(jsonb_build_object('from', $2::text)) RETURNING s.id`),
+        [k.orgId, user, project, new Date()],
+      );
+      const ids = rows.map((r) => r.id);
+      if (ids.length > 0) await this.sessionsChanged(k, 'session.project', ids);
+      return ids;
+    });
+  }
+
+  async listTakenFrom(
+    orgId: string,
+    userId: string,
+    limit: number,
+  ): Promise<string[]> {
+    const user = oidOf(userId);
+    if (!oidOf(orgId) || !user) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        SQL(`/* pipeshub:conversation.taken_from */ SELECT s.id FROM conversation.chat_sessions s
+          WHERE s.org_id = $1 AND s.user_id <> $2::text AND NOT s.is_deleted
+            AND s.metadata->'@{HANDED}' @> jsonb_build_array(jsonb_build_object('from', $2::text))
+          ORDER BY s.id LIMIT $3`),
+        [k.orgId, user, limit],
+      );
+      return rows.map((r) => r.id);
     });
   }
 
@@ -5010,19 +5691,24 @@ export class PgConversationRepository
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
-        `/* pipeshub:conversation.transfer_owners */ UPDATE conversation.chat_sessions s
-            SET user_id = $3::text, initiator = $3::text, version = s.version + 1, updated_at = $4
-          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $5::text RETURNING s.id`,
+        SQL(`/* pipeshub:conversation.transfer_owners */ UPDATE conversation.chat_sessions s
+            SET user_id = $3::text, initiator = $3::text, version = s.version + 1, updated_at = $4,
+                archived_by = CASE WHEN s.archived_by = $5::text THEN $3::text ELSE s.archived_by END,
+                metadata = COALESCE(s.metadata, '{}'::jsonb) || jsonb_build_object('@{HANDED}',
+                  COALESCE(s.metadata->'@{HANDED}', '[]'::jsonb)
+                    || jsonb_build_array(jsonb_build_object('from', $5::text, 'seq', s.next_seq)))
+          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $5::text RETURNING s.id`),
         [k.orgId, want, to, new Date(), from],
       );
       if (rows.length === 0) return [];
       // Who wrote the turns that name no author, kept for the memory parts registry only: once the owner changes, nothing
-      // else says it (their text, revision and readers do not change).
+      // else says it (their text, revision and readers do not change). Not an older copy that names nobody: whose words it
+      // holds is not known, so not the leaving owner's either.
       await k.query(
         `/* pipeshub:conversation.transfer_owners_part_authors */ UPDATE conversation.chat_messages m
             SET metadata = COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($4::text, $3::text)
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.sender_id IS NULL
-            AND m.metadata->>$4::text IS NULL
+            AND m.metadata->>$4::text IS NULL AND (m.harness->>'copied') IS DISTINCT FROM 'true'
             AND ((m.message_type = 'user_query' AND m.author_user_id IS NULL)
                  OR (m.message_type = 'bot_response' AND m.requested_by IS NULL))`,
         [k.orgId, rows.map((r) => r.id), from, PART_AUTHOR_FIELD],
@@ -5031,6 +5717,12 @@ export class PgConversationRepository
         `/* pipeshub:conversation.transfer_owners_unshare */ DELETE FROM conversation.chat_session_members
           WHERE org_id = $1 AND session_id = ANY($2::text[]) AND user_id = $3::text`,
         [k.orgId, rows.map((r) => r.id), to],
+      );
+      // The repository the chat works on is each owner's own choice (`coding-engine-preferences/pg.ts` keeps it).
+      await k.query(
+        `/* pipeshub:conversation.transfer_owners_repository */ UPDATE harness.personal_choices SET doc = doc - 'repository'
+          WHERE org_id = $1 AND subject = ANY($2::text[]) AND doc ? 'repository'`,
+        [k.orgId, rows.map((r) => `session:${r.id}`)],
       );
       await this.sessionsChanged(
         k,
@@ -5186,7 +5878,7 @@ export class PgConversationRepository
   ): Promise<DeletedSessionDto[]> {
     const afterId = after !== null ? oidOf(after.id) : null;
     if (limit <= 0 || afterId === undefined) return [];
-    return jobsReadAcrossOrgs(reason, async (k) => {
+    const deleted = await jobsReadAcrossOrgs(reason, async (k) => {
       const { rows } = await k.query<{
         org_id: string;
         id: string;
@@ -5194,13 +5886,10 @@ export class PgConversationRepository
         deleted_at: string;
         access_revoked_at: string | null;
         erasure_requested_at: string | null;
-        sharees: string[];
       }>(
         fill(
           `/* pipeshub:conversation.deleted_sessions_by_time */ SELECT s.org_id, s.id, s.user_id, s.deleted_at, s.access_revoked_at,
-              s.erasure_requested_at,
-              COALESCE((SELECT array_agg(DISTINCT m.user_id::text) FROM conversation.chat_session_members m
-                WHERE m.org_id = s.org_id AND m.session_id = s.id AND m.user_id <> s.user_id), '{}'::text[]) AS sharees
+              s.erasure_requested_at
             FROM conversation.chat_sessions s
             WHERE s.is_deleted AND (s.erasure_requested_at IS NULL OR s.erasure_requested_at <= $4::bigint) AND @{PRED}
               AND ($1::bigint IS NULL OR (s.deleted_at, s.id) > ($1::bigint, $2::text))
@@ -5215,20 +5904,45 @@ export class PgConversationRepository
           ...(cutoffMs !== null ? [cutoffMs] : []),
         ],
       );
-      return rows.map((r) => ({
-        orgId: r.org_id,
-        id: r.id,
-        ownerId: r.user_id,
-        sharedWithUserIds: r.sharees,
-        deletedAt: Number(r.deleted_at),
-        ...(r.access_revoked_at !== null
-          ? { accessRevokedAt: Number(r.access_revoked_at) }
-          : {}),
-        ...(r.erasure_requested_at !== null
-          ? { erasureRequestedAt: Number(r.erasure_requested_at) }
-          : {}),
-      }));
+      return rows;
     });
+    const idsByOrg = new Map<string, string[]>();
+    for (const r of deleted)
+      idsByOrg.set(r.org_id, [...(idsByOrg.get(r.org_id) ?? []), r.id]);
+    // A chat's people are read in its own organisation, not as the jobs role, through the share seam.
+    const people = new Map<string, string[]>();
+    for (const [orgId, ids] of idsByOrg) {
+      const found = await forEnumeratedOrg(orgId, reason, () =>
+        inUnit(undefined, { write: false }, async (k) => {
+          assertOrg(k, orgId);
+          const { rows } = await k.query<{
+            session_id: string;
+            user_ids: string[];
+          }>(
+            `/* pipeshub:conversation.deleted_session_people */ SELECT m.session_id, array_agg(DISTINCT m.user_id::text) AS user_ids
+              FROM conversation.session_members m WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) GROUP BY m.session_id`,
+            [k.orgId, ids],
+          );
+          return rows;
+        }),
+      );
+      for (const p of found) people.set(`${orgId}/${p.session_id}`, p.user_ids);
+    }
+    return deleted.map((r) => ({
+      orgId: r.org_id,
+      id: r.id,
+      ownerId: r.user_id,
+      sharedWithUserIds: (people.get(`${r.org_id}/${r.id}`) ?? []).filter(
+        (u) => u !== r.user_id,
+      ),
+      deletedAt: Number(r.deleted_at),
+      ...(r.access_revoked_at !== null
+        ? { accessRevokedAt: Number(r.access_revoked_at) }
+        : {}),
+      ...(r.erasure_requested_at !== null
+        ? { erasureRequestedAt: Number(r.erasure_requested_at) }
+        : {}),
+    }));
   }
 
   async listSessionAttachmentRefs(
@@ -5263,31 +5977,20 @@ export class PgConversationRepository
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    opts: { liveOnly?: boolean } = {},
+    opts: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> } = {},
   ): Promise<string[]> {
     const except =
       exceptSessionId !== undefined ? oidOf(exceptSessionId) : null;
     if (!oidOf(orgId) || recordIds.length === 0 || except === undefined)
       return [];
-    return inUnit(undefined, { write: false }, async (k) => {
-      assertOrg(k, orgId);
-      const carried: string[] = [];
-      // One statement per record keeps each on the attachments index (a containment test per value).
-      for (const recordId of new Set(recordIds)) {
-        const { rows } = await k.query(
-          `/* pipeshub:conversation.attachment_carried */ SELECT 1 FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
-              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
-              AND ($3::text IS NULL OR m.session_id <> $3::text)
-              AND (NOT $4::boolean OR EXISTS (SELECT 1 FROM conversation.chat_sessions s
-                WHERE s.org_id = $1 AND s.id = m.session_id AND NOT s.is_deleted))
-            LIMIT 1`,
-          [k.orgId, recordId, except, opts.liveOnly === true],
-        );
-        if (rows.length > 0) carried.push(recordId);
-      }
-      return carried;
-    });
+    const rows = await this.carryingRows(
+      orgId,
+      recordIds,
+      opts.ownerOf ?? new Map(),
+      except,
+      opts.liveOnly === true,
+    );
+    return [...new Set(rows.map((row) => row.recordId))];
   }
 
   async listUndatedDeleted(

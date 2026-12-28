@@ -1,3 +1,5 @@
+import { afterLastInput } from './finished-replies';
+import { RAN_ACTION } from '../../agent-harness/domain/started-actions';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   couldNotDoOf,
@@ -16,7 +18,7 @@ import {
 } from '../../agent-harness/domain/session-audience';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
-  messageActor,
+  askerOnPage,
   newReadable,
   redactConversationFor,
   redactMessagesFor,
@@ -29,7 +31,6 @@ import {
   idOf as idOfValue,
   isWithheld,
   readerView,
-  visibleRows,
   VIA_SHARE,
   WITHHELD,
   rememberAnswerClosures,
@@ -68,12 +69,17 @@ import {
   type TurnSessionPatch,
   type NewMessage,
   type NewSessionError,
+  type QuestionFiles,
+  type QuestionWriter,
   type SessionActor,
+  type SessionLookup,
   type SessionScope,
   type RunStateChange,
   type SessionListQuery,
 } from '../../../libs/repositories/conversation';
 import { isValidId, newObjectId } from '../../../libs/repositories/ids';
+import { callerIdentityOf } from '../../../libs/types/caller-identity';
+import { chatsShowingWords, SEARCHED_ANSWERS } from './shown-matches';
 import { IAIResponse } from '../types/conversation.interfaces';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
@@ -92,6 +98,7 @@ import {
   extensionRelays,
   PreviousToolResult,
   viewMessages,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import {
   LeaseHandle,
@@ -101,6 +108,7 @@ import {
   inShortTransaction,
   sentRunId,
   stampTurnRow,
+  TurnRewrite,
   TurnRun,
   turnWrite,
 } from '../services/conversation/turn/turn-run';
@@ -148,12 +156,23 @@ import {
   withoutSourcesRead,
 } from '../services/conversation/privacy/label';
 import { StreamRelay } from './relay-events';
-import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import type { CheckedRelay } from './checked-relay';
+import {
+  afterUnit,
+  createUnitOfWork,
+} from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
+import {
+  carriesThreadText,
+  typedQuestion,
+} from '../../../libs/utils/thread-text';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  parseSourcesRead,
+  type SourcesRead,
+} from '../../agent-harness/domain/sources-read';
 import { requestKnowledgeLimit } from '../../../libs/context/request-context';
 
 /** A citation as the AI service returns it with an answer. */
@@ -299,11 +318,6 @@ export const validateAndEscapeSearch = (
  * newest `limit` of those chats that `sessionFilter` also accepts, so matches
  * elsewhere can never crowd them out of the capped result.
  */
-/** A search checks this many of the caller's newest matching answers. */
-const SEARCH_ANSWERS_CHECKED = 200;
-/** The search's reader check gives up after this; what it could not check does not match. */
-const SEARCH_CHECK_TIMEOUT_MS = 1000;
-
 export const findSessionIdsMatchingContent = async (
   orgId: string,
   escapedSearch: string,
@@ -311,11 +325,14 @@ export const findSessionIdsMatchingContent = async (
     ownerId,
     parts,
     limit = 10000,
+    identity,
   }: {
     ownerId: string;
     /** The list the search narrows, its own search left out: only sessions it reaches match. */
     parts: readonly ConversationListPart[];
     limit?: number;
+    /** What the check of an answer calls out as (`Reader.identity`). */
+    identity?: unknown;
   },
 ): Promise<string[]> => {
   if (!isValidId(ownerId)) {
@@ -324,7 +341,7 @@ export const findSessionIdsMatchingContent = async (
   const found = await getConversationRepository().findContentCandidates(
     { orgId, userId: ownerId, parts },
     escapedSearch,
-    { sessions: limit, answers: SEARCH_ANSWERS_CHECKED },
+    { sessions: limit, ...SEARCHED_ANSWERS },
   );
   if (found.truncated) {
     logger.warn(
@@ -333,23 +350,14 @@ export const findSessionIdsMatchingContent = async (
     );
   }
   const sessions = new Set(found.sessionIds);
-  // An answer matches only when the reader check shows it to the searcher (it never hides one from its own asker).
-  // The newest matches are checked; past them, fewer hits, never more.
-  const unseen = found.answers.filter((a) => !sessions.has(a.sessionId));
-  if (unseen.length > 0) {
-    const verdicts = await visibleRows(
-      { userId: ownerId, orgId, member: true },
-      { userId: ownerId, orgId },
-      unseen,
-      { member: true, ownerId, timeoutMs: SEARCH_CHECK_TIMEOUT_MS },
-    );
-    for (const answer of unseen) {
-      const verdict = verdicts.get(answer._id)?.verdict;
-      if (verdict === 'visible' || verdict === 'consented') {
-        sessions.add(answer.sessionId);
-      }
-    }
-  }
+  // An answer matches only where the words stand in it as the caller's page shows it now. The newest matches are
+  // checked; past them, fewer hits, never more.
+  const shown = await chatsShowingWords(
+    { orgId, userId: ownerId, identity },
+    escapedSearch,
+    found.answers.filter((a) => !sessions.has(a.sessionId)),
+  );
+  for (const sessionId of shown) sessions.add(sessionId);
   return [...sessions].slice(0, limit);
 };
 
@@ -362,6 +370,8 @@ export interface RunFailureFields {
   errorStop?: { scope: string; reason: string };
   /** WP-89: the failure as the typed outcome an answered run carries. */
   runOutcome?: OutcomeView;
+  /** What the run's tools read, when the row keeps answers the run gave before it failed. */
+  sourcesRead?: SourcesRead;
 }
 
 /** What a classic turn's failure adds to its error message: its code, and the label the AI backend sent with it. */
@@ -392,6 +402,7 @@ export const buildAIFailureResponseMessage = (
       : {}),
     ...(run?.errorStop !== undefined ? { errorStop: run.errorStop } : {}),
     ...(run?.runOutcome !== undefined ? { runOutcome: run.runOutcome } : {}),
+    ...(run?.sourcesRead !== undefined ? { sourcesRead: run.sourcesRead } : {}),
     ...(label && { provenance: label }),
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -477,6 +488,7 @@ export const appendMessages = async (
   orgId: { toString(): string } | string,
   messages: IMessage[],
   tx?: Tx | null,
+  run?: Pick<TurnRun, 'beside'>,
 ): Promise<MessageDto[]> => {
   if (messages.length === 0) {
     return [];
@@ -487,16 +499,18 @@ export const appendMessages = async (
     String(orgId),
     stored as NewMessage[],
     tx ?? undefined,
-    { sealed: true },
+    { sealed: true, ...(run?.beside && { keepActivity: true }) },
   );
-  await rememberAnswerClosures(
-    String(orgId),
-    stored.map((row, i) => ({
-      ...row,
-      _id: inserted[i]?._id,
-      sessionId: String(sessionId),
-      orgId: String(orgId),
-    })),
+  await afterUnit(tx, () =>
+    rememberAnswerClosures(
+      String(orgId),
+      stored.map((row, i) => ({
+        ...row,
+        _id: inserted[i]?._id,
+        sessionId: String(sessionId),
+        orgId: String(orgId),
+      })),
+    ),
   );
   return inserted;
 };
@@ -523,39 +537,44 @@ export const updateMessageById = async (
     { sealed: true },
   );
   if (replaced) {
-    await rememberAnswerClosures(String(orgId), [
-      {
-        ...next,
-        _id: replaced._id,
-        sessionId: replaced.sessionId,
-        orgId: String(orgId),
-      },
-    ]);
+    await afterUnit(tx, () =>
+      rememberAnswerClosures(String(orgId), [
+        {
+          ...next,
+          _id: replaced._id,
+          sessionId: replaced.sessionId,
+          orgId: String(orgId),
+        },
+      ]),
+    );
   }
   return replaced;
 };
 
 /**
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
- * `content` changes, and `attachments` when the edit replaced them (omitted keeps the stored files); mentions and seq
+ * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
- * change stamp, so a reader that already holds it learns of the edit.
+ * change stamp, so a reader that already holds it learns of the edit. `writer`: whose words these are, in a chat that
+ * was handed over. `content` null changes the files only.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
-  content: string,
+  content: string | null,
   sessionId: { toString(): string } | string,
   orgId: { toString(): string } | string,
   tx?: Tx | null,
-  attachments?: IChatAttachmentRef[],
+  files?: QuestionFiles,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
     String(orgId),
     String(sessionId),
     content,
-    attachments,
+    files,
     tx ?? undefined,
+    writer,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>
@@ -661,13 +680,34 @@ export const getMessages = async (
     limit?: number;
     populateCitations?: boolean;
     sort?: 1 | -1;
+    /** How many rows there are to page through, if the caller counted them: the window is read from its nearer end. */
+    total?: number;
+    /** Only rows after this place (`seq`), or up to it. A row keeps its place while others write; a count moves. */
+    afterSeq?: number;
+    maxSeq?: number;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
+    /** See `ConversationRepository.listMessages`. */
+    withSenders?: boolean;
+    neverHandedOver?: boolean;
     /** More conditions on the rows (`ConversationDetailExtension.rowFilter`). */
     filter?: EditionRowFilter;
   },
   tx?: Tx | null,
 ): Promise<any[]> => {
+  // The store walks to a window's place, and a conversation opens with its newest page.
+  const { total, ...window } = options;
+  const { skip = 0, limit, sort } = window;
+  const newer =
+    total === undefined || limit === undefined ? -1 : total - skip - limit;
+  if (sort !== -1 && newer >= 0 && newer < skip) {
+    const rows = await getMessages(
+      sessionId,
+      { ...window, skip: newer, sort: -1 },
+      tx,
+    );
+    return rows.reverse();
+  }
   const rows = await getConversationRepository().listMessages(
     String(sessionId),
     {
@@ -676,7 +716,11 @@ export const getMessages = async (
       limit: options.limit,
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
+      afterSeq: options.afterSeq,
+      maxSeq: options.maxSeq,
       withLabels: options.withLabels,
+      withSenders: options.withSenders,
+      neverHandedOver: options.neverHandedOver,
       rowFilter: options.filter,
     },
     tx ?? undefined,
@@ -765,7 +809,8 @@ export const redactRunConversationFor = async (
 ): Promise<Record<string, unknown>> => {
   const owner = String(conversation.initiator);
   const messages = (conversation.messages ?? []) as ViewerMessage[];
-  const ownerOf = (m: ViewerMessage): string => messageActor(m, owner);
+  // Whose a row is as a fetch takes it: a copied answer is whoever's asked for it, not the copy's owner's.
+  const ownerOf = (m: ViewerMessage): string => askerOnPage(m, owner);
   const { userId, orgId } = viewer;
   // As a fetch judges them: the reader check over the per-record view, so another person's answer after one hidden from
   // the watcher is hidden too, and their failed run says only that it failed.
@@ -784,7 +829,7 @@ export const redactRunConversationFor = async (
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         (await redactMessagesFor(
           appConfig,
@@ -806,7 +851,7 @@ export const redactRunConversationFor = async (
   );
   return {
     ...(owner === viewer.userId
-      ? conversation
+      ? conversationExtensions().views.viewRunFailures(conversation, userId)
       : {
           ...withoutOwnerOnlyFields(conversation),
           sharedWith: undefined,
@@ -821,7 +866,10 @@ export const redactRunConversationFor = async (
         userId,
       ),
     }),
-    messages: await withShownProvenance(appConfig, viewer, rows, settled),
+    messages: viewWriters(
+      await withShownProvenance(appConfig, viewer, rows, settled),
+      userId,
+    ),
   };
 };
 
@@ -865,11 +913,12 @@ const withoutPartAuthor = (
     !(PART_AUTHOR_FIELD in metadata)
   )
     return message;
-  const { [PART_AUTHOR_FIELD]: _author, ...kept } = metadata as Record<
+  const { [PART_AUTHOR_FIELD]: author, ...kept } = metadata as Record<
     string,
     unknown
   >;
-  const { metadata: _metadata, ...without } = message;
+  const { metadata: _metadata, ...rest } = message;
+  const without = { ...rest, [PART_AUTHOR]: author };
   return Object.keys(kept).length > 0
     ? { ...without, metadata: kept }
     : without;
@@ -982,13 +1031,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
           ),
         }
       : judged;
-  return withViewerSources(
+  const sourced = await withViewerSources(
     shown,
     viewer,
     Array.isArray(conversation.messages)
       ? (conversation.messages as object[])
       : undefined,
   );
+  return Array.isArray(sourced.messages)
+    ? {
+        ...sourced,
+        messages: viewWriters(sourced.messages as object[], viewer.userId),
+      }
+    : sourced;
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */
@@ -1306,8 +1361,10 @@ export const buildAIResponseMessage = (
       : {}),
     ...cutShortBy(data),
     ...(data.runOutcome !== undefined ? { runOutcome: data.runOutcome } : {}),
-    ...notFoundOf(data as unknown as Record<string, unknown>),
-    ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    ...((data as { sourceRemoved?: unknown }).sourceRemoved !== true && {
+      ...notFoundOf(data as unknown as Record<string, unknown>),
+      ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    }),
     ...sourceRemovedOf(data as unknown as Record<string, unknown>),
     followUpQuestions:
       data.followUpQuestions?.map((q) => ({
@@ -1329,11 +1386,12 @@ export const buildAIResponseMessage = (
   if (read !== undefined) message.sourcesRead = read;
   else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
     message.sourcesRead = { recordIds: [], complete: false };
-  // An answer to a limited token says so, or that token could not read back one that names no source.
+  // An answer to a limited token says so, or that token could not read back one that names no source. What its run
+  // read stays not known for everyone else when the service said nothing of it.
   const within = requestKnowledgeLimit();
   if (within !== undefined)
     message.sourcesRead = {
-      ...(message.sourcesRead ?? { recordIds: [], complete: true }),
+      ...(message.sourcesRead ?? { recordIds: [], complete: false }),
       within,
     };
 
@@ -1570,7 +1628,12 @@ const historyTurn = (
       ? [...toolResultsFromParts(parts), ...askResults]
       : [];
   return {
-    content: removed ? '' : msg.content,
+    // A question stored with what its Slack thread said is given as it was typed.
+    content: removed
+      ? ''
+      : msg.messageType === 'user_query' && carriesThreadText(msg.content)
+        ? typedQuestion(msg.content)
+        : msg.content,
     role: msg.messageType,
     // Whose turn it is when not the owner's (SS2): history read for another
     // actor stubs it.
@@ -1644,10 +1707,14 @@ const segmentAnswer = (segment: IMessagePart[]): string => {
  * leaves out). A durable answer that took steering messages is split where it
  * took them, so a later model sees each one after the tool calls before it,
  * as the run's own model did.
+ *
+ * `asStored`: also a copy of another person's answer, which was given its earlier replies with a whole list of sources.
+ * A durable admission checks that list itself, and gives such a chat's history as checked rows once one is lost.
  */
 export const historyTurns = (
   msg: IMessage,
   askResults: PreviousToolResult[] = [],
+  asStored = false,
 ): HistoryTurn[] => {
   if (msg.messageType === 'error' || msg.messageType === 'tool_call') {
     return [];
@@ -1656,7 +1723,18 @@ export const historyTurns = (
   if (msg.messageType !== 'bot_response' || !parts?.some(isTakenInput)) {
     return [historyTurn(msg, parts, askResults)];
   }
+  // A copy of another person's answer that was not judged for this reader (`askedByOther`): its last reply alone.
+  if (
+    !asStored &&
+    parts.some((part) => isTakenInput(part) && part.askedBy !== undefined)
+  ) {
+    return [
+      historyTurn(msg, afterLastInput(parts) as IMessagePart[], askResults),
+    ];
+  }
   const turns: HistoryTurn[] = [];
+  // A removed answer gives a later one no steps, those before an added message included.
+  const removed = msg.sourceRemoved === true;
   let segment: IMessagePart[] = [];
   for (const part of parts) {
     if (!isTakenInput(part)) {
@@ -1664,7 +1742,10 @@ export const historyTurns = (
       continue;
     }
     const answered = segmentAnswer(segment);
-    if (answered !== '' || toolResultsFromParts(segment).length > 0) {
+    if (
+      !removed &&
+      (answered !== '' || toolResultsFromParts(segment).length > 0)
+    ) {
       turns.push(
         historyTurn(
           { messageType: 'bot_response', content: answered },
@@ -1742,8 +1823,9 @@ const sealOf = (
 export const sealedHistoryTurns = (
   msg: IMessage,
   askResults: PreviousToolResult[] = [],
+  asStored = false,
 ): HistoryTurn[] =>
-  historyTurns(msg, askResults).map((turn) => ({
+  historyTurns(msg, askResults, asStored).map((turn) => ({
     ...turn,
     // The row and the version of its text: the new answer's label names the earlier answers it was given by them.
     ...sealOf(
@@ -2208,6 +2290,7 @@ export const buildListQuery = async (
       contentMatchIds: await findSessionIdsMatchingContent(o.orgId, escaped, {
         ownerId: String(req.user?.userId ?? ''),
         parts: [part],
+        identity: callerIdentityOf(req),
       }),
     };
   }
@@ -2511,13 +2594,14 @@ export const buildFiltersMetadata = (
         sortBy: {
           values: ['createdAt', 'messageType', 'content'],
           default: 'createdAt',
-          description: 'Field to sort messages by',
+          description:
+            'Field to sort the page by; createdAt keeps the stored order',
           current: sortOptions?.field || 'createdAt',
         },
         sortOrder: {
           values: ['asc', 'desc'],
           default: 'desc',
-          description: 'Sort order for messages',
+          description: 'Accepted, but it does not reorder the page',
           current: sortOptions?.direction === 1 ? 'asc' : 'desc',
         },
       },
@@ -2525,14 +2609,16 @@ export const buildFiltersMetadata = (
   };
 };
 
+/**
+ * `messages`, a page in stored order, as the client asked. By time is the stored order: a copy keeps its originals'
+ * times, but the stand-in for another person's turn has the copy's own, so their times can't be compared.
+ */
 export const sortMessages = (
   messages: IMessageDocument[],
   sortOptions: { field: keyof IMessage },
 ) => {
+  if (sortOptions.field === 'createdAt') return [...messages];
   return [...messages].sort((a, b) => {
-    if (sortOptions.field === 'createdAt') {
-      return (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0);
-    }
     // A field may hold an object (e.g. `sourceRemoved`): compare its JSON, not "[object Object]".
     const text = (v: unknown): string =>
       typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);
@@ -2664,11 +2750,15 @@ export const buildConversationResponse = (
       accessView && !accessView.isOwner ? undefined : conversation.sharedWith,
     status: conversation.status,
     failReason:
-      accessView && !accessView.isOwner ? undefined : conversation.failReason,
+      accessView && !accessView.isOwner
+        ? undefined
+        : conversationExtensions().views.viewRunFailures(conversation, userId)
+            .failReason,
     projectId: conversation.projectId,
     projectVisibility: conversation.projectVisibility,
     // Runs on the durable harness (LC2FIX): the chat's commands follow the session, not its latest answer.
     durable: conversation.harnessVersion === 'durable-v1',
+    isTemporary: conversation.isTemporary === true ? true : undefined,
     messages: viewMessages(messages, userId, ownerIdOf(conversation)).map(
       (message) => ({
         ...withoutLabelFields(message),
@@ -2819,13 +2909,18 @@ export const patchTurnSession = (
     String(conversation.orgId),
     {
       ...editedTitleOf(conversation),
-      lastActivityAt: patch.lastActivityAt,
-      ...(patch.status !== undefined && { status: patch.status }),
-      ...(patch.failReason !== undefined && { failReason: patch.failReason }),
-      ...(patch.failedRunBy !== undefined && {
-        failedRunBy: patch.failedRunBy,
+      // The chat's state is the run's that has it.
+      ...(!run?.beside && {
+        lastActivityAt: patch.lastActivityAt,
+        ...(patch.status !== undefined && { status: patch.status }),
+        ...(patch.failReason !== undefined && {
+          failReason: patch.failReason,
+        }),
+        ...(patch.failedRunBy !== undefined && {
+          failedRunBy: patch.failedRunBy,
+        }),
+        ...(patch.clearFailReason && { clearFailReason: true }),
       }),
-      ...(patch.clearFailReason && { clearFailReason: true }),
       ...(patch.modelInfo && { modelInfo: patch.modelInfo }),
       ...(patch.error && { appendError: sessionErrorOf(patch.error) }),
       ...(run?.lease && { leaseRunId: run.lease.runId }),
@@ -2920,7 +3015,7 @@ export const saveCompletedTurn = async (
     // With neither a lease nor the caller's unit, one short unit still holds the citations, the answer and the session
     // write, so a failed session write leaves no answer behind.
     const write = <T>(fn: (tx: Tx | null) => Promise<T>): Promise<T> =>
-      run?.lease || session
+      run?.lease || run?.hold || session
         ? turnWrite(run, session, fn)
         : inShortTransaction(fn);
     const insertedMessage = await write(async (dbSession) => {
@@ -2930,6 +3025,7 @@ export const saveCompletedTurn = async (
         conversation.orgId,
         [aiResponseMessage],
         dbSession,
+        run,
       );
       if (!inserted) {
         throw new InternalServerError(
@@ -3065,7 +3161,10 @@ export const addErrorToConversation = (
 export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
-import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
+import {
+  PART_AUTHOR,
+  PART_AUTHOR_FIELD,
+} from '../../agent-harness/domain/memory-parts';
 
 export type { RunReservation };
 
@@ -3079,8 +3178,9 @@ export const reserveRun = (
   id: string,
   actor: SessionActor,
   settleMs?: number,
+  lookup?: Pick<SessionLookup, 'editionFilter'>,
 ): Promise<RunReservation | null> =>
-  getConversationRepository().reserveRun(scope, id, actor, settleMs);
+  getConversationRepository().reserveRun(scope, id, actor, settleMs, lookup);
 
 /**
  * Gives the thread back when a reserved run never got going, or as a safety net once one finished; only while this
@@ -3226,6 +3326,7 @@ const persistFailedTurn = async (
         conversation.orgId,
         [failedMessage],
         dbSession,
+        run,
       );
       return patchTurnSession(conversation, patch, run, dbSession);
     });
@@ -3358,6 +3459,9 @@ export const savePartialConversation = async (
     replaceMessageId?: StoredId;
     parts?: IMessagePart[];
     run?: TurnRun;
+    rewrite?: TurnRewrite;
+    /** What the run had read as a service agent (`StreamedTranscript.getSourcesRead`): the reader check reads it. */
+    sourcesRead?: SourcesRead;
   },
 ): Promise<void> => {
   const run = options?.run;
@@ -3369,6 +3473,7 @@ export const savePartialConversation = async (
         contentFormat: 'MARKDOWN',
         status: 'stopped',
         ...(options?.parts?.length ? { parts: options.parts } : {}),
+        ...(options?.sourcesRead && { sourcesRead: options.sourcesRead }),
         createdAt: new Date(),
         updatedAt: new Date(),
       },
@@ -3383,6 +3488,7 @@ export const savePartialConversation = async (
     };
 
     const saved = await turnWrite(run, session, async (dbSession) => {
+      await options?.rewrite?.before(dbSession);
       if (options?.replaceMessageId) {
         const updated = await updateMessageById(
           options.replaceMessageId,
@@ -3404,6 +3510,7 @@ export const savePartialConversation = async (
           dbSession,
         );
       }
+      await options?.rewrite?.after(dbSession);
       return patchTurnSession(conversation, patch, run, dbSession);
     });
 
@@ -3422,9 +3529,32 @@ export const savePartialConversation = async (
 };
 
 /**
- * Replace a message (identified by its `_id`) with an error message — used
- * for regeneration. Positional (`messageIndex`) addressing no longer applies
- * once messages live in their own collection.
+ * Whether the row a regeneration writes over is an answer, which only a finished answer (or the user's Stop) may
+ * replace. An earlier failure is not one, nor is a stopped answer with nothing in it, which the chat does not show.
+ */
+export const holdsAnswer = async (
+  conversation: TurnSession,
+  messageId: StoredId,
+  tx?: Tx | null,
+): Promise<boolean> => {
+  const row = await getConversationRepository().findMessage(
+    String(conversation._id),
+    String(conversation.orgId),
+    String(messageId),
+    tx ?? undefined,
+  );
+  if (row?.messageType !== 'bot_response') return false;
+  return (
+    row.status !== 'stopped' ||
+    Boolean(row.content) ||
+    Boolean(row.parts?.length)
+  );
+};
+
+/**
+ * Records that a regeneration failed. The answer it was to replace stays as stored, and the failure is on the
+ * conversation only; a row that holds no answer (`holdsAnswer`) becomes the error message, under its own `_id`.
+ * Resolves to whether the answer stayed.
  */
 export const replaceMessageWithError = async (
   conversation: TurnSession,
@@ -3436,10 +3566,11 @@ export const replaceMessageWithError = async (
   metadata?: Map<string, any>,
   run?: TurnRun,
   provenance?: unknown,
-): Promise<void> => {
+): Promise<boolean> => {
   try {
     const errorsBefore = conversation.conversationErrors?.length ?? 0;
     const onConversation = failsOnConversation(run, conversation);
+    const acted = run?.ranAction?.() === true;
     const now = Date.now();
     conversation.status = CONVERSATION_STATUS.FAILED;
     conversation.failedRunBy = askerOfTurn(run, conversation);
@@ -3456,7 +3587,18 @@ export const replaceMessageWithError = async (
         errorType,
         messageObjectId,
         stack,
-        metadata,
+        acted ? new Map([...(metadata ?? []), [RAN_ACTION, true]]) : metadata,
+        askerOfTurn(run, conversation),
+      );
+    } else if (acted) {
+      // What the action was and why the run failed stay unsaid: neither is the owner's to read.
+      addErrorToConversation(
+        conversation,
+        CHAT_ERROR_MESSAGES.interrupted,
+        undefined,
+        messageObjectId,
+        stack,
+        new Map([[RAN_ACTION, true]]),
         askerOfTurn(run, conversation),
       );
     } else if (stack !== undefined) {
@@ -3480,20 +3622,38 @@ export const replaceMessageWithError = async (
       }),
       run,
     );
+    let kept = false;
     const saved = await turnWrite(run, session, async (dbSession) => {
-      const updatedMessage = await updateMessageById(
-        messageId,
-        conversation.orgId,
-        failedMessage,
+      kept = await holdsAnswer(conversation, messageId, dbSession);
+      if (!kept) {
+        const updatedMessage = await updateMessageById(
+          messageId,
+          conversation.orgId,
+          failedMessage,
+          dbSession,
+        );
+        if (!updatedMessage) {
+          logger.error(
+            'Failed to replace message with error: message not found',
+            { conversationId: conversation._id, messageId },
+          );
+        }
+      }
+      const patched = await patchTurnSession(
+        conversation,
+        patch,
+        run,
         dbSession,
       );
-      if (!updatedMessage) {
-        logger.error(
-          'Failed to replace message with error: message not found',
-          { conversationId: conversation._id, messageId },
+      // After the chat's own row, as every writer locks them. It holds whoever has the run by now: the action was made.
+      if (kept && acted) {
+        await getConversationRepository().markAnswerActed(
+          String(messageId),
+          String(conversation.orgId),
+          dbSession ?? undefined,
         );
       }
-      return patchTurnSession(conversation, patch, run, dbSession);
+      return patched;
     });
 
     if (!saved) {
@@ -3503,10 +3663,12 @@ export const replaceMessageWithError = async (
       });
     }
 
-    logger.debug('Message replaced with error', {
+    logger.debug('Failed regeneration recorded', {
       conversationId: conversation._id,
       messageId,
+      answerKept: kept,
     });
+    return kept;
   } catch (error: any) {
     logger.error('Error replacing message with error', {
       conversationId: conversation._id,
@@ -3814,6 +3976,7 @@ export const handleRegenerationStreamData = (
   run?: TurnRun,
   trackWrite?: (write: Promise<void>) => void,
   answer?: TurnAnswerHooks,
+  checked?: CheckedRelay,
 ): string => {
   const chunkStr = chunk.toString();
   let newBuffer = buffer + chunkStr;
@@ -3846,9 +4009,12 @@ export const handleRegenerationStreamData = (
       metadata,
       run,
       provenance,
-    ).catch((error: unknown) => {
-      logger.error('Failed to replace message with error', { error });
-    });
+    ).then(
+      () => undefined,
+      (error: unknown) => {
+        logger.error('Failed to replace message with error', { error });
+      },
+    );
     trackWrite?.(write);
   };
 
@@ -4054,7 +4220,9 @@ export const handleRegenerationStreamData = (
     }
   }
 
-  if (filteredChunk) {
+  if (checked) {
+    checked.send(filteredChunk, relay);
+  } else if (filteredChunk) {
     res.write(filteredChunk);
     (res as typeof res & { flush?: () => void }).flush?.();
   }
@@ -4077,6 +4245,9 @@ export const handleRegenerationSuccess = async (
   run?: TurnRun,
   frame?: StreamFrame,
   answer?: TurnAnswerHooks,
+  /** Told once the answer is stored: what fails after it can't undo the turn. */
+  onSaved?: () => void,
+  rewrite?: TurnRewrite,
 ): Promise<{
   conversation: any;
   savedCitations: CitationDto[];
@@ -4146,6 +4317,7 @@ export const handleRegenerationSuccess = async (
   // one (fenced, replica set) a failed removal aborts it and the write fails as a whole.
   let removedIds: string[] = [];
   const updatedMessage = await turnWrite(run, session, async (dbSession) => {
+    await rewrite?.before(dbSession);
     await insertCitations(savedCitations, dbSession);
     const replaced = await updateMessageById(
       messageId,
@@ -4158,6 +4330,7 @@ export const handleRegenerationSuccess = async (
         'Failed to update conversation with regenerated response: message not found',
       );
     }
+    await rewrite?.after(dbSession);
     await answer?.stored(replaced, {
       conversation: existingConversation,
       run,
@@ -4197,6 +4370,7 @@ export const handleRegenerationSuccess = async (
     }
     return replaced;
   });
+  onSaved?.();
 
   // Populate citationData across ALL messages so the frontend can rebuild its
   // citationMaps for the entire conversation. Otherwise previous messages lose
@@ -4289,7 +4463,7 @@ export const handleRegenerationError = async (
   frame?: StreamFrame,
   /**
    * Who the error event goes to: the conversation it carries is hidden for them as in a fetch, an agent rule checked as
-   * the request's `identity`. Omitted only for a room read.
+   * the request's `identity`. Omitted: it carries none.
    */
   reader?: {
     appConfig: AppConfig;
@@ -4307,10 +4481,11 @@ export const handleRegenerationError = async (
   };
   let conversationForFrame: unknown;
   let replaced = false;
+  let kept = false;
 
   if (existingConversation && messageId) {
     try {
-      await replaceMessageWithError(
+      kept = await replaceMessageWithError(
         existingConversation,
         messageId,
         errorMessage,
@@ -4336,21 +4511,22 @@ export const handleRegenerationError = async (
   await beforeFrame?.();
   if (replaced && existingConversation && messageId !== null) {
     try {
-      conversationForFrame = await reloadForErrorFrame(
+      const reloaded = await reloadForErrorFrame(
         conversationId,
         messageId,
         run,
         frame,
         session,
       );
-      if (conversationForFrame && reader) {
-        // The error row is this run's own, as an answer frame's new answer is: shown to its asker as written.
+      if (reloaded && reader) {
+        // The error row is this run's own, as an answer frame's new answer is: shown to its asker as written. An answer
+        // that stayed is an earlier run's, so it is checked like any other row.
         conversationForFrame = await conversationForViewer(
           reader.appConfig,
           viewerOf(reader.userId, reader.orgId),
-          conversationForFrame,
+          reloaded,
           {
-            freshIds: [messageId],
+            ...(!kept && { freshIds: [messageId] }),
             ...(reader.identity !== undefined && {
               identity: reader.identity,
             }),

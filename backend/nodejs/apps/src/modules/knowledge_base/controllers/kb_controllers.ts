@@ -201,14 +201,16 @@ export function knowledgeHubSearchQuery(raw: unknown): string | undefined {
  * A Knowledge Hub GET: to the read service when one is configured, else to the connector service.
  * A refused connection to the read service (not started yet, restarting) is sent once to the connector
  * service, which serves the same routes. A 5xx or a timeout is not: that would double the load when
- * it is highest.
+ * it is highest. `signal` ends the read when its client leaves: an exact total nobody waits for any
+ * more would keep the next one waiting for its turn.
  */
 export async function readKnowledgeHub(
   appConfig: Pick<AppConfig, 'connectorBackend' | 'khReadBackend'>,
   path: string,
   headers: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<ConnectorServiceResponse<unknown>> {
-  const options = { timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS };
+  const options = { timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS, signal };
   if (appConfig.khReadBackend !== undefined) {
     try {
       // One attempt: a refused one goes to the connector service below rather than waiting out backoffs.
@@ -246,6 +248,7 @@ export const getKnowledgeHubNodes =
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    let clientGone: AbortSignal | undefined;
     try {
       const { userId, orgId } = req.user || {};
       if (!userId || !orgId) {
@@ -311,10 +314,12 @@ export const getKnowledgeHubNodes =
 
       path += `?${queryParams.toString()}`;
 
+      clientGone = abortOnClientClose(res);
       const response = await readKnowledgeHub(
         appConfig,
         path,
         req.headers as Record<string, string>, // Forwards auth headers
+        clientGone,
       );
       // handleConnectorResponse maps without the call options, so a refused
       // credential Node minted is mapped here first.
@@ -336,6 +341,8 @@ export const getKnowledgeHubNodes =
         'Failed to get nodes',
       );
     } catch (error: any) {
+      // The client left (another filter, a closed tab): there is nobody to answer.
+      if (clientGone?.aborted) return;
       const handleError = handleBackendError(error, 'get knowledge hub nodes');
       next(handleError);
     }
@@ -1702,13 +1709,15 @@ export const getRecordById =
         // TODO: Move this response shaping into a typed mapper once the connector contract drops record._id.
         delete responseForClient.data.record._id;
         delete responseForClient.data.record._rev;
-        if (responseForClient.data.record.fileRecord) {
-          responseForClient.data.record.fileRecord = {
-            ...responseForClient.data.record.fileRecord,
-          };
-          delete responseForClient.data.record.fileRecord._rev;
-          delete responseForClient.data.record.fileRecord._key;
-          delete responseForClient.data.record.fileRecord._id;
+        const record = responseForClient.data.record as Record<
+          string,
+          Record<string, unknown> | undefined
+        >;
+        for (const kind of ['fileRecord', 'mailRecord', 'ticketRecord']) {
+          const details = record[kind];
+          if (!details) continue;
+          const { _rev, _key, _id, ...shown } = details;
+          record[kind] = shown;
         }
       }
 

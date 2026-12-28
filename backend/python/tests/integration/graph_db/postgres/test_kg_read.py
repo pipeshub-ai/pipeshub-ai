@@ -33,7 +33,7 @@ from tests.permissions.runner import vrids as world_vrids
 from tests.permissions.scenario import load_all
 from tests.support import plan_gate
 
-from .pg_support import statements
+from .pg_support import read_statuses, statements
 from .test_conformance import CHUNK, PgLayer, _describe
 
 if TYPE_CHECKING:
@@ -89,6 +89,7 @@ async def flip(db, org: str) -> tuple[int, int]:
     with _bound(org):
         ids = await db.run(apps)
     done = 0
+    await read_statuses(db, org)
     try:
         await drain_org(db, org)
         for a in ids:
@@ -159,7 +160,6 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
     rows: list[str] = []
     per_node: list[str] = []
     per_vrid: list[str] = []
-    admitted_by_vrid = 0
     pairs = 0
     for i, w in enumerate(worlds):
         ns = await layer._ns(w)
@@ -179,7 +179,7 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
             for asked in ([], ids[::2]):                                   # by virtual record id alone, and with some of the nodes asked by id too
                 by_walk, by_kg = [await _ask(prov, org, uid, asked, gate, switch, vrids) for switch in ("0", None)]
                 per_vrid += [f"{tag}{i} {viewer} {len(asked)} {x}" for x in sorted({*by_walk, *by_kg}) if by_walk.get(x) != by_kg.get(x)]
-                admitted_by_vrid += len(by_kg)
+                decided["by_vrid"] += len(by_kg)
             pairs += len(ids)
             over += [f"{tag}{i} {viewer} {x}" for x in sorted(set(got) - set(walk))]
             under += [f"{tag}{i} {viewer} {x}" for x in sorted(set(walk) - set(got))]
@@ -195,7 +195,7 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
     assert rows == [], rows[:10]
     assert per_node == [], per_node[:10]
     assert per_vrid == [], per_vrid[:10]
-    assert admitted_by_vrid > 0 or not need_kg
+    assert decided["by_vrid"] > 0 or not need_kg      # over the test's chunks so far, as below: the last one may be a single world nobody reads
     assert pairs > 0
     assert not need_kg or (decided["admit"] > 0 and decided["denied"] > 0), f"kg decided too little to prove anything: {dict(decided)}"
 
@@ -311,6 +311,44 @@ async def test_a_virtual_record_id_is_decided_from_kg(layer, pg_provider, pg_db,
     left.clear()
     assert await _ask(pg_provider, c.org, c.uid, [], c.access, None, [*vrids, "v" * 201]) == want
     assert left == [len(vrids) + 1]                                      # an id the vetted read refuses: the walk answers for all
+
+
+async def test_only_a_file_outside_every_app_is_a_chat_file_whoever_answers(orgs, pg_provider, pg_db, monkeypatch) -> None:
+    """``chatFile`` through the real entry: the walk answers for a chat's upload and for an artifact, which are in no app, and marks them; kg answers for the records of a
+    served app, an artifact among them, and marks none, as the walk does."""
+    made = orgs()
+    org = made.org
+    app, upload, artifact, doc, app_artifact = (f"{n}-{org}" for n in ("app", "upload", "artifact", "doc", "app-artifact"))
+    outside, inside = [upload, artifact], [doc, app_artifact]
+    with _bound(org):
+        await made.nodes("users", {"_key": f"u-{org}"})
+        await made.nodes("apps", {"_key": app, "type": "CONNECTOR", "isActive": True})
+        await made.edge("permission", ("users", f"u-{org}"), ("apps", app), type="USER", role="READER")
+        await made.nodes(
+            "records",
+            {"_key": upload, "recordType": "FILE", "origin": "UPLOAD", "connectorId": f"attachments_{org}", "connectorName": "ATTACHMENTS"},
+            {"_key": artifact, "recordType": "ARTIFACT", "origin": "UPLOAD", "connectorId": f"sandbox_{org}", "connectorName": "CODING_SANDBOX"},
+            {"_key": doc, "recordType": "FILE", "origin": "CONNECTOR", "connectorId": app, "accessRule": "OPEN"},
+            {"_key": app_artifact, "recordType": "ARTIFACT", "origin": "UPLOAD", "connectorId": app, "accessRule": "OPEN"},
+        )
+        for r in inside:
+            await made.child(("apps", app), ("records", r), inherits=False)
+        for r in (*outside, *inside):
+            await made.edge("permission", ("users", f"u-{org}"), ("records", r), type="USER", role="READER")
+        access = await pg_provider.get_knowledge_hub_access_v3(f"u-{org}", org)
+    try:
+        assert await flip(pg_db, org) == (1, 1)
+        reasons: list[str] = []
+        monkeypatch.setattr(kg_read.platform_events, "emit", lambda name, **k: reasons.append(k["reason"]) if name == "knowledge_graph.access.fell_back" else None)
+        d = await _decide(pg_db, org, [*outside, *inside], access)
+        assert (d.admit, sorted(d.walk)) == (set(inside), sorted(outside))
+        assert reasons == ["no_app"] * len(outside)
+        got = {switch: await _ask(pg_provider, org, f"u-{org}", [*outside, *inside], access, switch) for switch in (None, "0")}
+        assert got[None] == got["0"]                                      # kg first, then the walk; and the walk alone
+        assert {i: r["chatFile"] for i, r in got[None].items()} == {**dict.fromkeys(outside, True), **dict.fromkeys(inside, False)}
+    finally:
+        for t in KG_TABLES:
+            await _admin(f"DELETE FROM kg.{t} WHERE org_id = $1", org)
 
 
 async def test_a_record_the_source_deleted_asked_by_virtual_record_id_takes_the_walk(layer, pg_provider, pg_db) -> None:

@@ -11,6 +11,7 @@ from enum import Enum
 from http import HTTPStatus
 from io import BytesIO
 from logging import Logger
+from pathlib import PurePosixPath
 from typing import AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urldefrag, urljoin, urlparse, urlunparse
 
@@ -22,6 +23,7 @@ from fastapi.responses import StreamingResponse
 from PIL import Image
 from yarl import URL
 
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     FILE_MIME_TYPES,
@@ -218,6 +220,8 @@ RETRYABLE_STATUS_CODES = {
 # Max Pages counts pages kept; fetches are capped at this many per page so that pages the crawl
 # fetches and drops (filtered, duplicates, failures) can't keep it busy for ever.
 FETCHES_PER_KEPT_PAGE = 3
+# The sync point's browserFailedAt while the browser is missing; the next sync replaces it with a time.
+BROWSER_STILL_MISSING = -1
 DISCOVERY_SITEMAP_AND_LINKS = "sitemap_and_links"
 DISCOVERY_LINKS = "links"
 DISCOVERY_SITEMAP = "sitemap"
@@ -235,13 +239,16 @@ MAX_DEPTH_LIMIT = 10
 MIN_IMAGE_SIDE_PX = 64
 MAX_IMAGES_PER_PAGE = 10
 MAX_SIZE_MB_LIMIT = 100
+# Every image type the indexer reads, from the registry, so a newly readable one is offered and switched too.
+_IMAGE_TYPES = tuple(ft for ft in file_types.FILE_TYPES if ft.route == file_types.Route.IMAGE)
 # What a crawl can store, for the file-type filter.
 WEB_FILE_TYPES = [
     ExtensionTypes.HTML, ExtensionTypes.PDF, ExtensionTypes.DOCX, ExtensionTypes.DOC, ExtensionTypes.PPTX,
     ExtensionTypes.PPT, ExtensionTypes.XLSX, ExtensionTypes.XLS, ExtensionTypes.CSV, ExtensionTypes.TXT,
-    ExtensionTypes.MD, ExtensionTypes.PNG, ExtensionTypes.JPG, ExtensionTypes.JPEG, ExtensionTypes.WEBP,
-    ExtensionTypes.SVG,
+    ExtensionTypes.MD,
+    *(ExtensionTypes(ext) for ft in _IMAGE_TYPES for ext in ft.extensions),
 ]
+_WEB_FILE_TYPE_VALUES = frozenset(t.value for t in WEB_FILE_TYPES)
 # Where sitemaps usually are when robots.txt names none.
 DEFAULT_SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml")
 SITEMAP_TIMEOUT_SECONDS = 30
@@ -308,12 +315,7 @@ DOCUMENT_MIME_TYPES = {
     MimeTypes.YAML.value,
 }
 
-IMAGE_MIME_TYPES = {
-    MimeTypes.PNG.value,
-    MimeTypes.JPEG.value,
-    MimeTypes.JPG.value,
-    MimeTypes.GIF.value,
-}
+IMAGE_MIME_TYPES = frozenset(mime for ft in _IMAGE_TYPES for mime in ft.mimes)
 
 
 def _is_crawler_file(path: str) -> bool:
@@ -691,6 +693,10 @@ class WebConnector(BaseConnector):
         self._script_check_pending = False
         self.crawl4ai_fetcher: Optional[Crawl4AIFetcher] = None
         self._crawl4ai_fetcher_lock = asyncio.Lock()
+        # Per crawl: the browser was wanted and could not start, so script-built pages may lack their text.
+        self._browser_failed = False
+        # Until when the browser was missing (epoch ms): pages stored up to then may lack text.
+        self._browser_failed_at = 0
         self.max_run_seconds, self.stall_seconds = run_limits({}, os.environ)
         self._budget: CrawlBudget | None = None
         self._page_limit_reached = False
@@ -1066,6 +1072,11 @@ class WebConnector(BaseConnector):
             self._relink_pending = set((sync_point or {}).get("relinkPending") or [])
             self._sync_point_key, self._sync_point_base = sync_point_key, dict(sync_point or {})
             self._sync_point_base.update(self._render_verdict_fields())
+            self._browser_failed = False
+            self._browser_failed_at = int((sync_point or {}).get("browserFailedAt") or 0)
+            if self._browser_failed_at == BROWSER_STILL_MISSING:
+                # Whatever that sync stored, up to where it ended or crashed, is older than this one.
+                self._browser_failed_at = get_epoch_timestamp_in_ms()
             self._resume = CrawlCheckpoint.decode(
                 (sync_point or {}).get("resume"),
                 fingerprint=self._settings_fingerprint(),
@@ -1134,6 +1145,9 @@ class WebConnector(BaseConnector):
             self._budget = CrawlBudget(
                 now=self._monotonic, deadline_seconds=self.max_run_seconds, stall_seconds=self.stall_seconds,
             )
+            if self._csr_detected:
+                # An earlier sync without a working browser fell back to plain HTTP: try the browser again.
+                self.use_headless_browser = True
             if self.use_headless_browser and await self._ensure_crawl4ai_fetcher() is None:
                 if self._robust_from_config:
                     raise BrowserUnavailableError("Always use a browser is on, but the headless browser could not start")
@@ -1182,6 +1196,7 @@ class WebConnector(BaseConnector):
                     "unreachedOnce": unreached,
                     "relinkPending": sorted(self._relink_pending),
                     **self._render_verdict_fields(),
+                    **self._browser_outage_fields(settled=await self._browser_outage_settled(report)),
                     "lastRun": report.to_json(),
                     # A partial crawl carries on from here next time; a finished one starts over.
                     "resume": (
@@ -1210,7 +1225,10 @@ class WebConnector(BaseConnector):
                 type=NotificationType.CONNECTOR_INFO,
                 severity=NotificationSeverity.INFO,
                 title="Web crawl stopped early" if budget_stop else "Web crawl completed",
-                message=message + self._budget_summary(budget_stop) + self._identity_hint() + self._robots_summary(),
+                message=(
+                    message + self._budget_summary(budget_stop) + self._browser_summary()
+                    + self._identity_hint() + self._robots_summary()
+                ),
             )
 
         except BrowserUnavailableError:
@@ -1366,7 +1384,7 @@ class WebConnector(BaseConnector):
             await self.record_sync_point.update_sync_point(
                 sync_point_key,
                 {
-                    **self._sync_point_base, **self._render_verdict_fields(),
+                    **self._sync_point_base, **self._render_verdict_fields(), **self._browser_outage_fields(),
                     "lastRun": report.to_json(),
                     # Before this run has a frontier, the last run's checkpoint is still the one to resume.
                     "resume": self._checkpoint_text() if self._frontier is not None
@@ -1385,6 +1403,66 @@ class WebConnector(BaseConnector):
         return (
             f"\nThe site refused {refused} of {answered} pages to the crawler. If you may crawl it, turn on "
             "Identify as a web browser (Advanced settings)."
+        )
+
+    async def _note_browser_failed(self) -> None:
+        """The browser was wanted and is missing. Saved at once, before the pages it leaves without
+        their text are stored: a crash after that must not lose the reason to read them again."""
+        if self._browser_failed:
+            return
+        self._browser_failed = True
+        if self._budget is None or self._sync_point_key is None:
+            return  # not in a sync
+        self._sync_point_base.update(self._browser_outage_fields())
+        try:
+            await self.record_sync_point.update_sync_point(self._sync_point_key, dict(self._sync_point_base))
+        except Exception as e:
+            self.logger.warning("Could not save that the browser is missing: %s", e)
+
+    def _browser_outage_fields(self, *, settled: bool = False) -> dict[str, object]:
+        """What the sync point says about the outage; 0 once a sync read every page it affected again."""
+        if self._browser_failed:
+            return {"browserFailedAt": BROWSER_STILL_MISSING}
+        if not self._browser_failed_at:
+            return {}
+        return {"browserFailedAt": 0 if settled else self._browser_failed_at}
+
+    async def _browser_outage_settled(self, report: RunReport) -> bool:
+        """Whether this sync asked the site again for every page stored while the browser was missing.
+
+        A resumed crawl can't say: it counts what its earlier part stored as visited.
+        """
+        if (
+            not self._browser_failed_at or self._browser_failed or self._resumed or self.retry_urls
+            or report.outcome is not RunOutcome.COMPLETED
+        ):
+            return False
+        async for record in self._stored_pages():
+            if (
+                is_live_record(record) and self._stored_without_browser(record.weburl or "", record)
+                and not self._was_reached(record)
+            ):
+                return False
+        return True
+
+    def _stored_without_browser(self, url: str, stored: Record) -> bool:
+        """Whether ``stored`` may be a copy saved while the browser was missing, and is worth fetching again.
+
+        Not while the browser is still missing, which would only bring the same copy, nor for a document,
+        which no browser renders.
+        """
+        return (
+            not self._browser_failed
+            and (stored.updated_at or 0) <= self._browser_failed_at > 0
+            and not self._is_document_url(url)
+        )
+
+    def _browser_summary(self) -> str:
+        if not self._browser_failed:
+            return ""
+        return (
+            "\nThe browser PipesHub uses for pages built by JavaScript could not start, so the text of those "
+            "pages may be incomplete. Ask an administrator to check the PipesHub installation, then sync again."
         )
 
     @staticmethod
@@ -1744,6 +1822,7 @@ class WebConnector(BaseConnector):
             return
         self._checkpoint_kept, self._checkpoint_at = len(self._kept_urls), now
         self._sync_point_base["resume"] = self._checkpoint_text()
+        self._sync_point_base.update(self._browser_outage_fields())
         try:
             await self.record_sync_point.update_sync_point(self._sync_point_key, dict(self._sync_point_base))
         except Exception as e:
@@ -2088,7 +2167,7 @@ class WebConnector(BaseConnector):
         # A page the connector put in the trash comes back only when it is fetched and written.
         if (
             stored is None or stored.is_internal or self._in_connector_trash(stored) or stored.indexing_status == ProgressStatus.FAILED.value
-            or (stored.updated_at or 0) < lastmod
+            or (stored.updated_at or 0) < lastmod or self._stored_without_browser(url, stored)
         ):
             return False
         self.visited_urls.add(normalized)
@@ -2256,6 +2335,8 @@ class WebConnector(BaseConnector):
         async with self._crawl4ai_fetcher_lock:
             if self.crawl4ai_fetcher is None:
                 self.crawl4ai_fetcher = await self._try_shared_fetcher()
+                if self.crawl4ai_fetcher is None:
+                    await self._note_browser_failed()
         return self.crawl4ai_fetcher
 
     async def _try_shared_fetcher(self) -> Optional[Crawl4AIFetcher]:
@@ -2587,6 +2668,7 @@ class WebConnector(BaseConnector):
         except BrowserUnavailableError as e:
             # Our browser failing isn't the page's fault: keep the served copy and stop checking.
             self.logger.warning("Not checking %s in the browser, which is unavailable: %s", url, e)
+            await self._note_browser_failed()
             self._plain_sections[section] = SHELL_CHECKS_PER_SECTION
             return result
         if rendered is None or not rendered.success or rendered.status_code >= HttpStatusCode.BAD_REQUEST.value:
@@ -2682,14 +2764,18 @@ class WebConnector(BaseConnector):
         Not for a page whose links the crawl still needs, since a 304 carries no body to read them from.
         Not on a full sync either: a page the site answers 304 for is not written, and the sync then
         unlinks it, and the pages under it, when it ends. Nor for a page the connector put in the
-        trash, which comes back only when it is written.
+        trash, which comes back only when it is written. Nor for one stored while the browser was
+        missing: the site would vouch for a copy without its text.
         """
         if self.full_sync or (links_needed and not self._is_document_url(url)):
             return None
         record = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=self._ensure_trailing_slash(url)
         )
-        if record is None or not record.storage_document_id or self._in_connector_trash(record):
+        if (
+            record is None or not record.storage_document_id or self._in_connector_trash(record)
+            or self._stored_without_browser(url, record)
+        ):
             return None
         etag, last_modified = await self._stored_validators(record)
         headers = {}
@@ -2752,6 +2838,7 @@ class WebConnector(BaseConnector):
             return await self._headless_fetch(url)
         except BrowserUnavailableError as e:
             self.logger.warning("⚠️ Headless fallback skipped for %s: %s", url, e)
+            await self._note_browser_failed()
             return None
         except Exception as e:
             # Raising here would skip the plain-HTTP answer's validation, which is
@@ -3236,7 +3323,7 @@ class WebConnector(BaseConnector):
                     self.logger.warning(f"⚠️ Failed to parse HTML for {url}: {e}")
 
             # Calculate MD5 hash once (on text content for HTML, raw bytes otherwise)
-            content_md5_hash = hashlib.md5(content_bytes).hexdigest()
+            content_md5_hash = hashlib.md5(content_bytes, usedforsecurity=False).hexdigest()
 
             # Never for a record rewritten whole: it is uploaded again, and an unchanged page builds
             # no HTML, so its plain text would replace the stored page.
@@ -3916,7 +4003,24 @@ class WebConnector(BaseConnector):
             return url
 
     def _determine_mime_type(self, url: str, content_type: str) -> Tuple[MimeTypes, Optional[str]]:
-        """Determine MIME type and extension from URL and content-type header."""
+        """Determine MIME type and extension from URL and content-type header.
+
+        A URL suffix the served type is also known by is the extension only when the file-type filter offers it
+        (``.tif`` beside ``.tiff``, ``.jpg`` beside ``.jpeg``): the filter matches extensions exactly, so an alias it
+        does not offer (``.htm``, ``.markdown``) keeps the canonical value, or Web pages would drop ``/page.htm``."""
+        mime_type, extension = self._mime_type_and_default_extension(url, content_type)
+        suffix = PurePosixPath(urlparse(url).path.lower()).suffix
+        offered = suffix.lstrip('.')
+        if offered in _WEB_FILE_TYPE_VALUES and FILE_MIME_TYPES.get(suffix) == mime_type:
+            return mime_type, offered
+        if extension not in _WEB_FILE_TYPE_VALUES:
+            # Typed by an unoffered alias in the URL alone (no content type): use the type's offered extension.
+            canonical_mime, canonical = self._mime_type_and_default_extension("", mime_type.value)
+            if canonical_mime == mime_type and canonical in _WEB_FILE_TYPE_VALUES:
+                return mime_type, canonical
+        return mime_type, extension
+
+    def _mime_type_and_default_extension(self, url: str, content_type: str) -> tuple[MimeTypes, str | None]:
         # First, try to get from content-type header
         if content_type:
             content_type_lower = content_type.lower()
@@ -3968,6 +4072,10 @@ class WebConnector(BaseConnector):
                 return MimeTypes.JPEG, 'jpeg'
             elif 'image/gif' in content_type_lower:
                 return MimeTypes.GIF, 'gif'
+            elif 'image/bmp' in content_type_lower:
+                return MimeTypes.BMP, 'bmp'
+            elif 'image/tiff' in content_type_lower:
+                return MimeTypes.TIFF, 'tiff'
             elif 'zip' in content_type_lower or 'compressed' in content_type_lower:
                 return MimeTypes.ZIP, 'zip'
 

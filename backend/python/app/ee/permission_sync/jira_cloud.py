@@ -11,6 +11,7 @@ methods; without a licence key a company-wide connector reads none of this (the 
 """
 
 import json
+import logging
 import re
 from typing import (
     Any,
@@ -522,32 +523,29 @@ class JiraCloudPermissionsMixin:
                                 external_id=group_id,
                                 type=PermissionType.READ
                             ))
-            elif self._app_roles_forbidden and self._authenticated_jira_email:
-                # API returned 403 — can't resolve role to groups; grant only the
-                # authenticated Jira account instead of over-granting to ORG
-                jira_email = self._authenticated_jira_email
-                user_key = f"user:{jira_email.lower()}"
-                if user_key not in seen_holders:
-                    seen_holders.add(user_key)
-                    grant_permissions.append(Permission(
-                        entity_type=EntityType.USER,
-                        email=jira_email,
-                        external_id=self._authenticated_jira_account_id,
-                        type=PermissionType.READ,
-                    ))
-                    self.logger.info(
-                        "applicationRole '%s' unresolvable (403) — granting the Jira account direct access on %s",
-                        role_key, project_key
-                    )
-            elif self._app_roles_unread:
-                # The role's groups are unknown, not none: run_sync keeps this project's
-                # stored access, or saves what was read when nothing is stored.
+            elif self._app_roles_unread or self._app_roles_forbidden:
+                # Unread or refused (403): the role's groups are unknown, not none. run_sync keeps this
+                # project's stored access (after a refusal, its stored groups), or saves what was read when nothing is stored.
                 self._projects_naming_unread_roles.add(project_key)
-                self.logger.warning(
+                self.logger.log(
+                    # A refused list has already been logged as this run's one warning.
+                    logging.INFO if self._app_roles_forbidden else logging.WARNING,
                     "Cannot resolve applicationRole '%s' for project %s: the application roles "
                     "could not be read",
                     role_key, project_key,
                 )
+                jira_email = self._authenticated_jira_email
+                if self._app_roles_forbidden and jira_email and f"user:{jira_email.lower()}" not in seen_holders:
+                    # For a project with nothing stored: only the connected Jira account, never ORG.
+                    seen_holders.add(f"user:{jira_email.lower()}")
+                    fallback = Permission(
+                        entity_type=EntityType.USER,
+                        email=jira_email,
+                        external_id=self._authenticated_jira_account_id,
+                        type=PermissionType.READ,
+                    )
+                    self._refused_role_grants[project_key] = fallback
+                    grant_permissions.append(fallback)
             else:
                 self.logger.warning(
                     "Cannot resolve applicationRole '%s' for project %s — skipping",
@@ -1303,7 +1301,16 @@ class JiraCloudPermissionsMixin:
                         if not lead_user and self._user_read_unfinished:
                             unresolved_leads[app_role.source_role_id] = (project_key, project.get("id"))
                         if not lead_user:
-                            self.logger.warning(f"Project lead {lead_account_id} not found in synced users for {project_key}")
+                            # Listed by a full read, with product access known: the account is deactivated, without
+                            # product access or matches no PipesHub user. Otherwise it may only be unread or missing.
+                            explained = (
+                                self._directory_read_complete() and self._licensed_account_ids is not None
+                                and lead_account_id in self._seen_account_ids
+                            )
+                            self.logger.log(
+                                logging.INFO if explained else logging.WARNING,
+                                f"Project lead {lead_account_id} not found in synced users for {project_key}",
+                            )
                     else:
                         self.logger.warning(f"No accountId for project lead in {project_key}")
                 else:

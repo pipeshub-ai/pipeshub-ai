@@ -84,3 +84,20 @@ async def test_the_collection_list_roles_ignore_a_team_of_another_org(be) -> Non
     roles = {kb["id"]: kb["userRole"] for kb in kbs}
     assert roles.get(KB_MIX) == "READER" and roles.get(KB_MIX2) == "READER" and roles.get(KB_OWN) == "WRITER"
     assert not {KB_FORGED, KB_NULL, B_KB} & set(roles)
+
+
+async def test_a_projects_files_keep_no_owner_of_another_org(be) -> None:
+    """A collection keeps an owner the project doesn't name until the named one has the grant, but only a user of its organization."""
+    with _bound(ORG_B):
+        assert await be.provider.batch_upsert_nodes([{"_key": B_KB, "isHidden": True}], "apps")
+        assert await be.provider.batch_create_edges(
+            [{"from_id": UA, "from_collection": "users", "to_id": B_KB, "to_collection": "apps", "type": "USER", "role": "OWNER",
+              "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], "permission")
+        assert UA in [_holder(e) for e in await be.provider.get_edges_to_node(f"apps/{B_KB}", "permission", raise_on_error=True)]
+        limited = await be.provider.limit_project_files_access(B_KB, ORG_B, {"somebody": "OWNER"}, {})
+        assert (limited["ownersLeft"], limited["owned"]) == (0, False), limited
+        assert await be.provider.get_edges_to_node(f"apps/{B_KB}", "permission", raise_on_error=True) == []
+
+
+def _holder(edge: dict) -> str:
+    return str(edge.get("from_id") or str(edge["_from"]).split("/", 1)[1])

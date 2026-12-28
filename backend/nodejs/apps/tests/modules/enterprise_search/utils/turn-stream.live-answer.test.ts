@@ -11,7 +11,7 @@ import {
 import { DEFAULT_RUN_LIMITS, StreamedTranscript, toLiveCitation } from '../../../../src/modules/enterprise_search/utils/turn-stream'
 import { resetActiveRunsForTests, stopAllRuns } from '../../../../src/modules/enterprise_search/utils/active-runs'
 import { settle } from '../controller/chat-test-harness'
-import { appConfig, delta, finalAnswer, flows, RUN, startStream } from '../controller/streaming-flows'
+import { appConfig, delta, finalAnswer, flows, RUN, startStream, overFailure } from '../controller/streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -64,11 +64,12 @@ const NONE = { settledLength: 0, items: [] }
 /**
  * The AI backend's numbered copy of the answer so far (`AGUIFormatter.answer_delta`): its citations as numbered
  * links, how much of the raw text it covers (in code points), and the citations the numbers point at.
+ * Without them, they are those of the copy before.
  */
-const numbered = (normalizedAnswer: string, rawSoFar: string, citations: unknown[], extra: Record<string, unknown> = {}) => ({
+const numbered = (normalizedAnswer: string, rawSoFar: string, citations?: unknown[], extra: Record<string, unknown> = {}) => ({
   runId: RUN,
   delta: [
-    { op: 'replace', path: '/citations', value: citations },
+    ...(citations ? [{ op: 'replace', path: '/citations', value: citations }] : []),
     { op: 'replace', path: '/normalizedAnswer', value: normalizedAnswer },
     { op: 'replace', path: '/rawLength', value: Array.from(rawSoFar).length },
   ],
@@ -320,6 +321,19 @@ describe('the answer as it is written, for the run extension (liveAnswer)', () =
     expect(toLiveCitation({ chunkIndex: 1 })).to.equal(undefined)
   })
 
+  it('a numbered copy that leaves out its citations has those of the copy before it, also for who starts to watch in between', () => {
+    const feed = (to: StreamedTranscript, type: string, frame: Record<string, unknown>) => to.feed(type, JSON.stringify({ type, ...frame }))
+    const run = new StreamedTranscript()
+    feed(run, 'TEXT_MESSAGE_CONTENT', delta('Hi [a](ref1).'))
+    feed(run, 'STATE_DELTA', numbered('Hi [1](u1).', 'Hi [a](ref1).', [CITE]))
+    run.followNumberedCopies()
+    feed(run, 'TEXT_MESSAGE_CONTENT', delta(' More.'))
+    feed(run, 'STATE_DELTA', numbered('Hi [1](u1). More.', 'Hi [a](ref1). More.'))
+    expect(run.getLiveAnswer()).to.deep.include({ answer: 'Hi [1](u1). More.', citations: { settledLength: 'Hi [1](u1). More.'.length, items: [CITE] } })
+    feed(run, 'STATE_DELTA', numbered('Hi. More.', 'Hi [a](ref1). More.', []))
+    expect(run.getLiveAnswer().citations.items).to.deep.equal([])
+  })
+
   const flow = flows[0]!
 
   it('is told the steps before the answer as they change: the text before a tool call, then the call and its result', async () => {
@@ -450,7 +464,7 @@ describe('the answer as it is written, for the run extension (liveAnswer)', () =
     it(`${ending.name}: a run the server stops ends as stopped, once`, async () => {
       const live = recordingLive()
       withLive(live)
-      const run = await startStream(ending)
+      const run = await startStream(overFailure(ending))
       run.ai.send('TEXT_MESSAGE_CONTENT', delta('Half an answer'))
       await settle()
       expect(await stopAllRuns(5_000)).to.equal(1)

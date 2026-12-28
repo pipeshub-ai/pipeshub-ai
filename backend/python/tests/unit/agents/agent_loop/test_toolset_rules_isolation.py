@@ -15,12 +15,14 @@ from app.agents.agent_loop import tool_approvals as approvals
 from app.agents.agent_loop.context import AgentContext
 from app.agents.agent_loop.tool_approvals import ToolRules
 from app.agents.agent_loop.tool_loader import PipesHubToolLoader, _record_for_approvals
+from app.agents.constants.toolset_constants import get_toolset_user_instance_path
 from app.agents.tools.factories.registry import ClientFactoryRegistry
 from tests.unit.agents.agent_loop.test_tool_approvals import _context, _Store
 from tests.unit.agents.agent_loop.test_toolset_tool_approvals import _Jira
 
 ORG = ("org-jira", "Jira")
 MINE = ("my-jira", "My Jira")
+_MY_RECORD = {"_id": "my-jira", "scope": "personal", "orgId": "org-1", "createdBy": "user-1"}
 
 
 async def _decide(context: Any, instance: tuple[str, str], *, personal: bool) -> ToolCallContext:  # noqa: ANN401
@@ -65,6 +67,7 @@ class TestEachInstanceHasItsOwnRules:
     async def test_without_organization_rules_only_the_personal_instances_are_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("app.edition_config.organization_toolset_tool_rules", False, raising=False)
         store = _Store()
+        store.values[get_toolset_user_instance_path("org-1", "user-1", "my-jira")] = _MY_RECORD
         await _rules(store, ORG, delete_issue="block")
         await _rules(store, MINE, delete_issue="allow")
 

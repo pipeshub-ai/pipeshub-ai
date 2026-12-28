@@ -27,16 +27,19 @@ services:
         memlock:
           soft: -1
           hard: -1
+    # Docker publishes past the host's firewall, and the logins below have default values or none: this computer only
+    # (with Docker Engine 28 or newer; older ones let machines on the same network segment in).
+    # DEV_BIND_ADDRESS=0.0.0.0 in .env opens them to the network.
     ports:
-      - "8091:8091"
-      - "8092:8092"
-      - "8093:8093"
-      - "8081:8081"
-      - "8088:8088"
-      - "3000:3000"
-      - "3001:3001"
-      - "3020:3020"
-      - "8001:8000"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:8091:8091"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:8092:8092"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:8093:8093"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:8081:8081"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:8088:8088"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:3000:3000"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:3001:3001"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:3020:3020"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:8001:8000"
     deploy:
       resources:
         limits:
@@ -74,6 +77,8 @@ services:
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
 
       # Public endpoints
@@ -93,6 +98,11 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # the code a refused change of stores prints (backend/nodejs/apps/src/libs/config/store-record.ts)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
+      # Stores are named so that a new default in the application never moves this stack.
+      - DOC_STORE=mongo
+      - VECTOR_DB_TYPE=qdrant
 
       # Graph Database config
       - DATA_STORE=neo4j
@@ -145,10 +155,13 @@ services:
 
       # Rate limit config
       - MAX_REQUESTS_PER_MINUTE=${MAX_REQUESTS_PER_MINUTE:-2000}
+      - INVITE_MAILS_PER_HOUR=${INVITE_MAILS_PER_HOUR:-}
       - MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE=${MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE:-1000}
 
       # Set to true to replace secrets in config API responses with **** markers
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # MCP OAuth scopes
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -231,6 +244,7 @@ services:
       - INDEXING_TABLE_ROW_BATCH_SIZE=${INDEXING_TABLE_ROW_BATCH_SIZE:-50}
       - EXCEL_MAX_TABLE_ROWS_TO_INDEX=${EXCEL_MAX_TABLE_ROWS_TO_INDEX:-20000}
       - EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT=${EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT:-500}
+      - INDEX_MAX_REMOTE_IMAGES=${INDEX_MAX_REMOTE_IMAGES:-}
 
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
@@ -301,7 +315,7 @@ services:
     # Host tools must add directConnection=true: the member advertises
     # mongodb:27017, which only resolves inside the Compose network.
     ports:
-      - "27017:27017"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:27017:27017"
     environment:
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-password}
 
@@ -320,7 +334,7 @@ services:
         hard: 65536
     restart: always
     ports:
-      - "6379:6379"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:6379:6379"
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     command: >
@@ -335,6 +349,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -353,8 +368,8 @@ services:
         hard: 60000
     restart: always
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:7474:7474"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:7687:7687"
     environment:
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-your_password}
       - NEO4J_PLUGINS=["apoc"]
@@ -381,7 +396,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 600s
 
   zookeeper:
     <<: *hardened
@@ -393,7 +408,7 @@ services:
         hard: 65536
     restart: always
     ports:
-      - "2181:2181"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:2181:2181"
     environment:
       - ZOOKEEPER_CLIENT_PORT=2181
       - ZOOKEEPER_TICK_TIME=2000
@@ -405,6 +420,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -424,7 +440,7 @@ services:
       zookeeper:
         condition: service_healthy
     ports:
-      - "9092:9092"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:9092:9092"
     environment:
       - KAFKA_BROKER_ID=1
       - KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181
@@ -447,7 +463,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 30s
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -459,8 +475,8 @@ services:
     image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     stop_grace_period: 120s
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:6333:6333"
+      - "${DEV_BIND_ADDRESS:-127.0.0.1}:6334:6334"
     # Refuses a Qdrant release this volume cannot be opened with, and records the one that opens it
     # (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh).
     command:
@@ -664,7 +680,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 600s
 
 volumes:
   mongodb_data:

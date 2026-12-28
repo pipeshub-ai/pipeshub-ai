@@ -966,6 +966,95 @@ describe('Knowledge base page — inside a collection', () => {
     expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
   });
 
+  it('keeps the rows when Refresh fails, and says so in their place when another listing does', async () => {
+    await openEngineering();
+    const loaded = api.hub.loadFolderData.getMockImplementation();
+    api.hub.loadFolderData.mockClear();
+    api.hub.loadFolderData.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode: 500 });
+
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    await waitFor(() => expect(api.hub.loadFolderData).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    act(() => useKnowledgeBaseStore.getState().setSearchQuery('other'));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expect(screen.queryByRole('row', { name: 'spec.pdf' })).toBeNull();
+    api.hub.loadFolderData.mockImplementation(loaded!);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it.each([
+    ['too large', 422],
+    ['no longer allowed', 403],
+  ])('refused as %s, the list of collections gives way to the reason, and a later failure does not bring it back', async (_why, statusCode) => {
+    let failure: object | null = null;
+    api.hub.getNavigationNodes.mockImplementation(async () => {
+      if (failure) throw failure;
+      return hubResponse([ENGINEERING, SALES]);
+    });
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+
+    failure = { type: 'VALIDATION_ERROR', message: 'Refused.', statusCode };
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expect(screen.queryByRole('row', { name: 'Engineering' })).toBeNull();
+
+    failure = { type: 'SERVER_ERROR', message: 'down', statusCode: 500 };
+    const calls = api.hub.getNavigationNodes.mock.calls.length;
+    fireEvent.click(retry);
+    await waitFor(() => expect(api.hub.getNavigationNodes.mock.calls.length).toBeGreaterThan(calls));
+    expect(await screen.findByRole('button', { name: /Try again/ })).toBeTruthy();
+    expect(screen.queryByRole('row', { name: 'Engineering' })).toBeNull();
+  });
+
+  it('says why an open collection is refused as too large, and offers no Try again, which could not help', async () => {
+    withCollections([ENGINEERING]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reason = 'This folder has too many items to list. Narrow it with a filter.';
+    api.hub.loadFolderData.mockRejectedValue(serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason)));
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.queryByText(/Please try again/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Try again/ })).toBeNull();
+  });
+
+  it('keeps the search in reach for a collection refused as too large, whose message says to use it', async () => {
+    withCollections([ENGINEERING]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reason = 'This view has too many records to list at once. Open a folder, or narrow by search.';
+    const refuse = async (_type: string, _id: string, params?: { q?: string }) => {
+      if (params?.q !== 'spec') throw serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason));
+      return engineeringContents([SPEC]);
+    };
+    api.hub.loadFolderData.mockImplementation(refuse);
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByText(reason);
+    // Without the open node, New folder would create a collection.
+    expect(screen.queryByTestId('new-dropdown-trigger')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Find/ }));
+    typeInto(screen.getByPlaceholderText('eg: Sales Docs'), 'spec');
+    expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.getByTestId('new-dropdown-trigger')).toBeTruthy();
+  });
+
+  it('offers Try again for the collections list after leaving a collection refused as too large', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getNavigationNodes.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode: 500 });
+    const reason = 'Too many to list.';
+    api.hub.loadFolderData.mockRejectedValue(serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason)));
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByText(reason);
+
+    act(() => nav.current!.setUrl('/knowledge-base'));
+    expect(await screen.findByRole('button', { name: /Try again/ })).toBeTruthy();
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
   it('loads the members of an open collection once, even as the tree fills in', async () => {
     await openEngineering();
     await waitFor(() => expect(share.getSharedMembers).toHaveBeenCalledTimes(1));
@@ -2510,6 +2599,43 @@ describe('Knowledge base page — All Records', () => {
     expect(screen.getByText('All records')).toBeTruthy();
   });
 
+  it('keeps the rows when Refresh fails, but not once access is taken away', async () => {
+    withCollections();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([CONNECTOR_FILE]));
+    openAt('/knowledge-base?view=all-records');
+    await screen.findByRole('row', { name: 'Budget.xlsx' });
+    const refreshFailing = async (statusCode: number) => {
+      const calls = api.hub.getAllRootItems.mock.calls.length;
+      api.hub.getAllRootItems.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode });
+      fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+      await waitFor(() => expect(api.hub.getAllRootItems.mock.calls.length).toBeGreaterThan(calls));
+    };
+
+    await refreshFailing(500);
+    expect(await screen.findByRole('row', { name: 'Budget.xlsx' })).toBeTruthy();
+    await refreshFailing(403);
+    expect(await screen.findByText('Failed to load records')).toBeTruthy();
+    expect(screen.queryByRole('row', { name: 'Budget.xlsx' })).toBeNull();
+  });
+
+  it("says the list is shorter than the connector's count only once the listing that link asked for has answered", async () => {
+    const fewer = /This list is shorter than the connector's count/;
+    withCollections();
+    // The listing the page showed last is still on the store when the link opens.
+    useKnowledgeBaseStore.getState().setAllRecordsTableData(hubResponse([CONNECTOR_FILE]));
+    const answers: ((value: unknown) => void)[] = [];
+    api.hub.getAllRootItems.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    openAt('/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED&expected=3');
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+
+    expect(screen.queryByText(fewer)).toBeNull();
+
+    const failed = hubNode({ id: 'rec-failed', name: 'Failed.xlsx', origin: 'CONNECTOR', indexingStatus: 'FAILED' });
+    await act(async () => answers.forEach((answer) => answer(hubResponse([failed]))));
+    expect(await screen.findByText(fewer)).toBeTruthy();
+  });
+
   it('F5: a listing refused with 400 (Author filter) shows the normal error state, not the server text', async () => {
     withCollections();
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -2558,6 +2684,29 @@ describe('Knowledge base page — All Records', () => {
       expect.objectContaining({ cursor: 'p2' }),
       expect.anything(),
     );
+  });
+
+  it('says "at least" for a long list, then the exact total once it is counted, also on the next page', async () => {
+    withCollections();
+    let count: () => void = () => {};
+    const page = { limit: 50, totalItems: 10_000, totalCapped: true, exactTotalAvailable: true, hasNext: true };
+    api.hub.getAllRootItems.mockImplementation(async (params?: { cursor?: string; include?: string }) => {
+      if (params?.include === 'exactTotal') {
+        await new Promise<void>((resolve) => (count = resolve));
+        return hubResponse([CONNECTOR_FILE], { pagination: { ...page, totalItems: 4_355_491, totalCapped: false, exactTotalAvailable: false, hasPrev: false } });
+      }
+      return hubResponse([CONNECTOR_FILE], { pagination: params?.cursor
+        ? { ...page, startIndex: 51, endIndex: 100, hasPrev: true, nextCursor: 'p3', prevCursor: 'p1' }
+        : { ...page, startIndex: 1, endIndex: 50, hasPrev: false, nextCursor: 'p2', prevCursor: null } });
+    });
+    openAt('/knowledge-base?view=all-records');
+    expect(await screen.findByText('Showing 1-50 of at least 10,000')).toBeTruthy();
+
+    await act(async () => count());
+    expect(await screen.findByText('Showing 1-50 of 4,355,491')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    expect(await screen.findByText('Showing 51-100 of 4,355,491')).toBeTruthy();
+    expect(api.hub.getAllRootItems.mock.calls.filter(([params]) => params?.include === 'exactTotal')).toHaveLength(1);
   });
 
   it.each([
@@ -3668,7 +3817,7 @@ describe('Knowledge base page — an edition\'s extra listing parameters', () =>
     expect(urlNow()).toContain(`groupIds=${ID}`);
   });
 
-  it('holds the listing while it is unknown whether they are in use, and keeps the link intact (R2-6)', async () => {
+  it('holds the listing while it is unknown whether they are in use, and keeps the link intact', async () => {
     extraEdition.set({ keys: ['groupIds', 'groupMode'], known: false });
     withCollections();
     api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));

@@ -22,6 +22,7 @@ import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sou
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
+import { SlowAnswerNote } from './slow-answer-note';
 import { MessageActions } from './message-actions';
 import { SourcesTab } from './response-tabs/citations/sources-tab';
 import { CitationsTab } from './response-tabs/citations/citations-tab';
@@ -92,7 +93,7 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, citedEarlierReplies, earlierReplies, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
@@ -102,17 +103,21 @@ import { CardSendNotice } from './card-send-notice';
 import { SentPasteChip } from './sent-paste-chip';
 import { AnswerFailed } from './answer-failed';
 import { RunErrorCard } from './run-error-card';
-import { chatSlots } from '@/config';
+import { chatExtension, chatSlots } from '@/config';
 import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension';
 import { allProjectSourcesOff, withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
-import { resendScope } from '../../utils/restore-applied-filters';
+import { toast } from '@/lib/store/toast-store';
+import { askedAgainHere, checkSources } from '../../utils/check-sources';
+import { isPlainChat, nothingOpenIn, openChatNow, openTurnScope, picksAreClosed, sayNothingOpen } from '../../utils/open-scope';
+import { lostPicks, resendApplied, resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import {
   buildAssistantApiFilters,
+  type ChatSlot,
   type ConversationMessage,
   type AskUserQuestionAnswer,
   type AskUserQuestionPayload,
@@ -317,6 +322,8 @@ export interface ChatResponseProps {
   layout?: ChatResponseLayout;
 }
 
+const notARetry = (step: ReturnType<typeof oneClickStep>): boolean => step === 'new_conversation' || step === 'reload';
+
 type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
 
 /** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
@@ -326,15 +333,51 @@ function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string 
       return 'chat.answerHidden.unconfirmed';
     case 'personal':
     case 'agent':
-    case 'deleted':
     case 'stopped':
       return `chat.answerHidden.notTheirs.${reason}`;
+    case 'sources_not_known':
+      return 'chat.answerHidden.notTheirs.sourcesNotKnown';
+    case 'deleted':
+      return offersAskAgain ? 'chat.answerHidden.sourceDeleted' : 'chat.answerHidden.notTheirs.deleted';
     case 'no_longer_accessible':
       return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
     default:
       return 'chat.answerHidden.lostReader';
   }
 }
+
+/** An answer the run gave before its last one, its chips scoped to it: the last answer holds the same numbers. */
+const EarlierAnswer = React.memo(function EarlierAnswer({
+  cited,
+  hidden,
+  citationCallbacks,
+  rowKey,
+}: {
+  cited: CitedAnswer | undefined;
+  /** Why the answer is hidden from its asker, when it is. */
+  hidden?: HiddenReason;
+  citationCallbacks?: CitationCallbacks;
+  rowKey: string | null;
+}) {
+  const { t } = useTranslation();
+  const callbacks = useMemo<CitationCallbacks | undefined>(() => {
+    const onPreview = citationCallbacks?.onPreview;
+    return onPreview ? { ...citationCallbacks, onPreview: (citation) => onPreview(citation, cited?.citationMaps) } : citationCallbacks;
+  }, [citationCallbacks, cited?.citationMaps]);
+  if (hidden) {
+    return (
+      <Text size="2" color="gray" data-testid="earlier-answer-hidden">
+        {t(hiddenNoticeKey(hidden, false))}
+      </Text>
+    );
+  }
+  if (!cited) return null;
+  return (
+    <CitationMessageRowKeyContext.Provider value={rowKey}>
+      <AnswerContent content={cited.text} citationMaps={cited.citationMaps} citationCallbacks={callbacks} />
+    </CitationMessageRowKeyContext.Provider>
+  );
+});
 
 export const ChatResponse = React.memo(function ChatResponse({
   question,
@@ -398,7 +441,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   // A failed answer whose typed step is New chat or Reload (the conversation is gone, the page is out of date): sending the same turn again
   // (Regenerate, Edit) would be refused again, so those actions are not offered, and the card's retry gives way to that step.
   const failedStep = answerFailed && streamError?.source ? oneClickStep(streamError.source, streamError.code) : null;
-  const stepIsNotARetry = failedStep === 'new_conversation' || failedStep === 'reload';
+  const stepIsNotARetry = notARetry(failedStep);
   const isMobile = useIsMobile();
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
@@ -450,6 +493,10 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   const scopedSlotId = useScopedSlotId();
   const answerSlotId = useAnswerSlotId();
+  const regenFailure = useChatStore((s) => {
+    const failure = answerSlotId && !isStreaming ? s.slots[answerSlotId]?.regenerateFailure : null;
+    return failure && (failure.messageId === messageId || failure.messageId === rowId) ? failure : null;
+  });
   // The slot this row renders in (an answer's scope, else the render slot, else the active slot): its approvals,
   // run and card state. Without a provider that is the active slot, as on the chat page.
   const rowSlotId = answerSlotId;
@@ -460,28 +507,58 @@ export const ChatResponse = React.memo(function ChatResponse({
     const convId = answerSlotId ? useChatStore.getState().slots[answerSlotId]?.convId : null;
     if (convId) useChatStore.getState().invalidateConversation(convId);
   }, [answerSlotId]);
-  // Nothing is sent while an answer is being written here, so the button says so.
-  const askAgainWaits = useChatStore((s) =>
-    Boolean((answerHidden || answerRemoved) && answerSlotId && s.slots[answerSlotId]?.isStreaming),
+  const [checkingSources, setCheckingSources] = useState(false);
+  // Nothing is sent while an answer is being written here, or one from another tab or before a reload, so the button
+  // says so. A list that sends its questions itself decides about that other one.
+  const isBusy = useCallback(
+    (slot: ChatSlot | undefined) => Boolean(slot && (slot.isStreaming || (!onAskAgain && slot.remoteRunInProgress))),
+    [onAskAgain],
   );
+  const answerRunsHere = useChatStore((s) =>
+    Boolean((answerHidden || answerRemoved) && answerSlotId && isBusy(s.slots[answerSlotId])),
+  );
+  const askAgainWaits = answerRunsHere || checkingSources;
   // Asks the same question again as a new turn of this answer's chat, answered with today's access.
-  const askAgain = useCallback(() => {
-    const slot = answerSlotId ? useChatStore.getState().slots[answerSlotId] : null;
+  const askAgain = useCallback(async () => {
+    if (checkingSources) return;
+    let slot = answerSlotId ? useChatStore.getState().slots[answerSlotId] : null;
     // Two answers compete in a Compare column: one is chosen, not asked again.
-    if (columnMode || !answerSlotId || !slot || slot.isStreaming) return;
+    if (columnMode || !answerSlotId || !slot || isBusy(slot)) return;
+    // The answer may be hidden because access changed: which of a plain chat's sources can be opened is asked first,
+    // and the question goes without the others.
+    let scope = appliedFilters;
+    const plain = isPlainChat(useChatStore.getState(), answerSlotId);
+    if (plain && scope && (hasAnyFilter(scope) || lostPicks(scope))) {
+      const openChat = openChatNow();
+      setCheckingSources(true);
+      await checkSources(hasAnyFilter(scope) ? scope : useChatStore.getState().settings.filters);
+      setCheckingSources(false);
+      slot = useChatStore.getState().slots[answerSlotId];
+      // Another chat was opened, or another answer started: it is not asked there.
+      if (!slot || isBusy(slot) || openChatNow() !== openChat) {
+        toast.info(t('chat.notSentChatChanged'));
+        return;
+      }
+      const open = openTurnScope(scope);
+      if (!open) return;
+      scope = open;
+    }
     // A group chat's question has to name who it asks, and goes the way its own questions go.
     if (onAskAgain) {
-      onAskAgain({ question, attachments, collections, appliedFilters, exactScope: true });
+      onAskAgain({ question, attachments, collections, appliedFilters: scope, exactScope: true });
       return;
     }
-    const request = buildStreamChatRequestForSlot(answerSlotId, question);
+    // Its own scope goes, so what the composer has picked does not decide whether it can be asked.
+    const request = plain && (scope || hasAnyFilter(useChatStore.getState().settings.filters))
+      ? buildStreamChatRequestForSlot(answerSlotId, question, undefined, undefined, { resend: scope ?? { apps: [], kb: [] } })
+      : buildStreamChatRequestForSlot(answerSlotId, question);
     if (!request) return;
     // The turn's own scope and files, not what the composer holds now. The server's usual
     // checks apply: a file the person can no longer read is refused as always.
-    if (appliedFilters) {
-      request.appliedFilters = appliedFilters;
+    if (scope) {
+      request.appliedFilters = resendApplied(scope);
       // A list the question left out ran on the agent's own sources of that kind, as reopening the chat restores it.
-      request.filters = buildAssistantApiFilters(resendScope(appliedFilters, Boolean(request.agentId)));
+      request.filters = buildAssistantApiFilters(resendScope(scope, Boolean(request.agentId)));
     } else {
       // An unscoped question stays unscoped, whatever the composer holds now. In an agent chat that
       // is the agent's own sources (a question sent through the API without a scope); empty lists
@@ -492,11 +569,14 @@ export const ChatResponse = React.memo(function ChatResponse({
         : { apps: [], kb: [] };
     }
     // Every project source off goes with the turn's own scope, not with what the picker holds now.
-    if (allProjectSourcesOff(slot, appliedFilters)) request.noSources = true;
-    else delete request.noSources;
+    // Said on the question too: the chat may have left the project since.
+    if (allProjectSourcesOff(slot, appliedFilters)) {
+      request.noSources = true;
+      if (request.appliedFilters) request.appliedFilters.narrowed = true;
+    } else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
-    void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
-  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
+    void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, scope));
+  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, isBusy, checkingSources, t]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
   );
@@ -552,7 +632,11 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   // A card typed past in the chat: its box folds when the reply's run ends, so this row follows the chat's runs.
   const repliedInChat = Boolean(persistedAskUserQuestion?.repliedInChat);
-  const chatRunning = useChatStore((s) => repliedInChat && Boolean(answerSlotId && s.slots[answerSlotId]?.isStreaming));
+  const chatRunning = useChatStore((s) => {
+    const slot = repliedInChat && answerSlotId ? s.slots[answerSlotId] : undefined;
+    // Its run may go on where this page streams nothing.
+    return Boolean(slot && (slot.isStreaming || slot.remoteRunInProgress || chatExtension.slot.runGoing(slot)));
+  });
 
   const pendingApprovals = useChatStore((s) =>
     rowSlotId ? s.slots[rowSlotId]?.pendingApprovals : undefined
@@ -586,6 +670,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );
   const paused = isStreaming && interactionWaiting?.paused === true;
+  const stopping = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.stopping === true : false));
   const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
   const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
   // Its run acts for whoever asked its question: they connect what it needs (the server lets nobody else).
@@ -843,6 +928,18 @@ export const ChatResponse = React.memo(function ChatResponse({
     [effectiveParts, isStreaming],
   );
   const hasVisibleActivity = visibleActivityParts.length > 0;
+  // Kept while its parts are the same ones: the parts change with every flush of the answer being written.
+  const earlierRef = useRef<MessagePart[]>([]);
+  const earlier = useMemo(() => {
+    const next = earlierReplies(effectiveParts ?? []);
+    const last = earlierRef.current;
+    if (next.length !== last.length || next.some((part, index) => part !== last[index])) earlierRef.current = next;
+    return earlierRef.current;
+  }, [effectiveParts]);
+  // While the next answer streams, the streamed citations are that answer's: the row's own are the saved ones.
+  const earlierMaps = isStreaming ? citationMaps : effectiveCitationMaps;
+  const earlierCited = useMemo(() => citedEarlierReplies(earlier, earlierMaps), [earlier, earlierMaps]);
+  const earlierAnswers = useMemo(() => [...earlierCited.values()], [earlierCited]);
   // BGUI-2: the turn's jobs are drawn once, after its steps (`TurnJobs`); the steps leave them out.
   const isJob = useIsJobPart();
   const jobParts = useMemo(() => visibleActivityParts.filter(isJob), [visibleActivityParts, isJob]);
@@ -1092,14 +1189,20 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   // Sending again cannot lift a refusal only an admin can: the card's text says who to ask.
   const canRetry = isLastMessage && onRetry !== undefined && ext.allowRegenerate && !ranApprovedCall && !cannotRun(streamError);
+  // A failed regenerate's own New chat or Reload takes the place of its Try again, as for a failed answer.
+  const regenError = regenFailure?.streamError;
+  const regenStep = regenError?.source ? notARetry(oneClickStep(regenError.source, regenError.code)) : false;
+  const regenRetry =
+    isLastMessage && !columnMode && ext.allowRegenerate && !regenStep && !cannotRun(regenError) ? regenFailure?.retry : undefined;
   // While its question card is open again, Submit is what sends the answer: no Try again beside it.
   const questionWaits =
     questionPending && !(pendingAskUserQuestion && isAskUserQuestionExpired(pendingAskUserQuestion.payload));
   // Only the newest answer can be redone in its place: an older failed one of the viewer's is asked again as a new message.
   const canAskAgain = !isLastMessage && !columnMode && ext.allowRegenerate && !cannotRun(streamError);
-  const retry = () => {
+  const retry = async () => {
+    if (checkingSources) return;
     const slotId = answerSlotIdNow(scopedSlotId);
-    const slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
+    let slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
     // The newest answer the server stored as stopped or failed is asked again in its place, as Regenerate does: the
     // question shows once, for everyone, and the new answer takes the old one's place. A failure only this tab holds
     // (not stored, or not read back yet) is asked anew.
@@ -1118,9 +1221,25 @@ export const ChatResponse = React.memo(function ChatResponse({
       });
       return;
     }
-    // The failed copy gives way to the question asked again, so it shows once. A busy chat may not take the send, so it stays.
-    const rows = slot && rowId && !slot.isStreaming && !slot.remoteRunInProgress ? withoutFailedTurn(slot.messages, rowId) : null;
-    if (rows && slotId) updateSlot(slotId, { messages: rows });
+    // Nothing the question can be asked in: said before its failed copy goes.
+    let state = useChatStore.getState();
+    if (slotId && isPlainChat(state, slotId)) {
+      const asked = appliedFilters && hasAnyFilter(appliedFilters) ? appliedFilters : state.settings.filters;
+      if (state.settings.queryMode !== 'web-search' && nothingOpenIn(asked, state.collectionMetaCache)) {
+        setCheckingSources(true);
+        const here = await askedAgainHere(asked, slotId);
+        setCheckingSources(false);
+        if (!here) return;
+        state = useChatStore.getState();
+        slot = state.slots[slotId];
+      }
+      if (appliedFilters && hasAnyFilter(appliedFilters)) {
+        if (!openTurnScope(appliedFilters)) return;
+      } else if (picksAreClosed(state)) {
+        sayNothingOpen('picked');
+        return;
+      }
+    }
     // A turn with every project source off is sent again with its own empty scope, whatever the picker holds now.
     onRetry?.({
       question,
@@ -1128,6 +1247,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       collections,
       appliedFilters,
       ...(allProjectSourcesOff(slot, appliedFilters) ? { exactScope: true } : {}),
+      // The failed copy gives way to the question once it goes (`runtime`): a send that is refused leaves it.
+      ...(slot && rowId && withoutFailedTurn(slot.messages, rowId) ? { failedReply: rowId } : {}),
     });
   };
 
@@ -1261,6 +1382,24 @@ export const ChatResponse = React.memo(function ChatResponse({
         isStreaming={isStreaming}
       />
     );
+    // Above the last answer, or above the notice that it failed: these are finished.
+    const earlierAnswers = earlier.length > 0 && (
+      <Flex direction="column" gap="3" mb="4" data-testid="earlier-replies">
+        {earlier.map((part, index) =>
+          part.type === 'user_input' ? (
+            <SteeringMessage key={`input-${part.messageSeq ?? index}`} part={part} />
+          ) : (
+            <EarlierAnswer
+              key={`reply-${index}`}
+              cited={earlierCited.get(index)}
+              hidden={part.answerHidden?.reason}
+              citationCallbacks={citationCallbacks}
+              rowKey={citationMessageRowKey ? `${citationMessageRowKey}::reply-${index}` : null}
+            />
+          ),
+        )}
+      </Flex>
+    );
     switch (activeTab) {
       case 'answer':
         if (answerFailed) {
@@ -1270,13 +1409,17 @@ export const ChatResponse = React.memo(function ChatResponse({
           const cutOffNotice = isCutOffAnswer(streamError?.code) && answer.trim() ? answerErrorText(streamError?.code) : null;
           return (
             <Box style={spacing}>
+              {earlierAnswers}
               {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
               <AnswerFailed
-                message={cutOffNotice ?? answer}
-                onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
+                message={regenFailure?.text ?? cutOffNotice ?? answer}
+                onRetry={regenFailure ? regenRetry : stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
                 askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
+                retryDisabled={checkingSources}
               />
-              {stepIsNotARetry && isLastMessage && !blockedTools && <ErrorNextStep error={streamError} question={question} />}
+              {(regenFailure ? regenStep : stepIsNotARetry) && isLastMessage && !blockedTools && (
+                <ErrorNextStep error={regenFailure ? regenError : streamError} question={question} />
+              )}
             </Box>
           );
         }
@@ -1314,6 +1457,8 @@ export const ChatResponse = React.memo(function ChatResponse({
                   waiting={waitingCount}
                   waitingLine={waitingLine}
                   waitingSince={waitingFrom}
+                  replied={repliedInChat}
+                  chatRunning={chatRunning}
                   paused={paused}
                   defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
                   cost={liveCost}
@@ -1357,7 +1502,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                 visible above (not just a lone isFinal part that the
                 timeline itself filtered out) and content to show below
                 (answer text or the ask_user_question card). */}
-            {hasVisibleActivity && (answerShown || toolApproval || approvalReceipts.length > 0) && (
+            {hasVisibleActivity && (answerShown || earlier.length > 0 || toolApproval || approvalReceipts.length > 0) && (
               <Box
                 className="agent-activity-enter"
                 style={{
@@ -1375,6 +1520,8 @@ export const ChatResponse = React.memo(function ChatResponse({
                 {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>
             ) : null}
+
+            {earlierAnswers}
 
             {ext.answerExtras}
 
@@ -1537,8 +1684,15 @@ export const ChatResponse = React.memo(function ChatResponse({
                         : undefined
                   }
                   retryLabel={t('chat.answerFailedRetry')}
-                  onRetry={canRetry && !questionWaits ? retry : undefined}
+                  onRetry={canRetry && !questionWaits && !regenFailure ? retry : undefined}
                 />
+              </Box>
+            )}
+
+            {regenFailure && (
+              <Box mt="3">
+                <AnswerFailed message={regenFailure.text} onRetry={regenRetry} />
+                {regenStep && <ErrorNextStep error={regenError} question={question} />}
               </Box>
             )}
 
@@ -1549,6 +1703,10 @@ export const ChatResponse = React.memo(function ChatResponse({
                 message" reason this one is placed last here. */}
             {isStreaming && streamingStatusToShow && !multiStep && (
               <StatusMessageComponent status={streamingStatusToShow} />
+            )}
+            {/* Only for who can stop it, and not while the run waits on a person. */}
+            {isStreaming && streamingStatusToShow && !paused && !stopping && waitingCount === 0 && runIsViewers && (
+              <SlowAnswerNote content={streamingContent} parts={streamingParts} status={streamingStatusToShow} />
             )}
 
             {/* Legacy download buttons */}
@@ -1600,7 +1758,12 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
   // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
-  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
+  // `deleted` comes on another person's answer too, so there it must be known to be the viewer's own.
+  const chatIsViewers = useChatStore((st) => (answerSlotId ? st.slots[answerSlotId]?.isOwner === true : false));
+  const offersAskAgain =
+    isChatOwner &&
+    !columnMode &&
+    (answerHidden?.reason === 'no_longer_accessible' || (answerHidden?.reason === 'deleted' && (ext.askedByViewer ?? chatIsViewers)));
   const canEditQuestion =
     (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&
@@ -1713,6 +1876,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingActions={leadingActions}
       room={ext.roomToolbar}
       content={speakContent}
+      earlierAnswers={earlierAnswers}
       citationMaps={effectiveCitationMaps}
       // A /run answer is the command's exit status: no model ran, so none is named.
       modelInfo={sentRunLine(question) === null ? modelInfo : undefined}

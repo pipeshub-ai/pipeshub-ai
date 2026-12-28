@@ -7,7 +7,6 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
-from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
@@ -52,12 +51,13 @@ from app.core.org_context import (
 )
 from app.edition_config import resolve_llm_for_search
 from app.exceptions.fastapi_responses import Status
-from app.models.blocks import BlockSubType, BlockType
+from app.models.blocks import BlockType
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.demo_data.chat import demo_exclusions_for_run
 from app.modules.retrieval.allowed_scope import is_record_level
 from app.modules.retrieval.context.evidence import select_evidence
 from app.modules.retrieval.context.ranking import carrying_order
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
 from app.modules.retrieval.entity_permissions import (
     SEARCH_DEADLINE_SECONDS as ENTITY_SEARCH_DEADLINE_SECONDS,
 )
@@ -67,6 +67,11 @@ from app.modules.retrieval.filter_schema import (
     ENTITY_FILTERS_KEY,
     TAXONOMY_FILTER_KEYS,
     validate_request_filters,
+)
+from app.modules.retrieval.narrowing_chunks import (
+    is_storage_outage,
+    lost_to_storage,
+    said_incomplete,
 )
 from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.retrieval_service import (
@@ -85,9 +90,10 @@ from app.modules.retrieval.title_hits import (
     NameMatches,
     UnindexedMatch,
     find_unindexed_matches,
+    is_in_name,
     is_named,
 )
-from app.services.graph_db.common.utils import api_records
+from app.services.graph_db.common.utils import shown_api_records
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     IGraphDBProvider,
@@ -96,6 +102,7 @@ from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.services.paid_cache.keys import model_identity
+from app.utils.block_headings import heading_level, is_heading_block
 from app.utils.email_domain import domain_from_email
 from app.utils.error_class import classify_error, error_text, log_failure
 from app.utils.opik import get_llm_invoke_config
@@ -578,15 +585,15 @@ def _timed_out_response(seconds: float) -> dict[str, Any]:
     }
 
 
-# Fixed, matching EMBEDDING_RATE_LIMITED_MESSAGE: the provider's own wait tells how busy the provider account is.
-_RATE_LIMITED_RETRY_AFTER_SECONDS = 60
+# Fixed, matching EMBEDDING_RATE_LIMITED_MESSAGE and EMBEDDING_TIMED_OUT_MESSAGE: the provider's own wait tells how busy the provider account is.
+_EMBEDDING_BUSY_RETRY_AFTER_SECONDS = 60
 
 
 def _failed_search_headers(results: dict[str, Any]) -> dict[str, str] | None:
-    """Retry-After for a search the embedding provider refused as rate limited, else None."""
-    if results.get("status") != Status.EMBEDDING_RATE_LIMITED.value:
+    """Retry-After for a search whose query embedding was rate limited or ran out of time, else None."""
+    if results.get("status") not in (Status.EMBEDDING_RATE_LIMITED.value, Status.EMBEDDING_TIMED_OUT.value):
         return None
-    return {"Retry-After": str(_RATE_LIMITED_RETRY_AFTER_SECONDS)}
+    return {"Retry-After": str(_EMBEDDING_BUSY_RETRY_AFTER_SECONDS)}
 
 
 # A date-bounded search that found nothing in its dates answers 404 (no
@@ -596,6 +603,11 @@ _NOTHING_IN_DATES_MESSAGE = (
     "Nothing in your dates matched. The best matches written outside them are "
     "in outsideDates."
 )
+
+
+def _after_storage_notice(results: dict[str, Any], message: str) -> str:
+    """``message``, written over that of ``results``, after the storage notice when ``results`` lost matches to storage."""
+    return f"{STORAGE_INCOMPLETE_MESSAGE} {message}" if lost_to_storage(results) else message
 
 
 def _with_outside_dates(
@@ -618,7 +630,9 @@ def _with_outside_dates(
         return results
     payload = {**results, "outsideDates": outside_dates_payload(picked, unbounded)}
     if status_code == _NOTHING_IN_DATES_STATUS:
-        payload.update(status="success", status_code=200, message=_NOTHING_IN_DATES_MESSAGE)
+        payload.update(
+            status="success", status_code=200, message=_after_storage_notice(results, _NOTHING_IN_DATES_MESSAGE),
+        )
     return payload
 
 
@@ -642,8 +656,7 @@ async def _with_search_without_dates(
 
 # Said with the matches a search found only by name, when no content matched.
 _ONLY_BY_NAME_MESSAGE = (
-    "No indexed content matched; {n} record(s) matched by name only, content not indexed yet. "
-    "They are in unindexedMatches."
+    "{n} record(s) matched by name only, content not indexed yet. They are in unindexedMatches."
 )
 
 
@@ -675,7 +688,6 @@ async def _unindexed_matches(
                 _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
                 source_ids += unreached_source_ids(scopes)
         context = await get_entity_access_context(
-            None,
             graph_provider,
             org_id=org_id,
             user_id=user_id,
@@ -685,7 +697,7 @@ async def _unindexed_matches(
             filters=filter_groups,
         )
         return await asyncio.wait_for(
-            find_unindexed_matches(store, graph_provider, context, query),
+            find_unindexed_matches(store, graph_provider, context, query, by_part=True),
             timeout=ENTITY_SEARCH_DEADLINE_SECONDS + 2.0,
         )
     except Exception as exc:
@@ -698,8 +710,10 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
     """The results with an ``unindexedMatches`` field: the records found by name
     only, apart from the passages and without a record the passages already cite.
     A search that found no indexed content (404, or an empty 200) answers a 200 success instead, as a search
-    with matches outside its dates does."""
-    if results.get("status_code") not in (200, 404):
+    with matches outside its dates does. So does one whose matches storage could not read: names are not read from
+    storage, and the answer says it is incomplete."""
+    outage = is_storage_outage(results)
+    if results.get("status_code") not in (200, 404) and not outage:
         return results
     _, shown_record_ids = shown_ids(results.get("searchResults") or [], results.get("virtual_to_record_map"))
     shown_record_ids |= {r.get("_key") for r in results.get("records") or [] if isinstance(r, dict)}
@@ -707,11 +721,15 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
     if not by_name:
         return results
     payload = {**results, "unindexedMatches": [m.payload() for m in by_name]}
-    if results.get("status_code") == 404 or (
+    if outage or results.get("status_code") == 404 or (
         results.get("status") == Status.EMPTY_RESPONSE.value and not results.get("searchResults")
     ):
-        n = len(by_name)
-        payload.update(status="success", status_code=200, message=_ONLY_BY_NAME_MESSAGE.format(n=n))
+        by_name_only = _ONLY_BY_NAME_MESSAGE.format(n=len(by_name))
+        # Content that could not be read may have matched, so "none matched" is said only of a search that read it all.
+        payload.update(status="success", status_code=200, message=(
+            _after_storage_notice(results, by_name_only) if lost_to_storage(results)
+            else f"No indexed content matched; {by_name_only}"
+        ))
     return payload
 
 
@@ -759,8 +777,10 @@ async def _named_passages(
         if found is None:
             found = answer
         elif not _answered(answer):
-            return {**found, "searchDegraded": True}
+            kept = {**found, **_partial_flags(found, answer), "searchDegraded": True}
+            return said_incomplete(kept) if lost_to_storage(answer) else kept
         else:
+            lost = lost_to_storage(found) or lost_to_storage(answer)
             found = {
                 **found, **_partial_flags(found, answer),
                 "searchResults": [*found["searchResults"], *(answer.get("searchResults") or [])],
@@ -769,6 +789,8 @@ async def _named_passages(
                     **(found.get("virtual_to_record_map") or {}), **(answer.get("virtual_to_record_map") or {}),
                 },
             }
+            if lost:
+                said_incomplete(found)
         got = {_virtual_id(hit) for hit in answer.get("searchResults") or []}
         still = [vid for vid in missing if vid not in got]
         if not _answered(answer) or len(still) == len(missing):
@@ -793,22 +815,26 @@ def _with_named_records(
 
     The content search ranks text, and a file's text seldom repeats its name. ``named`` is an answer of the same
     search, so its records passed the same access check, filters and limits. One text can belong to several records,
-    and the search cites one of them: only a record that has the typed name itself leads."""
+    and the search cites one of them: only a record that has the typed name itself, or as a part of its own, leads."""
     # ``cut_by``: the typed text the cut keeps first; empty after a rerank, whose order the cut follows.
     cut_by = typed if cut_by is None else cut_by
+    partial = _partial_flags(results, named)
+    lost = lost_to_storage(results) or lost_to_storage(named)
     if not _answered(named):
-        return {**_apply_result_limit(results, limit, cut_by), "searchDegraded": True}
+        out = {**_apply_result_limit(results, limit, cut_by), **partial, "searchDegraded": True}
+        return said_incomplete(out) if lost and _answered(out) else out
     best: dict[object, dict[str, Any]] = {}
     for hit in sorted(
         named.get("searchResults") or [], key=lambda h: (-(h.get("score") or 0), h.get("distanceFromMatch") or 0),
     ):
         metadata = hit.get("metadata") or {}
-        if is_named(metadata.get("recordName"), metadata.get("mimeType"), typed):
+        name = (metadata.get("recordName"), metadata.get("mimeType"))
+        if is_named(*name, typed) or is_in_name(*name, typed):
             best.setdefault(_virtual_id(hit), hit)
     leading = [best[vid] for vid in virtual_ids if vid in best][:limit]
-    partial = _partial_flags(results, named)
     if not leading:
-        return {**_apply_result_limit(results, limit, cut_by), **partial}
+        out = {**_apply_result_limit(results, limit, cut_by), **partial}
+        return said_incomplete(out) if lost and _answered(out) else out
     leading_ids = {_record_id(hit) for hit in leading}
     shown = {(_record_id(hit), hit.get("content")) for hit in leading}
     rest = [hit for hit in results.get("searchResults") or [] if (_record_id(hit), hit.get("content")) not in shown]
@@ -824,13 +850,14 @@ def _with_named_records(
     by_virtual_id = {
         vid: r for vid, r in (named.get("virtual_to_record_map") or {}).items() if (r or {}).get("_key") in leading_ids
     }
-    return {
+    out = {
         **(cut or {k: v for k, v in named.items() if k != "omittedPassages"}),
         **partial,
         "searchResults": [*leading, *(cut.get("searchResults") or [])],
         "records": [*records.values(), *(r for r in cut.get("records") or [] if r.get("_key") not in records)],
         "virtual_to_record_map": {**by_virtual_id, **(cut.get("virtual_to_record_map") or {})},
     }
+    return said_incomplete(out) if lost else out
 
 
 _logger = logging.getLogger(__name__)
@@ -873,7 +900,6 @@ def _announce_search_end(
 
 # Node's POST /search accepts semantic:read or semantic:write.
 @router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])
-@inject
 async def search(
     request: Request,
     body: SearchQuery,
@@ -930,7 +956,7 @@ async def search(
                     )
 
                 async def search_names() -> tuple[list[UnindexedMatch] | None, dict[str, Any] | None]:
-                    """The unindexed records found by name, and the passages of the indexed ones named as the query."""
+                    """The unindexed records found by name, and the passages of the indexed ones the query names."""
                     matches = await _unindexed_matches(request, graph_provider, filter_groups, body.query, logger)
                     if not isinstance(matches, NameMatches) or not matches.exact:
                         return matches, None
@@ -976,8 +1002,9 @@ async def search(
                 matches = named = None
                 # The reranker's order is the cut's: a passage holding the typed words is not kept ahead of its best.
                 cut_by = "" if reranked else body.query
-                if by_name_task is not None and results.get("status_code") not in (200, 404):
-                    # An error (a filter too broad, an outage) lists no titles: the lookup stops here.
+                if by_name_task is not None and not _answered(results) and not is_storage_outage(results):
+                    # An error (a filter too broad, an index that is down) lists no titles: the lookup stops here. Stored
+                    # text that could not be read is not one: a name is matched without it.
                     by_name_task.cancel()
                 elif by_name_task is not None:
                     left = seconds_left()
@@ -988,7 +1015,7 @@ async def search(
                     matches, named = by_name_task.result() if done else (None, _timed_out_response(deadline or 0.0))
                 if named is not None and not _answered(named) and not results.get("searchResults") and not matches:
                     # Records of this name may exist and could not be read: not the same as nothing found.
-                    results = named
+                    results = results if is_storage_outage(results) else named
                 elif named is not None:
                     exact = matches.exact if isinstance(matches, NameMatches) else ()
                     results = _with_named_records(results, named, exact, limit, body.query, cut_by)
@@ -1009,10 +1036,10 @@ async def search(
                 hide_record_source_paths(request, results)
                 for key in ("records", "virtual_to_record_map"):
                     if results.get(key):
-                        results[key] = api_records(results[key])
+                        results[key] = await shown_api_records(results[key])
                 outside_dates = results.get("outsideDates")
                 if isinstance(outside_dates, dict) and outside_dates.get("records"):
-                    results["outsideDates"] = {**outside_dates, "records": api_records(outside_dates["records"])}
+                    results["outsideDates"] = {**outside_dates, "records": await shown_api_records(outside_dates["records"])}
                 timer.mark("retrieval")
                 timer.emit(
                     logger, "search", detail=format_spans(stages),
@@ -1077,21 +1104,18 @@ _EMPTY_RETRIEVAL_STATUSES = {
 }
 
 
-# A passage that is one Markdown heading and nothing else, e.g. "# New Hire Guide".
-_HEADING_ONLY = re.compile(r"#{1,6}[ \t]+\S[^\n]*")
-
-
 def _is_heading_only(hit: dict[str, Any]) -> bool:
-    """A heading block of its document, or a passage that is one Markdown heading line."""
+    """A heading block of its document, or a passage that is one Markdown heading line.
+
+    Hit flattening gives every stored heading the heading sub-type (``hit_sub_type``),
+    whichever way its parser marked it.
+    """
     text = hit.get("content")
     if not isinstance(text, str) or "\n" in text.strip():
         return False
-    if hit.get("block_sub_type") == BlockSubType.HEADING.value:
-        return True
-    # "# configuration" in a code block is a comment, not a heading.
-    if hit.get("block_type") not in (None, BlockType.TEXT.value):
-        return False
-    return _HEADING_ONLY.fullmatch(text.strip()) is not None
+    # A hit with no block type is passage text: the Markdown arm reads it as a text block.
+    shape = {"sub_type": hit.get("block_sub_type"), "type": hit.get("block_type") or BlockType.TEXT.value}
+    return is_heading_block(shape, text)
 
 
 def _chunk_id(hit: dict[str, Any], md: dict[str, Any]) -> str:
@@ -1166,36 +1190,25 @@ def _block_text(block: Any) -> str | None:  # noqa: ANN401
     return data.strip() if isinstance(data, str) and data.strip() else None
 
 
-def _markdown_heading_level(text: str) -> int | None:
-    """The level of a one-line Markdown heading ("## Setup" is 2), else None."""
-    stripped = text.strip()
-    if _HEADING_ONLY.fullmatch(stripped) is None:
-        return None
-    return len(stripped) - len(stripped.lstrip("#"))
-
-
 def _section_opening(blocks: list[Any], index: int) -> list[str]:
     """The text after the heading at ``index``: the first text block under it or the
     first rows of a table, through any sub-headings. Nothing when no such text follows.
 
-    A heading block records no level, so a following heading is read as a sub-heading
-    only when both are Markdown headings and it is deeper ("## Setup" under "# Guide").
-    Any other heading may be a peer ("# Employees" after "# Contractors") and ends the
-    section: its text belongs to another one.
+    A following heading is read as a sub-heading only when both headings have a level and it is
+    deeper ("## Setup" under "# Guide"). The level is the block's ``heading_level`` when the
+    parser stored one, else its Markdown mark. Any other heading may be a peer ("# Employees"
+    after "# Contractors") and ends the section: its text belongs to another one.
     """
     texts: list[str] = []
     in_rows = False
-    level = _markdown_heading_level(_block_text(blocks[index]) or "") if index < len(blocks) else None
+    level = heading_level(blocks[index], _block_text(blocks[index]) or "") if index < len(blocks) else None
     for block in blocks[index + 1 : index + 1 + _HEADING_FOLLOW_BLOCKS]:
         text = _block_text(block)
         is_row = isinstance(block, dict) and block.get("type") == BlockType.TABLE_ROW.value
         if text is None or (in_rows and not is_row):
             break
-        is_heading = not is_row and (
-            block.get("sub_type") == BlockSubType.HEADING.value or _markdown_heading_level(text) is not None
-        )
-        if is_heading:
-            deeper = _markdown_heading_level(text)
+        if not is_row and is_heading_block(block, text):
+            deeper = heading_level(block, text)
             if level is None or deeper is None or deeper <= level:
                 break
             level = deeper
@@ -1324,7 +1337,6 @@ def _has_filters(filters: dict[str, Any] | None) -> bool:
 
 
 @router.post("/retrieve", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
-@inject
 async def retrieve(
     request: Request,
     body: RetrieveQuery,
@@ -1381,6 +1393,10 @@ async def retrieve(
                 # With a cap, nothing is cut here: _retrieve_chunks caps each record
                 # over every candidate, then the page is cut to `limit`. Cutting first
                 # lets one expanded section fill the window and leaves the page short.
+                # The reader's own answer first, as /search does: the limit then narrows it.
+                await hide_record_parents_from_reader(
+                    graph_provider, ctx.org_id if (ctx := peek()) is not None else None, user.get("userId"), results,
+                )
                 await hide_record_parents_outside_connection(
                     request, graph_provider, user.get("orgId"), user.get("userId"), results,
                 )
@@ -1411,7 +1427,7 @@ async def retrieve(
                             results.get("status") == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value
                             and _has_filters(body.filters)
                         ):
-                            message = FILTERS_MATCH_NOTHING_MESSAGE
+                            message = _after_storage_notice(results, FILTERS_MATCH_NOTHING_MESSAGE)
                         _announce_search_end(user, "retrieve", started)
                         return JSONResponse(status_code=200, content={
                             "chunks": [],
@@ -1426,10 +1442,13 @@ async def retrieve(
                     )
                 chunks = _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit]
                 _announce_search_end(user, "retrieve", started, count=len(chunks))
-                return JSONResponse(status_code=200, content={
-                    "chunks": chunks,
-                    "incomplete": _incomplete(results),
-                })
+                content: dict[str, Any] = {"chunks": chunks, "incomplete": _incomplete(results)}
+                if isinstance(notice := results.get("searchIncomplete"), str):
+                    # Why the chunks may be incomplete (a source that could not be read), said, not only flagged.
+                    content["message"] = (
+                        notice if notice == STORAGE_INCOMPLETE_MESSAGE else _after_storage_notice(results, notice)
+                    )
+                return JSONResponse(status_code=200, content=content)
     except (HTTPException, asyncio.CancelledError) as e:
         _announce_search_end(user, "retrieve", started, exc=e)
         raise
