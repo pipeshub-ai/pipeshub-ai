@@ -2730,6 +2730,9 @@ async def download_file(
         await refuse_hidden_demo_record(
             graph_provider, request.app.container.config_service(), org_id, user_id, connector_id
         )
+        if not is_scoped:
+            # The app's limit may have been narrowed since the link was minted.
+            await refuse_outside_connection(request, graph_provider, record_org, user_id, record_id)
         # Get connector instance to check scope and existence
         connector_instance = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
         connector_type = connector_instance.get("type", None) if connector_instance else None
