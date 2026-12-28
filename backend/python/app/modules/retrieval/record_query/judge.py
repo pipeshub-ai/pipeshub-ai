@@ -236,10 +236,12 @@ async def judge(
     a missing model, a timeout or an error is an outcome that did not run."""
     candidates = _budget(conditions, candidates[:MAX_JUDGED])
     started = time.monotonic()
+    gave_up = False
 
     async def ask() -> BaseMessage | None:
         model = await llm()
-        if model is None:
+        # The wait ended during the lookup: nothing was sent yet, so nothing is billed, and nothing is sent now.
+        if model is None or gave_up:
             return None
         # The tool's result names only the candidates the judge keeps, so the label learns every one it read here.
         note_shown(records=[c.record_id for c in candidates])
@@ -262,7 +264,8 @@ async def judge(
         if not task.cancelled() and task.exception() is None and task.result() is not None:
             report_usage(task.result())
 
-    # The deadline stops the wait, never the call: a cancelled call reports no usage, though the provider bills it.
+    # The deadline stops the wait, never a call already sent: a cancelled call reports no usage, though the provider
+    # bills it. A reply after the turn ended is not counted in the turn's totals, which are read at its end.
     task = spawn_in_request(ask(), name="record_query_judge")
     # Added before the wait's own callback, so a reply is reported once, before the wait resumes, whoever stops waiting.
     task.add_done_callback(call_ended)
@@ -279,6 +282,7 @@ async def judge(
             outcome = JudgeOutcome(ran=True, verdicts=verdicts, malformed=malformed)
     finally:
         if not task.done():  # past the deadline, or the caller was cancelled: kept until it ends
+            gave_up = True
             _LATE_CALLS.add(task)
     ms = int((time.monotonic() - started) * 1000)
     if outcome.ran:

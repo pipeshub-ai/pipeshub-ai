@@ -226,6 +226,32 @@ async def test_a_reply_that_lands_as_the_caller_is_cancelled_is_still_reported_o
     assert len(usage) == 1 and not judge._LATE_CALLS
 
 
+@pytest.mark.parametrize("cancelled", [False, True], ids=["deadline", "caller_cancelled"])
+async def test_no_call_is_sent_when_the_wait_ends_during_the_model_lookup(cancelled: bool) -> None:
+    looking, release = asyncio.Event(), asyncio.Event()
+    model = _Model(_reply())
+
+    async def llm() -> _Model:
+        looking.set()
+        await release.wait()
+        return model
+
+    usage: list[Any] = []
+    caller = asyncio.ensure_future(judge.judge(
+        llm, CONDITIONS, _cands(1), deadline_seconds=30 if cancelled else 0.05, on_llm_usage=usage.append,
+    ))
+    await looking.wait()
+    if cancelled:
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+    else:
+        assert (await caller).error == "TimeoutError"
+    release.set()  # the lookup finishes after the judge gave up
+    assert await until(lambda: not judge._LATE_CALLS)
+    assert not model.calls and not usage
+
+
 async def test_the_call_is_labelled_as_the_judge_under_the_identity_the_turn_bound() -> None:
     model = _Model(_reply())
     usage: list[Any] = []
