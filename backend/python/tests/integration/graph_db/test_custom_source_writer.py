@@ -216,6 +216,15 @@ def doc(
     )
 
 
+def announced(s: Source) -> list[tuple[str, str]]:
+    """The new content the broker was given to index, in order."""
+    return [
+        (message["eventType"], message["payload"]["recordId"])
+        for call in s.processor.messaging_producer.send_messages.await_args_list if call.args[0] == "record-events"
+        for _key, message in call.args[1] if message["eventType"] in ("newRecord", "updateRecord")
+    ]
+
+
 def answers(outcomes: list) -> list[tuple]:
     return [(o.content, o.access, o.result, o.error.code if o.error else None) for o in outcomes]
 
@@ -255,8 +264,7 @@ async def test_one_container_and_one_item_are_stored_and_read_by_the_one_person_
     assert (record["connectorName"], record["externalRecordId"], record["recordName"]) == \
         ("CUSTOM SOURCE", "doc", "doc")
     assert record["storageDocumentId"] in s.content.stored
-    events = [c.args[1] for c in s.processor.messaging_producer.send_message.await_args_list]
-    assert [(e["eventType"], e["payload"]["recordId"]) for e in events] == [("newRecord", s.id("item", "doc"))]
+    assert announced(s) == [("newRecord", s.id("item", "doc"))]
 
 
 # -- a request ---------------------------------------------------------------------------------------------------
@@ -319,7 +327,7 @@ async def test_the_same_request_again_is_unchanged_and_leaves_the_source_alone(s
     after = await s.provider.get_document(s.conn, C.APPS.value)
     assert after["ingestSeq"] == before["ingestSeq"]
     assert (len(s.content.stored), len(s.dropped)) == (stored, dropped)
-    assert s.processor.messaging_producer.send_message.await_count == 1
+    assert len(announced(s)) == 1
 
 
 async def test_totals_follow_what_is_live(s: Source) -> None:
@@ -858,7 +866,7 @@ async def test_a_title_change_does_not_index_again(s: Source) -> None:
     )
     await s.writer.apply(s.ctx, [Change("item", "doc", version=2, content=Content(title="renamed"))])
     assert (await s.record("doc"))["indexingStatus"] == "COMPLETED"
-    assert s.processor.messaging_producer.send_message.await_count == 1
+    assert len(announced(s)) == 1
 
 
 # -- licence -----------------------------------------------------------------------------------------------------
@@ -1349,7 +1357,7 @@ async def test_a_cancel_right_after_a_commit_still_publishes_its_events(
     with pytest.raises(asyncio.CancelledError):
         await task
     # The group that committed is published before the cancel is passed on; no later one is started.
-    assert s.processor.messaging_producer.send_message.await_count == 25
+    assert len(announced(s)) == 25
     assert (await s.record("doc"))["indexingStatus"] == "QUEUED"
     assert await s.row("item", "d29") is None
 
@@ -1383,7 +1391,7 @@ async def test_a_cache_that_cannot_be_dropped_does_not_turn_a_commit_into_a_fail
     s.writer._drop = broken
     push = doc("doc", "ann", version=2, text="new")
     assert [a[3] for a in answers(await s.writer.apply(s.ctx, [push]))] == [None]
-    assert s.processor.messaging_producer.send_message.await_count == 2
+    assert len(announced(s)) == 2
     assert await s.who("doc") == {"ann"}
 
 

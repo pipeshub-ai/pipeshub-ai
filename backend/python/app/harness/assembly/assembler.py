@@ -311,6 +311,7 @@ if TYPE_CHECKING:
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
         AfterRunStep,
+        ModelCall,
         NoteResolver,
         PreRunStep,
         RunEnding,
@@ -940,6 +941,7 @@ class PipesHubRuntimeAssembler:
                 post_run=() if command else built.post_run,
                 after_run=() if command else built.after_run,
                 pre_run_gate=None if command else ClarificationGate(),
+                request_observer=packet.observe if packet is not None else None,
                 shaper=_viewed(
                     with_packet_shaper(
                         MemoryContextShaper(built.shaper, notes, log=log) if (notes := memory_notes(memory, log)) else built.shaper,
@@ -2023,15 +2025,16 @@ class _RunPacket:
     ranker: SearchRanker | None = None
     # References of the packet notes the model was sent: ``recall_memories`` does not serve them again.
     given: set[str] = dataclasses.field(default_factory=set[str])
-    # The messages of the run's current request (the shaper replaces them per request): ``recall_memories`` does not
-    # serve a passage whose words they hold.
-    # shortcut: stays empty with the context compiler on (no host seam sees the compiled request), so recall leaves out
-    # no echo there; give the compiler a request observer if recall echoes are seen with it on.
-    # shortcut: a resumed attempt has shaped no request yet, so a recall it dispatches before its first request leaves
-    # out no echo (one repeated passage, no loss); a kernel request observer fills it once that seam exists.
+    # The messages of the run's current request (``observe`` replaces them per request sent, with the context compiler
+    # on or off): ``recall_memories`` does not serve a passage whose words they hold.
+    # shortcut: an attempt resumed between a journaled response and its tool call has sent no request, so a recall it
+    # dispatches then leaves out no echo (one repeated passage, no loss); journal what the request held if that matters.
     held: list[Message] = dataclasses.field(default_factory=list["Message"])
     # What ``recall_memories`` searches: ``search``, or both speakers where Node's gate serves answers.
     tool_search: IndexPacketSearch | None = None
+
+    def observe(self, call: ModelCall) -> None:
+        self.held[:] = call.messages
 
 
 def run_packet(
@@ -2124,7 +2127,7 @@ def with_packet_shaper(shaper: Any, packet: _RunPacket | None, log: HarnessLog) 
     if packet is None:
         return shaper
     resolver = GivenPassages(MemoryPacketResolver(packet.host, zone=packet.zone), packet.given)
-    return PacketContextShaper(shaper, resolver, log=log, held=packet.held)
+    return PacketContextShaper(shaper, resolver, log=log)
 
 
 def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: HarnessLog) -> NoteResolver | None:

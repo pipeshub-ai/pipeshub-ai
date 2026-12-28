@@ -28,7 +28,10 @@ from app.services.graph_db.ingest_rows import (
     RowKey,
     SessionRow,
 )
-from app.services.graph_db.postgres.ingest_rows import PostgresIngestRows
+from app.services.graph_db.postgres.ingest_rows import (
+    PostgresIngestRows,
+    erase_org_page,
+)
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.services.graph_db.push_rows import WaitingRow, push_rows_for
 from app.services.vector_db.pgvector.record_index import PgRecordIndexWriter
@@ -42,33 +45,36 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
 
 TABLES = ("ingest_ledger", "ingest_details", "ingest_sessions", "ingest_uploads", "ingest_waiting")
+TABLES_IN_EMPTYING_ORDER = ("ingest_waiting", "ingest_uploads", "ingest_sessions", "ingest_details", "ingest_ledger")
 REPO = Path(__file__).resolve().parents[6]
 
 
 class PgHarness(contract.Harness):
     async def rows_examined(self, org: str, call: Callable[[], Awaitable[object]]) -> int:
-        """The rows the statements of ``call`` read from the custom source tables, by running each again under EXPLAIN ANALYZE."""
-        sent: list[tuple[str, tuple]] = []
+        """The rows the statements of ``call`` read from the custom source tables. Each is first run under EXPLAIN ANALYZE where
+        it is about to run, in a savepoint that is rolled back, so that a write or a lock is measured too."""
+        total, sent = 0, 0
         real = uow.Tx._run
 
         async def spy(tx: Any, op: str, sql: str, *args: Any, internal: bool = False) -> Any:  # noqa: ANN401
+            nonlocal total, sent
             if "pipeshub:ingest." in sql:
-                sent.append((sql, args))
+                await tx._con.execute("SAVEPOINT examined")  # the unit began its transaction itself: asyncpg cannot nest in it
+                try:
+                    # A table this small may be read whole once it has statistics, whatever its indexes. Ask which index serves.
+                    await tx._con.execute("SET LOCAL enable_seqscan = off")
+                    plan = await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
+                finally:
+                    await tx._con.execute("ROLLBACK TO SAVEPOINT examined")
+                    await tx._con.execute("RELEASE SAVEPOINT examined")
+                total += _scanned(json.loads(plan)[0]["Plan"])
+                sent += 1
             return await real(tx, op, sql, *args, internal=internal)
 
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(uow.Tx, "_run", spy)
             await call()
         assert sent, "the call sent no statement of the store"
-        total = 0
-        for sql, args in sent:
-            async def explain(tx: Any, sql: str = sql, args: tuple = args) -> str:  # noqa: ANN401
-                # A table this small may be read whole once it has statistics, whatever its indexes. Ask which index serves.
-                await tx._con.execute("SET LOCAL enable_seqscan = off")
-                return await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
-
-            plan = await self.provider._q(explain, None)
-            total += _scanned(json.loads(plan)[0]["Plan"])
         return total
 
 
@@ -451,3 +457,280 @@ async def test_every_table_with_an_org_id_has_an_erase_path(admin: asyncpg.Conne
                      if r["schema"] not in document_schemas and (r["schema"], r["name"]) not in known)
     assert not unknown, f"no erase path removes an org's rows of {unknown}"
     assert set(TABLES) == {r["name"] for r in found if r["schema"] == "ingest"}
+
+
+# when the statistics were last taken, against the rows the statements run on
+_STATISTICS = ("of another org only", "of a little of the org", "of everything")
+
+
+@pytest.mark.parametrize("statistics", _STATISTICS)
+async def test_a_few_rows_are_found_without_reading_the_org_whatever_the_statistics_say(
+    harness: PgHarness, pg_db: KernelDB, admin: asyncpg.Connection, statistics: str,
+) -> None:
+    """A planner that takes an org, or a source of it, for almost nothing finds every index that starts with the org alike, and
+    "read them all and sort" cheap. What a statement reads may not depend on that."""
+    h, store = harness, harness.store
+    elsewhere = await h.source(h.other_org)
+    await put(h, elsewhere, *[key() for _ in range(3000)], org=h.other_org)
+    analyzed = [f"ingest.{table}" for table in TABLES]
+    for table in analyzed:
+        await admin.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
+
+    async def analyze() -> None:
+        await admin.execute(f"ANALYZE {', '.join(analyzed)}")
+
+    try:
+        if statistics == "of a little of the org":
+            await _seed(h, h.org, await h.source(), [key()])
+        if statistics != "of everything":
+            await analyze()
+        source, other = await h.source(), await h.source()
+        box, keys = key("container", "wide"), [key() for _ in range(300)]
+        # the other source is as large, and its keys sort first in every table: what a walk in key order would have to pass
+        first = [dataclasses.replace(key(), id=f"0{i:05d}") for i in range(300)]
+        await _seed(h, h.org, other, first, keys_in_order=True)
+        await put(h, source, box)
+        await _seed(h, h.org, source, keys, container="wide")
+        if statistics == "of everything":
+            await analyze()
+        ids = [k.id for k in keys[::30]]
+        examined = {}
+
+        async def measure(name: str, run: Callable[[], Awaitable[object]]) -> None:
+            examined[name] = await h.rows_examined(h.org, run)
+
+        with h.scope(h.org):
+            tx = await h.begin()
+            await measure("children", lambda: store.children(tx, h.org, source, [box.id], None, 10))
+            await measure("by id", lambda: store.read_rows(tx, h.org, source, ids))
+            await measure("locked", lambda: store.lock_rows(tx, h.org, source, keys[::30]))
+            await measure("one kind", lambda: store.page(h.org, source, "item", None, 10))
+            await measure("deleted by id", lambda: store.delete_rows(tx, h.org, source, ids))
+            await h.rollback(tx)
+            # a source is emptied table by table, and so is an org: each table's page of each, then the rest of the table
+            for table in TABLES_IN_EMPTYING_ORDER:
+                await measure(f"a page of the org's {table}",
+                              lambda: pg_db.run(lambda t: erase_org_page(t, h.org, 10), write=True))
+                await measure(f"a page of the source's {table}", lambda: store.delete_source_page(h.org, source, 10))
+                if table != TABLES_IN_EMPTYING_ORDER[-1]:
+                    # the org's pages take the first keys, which are the other source's: then the whole of this table goes
+                    for connector in (source, other):
+                        await admin.execute(f"DELETE FROM ingest.{table} WHERE org_id = $1 AND connector_id = $2", h.org, connector)
+        # what each may read: a few rows for each it returns, never the hundreds the org has
+        assert {name: n for name, n in examined.items() if not 0 < n < 100} == {}, examined
+    finally:
+        for table in analyzed:
+            await admin.execute(f"ALTER TABLE {table} RESET (autovacuum_enabled)")
+
+
+_SORTING = "SELECT current_setting('enable_sort')"
+
+
+@pytest.mark.parametrize("before", ["on", "off"])
+async def test_the_erase_page_leaves_sorting_as_it_was_for_the_rest_of_the_transaction(
+    harness: PgHarness, pg_db: KernelDB, before: str,
+) -> None:
+    """It switches sorting off for its own statements, in a transaction of its caller."""
+    h = harness
+    await put(h, await h.source(), key())
+
+    async def erased(t: uow.Tx) -> str:
+        await t.execute(f"SET LOCAL enable_sort = {before}")
+        assert await erase_org_page(t, h.org, 10) == 1
+        return await t.fetchval(_SORTING)
+
+    with h.scope(h.org):
+        assert await pg_db.run(erased, write=True) == before
+
+
+@pytest.mark.parametrize("ending", ["the statement fails", "the call is cancelled"])
+async def test_an_erase_page_that_does_not_finish_takes_its_setting_with_it(
+    harness: PgHarness, pg_db: KernelDB, ending: str,
+) -> None:
+    """The setting is the transaction's own, and the transaction ends: no later unit of the pool sees it."""
+    h = harness
+    await put(h, await h.source(), key())
+    holder, watcher = [await asyncpg.connect(os.environ["PG_ADMIN_URL"]) for _ in range(2)]
+    try:
+        with h.scope(h.org):
+            async with holder.transaction():
+                await holder.execute("LOCK TABLE ingest.ingest_waiting IN ACCESS EXCLUSIVE MODE")
+                erase = asyncio.create_task(pg_db.run(lambda t: erase_org_page(t, h.org, 10), write=True))
+                waiting = None
+                for _ in range(500):
+                    waiting = await watcher.fetchval("""SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                        AND datname = current_database() AND query LIKE '%pipeshub:ingest.delete_ingest_waiting%'
+                        AND pid <> pg_backend_pid()""")
+                    if waiting:
+                        break
+                    await asyncio.sleep(0.01)
+                assert waiting, "the erase page never came to the held table"
+                if ending == "the call is cancelled":
+                    erase.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await erase
+                else:
+                    await watcher.execute("SELECT pg_cancel_backend($1)", waiting)
+                    with pytest.raises(Exception, match="cancel"):
+                        await erase
+            # more units at once than one connection can serve
+            seen = await asyncio.gather(*[pg_db.run(lambda t: t.fetchval(_SORTING), write=True) for _ in range(12)])
+        assert set(seen) == {"on"}
+    finally:
+        await holder.close()
+        await watcher.close()
+
+
+@pytest.mark.parametrize("before", ["on", "off"])
+async def test_each_children_lookup_has_sorting_off_and_the_transaction_gets_it_back(harness: PgHarness, before: str) -> None:
+    """A page of children, and ``count_below`` and ``depth_below`` with one lookup for each level, in the caller's transaction."""
+    h, store = harness, harness.store
+    source = await h.source()
+    box = key("container", "wide")
+    await put(h, source, box)
+    await _seed(h, h.org, source, [key("container", "sub")], container="wide")
+    await _seed(h, h.org, source, [key()], container="sub")
+    seen, real = [], uow.Tx._run
+
+    async def spy(tx: Any, op: str, sql: str, *args: Any, internal: bool = False) -> Any:  # noqa: ANN401
+        if "pipeshub:ingest.child_ids" in sql:
+            seen.append(await tx._con.fetchval(_SORTING))
+        return await real(tx, op, sql, *args, internal=internal)
+
+    with h.scope(h.org), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(uow.Tx, "_run", spy)
+        tx = await h.begin()
+        await h.provider._q(lambda t: t.execute(f"SET LOCAL enable_sort = {before}"), tx)
+
+        async def sorting() -> str:
+            return await h.provider._q(lambda t: t.fetchval(_SORTING), tx)
+
+        assert len((await store.children(tx, h.org, source, [box.id], None, 10)).rows) == 1
+        assert await sorting() == before
+        assert await store.count_below(tx, h.org, source, [box.id], 100) == 2
+        assert await sorting() == before
+        assert await store.depth_below(tx, h.org, source, [box.id], 100) == 2
+        assert await sorting() == before
+        assert len(seen) > 4 and set(seen) == {"off"}
+        await h.rollback(tx)
+
+
+# --- removing a source and erasing an org ------------------------------------------------------------------------------
+
+_KEYS = {"ingest_ledger": "id", "ingest_details": "id", "ingest_sessions": "session_id", "ingest_uploads": "upload_id",
+         "ingest_waiting": "entry_id || ' ' || address"}
+
+
+async def _rows(admin: asyncpg.Connection, orgs: list[str]) -> set[tuple[str, str, str, str]]:
+    """Every row of these orgs as (table, org, source, key)."""
+    found: set[tuple[str, str, str, str]] = set()
+    for table, column in _KEYS.items():
+        found |= {(table, r["org_id"], r["connector_id"], r["k"]) for r in await admin.fetch(
+            f"SELECT org_id, connector_id, {column} AS k FROM ingest.{table} WHERE org_id = ANY($1::text[])", orgs)}
+    return found
+
+
+async def _seed(h: PgHarness, org: str, source: str, keys: list[RowKey], *, keys_in_order: bool = False, **fields: object) -> None:
+    """A row in every table for each of ``keys`` (two that wait). ``keys_in_order``: the upload ids are the rows' ids, so that
+    they sort as those do."""
+    await put(h, source, *keys, org=org, **fields)
+
+    async def beside(tx: str) -> None:
+        await h.store.save_details(tx, org, [DetailsRow(org, source, k.id, facts={}) for k in keys])
+        uploads = [dataclasses.replace(upload(h, source, k.id), org_id=org) for k in keys]
+        if keys_in_order:
+            uploads = [dataclasses.replace(u, upload_id=u.owner_id) for u in uploads]
+        await h.store.add_uploads(tx, org, uploads)
+        for k in keys:
+            await h.store.save_session(tx, org, SessionRow(org, source, f"{source}-{k.id}", "s", "expired", 1, NOW))
+        await push_rows_for(h.provider).save_waiting(
+            tx, org, [WaitingRow(org, source, k.id, "item", f"{n}@example.com") for k in keys for n in ("a", "b")])
+
+    await contract.in_tx(h, org, beside)
+
+
+async def test_removing_a_source_and_erasing_an_org_take_exactly_their_own_rows(
+    harness: PgHarness, pg_db: KernelDB, admin: asyncpg.Connection,
+) -> None:
+    """Two orgs with the same ids and external ids, two sources each with the same external ids; rows are pushed between two
+    pages, and a page fails half way and is run again."""
+    h = harness
+    mine = [key() for _ in range(7)]
+    # the same external ids in the second source, under its own ids, as the service derives them
+    theirs = [dataclasses.replace(k, id=key().id) for k in mine]
+    sources = {}
+    for org in (h.org, h.other_org):
+        sources[org] = await h.source(org), await h.source(org)
+        await _seed(h, org, sources[org][0], mine)
+        await _seed(h, org, sources[org][1], theirs)
+    orgs = [h.org, h.other_org]
+    gone, kept = sources[h.org]
+    before = await _rows(admin, orgs)
+    target = {r for r in before if r[1:3] == (h.org, gone)}
+    assert {r[0] for r in target} == set(TABLES)
+
+    async def page(limit: int = 3) -> int:
+        with h.scope(h.org):
+            return await h.store.delete_source_page(h.org, gone, limit)
+
+    assert await page() == 3
+    late = [key(), key()]
+    await _seed(h, h.org, gone, late)
+    other_late = [key()]
+    await _seed(h, h.org, kept, other_late)
+    now = await _rows(admin, orgs)
+    target |= {r for r in now - before if r[2] == gone}
+    stay = now - target
+
+    # the job dies inside a page, after its first statement: nothing of that page is gone, and the next run finishes
+    real, calls = uow.Tx._run, 0
+
+    async def dies(tx: Any, op: str, sql: str, *args: Any, internal: bool = False) -> Any:  # noqa: ANN401
+        nonlocal calls
+        if "pipeshub:ingest.delete_source_" in sql:
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("the job is killed")
+        return await real(tx, op, sql, *args, internal=internal)
+
+    left = await _rows(admin, orgs)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(uow.Tx, "_run", dies)
+        with pytest.raises(RuntimeError, match="killed"):
+            await page(1000)
+    assert calls == 2
+    assert await _rows(admin, orgs) == left
+
+    pages = 0
+    while removed := await page():
+        assert removed <= 3
+        pages += 1
+        assert stay <= await _rows(admin, orgs)
+    assert pages > 1
+    assert await _rows(admin, orgs) == stay
+
+    with h.scope(h.org):
+        while await pg_db.run(lambda t: erase_org_page(t, h.org, 3), write=True):
+            pass
+    assert await _rows(admin, orgs) == {r for r in stay if r[1] == h.other_org}
+
+
+async def test_the_pages_of_one_kind_are_that_kind_in_id_order_with_no_gap_or_repeat(harness: PgHarness) -> None:
+    h = harness
+    source, other = await h.source(), await h.source()
+    kinds = ("item", "container", "group")
+    # the kinds' ids are interleaved, and another source holds ids among them
+    keys = [dataclasses.replace(key(kinds[i % 3]), id=f"{source}-{i:04d}") for i in range(90)]
+    await put(h, source, *keys)
+    await put(h, other, *[dataclasses.replace(key(kinds[i % 3]), id=f"{source}-{i:04d}x") for i in range(90)])
+    with h.scope(h.org):
+        for kind in kinds:
+            for limit in (1, 7, 30, 31):
+                seen, after = [], None
+                while True:
+                    found = await h.store.page(h.org, source, kind, after, limit)
+                    assert len(found.rows) <= limit
+                    seen += [r.id for r in found.rows]
+                    if (after := found.next) is None:
+                        break
+                assert seen == sorted(k.id for k in keys if k.entity == kind), (kind, limit)

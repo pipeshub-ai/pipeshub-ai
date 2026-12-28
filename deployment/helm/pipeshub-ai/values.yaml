@@ -1021,6 +1021,10 @@ agentHarness:
   # (HARNESS_ENGINE_IMAGE_REGISTRY, `{registry}/{image}`); empty uses
   # global.imageRegistry. Once set, the bare image names are not allowed.
   engineImageRegistry: ""
+  # The largest repository an agent may clone, in MB (HARNESS_REPO_MAX_MB, at most
+  # 4096); empty uses the app's default, 1024. A copy sits in the DinD sidecar's
+  # memory while its sandbox lives.
+  repositoryMaxMb: ""
   # Before an external write (a Slack post, an email, any MCP tool) in a
   # conversation that read private content, the agent asks the user (UX1).
   # false: approvals decide by tool class alone.

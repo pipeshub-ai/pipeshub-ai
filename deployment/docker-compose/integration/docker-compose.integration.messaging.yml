@@ -85,7 +85,7 @@ services:
       interval: 3s
       timeout: 10s
       retries: 40
-      start_period: 600s
+      start_period: 240s
     deploy:
       resources:
         limits:

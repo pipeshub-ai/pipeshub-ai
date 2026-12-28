@@ -429,6 +429,16 @@ describe('License page: buying', () => {
     expect((screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('says that the server has no web address when the form opens, and sends no code', async () => {
+    api.plans.mockRejectedValue(refusal('no_address'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Set FRONTEND_PUBLIC_URL/);
+    type('Number of users', '10');
+    type('Email for the receipt and the key', 'buyer@example.com');
+    expect((screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('frees the payment button when Back brings the page out of the browser cache', async () => {
     const assign = vi.fn();
     api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });

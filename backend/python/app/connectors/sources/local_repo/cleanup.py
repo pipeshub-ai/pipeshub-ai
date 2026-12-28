@@ -23,7 +23,7 @@ async def remove_mirror(config_service: Any, logger: Logger, org_id: str, owner_
     try:
         repos = [store.Repo(org_id, owner_id, key)] if key and owner_id else await asyncio.to_thread(store.find_by_connector, org_id, connector_id)
         for repo in repos:
-            await asyncio.to_thread(repo.destroy, connector_id)
+            await store.remove_under_registration_lock(repo, repo.destroy, connector_id, wait=store.EVENT_LOCK_WAIT_SECONDS)
         return True
     except (store.StoreError, OSError, ValueError) as exc:
         log_failure(logger, "local_repo.mirror_not_removed", exc, include_error_text=False, connector_id=connector_id)  # its files stay on the server

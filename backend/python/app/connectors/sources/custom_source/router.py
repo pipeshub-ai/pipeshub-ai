@@ -635,10 +635,16 @@ async def _records(graph_provider: object, ctx: IngestContext, ids: list[str]) -
         CollectionNames.RECORDS.value, "_key", ids,
         ["id", "orgId", "connectorId", "indexingStatus", "reason"], raise_on_error=True,
     )
-    return {
+    records = {
         d["id"]: d for d in found or []
         if d.get("orgId") == ctx.org_id and d.get("connectorId") == ctx.connector_id
     }
+    try:
+        await problems.shown_as(records, graph_provider)
+    except problems.ShownUnreadable as e:
+        logger.warning("custom_source.shown_state_unreadable connector_id=%s error_type=%s", ctx.connector_id, e)
+        raise _refuse("server_busy", retry_after=10) from None
+    return records
 
 
 @ingest_router.post("/status")
@@ -722,3 +728,6 @@ async def read_problems(request: Request) -> dict:
             )
         except problems.BadQuery as bad:
             raise _refuse("invalid_request", bad.message) from None
+        except problems.ShownUnreadable as e:
+            logger.warning("custom_source.shown_state_unreadable connector_id=%s error_type=%s", ctx.connector_id, e)
+            raise _refuse("server_busy", retry_after=10) from None
