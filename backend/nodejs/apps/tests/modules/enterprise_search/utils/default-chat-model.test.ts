@@ -307,12 +307,13 @@ describe('enterprise_search/utils/default-chat-model', () => {
       it(`answers the agent chat with the name as sent when ${when}`, async () => {
         const read = sinon.stub(configUtil, 'readStoredAiModelsConfig').rejects(new Error('kv down'))
         const handler = sinon.stub().resolves()
-        const body = { query: 'hi', modelKey: 'gone' }
+        const req = { body: { query: 'hi', modelKey: 'gone' } }
 
-        await recordAnsweringModel(store)(handler)({ body } as never, {} as never, () => undefined)
+        await recordAnsweringModel(store)(handler)(req as never, {} as never, () => undefined)
 
         sinon.assert.calledOnce(handler)
-        expect(body).to.deep.equal({ query: 'hi', modelKey: 'gone' })
+        expect(handler.firstCall.args[0]).to.equal(req)
+        expect(req.body).to.deep.equal({ query: 'hi', modelKey: 'gone' })
         expect(read.called).to.equal(store !== undefined)
       })
     }
