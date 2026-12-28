@@ -40,6 +40,8 @@ from app.config.constants.arangodb import (
 from app.connectors.sources.custom_source import graph_writes as gw
 from app.connectors.sources.custom_source.model import AccessWrite
 from app.core.org_context import for_org
+from app.harness.assembly.context import RunContext
+from app.harness.assembly.tool_environment import _turn_scope
 from app.models.entities import (
     ArtifactRecord,
     FileRecord,
@@ -60,6 +62,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.unit.harness.assembly.world import claim, pinned_spec
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -450,6 +453,32 @@ async def check_a_service_agents_attachments_come_from_its_sources(graph: IGraph
             await graph.delete_nodes_and_edges([upload, artifact], CollectionNames.RECORDS.value)
 
 
+async def check_a_durable_turn_of_a_service_agent_without_sources_reads_nothing(graph: IGraphDBProvider) -> None:
+    """The durable path's own scope, for an agent that has only tools: its creator's records are not sent or named."""
+    async with _custom_source_world(graph) as w:
+        s = w.source
+        plain = next(i for i, name in w.names.items() if name == "plain")
+        ann, cat = s.people["ann"][1], s.people["cat"][1]
+        run = RunContext.from_claim(claim(pinned_spec(tool_ids=[], strict_scope=False))).model_copy(
+            update={"org_id": s.org, "actor_id": cat},
+        )
+        filters, _ = await _turn_scope(
+            run, {"_key": "tools-only", "isServiceAccount": True, "knowledge": []}, {"userId": cat}, graph, logger,
+            SimpleNamespace(get_config=AsyncMock(return_value={"allowed": True})), knowledge_user_id=ann,
+        )
+        state = {
+            "org_id": s.org, "user_id": cat, "knowledge_user_id": ann, "graph_provider": graph,
+            "filters": filters, "service_agent": True, "config_service": SimpleNamespace(),
+        }
+        mine = s.id("item", "mine")
+
+        bundle = await resolve_attachments(state, [mine, plain])
+
+        assert sorted((f.ref, f.error_type) for f in bundle.failures) == sorted(
+            (ref, "RecordNotFoundError") for ref in (mine, plain))
+        assert await ids_by_turn_filters(state, graph, s.org, [mine, plain]) == set()
+
+
 @pytest.fixture(params=["neo4j", "arango"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[IGraphDBProvider]:
     try:
@@ -483,3 +512,7 @@ async def test_a_service_agent_names_no_record_outside_its_sources_by_address_or
 
 async def test_a_service_agents_attachments_come_from_its_sources(graph: IGraphDBProvider) -> None:
     await check_a_service_agents_attachments_come_from_its_sources(graph)
+
+
+async def test_a_durable_turn_of_a_service_agent_without_sources_reads_nothing(graph: IGraphDBProvider) -> None:
+    await check_a_durable_turn_of_a_service_agent_without_sources_reads_nothing(graph)

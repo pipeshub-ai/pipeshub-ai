@@ -96,7 +96,7 @@ async def test_an_unlicensed_bound_agent_keeps_its_team_connectors() -> None:
     agent = agent_doc(isServiceAccount=True, serviceAccountUserId="sa-user", knowledge=[TEAM, OPEN])
     searched, filters = await _turn(agent, UNLICENSED, strict=False)
     assert searched == ["team-c", "s3-c"]
-    assert "strictScope" not in filters
+    assert filters["strictScope"] is True
 
 
 async def _resolve_kwargs(agent: dict[str, Any], licence: object = LICENSED) -> dict[str, Any]:
@@ -146,8 +146,8 @@ PUSHED = {"connectorId": "pushed-c", "type": "Custom Source", "name": "CRM"}
 @pytest.mark.parametrize(("knowledge", "searched"),
                          [([TEAM, PUSHED], ["team-c"]), ([PUSHED], []), ([{**PUSHED, "type": "UNKNOWN"}], [])],
                          ids=["beside-another", "alone", "alone-typed-unknown"])
-async def test_an_unbound_agent_loses_a_custom_source_and_the_scope_turns_strict(knowledge, searched) -> None:
-    """Licensed or not: with the source gone, an empty scope must not mean everything the identity reads."""
+async def test_an_unbound_agent_loses_a_custom_source(knowledge, searched) -> None:
+    """Licensed or not, an entry the graph could not resolve included."""
     instances = [*INSTANCES, {"_key": "pushed-c", "scope": "team", "type": "Custom Source"}]
     with patch(f"{__name__}.INSTANCES", instances):
         found, filters = await _turn(agent_doc(isServiceAccount=True, knowledge=knowledge), strict=False)
@@ -156,7 +156,9 @@ async def test_an_unbound_agent_loses_a_custom_source_and_the_scope_turns_strict
 
 
 @pytest.mark.asyncio
-async def test_an_agent_that_has_nothing_to_do_with_custom_sources_keeps_its_scope_as_it_was() -> None:
+async def test_every_service_agent_turn_is_strict_and_an_ordinary_agents_keeps_its_pin() -> None:
     for knowledge in ([TEAM, PERSONAL], []):
         _, filters = await _turn(agent_doc(isServiceAccount=True, knowledge=knowledge), strict=False)
+        assert filters["strictScope"] is True
+        _, filters = await _turn(agent_doc(knowledge=knowledge), strict=False)
         assert "strictScope" not in filters
