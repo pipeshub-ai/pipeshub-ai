@@ -391,6 +391,15 @@ class TestTheHostsACustomStdioServerReaches:
             _validate_instance_config(self._payload(["api.internal.test:http"]), self._registry())
         assert refused.value.status_code == 400
 
+    def test_one_endpoint_is_not_both_https_and_http(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
+        monkeypatch.setenv("MCP_STDIO_ALLOWED_COMMANDS", "/opt/mcp/server")
+        for entries in (["api.x.test:8080", "http://API.x.test:8080"], ["http://api.x.test", "api.x.test:80"]):
+            with pytest.raises(HTTPException) as refused:
+                _validate_instance_config(self._payload(entries), self._registry())
+            assert refused.value.status_code == 400 and "both with and without http://" in str(refused.value.detail)
+        _validate_instance_config(self._payload(["api.x.test", "http://api.x.test", "api.x.test"]), self._registry())
+
     def test_no_other_server_lists_hosts(self) -> None:
         remote = self._payload(["api.internal.test"], transport=MCPTransport.SSE, command=None, url="https://x.test/sse")
         with pytest.raises(HTTPException) as refused:
