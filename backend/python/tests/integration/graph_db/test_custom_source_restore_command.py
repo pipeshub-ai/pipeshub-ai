@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import os
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -21,6 +22,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.registry.connector_registry import _org_app_edge
 from app.connectors.sources.custom_source import restore
+from app.connectors.sources.custom_source.model import UNSET
 from app.core.org_context import bound_org_id, for_org
 from app.edition_config import build_graph_data_store
 from tests.integration.graph_db.test_custom_source_graph_writes import (
@@ -59,9 +61,11 @@ class Organisation(Source):
             await self.push()
             await as_indexed(self, "doc", f"v-{self.conn}")
 
-    async def push(self) -> None:
+    async def push(self, *left_out: str) -> None:
+        """The entries, without the places named in ``left_out``."""
+        entries = [replace(e, **dict.fromkeys(left_out, UNSET)) for e in ENTRIES]
         with for_org(self.org, job="restore-test"):
-            outcomes = await self.writer.apply(self.ctx, list(ENTRIES))
+            outcomes = await self.writer.apply(self.ctx, entries)
             assert not [o.error for o in outcomes if o.error]
 
     async def found_by_ann(self) -> bool:
@@ -156,13 +160,16 @@ async def test_mark_closes_the_sources_of_every_organisation_as_the_service_woul
     assert (await r.a.app())["restoreId"] != (await r.b.app())["restoreId"]
 
 
-async def test_open_opens_only_the_source_and_organisation_it_names(r: Restored, capsys: pytest.CaptureFixture) -> None:
+@pytest.mark.parametrize("left_out", [(), ("parent",)], ids=["places-named", "no-parent-left-out"])
+async def test_open_opens_only_the_source_and_organisation_it_names(
+    r: Restored, capsys: pytest.CaptureFixture, left_out: tuple[str, ...],
+) -> None:
     assert await r.run("mark") == 0
     assert await r.run("open", "--org", r.a.org, "--source", r.a.conn) == 1, "nothing was sent again yet"
     for org in (r.a, r.b):
         with for_org(org.org, job="restore-test"):
             await org.set_source(ingestCredentials=[CLIENT])
-        await org.push()
+        await org.push(*left_out)
 
     capsys.readouterr()
     assert await r.run("open", "--org", r.a.org, "--source", r.b.conn) == 1, "another organisation's source"
@@ -172,6 +179,22 @@ async def test_open_opens_only_the_source_and_organisation_it_names(r: Restored,
     assert await r.run("open", "--org", r.a.org, "--source", r.a.conn) == 0
     assert await r.a.found_by_ann()
     assert not await r.b.found_by_ann()
+
+
+async def test_open_names_an_entry_whose_stored_place_was_left_out(r: Restored, capsys: pytest.CaptureFixture) -> None:
+    assert await r.run("mark") == 0
+    with for_org(r.a.org, job="restore-test"):
+        await r.a.set_source(ingestCredentials=[CLIENT])
+    await r.a.push("container")  # the item lies in a container; the container itself has no such place
+
+    capsys.readouterr()
+    assert await r.run("open", "--org", r.a.org, "--source", r.a.conn) == 1
+    said = capsys.readouterr().err
+    assert "1 entry has not been sent again" in said and "item 'doc'" in said and "container 'box'" not in said
+    assert not await r.a.found_by_ann()
+
+    await r.a.push()
+    assert await r.run("open", "--org", r.a.org, "--source", r.a.conn) == 0
 
 
 async def test_an_organisation_that_fails_is_named_and_stays_closed(

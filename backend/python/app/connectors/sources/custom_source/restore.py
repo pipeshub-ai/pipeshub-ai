@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 logger = create_logger("custom_source_restore")
 
 ROWS_PAGE = 1000
+_LISTED = 10  # how many of the entries still missing ``open`` names
 _JOB = "custom_source_restore"
 RESTORED_NOTE = "/migrations/custom_sources_restored_v1"  # read by the Node API: configPaths.customSourcesRestored
 
@@ -153,8 +154,11 @@ async def open_source(
         raise NotOpened("There is no source here waiting to be opened.")
     store = rows or ingest_rows_for(graph_provider)
     # shortcut: nothing closes the unconfirmed entries yet, so a source with any stays closed.
-    if await _has_unconfirmed(store, org_id, connector_id, source.get("restoreId")):
-        raise NotOpened("Some entries have not been sent again since the restore. Send them all, then try again.")
+    count, first = await _unconfirmed(store, org_id, connector_id, source.get("restoreId"))
+    if count:
+        raise NotOpened(
+            f"{count} {'entry has' if count == 1 else 'entries have'} not been sent again since the restore: {', '.join(first)}"
+            f"{', and more' if count > len(first) else ''}. Send them all, with their container and parent, then try again.")
     current = await edition_services.custom_source_edition().can_update_shared_access()
     await old_text.drain(processor.data_store_provider, org_id, connector_id)
     if not await processor.reopen_after_resync(
@@ -166,17 +170,23 @@ async def open_source(
             "now, or it changed meanwhile. It stays closed.")
 
 
-async def _has_unconfirmed(store: IngestRows, org_id: str, connector_id: str, restore_id: str | None) -> bool:
+async def _unconfirmed(
+    store: IngestRows, org_id: str, connector_id: str, restore_id: str | None,
+) -> tuple[int, list[str]]:
+    """How many entries were not sent again in full, and the first of them as "<kind> '<the source's own id>'"."""
+    count, first = 0, []
     for entity in get_args(Entity):
         after = None
         while True:
             page = await store.page(org_id, connector_id, entity, after, ROWS_PAGE)
-            if any(r.state in ("live", "undefined") and r.restore_id != restore_id for r in page.rows):
-                return True
+            missing = [r for r in page.rows if r.state in ("live", "undefined") and r.restore_id != restore_id]
+            count += len(missing)
+            # repr: the id is the client's text and goes to a terminal.
+            first += [f"{entity} {r.external_id!r}" for r in missing[:_LISTED - len(first)]]
             after = page.next
             if after is None:
                 break
-    return False
+    return count, first
 
 
 async def _main(argv: list[str]) -> int:

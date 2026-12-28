@@ -151,7 +151,7 @@ A request takes up to 100 entries, 10,000 grants and 8 MB, or 1 MB for `/items/a
 
 If the refusal is `source_paused`, an administrator paused the source. It then takes no removals either. What was sent before stays readable. Keep your changes and send them once it is resumed.
 
-After PipesHub is restored from a backup, a source is closed to its readers and its credential no longer works. An administrator creates a new credential, your program sends every entry again in full and repeats its deletions, and then the person who runs the server reopens the source.
+After PipesHub is restored from a backup, a source is closed to its readers and its credential no longer works. An administrator creates a new credential, your program sends every entry again in full and repeats its deletions, and then the person who runs the server reopens the source. When you send again after a restore, name `container` and `parent` in each item and `parent` in each folder, with `null` where there is none. Send every group and parent you name too, or stop naming it.
 
 ## For developers of this folder
 

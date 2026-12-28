@@ -578,8 +578,10 @@ def _confirmed(row: LedgerRow, change: Change, facts: Facts) -> LedgerRow:
     """After a restore from backup, only a complete entry confirms a row."""
     if facts.restore_id is None or not _is_complete(change):
         return row
-    named_parent = change.parent is not UNSET or change.entity == "group"
-    named_container = change.container is not UNSET or change.entity != "item"
+    # A stored place must be named again: the one from the backup may be old, and keeping it could give inherited readers the source has taken away.
+    container, parent = _place(row)
+    named_parent = change.parent is not UNSET or change.entity == "group" or parent is None
+    named_container = change.container is not UNSET or change.entity != "item" or container is None
     if not (named_parent and named_container):
         return row
     return replace(row, restore_id=facts.restore_id)

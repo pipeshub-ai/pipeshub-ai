@@ -2514,3 +2514,37 @@ def test_an_older_access_that_arrives_late_does_not_open_what_a_newer_one_closed
     decision = w.push(older)
     assert code(decision) == "stale_access_version", decision
     assert w.readers("container", "c3") == set()
+
+
+# -- what counts as sent again after a restore from backup --------------------------------------------------------------
+
+_HOLDS_PLACE = "stored place left out"
+
+
+@pytest.mark.parametrize(("stored", "again", "confirmed"), [
+    pytest.param(item("i", 1, container="c1", parent=None), {"parent": UNSET}, True, id="item-without-parent-left-out"),
+    pytest.param(item("i", 1, container=None, parent=None), {"container": UNSET}, True, id="item-without-container-left-out"),
+    pytest.param(item("i", 1, container=None, parent=None), {"container": UNSET, "parent": UNSET}, True, id="both-left-out"),
+    pytest.param(item("i", 1, container="c1", parent=None), {}, True, id="both-named"),
+    pytest.param(item("i", 1, container="c1", parent="p"), {"parent": UNSET}, False, id=f"item-{_HOLDS_PLACE}-parent"),
+    pytest.param(item("i", 1, container="c1", parent=None), {"container": UNSET}, False, id=f"item-{_HOLDS_PLACE}-container"),
+    pytest.param(item("i", 1, container="c1", parent="p"), {"parent": UNSET, "version": 2, "content": content("new", "b")}, False,
+                 id=f"changed-item-{_HOLDS_PLACE}-parent"),
+    pytest.param(box("f", 1), {"parent": UNSET}, True, id="folder-without-parent-left-out"),
+    pytest.param(box("f", 1, parent="c1"), {"parent": UNSET}, False, id=f"folder-{_HOLDS_PLACE}"),
+    pytest.param(team("g", 1, ANN), {}, True, id="group"),
+])
+def test_after_a_restore_a_left_out_place_counts_only_where_none_is_stored(
+    w: MemoryWriter, stored: Change, again: dict, confirmed: bool,
+) -> None:
+    saved(w.push(item("p", 1, container="c1", parent=None, access=access(1, "none", ANN))))
+    stored = stored if stored.access is not UNSET else replace(stored, access=access(1, "none", ANN))
+    saved(w.push(stored))
+    facts = w.facts
+    w.facts = lambda change: replace(facts(change), restore_id="r1")
+
+    decision = w.push(replace(stored, **again))
+
+    assert decision.error is None
+    assert (w.rows[(stored.entity, stored.external_id)].restore_id == "r1") is confirmed
+

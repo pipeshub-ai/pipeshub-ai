@@ -132,6 +132,13 @@ def test_a_container_change() -> None:
     assert change.content.body is UNSET and change.container is UNSET
 
 
+def test_a_folder_sent_with_a_container_is_refused() -> None:
+    """Only items take ``container``, so nobody can be asked to name it for a folder."""
+    got = refused({"id": "c1", "version": 1, "name": "Space", "container": None, "access": access()},
+                  "/containers", "containers")
+    assert (got.code, fields(got)) == ("invalid_entry", ["container"])
+
+
 def test_a_group_is_a_list_of_readers() -> None:
     change = one("/groups", {"id": "g", "name": "G", "version": 3, "members": ["A@x.io"]}, "groups")
     assert (change.entity, change.content.title, change.version) == ("group", "G", 3)

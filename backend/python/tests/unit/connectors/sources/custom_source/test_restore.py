@@ -72,8 +72,8 @@ class Rows:
 
     async def page(self, org_id, connector_id, entity, after, limit) -> Page:
         found = [
-            type("Row", (), {"state": state, "restore_id": restore_id})
-            for source, kind, state, restore_id in self.rows if (source, kind) == (connector_id, entity)
+            type("Row", (), {"state": state, "restore_id": restore_id, "external_id": f"{kind}-{n}"})
+            for n, (source, kind, state, restore_id) in enumerate(self.rows) if (source, kind) == (connector_id, entity)
         ]
         return Page(tuple(found), None)
 
@@ -120,6 +120,23 @@ async def test_a_source_with_an_entry_not_sent_again_stays_closed(state: str) ->
         await _open(graph, processor, "o1", "a", rows)
 
     assert (graph.apps["a"]["accessLimit"], graph.apps["a"]["resyncRequired"]) == ("NONE", True)
+
+
+@pytest.mark.parametrize(("missing", "more"), [(1, False), (2, False), (10, False), (23, True)])
+async def test_open_names_how_many_entries_are_missing_and_the_first_ten(missing: int, more: bool) -> None:
+    graph = Graph(_app("a"))
+    processor = await _mark(graph)
+    sent = ("a", "item", "live", graph.apps["a"]["restoreId"])
+    rows = Rows(sent, *[("a", "item" if n % 2 else "container", "live", None) for n in range(missing)])
+
+    with pytest.raises(restore.NotOpened) as refused:
+        await _open(graph, processor, "o1", "a", rows)
+
+    said = str(refused.value)
+    assert said.startswith("1 entry has not" if missing == 1 else f"{missing} entries have not been sent again")
+    assert len(re.findall(r"(?:item|container) '", said)) == min(missing, 10)
+    assert "item 'item-0'" not in said, "what was sent again is not named"
+    assert ("and more" in said) is more
 
 
 async def test_a_source_sent_again_in_full_opens() -> None:
