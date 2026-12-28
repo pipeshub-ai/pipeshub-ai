@@ -6,10 +6,12 @@ import type {
   JanitorBatchResult,
   JanitorTask,
 } from '../../../libs/services/janitor/types';
-import { failInterruptedRun, RUN_HEARTBEAT_MS } from '../utils/utils';
+import { failInterruptedRun } from '../utils/utils';
 
 const BATCH = 200;
-/** Sightings without a sign of life in between, a heartbeat apart, after which a run counts as dead. */
+/** Fits runs that beat once a minute, as those of the release before the 15 s heartbeat do: they run beside this one during an update. */
+const LOOK_MS = 60 * 1000;
+/** Sightings without a sign of life in between, `LOOK_MS` apart, after which a run counts as dead. */
 const SIGHTINGS = 3;
 // Also keeps the read to the recent part of the activity index.
 const LOOK_BACK_MS = 30 * 24 * 60 * 60 * 1000;
@@ -24,7 +26,7 @@ interface Sighting {
 /**
  * Marks as failed the chats that still say "in progress" though their run is gone: its process was killed, or the
  * database was away when the run's end was to be saved. Every live run, in any process and with or without a browser,
- * moves the chat's `lastActivityAt` once a minute (`keepRunAlive`), so a chat is taken only after it stayed silent over
+ * moves the chat's `lastActivityAt` every 15 s (`keepRunAlive`), so a chat is taken only after it stayed silent over
  * several ticks. One look is not enough: right after a database outage the live runs look silent too, until they beat.
  */
 export function createInterruptedChatsTask(
@@ -37,7 +39,7 @@ export function createInterruptedChatsTask(
   const name = 'interruptedChats';
   return {
     name,
-    intervalMs: RUN_HEARTBEAT_MS,
+    intervalMs: LOOK_MS,
     leased: true,
     defaultEnabled: true,
     // Telling the user their answer was cut off removes nothing, so it needs no trial run.
@@ -60,14 +62,14 @@ export function createInterruptedChatsTask(
       const seen: Record<string, Sighting> = {};
       const silent = await store.listIdleRuns(
         now - LOOK_BACK_MS,
-        now - 2 * RUN_HEARTBEAT_MS,
+        now - 2 * LOOK_MS,
         BATCH,
       );
       for (const chat of silent) {
         const last = before[chat.id];
         const same = last?.activity === chat.lastActivityAt ? last : undefined;
-        // Ticks closer together than a heartbeat say nothing new; the tenth is for a timer that fires a little early.
-        const counts = !same || now - same.at >= 0.9 * RUN_HEARTBEAT_MS;
+        // Ticks closer together than that say nothing new; the tenth is for a timer that fires a little early.
+        const counts = !same || now - same.at >= 0.9 * LOOK_MS;
         const sighting: Sighting = counts
           ? {
               activity: chat.lastActivityAt,

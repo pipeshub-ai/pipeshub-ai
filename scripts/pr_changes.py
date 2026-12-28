@@ -127,6 +127,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "frontend/lib/utils/rate-limit-pause.ts",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
+        # Installs LibreOffice and Tesseract in the Python unit job.
+        ".github/actions/apt-packages/**",
         # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.
         "backend/db/tests/test_kv_access_map.py",
         # The engine image and licence tooling whose tests the Python unit job runs.

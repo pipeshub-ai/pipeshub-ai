@@ -83,7 +83,7 @@ FIELDS: dict[str, str] = {
     "key_field": "name of the message field that was absent",
     "kind": "which kind, from a closed set named in the event's summary",
     "lag": "offsets read but not yet committed past",
-    "lag_ms": "milliseconds between the broker's timestamp of the message and its delivery; None when the broker gave none",
+    "lag_ms": "milliseconds between the broker's timestamp of the message, or the end of its planned retry wait when that is later, and its delivery; None when the broker gave none",
     "lane": "lane name",
     "limit": "the configured limit",
     "layout": "stored-record layout of the write",

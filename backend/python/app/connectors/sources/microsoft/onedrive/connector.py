@@ -7,7 +7,18 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from http import HTTPStatus
 from logging import Logger
-from typing import Any, AsyncGenerator, Dict, List, NoReturn, Optional, Tuple, override
+from typing import (
+    Any,
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    NoReturn,
+    Optional,
+    Tuple,
+    override,
+)
 
 from aiolimiter import AsyncLimiter
 from azure.core.exceptions import ClientAuthenticationError
@@ -79,11 +90,14 @@ from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterField,
     FilterOperator,
+    FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
     SyncFilterKey,
     load_connector_filters,
+    read_saved_filters,
 )
+from app.connectors.core.registry.folder_id_scope import remove_contents_first
 from app.connectors.core.registry.types import (
     FileContentValidationRule,
     ValidationRuleType,
@@ -93,6 +107,7 @@ from app.connectors.core.sync.run_context import (
     log_sync_finished,
     note_unread_parts,
     unread_parts,
+    withhold_from_reindex,
 )
 from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
@@ -117,6 +132,10 @@ from app.connectors.sources.microsoft.common.sharepoint_permission_scope import 
 )
 from app.connectors.sources.microsoft.sharepoint_online.container_tracker import (
     ContainerTracker,
+)
+from app.connectors.sources.microsoft.sharepoint_online.drive_reconciler import (
+    DriveReconciler,
+    Unlisted,
 )
 from app.ee.permission_sync.onedrive import (
     MAX_PAGE_ATTEMPTS,
@@ -216,6 +235,10 @@ SHAREPOINT_CHECK_USERS = 10
 # The owner of each OneDrive synced so far, as "<drive id>|<owner's user id>", so a drive that no user's sync
 # reaches any more can be checked for deletion.
 KNOWN_DRIVES_KEY = "onedrive-known-drives"
+
+# Answered by _check_and_fetch_updated_record for a record the reindex must not send for indexing: one deleted or out of
+# the sync's scope, which is removed instead.
+NOT_REINDEXED = ("not-reindexed",)
 
 
 def _drive_permissions_key(drive_id: str) -> str:
@@ -832,6 +855,25 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         if len(unknown) <= MAX_RECHECK_ITEMS:
             unknown.add(item_id)
 
+    async def _out_of_scope_update(self, item: DriveItem, *, known_stored: bool) -> RecordUpdate | None:
+        """What an item the sync leaves out means for its record: one stored from when it was in scope (a rename, say)
+        leaves like a deleted one, as its access is no longer kept up to date. None when nothing is stored."""
+        # A failed read must raise: None would read as "nothing stored", and the page is saved past the item.
+        if not known_stored and await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, item.id, raise_on_error=True
+        ) is None:
+            return None
+        return RecordUpdate(
+            record=None,
+            external_record_id=item.id,
+            is_new=False,
+            is_updated=False,
+            is_deleted=True,
+            metadata_changed=False,
+            content_changed=False,
+            permissions_changed=False
+        )
+
     def _pass_over_change(self) -> None:
         """Count a change the drive's sync goes on without: delta names the item again only once it changes, so the run
         ends ``partial`` and says so. Outside a run (a reindex) it counts nothing."""
@@ -845,12 +887,16 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         *,
         hold_page_on_incomplete_walk: bool = True,
         unresolved_access: list[str] | None = None,
+        sync_filters: FilterCollection | None = None,
+        known_stored: bool = False,
     ) -> Optional[RecordUpdate]:
         """
-        Process a single delta item and detect changes.
+        Process a single delta item and detect changes. ``sync_filters`` are the instance's own unless given;
+        ``known_stored``: the caller holds the item's record, so one out of scope is not looked up first.
 
         Returns:
-            RecordUpdate object containing the record and change information
+            RecordUpdate object containing the record and change information; None when the item
+            is out of the sync's scope and nothing is stored for it, or it could not be processed
         """
         try:
             # Before the filters: OneDrive for Business sends deleted items without a
@@ -868,15 +914,19 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     permissions_changed=False
                 )
 
-            if not self._pass_date_filters(item):
+            if not self._pass_date_filters(item, sync_filters):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to date filters.")
                 self.progress.note_filtered("date")
-                return None
+                return await self._out_of_scope_update(item, known_stored=known_stored)
 
-            if not self._pass_extension_filter(item):
+            if not self._pass_extension_filter(item, sync_filters):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to extention filters.")
                 self.progress.note_filtered("extension")
-                return None
+                return await self._out_of_scope_update(item, known_stored=known_stored)
+
+            # A file with no extension is not synced, whatever the filters.
+            if item.folder is None and "." not in item.name:
+                return await self._out_of_scope_update(item, known_stored=known_stored)
 
             # Get existing record if any
             existing_record = await self.data_entities_processor.get_record_by_external_id(
@@ -970,8 +1020,6 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 authored_by=source_person(item.created_by),
                 last_modified_by=source_person(item.last_modified_by),
             )
-            if file_record.is_file and file_record.extension is None:
-                return None
             held = held_metadata(existing_record)
             fields = await self._metadata_reader().fields_for(
                 item.parent_reference.drive_id if item.parent_reference else "",
@@ -1123,11 +1171,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
         return old_set == new_set
 
-    def _pass_date_filters(self, item: DriveItem) -> bool:
+    def _pass_date_filters(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """
-        Checks if the DriveItem passes the configured CREATED and MODIFIED date filters.
+        Checks if the DriveItem passes the CREATED and MODIFIED date filters (this instance's own unless given).
         Relies on client-side filtering since OneDrive Delta API does not support $filter.
         """
+        sync_filters = self.sync_filters if filters is None else filters
         # 1. ALWAYS Allow Folders
         # We must sync folders regardless of date to ensure the directory structure
         # exists for any new files that might be inside them.
@@ -1135,7 +1184,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return True
 
         # 2. Check Created Date Filter
-        created_filter = self.sync_filters.get(SyncFilterKey.CREATED)
+        created_filter = sync_filters.get(SyncFilterKey.CREATED)
         if created_filter:
             created_after_iso, created_before_iso = created_filter.get_datetime_iso()
 
@@ -1151,7 +1200,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     return False
 
         # 3. Check Modified Date Filter
-        modified_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
+        modified_filter = sync_filters.get(SyncFilterKey.MODIFIED)
         if modified_filter:
             modified_after_iso, modified_before_iso = modified_filter.get_datetime_iso()
 
@@ -1168,9 +1217,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
         return True
 
-    def _pass_extension_filter(self, item: DriveItem) -> bool:
+    def _pass_extension_filter(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """
-        Checks if the DriveItem passes the configured file extensions filter.
+        Checks if the DriveItem passes the file extensions filter (this instance's own unless given).
 
         For MULTISELECT filters:
         - Operator IN: Only allow files with extensions in the selected list
@@ -1183,7 +1232,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return True
 
         # 2. Get the extensions filter
-        extensions_filter = self.sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
+        sync_filters = self.sync_filters if filters is None else filters
+        extensions_filter = sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
 
         # If no filter configured or filter is empty, allow all files
         if extensions_filter is None or extensions_filter.is_empty():
@@ -1300,14 +1350,18 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         Publishes appropriate events based on the type of change.
 
         With ``hold_page_on_failure``, a store that could not answer just now raises DrivePageIncompleteError, so the
-        page is read again; any other failure is logged and the change is left out.
+        page is read again; any other failure is logged and the change is left out. A failed look-up of a deleted
+        item holds the page whatever the error: it says nothing about the item, and delta reports a deletion once.
         """
+        looking_up = record_update.is_deleted
         try:
             if record_update.is_deleted:
+                # A failed read must raise: None would read as "already gone", and the page is saved past the item.
                 dbRecord = await self.data_entities_processor.get_record_by_external_id(
-                    self.connector_id, record_update.external_record_id
+                    self.connector_id, record_update.external_record_id, raise_on_error=True
                 )
                 if dbRecord:
+                    looking_up = False
                     await self.data_entities_processor.on_record_deleted(
                         record_id=dbRecord.id
                     )
@@ -1341,7 +1395,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
-            if hold_page_on_failure and self._may_pass(e):
+            if hold_page_on_failure and (looking_up or self._may_pass(e)):
                 raise DrivePageIncompleteError(
                     f"the change of item {record_update.external_record_id} could not be saved just now"
                 ) from e
@@ -1467,8 +1521,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             delta_link = sync_point.get('deltaLink') if sync_point else None
             url = resume_link or delta_link
             enumerates_drive = not url
+            whole_drive = "{+baseurl}" + root_url
             if not url:
-                url = ("{+baseurl}" + root_url)
+                url = whole_drive
             # Graph answers a delta link with the sharing-changes preference only if the link was made
             # with it (410 Resync required otherwise), so the preference follows the link.
             sharing_changes = bool(sync_point and sync_point.get("sharingChanges"))
@@ -1513,7 +1568,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     ),
                     pending_access,
                     show_sharing_changes=sharing_changes,
-                    if_expired=delta_link if resume_link else None,
+                    if_expired=[
+                        *([delta_link] if resume_link and delta_link else []), *([] if enumerates_drive else [whole_drive]),
+                    ],
                 )
 
                 if drive_id:
@@ -1535,13 +1592,17 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
     async def _sync_delta_pages(
         self, user_id: str, url: str, cursor: "_DeltaCursor", pending_access: list[str], *, show_sharing_changes: bool = False,
-        if_expired: str | None = None,
+        if_expired: list[str] | None = None,
     ) -> list[str]:
         """Read a drive's delta pages from ``url`` and apply them; returns the items whose access is still to be read.
-        ``if_expired``: the link to start from when Graph no longer knows ``url``."""
+        ``if_expired``: the links to start from, in turn, when Graph no longer knows ``url``. The last one lists the whole
+        drive, which reports no deletions: what the drive no longer has is then removed before the new link is saved, also
+        by a later run that goes on with that listing (``fullListing``)."""
         sync_point_key = generate_record_sync_point_key(RecordType.DRIVE.value, "users", user_id)
         batch_records = []
         batch_count = 0
+        removal_due = bool(cursor.state.get("fullListing"))
+        listed: set[str] = set()
 
         while True:
             # Fetch delta changes
@@ -1552,13 +1613,19 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             except ODataError as e:
                 if not if_expired or not is_expired_delta_link_error(e):
                     raise
-                self.logger.warning(f"The saved page of user {user_id}'s OneDrive changes has expired; reading them again from the delta link")
-                url, if_expired = if_expired, None
+                url, *if_expired = if_expired
+                removal_due = removal_due or not if_expired
+                self.logger.warning(
+                    f"The saved position in user {user_id}'s OneDrive changes has expired; reading "
+                    f"{'them again from the delta link' if if_expired else 'the whole drive again'}"
+                )
                 continue
             if_expired = None
             # Graph can send an empty page with a nextLink, and the last page of a
             # no-change sync is empty too; both links still have to be followed or saved.
             drive_items = result.get('drive_items') or []
+            if removal_due:
+                listed.update(item.id for item in drive_items if item.id)
 
             # A page held for a temporary failure is replayed a bounded number of
             # times, so one unreadable file can't stop this drive from syncing.
@@ -1625,6 +1692,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         cursor.next_field: next_link,
                         cursor.held_field: None,
                         cursor.held_attempts_field: 0,
+                        **({"fullListing": True} if removal_due else {}),
                         **cursor.on_progress,
                         **({"pendingAccessReads": pending_access} if cursor.key == sync_point_key else {}),
                     }
@@ -1646,6 +1714,11 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     # never reports files deleted since the stored link.
                     self.logger.warning(f"Delta page for user {user_id} had neither a next nor a delta link; keeping the saved checkpoint")
                     break
+                if removal_due and not await self._remove_unlisted_items(user_id, listed):
+                    if may_hold:
+                        await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
+                        raise DrivePageIncompleteError("some items the drive no longer lists could not be settled just now")
+                    self._pass_over_change()
                 await self.drive_delta_sync_point.update_sync_point(
                     cursor.key,
                     sync_point_data={
@@ -1653,11 +1726,53 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         cursor.delta_field: delta_link,
                         cursor.held_field: None,
                         cursor.held_attempts_field: 0,
+                        **({"fullListing": None} if removal_due else {}),
                         **({"pendingAccessReads": pending_access} if cursor.key == sync_point_key else {}),
                     }
                 )
                 break
         return pending_access
+
+    async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> bool:
+        """Remove the drive's records a listing of the whole drive left out and Graph answers 404 for.
+        False when one of them is still to be settled (Graph answered neither with it nor 404, or it could not be removed):
+        no later delta reports that deletion. A store that does not answer, or times out on every one of several, raises."""
+        drive_id = await self._user_drive_id(user_id)
+        if drive_id is None:
+            # The new link is not saved, so the next run looks for them.
+            raise DrivePageIncompleteError("what the drive no longer has could not be looked for: its id is not known")
+
+        settled = True
+        failed: list[Exception] = []
+
+        async def probe(item_id: str) -> Unlisted:
+            nonlocal settled
+            try:
+                async with self.msgraph_client.rate_limiter:
+                    await self.msgraph_client.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
+            except Exception as e:
+                if getattr(e, "response_status_code", None) == HTTPStatus.NOT_FOUND:
+                    return Unlisted.GONE
+                # A refusal (403) says no more about the item than no answer does.
+                settled = False
+                log_skipped_part(self.logger, e, "OneDrive item %s of drive %s is not listed any more and could not be checked", item_id, drive_id)
+            return Unlisted.KEPT
+
+        def not_removed(record: Record, error: Exception) -> None:
+            nonlocal settled
+            if classify_error(error) == "unavailable":
+                raise error
+            settled = False
+            failed.append(error)
+            log_skipped_part(self.logger, error, f"❌ Item {record.external_record_id} could not be removed")
+            self._keep_stored_record(record.id)
+
+        removed = await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
+            drive_id, listed, probe, on_failure=not_removed
+        )
+        if len(failed) > 1 and not removed and all(self._may_pass(e) and not is_write_conflict(e) for e in failed):
+            raise DrivePageIncompleteError("what the drive no longer has could not be removed: the store times out") from failed[0]
+        return settled
 
     async def _user_drive_id(self, user_id: str) -> str | None:
         """The id of a user's OneDrive, which keys what is stored about its permissions."""
@@ -2303,7 +2418,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 # Process the updated item
                 record_update = await self._process_delta_item(item)
 
-                if record_update:
+                if record_update and record_update.is_deleted:
+                    await self._handle_record_updates(record_update)
+                elif record_update:
                     # Send for reindexing
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
@@ -2601,14 +2718,33 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             org_id = self.data_entities_processor.org_id
             updated_records = []
             non_updated_records = []
+            saved: FilterCollection | None = None
+
+            async def saved_filters() -> FilterCollection:
+                # This instance's own may be stale, or empty when it has not synced.
+                nonlocal saved
+                if saved is None:
+                    saved, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
+                return saved
+
             for record in records:
                 try:
-                    updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
+                    updated_record_data = await self._check_and_fetch_updated_record(
+                        org_id, record, saved_filters=saved_filters
+                    )
+                    if updated_record_data is NOT_REINDEXED:
+                        withhold_from_reindex(record.id)  # also when its removal failed: a later try removes it
+                        continue
                     if updated_record_data:
                         updated_record, permissions = updated_record_data
                         updated_records.append((updated_record, permissions))
                     else:
                         non_updated_records.append(record)
+                except FilterSettingsUnavailableError:
+                    # Nothing says which of them the filters leave out, so the batch's recovery must not send them as stored.
+                    for unchecked in records:
+                        withhold_from_reindex(unchecked.id)
+                    raise
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
@@ -2631,9 +2767,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             raise
 
     async def _check_and_fetch_updated_record(
-        self, org_id: str, record: Record
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Fetch record from MS Graph and return data for reindexing if changed."""
+        self, org_id: str, record: Record, *,
+        saved_filters: Callable[[], Awaitable[FilterCollection]] | None = None,
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Fetch record from MS Graph and return data for reindexing if changed; NOT_REINDEXED for one that is deleted
+        or out of the sync's scope, which is removed instead. ``saved_filters`` reads the filters to judge it by, else
+        this instance's own; when they cannot be read the reindex stops."""
         try:
             drive_id = record.external_record_group_id
             item_id = record.external_record_id
@@ -2651,10 +2790,15 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 return None
 
             # Use existing logic to detect changes and transform to FileRecord
-            record_update = await self._process_delta_item(item)
+            sync_filters = await saved_filters() if saved_filters is not None else None
+            record_update = await self._process_delta_item(item, sync_filters=sync_filters, known_stored=True)
 
-            if not record_update or record_update.is_deleted:
+            if not record_update:
                 return None
+            if record_update.is_deleted:
+                # As the sync removes it. A folder that still holds records is left for the sync, which places them.
+                await remove_contents_first(self.data_entities_processor, self.connector_id, [record], self.logger)
+                return NOT_REINDEXED
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
@@ -2665,6 +2809,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             return None
 
+        except FilterSettingsUnavailableError:
+            raise
         except Exception as e:
             log_skipped_part(self.logger, e, f"Error checking OneDrive record {record.id} at source: {e}")
             return None

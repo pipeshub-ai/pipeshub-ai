@@ -167,8 +167,7 @@ jobs:
         working-directory: integration-tests
         timeout-minutes: 10
         run: |
-          uv venv
-          uv pip install -e .
+          uv sync --locked
           uv pip install 'reportlab>=4,<5' 'python-docx==1.2.0' 'openpyxl==3.1.5' pillow numpy pypdfium2
 
       # Smoke and weekly share the runner's four CPUs between the app and its siblings, so they pin
