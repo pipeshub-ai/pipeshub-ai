@@ -33,8 +33,8 @@ export const passes = (enabled: () => Promise<boolean>): Promise<boolean> =>
   customSourcesOffered() ? enabled() : Promise.resolve(true);
 
 /**
- * Where the flag is read from; null while no store can be read yet. A build that keeps settings per workspace supplies
- * its own at boot, so each workspace's Labs switch decides for that workspace.
+ * Where the flag is read from; null while no store can be read yet. Replaceable, so that the settings can come from
+ * another store.
  */
 export type CustomSourcesSettingsSource = () => {
   store: () => Promise<Pick<KeyValueStoreService, 'get'>>;
