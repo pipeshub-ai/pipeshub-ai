@@ -21,6 +21,7 @@ from test_jira_cloud_sync_behaviour import (  # noqa: F401 - api: the fixture, u
 
 from app.config.constants.arangodb import AccessRule
 from app.models.entities import AppUser
+from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.trash_store import LIVE, TRASH, RestoredItemContract, TrashWorld
 
 WRITTEN = "2024-05-01T10:00:00.000+0000"
@@ -134,3 +135,24 @@ class TestJiraCloud(RestoredItemContract):
             await source.connector._process_new_records(records, "ENG", {"new_count": 0, "updated_count": 0})
 
         assert source.trash.where("1") == TRASH
+
+    @pytest.mark.parametrize("read", [None, []], ids=["not read", "refused"])
+    async def test_a_project_that_returns_does_not_keep_the_access_from_before_it_left(self, source: _Jira, read: list | None) -> None:
+        """A project in the sync keeps its stored access while Jira does not share the present one. Nothing followed
+        that of one that had left, so its issues do not come back to those who could read them then."""
+        eng = project("ENG", "10000")
+        ana = Permission(entity_type=EntityType.USER, email=ANA, external_id=f"acc-{ANA}", type=PermissionType.READ)
+        source.trash.add_user(ANA)
+        await source.sync()
+        await source.trash.processor.on_new_record_groups([(eng[0], [ana])])
+        assert source.trash.group_readers("10000") == {ANA}
+        source.connector._projects_scheme_refused = {"ENG"}
+        assert await source.connector._keep_stored_project_access([(eng[0], read)]) == [], "in the sync: kept as stored"
+
+        source.delete()
+        await source.sync()
+        assert source.trash.where(source.item) == TRASH
+
+        saved = await source.connector._keep_stored_project_access([(eng[0], read)])
+        await source.trash.processor.on_new_record_groups(saved)
+        assert source.trash.group_readers("10000") == set()

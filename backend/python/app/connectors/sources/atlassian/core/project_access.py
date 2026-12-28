@@ -1,4 +1,4 @@
-"""What a Jira sync writes to a project when Jira refused its list of application roles."""
+"""What a Jira sync writes to a project whose access it could not read in full."""
 
 from typing import TYPE_CHECKING
 
@@ -6,11 +6,25 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.sources.atlassian.core.read_outcome import StoredAccessReadError
 from app.models.entities import RecordGroup
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import RecordVisibility
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
         DataSourceEntitiesProcessor,
     )
+
+
+async def is_back_from_trash(processor: "DataSourceEntitiesProcessor", connector_id: str, group: RecordGroup) -> bool:
+    """Whether a project left the sync and is listed again: everything stored in it is in the trash. The access stored on
+    it is from before it left and nothing followed it since, so it is not kept while Jira does not share the present one."""
+    external_id = str(group.external_group_id)
+    try:
+        if await processor.get_records_in_record_group(connector_id, external_id, 1):
+            return False
+        return bool(await processor.get_records_in_record_group(
+            connector_id, external_id, 1, visibility=RecordVisibility.DELETED))
+    except Exception as e:
+        raise StoredAccessReadError(f"Could not read the records of project {external_id}: {e}") from e
 
 
 async def with_stored_groups(

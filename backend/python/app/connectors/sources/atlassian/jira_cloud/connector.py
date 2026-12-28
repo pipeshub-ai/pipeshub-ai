@@ -142,7 +142,10 @@ from app.connectors.sources.atlassian.core.people import (
     product_access_needs_confirming,
     ticket_people,
 )
-from app.connectors.sources.atlassian.core.project_access import with_stored_groups
+from app.connectors.sources.atlassian.core.project_access import (
+    is_back_from_trash,
+    with_stored_groups,
+)
 from app.connectors.sources.atlassian.core.read_outcome import (
     JiraReadError,
     StoredAccessReadError,
@@ -1397,7 +1400,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._note_kept_after_refusal(projects)
             # Saving a project replaces its access list, so projects whose scheme could not
             # be read are left as stored; their issues are still synced below.
-            readable_projects = [(group, perms) for group, perms in projects if perms is not None]
             for group, perms in projects:
                 if perms is None:
                     self.logger.warning(
@@ -1412,7 +1414,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 perms is None or group.short_name in self._projects_scheme_refused for group, perms in projects))
             if self._projects_naming_unread_roles and not self._app_roles_forbidden:
                 note_unread_parts()  # the role list, for the projects that name a role; a refused one is counted above
-            readable_projects = await self._keep_stored_project_access(readable_projects)
+            readable_projects = await self._keep_stored_project_access(projects)
             await self.data_entities_processor.on_new_record_groups(readable_projects)
             # A project kept as stored may still be granted through roles under its old key.
             access_written_in_full = len(readable_projects) == len(projects)
@@ -1943,16 +1945,21 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             ) from e
 
     async def _keep_stored_project_access(
-        self, projects: list[tuple[RecordGroup, list[Permission]]]
+        self, projects: list[tuple[RecordGroup, list[Permission] | None]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
         """Leave out the projects whose access list may be partial this sync and that already
         have stored access, so their stored list is kept. The rest are saved as read, and so is one
-        held back only by a refused role list (403), together with its stored groups."""
+        held back only by a refused role list (403), together with its stored groups. One whose access could not be
+        read at all (None) is left out too. A project back from the trash keeps nothing: only what was read is saved."""
         kept: list[tuple[RecordGroup, list[Permission]]] = []
         for group, permissions in projects:
+            if permissions is None:
+                if await is_back_from_trash(self.data_entities_processor, self.connector_id, group):
+                    kept.append((group, []))
+                continue
             if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
                 "record_group", str(group.external_group_id)
-            ):
+            ) and not await is_back_from_trash(self.data_entities_processor, self.connector_id, group):
                 # A user list not read in full can miss a person who still has access, so it keeps the whole list.
                 # So does a refused permission scheme: nothing of that project's access was read.
                 if (
