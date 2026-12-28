@@ -21,8 +21,9 @@ def _provider(app_type: str, counts: dict[str, int]) -> AsyncMock:
 
 
 @pytest.fixture(autouse=True)
-def _nothing_cached() -> None:
-    progress_view._cache.clear()
+def _nothing_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(progress_view, "_cache", {})
+    monkeypatch.setattr(progress_view, "_locks", {})  # a lock belongs to the event loop that first waited on it
 
 
 async def test_a_custom_source_counts_every_status_in_the_one_query() -> None:

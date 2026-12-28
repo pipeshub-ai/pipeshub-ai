@@ -73,7 +73,7 @@ async def test_a_file_is_started_sent_and_checked() -> None:
     # calling twice answers the same, without asking storage again
     calls = len(world.storage.calls)
     assert await world.content.finish(context(), [waiting.upload_id]) == [ready]
-    assert await world.content.start(context(), [entry()]) == [ready] or world.states() == ["ready"]
+    assert await world.content.start(context(), [entry()]) == [ready]
     assert len(world.storage.calls) == calls
 
 

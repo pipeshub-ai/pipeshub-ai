@@ -160,7 +160,7 @@ class FakeConnectorGraph:
 
     async def find_next_queued_duplicate(self, record_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
         mine = self.records[record_id]
-        if not mine.get("orgId"):
+        if not mine.get("orgId") or not mine.get("md5Checksum"):
             return None
         return next((
             doc for key, doc in self.records.items()

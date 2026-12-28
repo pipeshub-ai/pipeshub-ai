@@ -42,7 +42,10 @@ async def test_the_index_ends_the_same_in_any_order_and_twice(row: dict | None, 
         titles.difference_update((org, i) for i in ids)
 
     world.handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock(side_effect=drop_texts)
-    world.store.delete_entity = AsyncMock(side_effect=lambda org, kind, i: drop_titles(org, kind, [i]))
+    async def drop_title(org: str, kind: str, i: str) -> None:
+        await drop_titles(org, kind, [i])
+
+    world.store.delete_entity = AsyncMock(side_effect=drop_title)
     world.store.delete_entities = AsyncMock(side_effect=drop_titles)
     graph = AsyncMock()
     graph.get_nodes_by_field_in.return_value = [{**row, "id": REC}] if row else []
