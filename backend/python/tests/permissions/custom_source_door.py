@@ -137,6 +137,8 @@ async def answers(provider, world: World, ns: Namespace, viewer: str, apps: set[
     out = await key_answers(provider, world, ns, user)
     listed = await provider.get_accessible_virtual_record_ids(user, ns.org, raise_on_error=True)
     out["search"] = _ids(ns, listed.values())
+    # Search names one record for each virtual id: which ids it lists is the answer, the record it names for one may differ.
+    out["search_vrids"] = _ids(ns, listed.keys())
     filtered, _ = await provider.record_filter_readable(
         user, ns.org, connector_ids=[ns.id(a) for a in sorted(apps)], filters=None, time_range=None, ceiling=1000)
     out["record_filter"] = _ids(ns, filtered)
@@ -161,7 +163,10 @@ async def answers(provider, world: World, ns: Namespace, viewer: str, apps: set[
 
 def _closed_findings(world: World, apps: set[str], got: dict, twin: dict) -> list[str]:
     hidden = belonging(world, apps)
-    hidden_vrids = {n.vrid or f"v-{n.id}" for n in world.nodes if n.id in hidden and n.kind == "record"}
+    records: dict[str, set[str]] = {}       # virtual id -> the records that have it
+    for n in world.nodes:
+        if n.kind == "record":
+            records.setdefault(n.vrid or f"v-{n.id}", set()).add(n.id)
     found = []
     for reader, seen in got.items():
         if reader == "record_filter":       # asked of the source alone
@@ -170,10 +175,13 @@ def _closed_findings(world: World, apps: set[str], got: dict, twin: dict) -> lis
             continue
         if leaked := seen & hidden:
             found.append(f"{reader}: leaks {sorted(leaked)}")
-        lost = twin[reader] - hidden - seen
-        # search names one record per virtual id, so it may name another record than the twin did for a shared one
-        if reader == "search" and hidden_vrids:
+        if reader == "search":              # its records may differ from the twin's: they are judged by search_vrids
+            if unread := seen - got["check"]:
+                found.append(f"{reader}: names {sorted(unread)}, which the viewer may not read")
             continue
+        lost = twin[reader] - hidden - seen
+        if reader == "search_vrids":        # one that a closed record shares stays only through a record still open here
+            lost = {v for v in lost if not records[v] & hidden or records[v] - hidden & twin["check"]}
         if lost:
             found.append(f"{reader}: loses {sorted(lost)} of other connectors")
         if extra := seen - twin[reader]:
@@ -197,8 +205,8 @@ async def door_findings(
             twin = twins[viewer]
             if state == "open":
                 bad = [f"{r}: {sorted(got[r])} not {sorted(twin[r])}" for r in got if got[r] != twin[r] and r != "search"]
-                if len(got["search"]) != len(twin["search"]):
-                    bad.append(f"search: {sorted(got['search'])} not {sorted(twin['search'])}")
+                if unread := got["search"] - got["check"]:
+                    bad.append(f"search: names {sorted(unread)}, which the viewer may not read")
             else:
                 bad = _closed_findings(world, apps, got, twin)
             found += [f"{state} {viewer} {b}" for b in bad]

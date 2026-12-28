@@ -13,6 +13,7 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -449,3 +450,16 @@ def test_door_value() -> None:
         assert door_value(person) == "", person
     assert is_custom_source("Custom Source") and is_custom_source("CUSTOM SOURCE")
     assert not is_custom_source("Custom") and not is_custom_source(None)
+
+
+def test_the_closed_door_comparison_notices_what_search_lost() -> None:
+    """Also for a virtual id that a record of the closed source shares with a record the viewer still reads."""
+    records = (("closed", "S", "both"), ("open", "O", "both"), ("alone", "O", None))
+    world = SimpleNamespace(nodes=[SimpleNamespace(id=i, connector=c, vrid=v, kind="record") for i, c, v in records])
+    twin = {"check": {"closed", "open", "alone"}, "search": {"closed", "alone"}, "search_vrids": {"both", "v-alone"}}
+    kept = {"check": {"open", "alone"}, "search": {"open", "alone"}, "search_vrids": {"both", "v-alone"}}
+    nothing = {"check": {"open", "alone"}, "search": set(), "search_vrids": set()}
+
+    assert sweep._closed_findings(world, {"S"}, kept, twin) == []
+    assert sweep._closed_findings(world, {"S"}, nothing, twin) == ["search_vrids: loses ['both', 'v-alone'] of other connectors"]
+
