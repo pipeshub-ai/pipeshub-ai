@@ -2783,7 +2783,7 @@
       },
       "webhooks": {
         "heading": "Webhooks sind in der Enterprise Edition verfügbar",
-        "message": "Senden Sie Ereignisse aus Ihrem Workspace in Echtzeit an Ihre eigenen Systeme.",
+        "message": "Senden Sie Ereignisse aus Ihrem Arbeitsbereich in Echtzeit an Ihre eigenen Systeme.",
         "benefits": {
           "endpoints": "Ereignisse an jeden HTTPS-Endpunkt senden",
           "events": "Für jeden Webhook festlegen, welche Ereignisse er erhält",
@@ -2946,7 +2946,7 @@
           },
           "webhooks": {
             "name": "Webhooks",
-            "description": "Senden Sie Ereignisse aus Ihrem Workspace in Echtzeit an Ihre eigenen Systeme."
+            "description": "Senden Sie Ereignisse aus Ihrem Arbeitsbereich in Echtzeit an Ihre eigenen Systeme."
           },
           "collaborativeChat": {
             "name": "Gemeinsamer Chat",
