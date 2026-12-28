@@ -38,8 +38,8 @@ async def _compare(layer, world: World, states: tuple[str, ...] = door.STATES) -
     worlds = [door.as_custom(world, apps), world, door.without(world, apps)]
     spaces = [await _load(layer, w) for w in worlds]
     try:
-        return await door.door_findings(door.InOrg(layer._provider, spaces), world, *spaces, states,
-                                       exact=layer.name != "neo4j")
+        # Both stores list what retrieval then checks record by record, not exactly what the viewer may read.
+        return await door.door_findings(door.InOrg(layer._provider, spaces), world, *spaces, states, exact=False)
     finally:
         await layer.release(worlds)
 
