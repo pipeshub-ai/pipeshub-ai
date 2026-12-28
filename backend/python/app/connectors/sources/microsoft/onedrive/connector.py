@@ -1283,14 +1283,17 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         Publishes appropriate events based on the type of change.
 
         With ``hold_page_on_failure``, a store that could not answer just now raises DrivePageIncompleteError, so the
-        page is read again; any other failure is logged and the change is left out.
+        page is read again; any other failure is logged and the change is left out. A failed look-up of a deleted
+        item holds the page whatever the error: it says nothing about the item, and delta reports a deletion once.
         """
+        looking_up = record_update.is_deleted
         try:
             if record_update.is_deleted:
                 dbRecord = await self.data_entities_processor.get_record_by_external_id(
                     self.connector_id, record_update.external_record_id
                 )
                 if dbRecord:
+                    looking_up = False
                     await self.data_entities_processor.on_record_deleted(
                         record_id=dbRecord.id
                     )
@@ -1322,7 +1325,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
-            if hold_page_on_failure and self._may_pass(e):
+            if hold_page_on_failure and (looking_up or self._may_pass(e)):
                 raise DrivePageIncompleteError(
                     f"the change of item {record_update.external_record_id} could not be saved just now"
                 ) from e

@@ -84,6 +84,7 @@ from app.connectors.sources.microsoft.sharepoint_online.container_tracker import
     ContainerTracker,
 )
 from app.core.db import errors as db_errors
+from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, RecordGroupType, RecordType, SourcePerson
 from app.models.permission import EntityType, PermissionType
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
@@ -800,6 +801,39 @@ class TestDriveDeltaSync:
             assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
         await connector.run_sync()
 
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    @pytest.mark.parametrize("wrapped", [True, False])
+    @pytest.mark.parametrize(("backend", "code"), [
+        ("neo4j", "Neo.TransientError.General.DatabaseUnavailable"),
+        ("neo4j", "Neo.TransientError.General.MemoryPoolOutOfMemoryError"),
+        ("arango", "[32] resource limit exceeded"),
+        ("postgres", "DbTimeout"),
+    ])
+    async def test_a_deletion_whose_record_cannot_be_looked_up_is_kept_for_the_next_sync(
+        self, cloud, tenant, db, checkpoints, monkeypatch, backend, code, wrapped
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([deleted_business_item("f1")], delta_link=delta_link("u-ana", "D2"))
+        tenant.share("f1", [])  # nothing is queued to be read again, which would hold the drive by itself
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        with monkeypatch.context() as away:
+            error = self._store_error(away, connector, backend, code)
+            if wrapped:  # as the providers raise it
+                lookup_failed = GraphQueryError("Could not look up a record by its external id")
+                lookup_failed.__cause__ = error
+                error = lookup_failed
+            away.setattr(connector.data_entities_processor, "get_record_by_external_id", AsyncMock(side_effect=error))
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1") and unread_parts() == 1
+
+        await connector.run_sync()
+
+        assert "f1" not in db.records
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
 
     async def test_a_change_the_store_never_takes_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
