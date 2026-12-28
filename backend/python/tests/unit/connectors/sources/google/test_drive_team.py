@@ -2682,9 +2682,10 @@ class TestForeignSharedDrive:
         """A feed that names its new folder does not remove it: it is stored in no folder, so it does not seem to leave one.
         Nobody listed the limited folder in this run, and it lies in the selected one."""
         self._hidden_from_one(connector, {"amy@example.com": [folder]})
-        above = {"limited": "selected", "elsewhere": "own-drive", "file-1": folder}
+        above, reads = {"limited": "selected", "elsewhere": "own-drive", "file-1": folder}, []
 
         async def read(**kw: object) -> dict:
+            reads.append(kw["fileId"])
             if kw["fileId"] == unread:
                 raise _drive_403("userRateLimitExceeded")
             return {"driveId": "own-drive", "parents": [above[kw["fileId"]]]}
@@ -2701,14 +2702,17 @@ class TestForeignSharedDrive:
         entities = connector.data_entities_processor = AsyncMock()
         entities.get_record_by_external_id = AsyncMock(side_effect=lambda **kw: records.get(kw["external_record_id"]))
         entities.inheritance_when_unreadable = AsyncMock(return_value=False)
+        entities.on_records_deleted_cascade = AsyncMock(return_value={})
         connector._folder_seed_ids, connector._tracked_folder_ids = {"selected"}, {"selected"}
         # A selected shortcut whose owner could not read it now: its target is not known, the others are not shown it.
         connector._folders_probed = {"selected"} if unread == "a selected folder nobody is shown" else set()
         connector._expanded_folder_ids = set() if (unread or "").startswith("a selected folder") else {"selected"}
         update = connector._process_drive_item = AsyncMock(return_value=MagicMock())
         connector._handle_record_updates = AsyncMock()
+        connector._copies_no_source_access = AsyncMock(return_value=False)
         await connector._owe_place("file-1", "own-drive", [])
         await connector._place_owed_items()
+        assert reads.count("file-1") == 2  # where it is, and what is stored of it
         done = {"files": update, "removes": entities.on_record_deleted, "removes all": entities.on_records_deleted_cascade}
         assert [name for name, write in done.items() if write.await_count] == ([does] if does else [])
         owed = json.loads((await connector.drive_delta_sync_point.read_sync_point("drive_places_owed"))["items"])
