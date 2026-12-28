@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.services.graph_db.interface.graph_db_provider import (
     MAX_INDEXED_COPIES_PER_ITEM,
@@ -32,7 +34,7 @@ async def test_each_copy_is_read_by_its_key(pg_provider: PostgresGraphProvider, 
     async def explain(tx: Tx) -> str:
         async with seeks(tx):
             return await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + COPIES_OF_ITEMS, org, org, ["item-7", "item-300", "nowhere"], OriginTypes.UPLOAD.value,
-                                     Connectors.KNOWLEDGE_BASE.value)
+                                     Connectors.KNOWLEDGE_BASE.value, 100)
 
     def reads(plan: dict[str, Any]) -> list[dict[str, Any]]:
         return ([plan] if "Relation Name" in plan else []) + [r for part in plan.get("Plans", ()) for r in reads(part)]
@@ -52,3 +54,16 @@ async def test_an_item_in_very_many_connectors_leaves_no_other_item_out(pg_provi
         assert len(await p.get_records_by_external_ids(org, ["shared"], [DRIVE])) == MAX_INDEXED_COPIES_PER_ITEM
     assert len({r["id"] for r in rows}) == len(rows) == 2 * MAX_INDEXED_COPIES_PER_ITEM
     assert [r["id"] for r in rows if r["externalRecordId"] == "alone"] == ["z"]
+
+
+@pytest.mark.parametrize("does_not_count", [{"isDeleted": True}, {"connectorName": Connectors.BOX.value}], ids=["in the trash", "of another connector"])
+async def test_very_many_copies_that_do_not_count_hide_none_that_does(pg_provider: PostgresGraphProvider, org_ctx, does_not_count: dict[str, Any]) -> None:
+    """One file was indexed by 130 people's connectors, and only the last copy counts: the others are in the trash, or belong to another kind of connector."""
+    p, org = pg_provider, new_org()
+    records = _records(org, 131, "shared")
+    apps = [{"_key": r["connectorId"], "orgId": org, "type": r["connectorName"]} for r in records]
+    with org_ctx(org):
+        await p.batch_upsert_nodes(apps, "apps")
+        await p.batch_upsert_nodes([*({**r, **does_not_count} for r in records[:-1]), records[-1], {**records[0], "_key": "z", "externalRecordId": "alone"}], "records")
+        rows = await p.get_records_by_external_ids(org, ["shared", "alone", "nowhere"], [DRIVE])
+    assert sorted((r["id"], r["externalRecordId"], r["connectorName"]) for r in rows) == [("r130", "shared", DRIVE), ("z", "alone", DRIVE)]

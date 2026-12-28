@@ -7,6 +7,7 @@ variant being a bound flag or a second literal.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from contextlib import nullcontext
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
@@ -92,10 +93,13 @@ PLAIN_BY_WEBURLS = """/* pipeshub:graph.get_records_by_weburls */ SELECT id, "re
 # The org's records of a source id, whatever connector holds them. ``graph.ref_links`` probes the index on the source id for each one (a condition on a field
 # of the documents reads every record of the org under row-level security); it takes ids of at most 200 characters, a longer one is looked up connector by
 # connector. The record itself is read by its key, in the order only that index has (``kg.reader.seeks``).
-COPIES_OF_ITEMS = """/* pipeshub:graph.get_records_by_external_ids */ SELECT k.node_id AS id, k.doc_id AS external_id, k.connector_name
-    FROM graph.ref_links($3::text[], $4, $5, 100) k CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n
+# ``live``: a copy in the trash is given too, so that an item whose copies were cut at ``_COPIES_READ`` is known: it is then looked up connector by connector.
+COPIES_OF_ITEMS = """/* pipeshub:graph.get_records_by_external_ids */ SELECT k.node_id AS id, k.doc_id AS external_id, k.connector_name,
+      r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false AS live
+    FROM graph.ref_links($3::text[], $4, $5, $6) k CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n
       WHERE n.org_id = $1 AND n.coll = 'records' AND n.id >= k.node_id ORDER BY n.id LIMIT 1) r
-    WHERE k.kind = 'externalRecordId' AND r.id = k.node_id AND r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false"""
+    WHERE k.kind = 'externalRecordId' AND r.id = k.node_id"""
+_COPIES_READ = 100      # the most ``graph.ref_links`` gives of one item, in the order of their ids: before it is known which of them count
 COPIES_OF_LONG_IDS = """/* pipeshub:graph.get_records_by_external_ids_long */ SELECT c.node_id AS id, c.external_id, c.doc->>'connectorName' AS connector_name
     FROM graph.nodes a CROSS JOIN LATERAL graph.records_by_external_ids(a.id, $3::text[]) c
     WHERE a.org_id = $1 AND a.coll = 'apps' AND c.doc->>'orgId' = $2 AND coalesce((c.doc->>'isDeleted')::boolean, false) = false"""
@@ -1174,12 +1178,17 @@ class LookupsMixin(PgBase):
         short, long = [x for x in ids if 0 < len(x) <= 200], [x for x in ids if len(x) > 200]
 
         async def go(tx: Tx) -> list[Any]:
-            rows: list[Any] = []
+            found: list[Any] = []
             async with seeks(tx):
                 for i in range(0, len(short), 1000):
-                    rows += await tx.fetch(COPIES_OF_ITEMS, org, org_id, short[i:i + 1000], OriginTypes.UPLOAD.value, Connectors.KNOWLEDGE_BASE.value)
-                for i in range(0, len(long), 1000):
-                    rows += await tx.fetch(COPIES_OF_LONG_IDS, org, org_id, long[i:i + 1000])
+                    found += await tx.fetch(COPIES_OF_ITEMS, org, org_id, short[i:i + 1000], OriginTypes.UPLOAD.value, Connectors.KNOWLEDGE_BASE.value, _COPIES_READ)
+                rows = [r for r in found if r["live"] and r["connector_name"] in names]
+                read, held = Counter(r["external_id"] for r in found), Counter(r["external_id"] for r in rows)
+                # Cut before enough of them were found that count: the rest of these items' copies are read as those of a long id.
+                cut = {x for x, n in read.items() if n >= _COPIES_READ and held[x] < MAX_INDEXED_COPIES_PER_ITEM}
+                rows, by_connector = [r for r in rows if r["external_id"] not in cut], [*long, *sorted(cut)]
+                for i in range(0, len(by_connector), 1000):
+                    rows += await tx.fetch(COPIES_OF_LONG_IDS, org, org_id, by_connector[i:i + 1000])
             return rows
         try:
             rows = await self._q(go, None)
