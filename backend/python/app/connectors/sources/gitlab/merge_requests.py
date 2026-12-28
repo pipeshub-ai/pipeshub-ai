@@ -49,7 +49,7 @@ from app.models.blocks import wire_block_group_parent_children
 
 from .common.utils import parse_item_id_from_url
 from .deleted_work_items import listed_iids
-from .issues import count_failed_work_item
+from .issues import count_failed_work_item, remove_left
 from .models import GitlabLiterals, RecordUpdate
 
 # Each commit's title and message in a merge request's record, in UTF-8 bytes, so 250 commits of real text keep it
@@ -104,14 +104,13 @@ class MergeRequestsSync:
         filter_after, filter_before = c.datetime_range_from_sync_filter("modified")
         if filter_after is not None:
             since_dt = filter_after if since_dt is None else max(since_dt, filter_after)
-        updated_before = filter_before
         created_after, created_before = c.datetime_range_from_sync_filter("created")
 
         prs_res = await c.listing.list(
             c.data_source.list_merge_requests,
             project_id=project_id,
             updated_after=since_dt,
-            updated_before=updated_before,
+            window_end=filter_before,
             created_after=created_after,
             created_before=created_before,
         )
@@ -133,7 +132,8 @@ class MergeRequestsSync:
         # ``IssuesSync.process_new_records``.
         watermarks: dict[str, int] = {}
         failed = FailedItems()
-        if not await self.store_listed(project_id, all_prs, watermarks, failed):
+        inside = await remove_left(c.deleted_merge_requests, project_id, all_prs, watermarks, failed)
+        if not await self.store_listed(project_id, inside, watermarks, failed):
             c.note_sync_problem(f"merge requests of project {project_id}: a batch could not be stored")
             return
         if failed.count:

@@ -216,6 +216,31 @@ async def test_exclude_path_added_later_removes_those_files(world, org) -> None:
     assert f"/{p.path_with_namespace}/-/blob/HEAD/docs/guide.md" not in (set(docs) & reachable)
 
 
+async def test_what_is_changed_after_the_end_date_of_the_modified_filter_goes(world, org) -> None:
+    """The change may be the one that took the issue from somebody."""
+    gl, p = world.gl, org["project"]
+    upload = gl.add_upload(p, "spec.txt", b"spec")
+    leaves = gl.add_issue(p, "Leaves", author=org["dev"], description=f"[spec]({upload})")
+    changes = gl.add_mr(p, "Changes", author=org["dev"])
+    gl.add_issue(p, "Stays", author=org["dev"])
+    gl.clock.advance(3600)
+    world.set_sync_filter("modified", {"start": None, "end": int(gl.clock.t * 1000)}, operator="is_before", type_="datetime")
+    await world.sync()
+    assert await world.names("TICKET") == ["Leaves", "Stays"] and await world.names("FILE") and await world.names("PULL_REQUEST")
+    gl.clock.advance(3600)
+    leaves.confidential = True
+    for item in (leaves, changes):
+        gl.touch(item)
+
+    await world.sync()
+
+    assert await world.names("TICKET") == ["Stays"]
+    assert not await world.names("PULL_REQUEST")
+    assert "spec.txt" not in await world.names("FILE")
+    diff = await world.diff(check_missing=False)
+    assert diff.clean(), diff
+
+
 async def test_a_failed_issue_listing_removes_nothing(world, org) -> None:
     gl, p = world.gl, org["project"]
     gl.add_issue(p, "Stays", author=org["dev"])

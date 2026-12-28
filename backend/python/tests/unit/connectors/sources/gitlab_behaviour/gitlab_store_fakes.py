@@ -17,7 +17,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.base.data_processor.source_accounts import account_node_id
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -609,6 +612,14 @@ class FakeDataStore:
 
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> RecordGroup | None:
         return await self.db.get_record_group_by_external_id(connector_id, external_id)
+
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
+        if self.fail_reads:
+            raise ConnectionError("graph unavailable")
+        found = await self.db.get_records_by_external_ids(connector_id, external_ids)
+        return {ext: r for ext, r in found.items() if visibility is not RecordVisibility.LIVE or is_live_record(r)}
 
     async def get_nodes_by_field_in(
         self, collection: str, field: str, values: list[Any], return_fields: list[str] | None = None,
