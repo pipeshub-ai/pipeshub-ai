@@ -199,6 +199,9 @@ NAMES_THE_LIMIT = {
     "connectors/core/sync/first_sync_watch.py::_mark_ready":
         "who is told that a first sync is done: under CREATOR the creator alone. A custom source has no sync",
     "connectors/core/sync/full_sync_coverage.py::<module>": "name of a count kept while a sync runs; not the limit itself",
+    "modules/graph_view/knowledge_reads.py::memberships":
+        "names of the caller's own groups: asks gated_app_ids, which weighs the door, and takes a custom source that is not in "
+        "it as closed; the limit only says which other connectors outside it are closed",
     "modules/agents/knowledge_scope.py::_for_everybody":
         "whether a source may be named on an agent without being in one's own list, where sources_not_open_to asks the list for a "
         "custom source all the same; in team_reach_grows True means that the owner or an admin is asked",
