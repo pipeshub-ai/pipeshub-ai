@@ -177,7 +177,7 @@ async def test_savepoint_user_cancelled_or_pg_catch(env, make) -> None:
     db = await make("indexing")
 
     async def plpgsql_catches(tx) -> None:  # server-side exception handled inside PL/pgSQL: txn healthy, no flag
-        await tx.execute("DO $$ BEGIN PERFORM 1/0; EXCEPTION WHEN division_by_zero THEN NULL; END $$")
+        await tx._run("execute", "DO $$ BEGIN PERFORM 1/0; EXCEPTION WHEN division_by_zero THEN NULL; END $$", internal=True)      # not a statement a unit takes
         await tx.execute("INSERT INTO kx.log VALUES ('aaaaaaaaaaaaaaaaaaaaaaaa','plpg')")
 
     assert await outcome(db, plpgsql_catches) == "OK"
@@ -190,7 +190,7 @@ async def test_notice_does_not_poison(env, make) -> None:
     db = await make("indexing")
 
     async def body(tx) -> None:
-        await tx.execute("DO $$ BEGIN RAISE NOTICE 'hi'; RAISE WARNING 'w'; END $$")
+        await tx._run("execute", "DO $$ BEGIN RAISE NOTICE 'hi'; RAISE WARNING 'w'; END $$", internal=True)      # not a statement a unit takes
 
     assert await outcome(db, body) == "OK"
 
