@@ -215,3 +215,20 @@ async def test_tickets_are_read_for_the_returned_page_only() -> None:
     assert [p["title"] for p in out["pull_requests"]] == ["PA-7: speed up target"]
     assert out["pull_requests"][0]["tickets"][0]["title"] == "Target is slow"
     assert asked == [["pr-new"]]
+
+
+async def test_a_ticket_outside_the_turns_limit_is_not_named_and_a_failed_check_names_none() -> None:
+    async def none_of_them(ids: set[str]) -> set[str]:
+        return set()
+
+    async def down(ids: set[str]) -> set[str]:
+        raise RuntimeError("down")
+
+    async def no_limit(ids: set[str]) -> None:
+        return None
+
+    for admit_ids in (none_of_them, down):
+        out = await _history(_graph(), admit_ids=admit_ids)
+        assert [p["tickets"] for p in out["pull_requests"]] == [[], [], []]
+        assert "Target is slow" not in repr(out)
+    assert "Target is slow" in repr(await _history(_graph(), admit_ids=no_limit))

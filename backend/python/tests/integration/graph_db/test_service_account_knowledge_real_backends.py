@@ -244,7 +244,7 @@ async def _custom_source_world(graph: IGraphDBProvider) -> AsyncIterator[SimpleN
                     "_key": node, "id": node, "virtualRecordId": f"v-{name}-{s.conn}", "indexingStatus": "COMPLETED",
                 }], CollectionNames.RECORDS.value)
 
-            async def turn(reader: str, sources: list[str], *, bound: bool) -> dict:
+            async def turn(reader: str, sources: list[str], *, bound: bool, picked: list[str] | None = None) -> dict:
                 """The filters of cat's turn with an agent that has ``sources`` and reads as ``reader``."""
                 knowledge = [{"connectorId": c, "type": Connectors.CUSTOM_SOURCE.value if c == s.conn else "WEB"}
                              for c in sources]
@@ -252,16 +252,20 @@ async def _custom_source_world(graph: IGraphDBProvider) -> AsyncIterator[SimpleN
                     graph, knowledge, s.people[reader][1], s.org, logger, bound=bound, licensed=True,
                 )
                 filters = await _resolve_turn_filters(
-                    agent_id="agent", agent_knowledge=kept, requested_filters=None, graph_provider=graph,
+                    agent_id="agent", agent_knowledge=kept, requested_filters={"apps": picked} if picked else None,
+                    graph_provider=graph,
                     caller_user_id=s.people["cat"][1], org_id=s.org, logger=logger,
                     retrieval_user_id=s.people[reader][1], admit_project_collections=False,
                 )
                 # As the agent route, for every service agent.
                 return filters | {"kb": filters.get("kb") or ["NO_KB_SELECTED"], "strictScope": True}
 
-            async def state(reader: str, sources: list[str], *, bound: bool, service_agent: bool = True) -> dict:
+            async def state(
+                reader: str, sources: list[str], *, bound: bool, service_agent: bool = True,
+                picked: list[str] | None = None,
+            ) -> dict:
                 """The tool state of cat's turn with that agent."""
-                filters = await turn(reader, sources, bound=bound)
+                filters = await turn(reader, sources, bound=bound, picked=picked)
                 return {
                     "org_id": s.org, "user_id": s.people["cat"][1], "knowledge_user_id": s.people[reader][1],
                     "graph_provider": graph, "logger": logger, "filters": filters, "apps": filters.get("apps") or [],
@@ -331,7 +335,7 @@ async def check_a_service_agent_names_no_record_beside_a_hit_outside_its_sources
             "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
         } for node in (mine, shared)], CollectionNames.NODE_RELATIONS.value)
 
-        async def linked(reader: str, sources: list[str], **kwargs: bool) -> set[str]:
+        async def linked(reader: str, sources: list[str], **kwargs: object) -> set[str]:
             state = await w.state(reader, sources, **kwargs)
             record = await _enrich_sql_table_with_fk_relations(
                 {"id": plain}, graph, s.people[reader][1], s.org,
@@ -343,6 +347,12 @@ async def check_a_service_agent_names_no_record_beside_a_hit_outside_its_sources
         assert await linked("ann", [w.built_in], bound=False) == set()
         assert await linked("ann", [w.built_in], bound=False, service_agent=False) == {"mine"}
         assert await linked("bob", [s.conn, w.built_in], bound=True) == {"shared"}
+        # What the person picks for the turn narrows it too.
+        assert await linked("bob", [s.conn, w.built_in], bound=True, picked=[s.conn]) == {"shared"}
+        assert await linked("bob", [s.conn, w.built_in], bound=True, picked=[w.built_in]) == set()
+        # A store that fails during the check names nothing.
+        with patch.object(graph, "check_access", AsyncMock(side_effect=RuntimeError("down"))):
+            assert await linked("bob", [s.conn, w.built_in], bound=True) == set()
 
 
 async def check_a_service_agent_names_no_record_outside_its_sources_by_address_or_key(graph: IGraphDBProvider) -> None:
