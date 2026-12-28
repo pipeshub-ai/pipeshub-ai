@@ -902,6 +902,50 @@ class TestDriveDeltaSync:
         with pytest.raises(DrivePageIncompleteError):
             await connector._save_new_records(files, hold_page_on_failure=False)
         await connector._save_new_records(files[:1], hold_page_on_failure=False)  # one file alone may be the cause
+    @pytest.mark.parametrize(("slow", "stored", "left_out"), [
+        pytest.param({"f2", "f3"}, ["f1"], 0, id="every file"),
+        pytest.param({"f2"}, ["f1", "f3"], 1, id="one of two"),
+    ])
+    async def test_a_store_that_times_out_holds_the_page_only_when_it_does_for_every_file(
+        self, cloud, tenant, db, checkpoints, monkeypatch, slow, stored, left_out
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        save = db.on_new_records
+
+        async def time_out(records, **kwargs) -> SavedRecords | None:
+            if slow & {record.external_record_id for record, _ in records}:
+                raise TimeoutError
+            return await save(records, **kwargs)
+
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", time_out)
+        for _ in range(MAX_PAGE_ATTEMPTS):
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+
+        assert sorted(db.records) == stored
+        assert connector._changes_passed_over == left_out
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2" if left_out else "D1")
+
+    async def test_a_single_new_file_that_times_out_is_left_out_after_five_attempts(
+        self, cloud, tenant, db, checkpoints, monkeypatch
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        async def time_out(records, **kwargs) -> None:
+            raise TimeoutError
+
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", time_out)
+        for _ in range(MAX_PAGE_ATTEMPTS):
+            await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
 
     async def test_a_new_file_the_schema_refuses_makes_the_run_partial(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
         """The save of its batch returns normally and only its report names the file."""
