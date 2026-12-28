@@ -1,3 +1,4 @@
+import { admittedHistory } from './answer-history';
 import type { Tx } from '../../uow';
 import { isValidId } from '../../ids';
 import { newObjectId } from '../../pg-util';
@@ -604,6 +605,11 @@ export class PgRunAdmissionStore
       tx,
       accounted,
     );
+    const answerHistory = await admittedHistory(
+      command.orgId,
+      userMessageKey,
+      tx,
+    );
 
     const run: HarnessRun & { activeSessionKey: string } = {
       ...rootRunDocument(command, {
@@ -618,6 +624,7 @@ export class PgRunAdmissionStore
         now,
       }),
       activeSessionKey: activeSessionKey(command.orgId, sessionId),
+      ...(answerHistory !== undefined ? { answerHistory } : {}),
       ...(sourcesGiven !== undefined ? { sourcesGiven } : {}),
       ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
       // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.

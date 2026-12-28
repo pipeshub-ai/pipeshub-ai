@@ -209,6 +209,7 @@ const runSchema = new Schema<RunDocument>(
     conversationGrants: { type: Boolean, required: false },
     // Its model was given what earlier turns' tools returned: its answer is marked so.
     earlierResults: { type: Boolean, required: false },
+    answerHistory: { type: Schema.Types.Mixed, default: undefined },
     // Its earlier turns leave out answers its actor can't open now (`HarnessRun.historyWithheld`).
     historyWithheld: { type: Boolean, required: false },
     // With it: names what was left out (`HarnessRun.withheldKey`).

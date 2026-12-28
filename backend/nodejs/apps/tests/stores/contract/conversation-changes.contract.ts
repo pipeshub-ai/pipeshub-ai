@@ -819,11 +819,13 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
       it("marks the run's live answer at its revision and question, writing no change row", async () => {
         const w = await answered();
         const before = await kinds(w.org, w.s._id);
-        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, { messageId: w.question, contentRev: 0 })).to.equal(true);
+        const history = { rows: 1, live: 1, revs: 0 };
+        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, { messageId: w.question, contentRev: 0 }, { messageId: w.answer, history })).to.equal(true);
         expect((await versionOf(w.org, w.answer))?.memoryServable).to.deep.equal({
-          v: 1,
+          v: 2,
           contentRev: 0,
           question: { messageId: w.question, contentRev: 0 },
+          history,
         });
         expect((await versionOf(w.org, w.answer))?.contentRev).to.equal(0);
         expect(await kinds(w.org, w.s._id)).to.deep.equal(before);
@@ -831,7 +833,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
 
       it('a mark never names words the row does not hold: a regenerate leaves it naming the older revision or gone', async () => {
         const w = await answered();
-        await repo.markAnswerServable(w.org, w.s._id, w.runId, { messageId: w.question, contentRev: 0 });
+        await repo.markAnswerServable(w.org, w.s._id, w.runId, { messageId: w.question, contentRev: 0 }, { messageId: w.answer, history: { rows: 1, live: 1, revs: 0 } });
         await repo.replaceMessage(w.answer, w.org, botMsg('the venue is in town', { runId: w.runId } as never));
         const now = await versionOf(w.org, w.answer);
         expect(now?.contentRev).to.equal(1);
@@ -839,12 +841,14 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect(mark === undefined || mark.contentRev === 0).to.equal(true);
       });
 
-      it('no live answer of the run, another run or a retired answer: nothing is marked', async () => {
+      it('no live answer of the run, another run, another row\'s id or a retired answer: nothing is marked', async () => {
         const w = await answered();
         const q = { messageId: w.question, contentRev: 0 };
-        expect(await repo.markAnswerServable(w.org, w.s._id, 'run-other', q)).to.equal(false);
+        const a = { messageId: w.answer, history: { rows: 1, live: 1, revs: 0 } };
+        expect(await repo.markAnswerServable(w.org, w.s._id, 'run-other', q, a)).to.equal(false);
+        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, q, { ...a, messageId: w.question })).to.equal(false);
         await repo.retireMessages(w.s._id, w.org, [w.answer], w.user);
-        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, q)).to.equal(false);
+        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, q, a)).to.equal(false);
         expect(await versionOf(w.org, w.answer)).to.not.have.property('memoryServable');
       });
     });

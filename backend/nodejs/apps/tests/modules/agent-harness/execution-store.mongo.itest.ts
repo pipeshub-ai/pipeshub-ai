@@ -30,6 +30,8 @@ import { RunAdmissionService } from '../../../src/modules/agent-harness/applicat
 import { HarnessForbiddenError } from '../../../src/modules/agent-harness/domain/errors';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
+import { getConversationRepository } from '../../../src/libs/repositories/conversation';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import {
   contractClock,
   ContractHarness,
@@ -165,6 +167,48 @@ describe('agent harness on a MongoDB replica set', function () {
         unprobe();
       }
       expect((await h.service.get(run.orgId, run.runId))?.status).to.equal('completed');
+    });
+  });
+
+  describe("memory v2 answer marks: admission keeps the question's rows ahead on the run", () => {
+    beforeEach(resetHarnessMongo);
+
+    it('in the unit that stores the question, only while answers are served', async () => {
+      const h = createContractHarness(mongoBackend(), contractClock());
+      h.setNow(await mongoServerTime.read());
+      const seeded = async () => {
+        const t = h.newTenant();
+        const as = <T>(fn: () => Promise<T>) =>
+          runWithOrgContext(makeOrgContext({ orgId: t.orgId, userId: t.actorId, kind: 'user', source: 'jwt' }), fn);
+        const opened = await as(() =>
+          getConversationRepository().openSession(
+            { orgId: t.orgId, userId: t.actorId, initiator: t.actorId, title: 'c', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', harnessVersion: 'durable-v1' },
+            { messageType: 'user_query', content: 'my flight is AI-101', createdAt: new Date(), updatedAt: new Date() },
+          ),
+        );
+        await as(() =>
+          getConversationRepository().appendMessages(opened._id, t.orgId, [
+            { messageType: 'bot_response', content: 'Noted.', createdAt: new Date(), updatedAt: new Date() } as never,
+          ]),
+        );
+        return { ...t, sessionId: opened._id };
+      };
+      const stored = async (runId: string) => (await AgentRunModel.findOne({ runId }).lean()) as { answerHistory?: unknown } | null;
+      const off = await seeded();
+      const unkept = await h.admit(off);
+      expect(await stored(unkept.run.runId)).to.not.have.property('answerHistory');
+      const on = await seeded();
+      process.env.HARNESS_MEMORY_PACKET_ANSWERS = 'true';
+      try {
+        const { run } = await h.admit(on);
+        const [now] = await getConversationRepository().historyRevisions(on.orgId, [run.userMessageKey]);
+        expect(now).to.deep.include({ rows: 2, live: 2 });
+        const ahead = { rows: now!.rows, live: now!.live, revs: now!.revs };
+        expect((await stored(run.runId))?.answerHistory).to.deep.equal(ahead);
+        expect((await h.claim(run)).answerHistory).to.deep.equal(ahead);
+      } finally {
+        delete process.env.HARNESS_MEMORY_PACKET_ANSWERS;
+      }
     });
   });
 

@@ -108,6 +108,8 @@ import type {
   MessageDto,
   ConversationChangeKind,
   AnswerQuestionRef,
+  HistoryRevisions,
+  MessageHistoryRevisions,
   PartVersionDto,
   SessionStateDto,
   MessageLabelRow,
@@ -3677,10 +3679,12 @@ export class MongoConversationRepository implements ConversationRepository {
     sessionId: string,
     runId: string,
     question: AnswerQuestionRef,
+    answer: { messageId: string; history: HistoryRevisions },
   ): Promise<boolean> {
-    if (!validIds(sessionId, orgId)) return false;
+    if (!validIds(sessionId, orgId, answer.messageId)) return false;
     const row = await ChatSessionMessage.findOne(
       {
+        _id: oid(answer.messageId),
         sessionId,
         orgId: oid(orgId),
         runId,
@@ -3705,15 +3709,75 @@ export class MongoConversationRepository implements ConversationRepository {
       },
       {
         memoryServable: {
-          v: 1,
+          v: 2,
           contentRev: row.contentRev ?? 0,
           question: {
             messageId: question.messageId,
             contentRev: question.contentRev,
           },
+          history: {
+            rows: answer.history.rows,
+            live: answer.history.live,
+            revs: answer.history.revs,
+          },
         },
       },
     );
+  }
+
+  async historyRevisions(
+    orgId: string,
+    messageIds: readonly string[],
+    tx?: Tx,
+  ): Promise<MessageHistoryRevisions[]> {
+    const ids = [...new Set(messageIds)].filter((id) => validIds(id));
+    if (!validIds(orgId) || ids.length === 0) return [];
+    const aggregate = ChatSessionMessage.aggregate<{
+      _id: mongoose.Types.ObjectId;
+      h?: { rows: number; live: number; revs: number };
+    }>([
+      {
+        $match: {
+          _id: { $in: oids(ids) },
+          orgId: oid(orgId),
+          seq: { $type: 'number' },
+        },
+      },
+      {
+        // `{sessionId, seq}` serves each anchor's earlier rows.
+        $lookup: {
+          from: 'chatSessionMessages',
+          localField: 'sessionId',
+          foreignField: 'sessionId',
+          let: { seq: '$seq' },
+          pipeline: [
+            { $match: { $expr: { $lt: ['$seq', '$$seq'] } } },
+            {
+              $group: {
+                _id: null,
+                rows: { $sum: 1 },
+                live: {
+                  $sum: {
+                    $cond: [{ $eq: [{ $type: '$removedAt' }, 'date'] }, 0, 1],
+                  },
+                },
+                revs: { $sum: { $ifNull: ['$contentRev', 0] } },
+              },
+            },
+          ],
+          as: 'h',
+        },
+      },
+      { $project: { _id: 1, h: { $arrayElemAt: ['$h', 0] } } },
+    ]).read('primary');
+    const session = sessionOf(tx);
+    if (session) aggregate.session(session);
+    return (await aggregate).map((r) => ({
+      messageId: String(r._id),
+      rows: r.h?.rows ?? 0,
+      live: r.h?.live ?? 0,
+      revs: r.h?.revs ?? 0,
+    }));
   }
 
   /** One attempt of `currentPartVersions`: the rows that held still, and the ids of those that moved during it. */

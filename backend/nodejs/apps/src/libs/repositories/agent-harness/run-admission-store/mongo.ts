@@ -1,3 +1,4 @@
+import { admittedHistory } from './answer-history';
 import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
 import { idOperator } from '../../id-filter-guard/mongo';
 import { mongoTx } from '../durable-transaction/mongo';
@@ -604,6 +605,11 @@ export class MongoRunAdmissionStore
           mongoTx(mongoSession),
           accounted,
         );
+        const answerHistory = await admittedHistory(
+          command.orgId,
+          userMessageKey,
+          mongoTx(mongoSession),
+        );
 
         const run: HarnessRun & { activeSessionKey: string } = {
           ...rootRunDocument(command, {
@@ -618,6 +624,7 @@ export class MongoRunAdmissionStore
             now,
           }),
           activeSessionKey: activeSessionKey(command.orgId, sessionId),
+          ...(answerHistory !== undefined ? { answerHistory } : {}),
           ...(sourcesGiven !== undefined ? { sourcesGiven } : {}),
           ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
           // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.

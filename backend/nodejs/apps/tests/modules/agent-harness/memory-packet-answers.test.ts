@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import type { AudienceDescriptor, PartVersionDto } from '../../../src/libs/repositories/conversation';
+import type { AudienceDescriptor, HistoryRevisions, MessageHistoryRevisions, PartVersionDto } from '../../../src/libs/repositories/conversation';
 import { assertNotLogged, createMockLogger, type MockLogger } from '../../helpers/mock-logger';
 import { MemoryPacketService, type PacketVia } from '../../../src/modules/agent-harness/application/memory-packet';
 import { MemoryServeGate } from '../../../src/modules/agent-harness/application/memory-serve-gate';
@@ -28,10 +28,12 @@ interface Message {
   removed?: boolean;
 }
 
-const mark = (contentRev: number, question: string, questionRev = 0): unknown => ({
-  v: 1,
+const NO_HISTORY: HistoryRevisions = { rows: 0, live: 0, revs: 0 };
+const mark = (contentRev: number, question: string, questionRev = 0, history = NO_HISTORY): unknown => ({
+  v: 2,
   contentRev,
   question: { messageId: question, contentRev: questionRev },
+  history,
 });
 
 describe('memory v2 answer passages: an answer is served back only when it rests on the person\'s own words and was marked so', () => {
@@ -43,6 +45,7 @@ describe('memory v2 answer passages: an answer is served back only when it rests
   let failingKeys: Set<string>;
   let registryReads: string[][];
   let versionReads: number;
+  let historyReads: string[][];
   let actor: string;
   let readable: Set<string>;
   let logger: MockLogger;
@@ -51,7 +54,24 @@ describe('memory v2 answer passages: an answer is served back only when it rests
     if (failing.has(what)) throw new Error(`${what} down: secret words`);
   };
 
+  /** The rows ahead of `id` in its chat, in the order they were stored (`seq`), as `historyRevisions` counts them. */
+  const historyOf = (id: string): HistoryRevisions | undefined => {
+    const all = [...messages.entries()];
+    const at = all.findIndex(([key]) => key === id);
+    if (at < 0) return undefined;
+    const ahead = all.slice(0, at).map(([, m]) => m).filter((m) => m.sessionId === all[at]![1].sessionId);
+    return { rows: ahead.length, live: ahead.filter((m) => m.removed !== true).length, revs: ahead.reduce((n, m) => n + m.contentRev, 0) };
+  };
+
   const conversations = {
+    historyRevisions: async (orgId: string, ids: readonly string[]): Promise<MessageHistoryRevisions[]> => {
+      fail('history');
+      historyReads.push([...ids]);
+      return orgId !== ORG ? [] : ids.flatMap((id) => {
+        const h = historyOf(id);
+        return h === undefined ? [] : [{ messageId: id, ...h }];
+      });
+    },
     currentPartVersions: async (orgId: string, ids: readonly string[]): Promise<PartVersionDto[]> => {
       fail('conversations');
       versionReads += 1;
@@ -134,8 +154,8 @@ describe('memory v2 answer passages: an answer is served back only when it rests
         contentRev: 0,
         messageType: 'bot_response',
         label: 'label' in over ? over.label : over.restsOn ? { ...NOTHING, memories: [...over.restsOn].sort() } : NOTHING,
-        ...(marked && { memoryServable: mark(0, `${id}-q`) }),
       });
+      if (marked) messages.get(messageId)!.memoryServable = mark(0, `${id}-q`, 0, historyOf(messageId));
     };
     answer(id, sessionId, over.marked ?? true);
     for (const copy of over.copies ?? []) answer(copy.id, copy.sessionId, copy.marked);
@@ -208,6 +228,7 @@ describe('memory v2 answer passages: an answer is served back only when it rests
     failingKeys = new Set();
     registryReads = [];
     versionReads = 0;
+    historyReads = [];
     actor = ALICE;
     readable = new Set();
     logger = createMockLogger();
@@ -389,16 +410,70 @@ describe('memory v2 answer passages: an answer is served back only when it rests
     assertNotLogged(logger, 'secret words', 'tea');
   });
 
-  it('known limit (mark v1): retiring or rewriting an earlier question of the chat leaves its later answers served', async () => {
-    // A later answer drew on the earlier turns through history; its mark pins only its own question. This pins the
-    // gap the earlier-questions mark (v2) closes; when that lands, both assertions below flip.
-    messages.set('e-q', { sessionId: 'old-chat', content: 'my flight is AI-101', contentRev: 0, messageType: 'user_query' });
-    const later = answered('a2', 'old-chat', 'Your flight AI-101 leaves at 9');
-    messages.get('e-q')!.removed = true;
-    expect(await served([later]), 'earlier question retired').to.deep.equal([later]);
-    messages.get('e-q')!.removed = false;
-    messages.get('e-q')!.contentRev = 1;
-    expect(await served([later]), 'earlier question rewritten').to.deep.equal([later]);
+  // A later answer drew on the earlier turns through history: its mark pins every row ahead of it.
+  const withdrawing: Array<[string, () => void]> = [
+      ['earlier question rewritten', () => { messages.get('e-q')!.contentRev = 1; }],
+      ['earlier question retired', () => { messages.get('e-q')!.removed = true; }],
+      ['earlier answer rewritten', () => { messages.get('e-a')!.contentRev = 1; }],
+      ['earlier tool-call row retired', () => { messages.get('e-t')!.removed = true; }],
+  ];
+  for (const [what, change] of withdrawing) {
+    it(`a row ahead of the answer changed withdraws it: ${what}`, async () => {
+      messages.set('e-q', { sessionId: 'old-chat', content: 'my flight is AI-101', contentRev: 0, messageType: 'user_query' });
+      messages.set('e-t', { sessionId: 'old-chat', content: '', contentRev: 0, messageType: 'tool_call' });
+      messages.set('e-a', { sessionId: 'old-chat', content: 'Noted: AI-101', contentRev: 0, messageType: 'bot_response' });
+      const later = answered('a2', 'old-chat', 'Your flight AI-101 leaves at 9');
+      expect(await served([later]), `${what}: before`).to.deep.equal([later]);
+      change();
+      expect(await served([later]), what).to.deep.equal([]);
+    });
+  }
+
+  it('a v1 mark is never servable, served directly or as the answer another rests on', async () => {
+    const p = said('p1', 'old-chat', 'my sister is called Mira');
+    const a1 = answered('a1', 'old-chat', 'Your sister is Mira', { restsOn: [p] });
+    const a2 = answered('a2', 'other-chat', 'Mira is your sister, as I said', { restsOn: [`passage:${a1}:0-19`, p] });
+    chats.set('other-chat', { audience: privateTo(ALICE), memoryOn: true });
+    expect(await served([a1, a2])).to.deep.equal([a1, a2]);
+    const v1 = { v: 1, contentRev: 0, question: { messageId: 'a1-q', contentRev: 0 } };
+    messages.get('a1')!.memoryServable = v1;
+    expect(await served([a1]), 'direct').to.deep.equal([]);
+    expect(await served([a2]), 'as a reference').to.deep.equal([]);
+    expect(answerMark(v1)).to.equal(null);
+    expect(answerMark({ ...v1, history: NO_HISTORY })).to.equal(null);
+    expect(answerMark({ ...v1, v: 2 }), 'v2 with no history').to.equal(null);
+  });
+
+  for (const change of ['row ahead rewritten', 'question retired', 'mark cleared']) {
+    it(`a referenced answer passes only while its own mark stands: ${change}`, async () => {
+      const p = said('p1', 'src-chat', 'my sister is called Mira');
+      chats.set('src-chat', { audience: privateTo(ALICE), memoryOn: true });
+      chats.set('other-chat', { audience: privateTo(ALICE), memoryOn: true });
+      messages.set('e-q', { sessionId: 'old-chat', content: 'hello', contentRev: 0, messageType: 'user_query' });
+      const a1 = answered('a1', 'old-chat', 'Your sister is Mira', { restsOn: [p] });
+      const a2 = answered('a2', 'other-chat', 'Mira is your sister, as I said', { restsOn: [`passage:${a1}:0-19`, p] });
+      expect(await served([a2]), `${change}: before`).to.deep.equal([a2]);
+      if (change === 'row ahead rewritten') messages.get('e-q')!.contentRev = 1;
+      if (change === 'question retired') messages.get('a1-q')!.removed = true;
+      if (change === 'mark cleared') delete messages.get('a1')!.memoryServable;
+      expect(await served([a2]), change).to.deep.equal([]);
+    });
+  }
+
+  it('the rows ahead are read in one batched call after the versions, for answer rows only', async () => {
+    const p = said('p1', 'old-chat', 'I live in Pune');
+    const a1 = answered('a1', 'old-chat', 'You said you live in Pune', { restsOn: [p] });
+    const a2 = answered('a2', 'old-chat', 'Your city is Pune', { restsOn: [`passage:${a1}:0-25`, p] });
+    expect(await served([a1, a2])).to.deep.equal([a1, a2]);
+    expect(historyReads).to.have.length(1);
+    expect([...historyReads[0]!].sort()).to.deep.equal(['a1', 'a2']);
+  });
+
+  it('the rows-ahead read failing makes the call incomplete, never an empty answer, and logs no words', async () => {
+    const key = answered('a1', 'old-chat', 'I suggested the lakeside venue');
+    failing.add('history');
+    expect(await service().serve(ORG, 'run-1', [key], 'tool')).to.deep.equal({ outcome: 'incomplete' });
+    assertNotLogged(logger, 'lakeside', 'secret words');
   });
 
   it('an answer without its mark is refused: one from before the switch, a fork\'s unmarked copy, or rewritten since', async () => {
@@ -408,7 +483,7 @@ describe('memory v2 answer passages: an answer is served back only when it rests
     const row = messages.get('a3');
     if (row) row.memoryServable = mark(1, 'a3-q');
     expect(await served([unmarked, forked, rewritten])).to.deep.equal([]);
-    expect(answerMark({ v: 2, contentRev: 0, question: { messageId: 'q', contentRev: 0 } })).to.equal(null);
+    expect(answerMark({ v: 3, contentRev: 0, question: { messageId: 'q', contentRev: 0 }, history: NO_HISTORY })).to.equal(null);
   });
 
   it('an edited or removed question withdraws its answer', async () => {
@@ -457,12 +532,30 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
   let logger: MockLogger;
   let admitted: string | undefined;
   let threaded: boolean;
+  /** The question's rows ahead as admission read them; undefined, a run admitted without one. */
+  let atAdmission: HistoryRevisions | undefined;
+  /** The rows ahead now, by message: each read takes them as they are then. */
+  let ahead: Map<string, HistoryRevisions>;
+  let historyReads: string[][];
+  /** Runs right after each rows-ahead read, before anything is written. */
+  let betweenReadAndWrite: () => void;
+
+  const historyDeps = {
+    findAnswers: async () => new Map([['q1', 'a1']]),
+    historyRevisions: async (_org: string, ids: readonly string[]): Promise<MessageHistoryRevisions[]> => {
+      historyReads.push([...ids]);
+      const read = ids.flatMap((id) => (ahead.has(id) ? [{ messageId: id, ...ahead.get(id)! }] : []));
+      betweenReadAndWrite();
+      return read;
+    },
+  };
 
   const marker = (): AnswerMemoryMarker =>
     new AnswerMemoryMarker({
       executions: {
         unnamedReads: async () => unnamed,
-        get: async () => ({ ...run, input: admitted === undefined ? null : { query: admitted } }) as HarnessRun,
+        get: async () =>
+          ({ ...run, input: admitted === undefined ? null : { query: admitted }, ...(atAdmission && { answerHistory: atAdmission }) }) as HarnessRun,
       },
       conversations: {
         currentPartVersions: async () => [{
@@ -475,6 +568,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
           session: { live: true, temporary: false, memoryOn: true, ownerId: ALICE, agentKey: null, projectId: null, audience },
         }],
         threadTextReached: async () => threaded,
+        ...historyDeps,
         markAnswerServable: async (...args) => {
           marks.push(args);
           return true;
@@ -490,6 +584,10 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
     logger = createMockLogger();
     admitted = 'secret question';
     threaded = false;
+    atAdmission = { rows: 4, live: 4, revs: 1 };
+    ahead = new Map([['q1', { rows: 4, live: 4, revs: 1 }], ['a1', { rows: 5, live: 5, revs: 3 }]]);
+    historyReads = [];
+    betweenReadAndWrite = () => undefined;
   });
 
   it('leaves it unmarked when the question was edited before the mark, or the run\'s own question cannot be read', async () => {
@@ -507,6 +605,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
         get: async () =>
           ({
             ...run,
+            answerHistory: atAdmission,
             input: {
               query: 'the expanded review instructions',
               command: { owner: 'pipeshub', name: 'review', typed: 'secret question' },
@@ -524,6 +623,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
           session: { live: true, temporary: false, memoryOn: true, ownerId: ALICE, agentKey: null, projectId: null, audience },
         }],
         threadTextReached: async () => threaded,
+        ...historyDeps,
         markAnswerServable: async (...args) => {
           marks.push(args);
           return true;
@@ -531,7 +631,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
       },
       logger,
     });
-    expect(await reviewed.mark(run, NOTHING)).to.equal(true);
+    expect(await reviewed.mark({ ...run, answerHistory: atAdmission }, NOTHING)).to.equal(true);
   });
 
   it("leaves it unmarked when the run was asked with a thread's words, though its message keeps the typed ones", async () => {
@@ -546,10 +646,25 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
     expect(marks).to.deep.equal([]);
   });
 
-  it('marks the answer with its question\'s revision when its label drew on nothing', async () => {
+  it('marks the answer with its question\'s revision and its rows ahead as read, in one read with the question\'s', async () => {
+    // A row ahead changes between the read and the write: the mark keeps what was read, which the gate then refuses.
+    betweenReadAndWrite = () => { ahead.set('a1', { rows: 5, live: 4, revs: 3 }); };
     expect(await marker().mark(run, NOTHING)).to.equal(true);
-    expect(marks).to.deep.equal([[ORG, 'chat', 'run-1', { messageId: 'q1', contentRev: 2 }]]);
+    expect(marks).to.deep.equal([[ORG, 'chat', 'run-1', { messageId: 'q1', contentRev: 2 }, { messageId: 'a1', history: { rows: 5, live: 5, revs: 3 } }]]);
+    expect(historyReads).to.deep.equal([['q1', 'a1']]);
     assertNotLogged(logger, 'secret question');
+  });
+
+  it('leaves it unmarked when a row ahead of the question changed since admission, or the run kept no admission value', async () => {
+    ahead.set('q1', { rows: 4, live: 3, revs: 1 });
+    expect(await marker().mark(run, NOTHING), 'retired while the run worked').to.equal(false);
+    ahead.set('q1', { rows: 4, live: 4, revs: 1 });
+    atAdmission = undefined;
+    expect(await marker().mark(run, NOTHING), 'no admission value').to.equal(false);
+    atAdmission = { rows: 4, live: 4, revs: 1 };
+    ahead.delete('a1');
+    expect(await marker().mark(run, NOTHING), 'answer has no rows-ahead read').to.equal(false);
+    expect(marks).to.deep.equal([]);
   });
 
   it("marks an answer whose label names only passages of the person's own words: the gate re-checks them at serve", async () => {
@@ -591,7 +706,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
         },
         get: async () => null,
       },
-      conversations: { currentPartVersions: async () => [], threadTextReached: async () => false, markAnswerServable: async () => true },
+      conversations: { currentPartVersions: async () => [], threadTextReached: async () => false, ...historyDeps, markAnswerServable: async () => true },
       logger,
     });
     failing.markQuietly(run, NOTHING);

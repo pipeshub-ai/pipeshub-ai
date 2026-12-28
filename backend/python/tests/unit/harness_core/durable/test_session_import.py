@@ -264,3 +264,40 @@ async def test_the_renderer_hands_out_copies_of_a_cached_rendering() -> None:
     first[0].content = "mutated by a shaper"
     again = await renderer.render(session)
     assert _texts(again)[0] == "legacy:What is our leave policy?"
+
+
+async def test_old_words_reach_no_request_after_a_regenerate_two_more_turns_and_a_retire() -> None:
+    """Memory v2 answer marks rest on this: the words an answer drew on through history are the conversation's rows
+    ahead of it. A regenerated answer, and a row retired later, must reach no later run's model, through the imports
+    Node plans for them (MG-2c: a covered message changed or gone re-imports the whole conversation over the journal)."""
+    world = World()
+    seen: dict[str, list[str]] = {}
+
+    async def ask(run_id: str, text: str, answer: str, imported: LegacyImport | None = None) -> None:
+        world.admit(run_id, imported=imported, text=text)
+        _, port = scripted(reply(answer))
+        assert (await world.run(world.kernel(port), run_id)).status == "completed"
+        seen[run_id] = [t for call in port.calls for t in _texts(call.messages)]
+
+    await ask("run-a", "and sick leave?", "OLD WORDS: ten days.", LegacyImport(HISTORY, 2))
+    # The regenerate asks the stored question again over the conversation without the answer it replaces.
+    await ask("run-b", "and sick leave?", "Twelve days.", LegacyImport(HISTORY, 4, replaces_history=True))
+    await ask("run-c", "and parental leave?", "16 weeks.")
+    await ask("run-d", "and unpaid leave?", "Up to a year.")
+    # "25 days a year." is retired: the next admission imports the conversation as it is now.
+    now: list[dict[str, JsonValue]] = [
+        {"role": "user_query", "content": "What is our leave policy?"},
+        {"role": "user_query", "content": "and sick leave?"},
+        {"role": "bot_response", "content": "Twelve days."},
+        {"role": "user_query", "content": "and parental leave?"},
+        {"role": "bot_response", "content": "16 weeks."},
+        {"role": "user_query", "content": "and unpaid leave?"},
+        {"role": "bot_response", "content": "Up to a year."},
+    ]
+    await ask("run-e", "summarise", "Done.", LegacyImport(now, 9, replaces_history=True))
+
+    for run_id in ("run-b", "run-c", "run-d", "run-e"):
+        assert not any("OLD WORDS" in t for t in seen[run_id]), run_id
+    assert "25 days a year." in seen["run-d"]
+    assert "25 days a year." not in seen["run-e"]
+    assert seen["run-e"][-2:] == ["Up to a year.", "summarise"]

@@ -1142,7 +1142,29 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   conversation is its person's alone. Memory reaching the conversation is no longer a refusal: what reached the run is
   named in its label and re-checked at serve. The mark pins the answer's revision and its question's; the gate takes
   the question as a reference, so an edited or removed question, a regenerate, an unmarked copy or an answer from
-  before the switch is never served. The asker is not counted a reader of an answer (E7's author rule is for the
+  before the switch is never served.
+- **Mark v2: every row ahead of the answer.** An answer also drew on its conversation's earlier turns through its
+  history, which its label does not name. So the mark (`{ v: 2, contentRev, question, history }`) also stores a
+  fixed-size fingerprint of every row of the conversation whose `seq` is below the answer's, whatever its type:
+  `rows` (how many), `live` (not removed) and `revs` (the sum of their content revisions), read by
+  `ConversationRepository.historyRevisions` in one batched primary read. It moves when a row ahead is rewritten
+  (`contentRev` only rises), retired (`live` drops, an empty row too) or deleted (`rows` drops), and not for a later
+  row, feedback or a mark. The contract suite pins what this rests on: a row's `seq` never changes, nothing is inserted
+  below an existing row, and `contentRev` never goes down. A v1 mark is never servable (`answerMark` reads v2 only; no
+  backfill), and a row the read leaves out (no `seq`, another org) is never marked or served.
+- **The admission value.** While answers are served, admission reads the question's own rows ahead in the unit that
+  stores it and keeps them on the run (`HarnessRun.answerHistory`, `admittedHistory`), before the run can be claimed.
+  At the run's end the marker reads question and answer in one `historyRevisions` call: no admission value, or the
+  question's rows ahead differing from it (a row retired or rewritten while the run worked), and nothing is marked;
+  otherwise the answer's value is stored as read, never recomputed in the write.
+- **At serve,** after `currentPartVersions` the gate makes a second batched read for the answer rows the call touches
+  (the candidates' holders and any reference whose holder is an answer row). A mark stands when it parses as v2, its
+  `contentRev` is the row's and its history equals the read; a failed read makes the call incomplete. No deadline is
+  set on this read or on the label references' reads yet: the latency measurement decides.
+- **A referenced answer passes only while its own mark stands** (two hops): an answer resting on answer 1 is withdrawn
+  when a row ahead of answer 1 changes or its mark stops standing. Nothing recurses past it; the direct checks on a
+  served answer's own question stay.
+- The asker is not counted a reader of an answer (E7's author rule is for the
   person's own statements).
 - **The pushed packet's passages join the run's label** (`memoryHolders` reads the packet slot's `passage:`
   references), so its answer is a stub for any other reader and never a later passage.
@@ -1152,8 +1174,7 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   speakers only under a claim naming `memory_packet_answers`.
 - **Not built:** answers that drew on records (their labels would have to join the receiving run's) or on kept
   memories; answers in the pushed packet (E11 and E4 keep that to a deliberate tool call); answers written before the
-  switch, imported (E20) or seeded without a harness label; a mark that pins the earlier questions of the answer's own
-  conversation (below, Deviations).
+  switch, imported (E20) or seeded without a harness label.
 
 ## Deviations
 
@@ -1198,11 +1219,6 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   safe direction. Because the join is transitive and the cap absorbing, a long conversation whose packets keep adding
   passages passes `MAX_LABEL_MEMORIES` and its later answers stay unknown for good; how often is measured before the
   switch's default is reconsidered. E4's per-part label is the upgrade when sourced answers are served.
-- **An answer's mark pins only its own question.** A later answer also drew on the conversation's earlier turns
-  through its history, which its label does not name. Edit and regenerate reach only the last message, but retiring
-  or rewriting an earlier question (a retire, a redaction) leaves a later answer servable: a test pins it. The upgrade
-  is a mark that also pins the earlier questions' revisions, checked in the same read; until it lands the answers
-  switch stays off by default.
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.

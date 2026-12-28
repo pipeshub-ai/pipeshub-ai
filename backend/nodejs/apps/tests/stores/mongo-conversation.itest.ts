@@ -1638,6 +1638,38 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     });
   }
 
+  it('memory v2: historyRevisions leaves out a row with no seq, and reads 50 anchors in one aggregate', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const asOrg = <T>(fn: () => Promise<T>): Promise<T> =>
+      runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn);
+    const { session, ids } = await asOrg(async () => {
+      const opened = await repo.openSession(
+        { orgId: org, userId: user, initiator: user, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' },
+        { messageType: 'user_query', content: 'start', createdAt: new Date(), updatedAt: new Date() },
+      );
+      const rows = await repo.appendMessages(
+        opened._id,
+        org,
+        Array.from({ length: 49 }, (_, i) => ({ messageType: 'user_query', content: `m${i}`, createdAt: new Date(), updatedAt: new Date() })) as never,
+      );
+      return { session: opened._id, ids: rows.map((r) => r._id) };
+    });
+    const unseq = new mongoose.Types.ObjectId();
+    // row-writer-exempt: a row no writer can store any more (no seq), to pin that the read leaves it out
+    await ChatSessionMessage.collection.insertOne({ _id: unseq, sessionId: new mongoose.Types.ObjectId(session), orgId: new mongoose.Types.ObjectId(org), messageType: 'user_query', content: 'old' });
+    const aggregate = sinon.spy(ChatSessionMessage, 'aggregate');
+    try {
+      const read = await repo.historyRevisions(org, [...ids, unseq.toHexString()]);
+      expect(aggregate.callCount).to.equal(1);
+      expect(read.map((r) => r.messageId)).to.have.members(ids);
+      expect(read.find((r) => r.messageId === ids[48])?.rows).to.equal(49);
+    } finally {
+      aggregate.restore();
+    }
+  });
+
   it("memory v2: an answer another run rewrote with the same words while it was being marked is not marked (review of #9236)", async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
@@ -1667,7 +1699,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       return query;
     }) as never);
     try {
-      expect(await asOrg(() => repo.markAnswerServable(org, session, 'run-a', { messageId: answer, contentRev: 0 }))).to.equal(false);
+      expect(await asOrg(() => repo.markAnswerServable(org, session, 'run-a', { messageId: answer, contentRev: 0 }, { messageId: answer, history: { rows: 0, live: 0, revs: 0 } }))).to.equal(false);
     } finally {
       findOne.restore();
     }
