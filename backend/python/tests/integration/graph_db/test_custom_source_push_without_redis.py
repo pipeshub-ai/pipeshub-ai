@@ -321,7 +321,7 @@ async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, h
     assert await _within(30, lambda: asyncio.sleep(0, not settling)), "a drop still owed for the steps above would hide a missing one"
     assert not await wired.finds("bob")
     assert not await wired.finds("bob"), "read again, from the saved list"
-    assert await wired.has_saved_lists() == isinstance(pushed.provider, Neo4jProvider)  # the others read the store each time
+    assert await wired.has_saved_lists() == (type(pushed.provider) is Neo4jProvider)  # the others read the store each time
 
     await pushed.send(path, **body)
 
