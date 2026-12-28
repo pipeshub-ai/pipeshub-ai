@@ -3078,6 +3078,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await marksOf(org, s._id), 'edited').to.deep.equal([null, true, null]);
         expect(await repo.transferOwners(org, [s._id], user, next)).to.deep.equal([s._id]);
         expect(await marksOf(org, s._id), 'handed over').to.deep.equal([null, true, null]);
+        // One stored with the words, as before, says so once they are gone; one that was only typed does not.
+        const [old, typed] = await repo.appendMessages(s._id, org, [userMsg(`${THREAD}and sick leave?`), asked('typed too')]);
+        await repo.updateUserQueryContent(old!._id, org, s._id, null);
+        expect(await marksOf(org, s._id), 'its words kept').to.deep.equal([null, true, null, null, null]);
+        await repo.updateUserQueryContent(old!._id, org, s._id, 'and unpaid leave?');
+        await repo.updateUserQueryContent(typed!._id, org, s._id, 'typed again');
+        expect(await marksOf(org, s._id), 'its words replaced').to.deep.equal([null, true, null, true, null]);
       });
 
       for (const [what, message] of [
@@ -3089,13 +3096,14 @@ export function describeConversationContract(fx: ConversationFixture): void {
           const org = fx.newId(), user = fx.newId();
           const s = await open(org, user, {}, asked('typed only')), other = await open(org, user, {}, asked('typed only'));
           await repo.appendMessages(s._id, org, [botMsg('ok', { parts: [{ type: 'user_input', content: 'also typed', messageSeq: 1 }, { type: 'text', content: THREAD }] } as never)]);
-          expect(await repo.threadTextReached(org, s._id)).to.equal(false);
+          const [typed] = await repo.appendMessages(s._id, org, [asked('typed too')]);
+          await repo.retireMessages(s._id, org, [typed!._id], user);
+          expect(await repo.threadTextReached(org, s._id), 'removed, typed alone').to.equal(false);
           const [row] = await repo.appendMessages(s._id, org, [message()]);
           expect(await repo.threadTextReached(org, s._id)).to.equal(true);
           expect(await repo.threadTextReached(org, other._id)).to.equal(false);
           expect(await repo.threadTextReached(fx.newId(), s._id)).to.equal(false);
           expect(await repo.threadTextReached(org, 'not-an-id')).to.equal(false);
-          if (row!.messageType !== 'user_query' || row!.content !== 'and sick leave?') return;
           await repo.retireMessages(s._id, org, [row!._id], user);
           expect(await repo.threadTextReached(org, s._id), 'removed').to.equal(true);
         });
