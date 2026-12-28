@@ -594,6 +594,7 @@ _OWN_SETTING = re.compile(r"app\..*|role|session_authorization|standard_conformi
 _HIDES_A_SETTING = re.compile(r"\bu&\"|\b(?:pg_settings|query_to_xml\w*|ts_stat|ts_rewrite)\b", re.I)
 _PLAIN_NAME = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*", re.A)
 _SETTINGS = "a statement may not change the unit's org, role or settings"
+_HIDDEN_NAME = "pg_settings, query_to_xml, ts_stat, ts_rewrite and U&\"..\" may not stand in a statement of a unit"
 _LASTS = "a setting lasts only as long as the unit: SET LOCAL, or set_config(name, value, true)"
 _BRACKETS = re.compile(r"[(),]")
 
@@ -641,7 +642,9 @@ def _refusal(sql: str) -> str | None:
     if any(_SQL_PREPARE.match(st) for st in statements):
         return "SQL-level PREPARE, EXECUTE and DEALLOCATE are not allowed inside a unit"
     # on the whole text, comments and strings included: a setting is changed by its plain name or not at all
-    if _HIDES_A_SETTING.search(sql) or any(_own_setting(m[1]) for m in _SET_CONFIG.finditer(sql)):
+    if _HIDES_A_SETTING.search(sql):
+        return _HIDDEN_NAME
+    if any(_own_setting(m[1]) for m in _SET_CONFIG.finditer(sql)):
         return _SETTINGS
     for st in statements:
         if st.startswith("set "):
