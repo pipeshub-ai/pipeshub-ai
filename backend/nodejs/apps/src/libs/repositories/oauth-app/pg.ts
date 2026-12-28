@@ -578,7 +578,10 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     clientId: string,
     deletedBy: string | null,
   ): Promise<void> {
-    if (!goodKey(clientId) || !clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)) {
+    if (
+      !goodKey(clientId) ||
+      !clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)
+    ) {
       return;
     }
     await inOrgUnit(orgId, undefined, true, async (k) => {
@@ -586,7 +589,14 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
         `/* pipeshub:oauth.app_delete_ingest */ UPDATE oauth.apps SET is_deleted = true, status = $3, deleted_by = $4, deleted_at = $5,
             client_secret_encrypted = '', version = version + 1, updated_at = $6
             WHERE org_id = $1 AND client_id = $2 AND NOT is_deleted`,
-        [k.orgId, clientId, OAuthAppStatus.REVOKED, deletedBy, Date.now(), new Date()],
+        [
+          k.orgId,
+          clientId,
+          OAuthAppStatus.REVOKED,
+          deletedBy,
+          Date.now(),
+          new Date(),
+        ],
       );
     });
   }

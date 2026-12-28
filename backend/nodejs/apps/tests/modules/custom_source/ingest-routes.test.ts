@@ -301,8 +301,12 @@ function buildApp(sandbox: sinon.SinonSandbox): {
       err: { statusCode?: number; message?: string },
       _req: express.Request,
       res: express.Response,
-      _next: express.NextFunction,
+      next: express.NextFunction,
     ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
       res.status(err.statusCode ?? 500).json({ message: err.message });
     },
   );

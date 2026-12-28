@@ -7,7 +7,6 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { setDocumentRepository, type DocumentRepository, type DocumentRow } from '../../../src/libs/repositories/document';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
-import type { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import { StorageServiceAdapter } from '../../../src/modules/storage/adapter/base-storage.adapter';
 import { IngestUploadsController } from '../../../src/modules/storage/controllers/ingest-uploads.controller';
 import type { StorageController } from '../../../src/modules/storage/controllers/storage.controller';
@@ -56,7 +55,7 @@ export function describeIngestUploadContract(repo: DocumentRepository, newId: ()
               initializeStorageAdapter: async () => adapter,
               uploadSizeLimitBytes: async () => 1024,
             }) as unknown as StorageController,
-          {} as KeyValueStoreService,
+          {} as never,
           () => ({ storageType: StorageVendor.S3, endpoint: '' }),
         );
         let answer: Record<string, unknown> = {};

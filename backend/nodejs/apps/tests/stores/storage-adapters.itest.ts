@@ -31,7 +31,6 @@ import { StorageServiceAdapter } from '../../src/modules/storage/adapter/base-st
 import { IngestUploadsController } from '../../src/modules/storage/controllers/ingest-uploads.controller';
 import type { StorageController } from '../../src/modules/storage/controllers/storage.controller';
 import { DocumentRepository, setDocumentRepository } from '../../src/libs/repositories/document';
-import type { KeyValueStoreService } from '../../src/libs/services/keyValueStore.service';
 
 type Backend = 's3' | 'azure';
 type UrlField = 's3' | 'azureBlob';
@@ -951,11 +950,13 @@ describe('Storage adapters against a real storage server', function () {
       if (backend !== 's3') this.skip();
       const key = freshKey();
       const link = await sign(key);
-      const { 'Content-Length': _length, ...headers } = link.headers;
+      const without = (from: Record<string, string>, name: string): Record<string, string> =>
+        Object.fromEntries(Object.entries(from).filter(([key]) => key !== name));
+      const headers = without(link.headers, 'Content-Length');
       expect(await put(link.url, headers, Buffer.concat([content, content])), 'longer').to.be.within(400, 499);
       expect(await put(link.url, headers, content.subarray(1)), 'shorter').to.be.within(400, 499);
       expect(await put(link.url, headers, Buffer.from(content).fill('x', 10)), 'same length').to.be.within(400, 499);
-      const { 'x-amz-checksum-sha256': _hash, ...noHash } = headers;
+      const noHash = without(headers, 'x-amz-checksum-sha256');
       expect(await put(link.url, noHash, content), 'hash header dropped').to.be.within(400, 499);
       expect(await head(key)).to.equal(null);
     });
@@ -1002,7 +1003,7 @@ describe('Storage adapters against a real storage server', function () {
             initializeStorageAdapter: async () => new StorageServiceAdapter(target.adapter),
             uploadSizeLimitBytes: async () => 1024,
           }) as unknown as StorageController,
-        {} as KeyValueStoreService,
+        {} as never,
         () => ({ storageType: vendor, endpoint: '' }),
       );
       const call = async (route: 'sign' | 'complete' | 'delete', body: Record<string, unknown>) => {

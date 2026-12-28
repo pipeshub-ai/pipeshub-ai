@@ -5,7 +5,13 @@ import {
   personTextJsonBody,
 } from './libs/middlewares/person-text-body.middleware';
 import './config';
-import express, { Express, NextFunction, Request, Response, Router } from 'express';
+import express, {
+  Express,
+  NextFunction,
+  Request,
+  Response,
+  Router,
+} from 'express';
 import { dependencyHealth } from './modules/agent-harness/ops/dependency-health';
 import path from 'path';
 import { randomUUID } from 'crypto';
@@ -477,7 +483,10 @@ export class Application {
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private serviceWatchTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
-  private readonly holdRepairPasses: Record<'changes' | 'accounts', Promise<void> | null> = { changes: null, accounts: null };
+  private readonly holdRepairPasses: Record<
+    'changes' | 'accounts',
+    Promise<void> | null
+  > = { changes: null, accounts: null };
   private holdRepairTimer: NodeJS.Timeout | null = null;
   private readonly holdRepair = new OlderReleaseRepair(
     () => loadAppConfig(),
@@ -1096,9 +1105,9 @@ export class Application {
   }
 
   private createCustomSourceCredentials(): Router {
-    const oauthApps = () =>
+    const oauthApps = (): OAuthAppService =>
       this.oauthProviderContainer.get<OAuthAppService>('OAuthAppService');
-    const accounts = () =>
+    const accounts = (): ServiceAccountsService =>
       this.entityManagerContainer.get<ServiceAccountsService>(
         'ServiceAccountsService',
       );
@@ -1116,8 +1125,7 @@ export class Application {
           res,
           next,
         ),
-      removeAccount: (orgId, accountId) =>
-        accounts().remove(orgId, accountId),
+      removeAccount: (orgId, accountId) => accounts().remove(orgId, accountId),
       connectorUrl: () =>
         this.tokenManagerContainer.get<AppConfig>('AppConfig').connectorBackend,
       accountEmail: buildServiceAccountEmail,

@@ -223,7 +223,7 @@ describe('what the user service does after a restore and beside an older release
   });
 
   it('changes: one waiting organisation is tried every minute, each waits 5 minutes at most, and once the graph answers all are done', async () => {
-    const orgs = [...'0123456789ab'].map((c) => c.repeat(24)); // more than the minutes of one wait, so that the one tried early does not hide the others
+    const orgs = Array.from('0123456789ab', (c) => c.repeat(24)); // more than the minutes of one wait, so that the one tried early does not hide the others
     marks = Object.fromEntries(orgs.map((o) => [o, true]));
     changes = Object.fromEntries(orgs.map((o) => [o, [change(`${o}1`, `off-${o}`)]]));
     const [activities, users] = [getActivityRepository(), getUserRepository()];

@@ -75,10 +75,11 @@ export async function closeAfterReturn(
   let after: string | null = null;
   for (;;) {
     const due = await users.backWithoutClose(orgId, after, CLOSE_BATCH);
-    if (due.length === 0) return closed;
+    const last = due.at(-1);
+    if (!last) return closed;
     await closeAccounts(config, orgId, due, marksKnown);
     closed += await users.noteClosedAfterReturn(orgId, due);
-    after = due[due.length - 1]!.id;
+    after = last.id;
   }
 }
 

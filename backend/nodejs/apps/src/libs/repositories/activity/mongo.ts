@@ -351,7 +351,14 @@ export class MongoActivityRepository implements ActivityRepository {
       .sort({ _id: 1 })
       .limit(limit)
       .select('userId activityType')
-      .lean()
+      // An older row may lack the account.
+      .lean<
+        {
+          _id: Types.ObjectId;
+          userId?: Types.ObjectId;
+          activityType: string;
+        }[]
+      >()
       .exec();
     return rows.map((r) => ({
       id: String(r._id),

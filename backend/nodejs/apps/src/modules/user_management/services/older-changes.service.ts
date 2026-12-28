@@ -43,17 +43,22 @@ export function takeAsked(): string[] {
   return asked;
 }
 
+/** The first pass, while it has not looked at this organisation. */
+const passAhead = (orgId: string): typeof firstPass =>
+  firstPass?.looked.has(orgId) ? null : firstPass;
+
 /**
  * In an organisation with a change nobody has looked at since the start, nobody is told who has an address and no hold is lifted. It
  * waits for its own look only: not for other organisations, and not at all without such a change.
  */
 export async function requireChangesLooked(orgId: string): Promise<void> {
-  if (!firstPass || firstPass.looked.has(orgId)) return;
+  if (!passAhead(orgId)) return;
   if ((await getActivityRepository().openChanges(orgId, null, 1)).length === 0)
     return noteLooked(orgId);
   // The pass may have looked at it, or ended, meanwhile.
-  if (!firstPass || firstPass.looked.has(orgId)) return;
-  firstPass.asked.add(orgId);
+  const pass = passAhead(orgId);
+  if (!pass) return;
+  pass.asked.add(orgId);
   throw new ServiceUnavailableError(
     'The accounts are still being checked. Try again in a moment.',
     { retryAfter: '5' },
@@ -68,9 +73,10 @@ async function* pages(orgId: string): AsyncGenerator<AccountChange[]> {
       after,
       CLOSE_BATCH,
     );
-    if (page.length === 0) return;
+    const last = page.at(-1);
+    if (!last) return;
     yield page;
-    after = page[page.length - 1]!.id;
+    after = last.id;
   }
 }
 
@@ -92,8 +98,8 @@ async function settle(orgId: string, changes: AccountChange[]): Promise<void> {
       ? []
       : await getUserRepository().listFieldsByIds(ids, ['_id', 'orgId'])
     )
-      .filter((account) => String(account.orgId) === orgId)
-      .map((account) => String(account._id)),
+      .filter((account) => account.orgId === orgId)
+      .map((account) => account._id),
   );
   const erased = (c: AccountChange): boolean =>
     c.userId !== undefined && !there.has(c.userId);

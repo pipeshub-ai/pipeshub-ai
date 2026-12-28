@@ -62,12 +62,10 @@ const oid = (id: string): mongoose.Types.ObjectId =>
 const withOpenRestore = (row: unknown): UserDto =>
   withoutPushFields(toPlain<UserDto & Record<string, unknown>>(row));
 const dto = (row: unknown): UserDto => {
-  const user = row
-    ? withOpenRestore(row)
-    : (toPlain<UserDto | null>(row) as UserDto);
+  const user = row ? withOpenRestore(row) : toPlain<UserDto | null>(row);
   // An open restore is for `withOpenRestore` only: these rows are also what the API answers.
   if (user?.purge && !user.isDeleted) delete user.purge;
-  return user;
+  return user as UserDto;
 };
 
 const usedAddresses = new MongoUsedAddressRepository();
@@ -104,21 +102,20 @@ const holdWrite = (
   state: Record<string, unknown>,
   hold: StoredHold,
   more: Record<string, unknown> = {},
-): AnyBulkWriteOperation<User> =>
-  ({
-    updateOne: {
-      filter: { $and: [{ _id: row._id, orgId }, state, unchangedSince(row)] },
-      update: {
-        $set: {
-          ...(row.email ? { pushAddress: row.email.toLowerCase() } : {}),
-          ...(hold ? { pushHold: hold } : {}),
-          ...more,
-        },
-        ...(hold ? {} : { $unset: { pushHold: '' } }),
+): AnyBulkWriteOperation<User> => ({
+  updateOne: {
+    filter: { $and: [{ _id: row._id, orgId }, state, unchangedSince(row)] },
+    update: {
+      $set: {
+        ...(row.email ? { pushAddress: row.email.toLowerCase() } : {}),
+        ...(hold ? { pushHold: hold } : {}),
+        ...more,
       },
-      timestamps: false,
+      ...(hold ? {} : { $unset: { pushHold: '' } }),
     },
-  }) as unknown as AnyBulkWriteOperation<User>;
+    timestamps: false,
+  },
+});
 /** What the pass over an older release's writes reads as well. */
 interface LivedRow extends HoldRow {
   isDeleted?: boolean;

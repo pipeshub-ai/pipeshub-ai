@@ -654,9 +654,7 @@ export const createConnectorInstance =
 
       // Before the source can exist: from then on whoever comes back is closed in the graph first.
       if (isCustomSource(connectorType))
-        await noteCustomSource(
-          String(currentOrgContext().orgId),
-        );
+        await noteCustomSource(String(currentOrgContext().orgId));
 
       const headers = buildProxyHeaders(req);
 

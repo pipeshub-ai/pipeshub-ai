@@ -859,7 +859,8 @@ export function explainRateLimiter(container: Container): RequestHandler {
 export const explainRateLimiterOnceReady =
   (container: () => Container): RequestHandler =>
   (req, res, next): void => {
-    explainRateLimiter(container())(req, res, next);
+    // It hands its own failure to `next`.
+    void explainRateLimiter(container())(req, res, next);
   };
 
 export function createConnectorRouter(

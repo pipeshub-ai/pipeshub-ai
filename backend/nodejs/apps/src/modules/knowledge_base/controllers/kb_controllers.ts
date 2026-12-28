@@ -465,7 +465,8 @@ export const setDemoDataWorkspace =
               isOk(after) &&
               (after.data as { offForEveryone?: boolean } | undefined)
                 ?.offForEveryone === false;
-            if (stillOn) await setSampleAccountsSignIn(orgId, userId, true, {}, appConfig);
+            if (stillOn)
+              await setSampleAccountsSignIn(orgId, userId, true, {}, appConfig);
           }
           throw saveError;
         }

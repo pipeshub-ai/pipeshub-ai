@@ -4,7 +4,6 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import jwt from 'jsonwebtoken';
-import { Types } from 'mongoose';
 import express from 'express';
 import type { AddressInfo } from 'net';
 import { OAuthScopeNames } from '../../../src/libs/enums/oauth-scopes.enum';

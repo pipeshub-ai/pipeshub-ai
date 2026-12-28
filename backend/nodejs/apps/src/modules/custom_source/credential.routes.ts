@@ -238,7 +238,10 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
   };
 
   // With the feature off no credential is made; the ones there are can be listed and revoked.
-  const route = (handler: Handler, { makes = false } = {}): RequestHandler[] => [
+  const route = (
+    handler: Handler,
+    { makes = false } = {},
+  ): RequestHandler[] => [
     (req: Request, res: Response, next: NextFunction): void => {
       res.setHeader('Cache-Control', 'no-store');
       void (makes ? deps.enabled() : Promise.resolve(true)).then((on) => {
@@ -307,40 +310,43 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
 
   router.post(
     CREDENTIALS_PATH,
-    ...route(async (req, res, { orgId, userId, connectorId }) => {
-      // First, so nothing is made for a caller or a source it would not be bound to.
-      const accepted = await bound(req);
-      const accountId = await ensureAccount(connectorId, orgId);
-      await revokeUnbound(orgId, accountId, accepted, userId);
-      const made = await deps.createClient({
-        orgId,
-        createdBy: userId,
-        serviceAccountId: accountId,
-        name: `Push credential of ${connectorId}`,
-      });
-      let replaced: string[];
-      try {
-        ({ replaced } = await source<{ replaced: string[] }>(
-          req,
-          HttpMethod.PUT,
-          made.clientId,
-        ));
-      } catch (error) {
-        await deps.revokeClient({
+    ...route(
+      async (req, res, { orgId, userId, connectorId }) => {
+        // First, so nothing is made for a caller or a source it would not be bound to.
+        const accepted = await bound(req);
+        const accountId = await ensureAccount(connectorId, orgId);
+        await revokeUnbound(orgId, accountId, accepted, userId);
+        const made = await deps.createClient({
           orgId,
-          clientId: made.clientId,
-          revokedBy: userId,
+          createdBy: userId,
+          serviceAccountId: accountId,
+          name: `Push credential of ${connectorId}`,
         });
-        throw error;
-      }
-      for (const clientId of replaced) {
-        await deps.revokeClient({ orgId, clientId, revokedBy: userId });
-      }
-      res
-        .status(201)
-        .location(`${req.baseUrl}${req.path}/${made.clientId}`)
-        .json({ ...made, createdAt: await createdAt(made.clientId) });
-    }, { makes: true }),
+        let replaced: string[];
+        try {
+          ({ replaced } = await source<{ replaced: string[] }>(
+            req,
+            HttpMethod.PUT,
+            made.clientId,
+          ));
+        } catch (error) {
+          await deps.revokeClient({
+            orgId,
+            clientId: made.clientId,
+            revokedBy: userId,
+          });
+          throw error;
+        }
+        for (const clientId of replaced) {
+          await deps.revokeClient({ orgId, clientId, revokedBy: userId });
+        }
+        res
+          .status(201)
+          .location(`${req.baseUrl}${req.path}/${made.clientId}`)
+          .json({ ...made, createdAt: await createdAt(made.clientId) });
+      },
+      { makes: true },
+    ),
   );
 
   router.delete(

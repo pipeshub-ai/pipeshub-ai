@@ -3,12 +3,7 @@
  * the caller's own token. For a person signed in; who is an admin of which
  * source, the connectors service decides.
  */
-import {
-  NextFunction,
-  RequestHandler,
-  Response,
-  Router,
-} from 'express';
+import { NextFunction, RequestHandler, Response, Router } from 'express';
 import { z } from 'zod';
 import { currentOrgContext } from '../../libs/context/orgContext';
 import { unansweredCallError } from '../../libs/errors/backend-error';
@@ -68,17 +63,19 @@ export function createAdminRouter(deps: AdminDeps): Router {
   const places = new Places(READING_CAPS, PLACE_WAIT_MS);
 
   // With the feature off, what exists can still be read and revoked, but not changed.
-  const offered = (changes: boolean): RequestHandler => (req, res, next) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const on = changes ? deps.enabled() : Promise.resolve(true);
-    void on.then((open) => {
-      if (open && CONNECTOR_ID.test(req.params.connectorId ?? '')) {
-        next();
-        return;
-      }
-      next(new NotFoundError('No such route.', { reasonCode: 'not_found' }));
-    }, next);
-  };
+  const offered =
+    (changes: boolean): RequestHandler =>
+    (req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const on = changes ? deps.enabled() : Promise.resolve(true);
+      void on.then((open) => {
+        if (open && CONNECTOR_ID.test(req.params.connectorId ?? '')) {
+          next();
+          return;
+        }
+        next(new NotFoundError('No such route.', { reasonCode: 'not_found' }));
+      }, next);
+    };
 
   const signedIn: RequestHandler = (
     req: AuthenticatedUserRequest,

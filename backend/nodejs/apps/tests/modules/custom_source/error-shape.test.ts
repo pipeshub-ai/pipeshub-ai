@@ -54,7 +54,7 @@ describe('custom source push errors', () => {
     );
   });
   const app = express();
-  const door = http.createServer(app);
+  const door = http.createServer((req, res) => void app(req, res));
   let origin: string;
 
   before(async () => {

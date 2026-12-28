@@ -295,18 +295,18 @@ describe('custom source admin routes', function () {
 
   it('counts it with the connector explain route, on a limiter made before its container', async () => {
     const container = new Container();
-    let ready: Container | undefined;
+    const late: { container?: Container } = {};
     const app = express();
     const signedIn = (req: any, _res: unknown, next: () => void): void => {
       req.user = { userId: 'both-doors', orgId: 'org-1' };
       next();
     };
     // The admin door, mounted before there is a container, as in the app.
-    const early = explainRateLimiterOnceReady(() => ready!);
+    const early = explainRateLimiterOnceReady(() => late.container!);
     app.post('/admin-door', signedIn, early, (_req, res) => {
       res.end();
     });
-    ready = container;
+    late.container = container;
     app.post('/connector-door', signedIn, explainRateLimiter(container), (_req, res) => {
       res.end();
     });

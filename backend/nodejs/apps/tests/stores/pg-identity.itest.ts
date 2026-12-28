@@ -267,7 +267,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           world.ledger.learn({ orgId: ids.orgId, adminUserId: ids.adminUserId });
           return r;
         }),
-      forgetSourceMark: async (orgId: string) => void (await world.stack.admin((c) => c.query('UPDATE identity.orgs SET had_custom_source = NULL WHERE org_id = $1', [orgId]))),
+      forgetSourceMark: async (orgId: string) => {
+        await world.stack.admin((c) => c.query('UPDATE identity.orgs SET had_custom_source = NULL WHERE org_id = $1', [orgId]));
+      },
       failCredentialWrites: async () => {
         await world.stack.admin((c) =>
           c.query(`CREATE FUNCTION identity.it_refuse_credential() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'credential write refused'; END $$;

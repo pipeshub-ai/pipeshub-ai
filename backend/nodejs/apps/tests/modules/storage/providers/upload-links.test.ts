@@ -18,7 +18,6 @@ import {
 } from '../../../../src/modules/storage/services/ingest-uploads.service'
 import { StorageVendor } from '../../../../src/modules/storage/types/storage.service.types'
 import { Logger } from '../../../../src/libs/services/logger.service'
-import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 
 const UPLOAD = {
   method: 'PUT' as const,
@@ -145,7 +144,7 @@ describe('Signed upload links: the address and protocol they name', () => {
             initializeStorageAdapter: async () => new StorageServiceAdapter(adapter),
             uploadSizeLimitBytes: async () => 1024,
           }) as unknown as StorageController,
-        {} as KeyValueStoreService,
+        {} as never,
         () => ({ storageType: 'azureBlob', endpoint: '' }),
       )
       const body = { connectorId: 'c', uploadId: 'u', extension: 'pdf', size: 1, sha256: 'a'.repeat(64) }

@@ -234,7 +234,7 @@ describe('Signed uploads over HTTP: local disk', () => {
     app.use(xssSanitizationMiddleware)
     app.use('/api/v1/document', createStorageRouter(container))
     app.use(ErrorMiddleware.handleError())
-    server = http.createServer(app)
+    server = http.createServer((req, res) => void app(req, res))
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     kv.values.set(

@@ -60,7 +60,10 @@ const STORE_CHECK_TIMEOUT_MS = 10 * 1000;
 const REFUSALS = new Set([400, 401, 403]);
 
 /** Per (endpoint, bucket): what the test said, shared by concurrent callers; an answer it could not give only until `until`. */
-const SIGNED_HEADER_CHECKS = new Map<string, { answer: Promise<StoreCheck>; until: number }>();
+const SIGNED_HEADER_CHECKS = new Map<
+  string,
+  { answer: Promise<StoreCheck>; until: number }
+>();
 
 /** For tests: forget what stores were tested. */
 export function forgetUploadStoreChecks(): void {
@@ -657,7 +660,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
             ...(options.contentLength !== undefined && {
               'Content-Length': String(options.contentLength),
             }),
-            ...(checksum !== undefined && { 'x-amz-checksum-sha256': checksum }),
+            ...(checksum !== undefined && {
+              'x-amz-checksum-sha256': checksum,
+            }),
             ...(options.ifAbsent === true && { 'If-None-Match': '*' }),
             ...(options.ifMatch !== undefined && {
               'If-Match': quoteEtag(options.ifMatch),
@@ -1333,10 +1338,14 @@ class AmazonS3Adapter implements StorageServiceInterface {
     const memoKey = `${this.endpointKey}|${this.bucketName}`;
     let memo = SIGNED_HEADER_CHECKS.get(memoKey);
     if (memo === undefined || memo.until <= Date.now()) {
-      const entry = { answer: this.testSignedHeaders(), until: Number.POSITIVE_INFINITY };
+      const entry = {
+        answer: this.testSignedHeaders(),
+        until: Number.POSITIVE_INFINITY,
+      };
       SIGNED_HEADER_CHECKS.set(memoKey, entry);
       void entry.answer.then((answer) => {
-        if (answer === 'unknown') entry.until = Date.now() + STORE_CHECK_RETRY_MS;
+        if (answer === 'unknown')
+          entry.until = Date.now() + STORE_CHECK_RETRY_MS;
       });
       memo = entry;
     }
@@ -1355,7 +1364,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
     const target = `${folder}/target`;
     const where = { Bucket: this.bucketName };
     try {
-      await this.s3.upload({ ...where, Key: source, Body: Buffer.from('source') }).promise();
+      await this.s3
+        .upload({ ...where, Key: source, Body: Buffer.from('source') })
+        .promise();
       const url = await this.s3.getSignedUrlPromise('putObject', {
         ...where,
         Key: target,
@@ -1370,7 +1381,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
           signal: AbortSignal.timeout(STORE_CHECK_TIMEOUT_MS),
         });
       if (!(await put({})).ok) return this.storeNotTested();
-      const added = await put({ 'x-amz-copy-source': `/${this.encodeCopySource(source)}` });
+      const added = await put({
+        'x-amz-copy-source': `/${this.encodeCopySource(source)}`,
+      });
       const said = await added.text();
       // Only a refusal of the request itself says anything; anything else (408, 429, 5xx) may pass.
       if (!added.ok) {
@@ -1378,7 +1391,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
       }
       const ignored =
         !/<CopyObjectResult|<Error/.test(said) &&
-        (await this.s3.getObject({ ...where, Key: target }).promise()).Body?.toString() === 'target';
+        (
+          await this.s3.getObject({ ...where, Key: target }).promise()
+        ).Body?.toString() === 'target';
       if (ignored) return 'checks';
       this.logger.warn(
         'The store does not check all signed headers, so no upload link is signed. Update the store, then restart PipesHub.',
@@ -1398,10 +1413,13 @@ class AmazonS3Adapter implements StorageServiceInterface {
   }
 
   private storeNotTested(error?: unknown): StoreCheck {
-    this.logger.warn('Could not test the store before signing upload links; it is asked again shortly', {
-      bucket: this.bucketName,
-      ...(error !== undefined && vendorFailure(error)),
-    });
+    this.logger.warn(
+      'Could not test the store before signing upload links; it is asked again shortly',
+      {
+        bucket: this.bucketName,
+        ...(error !== undefined && vendorFailure(error)),
+      },
+    );
     return 'unknown';
   }
 
@@ -1411,7 +1429,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
         .headObject({ Bucket: this.bucketName, Key: storageKey })
         .promise();
       if (typeof size !== 'number') {
-        throw new StorageDownloadError('Storage returned no size for the object');
+        throw new StorageDownloadError(
+          'Storage returned no size for the object',
+        );
       }
       return size;
     } catch (error) {
@@ -1419,9 +1439,16 @@ class AmazonS3Adapter implements StorageServiceInterface {
     }
   }
 
-  async inspectUpload(storageKey: string, headBytes: number, maxBytes: number): Promise<UploadContent | null> {
+  async inspectUpload(
+    storageKey: string,
+    headBytes: number,
+    maxBytes: number,
+  ): Promise<UploadContent | null> {
     try {
-      const body = await this.s3.getObjectStream({ Bucket: this.bucketName, Key: storageKey });
+      const body = await this.s3.getObjectStream({
+        Bucket: this.bucketName,
+        Key: storageKey,
+      });
       return await readContent(body, headBytes, maxBytes);
     } catch (error) {
       return this.missingUpload(error);
@@ -1432,16 +1459,23 @@ class AmazonS3Adapter implements StorageServiceInterface {
     const { code } = error as { code?: string };
     if (code === 'NotFound' || code === 'NoSuchKey') return null;
     if (error instanceof StorageError) throw error;
-    throw new StorageDownloadError('Failed to read an uploaded object from S3', {
-      ...vendorFailure(error),
-    });
+    throw new StorageDownloadError(
+      'Failed to read an uploaded object from S3',
+      {
+        ...vendorFailure(error),
+      },
+    );
   }
 
   async removeUpload(storageKey: string): Promise<void> {
     await this.deleteObjects([storageKey]);
   }
 
-  async promoteUpload(sourceKey: string, destinationKey: string, contentType: string): Promise<string> {
+  async promoteUpload(
+    sourceKey: string,
+    destinationKey: string,
+    contentType: string,
+  ): Promise<string> {
     try {
       await this.s3
         .copyObject({
