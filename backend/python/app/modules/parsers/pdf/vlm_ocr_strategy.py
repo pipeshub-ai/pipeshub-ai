@@ -366,7 +366,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         # The gateway is the one retry layer of a page's paid call: the SDK client repeats nothing.
         return await build_chat_model(
             self.config, provider, config, model_name,
-            reasoning_effort=self.REASONING_EFFORT, sdk_retries=INDEXING_SDK_RETRIES,
+            reasoning_effort=self.REASONING_EFFORT, sdk_retries=INDEXING_SDK_RETRIES, background=True,
         )
 
     async def _get_multimodal_llm(self) -> BaseChatModel:

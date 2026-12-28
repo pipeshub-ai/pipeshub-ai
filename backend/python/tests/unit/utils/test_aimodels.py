@@ -449,42 +449,29 @@ class TestReasoningEffortKwargs:
         result = _reasoning_effort_kwargs("max", config, provider="xai")
         assert result == {"reasoning_effort": "high"}
 
-    def test_qwen38_clamps_max_to_high_on_any_openai_compatible_host(self):
-        """Qwen 3.8+ rejects 'xhigh' regardless of which OpenAI-compatible
-        host serves it — OpenRouter, LiteLLM, Groq, a self-hosted vLLM."""
-        config = {"isReasoning": True}
-        for provider, base_url in (
-            ("openAICompatible", "https://api.groq.com/openai/v1"),
-            ("openAICompatible", "https://vllm.internal.corp/v1"),
-            ("openRouter", "https://openrouter.ai/api/v1"),
-            ("litellmProxy", "http://localhost:4000"),
-            ("groq", None),
+    @pytest.mark.parametrize("effort,sent", [("low", "low"), ("medium", "medium"), ("high", "xhigh"), ("max", "xhigh")])
+    def test_qwen38_on_a_self_hosted_server_gets_what_its_chat_template_takes(self, effort: str, sent: str) -> None:
+        """The template of the open weights raises on anything but low, medium and xhigh."""
+        for model_name in ("nvidia/Qwen3.8-Flash-Next-FP4", "qwen/qwen3.8-27b"):
+            assert _reasoning_effort_kwargs(
+                effort, {"isReasoning": True}, provider="openAICompatible",
+                base_url="https://vllm.internal.corp/v1", model_name=model_name,
+            ) == {"reasoning_effort": sent}
+
+    def test_qwen38_clamps_max_to_high_on_other_hosts(self) -> None:
+        """Groq documents none/default/low/medium/high for it, and a newer Qwen's own values are not known."""
+        for provider, base_url, model_name in (
+            ("openAICompatible", "https://api.groq.com/openai/v1", "qwen/qwen3.8-27b"),
+            ("groq", None, "qwen/qwen3.8-27b"),
+            ("openRouter", "https://openrouter.ai/api/v1", "qwen/qwen3.8-27b"),
+            ("litellmProxy", "http://localhost:4000", "qwen/qwen3.8-27b"),
+            ("openAICompatible", "https://vllm.internal.corp/v1", "qwen/qwen3.9-27b"),
+            ("openAICompatible", "https://vllm.internal.corp/v1", "qwen4-plus"),
         ):
             result = _reasoning_effort_kwargs(
-                "max", config, provider=provider, base_url=base_url,
-                model_name="qwen/qwen3.8-27b",
+                "max", {"isReasoning": True}, provider=provider, base_url=base_url, model_name=model_name,
             )
-            assert result == {"reasoning_effort": "high"}, (provider, base_url)
-            assert "use_responses_api" not in result
-
-    def test_qwen38_later_versions_also_clamp_max(self):
-        config = {"isReasoning": True}
-        for model_name in ("qwen/qwen3.9-27b", "Qwen3.8-Max", "qwen4-plus", "qwen/qwen4.0-max"):
-            result = _reasoning_effort_kwargs(
-                "max", config, provider="openAICompatible",
-                base_url="https://openrouter.ai/api/v1",
-                model_name=model_name,
-            )
-            assert result == {"reasoning_effort": "high"}, model_name
-
-    def test_qwen38_passes_high_through(self):
-        config = {"isReasoning": True}
-        result = _reasoning_effort_kwargs(
-            "high", config, provider="openAICompatible",
-            base_url="https://vllm.internal.corp/v1",
-            model_name="qwen/qwen3.8-27b",
-        )
-        assert result == {"reasoning_effort": "high"}
+            assert result == {"reasoning_effort": "high"}, (provider, base_url, model_name)
 
     def test_older_qwen_on_openai_compatible_host_keeps_openai_xhigh(self):
         """Qwen 3.6 / Qwen 3-32B are not 3.8+; an OpenAI-compatible host
@@ -525,7 +512,7 @@ class TestReasoningEffortKwargs:
             model_name="qwen/qwen3.8-27b",
             api_mode=LLMApiMode.RESPONSES.value,
         )
-        assert result == {"reasoning_effort": "high"}
+        assert result == {"reasoning_effort": "xhigh"}
         assert "use_responses_api" not in result
 
     def test_azure_ai_openai_subpath_uses_responses_api(self):

@@ -107,6 +107,22 @@ IS_REASONING = AIModelField(
     description="Supports chain-of-thought reasoning",
 )
 
+DEFAULT_REASONING_EFFORT = AIModelField(
+    name="defaultReasoningEffort",
+    display_name="Default reasoning effort",
+    field_type="SELECT",
+    required=False,
+    options=[
+        {"value": "low", "label": "Low"},
+        {"value": "medium", "label": "Medium"},
+        {"value": "high", "label": "High"},
+        {"value": "max", "label": "Max"},
+    ],
+    placeholder="Platform default (High)",
+    description="Used when a chat or agent does not choose one. Indexing always uses low.",
+    show_when={"field": "isReasoning", "equals": "true"},
+)
+
 IS_MULTIMODAL_EMBEDDING = AIModelField(
     name="isMultimodal",
     display_name="Multimodal",
@@ -224,7 +240,7 @@ CUSTOM_PROVIDER = AIModelField(
 # Convenience bundles
 # ---------------------------------------------------------------------------
 
-LLM_COMMON_TAIL = [FRIENDLY_NAME, CONTEXT_LENGTH, IS_MULTIMODAL_LLM, IS_REASONING]
+LLM_COMMON_TAIL = [FRIENDLY_NAME, CONTEXT_LENGTH, IS_MULTIMODAL_LLM, IS_REASONING, DEFAULT_REASONING_EFFORT]
 EMBEDDING_COMMON_TAIL = [FRIENDLY_NAME, DIMENSIONS, IS_MULTIMODAL_EMBEDDING]
 
 

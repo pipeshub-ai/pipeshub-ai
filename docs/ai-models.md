@@ -81,6 +81,14 @@ sequenceDiagram
 
 `GET /v1/models` and `GET /api/v1/models` on the query service, and the same paths on the Node app, list configured models in the OpenAI model-list shape. The payload has ids and a `task`. It does not include API keys or endpoints. Both ask for `config:read` on an OAuth or personal access token, and refuse service tokens.
 
+## Reasoning effort
+
+`_reasoning_effort_kwargs` (`app/utils/aimodels.py`) turns the platform's low, medium, high and max into the value a provider takes. The effort is the one chosen in chat, else the agent's, else the model's own (`configuration.defaultReasoningEffort`, "Default reasoning effort" in the dialog), else high.
+
+Its maps are first guesses: which values a model takes is up to the server in front of it. Qwen 3.8 takes none, low, medium and high on Groq, but only low, medium and xhigh from the chat template its open weights ship with (vLLM, SGLang). When a server refuses a value, `app/utils/refused_effort.py` sends the request again with the nearest value the server lists, or a neighbouring one when it lists none, and remembers it for that address and model for a day, in each process. It works on the `send` of the model's HTTP clients, so chat, indexing and the settings check all recover. A model that takes no effort at all still fails with the server's message: untick Reasoning for it.
+
+With Reasoning unticked, chat sends no effort and the model does what its server does by default. Indexing and helper calls (`background_settings`) ask an OpenAI-compatible server for no thinking (`none`), since a model that thinks by default would otherwise think on every document. A model that cannot stop thinking gets low, and a server without the setting is asked again without it.
+
 ## Decision models
 
 A decision model answers typed questions about an input with calibrated probabilities instead of generated text: yes/no (`predicate`), one option out of a set (`choice`), or a position on an ordered scale (`score`). They are stored in the `decision` bucket of `/services/aiModels`, like any other model type.
@@ -218,6 +226,7 @@ In a Private AI mode (`cpu`, `gpu_small`, `gpu_large`; `backend/python/app/ai_mo
 | Provider form fields | `backend/python/app/config/ai_models/providers/` |
 | List-model strategies | `backend/python/app/services/ai_models/discovery/` |
 | Runtime model construction | `backend/python/app/utils/aimodels.py`, built only through `backend/python/app/utils/llm.py` (placement check) |
+| Reasoning effort a server refuses | `backend/python/app/utils/refused_effort.py` |
 | Stored document and batch save | `backend/nodejs/apps/src/modules/configuration_manager/` |
 | Picker and onboarding | `frontend/app/(main)/workspace/ai-models/` |
 | Decision model clients | `backend/python/app/services/ai_models/decision/` |

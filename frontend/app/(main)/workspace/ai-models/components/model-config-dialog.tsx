@@ -53,8 +53,12 @@ const PER_MODEL_FIELD_NAMES = new Set([
   'model',
   'modelFriendlyName',
   'contextLength',
+  'defaultReasoningEffort',
   ...PER_MODEL_FLAGS,
 ]);
+
+/** The select's own value for "no default set", saved as a blank: a select cannot offer a blank option. */
+const PLATFORM_DEFAULT_EFFORT = 'platform';
 
 const NO_HIDDEN_FIELDS: ReadonlySet<string> = new Set();
 
@@ -229,7 +233,8 @@ export function fieldsInUse(
   return fields.filter((field) => {
     if (!field.showWhen) return true;
     const { field: name, equals } = field.showWhen;
-    const chosen = values[name] || fields.find((f) => f.name === name)?.defaultValue;
+    const value = values[name];
+    const chosen = value === '' || value == null ? fields.find((f) => f.name === name)?.defaultValue : value;
     return String(chosen ?? '') === equals;
   });
 }
@@ -874,8 +879,10 @@ export function ModelConfigDialog({
     [flagFields, values.isReasoning, values.isMultimodal, values.contextLength]
   );
 
-  /** Edition settings the provider has that each picked model sets for itself. */
-  const perModelConfigFields = fields.filter((f) => aiModelFormOptions.perModelConfigKeys.includes(f.name));
+  /** Configuration settings the provider has that each picked model sets for itself. */
+  const perModelConfigFields = fields.filter(
+    (f) => f.name === 'defaultReasoningEffort' || aiModelFormOptions.perModelConfigKeys.includes(f.name),
+  );
 
   /** The single-model form, read back as a picked row. */
   const pickedFromForm = (id: string): PickedModel => {
@@ -1423,10 +1430,15 @@ function ModelConfigFormBody({
       .filter((f): f is AIModelProviderField => Boolean(f));
   }, [fields, hiddenFieldNames]);
 
+  const effortField = hiddenFieldNames.has('defaultReasoningEffort')
+    ? undefined
+    : fields.find((f) => f.name === 'defaultReasoningEffort');
+
   const modelConfigFields = useMemo(
     () =>
       fields.filter(
         (f) =>
+          f.name !== 'defaultReasoningEffort' &&
           f.name !== 'modelFriendlyName' &&
           f.name !== 'isReasoning' &&
           f.name !== 'isMultimodal' &&
@@ -1607,6 +1619,20 @@ function ModelConfigFormBody({
                 </Flex>
               ))}
             </Flex>
+            {effortField ? (
+              <SchemaFormField
+                field={toSchemaField({
+                  ...effortField,
+                  options: [
+                    { value: PLATFORM_DEFAULT_EFFORT, label: effortField.placeholder ?? '' },
+                    ...(effortField.options ?? []),
+                  ],
+                })}
+                value={values[effortField.name] || PLATFORM_DEFAULT_EFFORT}
+                onChange={(name, value) => onFieldChange(name, value === PLATFORM_DEFAULT_EFFORT ? '' : value)}
+                disabled={saving}
+              />
+            ) : null}
           </Flex>
         </Box>
       ) : null}
