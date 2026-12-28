@@ -284,6 +284,34 @@ class TestSamplerTask:
         assert reader.reads == 1 and live.mode.mode == "on:host"
         assert governor.held_threads and threading.main_thread() not in governor.held_threads
 
+    async def test_an_error_between_samples_does_not_end_the_sampler(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        mode = LiveMode(mode="on:host", reader=FakeReader(), profile="host")
+        live = LiveLimit(
+            capacity(), None, settings=replace(LiveSettings(), interval_s=0.01), resolver=lambda: mode,  # type: ignore[arg-type]
+            directory=tmp_path / "state",
+        )
+        real, views = live.view, []
+
+        def view(*, fresh: bool = False) -> object:
+            views.append(fresh)
+            if len(views) == 1:
+                raise RuntimeError("boom")
+            return real(fresh=fresh)
+
+        monkeypatch.setattr(live, "view", view)
+        live.start()
+        try:
+            for _ in range(500):
+                if len(views) > 1:
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            await live.stop()
+        assert len(views) > 1
+        assert "sampler step failed" in caplog.text
+
     async def test_a_rise_lets_a_local_waiter_in_without_polling(self, tmp_path: Path) -> None:
         clock = FakeClock()
         cap = capacity()
