@@ -14,7 +14,10 @@ import openai
 import pytest
 from botocore.exceptions import ClientError
 from google.genai import errors as genai_errors
-from langchain_openai.chat_models.base import OpenAIAPIContextOverflowError
+from langchain_openai.chat_models.base import (
+    OpenAIAPIContextOverflowError,
+    OpenAIContextOverflowError,
+)
 
 from app.models.blocks import Block, BlockType, DataFormat, SemanticMetadata
 from app.modules.transformers.document_extraction import (
@@ -588,6 +591,10 @@ _TOO_LARGE_REFUSALS = {
     "mistral-httpx": lambda: httpx_error(400, "Prompt contains 40000 tokens, too large for model with 32768 maximum context length"),
     "groq-413": lambda: _refused_with(413, "Request too large for model on tokens per minute (TPM): rate_limit_exceeded"),
     "proxy-413": lambda: _refused_with(413, "Request Entity Too Large"),
+    # The error type says it where the words do not.
+    "openai-type": lambda: OpenAIContextOverflowError(
+        "Input tokens exceed the configured limit",
+        response=httpx.Response(400, request=httpx.Request("POST", "http://model/v1/chat/completions")), body=None),
     "openai-stream": lambda: OpenAIAPIContextOverflowError(
         "Your input exceeds the context window of this model.",
         request=httpx.Request("POST", "http://model/v1/responses"), body=None),

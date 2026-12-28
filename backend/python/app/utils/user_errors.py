@@ -134,8 +134,8 @@ ENRICHMENT_FAILED = (
 # lowering that, or a smaller file, is what makes it fit; the same file sent again never does.
 ENRICHMENT_TOO_LARGE = (
     "This file is searchable, but it is too large for the AI model to add extra details such as its topics and "
-    "categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file. "
-    "Splitting it into smaller files also helps."
+    "categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file (for a "
+    "file of a code repository, the whole repository). Splitting it into smaller files also helps."
 )
 RECOVERY_REQUEUED = "Indexing was interrupted and has been queued to run again."
 RECOVERY_RETRY = "Indexing was interrupted and will be retried automatically."
@@ -765,6 +765,10 @@ _TOO_LARGE_FOR_MODEL_HINTS = (
 _TOO_LARGE_TYPE_NAMES = ("ContextWindow", "ContextLength", "ContextOverflow")
 
 
+def _is_too_large_type(exc: BaseException) -> bool:
+    return any(part in type(exc).__name__ for part in _TOO_LARGE_TYPE_NAMES)
+
+
 def _chain(exc: BaseException) -> Iterator[BaseException]:
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -894,7 +898,7 @@ def _provider_code(chain: list[BaseException]) -> str:
         if status == 413:
             return "request_too_large"
         if status == 400:
-            return _bad_request_code(e)
+            return "request_too_large" if _is_too_large_type(e) else _bad_request_code(e)
         if status is not None and status >= 500:
             return "server_error"
     for e in theirs:
@@ -903,7 +907,7 @@ def _provider_code(chain: list[BaseException]) -> str:
             return "quota_exceeded" if is_quota_exhausted(e) else "rate_limit"
         if "Authentication" in name or "PermissionDenied" in name:
             return "auth_error"
-        if any(part in name for part in _TOO_LARGE_TYPE_NAMES):
+        if _is_too_large_type(e):
             return "request_too_large"
         if "BadRequest" in name:
             return _bad_request_code(e)
@@ -971,9 +975,7 @@ def refused_as_too_large(exc: BaseException) -> bool:
     """
     if provider_error_code(exc) != "request_too_large":
         return False
-    return provider_response_status(exc) in (400, 413, 422) or any(
-        part in type(e).__name__ for e in _chain(exc) for part in _TOO_LARGE_TYPE_NAMES
-    )
+    return provider_response_status(exc) in (400, 413, 422) or any(map(_is_too_large_type, _chain(exc)))
 
 
 def enrichment_failed_reason(stage_reason: str | None) -> str:

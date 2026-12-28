@@ -26,7 +26,7 @@ const STOPPED_BY_ADMIN = 'Indexing of this file was stopped by an administrator.
 
 /** The server's `ENRICHMENT_TOO_LARGE`, by its exact words. */
 const TOO_LARGE_FOR_MODEL =
-  "This file is searchable, but it is too large for the AI model to add extra details such as its topics and categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file. Splitting it into smaller files also helps.";
+  "This file is searchable, but it is too large for the AI model to add extra details such as its topics and categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file (for a file of a code repository, the whole repository). Splitting it into smaller files also helps.";
 
 /** Whether a stored reason is written for the person who added the file. */
 export function isSpokenToUploader(reason: string | null | undefined): boolean {
