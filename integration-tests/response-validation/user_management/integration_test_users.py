@@ -1953,15 +1953,16 @@ class TestBulkInvite(UsersTestBase):
     on the shared ``smtp_configured`` fixture (response-validation conftest),
     which configures SMTP from the SMTP_* env and skips when it is unset — so
     local runs without a mail server stay green (export the vars, Mailpit is
-    easiest, to exercise it) — and on the session ``ai_models_configured``
-    fixture, which seeds the embedding model.
+    easiest, to exercise it) — and on the session ``embedding_model_configured``
+    fixture (same conftest), which makes sure an embedding model exists and
+    needs no LLM credentials.
 
     Recipients use the reserved example.com domain so a real relay accepts the
     submission without generating deliverable mail.
     """
 
     @pytest.fixture(autouse=True)
-    def _require_setup(self, smtp_configured: None, ai_models_configured: object) -> None:
+    def _require_setup(self, smtp_configured: None, embedding_model_configured: None) -> None:
         """Gate every test in this class on the global SMTP and embedding-model setup fixtures."""
 
     @staticmethod

@@ -6,9 +6,15 @@ import '@/lib/__tests__/test-i18n';
 
 // What the Invite button asks before it opens the panel: email first, then an embedding model.
 const push = vi.hoisted(() => vi.fn());
+// The address bar: the page reads it through useSearchParams, the same object until the address changes.
+let url = '';
+let params = { url: '', value: new URLSearchParams() };
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: vi.fn(), push }),
-  useSearchParams: () => new URLSearchParams(''),
+  useSearchParams: () => {
+    if (params.url !== url) params = { url, value: new URLSearchParams(url) };
+    return params.value;
+  },
 }));
 
 vi.mock('@/config', () => ({
@@ -64,6 +70,7 @@ const pressInvite = async () => {
 describe('Users page — Invite asks what an invitation needs before the panel opens', () => {
   beforeEach(() => {
     push.mockReset();
+    url = '';
     isInviteReady.mockReset().mockResolvedValue(true);
     smtp.isConfigured.mockReset().mockResolvedValue(true);
     useSetupRequiredStore.getState().dismiss?.();
@@ -91,6 +98,20 @@ describe('Users page — Invite asks what an invitation needs before the panel o
     isInviteReady.mockResolvedValue(false);
     await pressInvite();
     expect(isInviteReady).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('opens no invite panel when the answer comes after another panel was chosen', async () => {
+    let answer: (ready: boolean) => void = () => undefined;
+    isInviteReady.mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    const { rerender } = render(page());
+    await act(async () => undefined);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^invite$/i }));
+    });
+    url = 'panel=profile&userId=9';
+    await act(async () => rerender(page()));
+    await act(async () => answer(true));
     expect(push).not.toHaveBeenCalled();
   });
 
