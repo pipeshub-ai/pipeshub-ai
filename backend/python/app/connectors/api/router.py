@@ -6799,7 +6799,7 @@ async def _push_credentials(
     # With the feature off an admin still sees and revokes the credentials; none is bound.
     if binds:
         refuse_where_not_offered()
-    if binds and not await is_custom_sources_enabled(request.app.container.config_service()):
+    if binds and not await is_custom_sources_enabled(request.app.container.config_service(), on_unreadable="raise"):
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Not Found")
     try:
         return await call()
@@ -8444,7 +8444,7 @@ async def _check_custom_source_create(request: Request, connector_type: str, bod
     """Before anything is written: the feature is on, the mode is one there is, no sync settings come with it, and the
     storage in use can keep what is pushed."""
     refuse_where_not_offered()
-    if not await is_custom_sources_enabled(request.app.container.config_service()):
+    if not await is_custom_sources_enabled(request.app.container.config_service(), on_unreadable="raise"):
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Connector type '{connector_type}' not found in registry"
         )

@@ -622,9 +622,10 @@ async def test_the_routes_do_not_exist_without_the_flag(world: World, flag: bool
 
     world.config.get_config = config_read
     connectors_main.app.container.config_service.return_value = world.config
-    # A push token opens nothing; any other token finds no route.
-    assert (await world.send("GET")).status_code == 401
-    assert (await world.send("GET", auth=token("connector:write"))).status_code == 404
+    # Off: a push token opens nothing, and any other token finds no route. Unreadable: neither is told either.
+    push, other = (401, 404) if flag is False else (503, 503)
+    assert (await world.send("GET")).status_code == push
+    assert (await world.send("GET", auth=token("connector:write"))).status_code == other
     assert world.bound == []
 
 
