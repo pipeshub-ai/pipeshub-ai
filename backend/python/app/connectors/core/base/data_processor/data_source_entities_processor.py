@@ -8073,6 +8073,19 @@ class DataSourceEntitiesProcessor:
                 node_id, node_collection, raise_on_error=raise_on_error
             )
 
+    async def org_has_permission_to_node(self, node_id: str, node_collection: str) -> bool:
+        """Whether a grant to this processor's whole organisation is stored on the node. A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            edges = await tx_store.get_edges_to_node(
+                f"{node_collection}/{node_id}", CollectionNames.PERMISSION.value, raise_on_error=True
+            )
+        # Each graph store names an edge's source in its own way, as in ``has_stored_permissions``.
+        return any(
+            (edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id')}")
+            == f"{CollectionNames.ORGS.value}/{self.org_id}"
+            for edge in edges
+        )
+
     async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
         """The role of each permission edge into a record from a person (by lowercased email: a user, the source account
         a grant is written on where the connector keeps its accounts in the graph, or a Person an external collaborator is

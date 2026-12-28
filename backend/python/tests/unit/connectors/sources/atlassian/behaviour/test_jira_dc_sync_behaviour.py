@@ -772,14 +772,15 @@ class TestAccessControlSafety:
         assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
             (EntityType.GROUP, "devs")], "the real access, removals included"
 
-    @pytest.mark.parametrize("holder", [
-        pytest.param({"type": "applicationRole", "parameter": "jira-software"}, id="named role"),
-        pytest.param({"type": "applicationRole"}, id="any logged-in user"),
+    @pytest.mark.parametrize(("holder", "org_stays"), [
+        pytest.param({"type": "applicationRole", "parameter": "jira-software"}, False, id="named role"),
+        pytest.param({"type": "applicationRole"}, True, id="any logged-in user"),
     ])
     async def test_what_was_read_still_applies_while_application_roles_are_forbidden(
-        self, jira, db, store, search, holder
+        self, jira, db, store, search, holder, org_stays
     ) -> None:
-        """Bob is taken off the project, and an organisation grant is left from an earlier version: both go."""
+        """Bob is taken off the project and goes. An organisation grant left from an earlier version goes too, unless
+        the project still names any logged-in user."""
         stub_site(jira, search)
         connector, _ = await make_connector(db, store)
         await connector.run_sync()
@@ -792,7 +793,70 @@ class TestAccessControlSafety:
         await connector.run_sync()
 
         assert {(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]} == {
-            (EntityType.GROUP, "devs"), (EntityType.GROUP, "jira-software-users")}
+            (EntityType.GROUP, "devs"), (EntityType.GROUP, "jira-software-users"),
+            *([(EntityType.ORG, "all_licensed_users")] if org_stays else [])}
+
+    @pytest.mark.parametrize("status", [403, 503])
+    async def test_a_project_stored_only_for_the_organisation_keeps_it_until_the_roles_are_read(
+        self, jira, db, store, search, status
+    ) -> None:
+        """The first syncs after an upgrade, with the application roles refused or failing."""
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole"}}]})
+        roles = json_response([{"key": "jira-software", "groups": ["jira-software-users"]}])
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ)]
+
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=status))
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert status != 403 or unread_parts() == 1, "the run ends partial"
+        finally:
+            reset_run_stats(token)
+        await run_full_sync(connector, db)
+        assert [p.entity_type for p in db.record_group_permissions["10000"]] == [EntityType.ORG]
+
+        jira.on("GET", f"{API}/applicationrole", roles)
+        await connector.run_sync()
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
+            (EntityType.GROUP, "jira-software-users")], "a readable role list removes it"
+
+    @pytest.mark.parametrize("stored", [True, False])
+    async def test_refused_application_roles_never_add_an_organisation_grant(
+        self, jira, db, store, search, stored
+    ) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole"}}]})
+        connector, _ = await make_connector(db, store)
+        if stored:
+            await connector.run_sync()
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        await connector.run_sync()
+        await connector.run_sync()
+        assert [p.entity_type for p in db.record_group_permissions["10000"]] == [
+            EntityType.GROUP if stored else EntityType.USER]
+
+    async def test_a_project_that_stops_naming_any_logged_in_user_loses_the_organisation_grant_while_roles_are_refused(
+        self, jira, db, store, search
+    ) -> None:
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ)]
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs"}}]})
+
+        await connector.run_sync()
+
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
+            (EntityType.GROUP, "devs")]
 
     @pytest.mark.parametrize("unread", ["user list", "handover"])
     async def test_forbidden_application_roles_with_something_else_unread_change_no_grant(

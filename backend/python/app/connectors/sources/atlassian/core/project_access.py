@@ -22,6 +22,7 @@ async def with_stored_groups(
     fallback: Permission | None,
     own_id: str | None,
     own_emails: set[str],
+    keep_org_grant: bool = False,
 ) -> tuple[list[Permission], int]:
     """What was read of a project's access plus every group already stored on it, and how many of those were not read.
 
@@ -30,6 +31,9 @@ async def with_stored_groups(
 
     ``fallback`` is the connected account's stand-in grant, for a project with nothing stored: here it is left out,
     and the account (``own_id``, ``own_emails`` in lower case) keeps the grant it had.
+
+    ``keep_org_grant``: the project still names "any logged-in user", which an earlier version stored as a grant to the
+    organisation. One already stored is kept like a group; one is never added where none is stored.
     """
     external_id = str(group.external_group_id)
     collection = CollectionNames.RECORD_GROUPS.value
@@ -37,6 +41,7 @@ async def with_stored_groups(
         stored = await processor.get_record_group_by_external_id(connector_id, external_id)
         groups = await processor.get_groups_with_permission_to_node(stored.id, collection, raise_on_error=True)
         users = await processor.get_users_with_permission_to_node(stored.id, collection, raise_on_error=True)
+        org_stored = keep_org_grant and await processor.org_has_permission_to_node(stored.id, collection)
     except Exception as e:
         raise StoredAccessReadError(f"Could not read the stored access of project {external_id}: {e}") from e
     permissions = [p for p in permissions if p is not fallback]
@@ -49,6 +54,7 @@ async def with_stored_groups(
         ))
     read = {p.external_id for p in permissions if p.entity_type == EntityType.GROUP}
     unread = [g.source_user_group_id for g in groups if g.source_user_group_id not in read]
-    return permissions + [
-        Permission(entity_type=EntityType.GROUP, external_id=group_id, type=PermissionType.READ) for group_id in unread
-    ], len(unread)
+    kept = [Permission(entity_type=EntityType.GROUP, external_id=group_id, type=PermissionType.READ) for group_id in unread]
+    if org_stored and not any(p.entity_type == EntityType.ORG for p in permissions):
+        kept.append(Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ))
+    return permissions + kept, len(kept)

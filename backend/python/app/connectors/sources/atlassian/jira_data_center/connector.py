@@ -519,13 +519,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     # What a read of the application roles sets: a confirming read is adopted only when it agrees.
     _ROLE_READ_STATE = (
         "_app_roles_mapping", "_app_roles_forbidden", "_app_roles_unread", "_app_roles_read",
-        "_projects_naming_unread_roles", "_refused_role_grants",
+        "_projects_naming_unread_roles", "_refused_role_grants", "_projects_open_to_any_user",
     )
 
     _SYNC_STATE = (
         "_kept_unread_access", "kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
         "_dc_name_to_source_id", "_app_roles_forbidden", "_app_roles_unread", "_projects_naming_unread_roles",
-        "_refused_role_grants", "_app_roles_mapping", "_licensed_keys", "_app_roles_read",
+        "_refused_role_grants", "_projects_open_to_any_user", "_app_roles_mapping", "_licensed_keys", "_app_roles_read",
         "_unproven_handover_keys", "_groups_naming_unproven", "_projects_naming_unproven",
     )
 
@@ -576,6 +576,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._projects_naming_unread_roles: set[str] = set()
         # Per project, the connected account's grant that stands in for a refused role list.
         self._refused_role_grants: dict[str, Permission] = {}
+        # Keys of the projects whose scheme names "any logged-in user" while the role list is unread or refused.
+        self._projects_open_to_any_user: set[str] = set()
         # Keys of the projects whose permission scheme Jira refused to share: their access is unknown this sync.
         self._projects_scheme_refused: set[str] = set()
         # The keys at an address whose handover this run's user read cannot prove (``_without_unproven_handovers``):
@@ -1479,17 +1481,19 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         return kept
 
     async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
-        """What was read of a project's access, plus every group already stored on it."""
+        """What was read of a project's access, plus every group already stored on it, and the organisation grant an
+        earlier version stored for "any logged-in user" while the project still names that."""
         own_emails = {(u.email or "").lower() for u in self._stored_app_users
                       if self._own_key and u.source_user_id == self._own_key}
         permissions, unread = await with_stored_groups(
             self.data_entities_processor, self.connector_id, group, permissions,
             fallback=self._refused_role_grants.get(group.short_name), own_id=self._own_key,
             own_emails=(own_emails | {(self.creator_email or "").lower()}) - {""},
+            keep_org_grant=group.short_name in self._projects_open_to_any_user,
         )
         if unread:
             self.kept_unread_access = True
-            self.logger.info("Keeping %d stored group(s) of project %s that this sync could not confirm",
+            self.logger.info("Keeping %d stored grant(s) of project %s that this sync could not confirm",
                              unread, group.short_name)
         return permissions
 
@@ -2401,6 +2405,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._app_roles_read = False
         self._projects_naming_unread_roles = set()
         self._refused_role_grants = {}
+        self._projects_open_to_any_user = set()
 
         try:
             datasource = await self._get_fresh_datasource()
@@ -2412,7 +2417,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     self.logger.warning(
                         "⚠️ Jira refused the application role list (403): the connected account needs the "
                         "Jira Administrators global permission. Projects that grant access through an application "
-                        "role keep their stored groups; one with nothing stored is saved with the grants that "
+                        "role keep their stored groups, and a stored organisation grant while they still name any "
+                        "logged-in user; one with nothing stored is saved with the grants that "
                         "were read and, when its email is known, the connected account"
                     )
                     await self.notify(
@@ -2422,7 +2428,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                         message=(
                             "Jira refused to share its list of application roles, so the sync can finish only in "
                             "part. Projects that depend on that list stay open to every group that could open "
-                            "them, even a group since taken off the project in Jira. A project synced for the "
+                            "them, even a group since taken off the project in Jira, and one already open to all "
+                            "linked Jira users stays so. A project synced for the "
                             "first time may be open to fewer people than in Jira. Ask a Jira admin to give the "
                             "connector's Jira account the \"Jira Administrators\" global permission; the next "
                             "sync then updates access."

@@ -188,6 +188,9 @@ class StoredGrantLists:
         return [SimpleNamespace(email=p.email) for p in self.record_group_permissions[node_id]
                 if p.entity_type == EntityType.USER]
 
+    async def org_has_permission_to_node(self, node_id: str, collection: str) -> bool:
+        return any(p.entity_type == EntityType.ORG for p in self.record_group_permissions[node_id])
+
 
 class FakeRecordsDb:
     """In-memory stand-in for ``DataSourceEntitiesProcessor``.
