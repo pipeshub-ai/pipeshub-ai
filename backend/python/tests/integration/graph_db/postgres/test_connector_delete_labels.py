@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import app.services.graph_db.postgres.delete as delete_module
+from app.core.db import LockTimeout
 from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.models.blocks import SemanticMetadata
 from app.modules.entity_resolution.models import (
@@ -164,7 +165,9 @@ async def test_a_second_delete_counts_the_labels_the_first_is_still_removing(w: 
         return n
     monkeypatch.setattr(delete_module, "_remove_unlinked_labels", removed)
     first = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
-    pid = await removing
+    await asyncio.wait({removing, first}, return_when=asyncio.FIRST_COMPLETED)
+    assert removing.done(), await first
+    pid = removing.result()
     second = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
     met = await until(lambda: second.done() or blocks_another(w, pid))
     go_on.set()
@@ -207,6 +210,31 @@ async def test_labels_that_cannot_be_removed_stay_and_the_connector_goes(w: Worl
     assert (await w.p.delete_connector_instance("c1", w.org))["error"] == "Connector instance c1 not found"
     line = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.ERROR, STORE_TEXT)
     assert line["step"] == "unlinked_labels" and line["connector_id"] == "c1"
+
+
+async def test_labels_nobody_could_look_at_are_kept_for_the_call_that_finishes_the_delete(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another transaction holds the connector's row through every try of the label step and lets it go before the last unit."""
+    await two_connectors(w, topics=5)
+    monkeypatch.setattr(delete_module, "_LABELS", 1)
+    real_batch, real_lock, held = delete_module._label_batch, delete_module._lock_app, []
+
+    async def batch(tx: Tx, *args: Any) -> None:      # noqa: ANN401
+        async def lock(tx: Tx, org: str, connector_id: str) -> Any:      # noqa: ANN401
+            held.append(connector_id)
+            raise LockTimeout(STORE_TEXT)
+        monkeypatch.setattr(delete_module, "_lock_app", lock)
+        try:
+            await real_batch(tx, *args)
+        finally:
+            monkeypatch.setattr(delete_module, "_lock_app", real_lock)
+    monkeypatch.setattr(delete_module, "_label_batch", batch)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is False and got["partial"] is True and STORE_TEXT not in got["error"]
+    assert len(held) == delete_module._LABEL_FAILURES and len(await topics_left(w)) == 6
+
+    monkeypatch.setattr(delete_module, "_label_batch", real_batch)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 5 and await topics_left(w) == {"mine"}
 
 
 async def test_nodes_a_build_adds_that_describe_only_the_connectors_records_go_with_it(w: World, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -15,6 +15,7 @@ from app.config.constants.arangodb import (
     DeleteSource,
     OriginTypes,
 )
+from app.core.db import DbTimeout
 from app.core.org_context import current_org_id
 from app.edition import extra_record_describing_nodes
 from app.services.graph_db import attr_rev
@@ -414,11 +415,19 @@ async def _node_batch(tx: Tx, org: str, connector_id: str, coll: str, after: str
     return last, removed
 
 
+class _AppHeldError(RuntimeError):
+    """The connector's row could not be locked in time: another transaction holds it, and the labels of the batch were not looked at."""
+
+
 async def _label_batch(tx: Tx, org: str, connector_id: str, coll: str, keys: list[str], stash_id: str) -> None:
     """``_remove_unlinked_labels``, counted on the stash row the labels are from: the answer counts what every run of the delete removed.
     Under the lock of the app, which the last unit takes too. Without it a second run passed over the labels this one was removing (``SKIP LOCKED``) and ended the
     delete before their count was committed."""
-    if not await _lock_app(tx, org, connector_id):      # another run ended the delete
+    try:
+        app = await _lock_app(tx, org, connector_id)
+    except DbTimeout as e:
+        raise _AppHeldError("the connector is held by another transaction") from e
+    if not app:      # another run ended the delete
         return
     if n := await _remove_unlinked_labels(tx, org, coll, keys):
         await tx.execute("""/* pipeshub:graph.connector_delete_label_count */ UPDATE graph.nodes SET doc = doc || jsonb_build_object('removed', coalesce((doc->>'removed')::int, 0) + $4::int)
@@ -428,7 +437,8 @@ async def _label_batch(tx: Tx, org: str, connector_id: str, coll: str, keys: lis
 async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, connector_id: str, logger: logging.Logger) -> None:
     """The labels only this connector's records linked, from the stash of its record batches: once the records are gone and while the app is there, so a delete that
     stopped goes on here. A few hundred labels a transaction, none of them in the transaction that ends the delete. One that fails is tried again after the others; labels
-    that cannot be removed are left, and do not keep the connector."""
+    that cannot be removed are left, and do not keep the connector. Labels nobody looked at, since the connector's row stayed held, do: raises, and the stash keeps them for
+    the call that finishes the delete."""
     rows = await run(lambda tx: tx.fetch("""/* pipeshub:graph.connector_delete_label_stash */ SELECT id, doc->>'kind' AS kind FROM graph.nodes
         WHERE org_id = $1 AND coll = $2 AND doc->>'connectorId' = $3 AND starts_with(doc->>'kind', 'label:') ORDER BY id""", org, _HANDLES, connector_id))
     targets: dict[str, set[str]] = {}
@@ -456,6 +466,8 @@ async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, c
     while again and len(failures) < _LABEL_FAILURES:
         await remove(*again.pop(0))
     if again:
+        if held := next((e for e in failures if isinstance(e, _AppHeldError)), None):
+            raise held
         error_class.log_failure(logger, "graph.provider.step_failed", failures[-1], include_error_text=False, op="delete_connector_instance", step="unlinked_labels",
                                 connector_id=connector_id, failures=len(failures))
 
