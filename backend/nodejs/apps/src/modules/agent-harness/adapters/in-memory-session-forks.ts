@@ -2,6 +2,7 @@ import type { StoredAnswer } from '../domain/started-actions';
 import type { TurnLabel } from '../domain/turn-labels';
 import { randomUUID } from 'node:crypto';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
+import { holdsThreadText } from '../../../libs/utils/thread-text';
 import {
   copiedParts,
   ForkCitationData,
@@ -44,8 +45,6 @@ export interface InMemoryMessage {
   content: string;
   /** What the answer's run replied before `content` (`ForkSourceMessage.earlier`). */
   earlier?: ForkSourceMessage['earlier'];
-  /** It is stored with what a thread says (`ForkSourceMessage.holdsThread`). */
-  holdsThread?: ForkSourceMessage['holdsThread'];
   /** A copied answer's transcript. */
   parts?: object[];
   /** Ids into `citations`. */
@@ -150,7 +149,10 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
             }),
             fields: message.fields,
             ...(message.earlier !== undefined && { earlier: message.earlier }),
-            ...(message.holdsThread && { holdsThread: true as const }),
+            ...(holdsThreadText({
+              ...message,
+              parts: message.parts ?? message.extra?.['parts'],
+            }) && { holdsThread: true as const }),
             label: message.label ?? null,
             ...(message.stored !== undefined && { stored: message.stored }),
             ...(message.copied === true ? { copied: true } : {}),

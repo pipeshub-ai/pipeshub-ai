@@ -375,7 +375,6 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             ...(m.extra?.['sourcesGiven'] !== undefined && { sourcesGiven: m.extra['sourcesGiven'] as never }),
           },
           earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }, []).earlier,
-          holdsThread: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }, []).holdsThread,
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
           ...(m.label !== undefined ? { label: m.label } : {}),
           ...(m.messageType === 'bot_response' ? { stored: { ...m.extra, ...(m.failedTryActed && { actedSince: true }) } } : {}),

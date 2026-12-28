@@ -596,6 +596,24 @@ export function describeSessionForkContract<Tx>(
       expect(await copyFor(bob, [...turn(null, 'asked'), ...turn(bob, 'next')])).to.deep.equal([['next', known]]);
     });
 
+    it('a copy that keeps what a thread says tells it to a copy of it', async () => {
+      const [orgId, bob] = [world.backend.newId(), world.backend.newId()];
+      const lines = 'Slack thread context:\nCarol: at noon\n\nCurrent slack message/query: when?';
+      const said = async (messages: SeedMessage[]) => {
+        const sessionId = await world.backend.seed({ orgId, ownerId: bob, shares: [], title: 'Threads', messages });
+        const { sessionId: copy } = await world.service().fork({ orgId, sessionId, actorId: bob, authorization: 'Bearer b', requestKey: 'k-again' });
+        const read = () => world.backend.store.source({ orgId, sessionId: copy, actorId: bob });
+        return (await (world.backend.asOrg?.(orgId, read) ?? read()))!.messages.map((m) => m.holdsThread);
+      };
+      const asked = (question: string, extra?: Record<string, unknown>): SeedMessage[] => [
+        { messageType: 'user_query', senderId: null, content: question },
+        { messageType: 'bot_response', senderId: null, content: 'at noon', ...(extra && { extra }) },
+      ];
+      expect(await said(asked(lines))).to.deep.equal([true, undefined]);
+      expect(await said(asked('when?', { parts: [{ type: 'text', content: 'so far', isFinal: true }, { type: 'user_input', content: lines }, { type: 'text', content: 'at noon', isFinal: true }] }))).to.deep.equal([undefined, true]);
+      expect(await said(asked('when?'))).to.deep.equal([undefined, undefined]);
+    });
+
     it('FK-4: a non-owner\'s citations are checked with their credential; readable ones copied as new documents', async () => {
       const s = await aliceAndBob(world);
       const outcome = await forkAs(world, s, s.bob);

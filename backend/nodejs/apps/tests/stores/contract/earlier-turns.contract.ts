@@ -1283,6 +1283,92 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect((await opens(org, eve, ann, chatId)).readable).to.deep.equal([]);
         });
       }
+
+      describe('through another chat it is held in', () => {
+        let org: string, ann: string, bob: string, cem: string;
+        beforeEach(() => ([org, ann, bob, cem] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()]));
+        const threads = [['with nothing of a thread', {}], ['with a question asked in a thread', { content: LINES }]] as const;
+        const attaching = (over: object = {}): NewMessage => ({ ...question('with a file'), attachments: [{ recordId: OWN, recordName: 'f' }], ...over }) as unknown as NewMessage;
+        const add = (chatId: string, rows: NewMessage[]) => inOrg(org, () => repo.appendMessages(chatId, org, rows), ann);
+        /** Whether each of the two chats, one of them with a thread's text, opens Ann's file, made in chat `madeIn`, to Cem once `rows` are in it. */
+        const openIn = async (rows: () => Promise<NewMessage[]>, { madeIn = fx.newId(), then = (chatId: string) => Promise.resolve(chatId) }: { madeIn?: string | null | 'here'; then?: (chatId: string) => Promise<string> } = {}): Promise<boolean[]> => {
+          const out: boolean[] = [];
+          for (const [, asked] of threads) {
+            const chatId = await chatOf(org, ann, [bob, cem], undefined, asked);
+            await add(chatId, await rows());
+            const holding = await then(chatId);
+            const conversationId = madeIn === 'here' ? holding : madeIn;
+            const { readable } = await inOrg(org, () => filesReadableThroughChats(realGuards(), org, { readerId: cem, teamIds: [], files: [{ recordId: OWN, ownerId: ann, ...(conversationId && { conversationId }) }] }), cem);
+            out.push(readable.includes(OWN));
+            // The next one is asked about alone.
+            for (const id of new Set([chatId, holding])) await unshare(id);
+          }
+          return out;
+        };
+        const share = (chatId: string) =>
+          inOrg(org, () => repo.setSharing({ kind: 'chat' }, chatId, { isShared: true, sharedWith: [{ userId: cem, accessLevel: 'read' }], orgId: org }), ann);
+        const unshare = (chatId: string) => inOrg(org, () => repo.setSharing({ kind: 'chat' }, chatId, { isShared: false, sharedWith: [], orgId: org }), ann);
+        const citing = async (): Promise<NewMessage[]> => {
+          const [citation] = await inOrg(org, () => repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: org, recordId: OWN, connector: 'ATTACHMENTS', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } } as never]), ann);
+          return plainTurn('citing', { citations: [{ citationId: citation!._id }] });
+        };
+
+        it('one its maker attached there is open, wherever it was made', async () => {
+          expect(await openIn(async () => [attaching()])).to.deep.equal([true, true]);
+          expect(await openIn(async () => [attaching({ authorUserId: ann })])).to.deep.equal([true, true]);
+          expect(await openIn(async () => [attaching()], { madeIn: 'here' })).to.deep.equal([true, true]);
+        });
+
+        it('one only made there, or only cited there, is not open where a thread came with a question', async () => {
+          expect(await openIn(async () => [], { madeIn: 'here' })).to.deep.equal([true, false]);
+          expect(await openIn(citing)).to.deep.equal([true, false]);
+        });
+
+        it('one somebody else attached there is not open', async () => {
+          expect(await openIn(async () => [attaching({ authorUserId: bob })])).to.deep.equal([false, false]);
+          expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: bob }] })])).to.deep.equal([false, false]);
+        });
+
+        it("one a copy holds, whoever attached it in the original, is not open where a thread came with a question; one attached to the copy is", async () => {
+          const copy = async (chatId: string): Promise<string> => {
+            const rows = await inOrg(org, () => repo.listMessages(chatId, { orgId: org }), ann);
+            const { chatId: made } = await copied(org, ann, { chatId, lastAnswer: rows.at(-1)!.dto._id });
+            await share(made);
+            await unshare(chatId);
+            return made;
+          };
+          const answer = plainTurn('after')[1]!;
+          for (const by of [{}, { authorUserId: ann }, { authorUserId: bob }])
+            expect((await openIn(async () => [attaching(by), answer], { then: copy }))[1], JSON.stringify(by)).to.equal(false);
+          expect((await openIn(async () => [attaching({ authorUserId: ann }), answer], { then: copy }))[0], 'with nothing of a thread').to.equal(true);
+          expect(await openIn(async () => [answer], { then: async (chatId) => { const made = await copy(chatId); await add(made, [attaching()]); return made; } })).to.deep.equal([true, true]);
+        });
+
+        it("a note filled in later does not say that its maker attached it", async () => {
+          expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: ann, assumed: true }] })])).to.deep.equal([true, false]);
+          expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: ann }] })])).to.deep.equal([true, true]);
+        });
+
+        it('in a chat handed over since, what its maker attached while it was theirs is open, and what the next owner attached is not', async () => {
+          const toBob = async (chatId: string): Promise<string> => {
+            await inOrg(org, async () => expect(await repo.transferOwners(org, [chatId], ann, bob)).to.deep.equal([chatId]), bob);
+            return chatId;
+          };
+          for (const by of [{}, { authorUserId: ann }, { filesPutBy: [{ recordId: OWN, userId: ann }] }])
+            expect(await openIn(async () => [attaching(by)], { then: toBob }), JSON.stringify(by)).to.deep.equal([true, true]);
+          expect(await openIn(async () => [attaching({ filesPutBy: [{ recordId: OWN, userId: bob }] })], { then: toBob }), 'noted for the next owner').to.deep.equal([false, false]);
+          for (const by of [{}, { authorUserId: bob }]) {
+            const nextOwners = async (chatId: string) => (await add(await toBob(chatId), [attaching(by)]), chatId);
+            expect(await openIn(async () => [], { then: nextOwners }), 'attached by the next owner').to.deep.equal([false, false]);
+            expect(await openIn(async () => [], { madeIn: 'here', then: nextOwners }), 'made there before').to.deep.equal([true, false]);
+          }
+        });
+
+        it('a file nobody made in a chat is open as ever', async () => {
+          expect(await openIn(async () => [attaching()], { madeIn: null })).to.deep.equal([true, true]);
+          expect(await openIn(citing, { madeIn: null })).to.deep.equal([true, true]);
+        });
+      });
     });
 
     describe('a chat shared with someone, its question kept as typed and asked in a thread, then a next one in the web app', () => {

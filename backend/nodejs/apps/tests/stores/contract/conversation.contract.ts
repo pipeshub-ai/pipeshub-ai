@@ -3600,7 +3600,12 @@ export function describeConversationContract(fx: ConversationFixture): void {
           .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
       const held = (...rows: Array<[{ _id: string }, string[], string?]>) =>
         rows
-          .map(([s, recordIds, agentKey]) => ({ sessionId: s._id, ...(agentKey && { agentKey }), recordIds }))
+          .map(([s, recordIds, agentKey]) => ({
+            sessionId: s._id,
+            ...(agentKey && { agentKey }),
+            recordIds,
+            attached: s === copy || s === made ? [] : recordIds,
+          }))
           .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
 
       expect(await ask(org, user, ['up-1', 'up-2', 'none'], [made._id, deleted._id, foreign._id, otherOrg._id])).to.deep.equal(

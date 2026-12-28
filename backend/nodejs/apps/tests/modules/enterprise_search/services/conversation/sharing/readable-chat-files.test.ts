@@ -165,7 +165,12 @@ describe('files a person may open through a chat', () => {
     chats = [chat]
     expect(await ask({ recordId: 'file-1' })).to.deep.equal(['file-1'])
     expect(await answerTo(made)).to.deep.equal({ readable: [], undecided: [] })
-    // Attached to another chat that is shared too, the same file is open there.
+    // Attached to another chat that is shared too, the same file is open there, also where that one has a thread's text.
+    chats = [chat, sharedChat({ files: ['made-1'], threaded: true })]
+    expect(await ask(made)).to.deep.equal(['made-1'])
+    // Only cited there, it is not.
+    chats = [chat, sharedChat({ files: [], rows: [{ recordId: 'made-1', seq: 2, cited: true }], threaded: true })]
+    expect(await ask(made)).to.deep.equal([])
     chats = [chat, sharedChat({ files: ['made-1'] })]
     expect(await ask(made)).to.deep.equal(['made-1'])
   })
