@@ -206,6 +206,7 @@ async def test_who_cannot_open_it_any_more_loses_it_though_no_feed_reports_it(
             await _mark(sim, status=AppStatus.SYNCING.value)
         elif beside == "new users linked a moment ago":
             await _mark(sim, **{ConnectorStateKeys.USER_LINK_STARTED_AT: get_epoch_timestamp_in_ms()})
+        sim.connector._holders_checked.clear()  # whom the last sync asked does not count for a re-index
         record = await _stored(sim)
         with monkeypatch.context() as patched:
             patched.setattr(GoogleDriveTeamConnector, "_file_state_for", state)
@@ -233,6 +234,7 @@ async def shared(graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch
 async def _refused_reindex(sim: Sim) -> None:
     """A re-index of f that a running sync refuses."""
     await _mark(sim, status=AppStatus.SYNCING.value)
+    sim.connector._holders_checked.clear()  # whom the last sync asked does not count for a re-index
     record = await _stored(sim)
     async with unless_synced_since(sim.provider, sim.connector_id) as stamp:
         with contextlib.suppress(ReindexSuperseded):
