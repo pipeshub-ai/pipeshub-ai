@@ -716,6 +716,8 @@ def test_the_groups_of_a_connector_limited_to_its_creator_show_only_to_the_creat
     assert revalidate(graph, "cara", ["group:Gsync"]).json()["visible"] == []
     assert "role:role-eng" not in ids_of(expand(graph, "ada", ["user:ada"]))
     assert "group:Gsync" in ids_of(expand(graph, "ned", ["user:ned"]))
+    graph.spec.limits["A"] = ""     # a value nobody writes still names nobody, as at the connector gate
+    assert "group:Gsync" not in ids_of(expand(graph, "cara", ["user:cara"]))
 
 
 def test_an_unknown_edge_type_is_400_and_a_leaked_permission_edge_is_removed() -> None:

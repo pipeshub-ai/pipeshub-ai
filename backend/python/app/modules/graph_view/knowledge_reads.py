@@ -253,7 +253,7 @@ async def memberships(
         apps = await graph.get_nodes_by_field_in(
             CollectionNames.APPS.value, "_key", shut, return_fields=["_key", "accessLimit"], raise_on_error=True,
         )
-        limited = {str(app.get("_key") or app.get("id")) for app in apps if app.get("accessLimit")}
+        limited = {str(app.get("_key") or app.get("id")) for app in apps if app.get("accessLimit") is not None}
         found = {key: name for key, name in found.items() if connector_of[key] not in limited}
     return found
 
