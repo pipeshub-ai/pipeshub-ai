@@ -176,23 +176,19 @@ async def answers(provider, world: World, ns: Namespace, viewer: str, apps: set[
     return out
 
 
-def _unread_names(world: World, got: dict, twin: dict, *, exact: bool) -> list[str]:
+def _unread_names(world: World, got: dict, reference: dict, *, exact: bool) -> set[str]:
     """The records search names that the viewer may not read. A store whose list is ``exact`` names none, and none names one of an
     app-level connector. Otherwise the list is what retrieval then checks record by record, and only the very records that the walks of
-    the world without a custom source reach for this viewer may be among them."""
+    the ``reference`` world reach for this viewer may be among them."""
     whole = {n.id for n in world.nodes if n.kind == "app" and n.model == "APP_LEVEL"}
-    listed = set() if exact else twin["search_copies"] - {n.id for n in world.nodes if n.connector in whole}
-    unread = got["search"] - got["check"] - listed
-    return [f"search: names {sorted(unread)}, which the viewer may not read"] if unread else []
+    listed = set() if exact else reference["search_copies"] - {n.id for n in world.nodes if n.connector in whole}
+    return got["search"] - got["check"] - listed
 
 
-def _closed_findings(world: World, apps: set[str], got: dict, twin: dict, absent: set[str], *, exact: bool = True) -> list[str]:
-    """``absent``: the virtual ids search lists for the viewer in the world ``without`` the sources."""
+def _closed_findings(world: World, apps: set[str], got: dict, twin: dict, absent: dict, *, exact: bool = True) -> list[str]:
+    """``absent``: what each reader answers the viewer in the world ``without`` the sources; ``twin``: with them as ordinary ones.
+    A closed source answers as if it were not there: nothing of it, and of everything else neither more nor less than that."""
     hidden = belonging(world, apps)
-    records: dict[str, set[str]] = {}       # virtual id -> the records that have it
-    for n in world.nodes:
-        if n.kind == "record":
-            records.setdefault(n.vrid or f"v-{n.id}", set()).add(n.id)
     found = []
     for reader, seen in got.items():
         if reader == "record_filter":       # asked of the source alone
@@ -201,20 +197,19 @@ def _closed_findings(world: World, apps: set[str], got: dict, twin: dict, absent
             continue
         if leaked := seen & hidden:
             found.append(f"{reader}: leaks {sorted(leaked)}")
-        if reader == "search":              # its records may differ from the twin's: they are judged by search_vrids
-            found += _unread_names(world, got, twin, exact=exact)
-            continue
-        lost = twin[reader] - hidden - seen
-        if reader == "search_vrids":        # one that a closed record shares is listed as if that record were not there
-            shared = {v for v in records if records[v] & hidden}
-            open_here = {v for v in lost & shared if exact and records[v] - hidden & twin["check"]}
-            lost = lost - shared | open_here | (absent & shared) - seen
-            if only := seen & shared - absent:
-                found.append(f"{reader}: lists {sorted(only)}, not listed without the source")
-        if lost:
-            found.append(f"{reader}: loses {sorted(lost)} of other connectors")
-        if extra := seen - twin[reader]:
-            found.append(f"{reader}: adds {sorted(extra)}")
+        there = absent[reader]
+        if reader == "search":              # it may name another copy of a virtual id: which ids it lists is judged by search_vrids
+            if unread := _unread_names(world, got, absent, exact=exact) - hidden:
+                found.append(f"{reader}: names {sorted(unread)}, which the viewer may not read")
+            there = there | absent["search_copies"]
+        elif lost := there - seen:
+            found.append(f"{reader}: loses {sorted(lost)}, there without the source")
+        if extra := seen - hidden - there:
+            found.append(f"{reader}: adds {sorted(extra)}, not there without the source")
+    if exact:                               # such a store lists every record the viewer may open, whatever its walks do elsewhere
+        open_here = {n.vrid or f"v-{n.id}" for n in world.nodes if n.kind == "record" and n.id in got["check"]}
+        if unlisted := (open_here - got["search_vrids"]) & twin["search_vrids"]:
+            found.append(f"search_vrids: leaves out {sorted(unlisted)}, which the viewer may open")
     return found
 
 
@@ -229,8 +224,8 @@ async def door_findings(
     found: list[str] = []
     # the twin is no custom source, so no door state changes what it answers
     twins = {viewer: await answers(provider, world, twin_ns, viewer, apps) for viewer in world.users()}
-    absent = {viewer: _ids(absent_ns, await provider.get_accessible_virtual_record_ids(
-        absent_ns.id(viewer), absent_ns.org, raise_on_error=True)) for viewer in world.users()}
+    # asked for the ids of the whole world, so that every reader is asked the same
+    absent = {viewer: await answers(provider, world, absent_ns, viewer, apps) for viewer in world.users()}
     for state in states:
         await set_door(provider, custom, custom_ns, state)
         for viewer in world.users():
@@ -238,7 +233,8 @@ async def door_findings(
             twin = twins[viewer]
             if state == "open":
                 bad = [f"{r}: {sorted(got[r])} not {sorted(twin[r])}" for r in got if got[r] != twin[r] and r != "search"]
-                bad += _unread_names(world, got, twin, exact=exact)
+                if unread := _unread_names(world, got, twin, exact=exact):
+                    bad.append(f"search: names {sorted(unread)}, which the viewer may not read")
             else:
                 bad = _closed_findings(world, apps, got, twin, absent[viewer], exact=exact)
             found += [f"{state} {viewer} {b}" for b in bad]
