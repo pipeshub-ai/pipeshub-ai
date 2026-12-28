@@ -8,6 +8,7 @@ import zlib
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from answers import passages
 from client import no_content
 from source_app.docx import one_page as word_file
 from source_app.pdf import one_page
@@ -83,11 +84,12 @@ def test_what_is_not_searchable_is_in_the_list_of_problems(world: World, name: s
             assert up["error"]["retryable"] is False, up
             return
         content = {"contentRef": up["contentRef"]}
-    sent = _send(world, word, f"Thing {word}", content, **{k: v for k, v in how.items() if k == "type"})
+    # The title has a word of its own: a passage with the title alone is not the text
+    sent = _send(world, word, f"Thing {world.crm.new_word()}", content, **{k: v for k, v in how.items() if k == "type"})
     assert "error" not in sent, sent
     state = indexed(world.source.client, word)[word]
     row = world.source.client.status([word])[0]
-    if state == "COMPLETED" and word in world.org.people["dana"].search(word).text.replace(f'"{word}"', "").replace(f"Thing {word}", ""):
+    if state == "COMPLETED" and word in passages(world.org.people["dana"].search(word), sent["recordId"]):
         return  # it is searchable after all
     listed = {p["id"]: p for p in world.source.client.problems()}
     assert word in listed, f"{name}: {state}, {row.get('indexingReason')!r}, and the list of problems is {list(listed.values())}"

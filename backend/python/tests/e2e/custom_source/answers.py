@@ -82,6 +82,8 @@ DEEP: dict[str, Way] = {
 BY_RECORD = ("open", "read", "download", "MCP read", "MCP download")
 #: These give the text itself.
 BY_CONTENT = ("read", "download", "MCP read", "MCP download", "chat")
+#: A search takes the nearest passages, whatever is asked: these count only when the entry's own passages hold the words asked for.
+BY_PASSAGE = ("search by content", "public API by content")
 BY_TEXT = ("search by content", "public API by content", "read", "download", "MCP read", "MCP download", "chat")
 
 
@@ -92,6 +94,7 @@ class Answers:
         self.records: dict[str, str] = {}  # PipesHub's id of an entry, learned from somebody who may read it
         self.pushed: dict[str, str] = {}  # the same id, as the push answered it: so also of what nobody may read
         self.asked = 0
+        self.seen: set[str] = set()  # the codes that a search did show in an entry's text
         self.stored: Callable[[list[str]], list[dict[str, Any]]] | None = None  # what the push API says of items
 
     # Everybody, everything
@@ -155,6 +158,8 @@ class Answers:
 
     def _shows(self, how: str, seen: Seen, entry: Entry) -> bool:
         text = seen.reply.text.lower()
+        if how in BY_PASSAGE:
+            return entry.code.lower() in passages(seen.reply, self._record(entry))
         if how in BY_CONTENT:  # the title or the id alone does not show that the text was given
             if entry.kind == "file" and how == "download":  # its bytes were compared, and may not spell the codes
                 return True
@@ -191,12 +196,13 @@ class Answers:
     # Waiting for what must appear
 
     def learn(self, name: str, entry: Entry) -> str:
-        """Waits until this person finds the entry by its title, and keeps its record id for the direct links."""
+        """Waits until this person finds the entry by its title and its text as it is now, and keeps its record id for the direct links."""
         end = time.monotonic() + self.index_seconds
         while True:
             reply = self.people[name].search(entry.title)
             record = record_of(reply, entry)
-            if record and (not entry.text or record_of(self.people[name].search(entry.code), entry)):
+            if record and (not entry.text or entry.code.lower() in passages(self.people[name].search(entry.code), record)):
+                self.seen |= {entry.code} if entry.text else set()
                 if self.pushed.get(entry.id, record) != record:
                     raise AssertionError(f"{entry.title}: the push answered record {self.pushed[entry.id]}, and search shows {record}")
                 self.records[entry.id] = record
@@ -217,8 +223,11 @@ class Answers:
             return {}
 
     def old_words_are_gone(self, words: tuple[str, ...], entry: Entry, *, chat: bool = True) -> None:
-        """After a change, no reader is shown the text as it was. Asked once the new text is found: before that it says nothing."""
+        """After a change, no reader is shown the text as it was. Asked once the new text is found: before that it says nothing.
+        Nor does it if nobody was ever shown the old text."""
         for name in sorted(self.crm.readers(entry.id)):
+            if entry.text and words[1] not in self.seen:
+                raise AssertionError(f"the text of {entry.title} was never found as it was before the change, so that it is gone says nothing")
             self.learn(name, entry)
             for word in words:
                 others = [w for w in words if w != word]
@@ -229,8 +238,20 @@ class Answers:
                     if reply.status != 200:
                         raise AssertionError(f"{name} could not {where} {entry.title}: {reply.status} {reply.text[:600]}")
                     shown = [w for w in others if w in reply.text.lower()]
+                    # Only an answer that may repeat the question is excused the word that was asked for
+                    own = passages(reply, self.records[entry.id]) if where == "search" else reply.text.lower() if where == "read" else ""
+                    shown += [word] if word in own else []
                     if shown:
                         raise AssertionError(f"{where} still shows the old text {shown} of {entry.title} to {name}: {reply.text[:800]}")
+
+
+def passages(reply: Reply, record: str) -> str:
+    """The text of the passages of one record in a search's answer: not its title, its link or its id, nor the question."""
+    if reply.status != 200:
+        return ""
+    body = reply.json()
+    hits = (body.get("searchResponse") or body).get("searchResults") or []
+    return "\n".join(str(h.get("content") or "") for h in hits if (h.get("metadata") or {}).get("recordId") == record).lower()
 
 
 def record_of(reply: Reply, entry: Entry) -> str | None:

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import evidence
 import pytest
-from answers import Seen
+from answers import BY_PASSAGE, DEEP, QUICK, Seen
 from orgs import NotOurOrg, check_ours, open_org, save
 from people import Reply, ServerTrouble
 from published import Drift
@@ -109,6 +109,39 @@ def test_old_text_that_stays_is_noticed(world: World, standin: Standin) -> None:
     old = world.crm.rewrite(note)
     world.push.entries(note)
     with pytest.raises(AssertionError, match="still shows the old text"):
+        world.answers.old_words_are_gone(old, note)
+
+
+def test_a_hit_without_the_text_is_no_find(world: World, standin: Standin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The right record with its title, link and id, and a passage that lacks the words asked for."""
+    note = world.crm.entry("note", "Plan", only=("dana",))
+    world.push.entries(note)
+    world.answers.compare(deep=True)
+    standin.leak = {"no text"}
+    world.answers.index_seconds = 0.3
+    with pytest.raises(AssertionError, match="dana should find Plan .* by now"):
+        world.answers.learn("dana", note)
+    monkeypatch.setattr(world.answers, "learn", lambda *_: "")  # past the wait, each way by itself
+    for how in BY_PASSAGE:
+        with pytest.raises(AssertionError, match=f"dana should find Plan .* by {how}"):
+            world.answers.finds("dana", note, {how: {**QUICK, **DEEP}[how]})
+
+
+def test_an_item_shown_by_its_title_alone_must_be_a_problem(world: World, standin: Standin, monkeypatch: pytest.MonkeyPatch) -> None:
+    import test_live_22_not_indexed as case
+    monkeypatch.setitem(case.CANNOT_BE_READ, "a note", {})
+    case.test_what_is_not_searchable_is_in_the_list_of_problems(world, "a note")  # found by its text
+    standin.leak = {"no text"}
+    with pytest.raises(AssertionError, match="a note: COMPLETED, None, and the list of problems is"):
+        case.test_what_is_not_searchable_is_in_the_list_of_problems(world, "a note")
+
+
+def test_old_text_that_nobody_saw_is_not_gone(world: World) -> None:
+    note = world.crm.entry("note", "Plan", only=("dana",))
+    world.push.entries(note)
+    old = world.crm.rewrite(note)
+    world.push.entries(note)
+    with pytest.raises(AssertionError, match="was never found as it was before"):
         world.answers.old_words_are_gone(old, note)
 
 
@@ -374,6 +407,7 @@ def test_a_link_that_tells_that_something_exists_is_noticed(world: World, standi
 def test_an_old_text_that_cannot_be_read_is_not_gone(world: World, standin: Standin, monkeypatch: pytest.MonkeyPatch) -> None:
     note = world.crm.entry("note", "Plan", only=("dana",))
     world.push.entries(note)
+    world.answers.compare()
     old = world.crm.rewrite(note)
     world.push.entries(note)
     world.answers.old_words_are_gone(old, note)
