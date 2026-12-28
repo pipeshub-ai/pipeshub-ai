@@ -301,3 +301,76 @@ def test_a_reader_that_gets_nothing_is_noticed(
         monkeypatch.setattr(standin, "browse", refused)
     with pytest.raises(AssertionError, match=noticed):
         world.answers.compare(deep=True)
+
+
+@pytest.mark.parametrize("way", ["names", "browse"])
+def test_a_name_shown_to_an_account_that_waits_is_noticed(world: World, standin: Standin, way: str) -> None:
+    import test_live_20_accounts_back as back
+    name = next(back.mia.__wrapped__(world))
+    acme = world.crm.folder("Acme", only=(name, "omar"))
+    note = world.crm.entry("note", "Handbook", acme)
+    world.push.everything()
+    steps = back.goes_and_comes_back(world, name, "switched off")
+    next(steps)
+    world.answers.people[name] = next(steps)
+    world.answers.no_hidden_names(name, acme, note)
+    standin.leak = {way}
+    with pytest.raises(AssertionError, match="LEAK"):
+        world.answers.no_hidden_names(name, acme, note)
+
+
+@pytest.mark.parametrize(("route", "how"), [("lookup", "find by link"), ("mcp", "MCP search")])
+def test_a_way_that_refuses_to_look_is_noticed(
+    route: str, how: str, world: World, standin: Standin, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person who may not ask at all is not a person who finds nothing."""
+    from answers import DEEP, QUICK
+    note = world.crm.entry("note", "Plan", only=("dana",))
+    world.push.entries(note)
+    way = {how: {**QUICK, **DEEP}[how]}
+    world.answers.finds_nothing("bob", note, way)
+    real = standin.mcp
+
+    def refused(*_: object) -> None:
+        raise Stop(400, None, "Bad request")
+
+    def tool_refuses(body: dict, user: dict) -> tuple:
+        if body["method"] == "initialize":
+            return real(body, user)
+        return 200, {"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [{"type": "text", "text": "Search failed (HTTP 400)"}]}}, {}
+
+    monkeypatch.setattr(standin, route, tool_refuses if route == "mcp" else refused)
+    with pytest.raises(AssertionError, match=f"bob could not ask by {how}"):
+        world.answers.finds_nothing("bob", note, way)
+
+
+def test_a_link_that_tells_that_something_exists_is_noticed(world: World, standin: Standin, monkeypatch: pytest.MonkeyPatch) -> None:
+    note = world.crm.entry("note", "Plan", only=("dana",))
+    world.push.entries(note)
+    world.answers.finds_nothing("bob", note)
+    real, record = standin.open, world.answers.pushed[note.id]
+
+    def tells(parts: list[str], user: dict) -> tuple:
+        try:
+            return real(parts, user)
+        except Stop:
+            raise Stop(404, None, "Not yours" if record in parts else "Record not found") from None
+
+    monkeypatch.setattr(standin, "open", tells)
+    with pytest.raises(AssertionError, match="for a link that never existed"):
+        world.answers.finds_nothing("bob", note)
+
+
+def test_an_old_text_that_cannot_be_read_is_not_gone(world: World, standin: Standin, monkeypatch: pytest.MonkeyPatch) -> None:
+    note = world.crm.entry("note", "Plan", only=("dana",))
+    world.push.entries(note)
+    old = world.crm.rewrite(note)
+    world.push.entries(note)
+    world.answers.old_words_are_gone(old, note)
+
+    def refused(*_: object) -> None:
+        raise Stop(404, None, "Record not found")
+
+    monkeypatch.setattr(standin, "open", refused)
+    with pytest.raises(AssertionError, match="could not read"):
+        world.answers.old_words_are_gone(old, note)
