@@ -47,7 +47,6 @@ NOT_SELECTED: dict[str, str] = {
     "test_deletion_log_real_backends.py::test_the_logged_collections_are_the_subjects_of_the_record_index": _OFFLINE,
     "test_record_query_attributes_real_backends.py::test_postgres_refuses_the_record_query_as_a_whole": _OFFLINE,
     "test_stored_row_equality.py::test_the_scenarios_cover_the_states_the_classifier_distinguishes": _OFFLINE,
-    "test_attr_rev_write_cost_real_backends.py[postgres]": _NO_JOB,
     "test_attribute_adapter_conformance_real_backends.py[postgres]": _NO_JOB,
     "test_file_type_requeue_real_backend.py[postgres]": _NO_JOB,
     "test_gitlab_system_notes_requeue_real_backend.py[postgres]": _NO_JOB,
@@ -55,18 +54,14 @@ NOT_SELECTED: dict[str, str] = {
     "test_graph_view_real_backends.py[postgres]": _NO_JOB,
     "test_linear_access_real_backends.py[postgres]": _NO_JOB,
     "test_linear_label_groups_real_backends.py[postgres]": _NO_JOB,
-    "test_projection_feed_real_backends.py[postgres]": _NO_JOB,
     "test_reindex_sync_ordering_real_backend.py[postgres]": _NO_JOB,
     "test_resolved_values_real_backends.py[postgres]": _NO_JOB,
-    "test_attribute_name_visibility_real_backends.py[postgres]": "postgres/test_attribute_name_visibility_pg.py runs the same cases",
-    "test_apps_rule_upgrade_arangodb.py::test_qa15_an_install_at_an_earlier_rule_takes_this_builds_writes": "no job yet: its ids do not name the store",
     "test_confluence_cloud_recreated_account_real_backends.py": "no job yet: neither its ids nor its name say neo4j",
     "test_graph_memory_limit_real_neo4j.py": "by hand, on a server started at the small memory preset",
     "test_replace_edges_to_memory_real_neo4j.py": "by hand, on a server started at the small memory preset",
     "test_merge_people_real_backends.py::test_a_batch_of_moves_reads_no_further_than_its_limit": "no job yet: its id does not name the store",
     "test_people_lookup_real_backends.py::test_broad_prefix_at_scale": "a stress case, by hand",
     "postgres/test_gitlab_deletion_state.py": "no job yet",
-    "postgres/test_people_lookup.py::test_broad_prefix_at_scale": "a stress case, by hand",
 }
 
 
