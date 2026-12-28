@@ -538,6 +538,8 @@ async def test_a_jira_project_kept_after_a_partial_read_holds_the_limit(cls: typ
     proc.has_stored_permissions = has_stored
     c = _self(proc, cls, _project_access_may_be_partial=lambda _key: True, _app_roles_forbidden=False)
     c._has_stored_access = lambda entity, external_id: cls._has_stored_access(c, entity, external_id)
+    if cls is JiraConnector:
+        c._left_and_returned = lambda group: cls._left_and_returned(c, group)
     assert await cls._keep_stored_project_access(c, [(stored, [])]) == [], "nothing is written over what is stored"
     assert not await _lifts(proc, seen, _Graph({f"{RECORD_GROUPS}/p"}))
 

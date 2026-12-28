@@ -5255,6 +5255,7 @@
         "off": "Off. Nothing syncs.",
         "queued": "Waiting for a free sync slot",
         "notSyncedYet": "Not synced yet",
+        "settingUp": "Still being set up",
         "noSyncRecorded": "Searchable · history starts with the next sync",
         "upToDate": "Up to date",
         "upToDateAgo": "Up to date · synced {{time}}",

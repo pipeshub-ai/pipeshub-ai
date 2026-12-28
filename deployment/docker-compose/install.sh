@@ -171,17 +171,17 @@ FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR FLAG_STATUS FL
 FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_GB FREE_KB GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
 INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
 MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
-REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
+REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
 _APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
 _KEEP_VERSION _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
 _bind_kept _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
 _engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
 _has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _llm_mem_mb _mem_bytes \
-_mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count bytes \
-count cp cpus derived distinct do_backup docker_ok elapsed floor_mb found free from from_minor guessed have hex \
-hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need ok poll rc \
-reply rerank restarts rocksdb skip st started status target target_minor text timeout total wait waited x y"
+_mongo_restarts _neo4j_heap_init _neo4j_heap_max _repo_max_unused _spin _val _vm_mb at available_mb bad base base_count began bytes \
+count cp cpus derived distinct do_backup docker_ok elapsed every floor_mb found free from from_minor guessed have hex \
+hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need next ok poll rc \
+reply rerank restarts rocksdb since skip st started status target target_minor text timeout took total wait waited x y MONGO_CONVERT_WAIT_SECS deadline"
 
 # Exports the file's values. A line that cannot be taken stops the run, naming the line and the key and never the value;
 # "lenient" (for stopping and removing, which only need Compose to read the project) leaves such a line to Compose, and
@@ -300,7 +300,8 @@ _env_read() { # args: file [lenient|append]
     # bash does not let these be set.
     case "$_le_key" in UID|EUID|PPID|SHELLOPTS|BASHOPTS|BASH_VERSINFO) continue ;; esac
     _ENV_SEEN+="$_le_key "
-    if [[ "$_ENV_LOADER_NAMES" == *" $_le_key "* ]]; then _ENV_KEPT+=("$_le_key=$_env_value"); continue; fi
+    # A name that starts with "_" is one of this script's own, whichever it is: never set from a file.
+    if [[ "$_le_key" == _* || "$_ENV_LOADER_NAMES" == *" $_le_key "* ]]; then _ENV_KEPT+=("$_le_key=$_env_value"); continue; fi
     if [[ "$_ENV_NUMBERS" == *" $_le_key "* ]]; then
       _ENV_KEPT+=("$_le_key=$_env_value")
       if [[ -n "$_env_value" && ! "$_env_value" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
@@ -766,6 +767,10 @@ INSTALL_SEPARATE=false
 DEFAULT_APP_PORT=3000
 # First start downloads the embedding model and cold-starts the full stack, which
 # on smaller hosts can edge past 5 min; default generously and allow overriding.
+# The start_period of every store a Compose file here waits for; a test compares them.
+STORE_START_SECONDS=240
+# What a start removed to free a port, said again if the start then fails or is stopped.
+RELEASED_NOTE=""
 HEALTH_WAIT_SECS="${HEALTH_WAIT_SECS:-420}"
 # APP_PORT and HEALTH_URL are resolved later (after port selection in the wizard)
 
@@ -7335,17 +7340,36 @@ repair_redis_aof() {
 
 # "db.collection count" per line. Authenticates only when the container carries
 # the root credentials (the compose service does; the throwaway probe does not).
-mongo_counts_js() {
+# MongoDB deletes expired documents by itself, during a conversion too, so the counts leave out what a TTL index could
+# delete before the deadline (milliseconds since the epoch, the same for the counts before and after): what is left must
+# all be there. An expiring collection's line ends in "ttl".
+mongo_counts_js() { # args: [deadline]
+  printf 'const deadline = %s;\n' "${1:-0}"
   cat <<'JS'
   const pass = process.env.MONGO_INITDB_ROOT_PASSWORD;
   if (pass) db.getSiblingDB("admin").auth(process.env.MONGO_INITDB_ROOT_USERNAME, pass);
   const lines = [];
+  // $lte on a date matches dates only, and any date of an array, as the TTL monitor reads them; a missing field never
+  // expires and is not matched. A deadline of 0 leaves nothing out.
+  const expiry = (field, seconds) => ({[field]: {$lte: new Date(Math.max(0, deadline - seconds * 1000))}});
+  const expiring = (info, coll) => {
+    const clauses = coll.getIndexes().filter((index) => index.expireAfterSeconds !== undefined).map((index) => {
+      const clause = expiry(Object.keys(index.key)[0], Number(index.expireAfterSeconds));
+      return index.partialFilterExpression ? {$and: [index.partialFilterExpression, clause]} : clause;
+    });
+    // A clustered collection expires by _id.
+    if (info.options.expireAfterSeconds !== undefined) clauses.push(expiry("_id", Number(info.options.expireAfterSeconds)));
+    return clauses;
+  };
   for (const info of db.adminCommand({listDatabases: 1, nameOnly: true}).databases) {
     if (info.name === "local" || info.name === "config") continue;
     const target = db.getSiblingDB(info.name);
     for (const coll of target.getCollectionInfos({type: "collection"})) {
       if (coll.name.startsWith("system.") && coll.name !== "system.users") continue;
-      lines.push(info.name + "." + coll.name + " " + target.getCollection(coll.name).countDocuments({}));
+      const data = target.getCollection(coll.name);
+      const clauses = expiring(coll, data);
+      lines.push(info.name + "." + coll.name + " " + data.countDocuments(clauses.length ? {$nor: clauses} : {})
+        + (clauses.length ? " ttl" : ""));
     }
   }
   print(lines.sort().join("\n"));
@@ -7424,11 +7448,35 @@ ensure_mongo_root_user() {
   give_mongo_app_login "${FLAG_STORE_USERS:-false}"
 }
 
+# How long the one start of a conversion may take, longer than other starts: a run that gives up does not count the
+# documents again.
+MONGO_CONVERT_WAIT_SECS=660
+# 0 once the MongoDB being converted is healthy; 1 when it has stopped, keeps restarting, or the time is up. Asked for
+# itself, not with `up --wait`, which gives up as soon as the health check's own start period has passed.
+wait_for_converted_mongo() {
+  local began=$SECONDS next=30 id state health restarts
+  while true; do
+    [[ -z "${_SIGNALLED:-}" ]] || return 1
+    id="$(mongo_container_ids | sed -n 1p)"
+    state=""; health=""; restarts=""
+    [[ -z "$id" ]] || read -r state health restarts <<<"$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "$id" 2>/dev/null)" || true
+    [[ "$health" != healthy ]] || return 0
+    [[ "$state" != exited && "$state" != dead ]] || return 1
+    [[ ! "$restarts" =~ ^[0-9]+$ ]] || (( restarts < 4 )) || return 1
+    (( SECONDS - began < MONGO_CONVERT_WAIT_SECS )) || return 1
+    if (( SECONDS - began >= next )); then
+      info "Waiting for MongoDB: $(( (SECONDS - began) / 60 )) of up to $(( MONGO_CONVERT_WAIT_SECS / 60 )) minutes."
+      next=$(( next + 30 ))
+    fi
+    sleep 2
+  done
+}
+
 # Converts this project's standalone MongoDB volume to replica set rs0 in place.
 # No-op for a fresh install (no volume) and for a volume that is already a
 # replica-set member, so re-running the installer is safe.
 migrate_mongo_to_replset() {
-  local volume="${PROJECT_NAME}_mongodb_data" id image probe before after missing
+  local volume="${PROJECT_NAME}_mongodb_data" id image probe before after missing deadline names line unsure=""
   local backup="" do_backup=true reply
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   ! external_store_override mongodb || return 0
@@ -7483,26 +7531,53 @@ migrate_mongo_to_replset() {
     warn "Converting without a backup."
   fi
 
-  before="$(docker exec "$probe" mongosh --quiet --eval "$(mongo_counts_js)")" || {
+  # Far enough ahead for the wait and both counts.
+  deadline=$(( ($(date +%s) + MONGO_CONVERT_WAIT_SECS + 3600) * 1000 ))
+  before="$(docker exec "$probe" mongosh --quiet --eval "$(mongo_counts_js "$deadline")")" || {
     stop_mongo_probe
     die "Could not count MongoDB documents before converting. Nothing was changed."
   }
   stop_mongo_probe
 
   info "Starting MongoDB as replica set rs0..."
-  if ! "${compose_cmd[@]}" up -d --wait mongodb; then
+  local started=0
+  # From here MongoDB runs with this release's files: a failure or a cut must not put the earlier ones back.
+  mark_started
+  _SIGNALLED=""
+  trap '_SIGNALLED=130' INT
+  trap '_SIGNALLED=143' TERM
+  "${compose_cmd[@]}" up -d mongodb || started=$?
+  (( started != 0 )) || wait_for_converted_mongo || started=1
+  trap - INT TERM
+  stop_if_interrupted "$started"
+  if (( started != 0 )); then
     "${compose_cmd[@]}" logs --tail 40 mongodb 2>&1 || true
     die "MongoDB did not become a writable replica-set primary. The data volume is unchanged apart from the replica-set config; the backup (if taken) is ${backup}."
   fi
-  after="$("${compose_cmd[@]}" exec -T mongodb mongosh --quiet --eval "$(mongo_counts_js)")" \
+  after="$("${compose_cmd[@]}" exec -T mongodb mongosh --quiet --eval "$(mongo_counts_js "$deadline")")" \
     || die "Could not count MongoDB documents after converting."
   missing="$(printf '%s\n' "$before" | grep -Fxv -f <(printf '%s\n' "$after") || true)"
+  # Past the deadline, what expires may be gone because it expired: an expiring collection that is still there cannot
+  # be judged, so it is named and not reported as a loss.
+  if [[ -n "$missing" ]] && (( $(date +%s) * 1000 >= deadline )); then
+    names="$(printf '%s\n' "$after" | sed -E 's/ [0-9]+( ttl)?$//')"
+    while IFS= read -r line; do
+      [[ "$line" == *" ttl" ]] && grep -Fxq -- "${line% * ttl}" <<<"$names" && unsure+="${line% ttl}"$'\n'
+    done <<<"$missing"
+    missing="$(while IFS= read -r line; do
+      [[ "$line" == *" ttl" ]] && grep -Fxq -- "${line% * ttl}" <<<"$names" || printf '%s\n' "$line"
+    done <<<"$missing")"
+  fi
+  if [[ -n "$unsure" ]]; then
+    warn "The count ran past the moment expiring documents were counted up to, so these collections could not be compared:"
+    printf '%s' "$unsure" >&2
+  fi
   if [[ -n "$missing" ]]; then
     error "These collections differ after the conversion (db.collection count before):"
     printf '%s\n' "$missing" >&2
     die "Stop here and restore ${backup:-from your own backup} before using PipesHub."
   fi
-  success "MongoDB converted to replica set rs0; $(printf '%s\n' "$before" | grep -c . || true) collections verified."
+  success "MongoDB converted to replica set rs0; $(( $(printf '%s\n' "$before" | grep -c . || true) - $(printf '%s' "$unsure" | grep -c . || true) )) collections verified."
 }
 
 # Qdrant converts its storage one minor release at a time and cannot open storage a newer release wrote: 1.17
@@ -8194,11 +8269,45 @@ mark_started() {
   [[ -z "${PIPESHUB_STARTED_MARK:-}" ]] || : >"$PIPESHUB_STARTED_MARK"
 }
 
-# The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
+# Every start goes through here, so none can take a stopped one (Ctrl-C, or TERM) for a failed one and carry on.
+# --quiet, first: Compose's output is thrown away, and what is said about a stopped start is not.
 compose_up() {
+  local rc=0
+  # Docker's status does not always say it was interrupted (early on it answers with an error of its own), so the
+  # shell notes the signal itself.
+  _SIGNALLED=""
+  trap '_SIGNALLED=130' INT
+  trap '_SIGNALLED=143' TERM
+  if [[ "${1:-}" == --quiet ]]; then
+    shift
+    _compose_start "$@" >/dev/null 2>&1 || rc=$?
+  else
+    _compose_start "$@" || rc=$?
+  fi
+  trap - INT TERM
+  stop_if_interrupted "$rc"
+  return "$rc"
+}
+# The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
+_compose_start() {
   mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
   mark_started
-  docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
+  local progress=("${_PROGRESS[@]}")
+  # On a terminal Compose redraws its display, and nothing can be said beside it. So the images and containers come
+  # first, with that display, and the start itself, which is what waits, prints line by line. A `create` that fails
+  # leaves `up` as it was, to report the failure itself. Compose handles Ctrl-C itself and exits 130, so the shell goes
+  # on: compose_up ends the run on that status.
+  if [[ "${_PROGRESS[*]}" == *tty* ]]; then
+    local rc=0
+    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" create ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@" || rc=$?
+    [[ -z "${_SIGNALLED:-}" ]] || return "$_SIGNALLED"
+    case $rc in
+      0) progress=(--progress plain) ;;
+      130 | 143) return "$rc" ;;
+      *) warn "Creating the containers failed (above). Trying once more as part of the start, which says what is wrong." ;;
+    esac
+  fi
+  with_store_watch docker compose "${progress[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
 }
 _UP_ARGS=()
 # "IMAGE PLATFORM CONTEXT DOCKERFILE PULL_POLICY" for each service Compose would start, tab-separated (a checkout's path
@@ -8322,14 +8431,12 @@ no_build_when_images_cached() {
 # `docker compose` for this install, to be pasted into a shell.
 compose_shown() { printf 'docker compose %s -p %s --env-file %q' "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$ENV_FILE"; }
 say_database_wait() {
-  info "A database with a lot to read back can take up to 10 minutes on a slow disk; Compose shows it as Waiting. To follow it: $(compose_shown) logs -f"
+  info "Each database gets up to $(( STORE_START_SECONDS / 60 )) minutes to start. A normal start takes no longer for it, and one that crashes is reported sooner."
 }
-# After a failed start: which stores are why. One that is running and has not restarted may only need longer, and a
-# second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
-report_unready_stores() {
+# "service state health restarts-this-run exit-code", one line for each store of this project that has a container.
+store_states() {
   local stores="arango etcd kafka-1 mongodb neo4j postgres qdrant redis zookeeper"
-  local svc cid state health restarts code started how compose
-  compose="$(compose_shown)"
+  local svc cid state health restarts code started
   for svc in $stores; do
     # A Docker that does not answer must not end the script here: the caller still has to say what to do.
     cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -a -q "$svc" 2>/dev/null | sed -n 1p)" || cid=""
@@ -8337,14 +8444,24 @@ report_unready_stores() {
     state=""; health=""; restarts=""; code=""; started=""
     read -r state health restarts code started <<<"$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.ExitCode}} {{.State.StartedAt}}' "$cid" 2>/dev/null)" || true
     [[ -n "$state" ]] || continue
+    printf '%s %s %s %s %s\n' "$svc" "$state" "$health" "$(restarts_this_run "$cid" "$restarts" "$started")" "$code"
+  done
+}
+
+# After a failed start: which stores are why. One that is running and has not restarted may only need longer, and a
+# second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
+report_unready_stores() {
+  local svc state health restarts code how compose slow="" other=""
+  compose="$(compose_shown)"
+  while read -r svc state health restarts code; do
     # A paused container keeps the health it had, so it is asked about first.
     if [[ "$state" == paused ]]; then
       warn "${svc} is paused. Resume it, then run the same command again: ${compose} unpause ${svc}"
+      other=1
       continue
     fi
     [[ "$health" != healthy ]] || continue
     how=""
-    restarts="$(restarts_this_run "$cid" "$restarts" "$started")"
     if [[ "$state" == restarting ]] || (( restarts > 0 )); then
       how="restarted ${restarts} times"
       [[ "$state" == running ]] || how="${how}, last exit code ${code}"
@@ -8352,24 +8469,145 @@ report_unready_stores() {
       how="exit code ${code}"
     fi
     if [[ -n "$how" ]]; then
+      other=1
       error "${svc} keeps stopping (${how}): it is failing, not only slow. Fix what its log shows, then run again:"
       error "  ${compose} logs ${svc}"
+    elif [[ "$state" == created && "$code" != 0 ]]; then
+      # A container Docker could not start stays created, with the failure's exit code; one that only waits has 0.
+      other=1
+      error "Docker could not start ${svc} (exit code ${code}): the message above says why. Fix that, then run the same command again."
     elif [[ "$state" == created ]]; then
-      warn "${svc} was created but never started: something it waits for was not ready, or Docker could not start it"
-      warn "(the messages above say which). Fix that, then run the same command again."
+      warn "${svc} was created but never started: it was waiting for another service when the start ended."
     elif [[ "$state" == running && "$health" != none ]]; then
-      warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need longer."
+      # One still "starting" has not failed `up`: something else did.
+      [[ "$health" != unhealthy ]] || slow=1
+      warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need more than the $(( STORE_START_SECONDS / 60 )) minutes it gets."
       [[ "$svc" == redis && -n "${_REDIS_AOF_BACKUP:-}" ]] || warn "Nothing was deleted: its data is where it was."
-      warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again."
+      warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again: it carries on from here."
       warn "Its progress (look there for errors too): ${compose} logs -f ${svc}"
     fi
-  done
+  done < <(store_states)
+  _ONLY_SLOW_STORES=""
+  [[ -z "$slow" || -n "$other" ]] || _ONLY_SLOW_STORES=1
   # The one thing a start here changes in a store's data, and only when asked to: said again, after everything else.
   if [[ -n "${_REDIS_AOF_CUT:-}" ]]; then
     warn "This run repaired Redis's append-only log: the last ${_REDIS_AOF_CUT} bytes of it were cut."
     warn "The log as it was is in ${_REDIS_AOF_BACKUP:-}"
   elif [[ -n "${_REDIS_AOF_BACKUP:-}" ]]; then
     warn "This run tried to repair Redis's append-only log, and that failed. The log as it was is in ${_REDIS_AOF_BACKUP}"
+  fi
+}
+duration_shown() { printf '%dm%02ds' $(( $1 / 60 )) $(( $1 % 60 )); }
+# While a start waits: how long each store that is not healthy has been at it. Names and commands only; a log line can
+# hold a secret. Called again and again by one shell, which remembers what it has said.
+report_waiting_stores() { # args: seconds since the start began
+  local svc state health restarts code compose since took limit
+  compose="$(compose_shown)"
+  limit="$(duration_shown "$STORE_START_SECONDS")"
+  while read -r svc state health restarts code; do
+    # One that waits for another store has not begun: its time is counted from the last look that found it so.
+    if [[ "$state" == created ]]; then
+      _NOT_STARTED=" ${svc}=$1${_NOT_STARTED-}"
+      continue
+    fi
+    since=0
+    if [[ "${_NOT_STARTED-}" == *" ${svc}="* ]]; then
+      since="${_NOT_STARTED#*" ${svc}="}"
+      since="${since%% *}"
+    fi
+    took=$(( $1 - since ))
+    if [[ "$state" == paused ]]; then
+      warn "${svc} is paused, and the start waits for it. Resume it: ${compose} unpause ${svc}"
+      continue
+    fi
+    [[ "$health" != healthy ]] || continue
+    if [[ "$state" == restarting ]] || (( restarts > 0 )); then
+      warn "Waiting for ${svc}: it keeps restarting (restarted ${restarts} times, $(duration_shown "$took") so far)."
+    elif [[ "$state" == exited || "$state" == dead ]]; then
+      warn "Waiting for ${svc}: it has stopped (exit code ${code})."
+    elif [[ "$state" != running || "$health" == none ]]; then
+      continue
+    elif (( took < STORE_START_SECONDS )); then
+      warn "Waiting for ${svc}: $(duration_shown "$took") of up to ${limit}"
+    else
+      warn "Waiting for ${svc}: $(duration_shown "$took"), over its ${limit}. The start will fail soon unless it answers."
+    fi
+    [[ "${_LOG_SHOWN-}" != *" ${svc} "* ]] || continue
+    _LOG_SHOWN="${_LOG_SHOWN- } ${svc} "
+    info "  Its log: ${compose} logs -f ${svc}"
+  done < <(store_states)
+}
+
+# Says, every 30 seconds, what a start is still waiting for, until it is killed or the script is gone: a background job
+# ignores Ctrl-C, so it looks for the script itself.
+watch_stores() {
+  local after=30 every=30 began=$SECONDS next
+  trap - EXIT
+  # What it has said and seen is its own, whatever it inherited.
+  _NOT_STARTED=""; _LOG_SHOWN=""
+  set +e
+  next=$after
+  while kill -0 "$$" 2>/dev/null; do
+    sleep 1
+    (( SECONDS - began >= next )) || continue
+    next=$(( next + every ))
+    report_waiting_stores $(( SECONDS - began ))
+  done
+}
+
+# Ends the watch and whatever it is running: a Docker that does not answer would otherwise go on holding the output of
+# whoever called the installer. Only the watch and what descends from it: each is stopped, which runs no trap, before its
+# children are looked for, so none can start another unseen. KILL for all: a job that has only just started still has
+# this script's traps, and any other signal would run them.
+stop_watch() { # args: pid
+  local tree="$1" found="$1" pid
+  while [[ -n "${found// /}" ]]; do
+    for pid in $found; do kill -STOP "$pid" 2>/dev/null || true; done
+    # Slim images have no ps; Linux says the same in /proc.
+    found="$({ ps -A -o pid= -o ppid= 2>/dev/null || sed 's/^\([0-9]*\) .*) . \([0-9]*\) .*/\1 \2/' /proc/[0-9]*/stat 2>/dev/null; } \
+      | awk -v tree=" $tree " 'index(tree, " " $2 " ") && !index(tree, " " $1 " ") { print $1 }' | tr '\n' ' ')" || found=""
+    tree="$tree $found"
+  done
+  for pid in $tree; do kill -KILL "$pid" 2>/dev/null || true; done
+}
+
+# A watch whose script was killed may be waiting for a Docker that never answers, and would not look: ended from outside.
+guard_watch() { # args: pid of the watch
+  trap - EXIT
+  set +e
+  while kill -0 "$1" 2>/dev/null; do
+    if ! kill -0 "$$" 2>/dev/null; then stop_watch "$1"; return 0; fi
+    sleep 1
+  done
+}
+
+# Runs a command that waits for the stores, with the watch beside it. The command's status and output are untouched;
+# the watch writes to stderr. Only with plain progress: a display Compose redraws would wipe the lines or be torn by
+# them.
+with_store_watch() { # args: command...
+  local watch="" guard="" rc=0
+  if [[ " $* " == *" --progress plain "* ]]; then
+    watch_stores </dev/null >&2 &
+    watch=$!
+    guard_watch "$watch" </dev/null >/dev/null 2>&1 &
+    guard=$!
+  fi
+  "$@" || rc=$?
+  if [[ -n "$watch" ]]; then
+    # The guard first: it has nothing left to guard.
+    # Waited for at once, or bash 5 can report the kill on the screen while stop_watch runs.
+    { kill -KILL "$guard"; wait "$guard"; } 2>/dev/null || true
+    stop_watch "$watch"
+    wait "$watch" 2>/dev/null || true
+  fi
+  return "$rc"
+}
+# The last line of a failed start.
+start_failed_advice() {
+  if [[ -n "${_ONLY_SLOW_STORES:-}" ]]; then
+    echo "Run the same command again once they show healthy."
+  else
+    echo "Fix the error above and re-run install.sh."
   fi
 }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
@@ -8384,9 +8622,20 @@ compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --
 # come up too, with the caller's flags: a retry without --build would start the
 # cached image after a failed build and report success. Callers `die` on a non-zero return; every failure
 # message is emitted here so the prebuilt and build paths cannot drift apart.
+# A start that was stopped (Ctrl-C, or TERM) has not failed: nothing is repaired and nothing is started again.
+stop_if_interrupted() { # args: status of a start
+  local status="${_SIGNALLED:-$1}"
+  case $status in
+    130 | 143)
+      [[ -z "${RELEASED_NOTE:-}" ]] || warn "$RELEASED_NOTE"
+      warn "Stopped. Run the same command again to carry on."
+      exit "$status" ;;
+  esac
+}
+
 compose_up_with_mongo_heal() {
   local label="$1"; shift
-  if compose_up "$@"; then return 0; fi
+  compose_up "$@" && return 0
 
   local mongo_tuned=false
   if apply_mongo_rseq_tunable; then
@@ -8872,7 +9121,7 @@ if $_USE_BUILD; then
   if ! compose_up_with_mongo_heal "up --build" --build; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     report_unready_stores
-    die "Fix the error above and re-run install.sh."
+    die "$(start_failed_advice)"
   fi
 else
   _app_pin_before="$(env_unquoted PIPESHUB_APP_PINNED)"
@@ -8962,7 +9211,7 @@ else
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     update_helper --remove-if-off
     report_unready_stores
-    die "Fix the error above and re-run install.sh."
+    die "$(start_failed_advice)"
   fi
 fi
 remove_metrics_exporters_if_off
@@ -9062,7 +9311,7 @@ while (( ELAPSED < HEALTH_WAIT_SECS )); do
     if [[ -n "$_CRASH_REPORT" ]] && apply_mongo_rseq_tunable; then
       # Full `up -d`, not `--force-recreate mongodb`: dependents that never
       # started will not appear just because mongodb was recreated.
-      if compose_up >/dev/null 2>&1; then
+      if compose_up --quiet; then
         _CRASH_REPORT=""
         # Extend the deadline, never shorten it: at t=90 a bare ELAPSED+180
         # would cut the default 420s wait down to 270.
@@ -9120,7 +9369,7 @@ if $CONTAINER_HEALTHY; then
   _mongo_restarts="$(mongo_restart_delta)"
   if (( _mongo_restarts > 0 )); then
     if apply_mongo_rseq_tunable; then
-      if compose_up >/dev/null 2>&1; then
+      if compose_up --quiet; then
         # The restart drops the stack briefly. Do not let the banner claim ready
         # while it is still coming back.
         _heal_wait=0

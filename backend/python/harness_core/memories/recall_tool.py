@@ -125,8 +125,8 @@ class RecallMemoriesTool(Tool):
     the model names. ``source``: the person's kept notes, None when the run has none. ``passages``: their earlier
     conversations, where the run has the pre-run packet. ``given``: references of passages the run's packet notes gave,
     read on each call (the shaper fills it), so a recall does not serve them again. ``held``: the messages of the
-    run's current request, read on each call (the shaper replaces them per request); a passage whose words they hold
-    is not served. Empty: nothing is left out for it."""
+    run's current request, read on each call (the kernel's request observer replaces them per request); a passage
+    whose words they hold is not served. Empty: nothing is left out for it."""
 
     def __init__(
         self,

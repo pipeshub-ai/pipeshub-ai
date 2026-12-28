@@ -24,10 +24,14 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app.api.routes import local_repos
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.sync_dispatcher import SubmitResult
 from app.connectors.sources.local_repo import budget, cleanup, store
 from app.core.org_context import OrgContext, set_request_context
 from app.services.graph_db.conditions import NOT_TRUE, Cond
 from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 
 KEY = "repo-key-0001"
 
@@ -161,6 +165,18 @@ def test_a_commit_while_a_sync_ran_before_it_is_not_reported_synced_and_restarts
     monkeypatch.setattr(local_repos, "REKICK_AFTER_MS", -1)
     assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "syncing"
     assert len(world.submitted) == n + 1  # the poll started the run the coalesced commit was waiting for
+
+
+def test_a_push_while_the_first_empty_sync_runs_is_synced_after_it_without_a_poll(world, monkeypatch):
+    """The dispatcher takes no second request for a running connector, and a repository has no saved schedule: the push is kept on
+    the connector's row, which the running sync's end reads and starts again."""
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    put_files(world, **{"a.py": "a = 1\n"})
+    running = SimpleNamespace(submit=AsyncMock(return_value=SubmitResult.DECLINED_RUNNING), is_running=AsyncMock(return_value=True))
+    monkeypatch.setattr(local_repos, "get_dispatcher", lambda: running)
+    world.graph.update_node = AsyncMock()
+    assert world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()["state"] == "syncing"
+    world.graph.update_node.assert_awaited_once_with("c1", CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True})
 
 
 def test_a_commit_whose_sync_never_starts_is_reported_stuck_not_syncing_forever(world, monkeypatch):
@@ -864,10 +880,10 @@ def test_the_commit_route_asks_to_be_told_when_a_long_build_publishes_and_then_s
         before = len(world.submitted)
         repo = store.Repo("org1", "u1", KEY)
         once = local_repos._Kick()
-        local_repos._kick_when_published("org1", repo, loop, once)()  # what the build's thread runs once it has published
+        local_repos._kick_when_published("org1", world.graph, repo, loop, once)()  # what the build's thread runs once it has published
         assert len(world.submitted) == before + 1 and world.submitted[-1].connector_id == repo.meta()["connectorId"]
         assert repo.meta()["kickedAt"] > 0
-        local_repos._kick_when_published("org1", repo, loop, once)()  # the same request: not asked twice
+        local_repos._kick_when_published("org1", world.graph, repo, loop, once)()  # the same request: not asked twice
         assert len(world.submitted) == before + 1
     finally:
         loop.call_soon_threadsafe(loop.stop)
@@ -1390,7 +1406,7 @@ def test_a_registration_waits_for_the_old_repositorys_lock_only_within_its_own_w
     old = repo.meta()["connectorId"]
     world.registry.instances.pop(old)
     monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 0.3)
-    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 5)
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 20)
     real, began = store.Repo.lock_if_free, []
 
     def lock_if_free(self):
@@ -1408,7 +1424,8 @@ def test_a_registration_waits_for_the_old_repositorys_lock_only_within_its_own_w
     finally:
         os.close(fd)
     assert r.status_code == 503 and r.json()["detail"]["reasonCode"] == "repository_busy", r.text
-    assert took < 4 and len(began) > 1 and repo.meta()["connectorId"] == old
+    # wall-clock-ok: its own wait is 0.3 s and the lock's is 20 s; 10 s is half of that
+    assert took < 10 and len(began) > 1 and repo.meta()["connectorId"] == old
 
 
 @pytest.mark.parametrize("left", ["a gone connector's repository", "a leftover"])
@@ -2001,10 +2018,10 @@ def test_a_published_kick_after_the_repository_was_replaced_kicks_and_stamps_not
     try:
         before = len(world.submitted)
         # What the build's thread runs once the original repository has published, after the replacement registered.
-        local_repos._kick_when_published("org1", repo, loop, local_repos._Kick(), incarnation)()
+        local_repos._kick_when_published("org1", world.graph, repo, loop, local_repos._Kick(), incarnation)()
         assert all(spec.connector_id != "c2" for spec in world.submitted[before:])
         assert "kickedAt" not in replacement.meta()
-        loop.run_until_complete(local_repos._kick_org("org1", repo, "c1", incarnation))
+        loop.run_until_complete(local_repos._kick_org("org1", world.graph, repo, "c1", incarnation))
         assert "kickedAt" not in replacement.meta()
     finally:
         loop.close()
@@ -2183,10 +2200,37 @@ def test_a_kick_whose_stamp_fails_logs_it_once_without_raising(world, monkeypatc
 
     monkeypatch.setattr(store.Repo, "update_meta", unstampable)
     with caplog.at_level("WARNING", logger=local_repos.logger.name):
-        asyncio.run(local_repos._kick_org("org1", repo, "c1"))
+        asyncio.run(local_repos._kick_org("org1", world.graph, repo, "c1"))
     assert [s.connector_id for s in world.submitted[before:]] == ["c1"]
     lines = [r for r in caplog.records if r.getMessage() == "local_repo.kick_stamp_failed"]
     assert len(lines) == 1 and lines[0].connector_id == "c1"
+
+
+def test_a_push_during_a_sync_is_accepted_when_the_follow_up_cannot_be_noted(world, monkeypatch, caplog):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.update_meta(kickedAt=0)
+
+    async def no_graph(*_a: object) -> None:
+        raise ConnectionRefusedError("the store is down")
+
+    monkeypatch.setattr(local_repos, "submit_or_owe", no_graph)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 202, r.text
+    assert not repo.meta()["kickedAt"]  # so the next status poll starts it
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=local_repos.logger.name):
+        asyncio.run(local_repos._kick_org("org1", world.graph, repo, "c1"))
+    failure_line(caplog.records, "local_repo.kick_failed", "unavailable", logging.WARNING, "the store is down")
+
+
+def test_a_kick_that_was_not_queued_is_not_stamped(world, monkeypatch):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.update_meta(kickedAt=0)
+    monkeypatch.setattr(local_repos, "submit_or_owe", AsyncMock(return_value=SubmitResult.FAILED))
+    asyncio.run(local_repos._kick_org("org1", world.graph, repo, "c1"))
+    assert not repo.meta()["kickedAt"]
 
 
 def test_a_repository_whose_registration_is_gone_is_not_the_one_its_database_names(world):
@@ -2221,7 +2265,7 @@ def test_a_kick_after_the_repository_was_deleted_does_not_make_it_again(world):
     _pushed(world, KEY)
     repo = store_mod.Repo("org1", "u1", KEY)
     repo.destroy()
-    asyncio.run(world.graph_module._kick_org("org1", repo, "c1"))
+    asyncio.run(world.graph_module._kick_org("org1", world.graph, repo, "c1"))
     assert not repo.dir.exists()
 
 

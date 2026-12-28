@@ -143,7 +143,7 @@ jobs:
         # report. Shards 2 and 7 run their folder minus what the others name, so a new test file runs there.
         # scripts/test_permission_conformance_shards.py checks that every case runs exactly once; each shard checks its run against its
         # own collection, so no count is written here.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
         include:
           # The graph-permissions suite ran in no workflow before; it includes the tests that a connector list never shows another
           # organization's connectors. Two of its slowest files run here, about half of it.
@@ -160,6 +160,9 @@ jobs:
               tests/integration/graph_permissions
               --ignore=tests/integration/graph_permissions/test_kh_name_search_first.py
               --ignore=tests/integration/graph_permissions/test_provider_v3_shapes.py
+              --ignore=tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+              --ignore=tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+              --ignore=tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py
             pytest_args: --timeout=300
             allow: >-
               test_hierarchy_backfill::test_an_edge_from_a_removed_document_is_no_parent[neo4j]
@@ -263,6 +266,57 @@ jobs:
             suite: tests.permissions
             tests: tests/permissions/test_pinned_scope_walk_plans.py
             pytest_args: -p no:logging --timeout=3000
+          # Out of shard 2, which they took past the limit: the files a sync removed, and the files of a folder nobody confirms (up to 43 min in one)
+          - shard: 17
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+            k: neo4j
+            pytest_args: --timeout=300
+          - shard: 24
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+            k: not neo4j
+            pytest_args: --timeout=300
+          - shard: 18
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+            k: neo4j
+            pytest_args: --timeout=300
+          - shard: 19
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+            k: not neo4j
+            pytest_args: --timeout=300
+          # The same two files again with the source-account writers on, left out of shard 10's step below, which they took past the limit too
+          - shard: 20
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+            k: neo4j
+            source_accounts: '1'
+            pytest_args: --timeout=300 -p no:logging
+          - shard: 25
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+            k: not neo4j
+            source_accounts: '1'
+            pytest_args: --timeout=300 -p no:logging
+          - shard: 21
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+            k: neo4j
+            source_accounts: '1'
+            pytest_args: --timeout=300 -p no:logging
+          - shard: 22
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+            k: not neo4j
+            source_accounts: '1'
+            pytest_args: --timeout=300 -p no:logging
+          # Out of shard 2 too, which ran 51 of its 60 minutes on a slow runner: a third of that was this file
+          - shard: 23
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py
+            pytest_args: --timeout=300
     services:
       neo4j:
         image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
@@ -317,6 +371,8 @@ jobs:
           PYTEST_ARGS: ${{ matrix.pytest_args }}
           # Unset (empty) is the shipped default, split.
           KH_BROWSE_MODE: ${{ matrix.browse_mode }}
+          # Unset (empty) is off.
+          PERM_SOURCE_ACCOUNTS: ${{ matrix.source_accounts }}
         run: |
           cd backend/python
           # Log capture off in the conformance shards: pytest keeps every record a test logs, and the Knowledge Hub layer's whole-tree browse
@@ -350,7 +406,8 @@ jobs:
             --allow-xfail 'test_record_parent_twins::'
 
       # The connector write-path suites again, with every connector keeping its accounts as SourceAccount nodes (PERM_SOURCE_ACCOUNTS=1,
-      # tests/support/in_memory_config.py): what anyone reads must not change. In shard 10, the shortest, whose stores each suite wipes on setup.
+      # tests/support/in_memory_config.py): what anyone reads must not change. In shard 10, the shortest, whose stores each suite wipes on setup;
+      # the files it ignores have shards of their own (`source_accounts`).
       # Only the designed skips pass (the address registry's immediate hand-over, the case of the setting off): a store that could not be
       # reached skips its cases, and that fails the step, as in the shard steps above.
       # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
@@ -361,7 +418,9 @@ jobs:
           PERM_SOURCE_ACCOUNTS: '1'
         run: |
           cd backend/python
-          sel=(tests/integration/graph_permissions/connectors -m integration)
+          sel=(tests/integration/graph_permissions/connectors -m integration
+               --ignore=tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+               --ignore=tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/accounts.collected" "${sel[@]}"
           pytest "${sel[@]}" -q --timeout=300 -rs -p no:logging --junitxml="$RUNNER_TEMP/accounts-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/accounts-junit.xml" --collected "$RUNNER_TEMP/accounts.collected" \
