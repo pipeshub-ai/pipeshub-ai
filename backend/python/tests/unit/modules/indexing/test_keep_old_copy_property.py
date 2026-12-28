@@ -17,6 +17,8 @@ from app.services.graph_db.common.record_visibility import holds_vrid
 from tests.support.swap_world import FakeGraph, committer, ctx_for
 
 SEEDS = 6000
+#: The sequences are run in this many cases: all in one took 37 s in CI and passed the 60 s limit of a test on a slow runner.
+PARTS = 6
 CONTROL_SEEDS = 1500
 SEED_BASE = int(os.environ.get("KEEP_OLD_COPY_SEED_BASE", "0"))
 #: seeds that failed at fresh bases before the commit was confirmed after its write: kept as regressions
@@ -244,8 +246,9 @@ async def _one(seed: int) -> None:
     w.leak()
 
 
-def test_no_interleaving_loses_a_served_copy_or_leaks_one() -> None:
-    for seed in range(SEED_BASE, SEED_BASE + SEEDS):
+@pytest.mark.parametrize("part", range(PARTS))
+def test_no_interleaving_loses_a_served_copy_or_leaks_one(part: int) -> None:
+    for seed in range(SEED_BASE + part, SEED_BASE + SEEDS, PARTS):
         try:
             asyncio.run(_one(seed))
         except AssertionError as exc:

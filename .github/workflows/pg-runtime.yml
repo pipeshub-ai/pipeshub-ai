@@ -225,6 +225,11 @@ on:
       # postgres/test_drive_simulated_sync_pg.py runs cases of this file against the simulated Google Drive.
       - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
       - 'backend/python/tests/unit/connectors/sources/google/behaviour/**'
+      # postgres/test_records_back_at_the_source_pg.py runs OneDrive and Gmail syncs on the simulated sources of these folders.
+      - 'backend/python/tests/unit/connectors/sources/google/common/**'
+      - 'backend/python/tests/unit/connectors/sources/microsoft/behaviour/**'
+      - 'backend/python/app/connectors/sources/google/common/gmail_mailbox_sync.py'
+      - 'backend/python/app/connectors/sources/microsoft/onedrive/**'
       # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
       - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
       - 'backend/python/app/connectors/sources/drupal_wiki/**'

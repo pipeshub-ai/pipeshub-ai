@@ -48,6 +48,7 @@ import { ConnectorServiceCommand } from '../../../../src/libs/commands/connector
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
+import { answerScheduleRepairs, idleScheduler, scheduleRepairsRead } from '../../../helpers/schedule-repairs'
 
 describe('tokens_manager/controllers/connector.controllers', () => {
   let mockAppConfig: any
@@ -81,7 +82,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     next = sinon.stub()
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await scheduleRepairsRead()
     sinon.restore()
   })
 
@@ -457,6 +459,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // updateConnectorInstanceConfig
   // =========================================================================
   describe('updateConnectorInstanceConfig', () => {
+    beforeEach(() => answerScheduleRepairs(req.user.orgId))
+
     it('should return an async handler function', () => {
       const handler = updateConnectorInstanceConfig(mockAppConfig)
       expect(handler).to.be.a('function')
@@ -471,7 +475,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should update connector config for valid request', async () => {
-      const handler = updateConnectorInstanceConfig(mockAppConfig)
+      const handler = updateConnectorInstanceConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'c1' }
       req.body = { auth: { type: 'oauth' }, sync: { interval: 60 } }
       sinon.stub(UserGroups, 'find').returns({
@@ -540,6 +544,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // updateConnectorInstanceFiltersSyncConfig
   // =========================================================================
   describe('updateConnectorInstanceFiltersSyncConfig', () => {
+    beforeEach(() => answerScheduleRepairs(req.user.orgId))
+
     it('should return an async handler function', () => {
       const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
       expect(handler).to.be.a('function')
@@ -559,7 +565,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should update filters-sync config when sync is provided', async () => {
-      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
+      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'c1' }
       req.body = { sync: { interval: 30 } }
       sinon.stub(UserGroups, 'find').returns({
@@ -2178,6 +2184,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // Branch coverage: updateConnectorInstanceFiltersSyncConfig - validation
   // =========================================================================
   describe('updateConnectorInstanceFiltersSyncConfig - validation branches', () => {
+    beforeEach(() => answerScheduleRepairs(req.user.orgId))
+
     it('should throw when both sync and filters are missing', async () => {
       const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
       req.params = { connectorId: 'conn-1' }
@@ -2192,7 +2200,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should succeed when only sync is provided', async () => {
-      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
+      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'conn-1' }
       req.body = { sync: { interval: 60 } }
       sinon.stub(UserGroups, 'find').returns({
@@ -2345,9 +2353,11 @@ describe('toggleConnectorInstance - Local FS desktop presence guard', () => {
     next = sinon.stub()
     mockAppConfig = createToggleAppConfig()
     mockScheduler = sinon.createStubInstance(CrawlingSchedulerService)
+    answerScheduleRepairs(String(req.user?.orgId))
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await scheduleRepairsRead()
     sinon.restore()
     registerDesktopPresence(null)
   })
@@ -2573,9 +2583,11 @@ describe('toggleConnectorInstance - requested state, timeout and retries', () =>
     next = sinon.stub()
     mockAppConfig = createToggleAppConfig()
     mockScheduler = sinon.createStubInstance(CrawlingSchedulerService)
+    answerScheduleRepairs(String(req.user?.orgId))
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await scheduleRepairsRead()
     sinon.restore()
     registerDesktopPresence(null)
   })
