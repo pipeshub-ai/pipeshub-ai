@@ -2014,6 +2014,22 @@ async def test_the_walk_reaches_attachments_and_the_engine_drops_what_ann_cannot
     assert walked == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P"), ("Pca", "Pc")])
 
 
+async def test_a_walk_that_pushes_the_attachment_relation_alone_skips_children_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    g = seeded
+    await _seed_page_tree(g)
+    pushed = Pushdown(walk={"ids": [_drive_id(g, "P")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(CONTENT_RECORD_TYPES), "containment": ["ATTACHMENT"]})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    walked = sorted((e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk)
+    # The child page Pc, and the file attached below it, are reached only over PARENT_CHILD.
+    assert walked == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P")])
+
+
 async def _walk_rows(g: Graph, root: str) -> list[tuple[str, str]]:
     """The store's own walk statement from ``root``, one level, as the (child, parent) rows it returns."""
     from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
