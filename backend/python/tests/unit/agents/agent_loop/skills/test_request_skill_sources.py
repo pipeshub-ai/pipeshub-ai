@@ -36,6 +36,7 @@ from app.agents.agent_loop.skills.provenance import (
     content_label,
     is_source_free,
 )
+from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
 from app.agents.agent_loop.skills.semantic_index import SemanticSkillIndex
 from app.harness.labels import MAX_LABEL_SOURCES
 from app.harness.supply_chain.skills import with_imported_source
@@ -483,3 +484,18 @@ def test_words_a_project_or_an_agent_put_in_the_prompt_are_not_known(given: dict
         label = RequestSkillProvenance(state)().label
     assert label is not None
     assert ([s["recordId"] for s in label["sources"]], label["complete"]) == (["rec-1"], whole)
+
+
+async def test_the_learning_counts_the_persons_own_skills_where_the_run_saw_its_agents_alone() -> None:
+    graph, state = FakeGraphProvider(), _state()
+    await _seen_skill(graph, "a run's")
+    await GraphSkillStore(graph, ORG, "u1").create_skill("assigned", BY_HAND.replace(NAME, "assigned"))
+    whole = await _manager_of(graph, state)
+    manager = LedgerSkillManager(ScopedSkillManager(whole._manager, {"assigned"}), whole._origins, state=state)
+    assert [m.name for m in manager.catalog_snapshot()] == ["assigned"]
+    label = RequestSkillProvenance(state)().label
+    assert label is not None and is_source_free(label)
+    _ = await manager.learn_from_execution(object())
+    label = RequestSkillProvenance(state)().label
+    assert label is not None
+    assert [s["recordId"] for s in label["sources"]] == ["rec-1"]

@@ -89,6 +89,10 @@ class SkillOrigins:
         """The labels of every document read under the name; a name never read is not known."""
         return self._labels.get(name, [UNKNOWN_LABEL])
 
+    def names(self) -> list[str]:
+        """Every skill read so far."""
+        return list(self._labels)
+
     def closed(self, name: str) -> bool:
         return name in self._closed or name not in self._of
 
@@ -186,8 +190,9 @@ class LedgerSkillManager:
         return health
 
     async def learn_from_execution(self, *args: Any, **kwargs: Any) -> list[SkillCandidate]:  # noqa: ANN401
-        # The learning's own model call is given the catalog: its answer is no part of this run's.
-        self._keep_labels(m.name for m in self._manager.catalog_snapshot())
+        # The learning's own model call is given the person's whole catalog, also where the run saw its agent's skills
+        # alone. Its answer is no part of this run's.
+        self._keep_labels(self._origins.names())
         return await self._manager.learn_from_execution(*args, **kwargs)
 
     async def patch(self, name: str, old_string: str, new_string: str, **kwargs: Any) -> bool:  # noqa: ANN401
