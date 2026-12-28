@@ -215,16 +215,21 @@ class MemoryIndex:
         """Every epoch token the collection has had so far: a pass reads it before it writes, so an epoch made later is not in it."""
         return set(await self._epochs.states(self.collection))
 
-    async def coverage(self, org_id: str, partition: PartitionKey, authority_seq: int) -> Coverage:
-        """``complete`` only when the partition's watermark, under the current epoch and the org's current generation, has
-        reached ``authority_seq``."""
+    async def coverage(self, org_id: str, partition: PartitionKey, authority_seq: int, *, model: str = "") -> Coverage:
+        """``complete`` only when the partition's watermark, under the current epoch, the org's current generation, and
+        (when stamped and checked) ``model``, has reached ``authority_seq``."""
         if authority_seq <= 0:
             return Coverage(Outcome.COMPLETE)
         mark = await self._watermarks.get(self.collection, org_id, partition)
         if mark is None:
             return Coverage(Outcome.INCOMPLETE, "index_lagging")
         generation, resetting = await self._watermarks.generation_state(self.collection, org_id)
-        if resetting or mark.epoch != await self._epochs.current(self.collection) or mark.generation != generation:
+        if (
+            resetting
+            or mark.epoch != await self._epochs.current(self.collection)
+            or mark.generation != generation
+            or (bool(model) and bool(mark.model) and mark.model != model)
+        ):
             return Coverage(Outcome.INCOMPLETE, "index_rebuilding")
         if mark.seq < authority_seq:
             return Coverage(Outcome.INCOMPLETE, "index_lagging")

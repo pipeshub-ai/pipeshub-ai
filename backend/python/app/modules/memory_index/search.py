@@ -93,7 +93,7 @@ class MemorySearch:
     ) -> SearchAnswer:
         if not 0 < limit <= MAX_SEARCH_LIMIT:
             raise ValueError(f"a memory search asks for 1 to {MAX_SEARCH_LIMIT} parts")
-        coverage = await self._index.coverage(org_id, partition, authority_seq)
+        coverage = await self._index.coverage(org_id, partition, authority_seq, model=self._embedder.model)
         reasons = [coverage.reason] if coverage.outcome is Outcome.INCOMPLETE and coverage.reason else []
         vector, sparse = await asyncio.gather(self._dense_query(query, org_id, partition), self._lexical_query(query, org_id, partition))
         dense_ok, lexical_ok = vector is not None, sparse is not _UNAVAILABLE
@@ -150,7 +150,7 @@ class MemorySearch:
                     if hit.part_id not in seen]
             found += sorted(more, key=lambda part: part.outside_period)[: limit - len(found)]
         if coverage.outcome is Outcome.COMPLETE and coverage.state is not None:
-            after = await self._index.coverage(org_id, partition, authority_seq)
+            after = await self._index.coverage(org_id, partition, authority_seq, model=self._embedder.model)
             if after.outcome is not Outcome.COMPLETE or after.state != coverage.state:
                 reasons.append(after.reason or "index_rebuilding")
         if partial:

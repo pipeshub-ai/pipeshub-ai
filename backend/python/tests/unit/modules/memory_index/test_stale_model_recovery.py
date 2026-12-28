@@ -17,6 +17,7 @@ from app.modules.memory_index.host import MemoryIndexHost
 from app.modules.memory_index.index import Outcome
 from app.modules.memory_index.model_change import reset_for_model_change
 from app.modules.memory_index.projector import MemoryProjector
+from app.modules.memory_index.search import MemorySearch, SearchOutcome
 from app.services.vector_db.errors import SpaceMismatch
 from app.services.vector_db.models import (
     VectorCollectionInfo,
@@ -577,6 +578,76 @@ async def test_concurrent_reconciler_stale_delete_never_removes_new_model_replac
     assert "NOT coalesce(" in compiled.where
     assert ["metadata", "embeddingModel"] in compiled.params
     assert [NEW_MODEL] in compiled.params
+
+
+async def test_paused_outgoing_pass_cannot_republish_watermark_after_model_switch() -> None:
+    """An outgoing-model pass that already verified its write and paused before ``_advance`` must not republish a
+    stale-model watermark after the new model is saved and cleanup forgot the watermark."""
+    cfg = config_service(embedding_config("openai", "old"))
+    db = _OrgSpaceVectorDB()
+    world = World(db, "pgvector-fake", config=cfg)
+    host = MemoryIndexHost(
+        retrieval=lambda: _async(None),
+        config_service=cfg,
+        authority=world.authority,  # type: ignore[arg-type]
+        logger=logger,
+    )
+    world.embedder = _ModelEmbedder(OLD_MODEL, OLD_DIM)
+    world.authority.put(world.org, world.item(PERSON, 1))
+    await world.run(_projector(world, configured_model=host._stored_model).catch_up(world.org, PERSON))
+
+    with for_org(world.org, job="test"):
+        fence = await world.index.fence()
+        generation = await world.index.generation(world.org)
+    head = world.authority.head(world.org, PERSON)
+    outgoing_projector = _projector(world, configured_model=host._stored_model)
+
+    # New model is saved and incoming recovery forgets the partition watermark and removes stale points.
+    await switch_embedding_model(cfg, embedding_config("openai", "new"))
+    with for_org(world.org, job="test"):
+        await world.watermarks.forget(world.index.collection, world.org, PERSON)
+        await world.index.delete_stale_model_items(world.org, PERSON, ["item-1"], NEW_MODEL)
+
+    # The paused outgoing pass now attempts to commit its watermark: refused because the stored model moved on.
+    with for_org(world.org, job="test"):
+        advanced = await outgoing_projector._advance(world.org, PERSON, fence, generation, head, full=True)
+    assert advanced is False
+    assert await world.watermarks.get(world.index.collection, world.org, PERSON) is None
+
+
+async def test_coverage_and_search_report_incomplete_on_stale_model_watermark() -> None:
+    """``MemoryIndex.coverage(..., model=...)`` and ``MemorySearch.search`` treat a watermark stamped with a different
+    embedding model as ``index_rebuilding`` (never certifying ``SearchOutcome.NONE``), while legacy watermarks without
+    a ``model`` field remain compatible."""
+    db = _OrgSpaceVectorDB()
+    world = World(db, "pgvector-fake")
+    world.embedder = _ModelEmbedder(OLD_MODEL, OLD_DIM)
+    world.authority.put(world.org, world.item(PERSON, 1))
+    await world.run(_projector(world).catch_up(world.org, PERSON))
+    head = world.authority.head(world.org, PERSON)
+
+    # Remove the old-model points while leaving the old-model watermark in place (simulating interrupted refill or late publish).
+    with for_org(world.org, job="test"):
+        await world.index.delete_stale_model_items(world.org, PERSON, ["item-1"], NEW_MODEL)
+        cov = await world.index.coverage(world.org, PERSON, head, model=NEW_MODEL)
+    assert (cov.outcome, cov.reason) == (Outcome.INCOMPLETE, "index_rebuilding")
+
+    new_embedder = _ModelEmbedder(NEW_MODEL, NEW_DIM)
+    searcher = MemorySearch(world.index, new_embedder, logger)
+    with for_org(world.org, job="test"):
+        answer = await searcher.search(world.org, PERSON, "line 1", authority_seq=head)
+    assert answer.outcome is SearchOutcome.INCOMPLETE
+    assert "index_rebuilding" in answer.reasons
+
+    # Legacy watermark without "model" field stays compatible and reports COMPLETE.
+    key = world.watermarks.key(world.index.collection, world.org, PERSON)
+    raw = await world.config.get_config(key, use_cache=False)
+    assert isinstance(raw, dict)
+    raw_without_model = {k: v for k, v in raw.items() if k != "model"}
+    assert await world.config.compare_and_set_config(key, raw, raw_without_model)
+    with for_org(world.org, job="test"):
+        legacy_cov = await world.index.coverage(world.org, PERSON, head, model=NEW_MODEL)
+    assert legacy_cov.outcome is Outcome.COMPLETE
 
 
 async def _async(value: object) -> object:

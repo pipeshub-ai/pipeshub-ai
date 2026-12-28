@@ -445,8 +445,9 @@ class MemoryProjector(MemoryRemover):
                 return
 
     async def _advance(self, org_id: str, partition: PartitionKey, fence: Fence, generation: int, seq: int, *, full: bool) -> bool:
-        """Store the watermark; False when the pass is superseded (a reset moved the epoch or the org's generation since it began)."""
-        if await self._index.moved(fence):
+        """Store the watermark; False when the pass is superseded (a reset moved the epoch or the org's generation, or the
+        stored embedding model changed since it began)."""
+        if await self._index.moved(fence) or not await self._stored_model_matches():
             return False
         mark = Watermark(fence.token, seq, int(self._clock() * 1000), generation, model=self._embedder.model)
         return await self._watermarks.advance(self._index.collection, org_id, partition, mark, full=full)
