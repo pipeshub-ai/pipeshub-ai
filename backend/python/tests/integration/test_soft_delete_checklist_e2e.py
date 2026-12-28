@@ -84,7 +84,10 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import TRASH_STATE_FIELDS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.record_content.authorizer import TieredRecordAuthorizer
-from app.services.record_content.models import RecordNotFoundError
+from app.services.record_content.models import (
+    RecordAccessDeniedError,
+    RecordNotFoundError,
+)
 from app.utils.chat_helpers import enrich_virtual_record_id_to_result_with_fk_children
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.test_record_visibility_e2e import _ids_anywhere
@@ -218,7 +221,7 @@ class _World:
             return False
         try:
             await TieredRecordAuthorizer(self.graph).authorize(Actor(org_id=self.org_id, user_id=user.user_id), record)
-        except RecordNotFoundError:
+        except (RecordNotFoundError, RecordAccessDeniedError):  # in the trash, or live and not theirs
             return False
         return True
 
