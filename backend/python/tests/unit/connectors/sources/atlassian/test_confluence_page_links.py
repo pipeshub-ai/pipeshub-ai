@@ -1,12 +1,14 @@
 """A Confluence page links the Jira issues its body names, through the same references a Jira description makes.
 
-- ``page_mentions`` reads the Jira issue macro's key, smart links and link marks to ``/browse/KEY``, typed addresses
-  and typed keys; an unreadable body is None, never an empty list;
+- ``page_mentions`` reads smart links and link marks to ``/browse/KEY``, typed addresses and typed keys; the Jira
+  issue macro, whose site its parameters do not name, is not read; an unreadable body is None, never an empty list;
 - the sync reads the body of a new or changed page (or one whose links were never read) and sets its links; an
-  unchanged page, or one whose body cannot be read, keeps the stored ones;
-- through the real link code, a page and an issue join in every order of their saves, a key no issue has and an
-  address on a site the org does not sync join nothing, and a page and an issue that name each other are one
-  neighbour to each other.
+  unchanged page keeps the stored ones; a page whose body cannot be read keeps them too, and its revision is marked
+  so that its next read, by a sync or a re-index, reads them again; a re-index reads the links with the page;
+- a body read on its own is read once for both the page's links and its inline images;
+- through the real link code, a page and an issue join in every order of their saves; a key no issue has, an address
+  on a site the org does not sync, and a macro whose key another site holds join nothing; and a page and an issue
+  that name each other are one neighbour to each other.
 """
 
 from __future__ import annotations
@@ -19,7 +21,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import Connectors, RecordRelations
-from app.connectors.sources.atlassian.confluence_cloud.connector import ListedBodies
+from app.connectors.sources.atlassian.confluence_cloud.connector import (
+    LINKS_UNREAD_SUFFIX,
+    ListedBodies,
+)
 from app.connectors.sources.atlassian.confluence_cloud.page_links import page_mentions
 from app.models.entities import RecordType, RelatedExternalRecord
 from tests.unit.connectors.core.links.link_world import (
@@ -76,13 +81,18 @@ def _named(related: list[RelatedExternalRecord] | None) -> set[tuple[str, str]]:
 
 class TestPageMentions:
     @pytest.mark.parametrize("node_type", ["extension", "inlineExtension", "bodiedExtension"])
-    def test_the_jira_macro_names_its_issue_by_key(self, node_type: str) -> None:
-        body = _doc(_para(_text("Tracked in "), _jira_macro(node_type, server="System Jira", serverId="a1b2", key="PA-1")))
-        assert _named(page_mentions(body)) == {("key", "PA-1")}
-
-    def test_a_macro_listing_issues_by_a_search_names_none(self) -> None:
-        body = _doc(_jira_macro(jqlQuery="project = PA", server="System Jira"))
+    @pytest.mark.parametrize("params", [
+        {"server": "System Jira", "serverId": "a1b2", "key": "PA-1"},
+        {"key": "PA-1"},
+        {"jqlQuery": "project = PA", "server": "System Jira"},
+    ], ids=["server", "key-only", "search"])
+    def test_a_macro_names_no_issue_its_parameters_cannot_place_on_a_site(self, node_type: str, params: dict) -> None:
+        body = _doc(_para(_text("Tracked in "), _jira_macro(node_type, **params)))
         assert page_mentions(body) == []
+
+    def test_a_macro_whose_address_is_also_linked_names_it_by_the_address(self) -> None:
+        body = _doc(_para(_jira_macro(server="System Jira", key="PA-1"), {"type": "inlineCard", "attrs": {"url": ISSUE_URL}}))
+        assert _named(page_mentions(body)) == {("url", ISSUE_URL)}
 
     @pytest.mark.parametrize("card", ["inlineCard", "blockCard", "embedCard"])
     def test_a_smart_link_names_the_issue_at_its_address(self, card: str) -> None:
@@ -100,11 +110,11 @@ class TestPageMentions:
         }
 
     def test_the_body_as_the_api_returns_it_a_json_string(self) -> None:
-        body = json.dumps(_doc(_para(_jira_macro(key="PA-1"))))
+        body = json.dumps(_doc(_para(_text("PA-1"))))
         assert _named(page_mentions(body)) == {("key", "PA-1")}
 
     def test_a_key_named_twice_is_one_reference(self) -> None:
-        body = _doc(_para(_jira_macro(key="PA-1"), _text(" PA-1 "), _jira_macro(key="PA-1")))
+        body = _doc(_para(_text("PA-1 and "), _text("again PA-1")))
         assert [r.issue_key for r in page_mentions(body)] == ["PA-1"]
 
     @pytest.mark.parametrize("body", ["", "not json", None, 7])
@@ -150,10 +160,11 @@ MODES = [READ_COMMITTED, SNAPSHOT]
 class TestPageLinksInEveryOrder:
     @pytest.mark.parametrize("mode", MODES)
     @pytest.mark.parametrize("body", [
-        _doc(_para(_jira_macro(server="System Jira", key="PA-1"))),
+        _doc(_para(_text("the checklist", href=ISSUE_URL))),
         _doc(_para({"type": "inlineCard", "attrs": {"url": ISSUE_URL}})),
         _doc(_para(_text(f"see {ISSUE_URL}"))),
-    ], ids=["macro", "smart-link", "typed-address"])
+        _doc(_para(_text("see PA-1"))),
+    ], ids=["link", "smart-link", "typed-address", "typed-key"])
     async def test_a_page_naming_an_issue_joins_whichever_is_saved_first(self, mode: str, body: dict) -> None:
         assert await _all_orders(mode, lambda w: {
             "page": lambda: w.save(_page(body)),
@@ -163,7 +174,7 @@ class TestPageLinksInEveryOrder:
     @pytest.mark.parametrize("mode", MODES)
     async def test_a_page_and_an_issue_naming_each_other_are_one_neighbour(self, mode: str) -> None:
         await _all_orders(mode, lambda w: {
-            "page": lambda: w.save(_page(_doc(_para(_jira_macro(key="PA-1"))))),
+            "page": lambda: w.save(_page(_doc(_para({"type": "inlineCard", "attrs": {"url": ISSUE_URL}})))),
             "issue": lambda: w.save(_issue("issue-a", ISSUE_URL, [PAGE_URL])),
         })
 
@@ -182,7 +193,7 @@ async def _final_links(actors: Any) -> set[tuple[str, str, str]]:  # noqa: ANN40
 class TestWhatJoinsNothing:
     async def test_a_two_way_link_is_one_neighbour_from_either_side(self) -> None:
         links = await _final_links(lambda w: {
-            "page": lambda: w.save(_page(_doc(_para(_jira_macro(key="PA-1"))))),
+            "page": lambda: w.save(_page(_doc(_para({"type": "inlineCard", "attrs": {"url": ISSUE_URL}})))),
             "issue": lambda: w.save(_issue("issue-a", ISSUE_URL, [PAGE_URL])),
         })
         linked = RecordRelations.LINKED_TO.value
@@ -193,7 +204,14 @@ class TestWhatJoinsNothing:
 
     async def test_a_key_no_synced_issue_has_joins_nothing(self) -> None:
         links = await _final_links(lambda w: {
-            "page": lambda: w.save(_page(_doc(_para(_jira_macro(key="ZZ-9"), _text(" UTF-8"))))),
+            "page": lambda: w.save(_page(_doc(_para(_text("ZZ-9 and UTF-8"))))),
+            "issue": lambda: w.save(_issue("issue-a", ISSUE_URL)),
+        })
+        assert links == set()
+
+    async def test_a_macro_of_another_server_does_not_join_the_synced_issue_with_its_key(self) -> None:
+        links = await _final_links(lambda w: {
+            "page": lambda: w.save(_page(_doc(_para(_jira_macro(server="Partner Jira", serverId="ff00", key="PA-1"))))),
             "issue": lambda: w.save(_issue("issue-a", ISSUE_URL)),
         })
         assert links == set()
@@ -220,6 +238,26 @@ class TestWhenTheSyncReadsAPagesLinks:
     def test_a_new_or_changed_page_or_one_never_read(self, existing: Any, reads: bool) -> None:  # noqa: ANN401
         c = _mk_connector()
         assert c._reads_page_links(MagicMock(external_revision_id="1:c1"), existing) is reads
+
+    def test_a_page_saved_while_its_links_were_unread_is_read_again(self) -> None:
+        c = _mk_connector()
+        record = MagicMock(external_revision_id="2:c1")
+        c._set_page_links(record, None)
+        assert record.related_external_records is None
+        assert record.external_revision_id == "2:c1" + LINKS_UNREAD_SUFFIX
+        # The next listing gives the page's own revision, which differs: its links are read again.
+        assert c._reads_page_links(MagicMock(external_revision_id="2:c1"), _stored(record.external_revision_id))
+        assert c._links_may_be_unread(_sync_page_data_with_attachments([]) | {"version": {"number": 2}},
+                                      _stored(record.external_revision_id))
+
+    def test_a_read_marks_nothing_and_a_mark_is_not_doubled(self) -> None:
+        c = _mk_connector()
+        read = MagicMock(external_revision_id="2:c1")
+        c._set_page_links(read, [])
+        assert (read.related_external_records, read.external_revision_id) == ([], "2:c1")
+        marked = MagicMock(external_revision_id="2:c1" + LINKS_UNREAD_SUFFIX)
+        c._set_page_links(marked, None)
+        assert marked.external_revision_id == "2:c1" + LINKS_UNREAD_SUFFIX
 
     def test_the_listing_marks_the_same_pages_for_the_batch_read(self) -> None:
         c = _mk_connector()
@@ -295,8 +333,60 @@ class TestTheSyncSetsAPagesLinks:
 
         ds.get_page_content_v2.assert_awaited_once()
         assert record.related_external_records is None
+        assert record.external_revision_id == "1:c1" + LINKS_UNREAD_SUFFIX
         saved = c.data_entities_processor.on_new_records.call_args[0][0]
         assert [r for r, _ in saved] == [record]
+
+    async def test_a_body_read_on_its_own_serves_the_links_and_the_images(self) -> None:
+        c = _mk_connector()
+        image = {"id": "img-1", "title": "a.png", "mediaType": "image/png"}
+        ds = _mock_ds_for_embedded_images(attachments_v2=[image], adf_body=_doc(_para(_text(f"see {ISSUE_URL}"))))
+        [record] = _sync_with(c, ds, [_sync_page_data_with_attachments([image])], {})
+
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+
+        ds.get_page_content_v2.assert_awaited_once()
+        assert _named(record.related_external_records) == {("url", ISSUE_URL)}
+
+
+def _reindexed(c: Any, data: dict[str, Any]) -> MagicMock:  # noqa: ANN401
+    ds = MagicMock()
+    ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(200, data))
+    c._get_fresh_datasource = AsyncMock(return_value=ds)
+    c._comments_indexed = AsyncMock(return_value=True)
+    c._fetch_page_permissions = AsyncMock(return_value=[])
+    return ds
+
+
+class TestAReindexReadsThePagesLinks:
+    def _page_data(self, body: Any) -> dict[str, Any]:  # noqa: ANN401
+        data = _sync_page_data_with_attachments([]) | {"version": {"number": 2}, "spaceId": "sp1"}
+        if body is not None:
+            data["body"] = {"atlas_doc_format": {"value": json.dumps(body)}}
+        return data
+
+    async def test_a_changed_page_is_read_with_its_links(self) -> None:
+        c = _mk_connector()
+        ds = _reindexed(c, self._page_data(_doc(_para(_text(f"see {ISSUE_URL}")))))
+        stored = MagicMock(id="rec-p1", external_record_id="100001", external_revision_id="1:c1", version=1,
+                           mime_type="text/blocks")
+
+        record, _permissions = await c._check_and_fetch_updated_page("org-1", stored)
+
+        assert ds.get_page_content_v2.await_args.kwargs["body_format"] == "atlas_doc_format"
+        assert _named(record.related_external_records) == {("url", ISSUE_URL)}
+        assert record.external_revision_id == "2:c1"
+
+    async def test_a_page_read_without_its_body_keeps_its_links_owed(self) -> None:
+        c = _mk_connector()
+        _reindexed(c, self._page_data(None))
+        stored = MagicMock(id="rec-p1", external_record_id="100001", external_revision_id="1:c1", version=1,
+                           mime_type="text/blocks")
+
+        record, _permissions = await c._check_and_fetch_updated_page("org-1", stored)
+
+        assert record.related_external_records is None
+        assert record.external_revision_id == "2:c1" + LINKS_UNREAD_SUFFIX
 
 
 class TestListedBodiesForLinks:

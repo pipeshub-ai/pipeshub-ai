@@ -392,6 +392,15 @@ class PageWrites:
 
 # The most ids one v2 /pages or /blogposts read may filter on.
 V2_ID_FILTER_MAX = 250
+# Ends a page's stored revision when its links could not be read with it (``_set_page_links``).
+LINKS_UNREAD_SUFFIX = ":l0"
+
+
+def _adf_value_of(data: dict[str, Any]) -> Any:  # noqa: ANN401 - the ADF value as the API returns it
+    """The ``atlas_doc_format`` body value of a v2 page or blog post read with that body format."""
+    body = data.get("body") if isinstance(data, dict) else None
+    adf = body.get("atlas_doc_format") if isinstance(body, dict) else None
+    return adf.get("value") if isinstance(adf, dict) else None
 
 
 class ListedBodies:
@@ -2657,9 +2666,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                         webpage_record = webpage_record_update.record
                         if self._reads_page_links(webpage_record, existing_record):
-                            webpage_record.related_external_records = await self._page_links(
+                            self._set_page_links(webpage_record, await self._page_links(
                                 datasource, content_type, str(item_id), listed_bodies,
-                            )
+                            ))
                         listed_space = (item_data.get("space") or {}).get("id")
                         fields = await self._content_reader().fields_for(
                             datasource, content_type, str(item_id),
@@ -4761,17 +4770,31 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         number = version.get("number") if isinstance(version, dict) else None
         number = number or ((item.get("history") or {}).get("lastUpdated") or {}).get("number")
         stored = existing.external_revision_id
-        return not number or not stored or stored.split(":", 1)[0] != str(number)
+        return (
+            not number or not stored or stored.endswith(LINKS_UNREAD_SUFFIX) or stored.split(":", 1)[0] != str(number)
+        )
 
     @staticmethod
     def _reads_page_links(record: Record, existing: Record | None) -> bool:
         """A page's links are read when its body may name something it did not before: a new page, a new revision, or
-        one whose links were never read (synced before pages held links). Otherwise they stay as stored."""
+        one whose links were never read (synced before pages held links). Otherwise they stay as stored. A revision
+        saved while its links could not be read is marked (``_set_page_links``), so it never equals the revision a
+        later read gives, and that read reads the links again."""
         return (
             existing is None
             or existing.link_refs_digest is None
             or record.external_revision_id != existing.external_revision_id
         )
+
+    @staticmethod
+    def _set_page_links(record: Record, links: list[RelatedExternalRecord] | None) -> None:
+        """Set the links read from a page's body; None (unread) keeps the stored ones and marks the revision as one
+        whose links are still owed. The marked revision differs from the page's own, so the page's next read, by
+        a sync listing it or a re-index, reads it in full again rather than taking it as unchanged."""
+        record.related_external_records = links
+        revision = record.external_revision_id
+        if links is None and revision and not revision.endswith(LINKS_UNREAD_SUFFIX):
+            record.external_revision_id = revision + LINKS_UNREAD_SUFFIX
 
     async def _listed_body(
         self, datasource: ConfluenceDataSource, content_type: str, item_id: str, listed_bodies: ListedBodies,
@@ -4787,7 +4810,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             response = await datasource.get_blogpost_content_v2(blogpost_id=item_id, body_format="atlas_doc_format")
         if not response or response.status != HttpStatusCode.SUCCESS.value:
             raise Exception(f"Failed to fetch ADF content: status={response.status if response else 'None'}")
-        return ((response.json().get("body") or {}).get("atlas_doc_format") or {}).get("value")
+        adf_value = _adf_value_of(response.json())
+        # Kept for the page's other reads in this listing (its links and its inline images); a failed read is not.
+        if adf_value is not None:
+            listed_bodies.bodies[str(item_id)] = adf_value
+        return adf_value
 
     async def _page_links(
         self, datasource: ConfluenceDataSource, content_type: str, item_id: str, listed_bodies: ListedBodies,
@@ -6717,9 +6744,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Fetch page from source using v2 API
             datasource = await self._get_fresh_datasource()
+            # The document format, which the page's links are read from (``page_mentions``).
             response = await datasource.get_page_content_v2(
                 page_id=page_id,
-                body_format="storage"
+                body_format="atlas_doc_format"
             )
 
             if response is not None and response.status == HttpStatusCode.NOT_FOUND.value:
@@ -6753,6 +6781,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
             if not webpage_record:
                 return None
+            self._set_page_links(webpage_record, page_mentions(_adf_value_of(page_data)))
 
             # Fetch fresh permissions
             permissions = await self._fetch_page_permissions(page_id)
@@ -6786,7 +6815,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_blog_post_by_id(
                 id=int(blogpost_id),
-                body_format="storage"
+                body_format="atlas_doc_format"
             )
 
             if response is not None and response.status == HttpStatusCode.NOT_FOUND.value:
@@ -6820,6 +6849,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
             if not webpage_record:
                 return None
+            self._set_page_links(webpage_record, page_mentions(_adf_value_of(blogpost_data)))
 
             # Fetch fresh permissions
             permissions = await self._fetch_page_permissions(blogpost_id)
