@@ -7512,7 +7512,7 @@
         "seatsHintCancelled": "Esta suscripción termina el {{date}}, así que no hay una renovación en la que aplicar un número menor. Más usuarios: la diferencia por el resto del período se cobra ahora.",
         "seatsRenewalShort": "Ahora {{used}} personas ocupan una plaza, pero desde el {{date}} solo se cubren {{seats}}. Elimina usuarios o elige un número mayor antes de esa fecha. De lo contrario, no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar 14 días después.",
         "seatsTooMany": "Para más de {{max}} usuarios, escribe a {{email}}.",
-        "seatsAtLeast": "Al menos {{people}} usuarios: ese es el número de personas que ya tienen plaza aquí, contando las invitadas y las desactivadas.",
+        "seatsAtLeast": "Número mínimo de usuarios: {{people}}. Ese es el número de personas que ya tienen plaza aquí, contando las invitadas y las desactivadas.",
         "manageSubscription": "Gestionar suscripción",
         "subscriptionNotBilled": "Esta licencia no se cobra a través de Stripe, así que aquí no hay ninguna suscripción que gestionar. Para añadir usuarios o renovarla, escribe a {{email}}.",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",

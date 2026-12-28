@@ -7444,7 +7444,7 @@
         "seatsHintCancelled": "This subscription ends on {{date}}, so there is no renewal for a lower number to start at. More users: the difference for the rest of the period is charged now.",
         "seatsRenewalShort": "{{used}} people hold a seat now, but only {{seats}} are covered from {{date}}. Remove users or choose a higher number before then. Otherwise no new users can be added, and paid features stop 14 days later.",
         "seatsTooMany": "For more than {{max}} users, email {{email}}.",
-        "seatsAtLeast": "At least {{people}} users: that many people already hold a seat here, counting invited and deactivated users.",
+        "seatsAtLeast": "Minimum number of users: {{people}}. That many people already hold a seat here, counting invited and deactivated users.",
         "manageSubscription": "Manage subscription",
         "subscriptionNotBilled": "This license isn't billed through Stripe, so there is no subscription to manage here. To add users or renew it, write to {{email}}.",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",

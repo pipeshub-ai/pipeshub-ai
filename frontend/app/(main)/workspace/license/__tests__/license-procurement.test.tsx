@@ -582,11 +582,11 @@ describe('License page: buying', () => {
     expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
     type('Email for the receipt and the key', 'ada@example.com');
     type('Number of users', '9');
-    expect(screen.getByText(/At least 10 users: that many people already hold a seat/)).toBeTruthy();
+    expect(screen.getByText(/Minimum number of users: 10\. That many people already hold a seat/)).toBeTruthy();
     const send = screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     type('Number of users', '10');
-    expect(screen.queryByText(/At least 10 users/)).toBeNull();
+    expect(screen.queryByText(/Minimum number of users/)).toBeNull();
     expect(send.disabled).toBe(false);
     // Enter does what the button does.
     api.startEmailCheck.mockResolvedValue({ requestId: 'r1', expiresAt: iso(0.01) });

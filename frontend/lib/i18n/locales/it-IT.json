@@ -7537,7 +7537,7 @@
         "seatsHintCancelled": "Questo abbonamento termina il {{date}}, quindi non c'è un rinnovo da cui far valere un numero più basso. Più utenti: la differenza per il resto del periodo viene addebitata subito.",
         "seatsRenewalShort": "Ora {{used}} persone occupano una postazione, ma dal {{date}} ne sono coperte solo {{seats}}. Rimuovi degli utenti o scegli un numero più alto prima di allora. In caso contrario non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare 14 giorni dopo.",
         "seatsTooMany": "Per più di {{max}} utenti, scrivi a {{email}}.",
-        "seatsAtLeast": "Almeno {{people}} utenti: tante sono le persone che hanno già una postazione qui, compresi gli utenti invitati e disattivati.",
+        "seatsAtLeast": "Numero minimo di utenti: {{people}}. Tante sono le persone che hanno già una postazione qui, compresi gli utenti invitati e disattivati.",
         "manageSubscription": "Gestisci abbonamento",
         "subscriptionNotBilled": "Questa licenza non viene addebitata tramite Stripe, quindi qui non c'è alcun abbonamento da gestire. Per aggiungere utenti o rinnovarla, scrivi a {{email}}.",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
