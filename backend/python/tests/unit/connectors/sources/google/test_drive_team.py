@@ -1402,7 +1402,7 @@ class TestForeignSharedDrive:
         async def read(key: str) -> dict | None:
             return state.get(key)
 
-        async def update(key: str, value: dict) -> None:
+        async def update(key: str, value: dict, *, unless_synced: bool = False) -> None:
             state[key] = value
 
         connector.drive_delta_sync_point.read_sync_point = AsyncMock(side_effect=read)
@@ -2009,7 +2009,7 @@ class TestForeignSharedDrive:
         connector.data_entities_processor.stop_inheriting_permissions = AsyncMock(side_effect=lambda *_: order.append("stop"))
         real_update = connector.drive_delta_sync_point.update_sync_point.side_effect
 
-        async def update(key: str, value: dict) -> None:
+        async def update(key: str, value: dict, *, unless_synced: bool = False) -> None:
             order.append(key)
             await real_update(key, value)
 
