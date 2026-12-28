@@ -222,7 +222,7 @@ class UploadRepair:
             await self._read_texts_again(repos)
         except Exception as e:
             # The sync itself is complete; the next one goes on with the stored texts.
-            error_class.log_skipped_part(self.logger, e, "Could not look for images in the stored texts: %s", e)
+            error_class.log_skipped_part(self.logger, e, "Could not look for images in the stored texts")
 
     async def _read_texts_again(self, repos: list[GhObject]) -> None:
         c = self.c
@@ -250,8 +250,9 @@ class UploadRepair:
                     await c.record_remover.remove_records(
                         [r for r in found if r.is_deleted is True and r.delete_source == DeleteSource.CONNECTOR], for_good=True)
                     live = [r for r in found if r.is_deleted is not True]
-                    # Those this sync has queued already (changed, or back from the trash) are only noted.
-                    waiting |= dict.fromkeys((r.id for r in live), now)
+                    # Those this sync has queued already (changed, or back from the trash) are only noted. The others are
+                    # noted as not asked for yet: queueing may break off, and the next sync must ask then.
+                    waiting |= {r.id: now if r.indexing_status in _ON_THE_WAY else 0 for r in live}
                     waiting |= await self._read_again([r for r in live if r.indexing_status not in _ON_THE_WAY])
                     free -= sum(_REQUESTS[r.record_type] for r in live)
                     group, after = (group, page[-1].id) if len(page) == _TEXTS_PAGE else (group + 1, None)

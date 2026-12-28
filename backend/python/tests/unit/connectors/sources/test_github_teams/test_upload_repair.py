@@ -6,7 +6,9 @@ here take the arguments of the real methods (``_strict``), so a call with one th
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import inspect
 import json
 import logging
@@ -429,6 +431,21 @@ async def test_one_that_did_not_reach_the_queue_is_asked_for_with_the_next_sync(
     assert json.loads((await world.sync())["waiting"]) == {"i0": NOW}
 
 
+@pytest.mark.parametrize("broken_off", [ConnectionError("no broker"), asyncio.CancelledError()], ids=["queue down", "sync stopped"])
+async def test_texts_whose_queueing_breaks_off_are_asked_for_with_the_next_sync(monkeypatch, broken_off: BaseException) -> None:
+    """Noted as asked for, they would wait a day for an event that was never sent."""
+    records = [*_issues(2), _record(TicketRecord, "sent", "7/issues/9", indexing_status="QUEUED")]
+    world = _World(monkeypatch, records, texts=dict.fromkeys(("i0", "i1", "sent"), f"![a]({IMAGE})"))
+    world.c.data_entities_processor.reindex_existing_records.side_effect = broken_off
+    with contextlib.suppress(asyncio.CancelledError):
+        await world.sync()
+    assert json.loads(world.state()["waiting"]) == {"i0": 0, "i1": 0, "sent": NOW}
+    world.c.data_entities_processor.reindex_existing_records.side_effect = world._reindex
+    world.now = NOW + HOUR
+    await world.sync()
+    assert world.log == [("read again", ["i0", "i1"])]
+
+
 @pytest.mark.parametrize("status", ["NOT_STARTED", "QUEUED", "IN_PROGRESS"])
 async def test_one_this_sync_has_queued_already_is_followed_but_not_queued_twice(monkeypatch, status: str) -> None:
     """Changed on GitHub, or back from the trash. If that read fails, it is asked for like any other."""
@@ -473,6 +490,14 @@ async def test_a_graph_that_does_not_say_where_the_texts_are_stored_hides_no_ima
     world.places_unknown = False
     state = await world.sync()
     assert state["group"] == 2 and json.loads(state["waiting"]) == {"i1": NOW, "i3": NOW}
+
+
+async def test_the_log_says_what_failed_without_the_store_s_own_text(monkeypatch, caplog) -> None:
+    world = _World(monkeypatch, _issues(1), texts={"i0": "no image"})
+    world.places_unknown = True
+    await world.sync()
+    line = next(r.getMessage() for r in caplog.records if "images in the stored texts" in r.getMessage())
+    assert "ConnectionError" in line and "the graph does not answer" not in caplog.text
 
 
 async def test_a_text_that_cannot_be_built_goes_on_waiting(monkeypatch) -> None:
