@@ -2488,6 +2488,7 @@ class TestForeignSharedDrive:
         del metadata["driveId"]
         metadata["owners"] = [{"displayName": "Owner", "emailAddress": "owner@example.com", "permissionId": "p-own"}]
         connector._admin_sees_drive = AsyncMock(return_value=None)
+        connector.drive_data_source.files_get = AsyncMock(return_value=dict(metadata))
         if list_read:
             connector._fetch_permissions = AsyncMock(return_value=(DrivePermissionBatch(
                 [Permission(email="viewer@example.com", type=PermissionType.READ, entity_type=EntityType.USER)],
