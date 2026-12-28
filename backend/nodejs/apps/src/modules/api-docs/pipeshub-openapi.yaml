@@ -102903,7 +102903,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/BindingList' }
         '401': { description: Not authenticated }
-        '403': { description: "CP_FORBIDDEN: the org's or an agent's connections need an org admin; or the token lacks config:read" }
+        '403': { description: "CP_FORBIDDEN: the org's or an agent's connections need an org admin. HTTP_FORBIDDEN: the token lacks config:read" }
         '422': { description: "CP_INVALID_CONFIG: an unknown query parameter or a malformed owner" }
         '503': { description: "CP_UNAVAILABLE: the binding store is unavailable" }
     post:

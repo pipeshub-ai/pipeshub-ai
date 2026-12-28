@@ -5958,7 +5958,8 @@ export const shareSearch =
         String(orgId),
         String(userId),
         searchId as string,
-        { query: narrowing },
+        // With its hits: a deleted record is gone from the list of records, while its hit stays.
+        { populateCitations: true, query: narrowing },
       );
       if (!search) {
         throw new NotFoundError('Search Id not found');

@@ -611,11 +611,12 @@ describe('shared chats: per-viewer citations', () => {
   describe('a search shared with a token limited to some knowledge', () => {
     const knowledgeLimit = { apps: ['app-1'], recordGroups: [], records: [] }
     /** Shares as such a token: the limit is on the account and on the request's context. */
-    const share = async (readable: string[] | null, records: Record<string, string>, limited = true) => {
+    const share = async (readable: string[] | null, records: Record<string, string>, limited = true, hitOf?: string) => {
       stubAccess(readable)
       const stored = { _id: SESSION, userId: VIEWER, query: 'q', sharedWith: [], citationIds: [], records }
       const setSharing = sinon.stub().resolves({ ...stored, isShared: true })
-      setSemanticSearchRepository({ findVisible: async () => stored, setSharing } as never)
+      setSemanticSearchRepository({ findVisible: async (_o: string, _u: string, _id: string, opts?: { populateCitations?: boolean }) =>
+        hitOf === undefined ? stored : { ...stored, citationIds: [opts?.populateCitations ? { _id: 'c1', content: 'text', metadata: { recordId: hitOf } } : 'c1'] }, setSharing } as never)
       const people = sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) => ids.map((_id) => ({ _id })) as never)
       const limit = limited ? { knowledgeLimit } : {}
       const token = { userId: VIEWER, orgId: ORG, isOAuth: true, oauthScopes: ['semantic:write'], ...limit }
@@ -648,6 +649,11 @@ describe('shared chats: per-viewer citations', () => {
         expect([status, saved, asked]).to.deep.equal([403, false, false])
       })
     }
+
+    it('is refused when a hit is of a record that was deleted since, which only the hit still names', async () => {
+      const { status, saved, asked } = await share(['rec-ok'], { 'rec-ok': '{"name":"ok"}' }, true, 'rec-gone')
+      expect([status, saved, asked]).to.deep.equal([403, false, false])
+    })
 
     it('answers that it cannot tell now when the check fails, and shares nothing', async () => {
       const { status, saved } = await share(null, { 'rec-ok': '{"name":"ok"}' })
