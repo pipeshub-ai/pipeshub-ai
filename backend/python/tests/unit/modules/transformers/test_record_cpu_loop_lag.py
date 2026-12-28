@@ -199,3 +199,32 @@ async def test_sparse_batches_do_not_wait_behind_chunking() -> None:
     finally:
         chunking.set()
         await asyncio.gather(*held)
+
+
+# Two large files held both record threads for as long as they took to cut (3 s per MB), and every small file behind them waited.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sentences", "waits"), [(200, False), (5_000, True)], ids=["small", "large"])
+async def test_a_small_record_does_not_wait_behind_two_large_ones(sentences: int, waits: bool) -> None:
+    """Every step of a small record, from its cutting to its batches; a third large one still waits for a thread."""
+    vs = _make_vectorstore()
+    vs.get_embedding_model_instance = AsyncMock(return_value=False)
+    vs.delete_blocks_by_ids = AsyncMock()
+    vs._embed_and_upsert_documents = AsyncMock()
+    text = " ".join(f"This is sentence number {i} of the file." for i in range(sentences))
+    container = BlocksContainer(
+        blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, data=text)], block_groups=[])
+    free = threading.Event()
+    loop = asyncio.get_running_loop()
+    held = [loop.run_in_executor(vectorstore._RECORD_CPU, free.wait, 20) for _ in range(2)]
+    try:
+        indexed = asyncio.ensure_future(
+            vs.index_documents(container, "org-1", "rec-0", "vr-0", record=_record(0, container)))
+        done, _ = await asyncio.wait({indexed}, timeout=1 if waits else 10)
+        assert bool(done) is not waits
+        assert bool(vs._embed_and_upsert_documents.await_count) is not waits
+    finally:
+        free.set()
+        await asyncio.gather(*held)
+        await indexed
