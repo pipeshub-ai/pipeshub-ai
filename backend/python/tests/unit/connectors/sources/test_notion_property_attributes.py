@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.notion import connector as connector_module
 from app.connectors.sources.notion import property_attributes
 from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion.declaration import NOTION_DECLARATION
@@ -50,6 +51,8 @@ from tests.unit.connectors.attributes.test_adapter_conformance import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.connectors.core.attributes.kit import AttributeKit
 
 CONNECTOR_ID = "notion-workspace-1"
@@ -302,13 +305,27 @@ async def test_nothing_is_read_while_values_are_not_written() -> None:
     connector._get_fresh_datasource.assert_not_awaited()
 
 
+#: A row's last_edited_time: Notion rounds it down to the minute.
+EDITED = 1_699_999_980_000
+#: The version of a read made a minute or more after the edit: the edit minute's last millisecond.
+CAPPED = EDITED + 59_999
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
+    """Sets the connector's clock to an epoch ms."""
+    def at(now_ms: int) -> None:
+        monkeypatch.setattr(connector_module, "get_epoch_timestamp_in_ms", lambda: now_ms)
+    return at
+
+
 def _row_record(page: dict[str, Any], *, revision: str | None = None) -> WebpageRecord:
     """The record the connector's transform makes of ``page``: a row's parent is its data source."""
     ds_id = property_attributes.row_data_source(page)
     return WebpageRecord(
         id=f"rec-{page['id']}", org_id="org-1", record_name="r", record_type=RecordType.WEBPAGE,
         external_record_id=page["id"], version=0, origin="CONNECTOR", connector_name="NOTION",
-        connector_id=CONNECTOR_ID, mime_type="text/blocks", source_updated_at=1_700_000_000_000,
+        connector_id=CONNECTOR_ID, mime_type="text/blocks", source_updated_at=EDITED,
         external_revision_id=revision,
         parent_external_record_id=ds_id or None, parent_record_type=RecordType.DATASOURCE if ds_id else None,
     )
@@ -362,10 +379,10 @@ async def test_a_row_moved_out_of_its_data_source_does_not_keep_its_values_as_cu
     moved = world.ROWS[4]
     record = _row_record(moved)
     connector._set_row_values(record, moved)
-    assert record.source_version == record.source_updated_at and record.source_attributes == {}
+    assert record.source_version == CAPPED and record.source_attributes == {}
     stored = record.to_arango_base_record()
     if claims:
-        assert stored["sourceVersion"] == record.source_updated_at and "sourceAttributes" not in stored
+        assert stored["sourceVersion"] == CAPPED and "sourceAttributes" not in stored
     else:
         assert "sourceAttributes" in stored and stored["sourceAttributes"] is None, "an empty map removes the field"
     await connector._write_row_values([record])
@@ -402,9 +419,8 @@ class _ClaimGraph:
         return done
 
 
-def _claimed_node(record: WebpageRecord, values: dict[str, Any]) -> dict[str, Any]:
-    """The node of ``record`` as a read at its own minute left it: claims stamped at the version the upsert wrote."""
-    version = record.source_updated_at
+def _claimed_node(record: WebpageRecord, values: dict[str, Any], version: int = CAPPED) -> dict[str, Any]:
+    """The node of ``record`` as an earlier read left it: claims stamped at the version its upsert wrote."""
     return {"_key": record.id, ATTR_REV: 3, SOURCE_VERSION: version,
             SOURCE_ATTRIBUTES: encode_map(values), VALUES_AS_OF: encode_map({"1": version})}
 
@@ -417,7 +433,8 @@ def _route_claims_to(connector: NotionConnector, graph: _ClaimGraph) -> None:
 
 async def test_a_move_out_of_a_data_source_that_keeps_the_timestamp_clears_the_former_claims(writing: None) -> None:
     """Notion rounds last_edited_time down to the minute and a move need not change it, so the upsert writes the very
-    version the row's claims were stamped at. Without a clear, its old values stay current on a plain page."""
+    version the row's claims were stamped at when both reads came a minute or more after the edit. Without a clear,
+    its old values stay current on a plain page."""
     connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
     await connector._load_property_definitions()
     row = world.ROWS[0]
@@ -429,9 +446,9 @@ async def test_a_move_out_of_a_data_source_that_keeps_the_timestamp_clears_the_f
     moved.id = as_row.id
     connector._set_row_values(moved, moved_page)
     _route_claims_to(connector, graph)
+    assert moved.source_version == CAPPED
     await connector._write_row_values([moved])
     node = graph.nodes[as_row.id]
-    assert node[SOURCE_VERSION] == moved.source_version
     assert SOURCE_ATTRIBUTES not in node, "the former row's values are gone"
     assert chunk_is_current(node, 1), "its keys read as absent, not unknown"
 
@@ -441,30 +458,50 @@ async def test_a_page_that_never_was_a_row_is_not_written_on_each_save(writing: 
     await connector._load_property_definitions()
     page = world.ROWS[4]
     record = _row_record(page)
-    graph = _ClaimGraph({record.id: {"_key": record.id, ATTR_REV: 3, SOURCE_VERSION: record.source_updated_at}})
+    graph = _ClaimGraph({record.id: {"_key": record.id, ATTR_REV: 3, SOURCE_VERSION: CAPPED}})
     connector._set_row_values(record, page)
     _route_claims_to(connector, graph)
     await connector._write_row_values([record])
     assert graph.nodes[record.id][ATTR_REV] == 3
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Needs a version that tells two reads in one source minute apart; the version a connector stamps is a "
-    "stored-format decision left to the owner"))
-async def test_a_failed_claim_write_after_an_unchanged_timestamp_read_leaves_no_old_value_current(
-        writing: None) -> None:
-    """Two reads inside one Notion minute carry one last_edited_time. If the second read's claim write fails, the
-    first read's values must read as unknown, not as the row's current values."""
+async def test_a_failed_claim_write_after_a_second_read_in_the_same_minute_leaves_no_old_value_current(
+        writing: None, clock: Callable[[int], None]) -> None:
+    """Notion gives two reads inside one minute one last_edited_time, though the row may have been edited between them.
+    The second read's version is later, so if its claim write fails the first read's values read as unknown."""
     connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
     await connector._load_property_definitions()
     row = world.ROWS[0]
-    record = _row_record(row)
-    graph = _ClaimGraph({record.id: _claimed_node(record, {"stale": "value"})})
-    connector._set_row_values(record, row)
-    graph.nodes[record.id][SOURCE_VERSION] = record.source_version  # the upsert
+    first, second = _row_record(row), _row_record(row)
+    clock(EDITED + 10_000)
+    connector._set_row_values(first, row)
+    graph = _ClaimGraph({first.id: _claimed_node(first, {"stale": "value"}, version=first.source_version)})
+    assert chunk_is_current(graph.nodes[first.id], 1)
+    clock(EDITED + 30_000)
+    connector._set_row_values(second, row)
+    graph.nodes[first.id][SOURCE_VERSION] = second.source_version  # the upsert
     connector.data_entities_processor.data_store_provider.write_claim_chunk.side_effect = RuntimeError("down")
-    await connector._write_row_values([record])
-    assert not chunk_is_current(graph.nodes[record.id], 1)
+    await connector._write_row_values([second])
+    assert not chunk_is_current(graph.nodes[first.id], 1)
+
+
+def test_two_reads_within_the_edit_minute_get_different_versions() -> None:
+    assert connector_module._row_read_version(EDITED, EDITED + 10_000) == EDITED + 10_000
+    assert connector_module._row_read_version(EDITED, EDITED + 30_000) == EDITED + 30_000
+
+
+@pytest.mark.parametrize("read_after_ms", [60_000, 61_000, 3_600_000])
+def test_an_edit_in_a_later_minute_always_sorts_above_a_capped_read(read_after_ms: int) -> None:
+    capped = connector_module._row_read_version(EDITED, EDITED + read_after_ms)
+    assert capped == CAPPED
+    later_edit = EDITED + 60_000
+    assert connector_module._row_read_version(later_edit, later_edit) > capped
+
+
+def test_a_read_stamp_never_falls_below_the_edit_time() -> None:
+    """A clock behind Notion's stamps the edit time itself, never a version below it."""
+    assert connector_module._row_read_version(EDITED, EDITED - 5_000) == EDITED
+    assert connector_module._row_read_version(None, EDITED) is None
 
 
 async def test_a_per_user_run_sets_no_row_values(writing: None) -> None:
@@ -498,7 +535,7 @@ async def test_a_reindexed_row_that_changed_writes_its_version_and_claims(
     connector.data_entities_processor.reindex_existing_records = AsyncMock()
     await connector.reindex_records([stored])
     saved.assert_awaited_once()
-    assert fresh.source_version == fresh.source_updated_at and fresh.source_attributes == _values(page)
+    assert fresh.source_version == CAPPED and fresh.source_attributes == _values(page)
     write = connector.data_entities_processor.data_store_provider.write_claim_chunk
     assert [r.record_id for r in write.await_args.args[3]] == [fresh.id]
 
@@ -513,7 +550,7 @@ async def test_a_promoted_placeholder_row_writes_its_version_and_claims(writing:
     connector._with_user_grants = AsyncMock(side_effect=lambda rows, _connection: rows)
     connector.data_entities_processor.on_new_records = AsyncMock()
     await connector._materialize_placeholder(stub, page)
-    assert promoted.source_version == promoted.source_updated_at and promoted.source_attributes == _values(page)
+    assert promoted.source_version == CAPPED and promoted.source_attributes == _values(page)
     write = connector.data_entities_processor.data_store_provider.write_claim_chunk
     assert [r.record_id for r in write.await_args.args[3]] == [stub.id]
 
@@ -607,7 +644,7 @@ async def test_a_run_without_properties_stores_only_the_version_read(writing: No
     await connector._load_property_definitions()
     record = _row_record(world.ROWS[0])
     connector._set_row_values(record, world.ROWS[0])
-    assert record.source_attributes == {} and record.source_version == record.source_updated_at
+    assert record.source_attributes == {} and record.source_version == CAPPED
 
 
 # ---------------------------------------------------------------- declaration and guards

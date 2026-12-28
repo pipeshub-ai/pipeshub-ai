@@ -308,6 +308,23 @@ def notion_person(
     return SourcePerson(source_id=user["id"], is_service_account=is_bot)
 
 
+# Notion rounds last_edited_time down to the minute
+# (https://developers.notion.com/docs/historical-changelog, June 28, 2021).
+_EDIT_MINUTE_MS = 60_000
+
+
+def _row_read_version(edited_ms: int | None, read_ms: int) -> int | None:
+    """The version a row read is stamped with: its edit minute plus how far into that minute it was read, capped at the
+    minute's last millisecond. Two reads inside one minute get different versions, so a failed claim write after the
+    second leaves the first one's values stale. Two capped reads share a version only when no edit came between them,
+    since any later edit lands in a later minute and sorts above the cap."""
+    if edited_ms is None:
+        return None
+    minute = edited_ms - edited_ms % _EDIT_MINUTE_MS
+    # A clock behind Notion's, or an answer that predates an edit in that minute, can still give two reads one version.
+    return max(edited_ms, minute + min(max(read_ms - minute, 0), _EDIT_MINUTE_MS - 1))
+
+
 def _edit_part(revision: str | None) -> str | None:
     """A revision without the comment digest or row marker: the part last_edited_time sets."""
     return revision.split("|", 1)[0] if revision else revision
@@ -2031,7 +2048,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         row moved out of its data source must not keep the values it had there as current."""
         if self._per_user or not entities.SOURCE_ATTRIBUTES_WRITE:
             return
-        record.source_version = record.source_updated_at
+        record.source_version = _row_read_version(record.source_updated_at, get_epoch_timestamp_in_ms())
         if not property_attributes.row_data_source(page):
             record.source_attributes = {}
         elif self._property_defs_read:
