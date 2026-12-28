@@ -24,7 +24,7 @@ import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/ex
 import { silentHarnessLogger } from '../../../../src/modules/agent-harness/application/harness-log';
 import { CitationAccess } from '../../../../src/modules/agent-harness/projection/citation-access';
 import { type CheckedSource, sourceKey } from '../../../../src/modules/agent-harness/projection/citation-source';
-import { addressSource, type OwnSourceCheck } from '../../../../src/modules/agent-harness/projection/live-sources';
+import { addressSource, LAST_WAIT_MS, type OwnSourceCheck } from '../../../../src/modules/agent-harness/projection/live-sources';
 import { ActivityJournal } from '../support/activity-journal';
 import { workspaceCode } from '../support/workspace-repository-contract';
 import { workspaceWorld } from '../support/slash2-workspace-world';
@@ -756,6 +756,26 @@ describe("a run still going, in its asker's views, once a source it rests on is 
         expect(last).to.not.include('LINE-Plan.pdf');
       });
     }
+
+    it('a client that leaves while the first check is awaited leaves nothing followed, and gets nothing more', async () => {
+      hangs = true;
+      const followed: string[] = [];
+      const on = (what: string) => () => (followed.push(what), { close: () => undefined });
+      const sent: string[] = [];
+      const handle = new RunActivityService({
+        ...deps(),
+        tail: { watch: on('tail') },
+        bus: { read: async () => ({ deltas: [], cursor: '' }), follow: on('bus') },
+      } as never).stream(runs[0]!, { write: (chunk: string) => (sent.push(chunk), true), end: () => undefined, onDrain: () => undefined, pending: 0 } as never);
+      await settled(100);
+      expect(asked).to.have.length(1);
+      handle.close();
+      await settled(VIEW_WAIT_MS);
+      expect([followed, sent]).to.deep.equal([[], []]);
+      // The check that is out keeps its own limit, once; no clock goes on beside it.
+      await settled(LAST_WAIT_MS);
+      expect([followed, sent, clock.countTimers()]).to.deep.equal([[], [], 0]);
+    });
 
     it('opened after the loss it never shows a step', async () => {
       closed = ['rec-1'];

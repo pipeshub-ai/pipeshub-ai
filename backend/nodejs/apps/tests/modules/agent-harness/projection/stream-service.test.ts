@@ -1126,6 +1126,52 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(world.openNow.callCount, 'nothing is asked once the stream has ended').to.equal(asked);
     });
 
+    for (const when of ['its first read', 'the read after a hold', 'a read of what came later'] as const) {
+      it(`a client that leaves while ${when} waits for a check leaves nothing followed`, async () => {
+        const world = reading();
+        let reader!: RunJournalReader;
+        const service = world.anotherNode((shared) => (reader = shared));
+        const followsBus = sinon.spy(world.bus, 'follow');
+        const spawned = world.journal.events.findIndex((e) => e.seq === 20);
+        world.journal.events[spawned] = { ...world.journal.events[spawned]!, type: 'child.spawned', writer: 'node', data: { childRunId: 'run-child', invocationId: 't1.0', taskId: 'research', grantDigest: `sha256:${'a'.repeat(64)}` } };
+        let answer: () => void = () => undefined;
+        const waits = () =>
+          world.openNow.callsFake(({ recordIds }) => new Promise((resolve) => (answer = () => resolve(saidOf(recordIds, recordIds)))));
+        const all = ({ recordIds }: { recordIds: readonly string[] }) => Promise.resolve(saidOf(recordIds, recordIds));
+        world.store(READ);
+        if (when === 'its first read') waits();
+        if (when === 'the read after a hold') world.openNow.rejects(new Error('down'));
+        const sink = new Sink();
+        const handle = service.open({ run: world.run, audience: 'owner', title: world.journal.query }, sink);
+        sinks.push(handle);
+        await later(when === 'its first read' ? 100 : 3000);
+        if (when === 'the read after a hold') {
+          expect(sink.body).to.include('/answerHidden');
+          // The clock's check answers, and the read it opens waits for its own.
+          world.openNow.callsFake(all);
+          const read = sinon.stub(world.bus, 'read').callsFake(async () => {
+            await new Promise<void>((resolve) => (answer = resolve));
+            return { deltas: [], cursor: '' };
+          });
+          await later(30_000);
+          expect(read.called, 'it reads again').to.equal(true);
+        }
+        if (when === 'a read of what came later') {
+          waits();
+          world.commit(20);
+          await later(100);
+        }
+        handle.close();
+        await handle.done;
+        const followed = followsBus.callCount;
+        answer();
+        await later(100);
+        expect([world.tail.watching, reader.following], 'the journal').to.deep.equal([0, 0]);
+        expect(followsBus.callCount, 'the bus').to.equal(followed);
+        expect(clock.countTimers()).to.equal(0);
+      });
+    }
+
     for (const how of ['fails', 'hangs'] as const) {
       const breaks = (world: World) => {
         if (how === 'fails') world.openNow.rejects(new Error('down'));

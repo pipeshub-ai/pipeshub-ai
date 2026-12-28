@@ -382,6 +382,8 @@ class ActivityStream implements ActivityStreamHandle {
       }
     }
     await this.readJournal();
+    // The client may have left during a wait: nothing is followed for it then.
+    if (this.closed) return;
     this.logger.info(
       'activity.subscribe',
       harnessLogMeta('activity.subscribe', {

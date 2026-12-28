@@ -1266,6 +1266,8 @@ class RunStream implements StreamHandle {
     const run = this.request.run;
     const lastEventId = this.request.lastEventId ?? null;
     const rebuilt = await this.rebuild(lastEventId, {});
+    // The client may leave during any wait: nothing is followed for it after that.
+    if (this.closed) return;
     const { cursor, frames, busCursor, livebus } = rebuilt;
     if (cursor !== null) {
       this.lastSentId = lastEventId;
@@ -1322,13 +1324,13 @@ class RunStream implements StreamHandle {
 
   /** Reads the run from its start again, and goes on from where the client is unless that read is held too. */
   private async release(): Promise<void> {
-    if (!this.held) return;
+    if (!this.held || this.closed) return;
     const { frames, busCursor, livebus } = await this.rebuild(
       this.lastSentId,
       {},
     );
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a check awaited above can change it
-    if (this.held) return;
+    if (this.held || this.closed) return;
     this.tailSub?.close();
     this.sayUnconfirmed(false);
     this.send(frames);
@@ -1359,7 +1361,7 @@ class RunStream implements StreamHandle {
     livebus: 'redis' | 'none' | 'unavailable',
   ): Promise<void> {
     const run = this.request.run;
-    if (await this.finishIfTerminal()) return;
+    if ((await this.finishIfTerminal()) || this.closed) return;
     this.pushCost();
     this.followChildren();
     this.journalSub = this.deps.runJournal.follow(
@@ -1472,7 +1474,7 @@ class RunStream implements StreamHandle {
   /** Starts and stops following the children the run has live now (UX3). */
   private followChildren(): void {
     const children = this.children;
-    if (children === null || this.silent) return;
+    if (children === null || this.silent || this.closed) return;
     const run = this.request.run;
     const { added, removed, settle, frames } = children.track(
       this.projector.children(),
