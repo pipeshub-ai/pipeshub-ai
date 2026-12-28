@@ -884,6 +884,55 @@ describe("a run still going, in its asker's views, once a source it rests on is 
       });
     }
 
+    for (const isClosed of [true, false]) {
+      it(`a sub-agent's journal can't be read, while an older read of it is still out: nothing new is shown until it is read again, then ${isClosed ? 'its source is closed: it all goes' : 'all of it'}`, async () => {
+        let read: 'ok' | 'down' | 'slow' = 'ok';
+        const releases: Array<() => void> = [];
+        const child = new ActivityJournal('run-2', 'ses-1', 'org-1');
+        const rule = new OwnRunViews(
+          { get: async () => runs[0]! },
+          () => async () => verdicts(shown),
+          {
+            readJournal: async (of, after) => {
+              if (of.runId !== 'run-2') return readRun(of.orgId, of.runId, after, 1000);
+              if (read === 'down') throw new Error('down');
+              const page = child.events.filter((e) => e.seq > after);
+              if (read === 'slow' && releases.length === 0) await new Promise<void>((resolve) => releases.push(resolve));
+              return page;
+            },
+            check: () => check,
+          },
+        );
+        const { handle, sent, snapshots } = await watch(null, { ownRuns: rule });
+        const adds = (of: (journal: ActivityJournal) => void) => {
+          const more = new ActivityJournal('run-1', 'ses-1', 'org-1');
+          of(more);
+          events = [...events, ...more.events].map((e, at) => ({ ...e, seq: at + 1 }));
+          changed();
+        };
+        read = 'down';
+        adds((of) => of.add('child.spawned', { childRunId: 'run-2', invocationId: 't2.0' }, 'node'));
+        await settled(100);
+        read = 'slow';
+        for (let i = 0; i < 40 && releases.length === 0; i += 1) await settled(500);
+        expect(releases, "the clock's read is out").to.have.length(1);
+        reads(child, 'c-9', ['rec-9']);
+        if (isClosed) closed = ['rec-9'];
+        read = 'down';
+        adds((of) => of.add('task.created', { taskId: 't-9', title: 'LATE-title', status: 'pending' }));
+        await settled(100);
+        releases[0]!();
+        await settled(30_000);
+        expect(sent.join('')).to.not.include('LATE');
+        read = 'ok';
+        await settled(35_000);
+        expect(sent.join('').includes('LATE-title')).to.equal(!isClosed);
+        expect(snapshots().at(-1)!.includes(TITLE)).to.equal(!isClosed);
+        handle.close();
+        expect(clock.countTimers()).to.equal(0);
+      });
+    }
+
     it('a card is answered while a journal that could not be read is read again, and nothing known names a source: what comes after it goes', async () => {
       const written = new ActivityJournal('run-1', 'ses-1', 'org-1');
       reads(written, 'c-1', []);

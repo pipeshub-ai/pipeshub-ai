@@ -313,6 +313,7 @@ export class CheckedRelay {
           frame.length,
         );
       } catch (error: unknown) {
+        this.named = [];
         logLeftOut(error);
       }
     }

@@ -93,8 +93,6 @@ export class RunningSources {
   /** What the run read as a service agent: the asker's to lose only where they brought it. */
   private readonly agentRead = new Set<string>();
   private readonly broughtNow = new Set<string>();
-  /** Which of `agentRead` the asker brought could not be told the last time. */
-  private broughtUnknown = false;
 
   constructor(
     private readonly root: RunRef,
@@ -152,13 +150,16 @@ export class RunningSources {
 
   /** Counts what a service agent read that the asker brought themselves. */
   private async watchBrought(): Promise<boolean> {
-    this.broughtUnknown = false;
     if (this.agentRead.size === 0) return false;
     const { orgId, sessionId } = this.root;
-    const brought = await this.running
-      .brought?.()?.({ orgId, userId: this.userId, sessionId })
-      .catch(() => undefined);
-    this.broughtUnknown = brought === undefined;
+    const brought = await this.journals.reading('brought', async () => {
+      const said = await this.running
+        .brought?.()
+        ?.({ orgId, userId: this.userId, sessionId });
+      if (said === undefined)
+        throw new Error('Nothing can say what the asker brought');
+      return said;
+    });
     return this.live.watch(
       [...this.agentRead].filter(
         (id) => this.broughtNow.has(id) || brought?.has(id) === true,
@@ -168,7 +169,7 @@ export class RunningSources {
 
   /** Not all it rests on is known now. */
   private get isUnread(): boolean {
-    return this.journals.isUnread || this.broughtUnknown;
+    return this.journals.isUnread;
   }
 
   private readIn(event: JournalEvent, runId: string): string[] {

@@ -1155,4 +1155,29 @@ describe('a source of a running answer its asker can no longer open', () => {
     expect(sourcesIn(frames)).to.deep.equal([[KEPT, LOST], undefined, undefined, [KEPT, placeOf(2)]])
     expect(frames[3]).to.include(JSON.stringify(TAKE_BACK)).and.to.not.include('Both.')
   })
+
+  it('a copy that names its sources and one that does not, both out in a pause: they go in order, the second as it came', async () => {
+    const clock = sinon.useFakeTimers()
+    let isDown = true
+    const frames: string[] = []
+    const sources = new LiveSources((ids) => (isDown ? Promise.reject(new Error('down')) : Promise.resolve({ open: new Set(ids), denied: new Set() })), nothingBrought)
+    const relay = new CheckedRelay((text) => frames.push(text), sources)
+    try {
+      sources.watch(['r1'])
+      sources.brought()
+      await clock.tickAsync(0)
+      expect(sources.isPaused).to.equal(true)
+      relay.send(copy('Bo', [KEPT]), said)
+      relay.send(copy('Both'), said)
+      await clock.tickAsync(5000)
+      expect(frames).to.deep.equal([])
+      isDown = false
+      await clock.tickAsync(20_000)
+      expect(sourcesIn(frames)).to.deep.equal([[KEPT], undefined])
+      expect(frames[1]).to.equal(copy('Both'))
+    } finally {
+      relay.close()
+      clock.restore()
+    }
+  })
 })

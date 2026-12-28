@@ -58,7 +58,9 @@ export const broughtInRun = (event: JournalEvent): unknown[] => {
 /** The journals of runs and of the children they spawn, each read on from where it was left. */
 export class RunJournals {
   private readonly after = new Map<string, number>();
-  private readonly failed = new Set<string>();
+  private begun = 0;
+  /** What could not be read, each with the newest read that failed. */
+  private readonly failed = new Map<string, number>();
 
   constructor(
     private readonly read: (
@@ -69,7 +71,7 @@ export class RunJournals {
     private readonly unread: (error: unknown) => void = () => undefined,
   ) {}
 
-  /** A journal could not be read the last time: what it names is not known. */
+  /** Something could not be read and was not since: what it names is not known. */
   get isUnread(): boolean {
     return this.failed.size > 0;
   }
@@ -83,22 +85,37 @@ export class RunJournals {
     for (const child of spawnedChildren(events, runId)) this.follow(child);
   }
 
+  /**
+   * One read of `what`, or undefined when it fails. Reads can overlap: only one that began after a failure says what
+   * that one could not.
+   */
+  async reading<T>(
+    what: string,
+    read: () => Promise<T>,
+  ): Promise<T | undefined> {
+    const turn = (this.begun += 1);
+    try {
+      const found = await read();
+      if ((this.failed.get(what) ?? 0) < turn) this.failed.delete(what);
+      return found;
+    } catch (error) {
+      this.failed.set(what, Math.max(turn, this.failed.get(what) ?? 0));
+      this.unread(error);
+      return undefined;
+    }
+  }
+
   /** What each run journalled since the last time, a child found on the way in the same pass. */
   async next(
     each: (event: JournalEvent, runId: string) => void,
   ): Promise<void> {
-    for (const [runId, after] of this.after) {
-      try {
+    for (const [runId, after] of this.after)
+      await this.reading(runId, async () => {
         const events = await this.read(runId, after);
         this.spawnedBy(events, runId);
         for (const event of events)
           if (event.runId === runId) each(event, runId);
         this.after.set(runId, events.at(-1)?.seq ?? after);
-        this.failed.delete(runId);
-      } catch (error) {
-        this.failed.add(runId);
-        this.unread(error);
-      }
-    }
+      });
   }
 }

@@ -164,7 +164,11 @@ export class LiveSources implements SourceAccess {
   /** The last check got no whole answer: words wait until one of everything does. */
   private isUnsure = false;
   private hasEnded = false;
-  /** Set while what the answer rests on is not all known (`unread`): reads the rest, or rejects. */
+  /**
+   * Set while what the answer rests on is not all known (`unread`): reads the rest, or rejects. A failure told
+   * from outside puts `missed` past every check begun by then, one of a check's own read up to that check. Only a check
+   * no older than `missed` clears this and ends the pause, in whatever order those that are out together come back.
+   */
   private readRest: (() => Promise<void>) | undefined;
   /** How many whole checks in a row got no answer: the clock asks less often with each (`ASK_AGAIN_MS`). */
   private misses = 0;
@@ -398,6 +402,7 @@ export class LiveSources implements SourceAccess {
     read: () => Promise<void>,
     ids: readonly string[],
   ): Promise<OwnSources> {
+    const turn = this.asked;
     try {
       await read();
     } catch (error) {
@@ -406,7 +411,7 @@ export class LiveSources implements SourceAccess {
       this.readRest ??= read;
       throw error;
     }
-    this.readRest = undefined;
+    if (this.missed <= turn) this.readRest = undefined;
     return ids.length === 0
       ? { open: new Set(), denied: new Set() }
       : this.sayOf(ids, true);
