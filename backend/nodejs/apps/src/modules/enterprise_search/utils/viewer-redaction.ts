@@ -2207,8 +2207,8 @@ interface LabelsFor {
 
 /**
  * What the stored labels of the chats `answers` are in name alone, for each of them; null for one whose chat or place
- * in it was not read in time, or that was written again since it was read. One with no place in a chat has nothing
- * here: what its run read is on it.
+ * in it was not read in time, or that was written again or removed since it was read. One with no id is no stored row
+ * and has nothing here: what its run read is on it.
  */
 const namedByLabelsOf = async <M extends ViewerMessage>(
   viewer: Viewer,
@@ -2247,8 +2247,13 @@ const namedByLabelsOf = async <M extends ViewerMessage>(
       );
       for (const [id, m] of unplaced) {
         const place = places.get(id);
-        if (place !== undefined)
+        if (place !== undefined) {
           addTo(placed, place.sessionId, { m, ...place });
+          continue;
+        }
+        // Removed since its words were read, as below.
+        known.storeUnread = true;
+        out.set(m, null);
       }
     } catch (error) {
       unread(error, [...unplaced.values()]);
@@ -2279,7 +2284,10 @@ const namedByLabelsOf = async <M extends ViewerMessage>(
           // None on both sides is a match: a row from before there were versions, not written again since.
           const inHand = (m as { labelVer?: string | null }).labelVer;
           const own = labels.find((label) => label.seq === seq);
-          if (own !== undefined && own.labelVer === (inHand ?? undefined)) {
+          if (
+            own !== undefined &&
+            (own.labelVer ?? undefined) === (inHand ?? undefined)
+          ) {
             out.set(m, { seq, labels });
             continue;
           }

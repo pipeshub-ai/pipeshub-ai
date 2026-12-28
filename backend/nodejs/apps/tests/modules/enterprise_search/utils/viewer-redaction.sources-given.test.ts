@@ -776,8 +776,11 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('one from before versions goes by its label, unless it was written again since its words were read', async () => {
       for (const [names, seen] of [[label('rec-1'), LOST], [label(), undefined]] as const) {
         const read = [ask(1), answer(2, LISTS)]
-        store([ask(1), answer(2, { ...LISTS, label: names })])
-        expect(await page(CAROL, settled(), read)).to.deep.equal([seen])
+        // One store says there is none, the other nothing.
+        for (const none of [{}, { labelVer: null }]) {
+          store([ask(1), answer(2, { ...LISTS, ...none, label: names })])
+          expect(await page(CAROL, settled(), read)).to.deep.equal([seen])
+        }
         // Written again, it has a version: the label is of the new words.
         store([ask(1), answer(2, { ...LISTS, labelVer: 'v1', label: names })])
         expect(await page(CAROL, settled('rec-1'), read)).to.deep.equal([UNCONFIRMED])
@@ -791,6 +794,24 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         store([ask(1)])
         expect(await page(CAROL, settled('rec-1'), read)).to.deep.equal([UNCONFIRMED])
         expect(await page(DANA, settled(), read)).to.deep.equal([undefined])
+      }
+    })
+
+    it('one whose row does not say its place, and which the store no longer has, is unconfirmed; in the store it goes by its label', async () => {
+      const id = 'e'.repeat(24)
+      const stored = answer(2, { ...LISTS, _id: id, label: label('rec-1') })
+      const frame = [ask(1), answer(2, { ...LISTS, _id: id, seq: undefined, sessionId: undefined })]
+      for (const [places, lost, open] of [
+        [new Map(), UNCONFIRMED, UNCONFIRMED],
+        [new Map([[id, { sessionId: ROOM, seq: 2 }]]), LOST, undefined],
+      ] as const) {
+        const over = { listMessageLabels: sinon.stub().resolves(places) }
+        store([ask(1), stored], over)
+        expect(await page(CAROL, settled(), frame)).to.deep.equal([lost])
+        const known = settled('rec-1')
+        expect(await page(CAROL, known, frame)).to.deep.equal([open])
+        expect(known.storeUnread === true).to.equal(places.size === 0)
+        expect(await page(DANA, settled(), frame)).to.deep.equal([undefined])
       }
     })
 

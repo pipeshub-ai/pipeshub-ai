@@ -780,6 +780,7 @@ describe("an answer that states what its own search read, without citing it (sou
   it('a reader who can open it reads it; nobody is given the list', async () => {
     stubAccess(['rec-private'])
     stubConversation([asked(), uncited])
+    pageReads([asked(), uncited])
     const { answer: a } = await fetchAll(VIEWER)
     expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
     expect(a).to.not.have.property('sourcesRead')
@@ -2390,6 +2391,7 @@ describe("the page judges an answer's steps as they are stored", () => {
       sinon.restore()
       stubAccess(['rec-ok'])
       stubConversation([asked(), row], undefined, kind)
+      pageReads([asked(), row])
       seen[name] = JSON.stringify(await send(who)).includes('CANARY-98765')
     }
     return seen
