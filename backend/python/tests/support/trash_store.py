@@ -303,7 +303,11 @@ class TrashStore(MockTransactionStore):
         self, from_id: str, from_collection: str, collection: str, relationship_types: list[str],
         *, keep_address_matched: bool = False,
     ) -> int:
-        return await super().delete_edges_by_relationship_types(from_id, from_collection, collection, relationship_types)
+        found = [e for e in self._s.edges.get(collection, []) if keep_address_matched and e.get("matchedBy")]
+        self._s.edges[collection] = [e for e in self._s.edges.get(collection, []) if e not in found]
+        gone = await super().delete_edges_by_relationship_types(from_id, from_collection, collection, relationship_types)
+        self._s.edges[collection] += found
+        return gone
 
     async def delete_nodes_and_edges(self, keys: list[str], collection: str) -> None:
         gone = {f"{collection}/{key}" for key in keys}
