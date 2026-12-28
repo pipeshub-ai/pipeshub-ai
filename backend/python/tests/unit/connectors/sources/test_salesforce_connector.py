@@ -132,6 +132,8 @@ def _make_connector() -> SalesforceConnector:
     connector.records_sync_point = MagicMock(
         read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock(),
     )
+    # Everybody may see every field; test_salesforce_field_security.py has the rights.
+    connector._field_rights = AsyncMock(return_value=(frozenset(), frozenset()))
     return connector
 
 

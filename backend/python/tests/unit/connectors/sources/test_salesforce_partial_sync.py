@@ -613,7 +613,9 @@ async def test_the_sync_runs_the_steps_in_order_with_the_queries_their_parents_c
     for name, soql in steps.STEPS:
         if name in read:
             assert read[name] == soql, name
-    assert set(read) == {"Account", "Contact", "Lead", "Product2", "Opportunity", "Case", "Task"}
+    assert set(read) == {
+        "Account", "Contact", "Lead", "Product2", "Opportunity", "OpportunityLineItem", "Case", "Task",
+    }
 
 
 @pytest.mark.asyncio

@@ -39,11 +39,12 @@ DROPPABLE: dict[str, frozenset[str]] = {
         "phone", "company", "title", "status", "rating", "industry", "leadsource", "annualrevenue",
         "converteddate",
     }),
-    "Product2": frozenset({"productcode", "family", "stockkeepingunit", "description"}),
+    "Product2": frozenset({"productcode", "family", "isactive", "stockkeepingunit", "description"}),
     "Opportunity": frozenset({
         "account.name", "stagename", "amount", "expectedrevenue", "closedate", "probability", "type",
         "description", "owner.name", "iswon", "isclosed",
     }),
+    "OpportunityLineItem": frozenset({"quantity", "unitprice", "totalprice"}),
     "Case": frozenset({
         "subject", "status", "priority", "type", "owner.email", "owner.name", "contact.email",
         "contact.name", "createdby.email", "createdby.name", "isclosed", "description",
@@ -192,3 +193,45 @@ def id_batches(base_bytes: int, ids: list[str], most: int) -> list[list[str]]:
     if batch:
         batches.append(batch)
     return batches
+
+
+def fields_with_rights(sobject: str, describe: dict[str, Any]) -> frozenset[str]:
+    """The standard fields of ``sobject`` Salesforce can hide from people (``permissionable``), as ``Object.Field``."""
+    return frozenset(
+        f"{sobject}.{f['name']}" for f in describe["fields"]
+        if f.get("permissionable") is not False and not f.get("custom")
+    )
+
+
+def without_hidden(soql: str, sobject: str, hidden: frozenset[str]) -> str:
+    """``soql`` without the ``DROPPABLE`` fields that are in ``hidden`` (``object.field``, lower case). A path goes with
+    the lookup it follows (``Contact.Email`` with ``ContactId``), but ``Account.Name`` stays: it places a deal."""
+    droppable = DROPPABLE.get(sobject, frozenset()) - {"account.name"}
+    kept: list[str] = []
+    for item in (selected := selected_fields(soql)):
+        head, dot, _ = item.lower().partition(".")
+        if item.lower() not in droppable or f"{sobject}.{head}{'id' if dot else ''}".lower() not in hidden:
+            kept.append(item)
+    return soql if kept == selected else f"{_SELECT}{', '.join(kept)}{soql[_top_level_from(soql):]}"
+
+
+def withheld_names(sobject: str, describe: dict[str, Any], hidden: frozenset[str]) -> list[str]:
+    """The fields in ``hidden`` a record of ``sobject`` would hold otherwise, as Salesforce writes them."""
+    droppable = DROPPABLE.get(sobject, frozenset())
+    return [f["name"] for f in describe["fields"]
+            if f["name"].lower() in droppable and f"{sobject}.{f['name']}".lower() in hidden]
+
+
+def names_everyone_sees(sobject: str, describe: dict[str, Any], hidden: frozenset[str]) -> set[str]:
+    """What a tracked change can call a field that is not in ``hidden``, lower case. Chatter names a field by a label
+    ("Stage", "Account Name", "Case Owner"), so a name counts only when every field it can stand for does. The rights
+    on custom fields are not read: theirs do not count."""
+    shown: dict[str, bool] = {}
+    kind = str(describe.get("label") or sobject).lower()
+    for f in describe["fields"]:
+        everyone = not f.get("custom") and f"{sobject}.{f['name']}".lower() not in hidden
+        label = str(f.get("label") or f["name"]).lower()
+        short = label.removesuffix(" id")
+        for name in {f["name"].lower(), label, short, f"{short} name", f"{kind} {short}"}:
+            shown[name] = shown.get(name, True) and everyone
+    return {name for name, everyone in shown.items() if everyone}
