@@ -135,7 +135,8 @@ A restore brings back access that was taken away since the backup. Do these step
    Without an answer the account stays off. This holds for a backup from an earlier release too, whether its schema is upgraded before or
    after step 2. If the note cannot be read, the Node API does not start. A note left while it runs is found within the hour; restart
    it to be sure.
-5. A source holds no push credential after step 2, and the old one is refused. On the page of each source, an
+5. A source holds no push credential after step 2. The old one may still get a token, but every push with it is refused
+   (404). On the page of each source, an
    administrator creates a new credential and sets each client up with it. Every run of `mark` removes the credentials again,
    also those created since the run before.
 6. Each client sends every entry again, and repeats its deletions with their versions. A source with an entry that was
