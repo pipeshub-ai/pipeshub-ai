@@ -1105,6 +1105,7 @@ export class MongoUserRepository implements UserRepository {
     });
     // What changed meanwhile is left to whoever changed it, or to the next pass.
     if (writes.length > 0)
+      // session-end-writes: it writes a hold and never switches an account off
       await Users.bulkWrite(writes, { session, ordered: false });
   }
 
@@ -1196,6 +1197,7 @@ export class MongoUserRepository implements UserRepository {
   ): Promise<void> {
     if (rows.length === 0) return;
     await usedAddresses.note(orgId, rows.flatMap(addressesOf));
+    // session-end-writes: it writes a hold and never switches an account off
     await Users.bulkWrite(
       rows.map((row) => {
         const hold = row.pushHold ? holdOf(holdFieldsOf(row)) : HOLD_FULL;
@@ -1233,6 +1235,7 @@ export class MongoUserRepository implements UserRepository {
     const open = [...rows.values()].filter((row) => !isDone(row));
     if (open.length > 0) {
       await usedAddresses.note(orgId, open.flatMap(addressesOf));
+      // session-end-writes: it writes a hold and never switches an account off
       await Users.bulkWrite(
         open.map((row) =>
           holdWrite(
@@ -1286,6 +1289,7 @@ export class MongoUserRepository implements UserRepository {
     accounts: AccountToClose[],
   ): Promise<number> {
     if (accounts.length === 0) return 0;
+    // session-end-writes: it notes that the graph was closed; nobody is switched off
     const { matchedCount } = await Users.bulkWrite(
       accounts.map(({ id, life }) => ({
         updateOne: {
