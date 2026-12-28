@@ -276,3 +276,11 @@ _ENCRYPTED_PEM = ("-----BEGIN RSA " + "PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\
 def test_the_linear_token_rules_still_find_their_tokens(text: str, secret: str, kind: str) -> None:
     result = redact_secrets(text)
     assert secret not in result.text and kind in result.kinds
+
+
+def test_a_token_written_against_a_key_block_does_not_keep_the_block() -> None:
+    """The key-block rule runs first: a token rule that also takes `-` would otherwise eat the BEGIN marker."""
+    text = "token: xoxb-1234567890" + "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEowIBAAKCAQEA7Yt0aQ\n-----END RSA PRIVATE KEY-----\n"
+    result = redact_secrets(text)
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in result.text and "private-key" in result.kinds
+    assert result.text.count("\n") == text.count("\n")
