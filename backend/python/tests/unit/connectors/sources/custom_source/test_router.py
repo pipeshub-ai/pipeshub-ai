@@ -1221,7 +1221,7 @@ async def test_the_process_builds_one_writer_and_closes_its_producer(starting: S
     assert processor.initialized == [(None, True)]
     starting.rows.ensure_schema.assert_awaited_once_with()
     await built._drop(ORG, SOURCE)
-    starting.dropped.assert_awaited_once_with(SOURCE, ORG)
+    starting.dropped.assert_awaited_once_with(SOURCE, ORG, at_once=True)
 
     await connectors_main.stop_custom_source_writer(starting.app, MagicMock())
     assert starting.app.state.custom_source_writer is None
