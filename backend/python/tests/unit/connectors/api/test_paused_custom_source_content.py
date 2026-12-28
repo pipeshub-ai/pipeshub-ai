@@ -66,11 +66,12 @@ async def test_a_paused_source_is_read(loaded: bool, monkeypatch: pytest.MonkeyP
     assert await _read(PAUSED, loaded=loaded, monkeypatch=monkeypatch) == "bytes"
 
 
-@pytest.mark.parametrize("app_doc", [GONE, PENDING], ids=["being-removed", "access-check-pending"])
-@pytest.mark.parametrize("loaded", [True, False], ids=["loaded", "not-loaded"])
+# No case for a loaded connector with the access check pending: these flags do not judge it, the access check closes its records.
+@pytest.mark.parametrize(
+    ("app_doc", "loaded"), [(GONE, True), (GONE, False), (PENDING, False)],
+    ids=["loaded-being-removed", "not-loaded-being-removed", "not-loaded-access-check-pending"],
+)
 async def test_a_closed_source_is_not_read(app_doc: dict, loaded: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    if app_doc is PENDING and loaded:
-        pytest.skip("a loaded connector is not judged by these flags; its records are closed by the access check")
     with pytest.raises(HTTPException) as exc:
         await _read(app_doc, loaded=loaded, monkeypatch=monkeypatch)
     assert exc.value.status_code == 409
