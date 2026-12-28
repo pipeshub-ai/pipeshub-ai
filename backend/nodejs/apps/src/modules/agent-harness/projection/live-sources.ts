@@ -407,7 +407,10 @@ export class LiveSources implements SourceAccess {
       await read();
     } catch (error) {
       // Another check's read may have succeeded since this one began: what is out since then says nothing either.
-      if (this.readRest === undefined) this.missed = this.asked + 1;
+      this.missed = Math.max(
+        this.missed,
+        this.readRest === undefined ? this.asked + 1 : turn,
+      );
       this.readRest ??= read;
       throw error;
     }
