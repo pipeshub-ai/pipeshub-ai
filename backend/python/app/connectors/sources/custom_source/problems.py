@@ -77,7 +77,8 @@ _STATUS_REASONS: dict[str, str] = {
     ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value: "PipesHub can't read this type of file.",
     ProgressStatus.EMPTY.value: "No text was found in this item, so it isn't searchable.",
     ProgressStatus.ENABLE_MULTIMODAL_MODELS.value: (
-        "Reading this needs a model that reads images. Ask your admin to add one, then send it again."
+        "Reading this needs a model that reads images. Ask your admin to add one, then have someone who can read this "
+        "item select Retry indexing."
     ),
     ProgressStatus.PASSWORD_PROTECTED.value: "This file is password-protected. Remove the password and send it again.",
 }

@@ -32,7 +32,10 @@ def test_the_stored_reason_is_given() -> None:
 
 def test_a_reason_left_from_an_earlier_run_is_not_given_for_a_missing_model() -> None:
     record = {"indexingStatus": ProgressStatus.ENABLE_MULTIMODAL_MODELS.value, "reason": "an earlier failure"}
-    assert "model that reads images" in problems.indexing_reason(record)
+    # Sending the item again answers ``unchanged`` and indexes nothing: the advice has to name what does.
+    assert problems.indexing_reason(record) == (
+        "Reading this needs a model that reads images. Ask your admin to add one, then have someone who can read this "
+        "item select Retry indexing.")
 
 
 @pytest.mark.parametrize("status", SEARCHABLE_OR_PENDING_STATUSES)
