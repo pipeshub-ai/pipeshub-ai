@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { Etcd3 } from 'etcd3';
 import { RedisDistributedKeyValueStore } from '../../../src/libs/keyValueStore/providers/RedisDistributedKeyValueStore';
 import { Etcd3DistributedKeyValueStore } from '../../../src/libs/keyValueStore/providers/Etcd3DistributedKeyValueStore';
 import { PostgresDistributedKeyValueStore } from '../../../src/libs/keyValueStore/providers/PostgresDistributedKeyValueStore';
@@ -18,8 +19,8 @@ import { configurePg } from '../../../src/libs/db';
 /**
  * With the store stopped, and with it paused (it accepts and never answers), a read and a
  * write answer ConfigStoreUnavailable (503) within the bounded time. They never hang and never come back as the
- * client's own error (a 500). Each backend sits behind a small TCP proxy that can stop and pause it without the
- * test needing the container runtime. Run with `npm run test:kv-cas`; a missing backend fails, never skips.
+ * client's own error (a 500). Also: an etcd watch outlives a compaction. Each backend sits behind a small TCP proxy that
+ * can stop and pause it without the test needing the container runtime. Run with `npm run test:kv-cas`; a missing backend fails, never skips.
  *
  *   KV_IT_REDIS_HOST/PORT (127.0.0.1:6389), KV_IT_ETCD_HOST/PORT (127.0.0.1:2389), PG_RUNTIME_TEST_URL (a migrated
  *   database, node login). KV_IT_PROXY_PORT_BASE pins the proxies' ports (base, base+1, base+2); default: any free port.
@@ -272,5 +273,45 @@ backends.forEach((backend, index) => {
       }
       await works();
     });
+  });
+});
+
+describe('a watch on real etcd that comes back after its history was compacted', function () {
+  this.timeout(60_000);
+
+  it('goes on, and passes on what changed while it was away', async () => {
+    const { host, port } = etcdTarget();
+    const proxy = new FlakyProxy(host, port, 0);
+    await proxy.start();
+    const store = new Etcd3DistributedKeyValueStore<string>(
+      { host: '127.0.0.1', port: proxy.port, dialTimeout: 1000 },
+      ser,
+      de,
+    );
+    const other = new Etcd3({ hosts: `${host}:${port}` });
+    const key = `/it/watch/${id()}`;
+    const seen: Array<string | null> = [];
+    const sees = async (value: string) => {
+      for (let i = 0; i < 100 && !seen.includes(value); i++)
+        await new Promise((r) => setTimeout(r, 200));
+      expect(seen).to.include(value);
+    };
+    try {
+      await store.createKey(key, 'before');
+      await store.watchKey(key, (value) => seen.push(value));
+      await proxy.stop();
+      // Several changes behind: the revision the watch would go on from must be older than the compaction.
+      for (const value of ['1', '2', '3']) await other.put(key).value(value);
+      const { header } = await other.put(key).value('meanwhile');
+      await (other as any).kv.compact({ revision: header.revision });
+      await proxy.resume();
+
+      await sees('meanwhile');
+      await other.put(key).value('after');
+      await sees('after');
+    } finally {
+      other.close();
+      await proxy.stop();
+    }
   });
 });

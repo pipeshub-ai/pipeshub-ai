@@ -66,6 +66,13 @@ def hierarchy_edge_key(child_key: str, parent_key: str) -> str:
     return str(uuid.uuid5(_HIERARCHY_EDGE_NAMESPACE, f"{child_key}->{parent_key}"))
 
 
+# The edges a record's access is read from, whatever store holds them.
+RECORD_ACCESS_EDGE_COLLECTIONS: tuple[str, ...] = (
+    CollectionNames.PERMISSION.value,
+    CollectionNames.INHERIT_PERMISSIONS.value,
+    CollectionNames.BELONGS_TO.value,
+)
+
 # Edges indexing enrichment writes from a record. Every record delete removes
 # these, so an edge never points at a record that is gone; a new enrichment edge
 # joins this tuple instead of being added path by path.

@@ -115,6 +115,16 @@ async def test_an_exclusive_caller_goes_on_only_with_a_lease_of_its_own(held: bo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("renewals", [0, 3], ids=["it ends at once", "it wants to renew it"])
+async def test_an_exclusive_caller_whose_lease_ran_out_leaves_it_to_the_one_that_has_it_now(renewals: int) -> None:
+    config = Config()
+    async with hold_delete_lease(config, "c1", "first", MagicMock(), exclusive=True, renew_seconds=0.01):
+        config.kv[lease_key("c1")] = {"owner": "second"}
+        await asyncio.sleep(0.01 * renewals)
+    assert config.kv[lease_key("c1")] == {"owner": "second"}
+
+
+@pytest.mark.asyncio
 async def test_a_store_that_fails_stops_only_an_exclusive_caller() -> None:
     config = AsyncMock()
     config.create_config_if_absent.side_effect = RuntimeError("kv down")
