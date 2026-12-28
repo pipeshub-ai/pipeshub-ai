@@ -156,7 +156,7 @@ async def test_an_unbound_agent_loses_a_custom_source(knowledge, searched) -> No
 
 
 @pytest.mark.asyncio
-async def test_every_service_agent_turn_is_strict_and_an_ordinary_agents_keeps_its_pin() -> None:
+async def test_a_service_agent_turn_always_keeps_a_strict_scope_and_an_ordinary_one_its_pin() -> None:
     for knowledge in ([TEAM, PERSONAL], []):
         _, filters = await _turn(agent_doc(isServiceAccount=True, knowledge=knowledge), strict=False)
         assert filters["strictScope"] is True

@@ -147,7 +147,7 @@ def test_an_unbound_agent_takes_no_custom_source_into_the_turn(
     assert [k["connectorId"] for k in query["knowledge"]] == searched
     filters = query["filters"]
     assert filters["strictScope"] is True
-    assert (filters["apps"], filters["allowedApps"]) == (searched, sorted([*searched, "NO_KB_SELECTED"]))
+    assert (filters["apps"], filters["allowedApps"], filters["kb"]) == (searched, searched, ["NO_KB_SELECTED"])
     state = build_initial_state(
         query, loop.calls[0]["user_info"], MagicMock(), logging.getLogger("t"), MagicMock(), graph, None,
         MagicMock(), "m", "k", {"orgId": "org-1"}, has_sql_connector=False,
@@ -160,6 +160,7 @@ def test_a_custom_source_is_refused_without_a_binding(client, graph, monkeypatch
     monkeypatch.setattr(
         "app.modules.agents.service.agent_service.permission_sync_licensed", AsyncMock(return_value=licensed),
     )
+    graph.open_doors.add("u-alice")  # alice can open the source, so what refuses it is the missing binding
     graph.add_node("apps", {"_key": "src", "name": "CRM", "type": SOURCE_TYPE, "scope": "team", "orgId": "org-1",
                             "createdBy": "u-alice"})
     response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={

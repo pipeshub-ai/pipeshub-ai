@@ -341,7 +341,7 @@ async def check_a_service_agent_names_no_record_beside_a_hit_outside_its_sources
                 {"id": plain}, graph, s.people[reader][1], s.org,
                 admit_ids=lambda ids: ids_by_turn_filters(state, graph, s.org, ids),
             )
-            entries = [e for key, value in record.items() if key.endswith("_relations") for e in value]
+            entries = [e for key, value in record.items() if key.endswith("_record_ids") for e in value]
             return {w.names[e.get("record_id") if isinstance(e, dict) else e] for e in entries}
 
         assert await linked("ann", [w.built_in], bound=False) == set()
@@ -350,9 +350,14 @@ async def check_a_service_agent_names_no_record_beside_a_hit_outside_its_sources
         # What the person picks for the turn narrows it too.
         assert await linked("bob", [s.conn, w.built_in], bound=True, picked=[s.conn]) == {"shared"}
         assert await linked("bob", [s.conn, w.built_in], bound=True, picked=[w.built_in]) == set()
-        # A store that fails during the check names nothing.
-        with patch.object(graph, "check_access", AsyncMock(side_effect=RuntimeError("down"))):
+        # A store that is down ends the read with its error: nothing comes back, so nothing is named.
+        with patch.object(graph, "check_access", AsyncMock(side_effect=RuntimeError("down"))), pytest.raises(RuntimeError):
+            await linked("bob", [s.conn, w.built_in], bound=True)
+        # The turn's own check failing, with the person's access answered: the table is read and nothing is named.
+        down = AsyncMock(side_effect=RuntimeError("down"))
+        with patch("app.agents.actions.knowledge_graph.ops.scope.ids_within_scope", down):
             assert await linked("bob", [s.conn, w.built_in], bound=True) == set()
+        assert down.await_count
 
 
 async def check_a_service_agent_names_no_record_outside_its_sources_by_address_or_key(graph: IGraphDBProvider) -> None:
@@ -370,12 +375,14 @@ async def check_a_service_agent_names_no_record_outside_its_sources_by_address_o
             "_key": jira, "id": jira, "orgId": s.org, "name": "Other Jira", "type": "Jira", "appGroup": "Atlassian",
             "scope": "team", "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
         }], APPS)
-        for from_id, from_collection in ((s.org, CollectionNames.ORGS.value), (ann[0], USERS)):
-            await graph.batch_create_edges(
-                [{"from_id": from_id, "from_collection": from_collection, "to_id": jira, "to_collection": APPS,
-                  "syncState": "COMPLETED", "lastSyncUpdate": 1, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}],
-                CollectionNames.ORG_APP_RELATION.value if from_id == s.org else CollectionNames.USER_APP_RELATION.value,
-            )
+        await graph.batch_create_edges([{
+            "from_id": s.org, "from_collection": CollectionNames.ORGS.value, "to_id": jira, "to_collection": APPS,
+            "createdAtTimestamp": 1,
+        }], CollectionNames.ORG_APP_RELATION.value)
+        await graph.batch_create_edges([{
+            "from_id": ann[0], "from_collection": USERS, "to_id": jira, "to_collection": APPS,
+            "syncState": "COMPLETED", "lastSyncUpdate": 1, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }], CollectionNames.USER_APP_RELATION.value)
         record = TicketRecord(
             id=ticket, org_id=s.org, record_name="Ticket of mine", record_type=RecordType.TICKET,
             external_record_id=f"x-{ticket}", version=0, origin=OriginTypes.CONNECTOR, connector_name=Connectors.JIRA,
@@ -388,15 +395,20 @@ async def check_a_service_agent_names_no_record_outside_its_sources_by_address_o
                 tx, gw.Node(s.org, jira, "item", ticket), AccessWrite("none", "any"), holders=[World.user(s, "ann")],
                 above_id=None)
 
+        # Both sources are the agent's, with their types (a key is looked up only in the Jira ones), and the
+        # turn's filters keep it to the built-in source: the ticket is readable and outside the conversation.
+        has = [{"connectorId": w.built_in, "type": "WEB"}, {"connectorId": jira, "type": "JIRA"}]
         try:
             await s.write(work)
             for asked, missing, name in ((address, address + "-none", "Plan of mine"), (key, "PA-999", "Ticket of mine")):
-                agent = KnowledgeGraph(await w.state("ann", [w.built_in], bound=False))
+                turn = await w.state("ann", [w.built_in], bound=False)
+                agent = KnowledgeGraph(turn | {"agent_knowledge": has})
                 found, answer = await agent.navigate(node_id=asked)
                 nothing, no_answer = await agent.navigate(node_id=missing)
                 assert (found, answer.replace(asked, "?")) == (nothing, no_answer.replace(missing, "?"))
                 assert name not in answer
-                ordinary = KnowledgeGraph(await w.state("ann", [w.built_in], bound=False, service_agent=False))
+                turn = await w.state("ann", [w.built_in], bound=False, service_agent=False)
+                ordinary = KnowledgeGraph(turn | {"agent_knowledge": has})
                 _, hint = await ordinary.navigate(node_id=asked)
                 assert name in hint and "A copy the user can open elsewhere" in hint
         finally:
@@ -418,17 +430,20 @@ async def check_a_service_agents_attachments_come_from_its_sources(graph: IGraph
                 version=0, origin=OriginTypes.UPLOAD, connector_name=Connectors.KNOWLEDGE_BASE,
                 connector_id=f"attachments_{s.org}", is_file=True, mime_type="text/plain",
             ),
-            *(ArtifactRecord(
+        ]
+        made = [
+            ArtifactRecord(
                 id=i, org_id=s.org, record_name=f"{i}.png", record_type=RecordType.ARTIFACT, external_record_id=i,
                 version=1, origin=OriginTypes.UPLOAD, connector_name=Connectors.KNOWLEDGE_BASE,
                 connector_id=f"knowledge_base_{s.org}", mime_type="image/png",
-            ) for i in (artifact, theirs)),
+            )
+            for i in (artifact, theirs)
         ]
         reached: list[str] = []
 
         async def read(_self: object, record: object, **_kwargs: object) -> None:
             reached.append(record.id)
-            raise RecordTooLargeError(record.id)
+            raise RecordTooLargeError(record.id, 2, 1)
 
         async def sent(state: dict, *refs: str) -> tuple[list[str], list[tuple[str, str, str]]]:
             reached.clear()
@@ -443,6 +458,12 @@ async def check_a_service_agents_attachments_come_from_its_sources(graph: IGraph
 
         try:
             await graph.batch_upsert_records(files)
+            await graph.batch_upsert_nodes([a.to_arango_base_record() for a in made], CollectionNames.RECORDS.value)
+            await graph.batch_upsert_nodes([a.to_arango_artifact_record() for a in made], CollectionNames.ARTIFACTS.value)
+            await graph.batch_create_edges([{
+                "from_id": a.id, "from_collection": CollectionNames.RECORDS.value, "to_id": a.id,
+                "to_collection": CollectionNames.ARTIFACTS.value, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+            } for a in made], CollectionNames.IS_OF_TYPE.value)
             # The upload and one artifact are the asker's (cat); the other artifact only the agent's creator holds.
             await graph.batch_create_edges([{
                 "from_id": s.people[who][0], "from_collection": USERS, "to_id": i,
@@ -471,6 +492,7 @@ async def check_a_service_agents_attachments_come_from_its_sources(graph: IGraph
             assert failures == [missing(f"no-such-{s.conn}")]
         finally:
             await graph.delete_nodes_and_edges([upload, artifact, theirs], CollectionNames.RECORDS.value)
+            await graph.delete_nodes_and_edges([artifact, theirs], CollectionNames.ARTIFACTS.value)
 
 
 async def check_a_durable_turn_of_a_service_agent_without_sources_reads_nothing(graph: IGraphDBProvider) -> None:
