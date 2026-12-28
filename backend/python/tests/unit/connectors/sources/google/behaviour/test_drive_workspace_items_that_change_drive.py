@@ -246,3 +246,19 @@ async def test_a_move_in_the_run_that_read_the_item_before_is_asked_about_again(
     for _ in range(3):
         assert CAROL not in _people(ws, "f") and ws.records.records["f"].external_record_group_id != "sd-1"
         await ws.sync()
+
+
+async def test_a_my_drive_item_stored_as_inheriting_is_asked_about_once(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    ws.records.records["f"].inherit_permissions = True  # as stored from a shared drive that is not listed any more
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+    asked = []
+    for name in ("f 2.txt", "f 3.txt"):
+        ws.http.requests.clear()
+        ws.world.rename("f", name)
+        await ws.sync()
+        asked.append(len([r for r in ws.http.requests if r.identity == CAROL and r.path.endswith("/files/f")]))
+        assert CAROL in _people(ws, "f") and not ws.records.records["f"].inherit_permissions
+    assert asked == [1, 0]
