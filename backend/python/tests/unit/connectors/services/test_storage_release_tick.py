@@ -239,6 +239,8 @@ class Marked(AnyOrgApps):
     def __init__(self, apps: list[dict], linked: dict[str, list[str]]) -> None:
         super().__init__({app["_key"]: app for app in apps})
         self.linked = linked
+        self.used: set[str] = set()
+        self.agents_unread = False
 
     async def get_all_orgs(self, **_kw: object) -> list[dict]:
         return [{"_key": ORG_A}, {"_key": ORG_B}]
@@ -248,6 +250,12 @@ class Marked(AnyOrgApps):
 
     async def get_org_apps(self, org_id: str, **_kw: object) -> list[dict]:
         return [self.apps[key] for key in self.linked.get(org_id, [])]
+
+    async def check_connector_in_use(self, connector_id: str) -> list[dict]:
+        assert bound_to(current_or_system(), str(self.apps[connector_id].get("orgId") or ORG_B))
+        if self.agents_unread:
+            raise ConnectionError("graph busy")
+        return [{"id": "agent"}] if connector_id in self.used else []
 
 
 async def test_a_mark_without_an_intent_is_found_for_the_org_that_owns_it_and_no_other() -> None:
@@ -282,6 +290,25 @@ async def test_a_mark_without_an_intent_is_found_for_the_org_that_owns_it_and_no
         (ORG_A, "a", storage_release.ASKED, None, "Sales"), (ORG_B, "of-b", storage_release.ASKED, None, None),
         (ORG_B, "legacy", storage_release.ASKED, None, None), (ORG_A, "kb", None, None, None),
     ], key=str)
+
+
+@pytest.mark.parametrize("agents", ["use it", "cannot be read"])
+async def test_a_mark_without_an_intent_is_not_a_delete_while_an_agent_uses_the_connector(agents: str) -> None:
+    """Its request may have ended before it looked at the agents again, or after it refused."""
+    old = NOW - GRACE_MS - 1
+    graph = Marked([{"_key": "a", "orgId": ORG_A, "type": "Drive", "status": "DELETING", "isActive": True, "updatedAtTimestamp": old}], {})
+    graph.used, graph.agents_unread = {"a"}, agents == "cannot be read"
+    config, started = Config(), []
+
+    async def start(intent: dict) -> bool:
+        started.append((intent["connectorId"], intent["state"], intent["previousIsActive"]))
+        return True
+
+    lock = SimpleNamespace(try_acquire=AsyncMock(return_value=True))
+    await StorageReleaseReconciler(
+        logger=MagicMock(), graph_provider=graph, config_service=config, lock=lock, now_ms=lambda: NOW, start_connector_delete=start,
+    ).tick(search=True)
+    assert started == ([("a", storage_release.PUT_BACK, True)] if agents == "use it" else [])
 
 
 async def test_a_search_that_fails_does_not_stop_the_tick(released: list) -> None:

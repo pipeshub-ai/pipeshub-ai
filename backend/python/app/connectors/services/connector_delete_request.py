@@ -14,6 +14,7 @@ from app.connectors.services.connector_intents import IntentWriteUnanswered
 from app.connectors.services.delete_notices import intent_fields
 from app.connectors.services.storage_release import (
     ASKED,
+    PUT_BACK,
     record_pending_storage_release,
 )
 from app.core.org_context import spawn_in_request
@@ -67,7 +68,8 @@ async def request_connector_delete(
     mark is certain: nobody may be told yet that the connector is being removed. The run that finds the mark tells them.
 
     ``recheck`` runs once the connector is marked, from when nobody can be given access to it, and before its delete is
-    recorded: what it raises ends the request, with the mark cleared and nothing recorded or sent. A request cancelled
+    recorded: what it raises ends the request, with the mark cleared and no delete recorded or sent; a mark that cannot be
+    cleared now is recorded as one to put back. A request cancelled
     before that has passed clears its mark too; one cancelled later is confirmed, and the loop ends it. Clearing leaves the
     connector without a status, whatever it was: a sync that was queued has to be started again.
     """
@@ -77,6 +79,27 @@ async def request_connector_delete(
     # caller does, so a later write would hit a node that no longer exists; and a failed write here leaves the
     # connector and its sync untouched.
     deleting_at, step, marked = get_epoch_timestamp_in_ms(), "mark", True
+
+    async def roll_back(*, may_be_unmarked: bool) -> bool | None:
+        """``_unmark``, with what a refused delete needs when the mark cannot be cleared now. One coroutine, so that a cancel
+        cannot come between what it reads and what it does. ``may_be_unmarked``: the store ended the mark and rolled it back, so
+        there is none to clear, which would wait for the same lock again. Unless it was a second try, after one that was written
+        and whose answer was lost: the read tells."""
+        if may_be_unmarked and await _is_unmarked(graph_provider, connector_id):
+            return True
+        unmarked = await _unmark(graph_provider, connector_id, deleting_at, logger)
+        if unmarked is None and step == "recheck":
+            # The storage-release loop deletes what is marked, unless this says that it is to be put back: then it does that.
+            try:
+                await record_pending_storage_release(
+                    config_service, org_id=org_id, connector_id=connector_id, state=PUT_BACK,
+                    previousIsActive=bool(instance.get("isActive", False)), **intent_fields(instance, actor),
+                )
+            except Exception as e:
+                # Neither store answers. The loop asks again whether an agent uses the connector before it takes the mark for a delete.
+                log_failure(logger, "connector_delete.put_back_not_recorded", e, include_error_text=False, org_id=org_id, connector_id=connector_id)
+        return unmarked
+
     try:
         async with asyncio.timeout(_NO_ANSWER_SECONDS):
             with store_deadline(time.monotonic() + REQUEST_WAIT_SECONDS):
@@ -97,30 +120,27 @@ async def request_connector_delete(
         step = "recorded"
     except asyncio.CancelledError:
         if step in ("mark", "recheck"):
-            await _to_its_end(_unmark(graph_provider, connector_id, deleting_at, logger))
+            await _to_its_end(roll_back(may_be_unmarked=False))
         raise
     except Exception as e:
-        busy = ConnectorBusyError(f"connector {connector_id} could not be marked in time; its delete was not started")
         held = step == "mark" and ended_by_lock_or_limit(e)
-        # The store ended the mark and rolled it back, so there is none to clear, which would wait for the same lock again. Unless
-        # it was a second try, after one that was written and whose answer was lost: the read tells. A ``TimeoutError`` is this
-        # side giving up: the store may write it yet.
-        if held and not chain_has(e, TimeoutError) and await _to_its_end(_is_unmarked(graph_provider, connector_id)):
-            raise busy from e
         # Only the record's write was not answered: the mark is there, and stays.
         marked = isinstance(e.__cause__, IntentWriteUnanswered)
         if not marked:
-            unmarked = await _to_its_end(_unmark(graph_provider, connector_id, deleting_at, logger))
-            # A caller told of a failure must keep the connector; one refused by the recheck may lose it to a newer request.
+            # A ``TimeoutError`` is this side giving up: the store may write the mark yet.
+            unmarked = await _to_its_end(roll_back(may_be_unmarked=held and not chain_has(e, TimeoutError)))
             if unmarked and held:
-                raise busy from e
-            if unmarked or (unmarked is False and step == "recheck"):
+                raise ConnectorBusyError(f"connector {connector_id} could not be marked in time; its delete was not started") from e
+            # A caller told of a failure must keep the connector; one refused by the recheck may lose it to a newer request.
+            if unmarked or step == "recheck":
                 raise
         log_failure(
             logger, "connector_delete.request_unanswered", e, level=logging.WARNING, include_error_text=False,
             org_id=org_id, connector_id=connector_id,
         )
 
+    if step == "mark" and recheck is not None:
+        return None  # never rechecked: the storage-release loop looks who uses the connector before it takes a mark for a delete
     if step == "recorded":  # else, if it is not deleted, nobody would turn it on again
         await _turn_off(graph_provider, producer, org_id, connector_id, instance, logger)
 

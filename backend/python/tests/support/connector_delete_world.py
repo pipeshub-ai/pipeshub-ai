@@ -256,6 +256,10 @@ class Graph:
         assert collection == APPS
         return [copy.deepcopy(self.w.app)] if self.w.app and self.w.app.get(field) in values else []
 
+    async def check_connector_in_use(self, _connector_id: str) -> list[dict[str, Any]]:
+        self._read()
+        return []
+
     async def get_nodes_by_filters(self, collection: str, filters: dict[str, Any], **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         self._read()
         return [{"_key": g} for g in sorted(self.w.groups)] if collection == CollectionNames.RECORD_GROUPS.value else []

@@ -450,7 +450,8 @@ class StorageReleaseReconciler:
     async def _record_marks_without_an_intent(self, now: int) -> None:
         """Record an intent for every connector and KB that has been DELETING for ``GRACE_MS`` without one: the request
         died right after the mark, or an earlier version lost the delete event. ``state`` without ``previousIsActive``: what
-        an earlier version already deleted is not known, so it is never put back. Never raises; the next search looks again."""
+        an earlier version already deleted is not known, so it is never put back once it is resumed. A connector that an agent
+        uses is not resumed but put back. Never raises; the next search looks again."""
         async def one_org(org_id: str) -> None:
             marked = await self.graph.get_nodes_by_field_in(
                 CollectionNames.APPS.value, "status", [APP_STATUS_DELETING], raise_on_error=True,
@@ -470,11 +471,16 @@ class StorageReleaseReconciler:
                     "untold": since > now - STALE_MS,
                     "state": ASKED, **intent_fields(app, None), "deleteStartedAt": since,
                 }
+                # Its request may have ended before it looked again at who uses the connector, or after it refused. Every agent that
+                # names it counts: who could use it cannot be told while it is marked. A read that fails leaves it to the next search.
+                if fields and await self.graph.check_connector_in_use(connector_id):
+                    fields |= {"state": PUT_BACK, "previousIsActive": bool(app.get("isActive")), "untold": False}
                 await record_pending_storage_release(
                     self.config_service, org_id=org_id, connector_id=connector_id, now_ms=since, **fields,
                 )
                 self.logger.warning(
-                    "Interrupted delete found without an intent; it is resumed | org=%s connector=%s", org_id, connector_id,
+                    "Interrupted delete found without an intent; it is %s | org=%s connector=%s",
+                    "put back, as an agent uses the connector" if fields.get("state") == PUT_BACK else "resumed", org_id, connector_id,
                 )
 
         try:
