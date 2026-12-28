@@ -151,6 +151,8 @@ EMPTY_LIST_RUNS_SYNC_POINT_KEY = "empty_permission_list_runs"
 HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
 # Items filed nowhere until their folder is known again: id -> its drive and who else to read it as (`_owe_place`).
 PLACES_OWED_SYNC_POINT_KEY = "drive_places_owed"
+# How deep folders can lie in a shared drive (Google's limit).
+SHARED_DRIVE_MAX_DEPTH = 100
 OWED_PLACES_AT_A_TIME = 4  # as many as one person's reads run at a time
 
 # The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
@@ -2241,9 +2243,11 @@ class GoogleDriveWorkspacePermissionsMixin:
             )
             if metadata.get("driveId") != drive_id or not metadata.get("parents") or metadata.get("trashed"):
                 return True
-            if self._folder_seed_ids and not pass_folder_filter(metadata, self._tracked_folder_ids):
-                if self._unresolved_filter_folders():
-                    return False  # what is inside them is not known in this run
+            selected = not self._folder_seed_ids or pass_folder_filter(metadata, self._tracked_folder_ids) or (
+                await self._is_below_a_selected_folder(metadata["parents"][0], drive_id, source))
+            if not selected:
+                if selected is None:
+                    return False
                 if in_connector_trash(record):
                     return True
                 if not await self._is_above_a_selected_folder(record):
@@ -2264,6 +2268,28 @@ class GoogleDriveWorkspacePermissionsMixin:
             self.logger.warning(f"Item {record.external_record_id} could not be placed ({_failure_summary(e)}); next run")
             return False
         return True
+
+    async def _is_below_a_selected_folder(
+        self, folder_id: str, drive_id: str, source: GoogleDriveDataSource
+    ) -> bool | None:
+        """Whether this folder is a selected one or lies below one, read up to the drive's root: one that nobody listed in
+        this run is not among the tracked ones. None when that is not known: a folder that cannot be read."""
+        for _ in range(SHARED_DRIVE_MAX_DEPTH + 1):
+            if folder_id in self._tracked_folder_ids:
+                return True
+            if folder_id == drive_id:
+                return None if self._unresolved_filter_folders() else False
+            if folder_id not in self._folders_above_read:
+                try:
+                    folder = await source.files_get(fileId=folder_id, supportsAllDrives=True, fields="driveId,parents")
+                except Exception as e:
+                    self.logger.warning(f"Where a folder lies could not be read ({_failure_summary(e)}); next run")
+                    return None
+                if folder.get("driveId") != drive_id or not folder.get("parents"):
+                    return None
+                self._folders_above_read[folder_id] = folder["parents"][0]
+            folder_id = self._folders_above_read[folder_id]
+        return None
 
     async def _reaches_through_drive(
         self, metadata: dict, existing_record: Record | None, user_email: str, *, told_its_folder: bool

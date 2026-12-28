@@ -2663,17 +2663,32 @@ class TestForeignSharedDrive:
         assert await connector._place_owed_item("file-1", "own-drive", ["bob@example.com"]) is not stays
 
     @pytest.mark.parametrize(("folder", "item", "unread", "does", "stays"), [
-        ("selected", "a file", False, "files", False), ("selected", "a file in our trash", False, "files", False),
-        ("elsewhere", "a file", False, "removes", False), ("elsewhere", "a folder", False, "removes all", False),
-        ("elsewhere", "a file in our trash", False, None, False),
-        ("elsewhere", "a file", True, None, True), ("elsewhere", "a file in our trash", True, None, True),
-        ("elsewhere", "a folder above the selected one", False, "files", False),
+        ("selected", "a file", None, "files", False), ("selected", "a file in our trash", None, "files", False),
+        ("limited", "a file", None, "files", False), ("limited", "a file in our trash", None, "files", False),
+        ("limited", "a folder", None, "files", False),
+        ("limited", "a file", "limited", None, True), ("limited", "a folder", "limited", None, True),
+        ("limited", "a file in our trash", "limited", None, True),
+        ("elsewhere", "a file", None, "removes", False), ("elsewhere", "a folder", None, "removes all", False),
+        ("elsewhere", "a file in our trash", None, None, False), ("own-drive", "a file", None, "removes", False),
+        ("elsewhere", "a file", "elsewhere", None, True), ("elsewhere", "a folder", "elsewhere", None, True),
+        ("elsewhere", "a file", "a selected folder", None, True),
+        ("elsewhere", "a file in our trash", "a selected folder", None, True),
+        ("elsewhere", "a folder above the selected one", None, "files", False),
     ])
-    async def test_an_owed_item_outside_the_selected_folders_is_not_filed_there(
+    async def test_an_owed_item_is_filed_in_the_selected_folders_alone(
         self, connector, folder, item, unread, does, stays,
     ) -> None:
-        """A feed that names its new folder does not remove it: it is stored in no folder, so it does not seem to leave one."""
+        """A feed that names its new folder does not remove it: it is stored in no folder, so it does not seem to leave one.
+        Nobody listed the limited folder in this run, and it lies in the selected one."""
         self._hidden_from_one(connector, {"amy@example.com": [folder]})
+        above = {"limited": "selected", "elsewhere": "own-drive", "file-1": folder}
+
+        async def read(**kw: object) -> dict:
+            if kw["fileId"] == unread:
+                raise _drive_403("userRateLimitExceeded")
+            return {"driveId": "own-drive", "parents": [above[kw["fileId"]]]}
+
+        connector._manager_sources["amy@example.com"].files_get = read
         is_dir, trashed = "folder" in item, "trash" in item
         record = MagicMock(
             id="r1", external_record_id="file-1", external_record_group_id="own-drive", parent_external_record_id=None,
@@ -2686,7 +2701,7 @@ class TestForeignSharedDrive:
         entities.get_record_by_external_id = AsyncMock(side_effect=lambda **kw: records.get(kw["external_record_id"]))
         entities.inheritance_when_unreadable = AsyncMock(return_value=False)
         connector._folder_seed_ids, connector._tracked_folder_ids = {"selected"}, {"selected"}
-        connector._unresolved_filter_folders = MagicMock(return_value={"selected"} if unread else set())
+        connector._unresolved_filter_folders = MagicMock(return_value={"selected"} if unread == "a selected folder" else set())
         update = connector._process_drive_item = AsyncMock(return_value=MagicMock())
         connector._handle_record_updates = AsyncMock()
         await connector._owe_place("file-1", "own-drive", [])
@@ -2695,6 +2710,14 @@ class TestForeignSharedDrive:
         assert [name for name, write in done.items() if write.await_count] == ([does] if does else [])
         owed = json.loads((await connector.drive_delta_sync_point.read_sync_point("drive_places_owed"))["items"])
         assert owed == ({"file-1": ["own-drive"]} if stays else {})
+
+    async def test_the_folders_above_the_owed_items_are_read_once_a_run(self, connector) -> None:
+        connector._folder_seed_ids, connector._tracked_folder_ids = {"selected"}, {"selected"}
+        source = MagicMock(files_get=AsyncMock(side_effect=lambda **kw: {
+            "driveId": "own-drive", "parents": [{"deep": "limited", "limited": "selected"}[kw["fileId"]]]}))
+        for _ in range(3):
+            assert await connector._is_below_a_selected_folder("deep", "own-drive", source) is True
+        assert source.files_get.await_count == 2
 
     async def test_an_item_listed_while_the_owed_ones_are_read_stays_on_the_list(self, connector) -> None:
         self._hidden_from_one(connector, {"amy@example.com": ["folder-F"]})

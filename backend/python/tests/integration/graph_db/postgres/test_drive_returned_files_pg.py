@@ -27,6 +27,8 @@ from tests.integration.graph_permissions.connectors.test_drive_returned_files im
     test_a_file_that_returns_elsewhere_leaves_the_access_of_its_old_folder,
     test_a_file_that_returns_in_another_drive_is_open_to_the_people_of_that_one,
     test_a_file_that_returns_is_open_to_whom_drive_opens_it,
+    test_a_file_that_waits_and_is_still_to_be_filed_comes_back,
+    test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_file,
     test_a_folder_of_files_that_wait_holds_nothing_else_up,
     test_a_listing_that_is_behind_drive_opens_nothing_again,
     test_a_my_drive_file_a_person_deleted_here_stays_away,

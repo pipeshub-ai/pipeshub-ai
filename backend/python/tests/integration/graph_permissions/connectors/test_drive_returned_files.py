@@ -42,6 +42,7 @@ from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import
 )
 from app.core.org_context import OrgContext, bind
 from app.models.entities import RecordType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 
 from ...graph_db.postgres.pg_support import OrgBound
 from ..processor_harness import build_processor
@@ -880,6 +881,49 @@ async def test_what_returns_to_the_selected_folder_of_my_drive_is_back_with_the_
     await _leaves_the_selected_folder_and_returns(my_drive, what)
 
 
+@pytest.mark.parametrize("moved", ["the folder", "the folder above it", "nothing"])
+async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_file(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, moved: str,
+) -> None:
+    """Bob, who has a share on it, is not told where it is, and nobody else can be asked in that run. Stored in no folder,
+    it does not seem to leave one when the drive's feed names its new place."""
+    world, items = sim.world, ("dir", "inside")
+    world.limited_folders_keep_members_out = True
+    sim.config["filters"] = {"sync": {"values": {"folder_ids": {"operator": "in", "type": "list", "value": ["selected"]}}}}
+    own(sim, {ALICE: "organizer", BOB: "reader"}, files=0)
+    for folder, parent in (("selected", OWN), ("elsewhere", OWN), ("mid", "selected")):
+        world.folder(folder, folder, parent=parent)
+    world.folder("dir", "dir", parent="mid", perms=[_person(BOB)])
+    world.add_item("inside", "inside.txt", parent="dir")
+    await sim.sync()
+    assert (await sim.record("dir")).parent_external_record_id == "mid" and await sim.opens(ALICE, "inside")
+
+    in_batches = sim.connector._process_users_in_batches
+
+    async def bob_first(users: list) -> None:
+        await in_batches(sorted(users, key=lambda u: u.email != BOB))
+
+    monkeypatch.setattr(sim.connector, "_process_users_in_batches", bob_first)
+    world.limit("mid")
+    world.rename("dir", "renamed")
+    for path in ("/drive/v3/files/dir", "/drive/v3/changes"):
+        sim.http.fail("GET", path, 503, "backendError", when=lambda req: world._caller(req) in (ADMIN, ALICE))
+    await sim.sync()
+    assert (await sim.record("dir")).parent_external_record_id is None
+    sim.http.clear_faults()
+    if moved != "nothing":
+        world.move("dir" if moved == "the folder" else "mid", "elsewhere")
+    for step in ("sync", "sync", "full_resync"):
+        await run(sim, step)
+        records = [await sim.record(f) for f in items]
+        if moved == "nothing":
+            assert [r.parent_external_record_id for r in records] == ["mid", "dir"], step
+            assert await sim.wrong(["dir", "inside"]) == [], step
+        else:
+            assert all(in_connector_trash(r) for r in records), step
+            assert not any([await sim.opens(p, f) for p in PEOPLE for f in items]), step
+
+
 async def test_an_older_entry_of_a_change_feed_brings_no_removed_file_back(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
     """Bob's entry is read before the file goes and written after the others' feeds took it away; then he leaves the
     drive, so that his feed corrects nothing."""
@@ -1009,6 +1053,17 @@ async def _removed_with_a_group_unread(sim: Sim, files: list[str]) -> None:
     for file_id in files:
         world._mutate(file_id, lambda file_id=file_id: world._bump(file_id, trashed=False))
     sim.http.fail("GET", f"/admin/directory/v1/groups/{team}/members", 503, "backendError")
+
+
+async def test_a_file_that_waits_and_is_still_to_be_filed_comes_back(sim: Sim) -> None:
+    await _removed_with_a_group_unread(sim, ["x"])
+    await sim.sync()
+    await sim.connector._owe_place("x", OWN, [])  # as when its reader is not told its folder
+    await sim.sync()
+    assert not any([await sim.opens(person, "x") for person in PEOPLE])
+    sim.http.clear_faults()
+    await sim.sync()
+    assert await sim.opens(ALICE, "x") and await sim.wrong(["x"]) == []
 
 
 async def test_files_that_wait_hold_nothing_else_up(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:

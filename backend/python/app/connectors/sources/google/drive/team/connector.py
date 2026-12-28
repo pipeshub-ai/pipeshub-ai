@@ -598,6 +598,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._places_owed_lock = asyncio.Lock()
         # `_owed_places`, once read in this run.
         self._places_owed: tuple[dict[str, list[str]], set[str]] | None = None
+        # Folder -> the one it is in, as read in this run (`_is_below_a_selected_folder`).
+        self._folders_above_read: dict[str, str] = {}
         self._empty_list_readers: dict[str, set[str]] = {}
         # Drives with a member group the directory will not list: who else can open their files is unknown.
         self._drive_members_unread: set[str] = set()
@@ -983,6 +985,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holder_sources = {}
         self._listed_to_end = set()
         self._places_owed = None
+        self._folders_above_read = {}
         self._asked_files = {}
         self._asking_ended = False
         self._relist_checked = set()
