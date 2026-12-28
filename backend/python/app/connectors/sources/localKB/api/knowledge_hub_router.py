@@ -1,11 +1,19 @@
 """Knowledge Hub Unified Browse API Router"""
 
+import asyncio
 import contextlib
 import copy
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterator,
+    Mapping,
+)
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Set, Union
@@ -310,7 +318,7 @@ async def get_knowledge_hub_root_nodes(
     updated_at: Optional[str] = Query(None, description="Updated date range: gte:timestamp,lte:timestamp"),
     size: Optional[str] = Query(None, description="Size range: gte:bytes,lte:bytes"),
     flattened: Optional[bool] = Query(None, description="Force flattened/recursive search (true) or direct listing (false). When omitted, computed from which filters are present."),
-    include: Optional[str] = Query(None, description="Comma-separated includes: breadcrumbs, counts, availableFilters, permissions"),
+    include: Optional[str] = Query(None, description="Comma-separated includes: breadcrumbs, counts, availableFilters, permissions, exactTotal"),
     cursor: Optional[str] = Query(None, description="Opaque page cursor from a previous response. When set it decides listing mode, sort, filters and parent; only include comes from this request. A parent in the URL that disagrees is refused."),
     knowledge_hub_service: KnowledgeHubService = Depends(get_knowledge_hub_service),
 ) -> Union[KnowledgeHubNodesResponse, Dict[str, Any]]:
@@ -378,7 +386,7 @@ async def get_knowledge_hub_children_nodes(
     updated_at: Optional[str] = Query(None, description="Updated date range: gte:timestamp,lte:timestamp"),
     size: Optional[str] = Query(None, description="Size range: gte:bytes,lte:bytes"),
     flattened: Optional[bool] = Query(None, description="Force flattened/recursive search (true) or direct listing (false). When omitted, computed from which filters are present."),
-    include: Optional[str] = Query(None, description="Comma-separated includes: breadcrumbs, counts, availableFilters, permissions"),
+    include: Optional[str] = Query(None, description="Comma-separated includes: breadcrumbs, counts, availableFilters, permissions, exactTotal"),
     cursor: Optional[str] = Query(None, description="Opaque page cursor from a previous response. When set it decides listing mode, sort, filters and parent; only include comes from this request. A parent in the URL that disagrees is refused."),
     knowledge_hub_service: KnowledgeHubService = Depends(get_knowledge_hub_service),
 ) -> Union[KnowledgeHubNodesResponse, Dict[str, Any]]:
@@ -617,6 +625,7 @@ async def _handle_get_nodes(
             # Past this the web app has stopped waiting: what the listing still asks the graph is ended there.
             with deadline_after(_deadline_seconds(listing)):
                 async with _in_listing(listing, ext) as prepared:
+                    page_read = None
                     if listing.active:
                         limited = limit_sources is not None
                         named = NO_NAMED
@@ -662,11 +671,13 @@ async def _handle_get_nodes(
                                 leading=leading, capped=capped,
                             )
                     elif parent_id is None and limit_sources is not None:
-                        result = await _root_inside_connection(
+                        page_read = _root_inside_connection(
                             request, knowledge_hub_service, query, bounded=bounded, params=listing_params,
                         )
                     else:
-                        result = await knowledge_hub_service.get_nodes(**query)
+                        page_read = knowledge_hub_service.get_nodes(**query)
+                    if page_read is not None:
+                        result = await (_until_client_left(request, page_read) if IncludeOption.EXACT_TOTAL.value in (parsed_include or []) else page_read)
             if limit_sources is not None:
                 _offer_whole_apps_only(result, limit_sources.get("apps") or [])
 
@@ -762,6 +773,25 @@ def _refuse_unrefillable(
         raise _page_walk_refused(1)
 
 
+async def _until_client_left(request: Request, work: Coroutine[Any, Any, KnowledgeHubNodesResponse]) -> KnowledgeHubNodesResponse:
+    """``work``, ended when its client leaves (another filter, a closed tab): an exact total can take seconds and holds one of
+    few turns (``exact_turn``), so one that nobody waits for any more would keep the next one waiting. The disconnect is
+    awaited: behind a ``BaseHTTPMiddleware``, as here, ``request.is_disconnected()`` always answers False."""
+    async def left() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+    task, gone = spawn_in_request(work, name="kh-exact-total"), spawn_in_request(left(), name="kh-client-left")
+    try:
+        await asyncio.wait({task, gone}, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done() and gone.exception() is None:
+            raise HTTPException(status_code=499, detail="Client closed request")
+        return await task
+    finally:
+        task.cancel()
+        gone.cancel()
+        await asyncio.gather(task, gone, return_exceptions=True)
+
+
 def _deadline_seconds(listing: KnowledgeHubListing) -> float | None:
     """The request deadline: the listing's own while it is active, else the plain listing's."""
     return (listing.deadline_seconds() if listing.active else None) or knowledge_hub_deadline_seconds()
@@ -849,6 +879,8 @@ _APP_BATCH = 200
 REFILL_BATCH = _APP_BATCH
 REFILL_SCAN_ROWS = REFILL_BATCH * BOUNDED_MAX_BATCHES
 _INVALID_LIMIT_CURSOR = "Invalid cursor: issued for a different listing"
+# The includes of a total that a listing assembled here counts itself: none of the pages it reads is asked for them.
+_COUNTED = ("counts", "exactTotal")
 _COUNT_LABELS = {"app": "apps", "folder": "folders", "recordGroup": "groups", "record": "records"}
 # None is a missing value: `_sorted_like_the_providers` puts it last.
 _SORT_KEYS = {
@@ -1027,7 +1059,7 @@ async def _named_root(
     # of its folders is neither listed nor offered as a filter option.
     listing = await service.get_nodes(
         **{**query, "page": 1, "limit": _APP_BATCH, "cursor": None, "flattened": False,
-           "include": [i for i in include if i != "counts"] or None},
+           "include": [i for i in include if i not in _COUNTED] or None},
         within_app_ids=apps,
     )
     if not listing.success:
@@ -1099,7 +1131,7 @@ async def _search_inside_connection(
     graph_provider = request.app.state.graph_provider
     org_id, user_id, limit = query["org_id"], query["user_id"], query["limit"]
     include = query["include"] or []
-    extras = [i for i in include if i != "counts"] or None
+    extras = [i for i in include if i not in _COUNTED] or None
     final = False
 
     async def fetch(at: Position, *, first: bool) -> KnowledgeHubNodesResponse:
@@ -1213,7 +1245,7 @@ async def _listing_named(
     graph_provider = request.app.state.graph_provider
     user_id, limit = query["user_id"], query["limit"]
     include = query["include"] or []
-    extras = [i for i in include if i != "counts"] or None
+    extras = [i for i in include if i not in _COUNTED] or None
     items = await service.named_node_items(user_id, org_id, nodes)
     fielded = False
     if fields is not None and items and _fields_decide(query):
@@ -1440,7 +1472,7 @@ async def _listing_refill(
     graph_provider = request.app.state.graph_provider
     org_id, user_id, limit = query["org_id"], query["user_id"], query["limit"]
     include = query["include"] or []
-    extras = [i for i in include if i != "counts"] or None
+    extras = [i for i in include if i not in _COUNTED] or None
     within: frozenset | None = None
     if limited:
         whole, partial = await connection_apps(request, graph_provider, org_id, user_id)

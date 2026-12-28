@@ -14,6 +14,7 @@ from app.agents.actions.storage_search.storage_search import (
     _listing_command_error,
     _rank_candidates,
     _run_subprocess,
+    _snippet,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 from app.utils.pattern_match import (
@@ -67,10 +68,10 @@ class TestRanking:
         ranked = self._rank(connector, _cap_grep_output(
             'grep -rci "pipeshub\\|valuation\\|billion\\|dollars\\|billion" .'
         ))
-        path, _vrid, matched_terms, _count, snippet = ranked[0]
+        path, _vrid, matched_terms, _count, match = ranked[0]
         assert "3107958a" in path
         assert matched_terms == 3
-        assert "valuation is 1 billion dollar" in snippet
+        assert "valuation is 1 billion dollar" in _snippet(match)
 
     def test_llm_command_with_dollar_ranks_answer_first(self, connector):
         command = (

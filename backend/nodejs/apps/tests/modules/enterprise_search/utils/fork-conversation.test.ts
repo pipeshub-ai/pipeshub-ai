@@ -176,6 +176,9 @@ describe('copySessionUpToMessage', () => {
     store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }], parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
+    const counted = { recordIds: ['gone-1'], complete: true, counted: ['gone-1'] }
+    store.addMessage(source, { messageType: 'bot_response', content: 'counted it', parts, sourcesRead: counted, sourcesGiven: { recordIds: [], complete: true } } as never)
+    store.addMessage(source, { messageType: 'bot_response', content: 'counted it, given it', parts, sourcesRead: counted, sourcesGiven: { recordIds: ['gone-1'], complete: true } } as never)
     store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
     const last = store.addMessage(source, { messageType: 'bot_response', content: 'remembered', parts, sourcesRead: withMemories({ recordIds: ['kept'], complete: true }) })
 
@@ -185,7 +188,7 @@ describe('copySessionUpToMessage', () => {
     const kept = copies
       .filter((m) => JSON.stringify(m.parts ?? []).includes(preview))
       .map((m) => m.content)
-    expect(kept).to.deep.equal(['other', 'remembered'])
+    expect(kept).to.deep.equal(['other', 'counted it', 'remembered'])
     // That a memory reached it goes with the copy.
     expect(copies.find((m) => m.content === 'remembered')?.sourcesRead).to.include({ memories: true })
   })

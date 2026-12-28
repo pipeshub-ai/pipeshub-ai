@@ -286,7 +286,9 @@ async def _purge(
             # Asked for before and no longer deleting, yet still there: that delete failed and put the status back.
             if key in connector_deletes:
                 failed.append(key)
-            await request_connector_delete(graph, deps.producer, org_id, key, app, actor=PURGE_ACTOR, logger=deps.logger)
+            await request_connector_delete(
+                graph, deps.producer, org_id, key, app, config_service=deps.config_service, actor=PURGE_ACTOR, logger=deps.logger,
+            )
     if failed:
         deps.logger.error("user purge: the delete of connector(s) %s failed; asked again", ", ".join(failed))
         counts["connectorDeletesFailed"] = len(failed)

@@ -10,6 +10,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.data_store.data_store import TransactionStore
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.models.blocks import SemanticMetadata
 from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.entity_resolution.keys import taxonomy_node_key
@@ -35,6 +36,9 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Fields an edge read returns that are not edge properties to write back.
 _EDGE_READ_ONLY_FIELDS = frozenset({"_from", "_to", "_key", "_id", "_rev", "name"})
+# Tries of one record's write when a taxonomy node it links is deleted under it: each of the
+# record's nodes can go once, one after the other.
+_NODE_GONE_ATTEMPTS = 10
 
 
 @dataclass
@@ -264,8 +268,9 @@ class GraphDBTransformer(Transformer):
             extracted_names=list(dict.fromkeys(entry.extracted_names)) or [entry.extracted_name],
         )
 
-    async def _write_canonical_nodes(self, resolution: EntityResolution) -> None:
-        """Create this record's new canonical nodes and add its new aliases,
+    async def _write_canonical_nodes(self, resolution: EntityResolution, *, all_nodes: bool = False) -> None:
+        """Create this record's new canonical nodes (``all_nodes``: also the ones it
+        found, one of which has been deleted since) and add its new aliases,
         before the record's transaction opens.
 
         Both writes are idempotent and shared by every record that resolves
@@ -278,7 +283,7 @@ class GraphDBTransformer(Transformer):
             if entity.kind is ORGANIZATION:
                 continue  # link_organizations
             collection = entity.kind.collection
-            if entity.is_new:
+            if entity.is_new or all_nodes:
                 await provider.create_taxonomy_node_if_absent(
                     collection,
                     {
@@ -289,13 +294,15 @@ class GraphDBTransformer(Transformer):
                         "createdAtTimestamp": get_epoch_timestamp_in_ms(),
                     },
                 )
-            if entity.new_aliases:
+            # A node made again has lost the aliases it had.
+            aliases = list(dict.fromkeys([*entity.aliases, *entity.new_aliases])) if all_nodes else list(entity.new_aliases)
+            if aliases:
                 try:
                     await provider.add_taxonomy_aliases(
                         collection,
                         entity.key,
-                        list(entity.new_aliases),
-                        [normalize_name(alias) for alias in entity.new_aliases],
+                        aliases,
+                        [normalize_name(alias) for alias in aliases],
                         org_id=resolution.org_id,
                     )
                 except Exception as exc:
@@ -651,18 +658,27 @@ class GraphDBTransformer(Transformer):
         The caller uses these to sync entities to the vector store.
         """
         self.logger.debug("Saving metadata to graph database")
-        if resolution is not None:
-            await self._write_canonical_nodes(resolution)
-            await self._write_hierarchy_edges(metadata, resolution)
-        # Records sharing taxonomy nodes collide on them (Neo4j deadlocks,
-        # ArangoDB errorNum 1200); the write below re-reads the record's edges
-        # and writes only the difference, so it is safe to run again.
-        return await self.graph_data_store.execute_idempotent_in_transaction(
-            self._write_record_metadata,
-            record_id, metadata, virtual_record_id,
-            is_vlm_ocr_processed=is_vlm_ocr_processed, resolution=resolution,
-            write_status=write_status, **({"text": text, "explicit": True} if text is not None else {}),
-        )
+        attempt = 1
+        while True:
+            if resolution is not None:
+                await self._write_canonical_nodes(resolution, all_nodes=attempt > 1)
+                await self._write_hierarchy_edges(metadata, resolution)
+            # Records sharing taxonomy nodes collide on them (Neo4j deadlocks,
+            # ArangoDB errorNum 1200); the write below re-reads the record's edges
+            # and writes only the difference, so it is safe to run again.
+            try:
+                return await self.graph_data_store.execute_idempotent_in_transaction(
+                    self._write_record_metadata,
+                    record_id, metadata, virtual_record_id,
+                    is_vlm_ocr_processed=is_vlm_ocr_processed, resolution=resolution,
+                    write_status=write_status, **({"text": text, "explicit": True} if text is not None else {}),
+                )
+            except TaxonomyNodeGoneError:
+                # The delete of a connector takes the nodes only its records linked: one this
+                # record had found went before the link to it was written. It is written again.
+                if attempt >= _NODE_GONE_ATTEMPTS:
+                    raise
+                attempt += 1
 
     async def write_taxonomy(
         self,
@@ -979,8 +995,8 @@ class GraphDBTransformer(Transformer):
                 return touched_entities
 
         except Exception as e:
-            # execute_idempotent_in_transaction retries and logs write conflicts.
-            if not self.graph_data_store.graph_provider.is_write_conflict(e):
+            # execute_idempotent_in_transaction retries and logs write conflicts; save_metadata_to_db runs again when a node went.
+            if not isinstance(e, TaxonomyNodeGoneError) and not self.graph_data_store.graph_provider.is_write_conflict(e):
                 self.logger.error(f"Error saving metadata to graph database: {error_text(e)}")
             raise
 

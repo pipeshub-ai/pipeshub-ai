@@ -113,6 +113,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'earlierResults',
     'sourcesRead',
     'sourcesGiven',
+    'carriedThread',
     'memoryServable',
   ]);
   const v = isObj(m) ? m : {};

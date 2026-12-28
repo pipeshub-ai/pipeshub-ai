@@ -37,6 +37,7 @@ from app.harness.activity import journals_commands
 from app.harness.adapters.content_store import LOGGER as CONTENT_LOGGER
 from app.harness.adapters.content_store import PipesHubContentStore
 from app.harness.approvals import flow_guarded, layer_ask_answers
+from app.harness.artifact_saves import with_save_review
 from app.harness.artifacts.events import presented_names
 from app.harness.assembly.bindings import durable_bindings
 from app.harness.assembly.call_effects import call_effects_for
@@ -305,6 +306,7 @@ if TYPE_CHECKING:
     from harness_core.gateway.priority_gate import ProviderAdmission
     from harness_core.journal.ports import LiveSinkPort
     from harness_core.journal.types import JournalEvent, NewEvent
+    from harness_core.kernel.core.messages import Message
     from harness_core.kernel.durable.context_compiler import ContextHost
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
@@ -1680,7 +1682,7 @@ def _shape(
         [*effects, *deferred_ids], catalog.provenance(), journal=claim.journal_accepts(PROVENANCE_RECORDS),
         sources_of=call_provenance,
         late_rule=lambda name: late_rule(registry, name, lazy),
-        log=log, review=review,
+        log=log, review=with_save_review(review),
     )
     port = RegistryToolPort(
         registry,
@@ -1915,6 +1917,7 @@ def recall_memories_tool(
     registry.register_tool(RecallMemoriesTool(
         memory.source if memory is not None else None, labels, zone=zone, passages=passages,
         given=packet.given if packet is not None else (),
+        held=packet.held if packet is not None else (),
     ))
     return SourcedTool(
         RECALL_MEMORIES_TOOL, f"{PLATFORM}@memory/{RECALL_MEMORIES_TOOL}", None, provenance=NO_CONTENT_RULE
@@ -2020,6 +2023,13 @@ class _RunPacket:
     ranker: SearchRanker | None = None
     # References of the packet notes the model was sent: ``recall_memories`` does not serve them again.
     given: set[str] = dataclasses.field(default_factory=set[str])
+    # The messages of the run's current request (the shaper replaces them per request): ``recall_memories`` does not
+    # serve a passage whose words they hold.
+    # shortcut: stays empty with the context compiler on (no host seam sees the compiled request), so recall leaves out
+    # no echo there; give the compiler a request observer if recall echoes are seen with it on.
+    # shortcut: a resumed attempt has shaped no request yet, so a recall it dispatches before its first request leaves
+    # out no echo (one repeated passage, no loss); a kernel request observer fills it once that seam exists.
+    held: list[Message] = dataclasses.field(default_factory=list["Message"])
     # What ``recall_memories`` searches: ``search``, or both speakers where Node's gate serves answers.
     tool_search: IndexPacketSearch | None = None
 
@@ -2114,7 +2124,7 @@ def with_packet_shaper(shaper: Any, packet: _RunPacket | None, log: HarnessLog) 
     if packet is None:
         return shaper
     resolver = GivenPassages(MemoryPacketResolver(packet.host, zone=packet.zone), packet.given)
-    return PacketContextShaper(shaper, resolver, log=log)
+    return PacketContextShaper(shaper, resolver, log=log, held=packet.held)
 
 
 def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: HarnessLog) -> NoteResolver | None:

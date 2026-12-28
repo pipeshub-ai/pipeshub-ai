@@ -41,6 +41,9 @@ class CONFIG:
     # scopes precomputed at each sync, instead of walking every connector's tree
     # on each request. Defaults to disabled; admins opt in from Labs.
     ENABLE_KH_SCOPE_LISTING = "ENABLE_KH_SCOPE_LISTING"
+    # All Records on PostgreSQL counts every item, however many, instead of stopping at
+    # "10,000+". Defaults to disabled; admins opt in from Labs.
+    ENABLE_KH_EXACT_TOTALS = "ENABLE_KH_EXACT_TOTALS"
     # Deleting a record moves it to the trash (kept, hidden, vectors removed)
     # instead of removing it; a scheduled purge removes it later. Defaults to
     # disabled; admins opt in from Labs.

@@ -410,7 +410,7 @@ async def test_the_org_erase_removes_the_rows_of_that_org_only(harness: PgHarnes
 # Outside the schemas the document store erases (DOC_SCHEMAS), and not the custom source's: what the connectors service
 # already answers for. A new table with an org_id belongs in one erase path before it is added here.
 _CONNECTORS_OWN = {
-    "graph": "deletion_log edges nodes stats_apps stats_changes stats_counts stats_records stats_sweeps",
+    "graph": "deletion_log edges nodes record_status record_status_sweeps stats_apps stats_changes stats_counts stats_records stats_sweeps",
     "kg": "analyze_requests class_literals counts graph_changes links node_keys principal_closure projection_state records "
           "restamp_queue scope_classes scope_members scopes",
     "migration": "graph_capture graph_rollback_log",

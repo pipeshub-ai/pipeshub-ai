@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import useSWR from 'swr';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
+import { usePageSettled } from '@/lib/utils/page-opening';
 import { ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors } from '../cache-keys';
 import { useDemoDataStore } from './store';
 import type { DemoDataStatus } from './api';
@@ -75,11 +76,13 @@ export function useDemoRemovalNotice(isAdmin: boolean | null) {
 
 /**
  * This person's demo data switch, read at most once a minute. `null` until known;
- * treat that as "as before" (shown) rather than guessing.
+ * treat that as "as before" (shown) rather than guessing. `shown` false: nothing
+ * on screen depends on it, so a page that opens reads it once it has settled.
  */
-export function useDemoDataStatus(): DemoDataStatus | null {
+export function useDemoDataStatus({ shown = true }: { shown?: boolean } = {}): DemoDataStatus | null {
   const status = useDemoDataStore((s) => s.status);
   const load = useDemoDataStore((s) => s.loadStatus);
-  useSWR(DEMO_STATUS_KEY, () => load().then(() => true), SWR_POLICY.list60s);
+  const settled = usePageSettled();
+  useSWR(shown || settled ? DEMO_STATUS_KEY : null, () => load().then(() => true), SWR_POLICY.list60s);
   return status;
 }

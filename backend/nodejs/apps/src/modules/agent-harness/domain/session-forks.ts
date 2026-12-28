@@ -13,7 +13,11 @@ import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
-import { allItRead, filesBehindEarlier } from './sources-read';
+import {
+  allItRead,
+  filesBehindEarlier,
+  parseSourcesRead,
+} from './sources-read';
 import type { StoredAnswer } from './started-actions';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
 import { PART_AUTHOR_FIELD, saysNobody } from './memory-parts';
@@ -56,6 +60,11 @@ export interface ForkedMessageFields {
   sourcesRead?: unknown;
   /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
   sourcesGiven?: SourcesGiven;
+  /**
+   * It came with what a thread says (`cameWithThreadText`): a stub in its place says so too, since a later answer may
+   * repeat it.
+   */
+  carriedThread?: true;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
 }
@@ -130,13 +139,18 @@ const stubPair = (
     run[0]?.message.fields.createdAt,
     run.at(-1)?.message.fields.createdAt,
   ];
+  const carriedThread = run.some(({ message }) => message.fields.carriedThread);
   return (['user_query', 'bot_response'] as const).map((messageType, i) => {
     const createdAt = at[i];
     return {
       messageType,
       content: FOREIGN_TURN_STUB,
       citations: [],
-      fields: createdAt === undefined ? {} : { createdAt },
+      fields: {
+        ...(createdAt !== undefined && { createdAt }),
+        ...(messageType === 'user_query' &&
+          carriedThread && { carriedThread: true as const }),
+      },
       foreignTurn: true,
     };
   });
@@ -233,11 +247,20 @@ function withFilesBehind(
   const recordIds = withEarlier
     ? withEarlierFiles(message, allItRead(message.fields.sourcesRead))
     : undefined;
+  const files = new Set(withEarlierFiles(message, []));
+  const counted = parseSourcesRead(fields.sourcesRead)?.counted;
   return recordIds === undefined || message.earlier === undefined
     ? fields
     : {
         ...fields,
-        sourcesRead: { ...(fields.sourcesRead as object), recordIds },
+        sourcesRead: {
+          ...(fields.sourcesRead as object),
+          recordIds,
+          // A file of theirs was read, whatever a count holds too.
+          ...(counted !== undefined && {
+            counted: counted.filter((id) => !files.has(id)),
+          }),
+        },
       };
 }
 

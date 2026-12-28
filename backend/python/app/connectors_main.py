@@ -110,6 +110,7 @@ from app.connectors.core.sync.sync_runner import (
 )
 from app.connectors.core.sync.task_manager import (
     code_edge_build_task_manager,
+    connector_delete_task_manager,
     reindex_task_manager,
 )
 from app.connectors.core.thread_pool import get_shared_connector_thread_pool
@@ -147,7 +148,6 @@ from app.edition_containers import ConnectorAppContainer
 from app.edition_services import (
     build_sync_dispatcher,
     configure_app,
-    connector_deleted_hook,
     create_coordinator,
     get_connector_registry_cls,
     get_data_entities_processor_cls,
@@ -1576,6 +1576,12 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
             logger.warning(f"Error cancelling sync tasks at shutdown: {error_text(e)}")
 
         try:
+            # Each gives its lease back; the storage-release loop goes on with them after the restart.
+            await connector_delete_task_manager.cancel_all()
+        except Exception as e:
+            logger.warning(f"Error cancelling connector deletes at shutdown: {type(e).__name__}")
+
+        try:
             await reindex_task_manager.cancel_all()
         except Exception as e:
             logger.warning(f"Error cancelling reindex tasks at shutdown: {error_text(e)}")
@@ -2190,7 +2196,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.storage_release_task = spawn_detached(
         run_storage_release_loop(
             app_container, graph_provider, config_service_for=_org_config_service,
-            on_connector_deleted=connector_deleted_hook(app_container),
         ),
         name="storage_release",
     )
@@ -2198,7 +2203,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Sweeps what indexing still writes for a connector after its delete.
     from app.connectors.services.late_write_sweep import run_late_write_sweep_loop
     app.state.late_write_sweep_task = spawn_detached(
-        run_late_write_sweep_loop(app_container, graph_provider), name="late_write_sweep",
+        run_late_write_sweep_loop(app_container, graph_provider, config_service_for=_org_config_service), name="late_write_sweep",
     )
     # Keeps the graph's deletion log to its retention; a Redis lease keeps it to one replica.
     from app.connectors.services.deletion_log_trim import run_deletion_log_trim_loop

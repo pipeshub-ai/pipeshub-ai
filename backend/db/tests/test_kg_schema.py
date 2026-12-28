@@ -86,7 +86,8 @@ def test_the_graph_carries_the_eight_capture_triggers_and_refuses_a_truncate(rdb
                         | {(t, f"rollback_{x}", "A") for t in ("graph.nodes", "graph.edges")
                            for x in ("log_insert", "log_update", "log_delete", "truncate")}      # migration_0002's rollback log
                         | {("graph.nodes", x, "A") for x in ("record_attr_rev", "record_type_rows_bump_records_ins", "record_type_rows_bump_records_upd",
-                                                             "deletion_log_nodes")})      # the record revision and the deletion log
+                                                             "deletion_log_nodes")}      # the record revision and the deletion log
+                        | {("graph.nodes", f"record_status_{ev}", "A") for ev in ("insert", "update", "delete")})      # graph_0053's status rows
         with pytest.raises(psycopg.errors.FeatureNotSupported):
             c.execute("TRUNCATE graph.edges")
 
@@ -136,6 +137,7 @@ def test_the_capture_finds_a_written_files_records_by_key_and_reads_no_other_typ
                       "UPDATE graph.nodes SET doc = '{\"isFile\": false}' WHERE org_id = %s AND coll = 'files' AND id = 'f7'",
                       "DELETE FROM graph.nodes WHERE org_id = %s AND coll = 'files' AND id = 'f7'"):
             c.execute("DELETE FROM kg.graph_changes")
+            c.execute("SELECT pg_stat_force_next_flush()")       # the counts of the statements before are still this session's own for up to a second
             with c.transaction():
                 c.execute(write, (ORG_A,))
                 edges, nodes = (c.execute(read, (t,)).fetchone()[0] for t in ("edges%", "nodes%"))
@@ -163,3 +165,34 @@ def test_the_capture_looks_up_by_key_in_a_session_that_first_wrote_on_an_empty_g
         c.execute(nodes, (ORG_A, "files", "files", 101, 200))
         c.execute(edges, (ORG_A, 2001, 2100))
         assert c.execute(read).fetchone()[0] - before < 1000
+
+
+def test_the_capture_logs_an_edge_under_the_connector_of_the_node_it_names(rdb):
+    """kg_0041: a change of an edge waits on the connector of its record or group, found by key; a principal's, or one of a node that is not there, on the whole organisation. The
+    rows that leave their node where it is are marked: a grant, a membership, a link to a connector, and a connector's own fields unless it changes organisation."""
+    from .rls_fixture import ORG_A
+    cluster, name = rdb
+    edge = "INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc) SELECT %s, c, fc, f, tc, t, d::jsonb FROM (VALUES {}) v(c, fc, f, tc, t, d)"
+    parent = '{"relationshipType": "PARENT_CHILD"}'
+    with connect(cluster, name) as c:
+        def logged(sql: str, *args) -> set:
+            c.execute("DELETE FROM kg.graph_changes")
+            c.execute(sql, args)
+            return {(a, g, tuple(sorted(e))) for a, g, e in c.execute("SELECT app_id, grant_only, ends FROM kg.graph_changes WHERE org_id = %s", (ORG_A,)).fetchall()}
+        c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', 'e' || i, jsonb_build_object('connectorId', 'app' || i %% 2) FROM generate_series(1, 5000) i", (ORG_A,))
+        c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'recordGroups', 'eg', '{\"connectorId\": \"app1\"}'), (%s, 'apps', 'app1', jsonb_build_object('orgId', %s::text, 'name', 'One')),"
+                  " (%s, 'users', 'eu', '{}')", (ORG_A,) * 4)
+        c.execute("ANALYZE graph.nodes")
+        assert logged(edge.format("('permission', 'users', 'eu', 'records', 'e1', '{}'), ('permission', 'users', 'eu', 'recordGroups', 'eg', '{}'), ('permission', 'users', 'eu', 'records', 'e2', '{}'),"
+                                  f" ('nodeRelations', 'records', 'e1', 'records', 'e3', '{parent}'), ('belongsTo', 'records', 'missing', 'recordGroups', 'eg', '{{}}'),"
+                                  " ('permission', 'users', 'eu', 'groups', 'g', '{}'), ('userAppRelation', 'users', 'eu', 'apps', 'app1', '{}')"), ORG_A) == {
+            ("app1", True, ("1:app1", "2:eg", "3:e1")), ("app0", True, ("3:e2",)), ("app1", False, ("3:e3",)), ("", False, ("3:missing",)), ("", True, ("4:eu",))}
+        assert logged("UPDATE graph.edges SET doc = doc || '{\"role\": \"READER\"}' WHERE org_id = %s AND coll = 'permission' AND to_id IN ('e1', 'g')", ORG_A) == {("app1", True, ("3:e1",)), ("", True, ("4:eu",))}
+        assert logged("DELETE FROM graph.edges WHERE org_id = %s AND to_id IN ('e2', 'e3')", ORG_A) == {("app0", True, ("3:e2",)), ("app1", False, ("3:e3",))}
+        assert logged("UPDATE graph.nodes SET doc = doc || '{\"name\": \"Uno\"}' WHERE org_id = %s AND id = 'app1'", ORG_A) == {("app1", True, ("1:app1",))}
+        assert logged("UPDATE graph.nodes SET doc = doc || '{\"orgId\": \"another\"}' WHERE org_id = %s AND id = 'app1'", ORG_A) == {("app1", False, ("1:app1",))}
+        # the connector of an edge's record is a lookup by key, whatever the planner would choose for a statement of many edges
+        with c.transaction():
+            before = c.execute("SELECT coalesce(sum(coalesce(seq_tup_read, 0)), 0) FROM pg_stat_xact_user_tables WHERE schemaname = 'graph' AND relname LIKE 'nodes%'").fetchone()[0]
+            c.execute("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc) SELECT %s, 'permission', 'users', 'eu', 'records', 'e' || i, '{}' FROM generate_series(100, 4900) i", (ORG_A,))
+            assert c.execute("SELECT coalesce(sum(coalesce(seq_tup_read, 0)), 0) FROM pg_stat_xact_user_tables WHERE schemaname = 'graph' AND relname LIKE 'nodes%'").fetchone()[0] == before

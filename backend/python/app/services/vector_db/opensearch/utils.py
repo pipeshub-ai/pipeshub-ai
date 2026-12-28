@@ -31,7 +31,18 @@ PAGE_CONTENT_MAPPING: Dict[str, Any] = {
     "fields": {STEMMED_SUBFIELD: {"type": "text", "analyzer": "english"}},
 }
 LEXICAL_QUERY_FIELDS = (PAGE_CONTENT_FIELD, STEMMED_PAGE_CONTENT_FIELD)
+# k1 = 1.2, Lucene's default.
+_WORDS_SCORE = (
+    "double s = 0; for (int f = 0; f < params.fields.length; f++) { def words = params.words[f]; for (int i = 0; i < words.length; i++) {"
+    " double n = termFreq(params.fields[f], words[i]); if (n > 0) { s += params.weights[f][i] * n * 2.2 / (n + 1.2); } } } return s;"
+)
 
+
+#: Up to this many points holding a query word, every one is scored by ``_WORDS_SCORE``. The script visits each match, so a query of common
+#: words over a large scope would take seconds. Past it the index's own score picks ``WORDS_WINDOW`` points a shard and the script orders
+#: those: the scores still depend only on readable points, and only which points reach the window depends on the whole index.
+WORDS_SCORED_MAX = 10_000
+WORDS_WINDOW = 1_000
 
 #: Clauses of a scoped query other than the connector list (the request's filter, the rest of the scope tree): measured at 4 to 14 on a real
 #: cluster, kept generously.
@@ -264,8 +275,45 @@ class OpenSearchUtils:
         return body
 
     @staticmethod
+    def word_counts_body(words: dict[str, list[str]], filter_query: dict[str, Any]) -> dict[str, Any]:
+        """How many points ``filter_query`` admits, and how many of them hold each word of each field."""
+        filters = {f"{field} {i}": {"term": {field: word}} for field, held in words.items() for i, word in enumerate(held)}
+        return {"size": 0, "track_total_hits": True, "query": {"bool": {"filter": [filter_query]}},
+                "aggs": {"words": {"filters": {"filters": filters}}}}
+
+    @staticmethod
+    def readable_words_leg(words: dict[str, list[str]], weights: dict[str, list[float]], filter_query: dict[str, Any]) -> dict[str, Any]:
+        """The lexical leg scored without a statistic of the index: BM25's term frequency at ``b = 0`` (its length norm needs the average
+        length of every document) times the given weights, summed over the fields as ``most_fields`` does."""
+        return {"script_score": {
+            "query": OpenSearchUtils._holding_any(words, filter_query),
+            "script": OpenSearchUtils._words_script(words, weights),
+        }}
+
+    @staticmethod
+    def _holding_any(words: dict[str, list[str]], filter_query: dict[str, Any]) -> dict[str, Any]:
+        held = [{"terms": {field: values}} for field, values in words.items() if values]
+        return {"bool": {"filter": [filter_query, {"bool": {"should": held, "minimum_should_match": 1}}]}}
+
+    @staticmethod
+    def words_matched_body(words: dict[str, list[str]], filter_query: dict[str, Any], up_to: int) -> dict[str, Any]:
+        """How many points ``readable_words_leg`` would score, counted no further than ``up_to``."""
+        return {"size": 0, "track_total_hits": up_to, "query": OpenSearchUtils._holding_any(words, filter_query)}
+
+    @staticmethod
+    def _words_script(words: dict[str, list[str]], weights: dict[str, list[float]]) -> dict[str, Any]:
+        return {"source": _WORDS_SCORE, "params": {"fields": list(words), "words": list(words.values()), "weights": [weights[f] for f in words]}}
+
+    @staticmethod
+    def readable_words_rescore(words: dict[str, list[str]], weights: dict[str, list[float]]) -> dict[str, Any]:
+        """``readable_words_leg``'s score for the best points of a leg the index scored itself."""
+        script = {"script_score": {"query": {"match_all": {}}, "script": OpenSearchUtils._words_script(words, weights)}}
+        return {"window_size": WORDS_WINDOW, "query": {"query_weight": 0, "rescore_query_weight": 1, "rescore_query": script}}
+
+    @staticmethod
     def leg_bodies(
         body: dict[str, Any], size: int, rescore_space: str | None = None, *, exact_space: str | None = None,
+        words_rescore: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """``build_hybrid_query``'s body as one search per leg (lexical, then dense), each for its best ``size`` points.
 
@@ -275,12 +323,17 @@ class OpenSearchUtils:
 
         ``exact_space``: the index's space type, for ``HybridSearchRequest.exact``. The dense leg is then a ``script_score`` with
         ``knn_score`` over every document the filter admits (no graph walk, no rescore window), so it reads every admitted vector.
+
+        ``words_rescore``: ``readable_words_rescore``, for the lexical leg.
         """
         query = body["query"]
         out = []
         for leg in query["hybrid"]["queries"] if "hybrid" in query else [query]:
             if "knn" not in leg:
-                out.append({**body, "size": size, "query": leg})
+                search = {**body, "size": size, "query": leg}
+                if words_rescore is not None:
+                    search["rescore"] = {**words_rescore, "window_size": max(words_rescore["window_size"], size)}
+                out.append(search)
                 continue
             knn = leg["knn"]["dense_embedding"]
             if exact_space is not None:

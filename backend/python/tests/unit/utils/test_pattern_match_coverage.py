@@ -130,6 +130,16 @@ class TestRunPatternMatchCoverage:
         assert coverage.capped == {"c1"}
         assert "matched more than could be listed" in render_pattern_match_coverage_note(coverage)
 
+    def test_it_can_say_what_it_did_not_reach_without_numbers(self) -> None:
+        coverage = PatternMatchCoverage()
+        coverage.sources, coverage.timed_out = {"c1", "c2", "c3", "c4"}, {"c1"}
+        coverage.failed, coverage.capped = {"c1", "c2"}, {"c3"}
+        counted = render_pattern_match_coverage_note(coverage)
+        assert "searched 2 of 4 sources in full; 1 source(s) hit the time limit; 1 source(s) could not" in counted
+        plain = render_pattern_match_coverage_note(coverage, say_how_many=False)
+        assert "some sources hit the time limit; some sources could not be searched this time; some sources matched more" in plain
+        assert not any(c.isdigit() for c in plain)
+
     @pytest.mark.asyncio
     async def test_the_grep_is_bounded_by_bytes_not_a_line_cut(self) -> None:
         # find_records refuses a head cut, so the output is bounded by its byte caps,
