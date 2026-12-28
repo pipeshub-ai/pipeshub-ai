@@ -62,7 +62,9 @@ curl -s "$INGEST/items" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: appl
 
 Maya reads the folder, so she reads the item. Leo reads the item only.
 
-`200` means that PipesHub read the request, **not** that every entry was saved. Look at each entry of `results`: it says `applied`, `unchanged` or `applying` (accepted, and finished in the background), or it has an `error`. Indexing starts afterwards, so an item can take a moment to appear in search. After a failure of the server or its message broker, or under heavy load, a new text can stay `NOT_STARTED` in `POST /status` for up to about an hour. Sending the same text again does not speed it up.
+`200` means that PipesHub read the request, **not** that every entry was saved. Look at each entry of `results`: it says `applied`, `unchanged` or `applying` (accepted, and finished in the background), or it has an `error`. Indexing starts afterwards. After a failure of the server or its message broker, or under heavy load, a new text can stay `NOT_STARTED` in `POST /status` for up to about an hour. Sending the same text again does not speed it up.
+
+After an item is indexed it can take up to about half a minute until search shows it; opening it works at once. Access that is given shows in search within a few seconds. Access that is taken away ends at once.
 
 ## 4. The rules to know
 
