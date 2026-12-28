@@ -25449,6 +25449,7 @@ components:
             - ENABLE_SKILLS: Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them (default: true)
             - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
             - ENABLE_USER_CONTEXT: Include the current user's name, email, and organization in default assistant / Universal Agent system prompts (default: true)
+            - ENABLE_DEEP_RESEARCH: Let chats use deep research and the deep mode (an orchestrator with sub-agents); off runs every chat in the standard mode, also when a request asks for deep (off while the settings cannot be read, its safe value) (default: true)
             - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
             - KNOWLEDGE_GRAPH_TOOLS (advanced): Agents get the knowledge-graph entity tools and the guidance for them (default: true)
             - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES (advanced): Those tools also find colleagues, companies and extracted named entities (default: true)
@@ -25507,6 +25508,7 @@ components:
         orphanGraphNodeMinAgeDays: { type: integer, minimum: 1, maximum: 365, default: 7, description: Minimum age in days of an unconnected graph node before it is removed }
         tempDirMaxAgeHours: { type: integer, minimum: 1, maximum: 720, default: 24, description: Hours a temporary directory is kept }
         skillCandidateMaxAgeDays: { type: integer, minimum: 1, maximum: 3650, default: 90, description: Days a skill suggestion nobody acted on is kept }
+        chatRetentionDays: { type: integer, minimum: 7, maximum: 3650, default: 365, description: Days since its last activity after which a chat is deleted (pinned and temporary chats excepted), once the chatRetention task is turned on in tasks (off by default); the deleted chat is then erased after softDeleteGraceDays }
         fullSyncDelete:
           type: object
           additionalProperties: false
@@ -26403,7 +26405,7 @@ components:
             Unique feature flag key. Current keys: ENABLE_MCP, ENABLE_API_TOOLSETS, ENABLE_ACTIONS,
             ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_CHAT_COMPARE, ENABLE_CODING_SESSIONS, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
-            ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
+            ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_DEEP_RESEARCH, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
             ENABLE_KH_EXACT_TOTALS,
             KNOWLEDGE_GRAPH_RECORD_QUERY, ENABLE_KNOWLEDGE_GRAPH_VIEW.
@@ -101223,6 +101225,7 @@ paths:
         - ENABLE_VECTOR_STORE_REBUILD: Enable vector store cleanup/reindex from Connectors (default: false)
         - ENABLE_SKILLS: Enable Skills — SKILL.md packages agents can load (default: true)
         - ENABLE_USER_CONTEXT: Include user name, email, and organization in default assistant / Universal Agent system prompts (default: true)
+        - ENABLE_DEEP_RESEARCH: Chats may use deep research and the deep mode; off runs every chat in the standard mode (off while the settings cannot be read) (default: true)
         - ENABLE_PROJECTS: Enable Projects — project workspaces for conversations, files and instructions (default: false)
         - ENABLE_CHAT_COMPARE: Compare models in chat — one question answered by two models side by side (default: false)
         - ENABLE_CODING_SESSIONS: Let people upload their own Claude Code sessions and find them in search and chat (default: false)

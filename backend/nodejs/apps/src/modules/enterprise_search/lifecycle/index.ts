@@ -9,6 +9,7 @@ import {
   createLegacyConversationDropTask,
   defaultPurgeSteps,
 } from './janitor-tasks';
+import { createChatRetentionTask } from './chat-retention-task';
 import { createInterruptedChatsTask } from './interrupted-chats-task';
 import { createTemporaryChatSweepTask } from './temporary-chat-task';
 
@@ -41,6 +42,7 @@ export function createChatJanitorTasks(deps: {
     createDeletedAtBackfillTask(),
     createLegacyConversationDropTask(() => legacyCopiesMigrated(deps.kv)),
     createTemporaryChatSweepTask(deps.appConfig, steps),
+    createChatRetentionTask(),
     createInterruptedChatsTask(),
   ];
 }

@@ -268,6 +268,7 @@ from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.privacy.transport import with_ledger
 from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
+    is_deep_research_enabled,
     is_skills_enabled,
 )
 from app.utils.citations import rewrite_request_refs
@@ -602,6 +603,11 @@ class PipesHubAgentFactory:
             if _timer is not None:
                 _timer.mark(stage)
 
+        # Labs ENABLE_DEEP_RESEARCH off: no deep research budget, prompt or web scope, and no deep mode (router).
+        deep_allowed = await is_deep_research_enabled(context.config_service)
+        if not deep_allowed:
+            context.deep_research = False
+
         opik_active = resolve_opik_gate(True)
         opik_project_name = os.getenv("OPIK_PROJECT_NAME")
         # Enforced again at the wire because the count admitted at the source
@@ -907,6 +913,7 @@ class PipesHubAgentFactory:
             opik_project_name=opik_project_name,
             transport_registry=transport_registry,
             resume=bool(resume_answers or approval_resume),
+            deep_allowed=deep_allowed,
         )
 
         _mark("f:select_loop_and_goal")

@@ -41,6 +41,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_SKILLS: True,
     CONFIG.ENABLE_SOFT_DELETE: True,
     CONFIG.ENABLE_USER_CONTEXT: True,
+    CONFIG.ENABLE_DEEP_RESEARCH: True,
     CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS: False,
     CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
     CONFIG.ENABLE_DASHBOARDS: False,
@@ -663,6 +664,12 @@ async def is_soft_delete_enabled(config_service: ConfigurationService | None = N
     to the trash. An admin who turns it off gets the hard delete.
     """
     return await _platform_flag(config_service, CONFIG.ENABLE_SOFT_DELETE)
+
+
+async def is_deep_research_enabled(config_service: Optional["ConfigurationService"] = None) -> bool:
+    """Whether chats may use deep research and the deep mode (an orchestrator with sub-agents). On by default; an
+    admin may turn it off in Labs, and then a turn runs as `react` without deep research."""
+    return await _platform_flag(config_service, CONFIG.ENABLE_DEEP_RESEARCH)
 
 
 async def is_user_context_enabled(config_service: Optional["ConfigurationService"] = None) -> bool:

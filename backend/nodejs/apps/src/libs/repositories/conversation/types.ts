@@ -1568,6 +1568,17 @@ export interface ConversationRepository {
     tx?: Tx,
   ): Promise<number>;
   /**
+   * The org's chat retention (`chatRetentionDays`): soft-deletes up to `limit` live sessions whose last activity is before
+   * `cutoff` (epoch ms), oldest first, so the chat purge erases them once past the grace window. Pinned and temporary
+   * chats stay (temporary chats have their own expiry). With `dryRun` nothing changes: it answers how many would.
+   */
+  softDeleteInactiveBefore(
+    orgId: string,
+    cutoff: number,
+    limit: number,
+    dryRun?: boolean,
+  ): Promise<number>;
+  /**
    * Soft-deletes every live session the person owns, dated `deletedAt` (epoch ms), so the chat purge takes them once that
    * is past the grace window; those in `keep` stay. Returns how many changed.
    */

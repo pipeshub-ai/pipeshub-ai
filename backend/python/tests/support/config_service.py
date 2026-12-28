@@ -37,6 +37,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_VECTOR_STORE_REBUILD: False,
     CONFIG.ENABLE_SKILLS: True,
     CONFIG.ENABLE_USER_CONTEXT: True,
+    CONFIG.ENABLE_DEEP_RESEARCH: True,
     CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS: False,
     # The rigs run as an org with the agent harness on (ADR-OPS-08), as they run with its switch on.
     CONFIG.ENABLE_AGENT_HARNESS: True,
