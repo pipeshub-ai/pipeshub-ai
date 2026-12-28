@@ -15,11 +15,15 @@ import pytest
 
 from app.agents.actions.knowledge_graph.models import NodeRef
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL
-from app.agents.actions.knowledge_graph.ops.page_handles import PAGE_HANDLES_KEY
+from app.agents.actions.knowledge_graph.ops.page_handles import (
+    PAGE_HANDLES_KEY,
+    ListingPages,
+)
 from app.agents.actions.knowledge_graph.views import (
     NAVIGATE_TOOL_NAME,
     NOT_THE_WHOLE_LIST,
 )
+from app.connectors.sources.localKB.handlers.knowledge_hub_service import MAX_PAGE_WALK
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from harness_core.context.results import cap_text, result_batch
@@ -33,6 +37,8 @@ from tests.unit.agents.actions.knowledge_graph.test_navigate_rows_complete impor
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 
 _ROWS = 127
@@ -209,7 +215,9 @@ class TestALaterQuestionOrAnotherProcess:
 
         assert _listed(await _list(_question(rows), cursor=handle))[:4] == [shown, shown + 1, shown + 2, shown + 4]
 
-    @pytest.mark.parametrize("change", ["the row it named is gone", "a new row on top", "another row in its place"])
+    @pytest.mark.parametrize("change", [
+        "the row it named is gone", "a new row on top", "another row in its place", "one row above it for another",
+    ])
     async def test_a_changed_list_is_started_again_not_answered_from_in_part(self, change: str) -> None:
         handle, shown = await _first_page()
         rows = _rows()
@@ -217,6 +225,9 @@ class TestALaterQuestionOrAnotherProcess:
             del rows[shown - 1]
         elif change == "a new row on top":
             rows.insert(0, _stored_row(900, 1))
+        elif change == "one row above it for another":
+            # The row it names is where it was, and the new one would never be read.
+            rows[3] = _stored_row(900, 1)
         else:
             rows[shown - 1], rows[shown] = rows[shown], rows[shown - 1]
         tool = _question(rows)
@@ -229,6 +240,88 @@ class TestALaterQuestionOrAnotherProcess:
         call = f'{NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)'
         assert refused.error.endswith(f"{_START_AGAIN}{call}")
         assert _listed(await _list(tool, node_id="space-1", limit=200))[0] == (900 if change == "a new row on top" else 0)
+
+    @pytest.mark.parametrize("page_two", ["by the cursor", "by its number", "in a question of its own"])
+    async def test_a_change_far_above_it_is_noticed_however_the_page_was_reached(self, page_two: str) -> None:
+        tool = _question()
+        first = await _list(tool)
+        if page_two == "by its number":
+            text = await _list(tool, page=2)
+        else:
+            text = await _list(tool if page_two == "by the cursor" else _question(), cursor=_handle(first))
+        handle, last = _handle(text), _listed(text)[-1]
+        assert _listed(await _list(_question(), cursor=handle))[0] == last + 1
+
+        rows = _rows()
+        rows[3] = _stored_row(900, 1)
+
+        assert "cannot go on" in (await _ask(_question(rows), cursor=handle)).error
+
+    async def test_rows_that_only_changed_places_above_it_were_read(self) -> None:
+        """The last changed first: a read row that changes moves up, and nothing is missed."""
+        handle, shown = await _first_page()
+        rows = _rows()
+        rows.insert(0, rows.pop(shown - 5))
+
+        assert _listed(await _list(_question(rows), cursor=handle))[0] == shown
+
+    async def test_a_page_asked_for_by_its_number_alone_is_held_to_its_last_row(self) -> None:
+        """The rows in front of it were not read in that run, so it cannot tell them."""
+        text = await _list(_question(), window=1_000_000, limit=50, page=2)
+        rows = _rows()
+        rows[3] = _stored_row(900, 1)
+
+        assert _listed(await _list(_question(rows), window=1_000_000, limit=50, cursor=_handle(text)))[0] == 100
+        rows[99] = _stored_row(901, 1)
+        assert not (await _ask(_question(rows), cursor=_handle(text))).success
+
+    async def test_on_a_store_whose_pages_come_short(self) -> None:
+        """A scan over rows the reader may not open stops at a bound: its page is short, and the list has not ended."""
+        def question() -> KnowledgeGraph:
+            tool = _question()
+            graph = tool.state["graph_provider"]
+            whole = graph.get_knowledge_hub_connector_page_v3.side_effect
+            graph.get_knowledge_hub_connector_page_v3.side_effect = lambda *, limit, **asked: whole(limit=min(limit, 40), **asked)
+            return tool
+
+        tool = question()
+        texts = [await _list(tool, window=1_000_000)]
+        while NOT_THE_WHOLE_LIST in texts[-1]:
+            texts.append(await _list(tool, window=1_000_000, cursor=_handle(texts[-1])))
+        assert [len(_listed(text)) for text in texts] == [40, 40, 40, 7]
+
+        for place, text in zip((40, 80, 120), texts, strict=False):
+            assert _listed(await _list(question(), window=1_000_000, cursor=_handle(text)))[0] == place
+
+    async def test_over_pages_without_a_row_but_not_without_end(self) -> None:
+        def pages() -> ListingPages:
+            return ListingPages({"conversation_id": _CONVERSATION}, "org-1", NAVIGATE_TOOL_NAME, [], {}, None)
+
+        printed = pages()
+        printed.resume(None, 1)
+        handle = printed.after("signed", ["a", "b", "c"], "c", first=1)
+
+        read = AsyncMock(side_effect=[(["a", "b"], str, "one"), ([], str, "two"), (["c", "d"], lambda row: f"after {row}", None)])
+        assert await pages().reopen(handle, read) == "after c"
+        assert [asked.args[0] for asked in read.await_args_list] == [None, "one", "two"]
+
+        endless = AsyncMock(return_value=([], str, "again"))
+        assert await pages().reopen(handle, endless) is None and endless.await_count == MAX_PAGE_WALK
+
+    async def test_with_short_record_ids_the_printed_call_names_the_node_whole(self) -> None:
+        """A short id is a label of one run: the next question does not know it."""
+        def question() -> KnowledgeGraph:
+            tool = _question()
+            tool.state["enable_record_id_shortening"] = True
+            return tool
+
+        text = await _list(question())
+        last = text.splitlines()[-1]
+        assert "record_id=R" in text and 'navigate(node_id="space-1", ' in last
+
+        node = re.search(r'node_id="([^"]+)"', last)[1]
+        shown = text.count("record_id=R")
+        assert f"Children {shown + 1}-" in await _list(question(), node_id=node, cursor=_handle(text))
 
     async def test_the_call_to_start_again_repeats_the_filters_of_this_one(self) -> None:
         refused = await _ask(
@@ -299,6 +392,66 @@ class TestALaterQuestionOrAnotherProcess:
         text = await _list(tool, cursor=handle)
 
         assert text.startswith("Listing failed") and "cannot go on" not in text
+
+
+_OF_SOMEONE = {"filters": {"people": [{"roles": ["author"], "ids": ["p1"]}]}}
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[int], bool]], None]:
+    """Says which rows the turn's people wrote: every third, until told otherwise."""
+    def by(wrote: Callable[[int], bool]) -> None:
+        async def held(_state: object, _graph: object, _org: str, ids: Iterable[str]) -> set[str]:
+            return {i for i in ids if not i.startswith("rec-") or wrote(int(i.removeprefix("rec-")))}
+
+        for module in ("knowledge_graph", "ops.turn_people"):
+            monkeypatch.setattr(f"app.agents.actions.knowledge_graph.{module}.ids_by_turn_people", held)
+
+    by(lambda row: row % 3 == 0)
+    return by
+
+
+class TestATurnFilteredByPeople:
+    """The filter is applied to the page the listing read, so the listing's numbers count rows outside it."""
+
+    async def test_a_later_question_goes_on(self, written: object) -> None:
+        text = await _list(_question(**_OF_SOMEONE), window=1_000_000, limit=50)
+        seen, handles = _listed(text), []
+        while NOT_THE_WHOLE_LIST in text:
+            handles.append(_handle(text))
+            text = await _list(_question(**_OF_SOMEONE), window=1_000_000, limit=50, cursor=handles[-1])
+            seen += _listed(text)
+
+        assert seen == list(range(0, _ROWS, 3))
+        # No number that a reader could take for a count of what they were shown.
+        assert len(handles) == 2 and all(re.fullmatch(r"next-[0-9a-f]{10}", handle) for handle in handles)
+
+    async def test_not_without_the_filter_nor_in_a_changed_list(self, written: object) -> None:
+        handle = _handle(await _list(_question(**_OF_SOMEONE), window=1_000_000, limit=50))
+        rows = _rows()
+        rows[1] = _stored_row(900, 1)
+
+        assert not (await _ask(_question(), cursor=handle)).success
+        assert not (await _ask(_question(rows, **_OF_SOMEONE), cursor=handle)).success
+
+    async def test_the_file_listing_goes_on_as_well(self, written: object) -> None:
+        _, first = await _list_files(_files(**_OF_SOMEONE))
+        _, second = await _list_files(_files(**_OF_SOMEONE), cursor=_handle(first))
+
+        assert _files_listed(first) == list(range(0, 50, 3)) and _files_listed(second) == list(range(51, 100, 3))
+        assert all(re.fullmatch(r"next-[0-9a-f]{10}", _handle(text)) for text in (first, second))
+
+    @pytest.mark.parametrize(("page", "wrote_until"), [(3, _ROWS), (2, 50)], ids=["past the end", "the last, none of theirs"])
+    async def test_an_empty_last_page_counts_nothing_the_filter_leaves_out(
+        self, written: Callable[[Callable[[int], bool]], None], page: int, wrote_until: int,
+    ) -> None:
+        written(lambda row: row < wrote_until)
+
+        text = await _list(_question(**_OF_SOMEONE), window=1_000_000, limit=100, page=page)
+
+        assert not _listed(text) and "(no matching children on this page, and no page after it. Call navigate(" in text
+        assert "page=1) for the first page)" in text
+        assert str(_ROWS) not in text and "after row" not in text
 
 
 class TestEveryPageIsReadAsTheReader:

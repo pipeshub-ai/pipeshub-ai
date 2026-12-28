@@ -214,6 +214,16 @@ class TestWhatACallLeavesOut:
         assert _listed(as_before) == list(range(60, 120)) and _listed(shorter) == list(range(60, 115))
         assert _printed(shorter) == {"node_id": "space-1", "limit": 55, "modified_after": _DAY, "cursor": _handle(shorter)}
 
+    async def test_a_default_written_beside_the_cursor_asks_for_nothing_else(self) -> None:
+        """A model was seen to send depth=1 with the cursor of a deeper list: refused, it would lose its place."""
+        tool = _browsing("depth")
+        first = await _call(tool, node_id="space-1", depth=2, limit=200)
+
+        second = await _call(tool, node_id="space-1", depth=1, limit=50, cursor=_handle(first))
+
+        assert _listed(second)[0] == len(_listed(first))
+        assert _printed(second) == {"node_id": "space-1", "limit": 200, "depth": 2, "cursor": _handle(second)}
+
     @narrowed
     async def test_is_not_guessed_in_a_later_question(self, name: str) -> None:
         asked, *_ = _NARROWED[name]
@@ -335,6 +345,19 @@ class TestTheFileListing:
             assert "cannot go on" in refused and not _files_listed(refused)
         other = await _files_text(tool, query="something else", cursor=_handle(first))
         assert "cannot go on" in other and _printed(other) == {"query": "something else"}
+
+    @pytest.mark.parametrize("sort", [{"sort_by": "updatedAt"}, {"sort_order": "desc"}], ids=lambda sort: next(iter(sort)))
+    async def test_a_sort_written_out_is_not_left_out(self, sort: dict) -> None:
+        """The usual sort is another list than the one by name, and no other than the one that names no sort."""
+        tool = _budgets()
+        by_name = await _files_text(tool, source_ids=["conn-jira"], limit=50, sort_by="name", sort_order="asc")
+        usual = await _files_text(tool, source_ids=["conn-jira"], limit=50, query="budget")
+
+        assert "cannot go on" in await _files_text(tool, source_ids=["conn-jira"], cursor=_handle(by_name), **sort)
+        second = await _files_text(tool, cursor=_handle(usual), **sort)
+        assert _files_listed(second)[0] == 50 and _printed(second)["query"] == "budget"
+        # It says nothing, so the next call does not repeat it.
+        assert not sort.keys() & _printed(second).keys()
 
     @mistyped
     async def test_says_how_to_go_on_after_a_mistyped_handle(self, typed: str) -> None:

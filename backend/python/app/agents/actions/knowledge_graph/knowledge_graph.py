@@ -766,19 +766,18 @@ class KnowledgeGraph:
             # What the turn picked holds for the list as well.
             turn_people_clauses(state), sorted(selected_node_ids(state)),
         ], {
+            # The defaults read as left out, also where the call writes them: models put depth=1 beside the cursor of a deeper list.
             "node_id": node_id, "limit": limit if limit > MIN_PAGE_ROWS else None, "depth": depth if depth > 1 else None,
             "node_types": node_types, "created_after": created_after, "created_before": created_before,
             "modified_after": modified_after, "modified_before": modified_before, "people": people,
         }, cursor)
         limit, listing["depth"] = pages.call["limit"] or MIN_PAGE_ROWS, pages.call["depth"] or 1
-        shown_id = record_id_shortener.shorten_if_known(node_id) if node_id and record_id_shortener else node_id
-        list_call = pages.call | {"node_id": shown_id}
 
         handle, cursor, number = pages.resume(cursor, page)
         if not (handle or cursor) and pages.cannot_count_to(page):
             return ToolOutput(success=False, error_code=INVALID_CALL, error=(
                 f"Page {page} of this list is not known yet: its pages showed fewer rows than asked for, and a page starts "
-                f"where the one before it ended. {pages.way_on(list_call, handle)}"
+                f"where the one before it ended. {pages.way_on(handle)}"
             ))
         # A cursor printed in a dated turn names its dates: one from other dates (or none) resumes another listing.
         listing_window = turn_window(state) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
@@ -794,9 +793,9 @@ class KnowledgeGraph:
                 state, graph_provider, user_key, org_id, ancestor_ids=[], row_ids=[], related_ids=ids,
             ))[2]
 
-        async def read_again(page_number: int, rows: int) -> tuple[list[str], Callable[[str], str | None] | None]:
-            again = await navigator.navigate(page=page_number, limit=rows, app_names=app_names, **listing)
-            return [row.id for row in again.rows], again.cursor_after
+        async def read_again(at: str | None, rows: int) -> tuple[list[str], Callable[[str], str | None] | None, str | None]:
+            again = await navigator.navigate(cursor=at, limit=rows, app_names=app_names, **listing)
+            return [row.id for row in again.rows], again.cursor_after, again.pagination.next_cursor if again.pagination else None
 
         try:
             if handle and cursor is None:
@@ -804,7 +803,7 @@ class KnowledgeGraph:
                 cursor = await pages.reopen(handle, read_again)
                 log_event(logger, "navigate.page_handle_reopened", node_id=node_id, reopened=cursor is not None)
                 if cursor is None:
-                    return ToolOutput(success=False, error=cannot_go_on(handle, NAVIGATE_TOOL_NAME, list_call), error_code=INVALID_CALL)
+                    return ToolOutput(success=False, error=cannot_go_on(handle, NAVIGATE_TOOL_NAME, pages.call), error_code=INVALID_CALL)
             view = await navigator.navigate(
                 name_filter=None,
                 page=page,
@@ -872,7 +871,7 @@ class KnowledgeGraph:
                     "or search, can reach its records instead."
                 )
             if cursor and exc.status_code == HTTPStatus.BAD_REQUEST:
-                return False, f"Listing failed: {exc}. This call listed nothing. {pages.way_on(list_call, handle)}"
+                return False, f"Listing failed: {exc}. This call listed nothing. {pages.way_on(handle)}"
             return False, f"Listing failed: {exc}"
         except Exception:
             logger.exception("navigate failed for node_id=%s", node_id)
@@ -883,19 +882,13 @@ class KnowledgeGraph:
         # Before the fit below: a page it shortens is not a sparse one.
         rows_read = len(view.rows)
         # Before it too: the fit measures the cursors as they are printed.
-        first_place = view.pagination.start_index if view.pagination and not view.rows_filtered else None
-        cursors: dict[str, str] = {}
+        first_place = view.pagination.start_index if view.pagination else None
 
         def as_handle(next_cursor: str | None, row_id: str | None) -> str | None:
             """What is printed for the cursor that goes on after ``row_id``."""
-            if not next_cursor:
-                return None
-            place = first_place + listed_ids.index(row_id) if first_place and row_id in listed_ids else None
-            printed = pages.handle(place, row_id, came_by=handle or cursor)
-            cursors[printed] = next_cursor
-            return printed
+            return pages.after(next_cursor, listed_ids, row_id, first=first_place, numbered=not view.rows_filtered)
 
-        view.list_arguments = arguments_text(**list_call | {"node_id": None})
+        view.list_arguments = arguments_text(**pages.call | {"node_id": None})
         if view.pagination is not None:
             view.pagination.next_cursor = as_handle(view.pagination.next_cursor, listed_ids[-1] if listed_ids else None)
             if get_chat_extension().hit_choice(state) is not None:
@@ -906,8 +899,7 @@ class KnowledgeGraph:
         if not _keep_rows_that_fit(state, view, shown_page):
             return False, NO_ROOM_NOTE
         if view.pagination is not None and (view.pagination.next_cursor or not view.pagination.has_next):
-            printed = view.pagination.next_cursor
-            pages.keep(printed, cursors.get(printed), page=number, cut=len(view.rows) < rows_read)
+            pages.keep(view.pagination.next_cursor, page=number, cut=len(view.rows) < rows_read)
         fetchable = set(_record_ids_in_view(view))
         facts = _listed_facts(view, fetchable)
         renders: list[tuple[str, list[str]]] = []
@@ -2256,8 +2248,8 @@ class KnowledgeGraph:
         record_types: list[str] | None = None,
         page: int = 1,
         limit: int = 20,
-        sort_by: str = "updatedAt",
-        sort_order: str = "desc",
+        sort_by: str | None = None,
+        sort_order: str | None = None,
         cursor: str | None = None,
     ) -> tuple[bool, str]:
         """Name-based listing — calls ops/listing.py execute_list_files."""

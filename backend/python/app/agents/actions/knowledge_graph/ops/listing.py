@@ -23,6 +23,7 @@ from app.agents.actions.knowledge_graph.navigator import (
     cursor_page_held_to_dates,
 )
 from app.agents.actions.knowledge_graph.ops.page_handles import (
+    USUAL_SORT,
     ListingPages,
     call_text,
     cannot_go_on,
@@ -141,7 +142,7 @@ _NOT_THIS_LISTING_CURSOR = (
 
 _LIST_FILES_TOOL_NAME = "knowledgegraph__list_files"
 # What a call that leaves these out asks for.
-_LIST_FILES_DEFAULTS = {"sort_by": "updatedAt", "sort_order": "desc", "limit": 20}
+_LIST_FILES_DEFAULTS = {**USUAL_SORT, "limit": 20}
 
 
 def _rest_line(
@@ -624,8 +625,8 @@ async def execute_list_files(
     record_types: list[str] | None = None,
     page: int = 1,
     limit: int = 20,
-    sort_by: str = "updatedAt",
-    sort_order: str = "desc",
+    sort_by: str | None = None,
+    sort_order: str | None = None,
     cursor: str | None = None,
 ) -> tuple[bool, str]:
     """List or search items in the knowledge graph.
@@ -649,11 +650,11 @@ async def execute_list_files(
         given = {
             "query": (query or "").strip(), "source_ids": _normalize_list(source_ids), "node_types": _normalize_list(node_types),
             "record_types": _normalize_list(record_types), "sort_by": sort_by, "sort_order": sort_order,
-            "limit": min(max(1, limit), 50),
+            # The usual limit reads as left out, also where the call writes it.
+            "limit": min(max(1, limit), 50) if limit != _LIST_FILES_DEFAULTS["limit"] else None,
         }
-        call = whole_call(state, _LIST_FILES_TOOL_NAME, cursor, {
-            name: value if value and value != _LIST_FILES_DEFAULTS.get(name) else None for name, value in given.items()
-        })
+        given = {name: value or None for name, value in given.items()}
+        call = whole_call(state, _LIST_FILES_TOOL_NAME, cursor, given)
         asked = {name: value or _LIST_FILES_DEFAULTS.get(name) for name, value in call.items()}
         limit = asked.pop("limit")
         planned = await plan_listing(state, **asked, cursor=cursor)
@@ -669,14 +670,14 @@ async def execute_list_files(
         # The sources, dates and people are the turn's as much as the call's: a cursor of a turn with others is of another list.
         pages = ListingPages(state, org_id, _LIST_FILES_TOOL_NAME, [
             asked, sorted(planned.connector_ids), planned.dates, turn_people_clauses(state),
-        ], call, cursor)
+        ], given, cursor)
         handle, cursor, number = pages.resume(cursor, page)
 
-        async def read_again(page_number: int, rows: int) -> tuple[list[str], Callable[[str], str | None]]:
-            again = await planned.fetch(page_number, rows)
+        async def read_again(at: str | None, rows: int) -> tuple[list[str], Callable[[str], str | None], str | None]:
+            again = await planned.fetch(1, rows, at)
             if not again.success:
                 raise ListingFailedError(again.error or "The listing did not complete.", again.errorCode)
-            return [item.id for item in again.items or []], again.cursor_after
+            return [item.id for item in again.items or []], again.cursor_after, getattr(again.pagination, "nextCursor", None)
 
         if handle and cursor is None and planned.inside is None:
             # Printed for an earlier question, or by a process that is gone.
@@ -699,7 +700,7 @@ async def execute_list_files(
         else:
             response = await planned.fetch(page, limit, cursor)
             if cursor and not response.success and response.errorCode == HTTPStatus.BAD_REQUEST:
-                return False, f"Listing failed: {response.error}. This call listed nothing. {pages.way_on(call, handle)}"
+                return False, f"Listing failed: {response.error}. This call listed nothing. {pages.way_on(handle)}"
             if (
                 cursor and planned.connector_ids and response.success
                 and not cursor_keeps_to(response, list(planned.connector_ids))
@@ -773,9 +774,11 @@ async def execute_list_files(
             # Others read the answer, and may not be able to open all that the total counts.
             pagination.totalItems = 0
         if next_cursor := getattr(pagination, "nextCursor", None):
-            place = getattr(pagination, "endIndex", None) if listed_ids and not narrowed else None
-            pagination.nextCursor = pages.handle(place, listed_ids[-1] if listed_ids else None, came_by=handle or cursor)
-            pages.keep(pagination.nextCursor, next_cursor, page=number, cut=False)
+            pagination.nextCursor = pages.after(
+                next_cursor, listed_ids, listed_ids[-1] if listed_ids else None,
+                first=getattr(pagination, "startIndex", None), numbered=not narrowed,
+            )
+            pages.keep(pagination.nextCursor, page=number, cut=False)
         text = _render_flat_text(
             response, planned.query, record_id_shortener, cite_refs, page=2 if cursor else page,
             more_matches=more_pages if narrowed else None, call=call,

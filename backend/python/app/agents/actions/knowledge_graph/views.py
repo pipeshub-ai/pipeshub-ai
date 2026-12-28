@@ -371,17 +371,25 @@ def _list_arguments(view: NavigationView) -> str:
     return f"{view.list_arguments}, " if view.list_arguments else ""
 
 
-def _past_the_end(view: NavigationView, shortener: "RecordIdShortener | None") -> str:
+def _same_node(view: NavigationView) -> str:
+    """The node in a call for another page of its list. The whole id: a short one (``RecordIdShortener``) is known to this
+    run alone, and the call may be made in a later question."""
+    return f'node_id="{view.current.id}", ' if view.current else ""
+
+
+def _past_the_end(view: NavigationView) -> str:
     """What a later page without rows says: not that the node has no children, which its earlier pages show."""
     pag = view.pagination
+    # The total and the positions of a filtered list count children that the filter leaves out.
+    filtered = "no matching children on this page, and no page after it" if view.rows_filtered else ""
     if pag is None or not pag.page:
-        return "no more children: the page before this one was the last"
+        return filtered or "no more children: the page before this one was the last"
     has = f"it has {pag.total} children" if pag.total > 0 else "it is shorter"
-    at = f'node_id="{_short(view.current.id, shortener)}", ' if view.current else ""
-    return (
+    said = filtered or (
         f"nothing on page {pag.page}: with limit={pag.limit} it starts after row {(pag.page - 1) * pag.limit} of this list, "
-        f"and {has}. Call navigate({at}{_list_arguments(view)}page=1) for the first page"
+        f"and {has}"
     )
+    return f"{said}. Call navigate({_same_node(view)}{_list_arguments(view)}page=1) for the first page"
 
 
 def render_navigation_view(
@@ -549,7 +557,7 @@ def _render_navigation(
     elif pag and pag.has_next:
         lines.append("\n(nothing to show on this page; more children follow)")
     elif page > 1:
-        lines.append(f"\n({_past_the_end(view, shortener)})")
+        lines.append(f"\n({_past_the_end(view)})")
     elif view.current:
         lines.append("\n(no children)")
     else:
@@ -604,18 +612,17 @@ def _render_navigation(
         )
     if pag and pag.has_next and (pag.next_cursor or pag.page):
         # The cursor resumes where this page ended, at any depth; page numbers stop at 50.
-        at = f'node_id="{_short(view.current.id, shortener)}", ' if view.current else ""
         more = f'cursor="{pag.next_cursor}"' if pag.next_cursor else f"page={pag.page + 1}"
         for_agent = view.list_arguments is not None
         levels = f", depth={view.depth}" if view.depth > 1 and not for_agent else ""
-        call = f"navigate({at}{_list_arguments(view)}{more}{levels}) for more" + (" (later pages may hold matches)" if view.rows_filtered else "")
+        call = f"navigate({_same_node(view)}{_list_arguments(view)}{more}{levels}) for more" + (" (later pages may hold matches)" if view.rows_filtered else "")
         hints.append(call)
         if for_agent:
             rest = f"{not_the_whole_list(shown_start, shown_end, total_label)} {REST_CALL.format(call=call)}"
     # Only a numbered page can name the one before it: a page reached by cursor has no number and no cursor back.
     if pag and pag.has_prev and view.current and pag.page and pag.page > 2:
         hints.append(
-            f'navigate(node_id="{_short(view.current.id, shortener)}", {_list_arguments(view)}page={pag.page - 1}) to go back'
+            f"navigate({_same_node(view)}{_list_arguments(view)}page={pag.page - 1}) to go back"
         )
     if hints:
         lines.append("\nNext: " + " | ".join(hints))
