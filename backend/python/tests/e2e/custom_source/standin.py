@@ -785,6 +785,7 @@ class Standin:
             raise Bad("access_conflict" if result == "conflict" else "stale_access_version", parts={"access": result}, details=current)
         if "stale" not in self.leak:
             old["access"] = {**access, "version": max(access["version"], old["access"]["version"])}
+            old["waits"] = {u["email"] for u in self.users.values() if u.get("held") and u["email"] in {g["email"].lower() for g in old["access"]["grants"]}}
         return {"access": result}
 
     def change(self, _id: str, source: Json, entry: Json) -> Json:
