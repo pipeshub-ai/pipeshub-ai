@@ -12,6 +12,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.models.entities import RecordGroupType, RecordType
+from app.utils.mail_address import MAIL_RECIPIENTS_STORED_MAX
 
 
 def arango_graph_store(env: Mapping[str, str] | None = None) -> bool:
@@ -902,6 +903,31 @@ mail_record_schema = {
             "webUrl": {"type": "string"},
             "labelIds": {"type": "array", "items": {"type": "string"}},
             "conversationIndex": {"type": ["string", "null"]},
+            # Shared mail fields, in the form of app.utils.mail_address. Absent means unknown, so none of them
+            # takes null. A list at MAIL_RECIPIENTS_STORED_MAX entries is read as cut.
+            "fromAddress": {"type": "string", "minLength": 1},
+            "fromDomain": {"type": "string", "minLength": 1},
+            "toAddresses": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "maxItems": MAIL_RECIPIENTS_STORED_MAX,
+            },
+            "ccAddresses": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "maxItems": MAIL_RECIPIENTS_STORED_MAX,
+            },
+            # Domains of To and Cc together, deduplicated.
+            "recipientDomains": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "maxItems": MAIL_RECIPIENTS_STORED_MAX,
+            },
+            "hasAttachments": {"type": "boolean"},
+            "isDraft": {"type": "boolean"},
+            "receivedAtTimestamp": {"type": "number"},
+            # The source's immutable mailbox id, never an address; the thread key is composed from it at read.
+            "mailboxId": {"type": "string", "minLength": 1},
         },
         "required": ["threadId", "isParent"],
         "additionalProperties": False,
