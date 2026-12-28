@@ -205,6 +205,7 @@ async def run_record_query(
     group_key_cap: int = policy.MAX_GROUP_KEYS,
     holders_only: bool = False,
     pointers: bool = True,
+    closing_line: bool = True,
 ) -> RecordQueryResult:
     """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
     maps, with the resolved value of each bound key. ``anchor`` is the ``now`` relative date bounds are read at (the
@@ -217,7 +218,8 @@ async def run_record_query(
     ``holders_only`` (the holder probe) reads only records whose stored claims name an attribute key the conditions use
     (``pushdown``): the caller reads values and ``named`` alone, so ``unknown`` counts only among those records.
     ``pointers`` False leaves out the advice of a zero (``_zero_guards``) and its reads: for a caller that takes the result
-    as evidence and says none of its notes.
+    as evidence and says none of its notes. ``closing_line`` False leaves out the log line that says how much was read and
+    how long it took: for a caller whose answer must tell neither, in a log either.
 
     ``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
@@ -392,12 +394,13 @@ async def run_record_query(
         result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
                                            window=window, walk_node_cap=walk_node_cap, deadline=deadline,
                                            declarations=declarations, query_id=qid, apps=apps_read)
-    logger.info(
-        "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
-        "not_classified=%d ms=%d",
-        qid, context.org_id, scans, len(found.keys), len(admitted_rows), result.total, result.approximate,
-        result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
-    )
+    if closing_line:
+        logger.info(
+            "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
+            "not_classified=%d ms=%d",
+            qid, context.org_id, scans, len(found.keys), len(admitted_rows), result.total, result.approximate,
+            result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
+        )
     return result
 
 

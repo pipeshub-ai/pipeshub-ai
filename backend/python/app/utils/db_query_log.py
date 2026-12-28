@@ -146,6 +146,20 @@ def expecting(*codes: str | int) -> Iterator[None]:
         EXPECTED_CODES.reset(token)
 
 
+_SLOW_UNTOLD: ContextVar[bool] = ContextVar("db_query_slow_untold", default=False)
+
+
+@contextmanager
+def slow_queries_untold() -> Iterator[None]:
+    """Within the block, and in the tasks begun in it, no ``db.query.slow`` is written: for an answer whose rule is that nothing
+    tells how long the work behind it took. A failed call is recorded as ever."""
+    token = _SLOW_UNTOLD.set(True)
+    try:
+        yield
+    finally:
+        _SLOW_UNTOLD.reset(token)
+
+
 # Between a caller and the client, walked through: `async with` around a unit of work, asyncio.wait_for / timeouts.
 _PLUMBING = ("contextlib", "asyncio.", "app.utils.graph_call_metrics", "app.utils.loop_bridge")  # wrappers around a client call, not its caller
 _LOOP = ("asyncio.events", "asyncio.base_events")  # the event loop running a task: nothing past it called this task
@@ -215,7 +229,7 @@ def query_ended(
         duration_ms = int((time.perf_counter() - started) * 1000)
         if exc is None:
             threshold = slow_query_ms()
-            if not threshold or duration_ms < threshold:
+            if not threshold or duration_ms < threshold or _SLOW_UNTOLD.get():
                 return
             event, level = "db.query.slow", slow_query_level()
             fields["threshold_ms"] = threshold

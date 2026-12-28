@@ -16,10 +16,11 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
 from app.core import org_context
+from app.modules.dashboards.evaluator import apart
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import SCAN_CAP
 from app.modules.retrieval.record_query.model import MAX_GROUPS, RecordQuery
-from tests.perf.dashboards import tiles
+from tests.perf.dashboards import many_people, tiles
 from tests.perf.dashboards.big_source import CLOCK, Source, spread
 from tests.unit.modules.retrieval.record_query_reference import world as w
 from tests.unit.modules.retrieval.record_query_reference.memory_store import (
@@ -382,3 +383,38 @@ async def test_the_page_report_keeps_stopped_runs_apart_and_counts_the_loads_the
 def test_the_spread_of_one_run_is_that_run() -> None:
     assert spread([5.0]) == {"runs": 1, "p50": 5.0, "p95": 5.0, "p99": 5.0, "max": 5.0}
     assert spread([float(n) for n in range(1, 101)]) == {"runs": 100, "p50": 50.0, "p95": 95.0, "p99": 99.0, "max": 100.0}
+
+
+# --- many people at once ----------------------------------------------------------------------------------------------------------
+
+async def test_the_page_of_many_people_counts_what_was_written() -> None:
+    """Six tiles, asked for in three requests, and for each person the numbers their page must show."""
+    graph, size, people = AsyncMock(), 1_000, 7
+    source = Source(graph, "org-t")
+    await many_people.write_source(source, size, people)
+    assert [len(group) for group in apart(many_people.page(source))] == [4, 1, 1]
+    written = [ticket for call in graph.batch_upsert_records.await_args_list for ticket in call.args[0]]
+    held = {e["_from"].split("/")[1]: e["_to"] for call in graph.batch_create_entity_relations.await_args_list for e in call.args[0]}
+    for who in range(people):
+        mine = [r for r in written if held[r.id].endswith(f"-u-{many_people.person(who)}")]
+        team = [r for r in written if r.record_group_id == source.container("team")]
+        want = [n for some in (written, mine, team) for n in (len(some), sum(r.status == "OPEN" for r in some))]
+        assert many_people.wanted(size, people, who) == want
+
+
+def test_a_number_the_source_cannot_give_is_named() -> None:
+    def said(*values: tuple[str, int | None]) -> list[dict[str, Any]]:
+        return [{"tile": f"t{n + 1}", "status": status, "value": value} for n, (status, value) in enumerate(values)]
+
+    whole, part = many_people.wanted(1_000, 50, 0), "partial"
+    right = said(("ok", whole[0]), (part, whole[1] - 1), ("ok", whole[2]), ("failed", None), (part, whole[4]), ("ok", whole[5]))
+    off = said(("ok", whole[0] - 1), (part, whole[1] + 1), ("ok", whole[2]), ("failed", None), (part, None), ("ok", whole[5]))
+    assert many_people.wrong([(right, [])], 1_000, 50) == []
+    assert [line.split(":")[0] for line in many_people.wrong([(off, [])], 1_000, 50)] == ["p0, t1", "p0, t2"]
+
+
+def test_the_load_of_many_people_stops_when_its_store_is_not_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NEO4J_IT_URI", raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        many_people.main(["--store", "neo4j"])
+    assert "NEO4J_IT_URI" in str(stopped.value.code)

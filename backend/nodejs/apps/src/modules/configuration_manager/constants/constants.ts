@@ -358,6 +358,16 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     defaultEnabled: false,
     beta: true,
   },
+  {
+    key: 'ENABLE_DASHBOARDS',
+    label: 'Dashboards',
+    description:
+      'Let people keep dashboards: numbers, charts and lists of records, counted each time for whoever is looking, from what they can already open. Needs Exact Record Queries in the Knowledge Graph.',
+    defaultEnabled: false,
+    // Not listed in Labs until a dashboard can be made in the product.
+    hidden: true,
+    beta: true,
+  },
 ];
 
 /** The Labs flags that exist only with the agent harness switched on (ADR-OPS-06). */

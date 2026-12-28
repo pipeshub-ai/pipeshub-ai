@@ -10,14 +10,20 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from app.modules.dashboards.contract import Definition, TileNotRunnable, TileRef
+from app.modules.dashboards.contract import (
+    Definition,
+    Json,
+    QueryKey,
+    TileNotRunnable,
+    TileRef,
+)
 from app.modules.dashboards.generated.enums import DATE_FIELDS
 from app.modules.dashboards.words import GROUPS, date_bound
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.paging import decode_cursor
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from app.modules.retrieval.record_query.relative_time import TimeAnchor
 
@@ -107,8 +113,38 @@ def to_record_query(definition: Definition, run: QueryRun, anchor: TimeAnchor) -
     if run.page is not None:
         asked |= {"limit": run.page.rows, "sort": run.page.sort, "cursor": run.page.mark}
     query = RecordQuery.model_validate(asked)
+    if run.group_by is not None and "month" in run.group_by:
+        query.keep_latest_months()
     query.anchor_time(anchor)
     return query
+
+
+def without_places(where: Iterable[Mapping[str, Any]], shown: Callable[[QueryKey], bool]) -> list[Json] | None:
+    """``where`` without the containers and parents that are not ``shown``, as if they did not exist; None when nothing can
+    match any more. A hidden one and one that names nothing so ask the same question."""
+    left = _kept({"all_of": list(where)}, shown)
+    if isinstance(left, bool):
+        return [] if left else None
+    return left["all_of"]
+
+
+def _kept(condition: Mapping[str, Any], shown: Callable[[QueryKey], bool]) -> Json | bool:
+    """What is left of a condition, or whether it now holds for every record or for none."""
+    for kind in ("container", "parent"):
+        if ids := condition.get(kind, {}).get("ids"):
+            seen = [i for i in ids if shown(QueryKey(kind, i))]
+            return {kind: {"ids": seen}} if seen else False
+    if "not" in condition:
+        inner = _kept(condition["not"], shown)
+        return not inner if isinstance(inner, bool) else {"not": inner}
+    for group, decides in (("all_of", False), ("any_of", True)):
+        if group in condition:
+            parts = [_kept(c, shown) for c in condition[group]]
+            if any(part is decides for part in parts):
+                return decides
+            kept = [part for part in parts if not isinstance(part, bool)]
+            return {group: kept} if kept else not decides
+    return dict(condition)
 
 
 def _condition(condition: Mapping[str, Any], anchor: TimeAnchor, week: str) -> dict[str, Any]:
@@ -126,4 +162,4 @@ def _condition(condition: Mapping[str, Any], anchor: TimeAnchor, week: str) -> d
     return {head: [_condition(c, anchor, week) for c in value]}
 
 
-__all__ = ["GROUPS", "Page", "PageMarkRefused", "QueryRun", "TileNotRunnable", "plan_runs", "to_record_query"]
+__all__ = ["GROUPS", "Page", "PageMarkRefused", "QueryRun", "TileNotRunnable", "plan_runs", "to_record_query", "without_places"]

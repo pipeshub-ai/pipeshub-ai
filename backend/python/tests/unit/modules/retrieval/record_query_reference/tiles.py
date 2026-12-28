@@ -107,6 +107,11 @@ def reaches_container(container_id: str, request: Request) -> bool:
         w.CONTAINER_APPS.get(container_id, w.RECORD_LEVEL_APP), request)
 
 
+def names_containers_apart(tile: Tile, request: Request) -> bool:
+    """Whether one container condition names both a container the person is shown and one they are not."""
+    return any(len({reaches_container(c, request) for c in cond["in"]}) > 1 for cond in tile.where if cond.get("field") == "container")
+
+
 def conditions(where: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every condition, nested ones included."""
     out: list[dict[str, Any]] = []
@@ -117,8 +122,8 @@ def conditions(where: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def names_unseen(records: list[w.Record], tile: Tile, request: Request) -> bool:
-    """Whether the tile names another person, or a container or record this request does not show the asker. An id that
-    names nothing is one they are not shown."""
+    """Whether the tile names another person, or only containers or records this request does not show the asker. An id that
+    names nothing is one they are not shown, and beside one they are shown it is as if it were not there."""
     openable = w.readable_ids(in_scope(records, request), request.asker)
     mine = w.same_person(request.asker)
     for cond in conditions(tile.where):
@@ -127,9 +132,9 @@ def names_unseen(records: list[w.Record], tile: Tile, request: Request) -> bool:
             return True
         if "inside" in cond and cond["inside"]["id"] not in openable:
             return True
-        if cond.get("field") == "parent" and any(i not in openable for i in cond.get("in", ())):
+        if cond.get("field") == "parent" and "in" in cond and not openable & {*cond["in"]}:
             return True
-        if cond.get("field") == "container" and any(not reaches_container(c, request) for c in cond["in"]):
+        if cond.get("field") == "container" and not any(reaches_container(c, request) for c in cond["in"]):
             return True
     return False
 
@@ -151,10 +156,9 @@ def _judge(records: list[w.Record], tile: Tile, request: Request, members: froze
         if cond is _hierarchy(tile.where):
             verdicts.append(members is not None and r.id in members)
         elif cond.get("field") == "container":
-            # The record query accepts this loss: asked for a container the person cannot reach, it leaves out a record
-            # of it that was shared with them alone. They find that record without naming the container.
-            verdicts.append(any(w.in_container(r.container, c) for c in cond["in"])
-                            and any(reaches_container(c, request) for c in cond["in"]))
+            # A container the person is not shown is one that does not exist: a record in it that was shared with them alone is
+            # found without naming the container, and naming it finds nothing, alone or beside others.
+            verdicts.append(any(w.in_container(r.container, c) for c in cond["in"] if reaches_container(c, request)))
         else:
             verdicts.append(w.holds(cond, r, w.readable_parent(records, r, request.asker), asker=request.asker,
                                     zone=request.zone))

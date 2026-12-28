@@ -35,7 +35,7 @@ from app.modules.retrieval.record_query.relative_time import TimeAnchor
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-# As many groups as the record query gives for one question; a chart says when there were more.
+# As many groups, or months, as the record query gives for one question; a chart says when there were more.
 GROUPS: Final = 20
 
 _FIRST_WEEKDAY: Final[Mapping[str, int]] = {"monday": 0, "sunday": 6, "saturday": 5}
@@ -145,10 +145,11 @@ def _view(tile: Mapping[str, Any]) -> tuple[str, str]:
     if "group_by" not in tile:
         return "The number of ", ""
     ((kind, name),) = tile["group_by"].items()
-    each = f"month of {_label(name)} (UTC)" if kind == "month" else _label(name)
-    several = kind == "person_role" or (kind == "field" and FIELDS[name].multi)
+    if kind == "month":
+        return "The number of ", f", for each month of {_label(name)} (UTC); at most {GROUPS} months in a row, the latest"
+    several = kind == "person_role" or FIELDS[name].multi
     return "The number of ", (
-        f", for each {each}; at most the {GROUPS} with the most records"
+        f", for each {_label(name)}; at most the {GROUPS} with the most records"
         + ("; a record with several is counted under each" if several else "")
     )
 

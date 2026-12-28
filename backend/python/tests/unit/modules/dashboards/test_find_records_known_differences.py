@@ -1,4 +1,4 @@
-"""Where find_records once differed from the reference; all are corrected. Each test says what the person should be told.
+"""Where find_records differs from the reference, or once did. Each test says what the person should be told.
 A new difference gets a test here that is expected to fail (``xfail``, ``strict``) and an exemption by name beside the
 comparison. The day find_records is corrected the test passes, which fails the run, and the two go together."""
 
@@ -30,6 +30,15 @@ async def test_the_groups_and_the_records_in_none_add_up_to_the_total(by: str, m
     _, result = await ask(monkeypatch, records, t.Tile(t.BAR, by=by), t.Request(w.ADMIN))
     assert result.total == 5
     assert sum(g.count for g in (*result.groups, *result.unassigned)) == 5
+
+
+@pytest.mark.xfail(strict=True, reason="a container the person is not shown takes part when it is named beside one they are")
+async def test_a_container_that_is_not_shown_counts_as_one_that_does_not_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    hidden = f"c-{w.SENTINEL}"
+    records = [*worlds.tickets("team", 2), *worlds.tickets("theirs", 3, container=hidden, direct=frozenset({w.RESTRICTED}))]
+    counted = [(await ask(monkeypatch, records, t.Tile(t.NUMBER, ({"field": "container", "in": ["c-team", beside]},)),
+                          t.Request(w.RESTRICTED)))[1].total for beside in (hidden, "c-nothing")]
+    assert counted[0] == counted[1] == 2
 
 
 async def test_a_record_of_an_app_that_is_off_is_not_spoken_of(monkeypatch: pytest.MonkeyPatch) -> None:
