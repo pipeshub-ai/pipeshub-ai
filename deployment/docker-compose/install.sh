@@ -9587,10 +9587,21 @@ backup_notice() {
 # ==============================================================================
 READY=false
 if $CONTAINER_HEALTHY && $HOST_REACHABLE; then READY=true; fi
+_restarting=""
+# Looked for again: the wait can end before it first looks.
+$CONTAINER_HEALTHY || _restarting="${_CRASH_REPORT:-$(crash_looping_containers)}"
 
 if $READY; then
   printf "\n${BOLD}${GREEN}%s${RESET}\n\n" "$(printf '━%.0s' {1..64})"
   printf "  ${BOLD}${GREEN}PipesHub AI is ready!${RESET}\n\n"
+elif [[ -n "$_restarting" ]]; then
+  printf "\n${BOLD}${RED}%s${RESET}\n\n" "$(printf '━%.0s' {1..64})"
+  printf "  ${BOLD}${RED}PipesHub did not become ready.${RESET}\n"
+  # "- NAME (COUNT restarts, ...". The count is what is known: a container may be up again between two restarts.
+  while read -r _ _name _count _; do
+    printf "  %s restarted %s times during this run. Its log: docker logs --tail 50 %s\n" "$_name" "${_count#(}" "$_name"
+  done <<<"$_restarting"
+  printf "  Fix what the log names, then run ./install.sh again. While it keeps restarting, waiting will not help.\n\n"
 else
   printf "\n${BOLD}${YELLOW}%s${RESET}\n\n" "$(printf '━%.0s' {1..64})"
   printf "  ${BOLD}${YELLOW}PipesHub containers are running, but not confirmed ready yet.${RESET}\n"
