@@ -5666,7 +5666,7 @@
         "requiredEnvPlaceholder": "Umgebungsvariable hinzufügen (z. B. API_KEY)",
         "egressHosts": "Erreichte Hosts",
         "egressHostsPlaceholder": "Host hinzufügen (z. B. api.example.com)",
-        "egressHostsHint": "Sein MCP-Runner erreicht nur diese Hosts. Eine Änderung meldet alle von diesem Server ab.",
+        "egressHostsHint": "Sein MCP-Runner erreicht nur diese Hosts, und zwar über HTTPS. Beginnen Sie einen Host mit http://, wenn er unverschlüsseltes HTTP verwendet. Eine Änderung meldet alle von diesem Server ab.",
         "defaultTokenEnvHint": "Ohne angegebene Variablen wird das Token als {{name}} an den Befehl übergeben.",
         "url": "URL",
         "authMode": "Authentifizierungsmodus",

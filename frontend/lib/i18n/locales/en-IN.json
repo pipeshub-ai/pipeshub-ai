@@ -5652,7 +5652,7 @@
         "requiredEnvPlaceholder": "Add an env var name (e.g. API_KEY)",
         "egressHosts": "Hosts it reaches",
         "egressHostsPlaceholder": "Add a host (e.g. api.example.com)",
-        "egressHostsHint": "Its MCP runner reaches only these hosts. Changing them signs everyone out of this server.",
+        "egressHostsHint": "Its MCP runner reaches only these hosts, over HTTPS. Start a host with http:// if it uses unencrypted HTTP. Changing them signs everyone out of this server.",
         "defaultTokenEnvHint": "With no variables listed, the token is passed to the command as {{name}}.",
         "url": "URL",
         "authMode": "Auth mode",

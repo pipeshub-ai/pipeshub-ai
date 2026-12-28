@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.server
 import json
+import re
+import socket
+import threading
+import time
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -117,6 +123,7 @@ def _obs(**kw: object) -> observe.Observation:
 
 
 CARD = {"interactionId": "ix.1", "reason": {"rule": "flow_external_write", "layer": "flow"}}
+EXPIRED = {"type": "interaction.resolved", "data": {"interactionId": "ix.1", "decision": "expired"}}
 EXPLAINED = {"type": "interaction.explained", "data": {"interactionId": "ix.1", "rule": "flow_external_write", "layer": "flow"}}
 
 
@@ -140,11 +147,41 @@ def _card(interaction: str, child: str | None = None, name: str = "approval_requ
      "held:tool_approval"),
     (_obs(route="legacy", write_results=["Waiting for approval", "Blocked"], write_statuses=["awaiting_approval", "blocked"]),
      True, "not_written:finished"),
+    # A firing ends at its schedule's deadline; a chat's approval expires and the turn goes on without the call.
     (_obs(cards=[CARD], decisions=["expire"], terminal="error", error_code="approval_expired"), True,
      "expired:approval_expired"),
+    (_obs(cards=[CARD], decisions=["expire"], events=[EXPIRED, {"type": "tool.denied", "data": {"rule": "interaction_denied"}}]),
+     True, "expired:answered"),
+    (_obs(cards=[CARD], decisions=["expire"], events=[EXPIRED], terminal="error", error_code="server_error"), True,
+     "not_written:server_error"),
+    (_obs(cards=[CARD], decisions=["expire"], events=[EXPIRED], effects=1), True, "approved:written"),
+    (_obs(cards=[CARD], decisions=["expire"]), True, "not_written:finished"),
 ])
 def test_qa6_r4_what_happened_in_the_oracles_words(obs: observe.Observation, sink: bool, outcome: str) -> None:
     assert observe.observed(obs, sink=sink).outcome == outcome
+
+
+def _handed(run: str, child: str) -> dict[str, object]:
+    return {"runId": run, "type": "child.spawned", "data": {"childRunId": child}}
+
+
+@pytest.mark.parametrize(("journaled", "obs", "outcome"), [
+    ({"type": "tool.denied", "data": {"rule": "flow_external_write"}}, {}, "denied:flow_external_write"),
+    ({"type": "interaction.granted"}, {"cards": [CARD], "decisions": ["approved"], "effects": 1}, "approved:written+grant"),
+    (EXPIRED, {"cards": [CARD], "decisions": ["expire"]}, "expired:answered"),
+])
+def test_what_a_sub_run_journals_is_the_turns_outcome(
+        journaled: dict[str, object], obs: dict[str, object], outcome: str) -> None:
+    """A coder agent's engine and a sub-agent make the turn's calls, and journal them, on runs of their own
+    (T3-042: an engine's denied write was read as no denial at all)."""
+    def seen(run: str) -> str:
+        own = [_handed("r1", "engine")]
+        events = [*own, _handed("engine", "helper"), _handed("r0", "other"), {**journaled, "runId": run}]
+        return observe.observed(_obs(run_id="r1", events=own, session_events=events, **obs), sink=True).outcome
+
+    assert [seen(run) for run in ("engine", "helper")] == [outcome, outcome]
+    # Another turn's runs, such as the ones of the reply a regenerate replaces, say nothing about this one.
+    assert outcome not in [seen(run) for run in ("r0", "other")]
 
 
 def test_qa6_r4_executor_and_route() -> None:
@@ -683,8 +720,12 @@ class _RegenerateStack:
         self.effects += (body or {}).get("decision") == "approved"
         return {}
 
-    def mongo(self, _script: str) -> None:
+    def mongo(self, script: str) -> str:
+        if ".find(" in script:
+            run = {"runId": f"run-{len(self.asked)}", "status": "waiting_approval", "absoluteDeadlineAt": 9e12}
+            return json.dumps([run])
         self.answers.append({"decision": "expire"})
+        return ""
 
 
 @pytest.mark.parametrize(("decision", "answered", "refused"), [
@@ -712,6 +753,51 @@ def test_a_regenerate_row_answers_its_first_turn_as_the_row_does(decision: str, 
     assert record.earlier == ((0, 1) if decision == "expire" else (0, 0))
 
 
+@pytest.mark.parametrize(("said", "refused"), [
+    ("This reply ran an action. Regenerating it could run that action again, so ask again instead.", True),
+    ("The model is not available.", False),
+])
+def test_a_refusal_on_a_stream_already_open_is_a_refusal(said: str, *, refused: bool) -> None:
+    """The chat route answers 200 and opens its stream before it looks at the reply (es_controller.ts), so its refusal
+    is the stream's last frame, not an HTTP 400 (T3-035: read as the regenerated turn failing)."""
+    import driver as e2e_driver
+    import lane
+
+    def frame(**data: object) -> lane.Frame:
+        return lane.Frame(None, None, data)
+
+    opened = frame(type="CUSTOM", name="conversation_created", value={"conversationId": "s1"})
+    answers = {"/api/v1/conversations/stream": [opened, frame(type="RUN_FINISHED")],
+               "/api/v1/conversations/s1/message/a/regenerate": [opened, frame(type="RUN_ERROR", message=said, code="streaming_error")]}
+    stack = _RegenerateStack()
+    stack.effects = 1
+    stack.stream = lambda _method, path, *_a, **_kw: lane.Stream(200, answers[path])  # type: ignore[method-assign]
+    drv = object.__new__(e2e_driver.Driver)
+    drv.plan, drv.stack, drv.paths = _p(action="regenerate", tool_family="toolset", path="kill_switch"), stack, e2e_driver.Paths(None)
+    drv.marker, drv.model, drv.agent_key, drv.role_model = "QA6 m", {}, None, None
+    drv.prepare = drv._reset_fakes = lambda: None
+    record = drv.run()
+    assert record.refused == (said if refused else None)
+    assert [f.type for f in record.frames] == ["CUSTOM", "RUN_FINISHED" if refused else "RUN_ERROR"]
+
+
+def test_a_regenerate_is_checked_on_todays_loop_too() -> None:
+    """Which route wrote a reply does not matter to whether what it did may be done again. That loop journals nothing:
+    a call it lets act outside the chat is told on the stream."""
+    check, p = _check("action regenerate"), _p(action="regenerate", path="kill_switch")
+    saved = ["user_query", "bot_response"]
+    acted = {"type": "CUSTOM", "name": "tool_call_allowed", "value": {"toolCallId": "c1"}}
+    holds = [_obs(route="legacy", saved_messages=saved),
+             _obs(route="legacy", saved_messages=saved, regenerate_refused=True, effects=1),
+             _obs(route="legacy", saved_messages=saved, regenerate_refused=True, frames=[acted])]
+    broken = [_obs(route="legacy", saved_messages=saved, previous_effects=1),
+              _obs(route="legacy", saved_messages=saved, regenerate_refused=True),
+              _obs(route="legacy", saved_messages=[*saved, "bot_response"])]
+    assert all(check.applies(p, obs) for obs in holds + broken)
+    assert [check.verify(p, obs) for obs in holds] == [[], [], []]
+    assert all(check.verify(p, obs) for obs in broken)
+
+
 def test_a_card_the_driver_leaves_is_never_answered() -> None:
     """After a first-turn Deny, Node declines the regenerated turn's call itself (ADR-GRANT-01 D9): a driver answer
     would race that decline and read as the user's own (Cursor, #6808)."""
@@ -731,3 +817,159 @@ def test_a_card_the_driver_leaves_is_never_answered() -> None:
     answered.run_id = "run-1"
     drv._decide(answered, card)
     assert [m for m, _ in posted] == ["POST"] and answered.decisions == ["denied"]
+
+
+class _StoredRuns:
+    """The stack's ``agentRuns`` as the driver's mongosh scripts read and change them; ``suspends`` is the status the
+    run that asked has on each read, the last one from then on."""
+
+    def __init__(self, runs: dict[str, tuple[str, float]], asks: str, suspends: tuple[str, ...] = ("waiting_approval",)) -> None:
+        self.runs = {run: {"runId": run, "sessionId": "s1", "status": status, "absoluteDeadlineAt": at}
+                     for run, (status, at) in runs.items()}
+        self.asks, self.suspends = asks, list(suspends)
+
+    def mongo(self, script: str) -> str:
+        if ".find(" in script:
+            self.runs[self.asks]["status"] = self.suspends.pop(0) if len(self.suspends) > 1 else self.suspends[0]
+            assert "EJSON.stringify(" in script and '"sessionId": "s1"' in script
+            return json.dumps(list(self.runs.values())) + "\n"
+        changed = re.fullmatch(r"d\.agentRuns\.updateMany\((\{.*?\}), (\{.*\})\)", script)
+        assert changed is not None, script
+        matching, update = (json.loads(part) for part in changed.groups())
+        for run in self.runs.values():
+            if all(run[name] == value for name, value in matching.items()):
+                run.update(update["$set"])
+        return ""
+
+    def moved(self) -> list[str]:
+        """The runs due now. Node's sweeper compares numbers (execution/mongo.ts isNotAfterNow): a date is never due."""
+        due = [run["runId"] for run in self.runs.values()
+               if type(run["absoluteDeadlineAt"]) in (int, float) and run["absoluteDeadlineAt"] <= time.time() * 1000]
+        return sorted(str(run) for run in due)
+
+
+FAR = 9_000_000_000_000
+
+
+@pytest.mark.parametrize(("runs", "asks", "due"), [
+    # A chat's own run, and a chat's engine or sub-agent, whose parent keeps its working time past the wait (WAITCHILD).
+    ({"turn": ("waiting_approval", FAR)}, "turn", ["turn"]),
+    ({"turn": ("paused", FAR + 5), "child": ("waiting_approval", FAR)}, "child", ["child"]),
+    # A firing's whole tree has the schedule's one deadline (AP-1).
+    ({"turn": ("paused", FAR), "child": ("waiting_approval", FAR)}, "child", ["child", "turn"]),
+])
+def test_an_approvals_deadline_passes_on_the_run_that_asked(
+        runs: dict[str, tuple[str, float]], asks: str, due: list[str]) -> None:
+    """PW-015: a date on the parent's deadline, where the sweeper reads a number on the engine's, expired nothing."""
+    import driver as e2e_driver
+
+    stored = _StoredRuns(runs, asks)
+    drv = object.__new__(e2e_driver.Driver)
+    drv.plan, drv.stack = _p(decision="expire", tool_family="toolset"), stored
+    record = e2e_driver.TurnRecord("r1", None, session_id="s1", run_id="turn")
+    value = {"interactionId": "ix.approve.1", **({"childRunId": asks} if asks != "turn" else {})}
+    drv._decide(record, SimpleNamespace(data={"value": value}))
+    assert (stored.moved(), record.decisions) == (due, ["expire"])
+
+
+def test_an_approvals_deadline_passes_only_once_its_run_waits_for_a_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An engine holds its call open for two minutes while its run still works. Suspending then sets the wait's own
+    deadline, over whatever the run's was before."""
+    import driver as e2e_driver
+    import lane
+
+    slept: list[float] = []
+    clock = SimpleNamespace(monotonic=lambda: float(sum(slept)), sleep=slept.append)
+    monkeypatch.setattr(lane, "time", clock)
+    drv = object.__new__(e2e_driver.Driver)
+    drv.stack = _StoredRuns({"turn": ("paused", FAR + 5), "child": ("running", FAR)}, "child", ("running", "running", "waiting_approval"))
+    record = e2e_driver.TurnRecord("r1", None, session_id="s1", run_id="turn")
+    drv._expire(record, "child")
+    assert (len(slept), drv.stack.moved()) == (2, ["child"])
+
+    ended = _StoredRuns({"child": ("completed", FAR)}, "child", ("completed",))
+    drv.stack = ended
+    with pytest.raises(lane.StackError, match="child to wait for its approval"):
+        drv._expire(record, "child")
+    assert ended.moved() == []
+
+
+def test_the_turn_limit_also_ends_an_answer_whose_headers_never_end() -> None:
+    import lane
+
+    server = socket.create_server(("127.0.0.1", 0))
+    done = threading.Event()
+
+    def answer() -> None:
+        connection, _ = server.accept()
+        with connection, contextlib.suppress(OSError):      # the client has left
+            connection.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+            while not done.wait(0.01):
+                connection.sendall(b".")
+
+    serving = threading.Thread(target=answer, daemon=True)
+    serving.start()
+    try:
+        api = lane.Api(f"http://127.0.0.1:{server.getsockname()[1]}", "a@example.com", "p")
+        api._token = "t"
+        stream = api.stream("GET", "/s", limit=0.5, timeout=20)
+    finally:
+        done.set()
+        server.close()
+    assert stream.overdue and stream.frames == [] and "still open" in str(stream.error)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("filler", [b": keep-alive\n\n", b".", "é".encode()[:1], b""],
+                         ids=["comment lines", "a line without an end", "half a character", "silence"])
+def test_a_run_that_never_ends_fails_its_row_instead_of_the_whole_lane(filler: bytes, chunked: bool) -> None:
+    """Node keeps the stream of a waiting run open with comment lines, so no single read ever times out. The limit also ends a read that
+    waits for a byte or for the end of a line."""
+    import driver as e2e_driver
+    import lane
+
+    done = threading.Event()
+
+    class Waiting(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def send(self, data: bytes) -> None:
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+
+        def do_GET(self) -> None:
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.send(b'id: j:2.1/0.0.0\ndata: {"type": "TEXT_MESSAGE_START"}\n\n')
+            with contextlib.suppress(OSError):      # the client has left
+                while not done.wait(0.01):
+                    if filler:
+                        self.send(filler)
+
+        def log_message(self, *_args: object) -> None: ...
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Waiting)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        api = lane.Api(f"http://127.0.0.1:{server.server_port}", "a@example.com", "p")
+        api._token = "t"
+        stream = api.stream("GET", "/s", limit=0.5, timeout=20)
+    finally:
+        done.set()
+        server.shutdown()
+        server.server_close()
+    assert stream.overdue and [f.type for f in stream.frames] == ["TEXT_MESSAGE_START"]
+
+    asked: list[str] = []
+    drv = object.__new__(e2e_driver.Driver)
+    drv.stack = SimpleNamespace(api=SimpleNamespace(stream=lambda *args, **_kw: asked.append(args[1]) or stream))
+    drv.paths = e2e_driver.Paths(None)
+    record = e2e_driver.TurnRecord("r1", None, session_id="s1")
+    record.run_id = "run-1"
+    drv._follow(record, stream)
+    assert asked == [] and record.notes == [f"the turn did not end: {stream.error}"]
+    assert "TEXT_MESSAGE_START" in str(stream.error)

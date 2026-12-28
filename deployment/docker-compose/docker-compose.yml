@@ -1126,12 +1126,15 @@ services:
     # re-initiated. The member host is the service name, which every client
     # on the Compose network resolves.
     healthcheck:
-      # mongosh boots a whole Node.js runtime per check. Under load that alone
-      # can outlast a 3s timeout while mongod keeps serving, so give each check
-      # 10s and tolerate about a minute of slow checks before calling it
-      # unhealthy; every 10s rather than 15s, since the first checks also bring
-      # up rs0. (start_interval would shorten the first wait but needs Docker
-      # Engine 25+.)
+      # mongosh boots a whole Node.js runtime per check, which on a loaded host
+      # can take over 10s while mongod keeps serving, so give each check 30s.
+      # A mongod that does not answer fails sooner than that: mongosh gives up on
+      # it by itself after a few seconds. So the number of tries sets how long
+      # such a stall is borne: six in a row make it unhealthy, after just over a
+      # minute when they fail that way and up to four when they hang. Every 10s
+      # rather than 15s, since the first checks also bring up rs0.
+      # (start_interval would shorten the first wait but needs Docker Engine
+      # 25+.)
       test:
         - CMD
         - mongosh
@@ -1154,7 +1157,7 @@ services:
           const hello = db.hello();
           quit(hello.setName === "rs0" && hello.isWritablePrimary ? 0 : 1);
       interval: 10s
-      timeout: 10s
+      timeout: 30s
       retries: 6
       start_period: 240s
 
