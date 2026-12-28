@@ -163,7 +163,11 @@ def _weakened(root: Path = REPO) -> list[str]:
             if name not in stores:
                 continue
             if "healthcheck" in service:
-                wrong = _weakens(service["healthcheck"])
+                check = service["healthcheck"]
+                # Under a replaced service nothing of the base's check is left either.
+                if isinstance(service, _Replaced) and isinstance(check, dict):
+                    check = _Replaced(check)
+                wrong = _weakens(check)
             else:
                 wrong = "replaces the service without a health check" if isinstance(service, _Replaced) else None
             if wrong:
@@ -327,3 +331,16 @@ def test_the_installer_looks_at_every_store() -> None:
 
 def test_no_name_is_excused_that_nothing_waits_for() -> None:
     assert NOT_STORES | TEST_FIXTURES <= _waited_for(_compose_files())
+
+
+@pytest.mark.parametrize("check", ["{interval: 1s}", "{test: x}", "{test: x, start_period: 240s}"])
+def test_a_replaced_store_has_to_say_its_whole_check(tmp_path: Path, check: str) -> None:
+    """Nothing of the base's check is left under `!override`, so what the replacement does not say is the default."""
+    base = "services:\n  app:\n    image: a\n    depends_on:\n      qdrant: {condition: service_healthy}\n"
+    for file, text in {
+        BASE: base + "  qdrant:\n    image: q\n    healthcheck: {test: x, start_period: 240s, retries: 3}\n",
+        BASE.with_name("docker-compose.swap.yml"): f"services:\n  qdrant: !override\n    image: q\n    healthcheck: {check}\n",
+    }.items():
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).write_text(text, encoding="utf-8")
+    assert [line.split(":")[0] for line in _weakened(tmp_path)] == [str(BASE.with_name("docker-compose.swap.yml"))]

@@ -181,7 +181,7 @@ _has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _
 _mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count began bytes \
 count cp cpus derived distinct do_backup docker_ok elapsed every floor_mb found free from from_minor guessed have hex \
 hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need next ok poll rc \
-reply rerank restarts rocksdb since skip st started status target target_minor text timeout took total wait waited x y"
+reply rerank restarts rocksdb since skip st started status target target_minor text timeout took total wait waited x y MONGO_CONVERT_WAIT_SECS"
 
 # Exports the file's values. A line that cannot be taken stops the run, naming the line and the key and never the value;
 # "lenient" (for stopping and removing, which only need Compose to read the project) leaves such a line to Compose, and
@@ -300,7 +300,8 @@ _env_read() { # args: file [lenient|append]
     # bash does not let these be set.
     case "$_le_key" in UID|EUID|PPID|SHELLOPTS|BASHOPTS|BASH_VERSINFO) continue ;; esac
     _ENV_SEEN+="$_le_key "
-    if [[ "$_ENV_LOADER_NAMES" == *" $_le_key "* ]]; then _ENV_KEPT+=("$_le_key=$_env_value"); continue; fi
+    # A name that starts with "_" is one of this script's own, whichever it is: never set from a file.
+    if [[ "$_le_key" == _* || "$_ENV_LOADER_NAMES" == *" $_le_key "* ]]; then _ENV_KEPT+=("$_le_key=$_env_value"); continue; fi
     if [[ "$_ENV_NUMBERS" == *" $_le_key "* ]]; then
       _ENV_KEPT+=("$_le_key=$_env_value")
       if [[ -n "$_env_value" && ! "$_env_value" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
@@ -7308,10 +7309,7 @@ mongo_counts_js() {
     const target = db.getSiblingDB(info.name);
     for (const coll of target.getCollectionInfos({type: "collection"})) {
       if (coll.name.startsWith("system.") && coll.name !== "system.users") continue;
-      const found = target.getCollection(coll.name);
-      // One that expires documents loses some between two looks: only its presence is compared.
-      const expires = found.getIndexes().some((index) => index.expireAfterSeconds !== undefined);
-      lines.push(info.name + "." + coll.name + " " + (expires ? "expiring" : found.countDocuments({})));
+      lines.push(info.name + "." + coll.name + " " + target.getCollection(coll.name).countDocuments({}));
     }
   }
   print(lines.sort().join("\n"));
@@ -7390,59 +7388,39 @@ ensure_mongo_root_user() {
   give_mongo_app_login "${FLAG_STORE_USERS:-false}"
 }
 
-# Tells one MongoDB volume from a later one of the same name.
-mongo_volume_created() { docker volume inspect -f '{{.CreatedAt}}' "$1" 2>/dev/null; }
-
-# A conversion is done when every collection is there with its documents. The record of them (volume, backup, counts)
-# stays until they match, and every run comes back here before anything starts PipesHub.
-verify_mongo_conversion() { # args: record
-  local backup before after missing
-  local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
-  backup="$(sed -n 2p "$1")"
-  before="$(sed -n '3,$p' "$1")"
-  # From here the new files stay: putting the old ones back would not undo what follows.
-  mark_started
-  info "Starting MongoDB as replica set rs0..."
-  if ! with_store_watch "${compose_cmd[@]}" --progress plain up -d --wait mongodb; then
-    "${compose_cmd[@]}" logs --tail 40 mongodb 2>&1 || true
-    error "MongoDB did not become a writable replica-set primary in time. Its data is unchanged apart from the replica-set config; the backup (if taken) is ${backup}."
-    die "PipesHub is left stopped. When \`docker compose -p ${PROJECT_NAME} ps mongodb\` shows healthy, run the same command again: the collections are compared before PipesHub is started."
-  fi
-  after="$("${compose_cmd[@]}" exec -T mongodb mongosh --quiet --eval "$(mongo_counts_js)")" \
-    || die "Could not count MongoDB documents after converting. PipesHub is left stopped; run the same command again."
-  missing="$(printf '%s\n' "$before" | grep -Fxv -f <(printf '%s\n' "$after") || true)"
-  if [[ -n "$missing" ]]; then
-    error "These collections differ after the conversion (db.collection count before):"
-    printf '%s\n' "$missing" >&2
-    error "Stop here and restore ${backup:-from your own backup} before using PipesHub. Every run compares again."
-    die "If you have checked the data and want to go on, delete ${1}."
-  fi
-  rm -f "$1"
-  success "MongoDB converted to replica set rs0; $(printf '%s\n' "$before" | grep -c . || true) collections verified."
+# How long the one start of a conversion may take, longer than other starts: a run that gives up does not count the
+# documents again.
+MONGO_CONVERT_WAIT_SECS=660
+# 0 once the MongoDB being converted is healthy; 1 when it has stopped, keeps restarting, or the time is up. Asked for
+# itself, not with `up --wait`, which gives up as soon as the health check's own start period has passed.
+wait_for_converted_mongo() {
+  local began=$SECONDS next=30 id state health restarts
+  while true; do
+    id="$(mongo_container_ids | sed -n 1p)"
+    state=""; health=""; restarts=""
+    [[ -z "$id" ]] || read -r state health restarts <<<"$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "$id" 2>/dev/null)" || true
+    [[ "$health" != healthy ]] || return 0
+    [[ "$state" != exited && "$state" != dead ]] || return 1
+    [[ ! "$restarts" =~ ^[0-9]+$ ]] || (( restarts < 4 )) || return 1
+    (( SECONDS - began < MONGO_CONVERT_WAIT_SECS )) || return 1
+    if (( SECONDS - began >= next )); then
+      info "Waiting for MongoDB: $(( (SECONDS - began) / 60 )) of up to $(( MONGO_CONVERT_WAIT_SECS / 60 )) minutes."
+      next=$(( next + 30 ))
+    fi
+    sleep 2
+  done
 }
 
 # Converts this project's standalone MongoDB volume to replica set rs0 in place.
 # No-op for a fresh install (no volume) and for a volume that is already a
 # replica-set member, so re-running the installer is safe.
 migrate_mongo_to_replset() {
-  local volume="${PROJECT_NAME}_mongodb_data" id image probe before created record
+  local volume="${PROJECT_NAME}_mongodb_data" id image probe before after missing
   local backup="" do_backup=true reply
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   ! external_store_override mongodb || return 0
   volume_exists "$volume" || return 0
   project_has_mongodb || return 0
-
-  record="$(dirname "$ENV_FILE")/.pipeshub-mongo-convert-${PROJECT_NAME}"
-  if [[ -f "$record" ]]; then
-    created="$(mongo_volume_created "$volume")" || die "Could not inspect the MongoDB volume ${volume}. Nothing was changed."
-    if [[ "$(sed -n 1p "$record")" == "$created" ]]; then
-      info "MongoDB's conversion has not been checked yet; comparing the collections before PipesHub is started."
-      "${compose_cmd[@]}" stop pipeshub-ai >/dev/null 2>&1 || true
-      verify_mongo_conversion "$record"
-      return 0
-    fi
-    rm -f "$record"  # it was another volume's
-  fi
 
   id="$(mongo_container_ids | sed -n 1p)"
   if [[ -n "$id" ]]; then
@@ -7498,11 +7476,24 @@ migrate_mongo_to_replset() {
   }
   stop_mongo_probe
 
-  created="$(mongo_volume_created "$volume")" || die "Could not inspect the MongoDB volume ${volume}. Nothing was changed."
-  if ! { (umask 077; printf '%s\n%s\n%s\n' "$created" "$backup" "$before" >"${record}.tmp") && mv -f "${record}.tmp" "$record"; }; then
-    die "Could not record MongoDB's document counts in ${record}. Nothing was converted."
+  info "Starting MongoDB as replica set rs0..."
+  local started=0
+  "${compose_cmd[@]}" up -d mongodb || started=$?
+  (( started != 0 )) || wait_for_converted_mongo || started=1
+  stop_if_interrupted "$started"
+  if (( started != 0 )); then
+    "${compose_cmd[@]}" logs --tail 40 mongodb 2>&1 || true
+    die "MongoDB did not become a writable replica-set primary. The data volume is unchanged apart from the replica-set config; the backup (if taken) is ${backup}."
   fi
-  verify_mongo_conversion "$record"
+  after="$("${compose_cmd[@]}" exec -T mongodb mongosh --quiet --eval "$(mongo_counts_js)")" \
+    || die "Could not count MongoDB documents after converting."
+  missing="$(printf '%s\n' "$before" | grep -Fxv -f <(printf '%s\n' "$after") || true)"
+  if [[ -n "$missing" ]]; then
+    error "These collections differ after the conversion (db.collection count before):"
+    printf '%s\n' "$missing" >&2
+    die "Stop here and restore ${backup:-from your own backup} before using PipesHub."
+  fi
+  success "MongoDB converted to replica set rs0; $(printf '%s\n' "$before" | grep -c . || true) collections verified."
 }
 
 # Qdrant converts its storage one minor release at a time and cannot open storage a newer release wrote: 1.17
@@ -8445,6 +8436,8 @@ report_waiting_stores() { # args: seconds since the start began
 watch_stores() {
   local after=30 every=30 began=$SECONDS next
   trap - EXIT
+  # What it has said and seen is its own, whatever it inherited.
+  _NOT_STARTED=""; _LOG_SHOWN=""
   set +e
   next=$after
   while kill -0 "$$" 2>/dev/null; do
@@ -8470,19 +8463,33 @@ stop_watch() { # args: pid
   for pid in $tree; do kill -KILL "$pid" 2>/dev/null || true; done
 }
 
+# A watch whose script was killed may be waiting for a Docker that never answers, and would not look: ended from outside.
+guard_watch() { # args: pid of the watch
+  trap - EXIT
+  set +e
+  while kill -0 "$1" 2>/dev/null; do
+    if ! kill -0 "$$" 2>/dev/null; then stop_watch "$1"; return 0; fi
+    sleep 1
+  done
+}
+
 # Runs a command that waits for the stores, with the watch beside it. The command's status and output are untouched;
 # the watch writes to stderr. Only with plain progress: a display Compose redraws would wipe the lines or be torn by
 # them.
 with_store_watch() { # args: command...
-  local watch="" rc=0
+  local watch="" guard="" rc=0
   if [[ " $* " == *" --progress plain "* ]]; then
     watch_stores </dev/null >&2 &
     watch=$!
+    guard_watch "$watch" </dev/null >/dev/null 2>&1 &
+    guard=$!
   fi
   "$@" || rc=$?
   if [[ -n "$watch" ]]; then
+    # The guard first: it has nothing left to guard.
+    kill -KILL "$guard" 2>/dev/null || true
     stop_watch "$watch"
-    wait "$watch" 2>/dev/null || true
+    wait "$guard" "$watch" 2>/dev/null || true
   fi
   return "$rc"
 }
