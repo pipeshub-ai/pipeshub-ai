@@ -95,13 +95,11 @@ def _told(sent: list[tuple[str, dict]]) -> set[tuple[str, str]]:
 
 
 @pytest.mark.parametrize("what", ["move", "delete item", "delete container"])
-@pytest.mark.parametrize("step", STEPS)
-@pytest.mark.parametrize("error", [Held, Killed])
+# Nothing is asked of a store "at once", so no lock can be held there: only the kill.
+@pytest.mark.parametrize(("error", "step"), [(e, step) for e in (Held, Killed) for step in STEPS if (e, step) != (Held, "at once")])
 async def test_what_a_write_owes_is_told_after_a_refusal_or_a_kill(
     s: Source, monkeypatch: pytest.MonkeyPatch, what: str, step: str, error: type[BaseException],  # noqa: F811
 ) -> None:
-    if error is Held and step == "at once":
-        pytest.skip("nothing is asked of a store there")
     await _made(s)
     ids = {name: s.id("item", name) for name in ("doc", "gone")}
     if what == "move":
