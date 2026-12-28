@@ -41,6 +41,8 @@ access lists again.
 
 Turn the source off in its connector settings. Pushes are answered `source_paused`; clients keep trying later. What is indexed
 stays readable to those who could read it. To shut out one client only, delete its credential on the source's page.
+If two administrators create a credential for one source at the same moment, the later one replaces the earlier without
+asking: check that the client ID on the page is the one your program uses.
 
 ## Alerts
 
@@ -109,8 +111,10 @@ A restore brings back access that was taken away since the backup. Do these step
    Without an answer the account stays off. This holds for a backup from an earlier release too, whether its schema is upgraded before or
    after step 2. If the note cannot be read, the Node API does not start. A note left while it runs is found within the hour; restart
    it to be sure.
-5. Each client sends every entry again.
-6. Run `python -m app.connectors.sources.custom_source.restore open --org <organisation> --source <source>` for each source.
+5. A source holds no push credential after step 2, and the old one is refused. On the page of each source, an
+   administrator creates a new credential and sets each client up with it.
+6. Each client sends every entry again.
+7. Run `python -m app.connectors.sources.custom_source.restore open --org <organisation> --source <source>` for each source.
 
 ## Switching custom sources off
 
