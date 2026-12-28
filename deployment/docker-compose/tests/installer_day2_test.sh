@@ -49,6 +49,12 @@ q_step() { # args: step
 case "$*" in
   "volume inspect "*_etcd_data) [[ -n "${ETCD_VOL:-}" ]]; exit ;;
   "volume inspect "*_pipeshub_data) [[ -n "${STORE_RECORD:-}" ]]; exit ;;
+  *" ps -a -q "*) [[ "${STORE_PS_FAILS:-0}" != 1 ]] || exit 1; [[ ";${STORE_STATES:-}" != *";${!#}="* ]] || echo "cid-${!#}-full"; [[ -z "${STORE_STATES:-}" ]] || exit 0 ;;
+  # BASE_STATES: "service=restarts running started-at" for the containers that existed before the run started anything.
+  "ps -aq --filter label=com.docker.compose.project=pxh-day2-test")
+    b=";${BASE_STATES:-}"; while [[ "$b" == *";"*"="* ]]; do b="${b#*;}"; echo "cid-${b%%=*}"; done; exit 0 ;;
+  "inspect cid-"*) s="${2#cid-}"; all=";${BASE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
+  "inspect "*" cid-"*) s="${!#}"; s="${s#cid-}"; s="${s%-full}"; all=";${STORE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
   "ps -aq "*service=pipeshub-ai*) [[ -z "${STORE_RECORD:-}" || -n "${NO_APP:-}" ]] || echo appid; exit 0 ;;
   "cp appid:"*/stores.record" "*)
     [[ "$2" == "appid:${STORE_DIR:-/data/pipeshub}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
@@ -58,6 +64,7 @@ case "$*" in
     under="${STORE_DIR:-/data/pipeshub}"; under="${under#/data/pipeshub}"
     [[ "$2" == *":/data${under}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
 esac
+[[ -z "${UP_ECHO:-}" || " $* " != *" up "* ]] || echo "UP-CALLED" >&2
 [[ -z "${FLAG_PROBE:-}" || " $* " != *" up "* ]] || echo "env FLAG_NO_PULL=${FLAG_NO_PULL-unset}" >>"${DOCKER_LOG:-/dev/null}"
 if [[ -n "${COPIES:-}" && " $* " == *" up "* ]]; then printf 'format=1\nkey-value=redis\n' >"$STORE_RECORD"; fi
 if [[ -n "${QVOL:-}" ]]; then
@@ -380,6 +387,95 @@ HEALTHY=0 PIPESHUB_ALLOW_UNHEALTHY=1 run_in "$work" --yes
 check_exact "PIPESHUB_ALLOW_UNHEALTHY=1: status 0" "$rc" 0
 HEALTHY=0 PIPESHUB_ALLOW_UNHEALTHY=1 PIPESHUB_REQUIRE_HEALTHY=1 run_in "$work" --yes
 check_exact "rollback's and the helper's demand wins" "$rc" 1
+
+echo "== A store that is not ready when the start fails =="
+# STORE_STATES: "service=status health restarts exit-code" for each store that has a container.
+work="$TMP_ROOT/slow-store"; new_install "$work"
+UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;redis=running healthy 0 0" run_in "$work" --yes
+check_exact "the run fails" "$rc" 1
+check "naming the slow store" "$out" "neo4j is not ready yet"
+check "saying nothing was deleted" "$out" "Nothing was deleted"
+check "and to run the same command again" "$out" "run the same command again"
+check "with the command that shows its progress" "$out" "logs -f neo4j"
+refute "a healthy store is not named" "$out" "redis is not ready"
+refute "and it is not called a crash" "$out" "keeps stopping"
+UP_FAILS=1 STORE_STATES="neo4j=running starting 0 0;mongodb=restarting starting 4 14" run_in "$work" --yes
+check "a store in a restart loop is named with its exit code" "$out" "mongodb keeps stopping (restarted 4 times, last exit code 14)"
+check "as a failure, not slowness" "$out" "not only slow"
+refute "and is not told to just wait" "$out" "mongodb is not ready yet"
+UP_FAILS=1 STORE_STATES="redis=running starting 2 0" run_in "$work" --yes
+check "one that is running again after restarts too" "$out" "redis keeps stopping (restarted 2 times)"
+UP_FAILS=1 STORE_STATES="postgres=exited unhealthy 0 137" run_in "$work" --yes
+check "an exited store too" "$out" "postgres keeps stopping (exit code 137)"
+UP_FAILS=1 STORE_STATES="redis=running healthy 3 0" run_in "$work" --yes
+refute "a store that restarted earlier and is healthy now is not named" "$out" "redis keeps stopping"
+UP_FAILS=1 run_in "$work" --yes
+check_exact "with no store containers the run still just fails" "$rc" 1
+refute "and names none" "$out" "is not ready yet"
+STORE_PS_FAILS=1 UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0" run_in "$work" --yes
+check_exact "Docker not answering for a store: still status 1" "$rc" 1
+check "and the run still says what to do" "$out" "Fix the error above and re-run install.sh."
+UP_FAILS=1 STORE_STATES="kafka-1=created none 0 0;etcd=paused healthy 0 0" run_in "$work" --yes
+check "a store that was never started is named" "$out" "kafka-1 was created but never started"
+check "a paused one too, whatever its last health was" "$out" "etcd is paused"
+check "with the command that resumes it" "$out" "unpause etcd"
+refute "neither is called slow" "$out" "is not ready yet"
+refute "nor a crash" "$out" "keeps stopping"
+: >"$DOCKER_LOG"
+UP_FAILS=1 run_in "$work" --yes
+check "before the start: how long a database may take" "$out" "up to 10 minutes"
+check "and how to follow it" "$out" "To follow it: docker compose -f $(printf '%q' "$(cd "$work" && pwd)/docker-compose.yml") -p pxh-day2-test --env-file"
+spaced="$TMP_ROOT/slow store"; new_install "$spaced"
+UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;mongodb=exited unhealthy 0 1" run_in "$spaced" --yes
+quoted="$(printf '%q' "$(cd "$spaced" && pwd)/.env")"
+check "a folder with a space: the progress command can be pasted" "$out" "--env-file ${quoted} logs -f neo4j"
+check "and the one for a failure" "$out" "--env-file ${quoted} logs mongodb"
+built="$TMP_ROOT/slow-build/deployment/docker-compose"; new_install "$built"
+: >"$TMP_ROOT/slow-build/Dockerfile"; cp "$COMPOSE_DIR/docker-compose.build.neo4j.yml" "$built/"
+UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0" run_in "$built" --build --yes
+check_exact "a source build that cannot start: status 1" "$rc" 1
+check "it was a build" "$(cat "$DOCKER_LOG")" " up -d --build"
+check "it names the slow store" "$out" "neo4j is not ready yet"
+check "and says how long one may take" "$out" "up to 10 minutes"
+# Containers from before the run keep a lifetime count of restarts.
+work="$TMP_ROOT/old-restarts"; new_install "$work"
+UP_FAILS=1 BASE_STATES="neo4j=3 true t1" STORE_STATES="neo4j=running unhealthy 3 0 t1" run_in "$work" --yes
+check "restarts from before this run are not a crash loop" "$out" "neo4j is not ready yet"
+refute "and are not reported" "$out" "keeps stopping"
+UP_FAILS=1 BASE_STATES="neo4j=3 true t1" STORE_STATES="neo4j=running starting 5 0 t2" run_in "$work" --yes
+check "only those since it started are" "$out" "neo4j keeps stopping (restarted 2 times)"
+UP_FAILS=1 BASE_STATES="neo4j=7 false t1" STORE_STATES="neo4j=running starting 2 0 t2" run_in "$work" --yes
+check "a container that was stopped counts from its start" "$out" "neo4j keeps stopping (restarted 2 times)"
+# The broker switch and MongoDB's fixes start containers too, and wait for stores.
+PIPESHUB_AGENT_HARNESS=on UP_ECHO=1 UP_FAILS=1 run_in "$work" --upgrade --yes
+check "a start before the main one happens here" "$out" "Starting the sandbox broker"
+refute "and the wait is announced before anything starts" "${out%%up to 10 minutes*}" "UP-CALLED"
+
+echo "== The report after a Redis log repair =="
+repaired_report() { # args: service cut backup -> what the report says, the store running and not ready
+  (
+    eval "$(for f in compose_shown restarts_this_run report_unready_stores; do
+      awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /}$/ && (/^}/ || index($0, start) == 1) { exit }' "$INSTALLER"; done)"
+    COMPOSE_FILES=(-f x.yml) COMPOSE_FILES_SHOWN="-f x.yml" PROJECT_NAME=p ENV_FILE=.env
+    _RESTART_BASELINE="" _REDIS_AOF_CUT="$2" _REDIS_AOF_BACKUP="$3" only="$1"
+    warn() { echo "$*"; }; error() { echo "$*"; }
+    docker() { case "$1" in compose) [[ "${!#}" != "$only" ]] || echo c1 ;; inspect) echo "running unhealthy 0 0 t1" ;; esac; }
+    report_unready_stores
+  )
+}
+out="$(repaired_report redis 1528 /b/redis.tar)"
+refute "after a cut, Redis is not said to be untouched" "$out" "Nothing was deleted"
+check "it says what was cut" "$out" "1528 bytes"
+check "and where the log as it was is" "$out" "/b/redis.tar"
+out="$(repaired_report neo4j 1528 /b/redis.tar)"
+check "another store's data is as it was" "$out" "Nothing was deleted: its data is where it was"
+check "and the cut is still said" "$out" "/b/redis.tar"
+out="$(repaired_report redis "" /b/redis.tar)"
+check "a repair that failed says where the copy is" "$out" "tried to repair"
+refute "and does not claim Redis is untouched" "$out" "Nothing was deleted"
+out="$(repaired_report redis "" "")"
+check "without a repair the assurance stands" "$out" "Nothing was deleted"
+refute "and no repair is spoken of" "$out" "append-only"
 
 echo "== .env is replaced whole, by rename =="
 work="$TMP_ROOT/atomic"; new_install "$work"
