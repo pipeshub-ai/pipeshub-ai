@@ -1214,10 +1214,12 @@ class GoogleDriveWorkspacePermissionsMixin:
         if not relist and any(now.values()) and asking is None:
             relist = not await self._sharing_is_read(drive_id)
         if not relist:
-            if not asking and self.data_entities_processor.full_sync_running(self.connector_id) is True and (
-                not await self._sharing_is_read(drive_id)
+            if (
+                not asking and self.data_entities_processor.full_sync_running(self.connector_id) is True
+                and await self._drive_has_synced_member(drive_id) and not await self._drive_sharing_readers(drive_id)
             ):
-                # No list replaces the grants people hold on its items: a full sync starts a round of asking them.
+                # No list replaces the grants people hold on its items: a full sync starts a round of asking them. With no
+                # synced member the full sync asks about those no listing shows (`_still_open_by_asking`).
                 asking, asked = True, {
                     DRIVE_ASKING_HOLDERS: True, DRIVE_ASKED_AFTER: "", DRIVE_SURE_OF: [], DRIVE_ROUND_FROM: "",
                     DRIVE_ROUND_TURNED: False, "keepOnFullSync": True,
@@ -1296,9 +1298,9 @@ class GoogleDriveWorkspacePermissionsMixin:
     async def _ask_who_still_opens(self, drive_id: str, state: dict) -> None:
         """A group the limits split is stored as grants of its people, which don't tell that they came from it. So each
         synced person with a grant of their own on an item of the drive is asked, but for those the changed groups still
-        hold. About HOLDER_QUESTIONS_A_RUN a run; the next run goes on from there, also after another change, until every
-        item was asked about since the latest one. One without an answer is asked again by later runs too
-        (`_recheck_parked_holders`). A rate limit ends the questions of the run; where a run meets one at the item the last
+        hold. One Google refuses keeps the grant while nobody asked opens the item. About HOLDER_QUESTIONS_A_RUN a run;
+        the next run goes on from there, also after another change, until every item was asked about since the latest
+        one. One without an answer is asked again by later runs too (`_recheck_parked_holders`). A rate limit ends the questions of the run; where a run meets one at the item the last
         one stopped at for it, that item is left to those later runs."""
         by_email = {u.email.lower(): u for u in self.synced_users if u.email}
         sure_of, asked = set(state.get(DRIVE_SURE_OF) or []), 0
@@ -1314,13 +1316,21 @@ class GoogleDriveWorkspacePermissionsMixin:
             limited = False
             for record in page:
                 holders = () if record.is_placeholder else (await self.data_entities_processor.get_roles_on_record(record.id))[0]
-                for email in holders:
-                    if email in sure_of or email not in by_email:
+                refused: list[str] = []
+                opens = False
+                for email in sorted(holders, key=lambda e: e in sure_of):
+                    # Those the groups still hold are asked only when a refusal needs somebody who opens the item.
+                    if email not in by_email or (email in sure_of and (opens or not refused)):
                         continue
                     asked += 1
                     try:
-                        if not await self._user_can_open(record, by_email[email], self._holder_sources, trashed_opens=True):
+                        answer = await self._file_state_for(record, by_email[email], self._holder_sources)
+                        if answer == "not_found":
                             await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
+                        elif answer == "refused":
+                            refused.append(email)
+                        else:
+                            opens = True
                     except Exception as e:
                         if limited := isinstance(e, HttpError) and (
                             e.resp.status == HttpStatusCode.TOO_MANY_REQUESTS.value
@@ -1329,6 +1339,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                             break
                         unanswered.add(f"{record.external_record_id}:")
                         self.logger.debug(f"Not known who can open item {record.external_record_id}: {_failure_summary(e)}")
+                # A refusal does not say the item is gone: it takes a grant once somebody opens the item, as in
+                # `_settle_stored_grants`. An item left without any grant would count as gone.
+                for email in refused if opens else ():
+                    await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
                 if limited and record.id == limited_at:
                     limited = False
                     unanswered.add(f"{record.external_record_id}:")

@@ -4044,6 +4044,39 @@ async def test_a_full_sync_asks_who_still_opens_the_items_of_a_drive_whose_shari
     assert not any(BOB in ws.records.perm_emails(item) for item in ("f1", "f2")), "without an answer, asked again"
 
 
+@pytest.mark.parametrize("change", ["a full sync", "the group changes"])
+@pytest.mark.parametrize("carol", ["is refused", "opens it"])
+async def test_a_refusal_takes_a_grant_only_once_somebody_opens_the_item(ws: Workspace, carol: str, change: str) -> None:
+    """Google refuses Bob. An item everybody asked is refused stays, with their grants, and is settled once they answer."""
+    for name in ("a", "b", "c", "d", "e"):
+        ws.world.add_item(name, f"{name}.txt", parent="root-alice", owner=ALICE)
+    await _nobody_synced_in_a_restricted_drive(ws)
+    shares = [reader(CAROL)] if carol == "opens it" else []
+    for item in ("f1", "f2"):
+        ws.world.files[item].perms[:] = shares
+    ws.http.fail("GET", "/drive/v3/files/f[12]", 403, "insufficientFilePermissions",
+                 when=lambda r: r.identity == BOB or carol == "is refused")
+    if change == "the group changes":
+        leave_group(ws, "team@example.com", BOB)
+        await ws.sync()
+    else:
+        await _runner_full_sync(ws, delete_sync_points=True)
+    for item in ("f1", "f2"):
+        assert CAROL in ws.records.perm_emails(item)
+        assert (BOB in ws.records.perm_emails(item)) == (carol == "is refused")
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+    assert {"f1", "f2"} <= set(ws.records.records), "a refusal does not say an item is gone"
+    assert not unlinked & {ws.records.records[item].id for item in ("f1", "f2")}
+
+    ws.http.clear_faults()
+    for item in ("f1", "f2"):
+        ws.world.files[item].perms[:] = [reader(CAROL)]
+    await _runner_full_sync(ws, delete_sync_points=True)
+    for item in ("f1", "f2"):
+        assert CAROL in ws.records.perm_emails(item) and BOB not in ws.records.perm_emails(item)
+
+
 async def test_a_drive_whose_marks_an_earlier_version_lost_is_asked_about_once(ws: Workspace) -> None:
     await _nobody_synced_in_a_restricted_drive(ws)
     stored = next(v for k, v in ws.sync_points.sync_points.items() if k.endswith("shared_drive_restrictions_sd-1"))
