@@ -249,6 +249,8 @@ describe('custom source push door', function () {
     logged.filter((record) => record.message === 'http.request.end');
   const servers: http.Server[] = [];
   const order: string[] = [];
+  /** The path each request had when the plug-ins' place in the shared guards saw it. */
+  const guarded: string[] = [];
 
   /** The application's middleware chain, with the routes the caller adds after it. */
   const application = async (
@@ -308,12 +310,14 @@ describe('custom source push door', function () {
     sinon.restore();
     logged = captureLogRecords();
     order.length = 0;
+    guarded.length = 0;
     resetPlugins();
     await loadPlugins([
       {
         name: 'door-test',
         register: (context) =>
           context.useHttpMiddleware(function pluginProbe(req, _res, next) {
+            guarded.push(req.path);
             order.push(`plugin parsed=${String(req.body !== undefined)}`);
             next();
           }),
@@ -332,6 +336,118 @@ describe('custom source push door', function () {
     sandbox.restore();
     sinon.restore();
     resetPlugins();
+  });
+
+  describe('the admin and credential routes of a source in the application', () => {
+    const SOURCE_PATH = '/api/v1/connectors/source-1';
+    const SETTINGS = `${SOURCE_PATH}/ingest-admin/settings`;
+    const person = (): string => token({ kind: 'session' });
+
+    it('counts an admin read towards the shared limit, and refuses the one over it', async () => {
+      const { origin } = await application({ maxRequestsPerMinute: 2 });
+      const read = () => send(origin, SETTINGS, { method: 'GET', token: person() });
+
+      expect((await read()).status).to.equal(200);
+      expect((await read()).status).to.equal(200);
+      expect((await read()).status).to.equal(429);
+      expect(standIn.seen.map((seen) => seen.url)).to.deep.equal([SETTINGS, SETTINGS]);
+    });
+
+    it('refuses an operator name in the query of an admin route, on a read and on a write', async () => {
+      const { origin } = await application();
+
+      for (const method of ['GET', 'PUT']) {
+        const answer = await send(origin, `${SETTINGS}?a.b=1`, { method, token: person(), body: '{}' });
+        expect(answer.status, method).to.equal(400);
+      }
+      expect(standIn.seen).to.have.length(0);
+    });
+
+    it('counts an admin route, and another connector route under the same prefix, once each', async () => {
+      const { app, origin } = await application({ maxRequestsPerMinute: 10 });
+      app.get(SOURCE_PATH, (_req, res) => {
+        res.json({});
+      });
+      const left = async (target: string): Promise<string> =>
+        String((await send(origin, target, { method: 'GET', token: person() })).headers['ratelimit-remaining']);
+
+      expect(await left(SOURCE_PATH)).to.equal('9');
+      expect(await left(SETTINGS)).to.equal('8');
+      expect(guarded).to.deep.equal([SOURCE_PATH, SETTINGS]);
+    });
+
+    it('refuses every admin route without a sign-in or with an app token, and passes a person on as they came', async () => {
+      const { origin } = await application();
+      const bearer = person();
+
+      for (const [method, sub] of ADMIN_ROUTES) {
+        const path = `${SOURCE_PATH}/ingest-admin${sub.replace(':clientId', 'ingest-1')}`;
+        const ask = async (held: string | null): Promise<number> =>
+          (await send(origin, path, { method: method.toUpperCase(), token: held, body: '{}' })).status;
+        standIn.seen.length = 0;
+        expect(await ask(null), `${method} ${sub}, no sign-in`).to.equal(401);
+        expect(await ask(token()), `${method} ${sub}, app token`).to.equal(403);
+        expect(standIn.seen, `${method} ${sub}`).to.have.length(0);
+        // Who is an admin of which source, in which organization, the connectors service decides.
+        await ask(bearer);
+        for (const seen of standIn.seen) {
+          expect([seen.method, seen.url, seen.headers.authorization]).to.deep.equal(
+            [method.toUpperCase(), path, `Bearer ${bearer}`],
+          );
+        }
+      }
+    });
+
+    it('leaves every other path under the connectors prefix to the routers after it', async () => {
+      const { app, origin } = await application();
+      const others = [
+        `${SOURCE_PATH}/ingest-admin`,
+        `${SOURCE_PATH}/ingest-admin/unknown`,
+        `${SOURCE_PATH}/toggle`,
+        '/api/v1/connectors/record/lookup',
+      ];
+      app.all(others, (req, res) => {
+        res.json({ path: req.path, parsed: req.body !== undefined });
+      });
+
+      for (const path of others) {
+        const answer = await send(origin, path, { token: person(), body: '{}' });
+        expect(answer.json, path).to.deep.equal({ path, parsed: true });
+      }
+      expect(standIn.seen).to.have.length(0);
+    });
+
+    it('shows the shared guards the whole path of every route of the three custom source routers', async () => {
+      const { app, origin } = await application();
+      // Mounted as configureRoutes mounts it.
+      app.use('/api/v1/connectors', (new Application() as any).createCustomSourceCredentials.call({
+        tokenManagerContainer: { get: () => fakeAuth },
+      }));
+      const layers = (router: any): Array<[string, string]> =>
+        router.stack.flatMap((layer: any) =>
+          layer.route
+            ? Object.keys(layer.route.methods).map((method) => [method, layer.route.path])
+            : [],
+        );
+      const concrete = (route: string): string =>
+        route.replace(':connectorId', 'source-1').replace(':clientId', 'ingest-1');
+      // The one internal route is refused to outside callers ahead of the shared guards.
+      const credentialRoutes = layers((app as any)._router.stack.at(-1).handle)
+        .filter(([, route]) => !route.startsWith('/internal/'));
+      const routes: Array<[string, string]> = [
+        ...INGEST_ROUTES.map(([method, sub]): [string, string] => [method, `${SOURCE_PATH}/ingest${sub}`]),
+        ...ADMIN_ROUTES.map(([method, sub]): [string, string] => [method, concrete(`${SOURCE_PATH}/ingest-admin${sub}`)]),
+        ...credentialRoutes.map(([method, route]): [string, string] => [method, concrete(`/api/v1/connectors${route}`)]),
+      ];
+      expect(credentialRoutes.length, 'the credential routes were read').to.be.at.least(3);
+
+      // With no token: the guards run first, and nothing reaches the connectors service.
+      for (const [method, path] of routes) {
+        guarded.length = 0;
+        await send(origin, path, { method: method.toUpperCase(), token: null, body: '{}' });
+        expect(guarded, `${method} ${path}`).to.deep.equal([path]);
+      }
+    });
   });
 
   describe('in the application', () => {

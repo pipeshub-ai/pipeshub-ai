@@ -23,6 +23,11 @@ import { relay } from './relay';
 
 const CONNECTOR_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const TIMEOUT_MS = 30_000;
+/**
+ * In each route's own path, and the router is mounted with none: the shared
+ * guards tell an API request by the whole path, which a mount would shorten.
+ */
+const PREFIX = '/api/v1/connectors';
 
 export const ADMIN_ROUTES = [
   ['get', '/settings'],
@@ -105,8 +110,8 @@ export function createAdminRouter(deps: AdminDeps): Router {
     req: AuthenticatedUserRequest,
     res: Response,
   ): Promise<void> => {
-    // The path after the mount point and its query, each part encoded as it came.
-    const path = req.url.replace(/\/(?=$|\?)/, '');
+    // What follows the prefix and the query, each part encoded as it came.
+    const path = req.url.slice(PREFIX.length).replace(/\/(?=$|\?)/, '');
     const clientGone = abortOnClientClose(res);
     let body: Buffer | undefined;
     let release: (() => void) | undefined;
@@ -124,7 +129,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
       }
       await relay(req, res, {
         method: req.method,
-        url: `${deps.connectorUrl()}/api/v1/connectors${path}`,
+        url: `${deps.connectorUrl()}${PREFIX}${path}`,
         body,
         clientGone,
         timeoutMs: TIMEOUT_MS,
@@ -152,7 +157,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
 
   for (const [method, sub] of ADMIN_ROUTES) {
     router[method](
-      `/:connectorId/ingest-admin${sub}`,
+      `${PREFIX}/:connectorId/ingest-admin${sub}`,
       ...(deps.guards ?? []),
       shaped,
       (req, res, next) => deps.authenticate(req, res, next),

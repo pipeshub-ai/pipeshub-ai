@@ -129,7 +129,6 @@ describe("the custom sources switch is asked for the caller's organization", () 
       }),
     );
     app.use(
-      '/api/v1/connectors',
       createAdminRouter({
         enabled: isCustomSourcesEnabled,
         authenticate: signIn,

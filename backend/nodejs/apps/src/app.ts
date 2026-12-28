@@ -1079,7 +1079,6 @@ export class Application {
 
     // The same for the admin routes of a custom source: their bodies pass on unparsed.
     this.app.use(
-      '/api/v1/connectors',
       createAdminRouter({
         guards,
         enabled: isCustomSourcesEnabled,
