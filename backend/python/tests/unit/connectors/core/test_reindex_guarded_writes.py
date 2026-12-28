@@ -61,6 +61,7 @@ ALLOWED: dict[str, str] = {
     "remove_user_grants_from_records": SYNC_ONLY,
     "remove_grants_from_records": SYNC_ONLY,
     "remove_principal_grant": GRANT,
+    "remove_open_access_from_record_group": GRANT,
     "remove_grants_on_records_owned_by": GRANT,
     "withdraw_team_app_edge": GRANT,
     "remove_user_access_to_connector": GRANT,

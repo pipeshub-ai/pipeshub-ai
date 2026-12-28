@@ -10187,6 +10187,28 @@ class DataSourceEntitiesProcessor:
                 CollectionNames.USER_APP_RELATION.value,
             )
 
+    @retry_on_deadlock()
+    async def remove_open_access_from_record_group(
+        self, connector_id: str, external_group_id: str, *, readers_too: bool = False,
+    ) -> None:
+        """Take the organization's own grant off one of the connector's record groups: the source says it is no longer
+        open to everyone, and not who may read it instead. With ``readers_too`` every other grant goes with it where none
+        of them is above read; otherwise they all stay. A failed read or write raises. Unlicensed
+        (``skips_permission_writes``), nothing goes."""
+        if await self.skips_permission_writes(connector_id):
+            return
+        groups, grants = CollectionNames.RECORD_GROUPS.value, CollectionNames.PERMISSION.value
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            group = await tx_store.get_record_group_by_external_id(connector_id, external_group_id)
+            if group is None:
+                return
+            if readers_too:
+                held = await tx_store.get_edges_to_node(f"{groups}/{group.id}", grants, raise_on_error=True)
+                if all(edge.get("role") == PermissionType.READ.value for edge in held or []):
+                    await self._write_permission_edges(tx_store, group.id, groups, [], replace=True)
+                    return
+            await tx_store.delete_edge(self.org_id, CollectionNames.ORGS.value, group.id, groups, grants)
+
     async def get_nodes_by_filters(
         self,
         collection: str,
