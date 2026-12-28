@@ -485,7 +485,7 @@ mkdir -p "$work/bin"
 printf '#!/usr/bin/env bash\nif [[ $# -eq 0 ]]; then head -c 10; exit 1; fi\nexec /bin/cat "$@"\n' >"$work/bin/cat"; chmod +x "$work/bin/cat"
 cat >"$work/fn.sh" <<'EOF'
 die() { echo "DIE $*"; exit 1; }
-for f in env_copy_left env_assignments write_env_file persist_env_var; do
+for f in env_copy_left env_assignments restrict_env_file write_env_file persist_env_var; do
   eval "$(awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$1")"
 done
 ENV_FILE="$2"; persist_env_var COMPOSE_PROJECT_NAME "$3"
@@ -1454,7 +1454,7 @@ fake="$TMP_ROOT/cut-awk"; mkdir -p "$fake"; printf '#!/bin/sh\necho "IMAGE_TAG=1
 for f in "$INSTALLER" "$ROOT_INSTALLER" "$COMPOSE_DIR/rollback.sh"; do
   work="$TMP_ROOT/pins-awk"; rm -rf "${work:?}"; mkdir -p "$work/tmp"
   printf '%s\n' IMAGE_TAG=1.0.0 PIPESHUB_APP_PINNED=new MONGO_PASSWORD=keepme >"$work/.env"
-  rc=0; (eval "$(sed -n '/^write_env_file()/,/^}/p;/^saved_line()/,/^}/p;/^put_pins_back()/,/^}/p' "$f")"
+  rc=0; (eval "$(sed -n '/^restrict_env_file()/,/^}/p;/^write_env_file()/,/^}/p;/^saved_line()/,/^}/p;/^put_pins_back()/,/^}/p' "$f")"
     # Its temporary copies where they can be counted: macOS mktemp, given no name, does not use TMPDIR.
     mktemp() { command mktemp "$work/tmp/copy.XXXXXX"; }
     PATH="$fake:$PATH" put_pins_back "$work/.env" PIPESHUB_APP_PINNED=old "") || rc=$?

@@ -95,8 +95,32 @@ die_locked() { # args: install-folder [message while the owner runs]
   die "${lock} was left behind by a run that no longer exists, and cannot be taken over (a run with sudo can leave it owned by root). If no upgrade, backup or restore is running, remove it and run this again: sudo rm -rf '${lock}'  Nothing was changed."
 }
 
-# Writes a file of secrets from stdin: beside it first, mode 600, then renamed over it, so a full disk or a stop leaves
-# the old content whole. A link stays a link: the file it points at is replaced. args: file
+# Leaves a file of secrets readable by its owner only; fails when that could not be done. Git Bash's chmod does not
+# change an NTFS ACL, so a file that inherits a shared folder's ACL stays readable by other users: there the ACL is
+# replaced instead. A cut-off swap is finished before the installer has set IS_WINDOWS: then uname tells. args: file
+restrict_env_file() {
+  local windows="${IS_WINDOWS:-}" win_path="$1"
+  if [[ -z "$windows" ]]; then
+    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=true ;; esac
+  fi
+  if [[ "$windows" != true ]]; then
+    chmod 600 "$1" 2>/dev/null
+    return
+  fi
+  command -v icacls >/dev/null 2>&1 || return 1
+  if command -v cygpath >/dev/null 2>&1; then win_path="$(cygpath -w "$1")" || return 1; fi
+  # MSYS would rewrite /reset, /inheritance:r and /grant:r as paths.
+  # /inheritance:r drops only inherited ACEs and /grant:r replaces only that
+  # user's grant, so /reset first clears explicit ACEs left for other accounts.
+  (
+    export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+    icacls "$win_path" /reset >/dev/null 2>&1 &&
+      icacls "$win_path" /inheritance:r /grant:r "${USERNAME:-$(whoami)}:F" >/dev/null 2>&1
+  )
+}
+
+# Writes a file of secrets from stdin: beside it first, limited to its owner while still empty (the rename brings the
+# new file's access with it), then renamed over it, so a full disk or a stop leaves the old content whole. A link stays a link: the file it points at is replaced. args: file
 write_env_file() {
   local dest="$1" link hops=0 tmp
   while [[ -L "$dest" ]]; do
@@ -109,7 +133,9 @@ write_env_file() {
   # The owner is kept when this runs as root on a user's file, before anything is in the new one.
   [[ ! -f "$dest" || "$(id -u)" != 0 ]] \
     || chown "$(stat -c '%u:%g' "$dest" 2>/dev/null || stat -f '%u:%g' "$dest")" "$tmp" 2>/dev/null || true
-  if chmod 600 "$tmp" && cat >"$tmp" && mv -f "$tmp" "$dest"; then
+  if ! restrict_env_file "$tmp"; then
+    echo "Could not limit access to ${tmp} to your account (on Windows, icacls must be on PATH)." >&2
+  elif cat >"$tmp" && mv -f "$tmp" "$dest"; then
     return 0
   fi
   rm -f "${tmp:?}"
