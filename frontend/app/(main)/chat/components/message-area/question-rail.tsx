@@ -3,6 +3,7 @@
 import React, { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { lastRowAbove, rowsWith } from './chat-rows';
 import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } from './chat-top-bar';
 
 /** The list opens this far above the first tick, so its first row is level with that tick. */
@@ -116,7 +117,7 @@ export function QuestionRail({
     let frame = 0;
     read.current = () => {
       frame = 0;
-      const nodes = Array.from(el.querySelectorAll<HTMLElement>('[data-landmark]'));
+      const nodes = rowsWith(el, 'data-landmark');
       setMarks((prev) => (sameMarks(prev, nodes) ? prev : nodes.map((node) => ({ el: node, label: node.dataset.landmark ?? '' }))));
       // The one being read is the last whose top has passed a line a third of the way down: reading happens in the
       // upper middle of a screen, and the very top flips to the next question while its heading is still being read.
@@ -124,11 +125,7 @@ export function QuestionRail({
       // At the bottom the newest is being read, however short: the last question cannot scroll up to the line when
       // nothing sits below it.
       const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= pinRef.current;
-      let at = 0;
-      nodes.forEach((node, i) => {
-        if (node.getBoundingClientRect().top <= line) at = i;
-      });
-      setActive(atBottom ? Math.max(0, nodes.length - 1) : at);
+      setActive(Math.max(0, atBottom ? nodes.length - 1 : lastRowAbove(nodes.length, (i) => nodes[i].getBoundingClientRect().top, line)));
     };
     const soon = () => {
       if (!frame) frame = requestAnimationFrame(() => read.current());

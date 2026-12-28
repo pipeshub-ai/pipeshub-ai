@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 
 import pytest
+from redis.asyncio import connection
 
 from app.services.rate_budget import (
     AccountBudget,
@@ -24,6 +26,8 @@ from app.services.rate_budget import (
     rate_priority,
     set_shared_budget,
 )
+from app.services.redis.config import RedisConnectionConfig
+from app.services.redis.standalone_provider import StandaloneRedisProvider
 from harness_core.effects.failures import retry_after_s, tool_error_code
 from tests.support.fake_redis_connection_provider import FakeRedisConnectionProvider
 
@@ -106,22 +110,30 @@ async def test_wp37_accounts_are_per_org_and_family_under_the_key_namespace() ->
     ]
 
 
-async def test_wp37_redis_down_fails_open_and_is_not_asked_on_every_call() -> None:
-    provider = FakeRedisConnectionProvider()
-    calls = 0
+async def test_wp37_redis_down_fails_open_at_once_and_is_not_asked_on_every_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real client of a port nothing listens on. How long a call waits is how often it dials, so the clock is not read."""
+    dialled: list[int] = []
+    connect = connection.Connection._connect
 
-    async def broken(body: str) -> str:
-        nonlocal calls
-        calls += 1
-        raise ConnectionError("redis is down")
+    async def counted(self: connection.Connection) -> object:
+        dialled.append(1)
+        return await connect(self)
 
-    provider.load_script = broken  # type: ignore[method-assign]
-    budget = _budget(provider)
+    monkeypatch.setattr(connection.Connection, "_connect", counted)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    provider = StandaloneRedisProvider(RedisConnectionConfig(host="127.0.0.1", port=port))
+    budget = RedisRateBudget(provider)
     account = RateAccount(ORG, "slack")
-    assert await budget.take(account, SLOW, RatePriority.SYNC) == 0
-    assert await budget.take(account, SLOW, RatePriority.SYNC) == 0
-    await budget.pause(account, 5)
-    assert calls == 1
+    try:
+        assert await budget.take(account, SLOW, RatePriority.SYNC) == 0
+        assert len(dialled) == 1, "a call must not wait out the client's retries"
+        assert await budget.take(account, SLOW, RatePriority.SYNC) == 0
+        await budget.pause(account, 5)
+        assert len(dialled) == 1, "and the calls after it must not dial at all"
+    finally:
+        await provider.close()
 
 
 def test_wp37_sync_and_toolset_names_meet_in_one_family() -> None:

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { useChatStore } from '../../store';
+import { useChatStore, useStreamedSlot } from '../../store';
 import { budgetRefusalKey } from '../../code-tasks';
 import type { ActivityView, ChatArtifact, MessagePart, PendingApproval, RunAnswerCitation, RunTimelineView, SSEEngineProgressEvent } from '../../types';
 import { jobDeliverables } from '@/lib/harness-jobs/job-files';
@@ -33,7 +33,7 @@ const NO_APPROVALS: PendingApproval[] = [];
 /** Every job the chat on screen holds in its `sub_agent` parts, saved and streaming, where a job's card gets its goal. */
 export function useChatJobRefs(): JobRef[] {
   const messages = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.messages : undefined));
-  const streaming = useChatStore((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.streamingParts ?? NO_PARTS) : NO_PARTS));
+  const streaming = useStreamedSlot((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.streamingParts ?? NO_PARTS) : NO_PARTS));
   return useMemo(() => {
     const parts: MessagePart[] = [...streaming];
     for (const message of messages ?? []) {

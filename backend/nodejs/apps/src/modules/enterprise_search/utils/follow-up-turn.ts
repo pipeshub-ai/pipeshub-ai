@@ -299,7 +299,12 @@ export const historyForSender = async <M extends IMessage>(
   deps: ConversationTurnDeps,
   turn: AppendedTurn,
   rows: M[],
-  opts: { replyTargetId?: string; identity?: unknown; known?: Readable } = {},
+  opts: {
+    replyTargetId?: string;
+    identity?: unknown;
+    known?: Readable;
+    onRequest?: (messageId: string) => boolean;
+  } = {},
 ): Promise<M[]> => {
   const senderId = String(turn.run.requestedBy ?? turn.conversation.userId);
   const orgId = String(turn.conversation.orgId);
@@ -341,6 +346,7 @@ export const historyForSender = async <M extends IMessage>(
       ...(opts.replyTargetId !== undefined && {
         replyTargetId: opts.replyTargetId,
       }),
+      ...(opts.onRequest !== undefined && { onRequest: opts.onRequest }),
       // A turn that holds the chat writes what it is kept to: a row kept to anyone else is no part of its history.
       ...(turn.run.lease !== undefined && {
         keptTo: turn.run.agentUsersOnly ?? [],

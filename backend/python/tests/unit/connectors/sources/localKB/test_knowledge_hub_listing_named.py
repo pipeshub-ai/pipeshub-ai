@@ -385,7 +385,7 @@ class TestANamedPage:
     async def test_filter_options_and_permissions_come_from_one_row_read(self) -> None:
         service = Service()
         with _with_listing(Listing(NamedSet(NODES))):
-            await _call(service, limit=2, include="availableFilters,permissions,counts")
+            await _call(service, limit=2, include="availableFilters,permissions,counts,exactTotal")
         assert len(service.calls) == 1 and service.calls[0]["limit"] == 1
         assert service.calls[0]["include"] == ["availableFilters", "permissions"] and service.calls[0]["cursor"] is None
 

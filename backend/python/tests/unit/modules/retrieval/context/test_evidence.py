@@ -101,6 +101,13 @@ def ranking_text_of(unit: dict, records: dict) -> str:
     return ranking_text(unit, records)
 
 
+@pytest.fixture(autouse=True)
+def _the_rerank_is_never_late(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rerank's clock stands still, so a stalled runner does not make a reranker that answers at once late. A test of
+    the time budget moves its own clock (``_FakeClock``), or hangs until the budget cancels the call."""
+    monkeypatch.setattr("app.modules.retrieval.context.evidence._now", lambda: 0.0)
+
+
 def _plan(**overrides: object) -> EvidencePlan:
     values: dict = {
         "query": "tides moon",

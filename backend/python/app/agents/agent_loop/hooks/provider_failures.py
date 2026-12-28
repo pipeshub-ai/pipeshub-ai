@@ -21,6 +21,7 @@ from app.services.notification.types import (
     NotificationType,
 )
 from app.utils import error_class
+from harness_core.models.transports.reply_end import ANSWER_CUT_OFF
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.responses import ModelResponse
@@ -47,8 +48,10 @@ _producer_lock = asyncio.Lock()
 
 def _is_provider_fault(exc: TransportError) -> bool:
     # Binding tools fails in this process, before the provider is asked anything; a content-filter refusal is the provider working,
-    # and a busy local model slot was never refused by it.
-    return exc.status_code not in _REQUEST_FAULTS and exc.code not in (TOOLS_UNSUPPORTED_CODE, "content_filter", "model_busy")
+    # a busy local model slot was never refused by it, and a reply that was cut off had been reached and answered.
+    return exc.status_code not in _REQUEST_FAULTS and exc.code not in (
+        TOOLS_UNSUPPORTED_CODE, "content_filter", "model_busy", ANSWER_CUT_OFF,
+    )
 
 
 def count_failure(org_id: str, provider: str, now: float | None = None) -> int:

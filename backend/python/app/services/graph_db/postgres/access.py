@@ -272,22 +272,64 @@ async def _info(tx: Tx, org: str, nodes: list[tuple[str, str]], known: dict[Node
     return out
 
 
+class LinkedHolders(set):
+    """The (collection, id) of the source accounts the viewer is linked to in one connector, and, once a check met a node of that connector (:meth:`Grants.see`), of the groups, roles
+    and teams they are members of: every one (``groups_read``), or, of an account in more than :data:`LINKED_WHOLE_MAX`, those that hold a grant on the nodes met. One access's
+    checks share it, so they are read once: an administrator can be linked in every connector, each account with thousands of groups, and a page is of one connector."""
+    groups_read = False
+
+
+# The groups, roles and teams (nodes of the graph) that the source accounts ``$3``-``$5`` (connector, collection, id) hold a USER permission on, for the accounts of the connectors of
+# the nodes ``$2`` (records and groups, by id) alone; none: a row of the account alone. Every one of an account in at most ``$6``. Of an account in more (``many``), those that hold a
+# grant on one of these nodes: no other can answer for them, a node is shared with a few, and 1,944 groups of an administrator's account read from a disk took 0.65 s of a page's 0.8 s.
+# Every read is a seek by key. An account is looked for in a group by the edge's own key, the one index with the order asked for (``ORDER BY b.ekey``): by the target's index, a
+# group's every member would be read.
+LINKED_GROUPS = """/* pipeshub:graph.access_linked_groups */ WITH n AS MATERIALIZED (SELECT k.coll, q.id, n.cid FROM unnest($2::text[]) q(id) CROSS JOIN (VALUES ('records'), ('recordGroups')) k(coll)
+        CROSS JOIN LATERAL (SELECT n.doc->>'connectorId' AS cid FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.coll AND n.id = q.id OFFSET 0) n),
+    a AS MATERIALIZED (SELECT a.*, (SELECT count(*) FROM (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = a.coll AND b.from_id = a.id
+        AND b.to_coll IN ('groups', 'roles', 'teams') LIMIT $6 + 1) b) > $6 AS many FROM unnest($3::text[], $4::text[], $5::text[]) a(cid, coll, id) WHERE a.cid IN (SELECT n.cid FROM n))
+    SELECT a.cid, a.many, g.coll AS to_coll, g.id AS to_id FROM a LEFT JOIN LATERAL (
+        SELECT b.to_coll AS coll, b.to_id AS id FROM graph.edges b WHERE NOT a.many AND b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = a.coll AND b.from_id = a.id
+          AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
+        UNION ALL SELECT h.coll, h.id FROM (SELECT DISTINCT e.from_coll AS coll, e.from_id AS id FROM n CROSS JOIN LATERAL (SELECT e.from_coll, e.from_id FROM graph.edges e
+            WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = n.coll AND e.to_id = n.id AND e.from_coll IN ('groups', 'roles', 'teams') OFFSET 0) e WHERE a.many AND n.cid = a.cid) h
+          CROSS JOIN LATERAL (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = a.coll AND b.from_id = a.id AND b.to_coll = h.coll
+            AND b.to_id = h.id AND b.doc->>'type' = 'USER' ORDER BY b.ekey LIMIT 1) b) g
+      ON EXISTS (SELECT 1 FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = g.coll AND x.id = g.id OFFSET 0)"""
+LINKED_WHOLE_MAX = 100
+
+
 class Grants(set):
     """The ids of the records and groups granted to the viewer, as the check tests them. Built from ``by_connector`` it holds every grant. Built from a gate alone
-    (``linked`` in the access, no ``by_connector``: per connector, the (collection, id) of each source account and of its groups) it starts empty and :meth:`see`
+    (``linked`` in the access, no ``by_connector``: per connector, :class:`LinkedHolders`) it starts empty and :meth:`see`
     reads the permission edges of the nodes the check meets, so a check costs the nodes it decides, not every grant the viewer holds. It then answers only for
     nodes it has seen; every membership test of the check follows a :meth:`see` of that node."""
 
-    def __init__(self, ids: Iterable[str] = (), *, grantees: list[str] | None = None, gated: list[str] = (), linked: dict[str, list[Node]] | None = None) -> None:
+    def __init__(self, ids: Iterable[str] = (), *, grantees: list[str] | None = None, gated: list[str] = (), linked: dict[str, LinkedHolders] | None = None) -> None:
         super().__init__(ids)
         self.probing = grantees is not None
         self._grantees, self._gated = set(grantees or ()), set(gated)
-        self._linked = {c: set(hs) for c, hs in (linked or {}).items()}
+        self._linked = linked or {}
         self._seen: set[str] = set()
 
     def holders(self) -> list[str]:
         """The principals whose permission edges :meth:`see` reads."""
         return sorted({*self._grantees, *(h for hs in self._linked.values() for _, h in hs)})
+
+    async def _read_groups(self, tx: Tx, org: str, ids: list[str]) -> None:
+        """Read the groups of the source accounts linked in the connectors of these nodes, where no check of this access has read every one: they hold nothing on a node of another
+        connector."""
+        left = [(c, coll, i) for c, hs in self._linked.items() if not hs.groups_read for coll, i in hs if coll in SOURCE_ACCOUNT_COLLS]      # not the groups read for other nodes
+        found: dict[str, set[Node]] = {}
+        some: set[str] = set()          # the connectors of which only the groups these nodes are shared with were read
+        for k in range(0, len(ids) if left else 0, _CHUNK):
+            async with seeks(tx):
+                for r in await tx.fetch(LINKED_GROUPS, org, ids[k:k + _CHUNK], *(list(x) for x in zip(*left, strict=True)), LINKED_WHOLE_MAX):
+                    found.setdefault(r["cid"], set()).update([(r["to_coll"], r["to_id"])] if r["to_id"] is not None else ())
+                    some.update([r["cid"]] if r["many"] else ())
+        for c, groups in found.items():
+            self._linked[c] |= groups
+            self._linked[c].groups_read = c not in some
 
     async def see(self, tx: Tx, org: str, ids: Iterable[str]) -> None:
         """Read whether these nodes are granted (``granted_targets``'s rules per node: a live record or group of a gated connector, an organisation's edge only when its
@@ -296,6 +338,7 @@ class Grants(set):
             return
         new = [i for i in dict.fromkeys(ids) if i not in self._seen]
         self._seen.update(new)
+        await self._read_groups(tx, org, new)
         holders = self.holders()
         if not new or not holders:
             return
@@ -904,6 +947,8 @@ async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str
         tx.access_prefetch = await _prefetch(tx, org, [(p[0], p[1]) for p in pending], granted.holders() if granted.probing else None)
         tx.access_known = {} if getattr(tx, "snapshot", False) else None
         try:
+            if tx.access_prefetch is not None:      # every node the walks can meet, at once
+                await granted.see(tx, org, [i for _, i in tx.access_prefetch.info])
             return await _decide_pending(tx, org, pending, apps, granted, ok, targets, access)
         finally:
             tx.access_prefetch = tx.access_known = None

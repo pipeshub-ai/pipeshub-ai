@@ -1642,6 +1642,7 @@ describe('license check: features, install and the permission sync answer', () =
           used: 0,
           refusing: false,
         });
+        expect(JSON.parse(text).people).to.equal(0);
       });
     });
 

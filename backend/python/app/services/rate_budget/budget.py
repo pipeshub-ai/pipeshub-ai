@@ -8,7 +8,9 @@ last quarter, a background agent the last half) and a floor each lower class is 
 the whole account, so a single 429 is not followed by one 429 per caller.
 
 Redis being unreachable fails open: each side's own limiter (``ResiliencePolicy``, Slack's tier limiter) still
-paces it, as before the budget existed, and the budget is skipped for a while rather than retried on every call.
+paces it, as before the budget existed, and the budget is skipped for a while rather than retried on every call. The
+call that finds Redis down does not wait on it either: the budget has its own client, without the standard one's
+retries (about 7 s) and with 1 s limits (``services/redis/advisory.py``).
 """
 
 from __future__ import annotations
@@ -32,7 +34,9 @@ from app.services.rate_budget.families import (
     RatePriority,
     limits_for,
 )
+from app.services.redis.advisory import ADVISORY_OPTIONS
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.loop_local import LoopLocal
 from harness_core.effects.failures import ToolFailure, retry_after_s, tool_error_code
 
 if TYPE_CHECKING:
@@ -171,6 +175,7 @@ class IRateBudget(ABC):
 class RedisRateBudget(IRateBudget):
     def __init__(self, provider: IRedisConnectionProvider | None = None) -> None:
         self._provider = provider
+        self._clients = LoopLocal(lambda: self._redis().create_client(ADVISORY_OPTIONS))
         self._shas: dict[str, str] = {}
         self._skip_until = 0.0
 
@@ -185,15 +190,14 @@ class RedisRateBudget(IRateBudget):
         return f"{prefix}{KEY_PREFIX}:{account.org_id}:{account.family}"
 
     async def _eval(self, body: str, key: str, *args: object) -> int:
-        provider = self._redis()
+        client = self._clients.get()
         sha = self._shas.get(body)
         if sha is None:
-            sha = self._shas[body] = await provider.load_script(body)
-        client = provider.get_client()
+            sha = self._shas[body] = await client.script_load(body)
         try:
             result = await client.evalsha(sha, 1, key, *args)
         except NoScriptError:
-            sha = self._shas[body] = await provider.load_script(body)
+            sha = self._shas[body] = await client.script_load(body)
             result = await client.evalsha(sha, 1, key, *args)
         return int(result)
 

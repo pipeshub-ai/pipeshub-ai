@@ -319,6 +319,7 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
             keyEnd: keyEnd !== undefined,
             keyEndEnded: keyEnd?.keyEnded ?? false,
             keyName: keyEnd ? keyEndKeyName(keyEnd.keyType) : '',
+            keyBought: keyEnd?.keyType === 'pro',
             link: `${frontendUrl}/workspace/license/`,
           },
         },
@@ -424,6 +425,8 @@ export const licenceSignInGate = (
 export type LicenseStatusWithSeats = LicenseStatusView & {
   /** Null when nothing limits seats: no license in force, or `unlimited` seats. */
   seatLimit: SeatLimit | null;
+  /** People who need a seat here, so the buy form can say how many; null when they could not be counted and nothing limits seats. */
+  people: number | null;
   /** What support needs to move a subscription here; null until this install first talks to the billing service. */
   installId: string | null;
 };
@@ -437,6 +440,7 @@ const statusWithSeats = async (
     {
       ...(await licenseStatus(licenseStore)),
       seatLimit,
+      people: seatLimit?.used ?? (await countInstallPeople().catch(() => null)),
       installId: await installId(licenseStore),
     },
     await licenseClockLead(licenseStore),
