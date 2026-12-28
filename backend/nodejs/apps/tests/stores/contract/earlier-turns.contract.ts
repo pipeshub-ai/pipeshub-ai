@@ -53,6 +53,7 @@ import { FakeAIBackend, FakeSSEResponse, streamCalled, type RecordedCall } from 
 import { behind, behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { chatsShowingWords } from '../../../src/modules/enterprise_search/utils/shown-matches';
+import { filesReadableThroughChats } from '../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files';
 import { FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 import { inOrg } from '../pg-store-harness';
 
@@ -1247,6 +1248,42 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect(await viewsShowing(org, ann, copy)).to.deep.equal([]);
           expect(await viewsShowing(org, ann, await copied(org, ann, copy)), 'a copy of it').to.deep.equal([]);
         });
+
+    describe('a file made in a chat that is shared', () => {
+      const LINES = 'Slack thread context:\nBob: threadonly\n\nCurrent slack message/query: And now?';
+      const chatOf = async (org: string, ann: string, readers: string[], agentKey: string | undefined, asked: Partial<NewMessage>): Promise<string> =>
+        inOrg(
+          org,
+          async () => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(agentKey ? ofAgent : { sessionType: 'chat' }) } as never,
+              { ...question('asked'), ...asked },
+            );
+            await repo.appendMessages(_id, org, [plainTurn('made', known)[1]!]);
+            await repo.setSharing(agentKey ? { kind: 'agent', agentKey } : { kind: 'chat' }, _id, { isShared: true, sharedWith: readers.map((userId) => ({ userId, accessLevel: 'read' as const })), orgId: org });
+            return _id;
+          },
+          ann,
+        );
+      const opens = (org: string, readerId: string, ownerId: string, conversationId: string): Promise<{ readable: string[]; undecided: string[] }> =>
+        inOrg(org, () => filesReadableThroughChats(realGuards(), org, { readerId, teamIds: [], files: [{ recordId: 'made-file', ownerId, conversationId }] }), readerId);
+
+      for (const agentKey of [undefined, AGENT]) {
+        const where = agentKey ? "an agent's chat" : 'a plain chat';
+        for (const [form, asked] of [['stored with what its thread said', { content: LINES }], ['marked as asked in a thread', { content: 'And now?', carriedThread: true }]] as const)
+          it(`${where} with a question ${form}: the chat opens it to nobody else`, async () => {
+            const [org, ann, bob, cem] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+            const chatId = await chatOf(org, ann, [bob, cem], agentKey, asked);
+            for (const reader of [bob, cem]) expect(await opens(org, reader, ann, chatId)).to.deep.equal({ readable: [], undecided: [] });
+          });
+        it(`${where} with nothing of a thread: the chat opens it to those it is shared with`, async () => {
+          const [org, ann, bob, eve] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+          const chatId = await chatOf(org, ann, [bob], agentKey, {});
+          expect((await opens(org, bob, ann, chatId)).readable).to.deep.equal(['made-file']);
+          expect((await opens(org, eve, ann, chatId)).readable).to.deep.equal([]);
+        });
+      }
+    });
 
     describe('a chat shared with someone, its question kept as typed and asked in a thread, then a next one in the web app', () => {
       /** A next question that quotes the thread's answer. */
