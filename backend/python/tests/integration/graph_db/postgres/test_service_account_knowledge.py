@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from tests.integration.graph_db.test_service_account_knowledge_real_backends import (
+    check_a_record_outside_the_agents_sources_is_not_named_as_being_indexed,
     check_an_unbound_agent_searches_no_custom_source,
     check_service_account_knowledge,
 )
@@ -20,3 +21,7 @@ async def test_a_service_account_agent_keeps_only_what_is_shared_with_the_org(pg
 
 async def test_an_unbound_agent_searches_no_custom_source(pg_service_provider) -> None:
     await check_an_unbound_agent_searches_no_custom_source(pg_service_provider)
+
+
+async def test_a_record_outside_the_agents_sources_is_not_named_as_being_indexed(pg_service_provider) -> None:
+    await check_a_record_outside_the_agents_sources_is_not_named_as_being_indexed(pg_service_provider)

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.agents.actions.knowledge_graph.ops.index_pending import pending_records
 from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
 from app.api.routes.agent import (
     InvalidRequestError,
@@ -264,6 +265,26 @@ async def check_an_unbound_agent_searches_no_custom_source(graph: IGraphDBProvid
         assert await reached("bob", [src, built_in], bound=True) == ({"shared", "plain"}, {"shared", "plain"})
 
 
+async def check_a_record_outside_the_agents_sources_is_not_named_as_being_indexed(graph: IGraphDBProvider) -> None:
+    """A turn may pick a record by id. One outside the agent's sources reads as an id that names nothing."""
+    async with _custom_source_world(graph) as w:
+        s = w.source
+        mine, plain = s.id("item", "mine"), next(i for i, name in w.names.items() if name == "plain")
+        for node in (mine, plain):
+            await graph.batch_update_nodes(
+                [{"_key": node, "id": node, "indexingStatus": "QUEUED", "virtualRecordId": None}],
+                CollectionNames.RECORDS.value,
+            )
+        state = {
+            "filters": await w.turn("ann", [w.built_in], bound=False), "graph_provider": graph,
+            "user_id": s.people["cat"][1], "knowledge_user_id": s.people["ann"][1],
+        }
+
+        assert await pending_records(state, [mine]) == []
+        assert await pending_records(state, [f"no-such-{s.conn}"]) == []
+        assert [r["recordId"] for r in await pending_records(state, [mine, plain])] == [plain]
+
+
 @pytest.fixture(params=["neo4j", "arango"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[IGraphDBProvider]:
     try:
@@ -281,3 +302,7 @@ async def test_a_service_account_agent_keeps_only_what_is_shared_with_the_org(gr
 
 async def test_an_unbound_agent_searches_no_custom_source(graph: IGraphDBProvider) -> None:
     await check_an_unbound_agent_searches_no_custom_source(graph)
+
+
+async def test_a_record_outside_the_agents_sources_is_not_named_as_being_indexed(graph: IGraphDBProvider) -> None:
+    await check_a_record_outside_the_agents_sources_is_not_named_as_being_indexed(graph)
