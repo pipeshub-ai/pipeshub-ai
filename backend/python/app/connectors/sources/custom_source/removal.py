@@ -26,6 +26,11 @@ from app.connectors.services.connector_intents import (
     names_another_org,
     owner_of,
 )
+from app.connectors.services.storage_release import (
+    ASKED,
+    DELETE_BEGUN,
+    read_pending_storage_release,
+)
 from app.connectors.sources.custom_source import watch
 from app.connectors.sources.custom_source.model import is_custom_source
 from app.connectors.sources.custom_source.upload_storage import StorageElsewhere
@@ -255,6 +260,13 @@ async def remove_org_sources(
     return True
 
 
+async def _delete_goes_on(config_service: ConfigurationService, org_id: str, connector_id: str) -> bool:
+    """Whether a confirmed delete is still under way, whatever the source's status says: a sync that was starting can write
+    its own over the mark, and the delete goes on. Raises when the store cannot answer."""
+    release = await read_pending_storage_release(config_service, org_id, connector_id)
+    return release is not None and release.get("state") in (ASKED, DELETE_BEGUN)
+
+
 class SourceRemovalTask:
     name = "customSourceRemoval"
     interval_seconds = 60.0
@@ -282,7 +294,11 @@ class SourceRemovalTask:
             org_id, connector_id = str(owner_of(intent)), str(intent["connectorId"])
             try:
                 tries = int(intent.get("attempts") or 0)
+                # Read before the source: a delete that ends between the two must not pass for one that was put back.
+                goes_on = await _delete_goes_on(config_service, org_id, connector_id)
                 outcome = await removal.settle(org_id, connector_id, until, last_try=tries >= ELSEWHERE_TRIES - 1)
+                if outcome == "kept" and goes_on:
+                    outcome = "deleting"
             except Exception:
                 counts.failed += 1
                 ctx.logger.warning(

@@ -1916,21 +1916,26 @@ class GraphTransactionStore(TransactionStore):
         Delegates to graph_provider for implementation. Skipped when the connector is gone or
         being deleted: a sync that outlives the delete must not write the app back.
         """
-        if users:
-            connector_id = users[0].connector_id
-            app = await self.graph_provider.get_document(
-                connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
-            )
-            if app is None or is_app_deleting(app):
-                self.logger.warning(f"app users skipped: connector gone | connector={connector_id}")
-                return None
+        if users and await self._connector_gone(users[0].connector_id):
+            self.logger.warning(f"app users skipped: connector gone | connector={users[0].connector_id}")
+            return None
         return await self.graph_provider.batch_upsert_app_users(users, transaction=self.txn, org_id=org_id)
+
+    async def _connector_gone(self, connector_id: str) -> bool:
+        app = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
+        )
+        return app is None or is_app_deleting(app)
 
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
         """
         Ensure the org's "All" team has an edge to the app in userAppRelation.
-        Idempotent. Used by TEAM-scope connectors.
+        Idempotent. Used by TEAM-scope connectors. Skipped, as the app users are, when the connector is
+        gone or being deleted: Neo4j and PostgreSQL would write the app back.
         """
+        if await self._connector_gone(connector_id):
+            self.logger.warning(f"team link skipped: connector gone | connector={connector_id}")
+            return None
         return await self.graph_provider.ensure_team_app_edge(connector_id, org_id, transaction=self.txn)
 
     async def upsert_authenticated_as(

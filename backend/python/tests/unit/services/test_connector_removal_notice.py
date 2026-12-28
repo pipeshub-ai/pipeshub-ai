@@ -10,7 +10,7 @@ from app.connectors.services.removal_notice import removal_audience, tell_of_rem
 INSTANCE = {"createdBy": "owner", "name": "Drive", "type": "Drive"}
 
 
-async def _audience(actor_id: str) -> list[str]:
+async def _audience(actor_id: str | None) -> list[str]:
     return await removal_audience(MagicMock(), INSTANCE, "c1", actor_id=actor_id)
 
 
@@ -27,6 +27,7 @@ async def test_owner_and_shared_users_are_told_except_the_deleter(monkeypatch: p
     monkeypatch.delenv("NOTIFICATION_EVENTS_DISABLED")
     assert await _audience("admin") == ["owner", "reader"]
     assert await _audience("owner") == ["reader"]
+    assert await _audience(None) == ["owner", "reader"]  # nobody knows who asked
 
     lookup.side_effect = RuntimeError("down")
     assert await _audience("admin") == ["owner"]

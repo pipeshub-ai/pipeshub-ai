@@ -130,7 +130,7 @@ async def test_the_janitor_says_which_try_is_the_last(monkeypatch, tries: int, l
     monkeypatch.setattr(removal, "owner_of", lambda i: i["orgId"])
     source = MagicMock(settle=AsyncMock(return_value="done"))
 
-    await removal.SourceRemovalTask(source).run_batch(MagicMock(now_ms=1, dry_run=False))
+    await removal.SourceRemovalTask(source).run_batch(MagicMock(now_ms=1, dry_run=False, raw_config_service=InMemoryConfigService()))
 
     assert source.settle.await_args.kwargs == {"last_try": last}
 
