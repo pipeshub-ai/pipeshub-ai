@@ -30,6 +30,7 @@ from app.connectors.sources.custom_source.router import install_ingest_routes
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from tests.support.config_service import FakeConfigurationService
+from tests.support.edition_defaults import unauthenticated_routes_of_this_build
 
 JWT_SECRET = "ingest-scope-jwt-secret-0123456789abcdef"
 SCOPED_SECRET = "ingest-scope-scoped-secret-0123456789ab"
@@ -184,6 +185,12 @@ def test_a_push_token_opens_no_route_of_the_service(module: str, monkeypatch: py
     }
     routes = _routes(service)
     assert routes, f"no routes found on {module}"
+    # What this build answers without a sign-in besides PUBLIC: a push token must make no difference there.
+    unauthenticated = unauthenticated_routes_of_this_build().get(module, frozenset())
+    assert unauthenticated <= {f"{method} {path}" for method, path in routes}, "listed as open but not mounted"
+    for method, path in (key.split(" ", 1) for key in sorted(unauthenticated)):
+        for token in (None, push_token(), push_token(*EVERY_OTHER_SCOPE)):
+            assert _status(client, method, path, token) == 200, f"{method} {path}"
 
     open_routes = []
     for scopes in ([], EVERY_OTHER_SCOPE):
@@ -191,7 +198,7 @@ def test_a_push_token_opens_no_route_of_the_service(module: str, monkeypatch: py
         for method, path in routes:
             key = f"{method} {path}"
             # Not called: with no sign-in there is no token to read, and several reach for live stores.
-            if key in public or key in marked:
+            if key in public or key in marked or key in unauthenticated:
                 continue
             status = _status(client, method, path, token)
             if status != 401 and not str(status).startswith("closed"):
