@@ -1668,7 +1668,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 if removal_due and not await self._remove_unlisted_items(user_id, listed):
                     if may_hold:
                         await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
-                        raise DrivePageIncompleteError("Graph could not say just now whether some items it did not list are gone")
+                        raise DrivePageIncompleteError("some items the drive no longer lists could not be settled just now")
                     self._pass_over_change()
                 await self.drive_delta_sync_point.update_sync_point(
                     cursor.key,
@@ -1686,16 +1686,17 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
     async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> bool:
         """Remove the drive's records a listing of the whole drive left out and Graph answers 404 for.
-        False when Graph could not answer for one of them just now: no later delta reports that deletion."""
+        False when one of them is still to be settled (Graph could not answer for it just now, or it could not be removed):
+        no later delta reports that deletion. A store that does not answer raises."""
         drive_id = await self._user_drive_id(user_id)
         if drive_id is None:
             # The new link is not saved, so the next run looks for them.
             raise DrivePageIncompleteError("what the drive no longer has could not be looked for: its id is not known")
 
-        all_answered = True
+        settled = True
 
         async def probe(item_id: str) -> Unlisted:
-            nonlocal all_answered
+            nonlocal settled
             try:
                 async with self.msgraph_client.rate_limiter:
                     await self.msgraph_client.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
@@ -1704,13 +1705,21 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 if status == HTTPStatus.NOT_FOUND:
                     return Unlisted.GONE
                 if status is None or status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
-                    all_answered = False
+                    settled = False
             return Unlisted.KEPT
 
+        def not_removed(record: Record, error: Exception) -> None:
+            nonlocal settled
+            if classify_error(error) == "unavailable":
+                raise error
+            settled = False
+            log_skipped_part(self.logger, error, f"❌ Item {record.external_record_id} could not be removed")
+            self._keep_stored_record(record.id)
+
         await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
-            drive_id, listed, probe
+            drive_id, listed, probe, on_failure=not_removed
         )
-        return all_answered
+        return settled
 
     async def _user_drive_id(self, user_id: str) -> str | None:
         """The id of a user's OneDrive, which keys what is stored about its permissions."""

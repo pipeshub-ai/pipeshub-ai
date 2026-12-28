@@ -1172,6 +1172,40 @@ class TestDriveDeltaSync:
         assert "f2" in db.records and drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
         assert unread_parts() == 1, "the run that gives up on it says so"
 
+    async def test_a_gone_file_that_cannot_be_removed_holds_neither_the_others_nor_the_drive(
+        self, cloud, tenant, db, checkpoints, monkeypatch
+    ) -> None:
+        _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        _feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D2"))
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f3", graph_error(404, "itemNotFound"))
+        stuck, remove = db.records["f2"].id, connector.data_entities_processor.on_record_deleted
+
+        async def refuse(record_id: str, **kw: Any) -> Any:  # noqa: ANN401
+            if record_id == stuck:
+                raise ValueError("not this one")
+            return await remove(record_id=record_id, **kw)
+
+        monkeypatch.setattr(connector.data_entities_processor, "on_record_deleted", refuse)
+        for _ in range(4):
+            await connector.run_sync()
+            assert sorted(db.records) == ["f1", "f2"]
+            assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    async def test_a_store_that_is_down_while_gone_files_are_removed_holds_the_drive(
+        self, cloud, tenant, db, checkpoints, monkeypatch
+    ) -> None:
+        _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        with monkeypatch.context() as down:
+            down.setattr(connector.data_entities_processor, "on_record_deleted",
+                         AsyncMock(side_effect=ConnectionRefusedError("down")))
+            for _ in range(6):
+                await connector.run_sync()
+            assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        await connector.run_sync()
+        assert sorted(db.records) == ["f1", "f3", "f4"]
+
     @pytest.mark.parametrize("answer", ["still there", "no answer"])
     async def test_a_fresh_start_keeps_an_unlisted_file_graph_does_not_say_is_gone(self, cloud, tenant, db, checkpoints, answer) -> None:
         _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
