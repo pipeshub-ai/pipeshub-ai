@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,6 +32,7 @@ from app.agents.agent_loop.skills.provenance import (
     SHOWN_SKILL_LABELS_STATE,
     UNKNOWN_LABEL,
     RequestSkillProvenance,
+    RunSkillProvenance,
     content_label,
     is_source_free,
 )
@@ -38,6 +40,7 @@ from app.agents.agent_loop.skills.semantic_index import SemanticSkillIndex
 from app.harness.labels import MAX_LABEL_SOURCES
 from app.harness.supply_chain.skills import with_imported_source
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
+from app.modules.agents.qna.chat_state import DEFAULT_AGENT_SYSTEM_PROMPT
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
 ORG, NAME = "org-1", "refund-help"
@@ -458,3 +461,25 @@ async def test_a_file_never_comes_without_the_sources_of_its_version(read: str) 
     manager = RequestSkillManager(_Edited(store, graph), state, HELD)
     given = await manager.load_resource(NAME, "a.md") if read == "one" else (await manager.get_resources(NAME))["a.md"]
     assert given == "before" or answer_sources_read(state)["recordIds"] == ["rec-2"]
+
+
+@pytest.mark.parametrize(("given", "whole"), [
+    ({}, True), ({"instructions": "  ", "project_instructions": None}, True),
+    ({"system_prompt": DEFAULT_AGENT_SYSTEM_PROMPT}, True), ({"system_prompt": "You are a helpful assistant."}, True),
+    ({"system_prompt": "You have access to tools.", "is_placeholder_agent": True}, True),
+    ({"custom_instructions": "Answer in short."}, True),
+    ({"project_instructions": "Refunds take 30 days."}, False), ({"instructions": "Refunds take 30 days."}, False),
+    ({"system_prompt": "You sell our products."}, False),
+])
+@pytest.mark.parametrize("durable", [False, True])
+def test_words_a_project_or_an_agent_put_in_the_prompt_are_not_known(given: dict[str, Any], whole: bool, durable: bool) -> None:
+    state = {**_state("rec-1"), **given}
+    if durable:
+        provenance = RunSkillProvenance("run-1", "conv-1", state)
+        provenance.bind(SimpleNamespace(context_label=lambda _run: {
+            "complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}], "unnamedReads": False}))  # type: ignore[arg-type]
+        label = provenance().label
+    else:
+        label = RequestSkillProvenance(state)().label
+    assert label is not None
+    assert ([s["recordId"] for s in label["sources"]], label["complete"]) == (["rec-1"], whole)

@@ -170,3 +170,9 @@ async def test_a_run_that_only_had_a_persons_skills_saves_one_that_adds_nothing(
     _ = await _run(_second(SAVE))
     read = await _run(_second(LOAD))
     assert (read["recordIds"], read["complete"]) == ([], True)
+
+
+async def test_a_run_given_a_projects_instructions_saves_a_skill_whose_sources_are_not_known(skills: FakeGraphProvider) -> None:
+    _ = await _run(SAVE, projectInstructions="Refunds take 30 days.")
+    read = await _run(LOAD)
+    assert (read["recordIds"], read["complete"]) == ([], False)

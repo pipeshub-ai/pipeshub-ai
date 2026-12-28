@@ -84,6 +84,19 @@ def _statement(labels: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return {UNNAMED_READS_KEY: False} if all(answer is False for answer in said) else {}
 
 
+def _shown_labels(state: Mapping[str, Any]) -> list[dict[str, Any] | None]:
+    """The labels of what the request's prompt and skill tools showed beside its reads. A request that doesn't say what
+    it was shown is not known; nor is where the words came from that a project or a saved agent put in its prompt."""
+    from app.modules.agents.qna.chat_state import is_custom_agent_system_prompt
+
+    shown = list(state.get(SHOWN_SKILL_LABELS_STATE, [UNKNOWN_LABEL]))
+    # The assistant's own configuration is fixed text, and so are the organization's `custom_instructions`.
+    own_prompt = not state.get("is_placeholder_agent") and is_custom_agent_system_prompt(state.get("system_prompt"))
+    if own_prompt or any(str(state.get(key) or "").strip() for key in ("instructions", "project_instructions")):
+        shown.append(UNKNOWN_LABEL)
+    return shown
+
+
 def is_source_free(label: dict[str, Any] | None) -> bool:
     """Whether a wire label adds nothing to a run that loads its content."""
     from app.harness.labels import unnamed_reads
@@ -111,14 +124,14 @@ class RunSkillProvenance:
             # What it names beside "not known" is for the files a child run makes.
             label = {**label, "sources": []}
         if label is not None:
-            label = join_wire([label, *self._state.get(SHOWN_SKILL_LABELS_STATE, [UNKNOWN_LABEL])])
+            label = join_wire([label, *_shown_labels(self._state)])
         return SkillProvenance(label=label, session_id=self._session_id)
 
 
 class RequestSkillProvenance:
     """What the skill writes of a request that is no durable run are stamped with: the records the request's tools have
     read by the write and the sources of the skill texts it was shown, and "not known" beside them where something it
-    read names no record. A request that doesn't say what it was shown is not known."""
+    read names no record."""
 
     def __init__(self, tool_state: Mapping[str, Any]) -> None:
         self._state = tool_state
@@ -133,7 +146,7 @@ class RequestSkillProvenance:
         try:
             records = request_sources(self._state)
             named = named_sources(self._state) if records is None else records
-            shown = self._state.get(SHOWN_SKILL_LABELS_STATE, [UNKNOWN_LABEL])
+            shown = _shown_labels(self._state)
         except Exception as exc:
             log_failure(logger, "skills.sources_unreadable", exc, include_error_text=False)
             return SkillProvenance()
