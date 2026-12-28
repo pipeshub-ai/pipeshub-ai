@@ -37,8 +37,9 @@ changes, a migration rewriting both fields must land before upgrading.
 
 from __future__ import annotations
 
+import logging
 from logging import Logger
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
@@ -97,11 +98,14 @@ from app.connectors.sources.github_teams.connector import (
     GitHubTeamsConnector,
 )
 from app.connectors.sources.github_teams.issues import IssuesSync
+from app.connectors.sources.github_teams.models import GitHubLiterals
 from app.connectors.sources.github_teams.projects import ProjectsSync
+from app.models import entities
 from app.models.entities import TicketRecord
 from app.models.permission import Permission
 from app.sources.external.github.github_async import GhObject
 from app.utils import error_class
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from app.connectors.core.interfaces.connector.declaration import (
@@ -150,6 +154,7 @@ class GitHubPersonalProjectsSync(ProjectsSync):
         # No issue page ran (an empty scope, or every repository stopped first): a complete scope still replaces the
         # catalog, so a repository that left it does not keep its labels.
         await load_labels_once(self.c, self.logger)
+        await self.c.label_attributes.record_coverage()
 
     async def resolve_repo_scope(self) -> tuple[list[GhObject], bool]:
         repos, complete = await self._resolve_repo_scope()
@@ -217,8 +222,14 @@ async def load_labels_once(c: GithubConnector, logger: Logger) -> None:
     labels = c.label_attributes
     if labels.attempted:
         return
+    if not entities.SOURCE_ATTRIBUTES_WRITE:
+        labels.attempted = True  # nothing reads the pass yet: it spends no call of the account
+        return
     repos, complete = getattr(c.projects, "last_scope", None) or ([], False)
     try:
+        if complete and not await labels.affordable(repos):
+            labels.attempted = True
+            return
         await labels.load(repos, complete=complete)
     except ReconnectRequiredError:
         raise
@@ -233,13 +244,50 @@ class GitHubPersonalIssuesSync(IssuesSync):
     async def fetch_issues_batched(self, repo: GhObject) -> bool:
         # Every repository's labels before the first issue page, so the catalog is saved once per run.
         await load_labels_once(self.c, self.logger)
-        return await super().fetch_issues_batched(repo)
+        labels = self.c.label_attributes
+        whole = labels.claims_on() and await self._lists_from_the_first_issue(repo)
+        ok = await super().fetch_issues_batched(repo)
+        if ok and whole:
+            labels.listed_whole.add(str(repo.id))
+        return ok
+
+    async def _lists_from_the_first_issue(self, repo: GhObject) -> bool:
+        """Whether this sweep lists every issue: no watermark and no place saved by an earlier, interrupted one."""
+        checkpoint = await self._read_checkpoint(f"{repo.id}-work-items")
+        return (checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
+                and not checkpoint.get(GitHubLiterals.RESUME_PAGE.value))
+
+    async def _build_issue_records(self, repo: GhObject, issue_batch: list[Any]) -> tuple[list[RecordUpdate], bool]:
+        # Values owed count as unread: the sweep then keeps its watermark and reports itself incomplete, so the next
+        # sync lists these issues again.
+        updates, unread = await super()._build_issue_records(repo, issue_batch)
+        labels = self.c.label_attributes
+        owed = sum(1 for issue in issue_batch if "/pull/" not in (getattr(issue, "html_url", "") or "")
+                   and labels.values_owed(repo, listing_payload(issue)))
+        if owed:
+            log_event(self.logger, "github.labels.values_owed", level=logging.WARNING,
+                      connector_id=self.c.connector_id, repo_id=repo.id, issues=owed)
+        return updates, unread or bool(owed)
 
     async def _process_issue_to_ticket(self, repo: GhObject, issue: object) -> RecordUpdate | None:
         update = await super()._process_issue_to_ticket(repo, issue)
         if update is not None and isinstance(update.record, TicketRecord):
-            update.record.source_attributes = self.c.label_attributes.values(repo, listing_payload(issue))
+            self.c.label_attributes.set_values(repo, listing_payload(issue), update.record)
         return update
+
+    async def process_new_records(
+        self, batch_records: list[RecordUpdate], watermarks: dict[str, int] | None = None,
+    ) -> bool:
+        # The batch's times reach the caller's watermarks only once its claims are written too: a batch whose claims
+        # failed is read again from its page.
+        held: dict[str, int] | None = {} if watermarks is not None else None
+        if not await super().process_new_records(batch_records, held):
+            return False
+        if not await self.c.label_attributes.write_claims([ru.record for ru in batch_records]):
+            return False
+        for group_id, at in (held or {}).items():
+            watermarks[group_id] = max(watermarks.get(group_id, 0), at)  # type: ignore[index]
+        return True
 
 
 @(
