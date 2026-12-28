@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.config.constants.arangodb import CollectionNames
 from app.modules.attributes.claims import (
@@ -170,13 +170,21 @@ class PassStats:
     cas_retries: int = 0
 
 
+class ClaimWriter(Protocol):
+    """What writes a chunk's claims for a connector: the data store's ``write_claim_chunk``."""
+
+    async def write_claim_chunk(self, connector_id: str, chunk: int, chunk_keys: Sequence[str],
+                                reads: Sequence[ChunkRead]) -> Any: ...  # noqa: ANN401
+
+
 async def run_chunk_pass(
-    graph: IGraphDBProvider,
+    graph: IGraphDBProvider | None,
     chunk: int,
     chunk_keys: Sequence[str],
     fetch_page: Callable[[str | None], Awaitable[tuple[Sequence[ChunkRead], str | None]]],
     *,
     connector_id: str,
+    writer: ClaimWriter | None = None,
 ) -> PassStats:
     """One pass of ``chunk`` (2 to ``MAX_VALUE_PASSES``; chunk 1 rides the basic sync): ``fetch_page(cursor)`` is one source
     call answering the page's reads and the next cursor (``None`` after the last page); each page is written before the
@@ -192,8 +200,10 @@ async def run_chunk_pass(
         stats.api_calls += 1
         stats.records += len(reads)
         if reads:
-            outcome = await write_chunk(graph, CollectionNames.RECORDS.value, chunk, chunk_keys, reads,
-                                        connector_id=connector_id, api_calls=1)
+            # A connector passes its data store: it holds no graph client of its own.
+            outcome = (await writer.write_claim_chunk(connector_id, chunk, chunk_keys, reads) if writer is not None
+                       else await write_chunk(graph, CollectionNames.RECORDS.value, chunk, chunk_keys, reads,
+                                              connector_id=connector_id, api_calls=1))
             stats.written += len(outcome.written)
             stats.missing += len(outcome.missing)
             stats.cas_retries += outcome.cas_retries

@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 from array import array
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -35,6 +36,7 @@ from app.models import entities
 from app.models.entities import RecordType, TicketRecord
 from app.modules.attributes import coverage as cov
 from app.services.graph_db import attr_rev
+from app.services.graph_db.common.record_visibility import RecordVisibility
 from tests.support.log_capture import failure_line
 from tests.unit.connectors.sources import test_jira_cloud_restricted_comments as rc
 from tests.unit.connectors.sources.test_jira_cloud_connector import _make_mock_response
@@ -263,6 +265,23 @@ async def test_chunk_one_is_indexed_only_after_a_full_read_of_every_project(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
+async def test_a_project_left_out_of_the_sync_keeps_every_key_building() -> None:
+    # A project whose record group failed to build is not in the list at all: its issues were never read.
+    connector = await _loaded()
+    connector._skipped_project_keys = ["SKIP"]
+
+    class _Group:
+        external_group_id = "P1"
+
+    complete = await connector._record_attribute_coverage([(_Group(), None)], {
+        "full_sync_project_ids": {"P1"}, "failed_project_keys": [], "incomplete_project_keys": []})
+    assert complete is False
+    stored = await cov.CoverageStore(connector.config_service).load("org-cov-1", "conn-jira-cov")
+    assert set(stored.values()) == {cov.BUILDING}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
 async def test_chunk_one_stays_building_after_a_full_read_whose_claim_write_failed() -> None:
     connector = await _loaded()
     connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(side_effect=ConnectionError("down"))
@@ -387,17 +406,19 @@ def _issue(issue_id: str, **fields: Any) -> dict[str, Any]:  # noqa: ANN401
     return {"id": issue_id, "fields": {"updated": "2024-01-20T00:00:00.000+0000", **fields}}
 
 
-async def _values_page(ids: list[int], *answers: Any, points: int = MAX_VALUE_PASS_POINTS) -> Any:  # noqa: ANN401
+async def _values_page(ids: list[int], *answers: Any, points: int = MAX_VALUE_PASS_POINTS,  # noqa: ANN401
+                       held: dict[str, int] | None = None) -> Any:  # noqa: ANN401
     """A wide connector's values page fetcher over ``ids``, bulkfetch answering ``answers`` in turn, every id stored."""
     connector = await _wide_connector()
+    held = held or {}
     later = [d for d in connector._attribute_definitions if d.values_chunk == 2]
     connector.data_source.bulk_fetch_issues = AsyncMock(side_effect=list(answers))
-    graph = connector.data_entities_processor.data_store_provider.graph_provider
 
-    async def stored(_: str, external_ids: list[str]) -> dict[str, Any]:
-        return {e: SimpleNamespace(id=f"rec-{e}") for e in external_ids}
+    async def stored(_: str, external_ids: list[str], visibility: Any = None) -> dict[str, Any]:  # noqa: ANN401
+        assert visibility is RecordVisibility.LIVE, "a deleted record is never written"
+        return {e: SimpleNamespace(id=f"rec-{e}", source_version=held.get(e, READ_AT)) for e in external_ids}
 
-    graph.get_records_by_connector_external_ids = AsyncMock(side_effect=stored)
+    connector.data_entities_processor.get_records_by_external_ids = AsyncMock(side_effect=stored)
     budget = PassBudget(points)
     return connector, later, budget, connector._values_page_fetcher(array("q", ids), later, budget)
 
@@ -432,6 +453,31 @@ async def test_a_stored_issue_answered_without_a_version_leaves_the_chunk_unfini
     reads, _ = await fetch(None)
     assert [r.record_id for r in reads] == ["rec-10001"]
     assert budget.unread == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_an_issue_changed_since_the_sync_read_it_waits_for_the_next_sync() -> None:
+    # Its access may have changed with it: the sync reads the issue and its grants first.
+    _, _, budget, fetch = await _values_page([10001, 10002], _bulk(200, [_issue("10001"), _issue("10002")]),
+                                             held={"10002": READ_AT - 1})
+    reads, _ = await fetch(None)
+    assert [r.record_id for r in reads] == ["rec-10001"]
+    assert budget.unread == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_values_page_counts_a_call_that_raised_as_attempted() -> None:
+    _, _, budget, fetch = await _values_page([10001], httpx.ConnectError("reset"))
+    with pytest.raises(httpx.ConnectError):
+        await fetch(None)
+    assert (budget.attempts, budget.calls) == (1, 0)
+
+
+def test_the_jira_cloud_connector_holds_no_graph_client() -> None:
+    source = Path(jira_module.__file__).read_text()
+    assert "graph_provider" not in source, "lookups and writes go through the data store"
 
 
 @pytest.mark.asyncio

@@ -588,7 +588,7 @@ async def test_the_background_values_pass_writes_chunk_two_beside_chunk_one(grap
             return reads, str(start + 2) if start + 2 < len(external) else None
         return fetch
 
-    out = await run_values_passes(provider, config, org, connector_id, defs, fetcher, complete=True, log=logger)
+    out = await run_values_passes(store, config, org, connector_id, defs, fetcher, complete=True, log=logger)
     assert (out.finished, out.api_calls, out.promoted) == ([2], 2, 1)
     for n, t in enumerate(tickets):
         node = await _record(provider, t.id)

@@ -16,12 +16,18 @@ from typing import Any
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.attributes import values_passes as vps
 from app.connectors.core.attributes.kit import AttributeKit
 from app.modules.attributes import coverage as cov
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import SOURCE_ATTRIBUTES, VALUES_AS_OF
-from app.modules.attributes.values_pass import CHUNK_SIZE, MAX_VALUE_PASSES, ChunkRead
+from app.modules.attributes.values_pass import (
+    CHUNK_SIZE,
+    MAX_VALUE_PASSES,
+    ChunkRead,
+    write_chunk,
+)
 from tests.support.catalog_seal_cases import v1_build
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import assert_text_free, failure_line, logged_line
@@ -62,6 +68,20 @@ def _site(count: int, start: int = 1_000) -> list[dict[str, Any]]:
 
 def _placed(found: Any) -> dict[str, int]:  # noqa: ANN401
     return {d.key: d.values_chunk for d in found.definitions}
+
+
+class _Store:
+    """The data store's claim writer over a fake graph."""
+
+    def __init__(self, graph: _Graph) -> None:
+        self.graph = graph
+
+    async def write_claim_chunk(self, connector_id: str, chunk: int, keys: Any, reads: Any) -> Any:  # noqa: ANN401
+        return await write_chunk(self.graph, CollectionNames.RECORDS.value, chunk, keys, reads, connector_id=connector_id)
+
+
+def _store(graph: _Graph) -> _Store:
+    return _Store(graph)
 
 
 def _kit() -> AttributeKit:
@@ -179,7 +199,7 @@ async def test_each_later_chunk_is_read_with_its_own_keys_and_written_to_every_r
     caplog.set_level(logging.DEBUG)
     config, kit, graph, calls = _Config(), _kit(), _world(), []
     found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
-    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
+    out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
                                       complete=True, log=LOG)
     assert out.finished == [2, 3] and out.unfinished is None
     assert out.api_calls == 4, "two pages a chunk, one call a page"
@@ -199,7 +219,7 @@ async def test_a_finished_pass_of_a_complete_sync_indexes_exactly_the_keys_it_re
     found = await _baseline(config, kit, fields)
     before = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {before[k] for k in _keys_of(found, 2)} == {cov.BUILDING}, "no completion is promised before the pass"
-    await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
+    await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
     after = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     for chunk in range(1, MAX_VALUE_PASSES + 1):
         assert {after[k] for k in _keys_of(found, chunk)} == {cov.INDEXED}, chunk
@@ -210,7 +230,7 @@ async def test_a_finished_pass_of_a_complete_sync_indexes_exactly_the_keys_it_re
 async def test_a_pass_over_an_incomplete_sync_writes_values_but_promotes_nothing() -> None:
     config, kit, graph = _Config(), _kit(), _world()
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
-    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=False,
+    out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=False,
                                       log=LOG)
     assert out.finished == [2] and out.promoted == 0
     assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}
@@ -222,7 +242,7 @@ async def test_a_pass_over_an_incomplete_sync_writes_values_but_promotes_nothing
 async def test_an_outage_mid_pass_is_logged_once_and_never_read_as_no_values(caplog: pytest.LogCaptureFixture) -> None:
     config, kit = _Config(), _kit()
     found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
-    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions,
+    out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(fail_on=(3, 100)), complete=True, log=LOG)
     assert out.finished == [2] and out.unfinished == 3
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
@@ -238,7 +258,7 @@ async def test_a_stop_mid_pass_cancels_it_and_promotes_nothing() -> None:
     config, kit, graph = _Config(), _kit(), _world()
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
     gate, started = asyncio.Event(), asyncio.Event()
-    task = asyncio.create_task(vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+    task = asyncio.create_task(vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                                      _fetcher(gate=gate, started=started), complete=True, log=LOG))
     await started.wait()
     task.cancel()
@@ -254,7 +274,7 @@ async def test_a_spent_points_budget_leaves_the_chunk_unfinished(caplog: pytest.
     config, kit, calls = _Config(), _kit(), []
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
     # The first page costs 101 points; the second could cost 101 more, past 150, so it is never asked for.
-    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
+    out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
                                       complete=True, log=LOG, max_points=150)
     assert (out.finished, out.unfinished, out.api_calls, out.points, out.promoted) == ([], 2, 1, 101, 0)
     assert len(calls) == 1
@@ -275,7 +295,7 @@ async def test_a_refused_call_stops_the_passes_unfinished_and_promotes_nothing(
         caplog: pytest.LogCaptureFixture) -> None:
     config, kit, graph, calls = _Config(), _kit(), _world(), []
     found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
-    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+    out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(calls=calls, stop_on=(2, 100, "quota", False)), complete=True, log=LOG)
     assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], 2, "quota", 0)
     assert [c[:2] for c in calls] == [(2, 0), (2, 100)], "never retried, and chunk 3 is not started"
@@ -289,7 +309,7 @@ async def test_a_refused_call_stops_the_passes_unfinished_and_promotes_nothing(
 async def test_a_quota_running_low_writes_the_page_in_hand_then_stops_before_the_next_call() -> None:
     config, kit, graph, calls = _Config(), _kit(), _world(), []
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
-    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+    out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(calls=calls, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
     assert (out.finished, out.unfinished, out.stopped, out.api_calls) == ([], 2, "quota_low", 1)
     assert len(calls) == 1
@@ -304,7 +324,7 @@ async def test_a_quota_running_low_on_a_chunks_last_page_leaves_it_unfinished() 
     # No call follows the last page to see the stop: the runner must, or the chunk would finish and promote.
     config, kit, graph = _Config(), _kit(), _world(100)
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
-    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+    out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(records=100, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
     assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], 2, "quota_low", 0)
     assert json.loads(graph.nodes["r99"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
@@ -316,7 +336,7 @@ async def test_a_quota_running_low_on_a_chunks_last_page_leaves_it_unfinished() 
 async def test_a_page_that_could_not_read_some_records_writes_the_rest_and_leaves_its_chunk_unfinished() -> None:
     config, kit, graph = _Config(), _kit(), _world()
     found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
-    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+    out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(unread_on=(2, 0)), complete=True, log=LOG)
     assert (out.finished, out.unfinished) == ([3], 2), "a later chunk still runs"
     assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "3": 9}, "the page's reads are written"
@@ -338,7 +358,7 @@ async def test_a_budget_refusal_a_fetcher_caught_on_a_chunks_last_page_leaves_it
             return [ChunkRead("r0", {d.key: 1 for d in defs}, 9)], None
         return fetch
 
-    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, fetcher, complete=True,
+    out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, fetcher, complete=True,
                                       log=LOG)
     assert (out.finished, out.unfinished, out.promoted) == ([], 2, 0)
 
@@ -349,7 +369,7 @@ async def test_a_coverage_store_outage_after_the_pass_is_logged_and_promotes_not
     config, kit = _Config(), _kit()
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
     config.down = True
-    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True,
+    out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True,
                                       log=LOG)
     assert out.finished == [2] and out.promoted == 0
     failure_line(caplog.records, "values_pass.coverage_failed", "unavailable", logging.WARNING, "10.0.0.9",
@@ -363,7 +383,7 @@ async def test_a_coverage_store_outage_after_the_pass_is_logged_and_promotes_not
 async def test_a_connector_with_one_chunk_runs_no_pass() -> None:
     config, kit, calls = _Config(), _kit(), []
     found = await _baseline(config, kit, _site(10))
-    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
+    out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
                                       complete=True, log=LOG)
     assert (out.finished, out.api_calls, calls) == ([], 0, [])
 
@@ -374,7 +394,7 @@ async def test_a_later_chunks_indexed_keys_stay_indexed_through_the_next_syncs_c
     config, kit = _Config(), _kit()
     fields = _site(CHUNK_SIZE + 3)
     found = await _baseline(config, kit, fields)
-    await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
+    await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
     again = kit.definitions(fields, stored_chunks=_placed(found))
     for complete in (False, True):
         await kit.record_coverage(config, ORG, again.definitions, again.fetched.values(), complete=complete, log=LOG,
@@ -388,7 +408,7 @@ async def test_a_key_new_to_a_finished_later_chunk_is_building_until_its_pass_re
     config, kit = _Config(), _kit()
     fields = _site(CHUNK_SIZE + 3)
     found = await _baseline(config, kit, fields)
-    await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
+    await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
     again = kit.definitions([*fields, _field(9_999)], stored_chunks=_placed(found))
     newcomer = f"{CONNECTOR}/9999"
     assert next(d for d in again.definitions if d.key == newcomer).values_chunk == 2
@@ -397,7 +417,7 @@ async def test_a_key_new_to_a_finished_later_chunk_is_building_until_its_pass_re
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert state[newcomer] == cov.BUILDING
     assert {state[k] for k in _keys_of(found, 2)} == {cov.INDEXED}
-    await vps.run_values_passes(_world(), config, ORG, CONNECTOR, again.definitions, _fetcher(), complete=True, log=LOG)
+    await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, again.definitions, _fetcher(), complete=True, log=LOG)
     assert (await cov.CoverageStore(config).load(ORG, CONNECTOR))[newcomer] == cov.INDEXED
 
 
@@ -436,13 +456,37 @@ async def test_a_sync_stopped_after_the_placement_is_saved_never_lets_a_moved_ke
     assert (await cov.CoverageStore(config).load(ORG, CONNECTOR))[last] == cov.BUILDING  # type: ignore[arg-type]
 
 
+def test_one_sites_syncs_share_its_points_for_the_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Jira's quota is the site's for the hour: two syncs of one site must not each spend a full budget.
+    monkeypatch.setattr(vps.SiteLedger, "_ledgers", {})
+    clock = [7_200.0]
+    monkeypatch.setattr(vps.time, "time", lambda: clock[0])
+    first = vps.PassBudget(300, vps.SiteLedger.of("https://a.atlassian.net"))
+    second = vps.PassBudget(300, vps.SiteLedger.of("https://a.atlassian.net"))
+    other = vps.PassBudget(300, vps.SiteLedger.of("https://b.atlassian.net"))
+    first.before_call(101)
+    first.charge(250)
+    with pytest.raises(vps.PassBudgetSpent):
+        second.before_call(101)
+    other.before_call(101)
+    clock[0] += 3_600  # a new hour resets the site's points
+    second.before_call(101)
+
+
+def test_a_call_that_raised_is_counted_as_attempted_not_charged() -> None:
+    budget = vps.PassBudget(100)
+    budget.before_call(5)
+    budget.attempt()
+    assert (budget.attempts, budget.calls, budget.spent) == (1, 0, 0)
+
+
 def test_the_lifecycle_lines_carry_ids_and_counts_only(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
 
     async def run() -> None:
         config, kit = _Config(), _kit()
         found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
-        await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True,
+        await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True,
                                     log=LOG)
 
     asyncio.run(run())

@@ -287,7 +287,13 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   not retried across syncs: a later sync reads the chunk again only for the records it writes chunk 1 for (those that
   changed, or every one on a full sync). A chunk's keys move from `building` to `indexed` only when its pass finished over a complete
   sync's records, every id it asked for answered or documented gone, and a later sync's chunk-1 pass leaves them
-  `indexed`. Jira Cloud is the first connector that runs them; it reads each page with bulkfetch, whose answer
+  `indexed`. **Rolling back:** a build from before stored chunks rewrites the catalog without placements, so it
+  reads a later-chunk key as chunk 1 while its coverage still says `indexed`. Turn off `SOURCE_ATTRIBUTES_WRITE` and
+  `ATTR_REV_WRITE` before rolling back past stored chunks, so no later-chunk value is written that the older build
+  would misread; a later-chunk key is not reliable on the older build. Concurrent syncs of one Jira site in a process share one points budget for the hour (`SiteLedger`);
+  separate processes do not, and stop on the quota headers. An issue whose `updated` is newer than the version the
+  sync stored is left for the next sync, which reads it and its access first. Jira Cloud is the first connector that
+  runs them; it reads each page with bulkfetch, whose answer
   accounts for every id asked.
 - **A stale chunk is one token.** A key the source left empty has no claim, so it is not in the record's keys. When its
   values chunk is older than the record, that absence says nothing; the projection adds one token per such chunk

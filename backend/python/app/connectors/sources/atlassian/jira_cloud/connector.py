@@ -4999,7 +4999,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # A pass with issue build failures or a partial search returns normally, and a new project's still counts
         # as full: its project is incomplete, so its skipped issues' claims were never read.
         complete = bool(project_ids and project_ids <= full and not sync_stats.get("failed_project_keys")
-                        and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten)
+                        and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten
+                        and not self._skipped_project_keys)
         await self._attribute_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id,
             self._attribute_definitions, self._attribute_fields.values(), complete=complete, log=self.logger,
@@ -5015,10 +5016,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         if not ids or not self._writes_claims() or not later_chunks(self._attribute_definitions):
             return
         self._values_passes = spawn_in_request(run_values_passes(
-            self.data_entities_processor.data_store_provider.graph_provider, self.config_service,
+            self.data_entities_processor.data_store_provider, self.config_service,
             self.data_entities_processor.org_id, self.connector_id, self._attribute_definitions,
             lambda chunk, defs, budget: self._values_page_fetcher(ids, defs, budget),
-            complete=complete, log=self.logger,
+            complete=complete, log=self.logger, site=getattr(self, "site_url", None) or None,
         ), name="jira-values-passes")
 
     async def _join_values_passes(self) -> None:
@@ -5046,16 +5047,17 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         the page is done only when no id is left in ``issueErrors``. An id still there after ``VALUES_PASS_REASKS``
         (or when the quota ran low or the budget ran out first), and an issue stored here that Jira answers without
         ``updated`` (its values could not be stamped), are left unread: the page's other reads are still written and
-        ``PassBudget.leave_unread`` keeps the chunk unfinished. Each page is one HTTP call, never retried, so the
-        budget counts every call made.
+        ``PassBudget.leave_unread`` keeps the chunk unfinished. So is an issue whose ``updated`` is newer than the
+        version the sync stored: the sync has not read its access at that version. Each page is one HTTP call, never
+        retried, so the budget counts every call made. Records are found and written through the data store.
         https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-bulkfetch-post
         """
         by_field = {source_field_id(d): d for d in definitions}
         fields = [*by_field, "updated"]
-        graph = self.data_entities_processor.data_store_provider.graph_provider
 
         async def ask(asked: list[str]) -> tuple[dict[str, dict[str, Any]], set[str]]:
             budget.before_call(1 + len(asked))
+            budget.attempt()
             response = await self._call_with_retry(
                 lambda ds: ds.bulk_fetch_issues(issueIdsOrKeys=asked, fields=fields),
                 ctx="reading a values pass page", max_attempts=1, retry_throttled=False,
@@ -5099,7 +5101,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 except PassBudgetSpent:
                     break
                 read.update(again)
-            stored = await graph.get_records_by_connector_external_ids(self.connector_id, list(read))
+            stored = await self.data_entities_processor.get_records_by_external_ids(
+                self.connector_id, list(read), RecordVisibility.LIVE)
             reads = []
             unread = len(unanswered)
             for external_id, issue_fields in read.items():
@@ -5107,7 +5110,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 if record is None:
                     continue
                 read_at = self._parse_jira_timestamp(issue_fields.get("updated"))
-                if not read_at:
+                held = getattr(record, "source_version", None) or getattr(record, "source_updated_at", None)
+                if not read_at or (held and read_at > held):
+                    # Changed since the sync read it: its grants may have changed too, so its newer values wait for
+                    # the next sync to read the issue (and its access) first.
                     unread += 1
                     continue
                 reads.append(ChunkRead(record.id, issue_attributes(issue_fields, by_field), read_at))

@@ -8424,10 +8424,12 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id, external_id=external_record_id, raise_on_error=raise_on_error,
             )
 
-    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_record_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
         """``get_record_by_external_id`` for many ids in one read: ``{external id: Record}`` for those that exist."""
         async with self.data_store_provider.transaction() as tx_store:
-            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids))
+            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids), visibility)
 
     async def get_typed_record_by_external_id(
         self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,

@@ -5,7 +5,10 @@ for, after the sync's own writes, so a record's first values never wait for them
 
 - each chunk is one ``values_pass.run_chunk_pass``; chunks run one after another, so a pass holds one page in memory;
 - source calls are charged to a ``PassBudget`` of ``MAX_VALUE_PASS_POINTS``, at what the source bills for them (Jira:
-  one point a call and one an issue returned); a call that could go past it is not made and the pass stops unfinished;
+  one point a call and one an issue returned); a call that could go past it is not made and the pass stops unfinished.
+  Given a site, the budget is that site's for the hour, shared by every sync of the site in this process
+  (``SiteLedger``); separate processes do not share it and rely on the source's quota headers to stop;
+- values are written through the data store's ``write_claim_chunk``, never a graph client;
 - a page that could not read some of its records still returns the others to be written and leaves the chunk
   unfinished (``PassBudget.leave_unread``);
 - the source can stop the passes (``PassStopped``): its quota is running low, or it throttled a call. A stopped pass is
@@ -22,6 +25,7 @@ for, after the sync's own writes, so a record's first values never wait for them
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -39,7 +43,7 @@ from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
-    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.modules.attributes.values_pass import ClaimWriter
 
 #: One source call: the page's reads and the next cursor (``None`` after the last page).
 FetchPage = Callable[[str | None], Awaitable[tuple[Sequence[ChunkRead], str | None]]]
@@ -67,14 +71,50 @@ class PassStopped(RuntimeError):
         self.signal = signal
 
 
+class SiteLedger:
+    """The points the passes of one source site spent this clock hour, shared by every sync of the site in this
+    process: the source's quota resets at the top of each UTC hour and is shared by all of them. Separate processes
+    keep separate ledgers."""
+
+    _ledgers: dict[str, SiteLedger] = {}
+    _lock = threading.Lock()
+
+    def __init__(self) -> None:
+        self.hour = -1
+        self.spent = 0
+
+    @classmethod
+    def of(cls, site: str) -> SiteLedger:
+        with cls._lock:
+            return cls._ledgers.setdefault(site, cls())
+
+    def _now(self) -> int:
+        hour = int(time.time() // 3600)
+        if hour != self.hour:
+            self.hour, self.spent = hour, 0
+        return hour
+
+    def would_pass(self, most: int, points: int) -> bool:
+        self._now()
+        return self.spent + most > points
+
+    def add(self, points: int) -> None:
+        self._now()
+        self.spent += points
+
+
 class PassBudget:
     """The points the passes may still spend, charged as the source bills them, and whether the source asked to
-    stop. A fetcher calls ``before_call`` with the most a call can cost, then ``charge`` with what it cost."""
+    stop. A fetcher calls ``before_call`` with the most a call can cost, ``attempt`` as it sends the call, then
+    ``charge`` with what the answer cost; a call that raised before an answer is counted as attempted, not charged.
+    With a ``ledger`` the points are the site's for the hour, so concurrent syncs of one site share them."""
 
-    def __init__(self, points: int) -> None:
+    def __init__(self, points: int, ledger: SiteLedger | None = None) -> None:
         self.points = points
         self.spent = 0
         self.calls = 0
+        self.attempts = 0
+        self._ledger = ledger
         self._stop: str | None = None
         self._spent_out = False
         self._unread = 0
@@ -82,13 +122,20 @@ class PassBudget:
     def before_call(self, most: int) -> None:
         if self._stop is not None:
             raise PassStopped(self._stop)
-        if self.spent + most > self.points:
+        over = (self._ledger.would_pass(most, self.points) if self._ledger is not None
+                else self.spent + most > self.points)
+        if over:
             self._spent_out = True
             raise PassBudgetSpent
+
+    def attempt(self) -> None:
+        self.attempts += 1
 
     def charge(self, points: int) -> None:
         self.calls += 1
         self.spent += points
+        if self._ledger is not None:
+            self._ledger.add(points)
 
     def stop(self, signal: str) -> None:
         """Make no call after this one: the page in hand is still written."""
@@ -127,6 +174,7 @@ class PassesOutcome:
     unfinished: int | None = None
     stopped: str | None = None
     api_calls: int = 0
+    api_attempts: int = 0
     points: int = 0
     promoted: int = 0
 
@@ -141,7 +189,7 @@ def later_chunks(definitions: Iterable[AttributeDefinition]) -> dict[int, list[A
 
 
 async def run_values_passes(
-    graph: IGraphDBProvider,
+    store: ClaimWriter,
     config: ConfigurationService,
     org_id: str,
     connector_id: str,
@@ -151,6 +199,7 @@ async def run_values_passes(
     complete: bool,
     log: logging.Logger,
     max_points: int = MAX_VALUE_PASS_POINTS,
+    site: str | None = None,
 ) -> PassesOutcome:
     """Read every later chunk of ``definitions`` through ``fetcher`` and write its values; then, when ``complete`` says
     the pages cover every record of the connector, mark the keys of each finished chunk ``indexed``."""
@@ -161,12 +210,12 @@ async def run_values_passes(
     started = time.monotonic()
     log_event(logger, "values_pass.run.start", connector_id=connector_id, chunks=len(chunks),
               keys=sum(len(v) for v in chunks.values()), complete=complete)
-    budget = PassBudget(max_points)
+    budget = PassBudget(max_points, SiteLedger.of(site) if site else None)
     for chunk, defs in chunks.items():
         unread_before = budget.unread
         try:
-            await run_chunk_pass(graph, chunk, [d.key for d in defs], fetcher(chunk, defs, budget),
-                                 connector_id=connector_id)
+            await run_chunk_pass(None, chunk, [d.key for d in defs], fetcher(chunk, defs, budget),
+                                 connector_id=connector_id, writer=store)
             # A stop or a refused call on the chunk's last page: no call followed to raise it.
             if budget.stopped is not None:
                 raise PassStopped(budget.stopped)
@@ -184,11 +233,11 @@ async def run_values_passes(
             break
         except Exception as e:
             error_class.log_failure(log, "values_pass.failed", e, include_error_text=False, connector_id=connector_id,
-                                    chunk=chunk, api_calls=budget.calls)
+                                    chunk=chunk, api_calls=budget.calls, api_attempts=budget.attempts)
             outcome.unfinished = chunk
             break
         finally:
-            outcome.api_calls, outcome.points = budget.calls, budget.spent
+            outcome.api_calls, outcome.api_attempts, outcome.points = budget.calls, budget.attempts, budget.spent
         if budget.unread > unread_before:
             # Every page was written, but some records could not be read: the chunk's keys stay building.
             log_event(logger, "values_pass.unread", level=logging.WARNING, connector_id=connector_id, chunk=chunk,
@@ -200,7 +249,8 @@ async def run_values_passes(
         read = {d.key for chunk in outcome.finished for d in chunks[chunk]}
         await _promote(config, org_id, connector_id, read, outcome, log)
     log_event(logger, "values_pass.run.end", connector_id=connector_id, finished=len(outcome.finished),
-              unfinished=outcome.unfinished, api_calls=outcome.api_calls, points=outcome.points,
+              unfinished=outcome.unfinished, api_calls=outcome.api_calls, api_attempts=outcome.api_attempts,
+              points=outcome.points,
               promoted=outcome.promoted,
               ms=int((time.monotonic() - started) * 1000))
     return outcome
