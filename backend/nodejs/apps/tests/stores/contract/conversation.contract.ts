@@ -240,6 +240,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(asc.rows.map((r) => r.title)).to.deep.equal(['a', 'b', 'c']);
     });
 
+    it('a sort key that is no field of a session answers with every row in the order of creation, in the direction asked for', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const a = await open(org, user, { title: 'a' });
+      const b = await open(org, user, { title: 'b' });
+      for (const key of ['constructor', 'toString', 'no_such_field']) {
+        const desc = await repo.listSessions(q(org, user, { sort: { [key]: -1 } }));
+        expect(desc.rows.map((r) => r._id), key).to.deep.equal([b._id, a._id]);
+        const asc = await repo.listSessions(q(org, user, { sort: { [key]: 1 } }));
+        expect(asc.rows.map((r) => r._id), key).to.deep.equal([a._id, b._id]);
+      }
+    });
+
     // The four a list can hold: two titled by their Slack thread's words (one a copy), shown as "Untitled", and two not.
     const block = 'The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is 40';
     const threadChats = async (org: string, owner: string, member: string, over: Partial<NewSession> = {}) => {
