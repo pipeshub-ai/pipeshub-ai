@@ -98,6 +98,35 @@ def test_a_trashed_data_source_adds_no_property() -> None:
     assert not any(world.DS_TRASHED in d.key for d in _kit().definitions(world.DEFINITIONS).definitions)
 
 
+def test_a_data_source_with_an_empty_schema_adds_no_property() -> None:
+    assert property_attributes.property_definitions([{"object": "data_source", "id": "ds-empty", "properties": {}}]) == []
+
+
+@pytest.mark.parametrize("malformed", [
+    {"object": "data_source", "id": "ds-x"},
+    {"object": "data_source", "id": "ds-x", "properties": None},
+    {"object": "data_source", "id": "ds-x", "properties": ["title"]},
+    {"object": "data_source", "id": "ds-x", "properties": {"Name": "title"}},
+    {"object": "data_source", "properties": {}},
+], ids=["no_schema", "null_schema", "list_schema", "property_not_an_object", "no_id"])
+def test_a_live_data_source_whose_schema_is_unreadable_refuses_the_pass(malformed: dict[str, Any]) -> None:
+    """Notion's data source object always holds its schema: one without it is an unreadable answer. Read as an empty
+    schema, the save would drop that data source's attributes from the catalog."""
+    with pytest.raises(property_attributes.MalformedSchema):
+        property_attributes.property_definitions([*world.DATA_SOURCES, malformed])
+
+
+async def test_a_walk_with_an_unreadable_schema_leaves_the_catalog_as_stored(writing: None) -> None:
+    deals = {k: v for k, v in world.DATA_SOURCES[1].items() if k != "properties"}
+    connector, config = _connector([_search_answer([world.DATA_SOURCES[0], deals])])
+    await GenerationalCatalogStore(config).save_scope(
+        "org-1", CONNECTOR_ID, _kit().definitions(world.DEFINITIONS).definitions)
+    await connector._load_property_definitions()
+    assert not connector._property_defs_read
+    stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
+    assert len(stored) == len(world.ATTRIBUTE_IDS) and _deals_keys(stored)
+
+
 # ---------------------------------------------------------------- visibility
 
 def test_only_properties_notion_never_restricts_are_open_to_every_row_reader() -> None:
@@ -265,11 +294,15 @@ async def test_nothing_is_read_while_values_are_not_written() -> None:
     connector._get_fresh_datasource.assert_not_awaited()
 
 
-def _row_record(page: dict[str, Any]) -> WebpageRecord:
+def _row_record(page: dict[str, Any], *, revision: str | None = None) -> WebpageRecord:
+    """The record the connector's transform makes of ``page``: a row's parent is its data source."""
+    ds_id = property_attributes.row_data_source(page)
     return WebpageRecord(
         id=f"rec-{page['id']}", org_id="org-1", record_name="r", record_type=RecordType.WEBPAGE,
         external_record_id=page["id"], version=0, origin="CONNECTOR", connector_name="NOTION",
         connector_id=CONNECTOR_ID, mime_type="text/blocks", source_updated_at=1_700_000_000_000,
+        external_revision_id=revision,
+        parent_external_record_id=ds_id or None, parent_record_type=RecordType.DATASOURCE if ds_id else None,
     )
 
 
@@ -282,7 +315,7 @@ async def test_rows_get_values_claims_and_coverage(writing: None) -> None:
         connector._set_row_values(record, page)
         records.append(record)
     assert records[0].source_attributes == _values(world.ROWS[0])
-    assert records[4].source_attributes is None, "a page that is not a row carries no values"
+    assert records[4].source_attributes == {}, "a page that is not a row carries no values"
     await connector._write_row_values(records)
     write = connector.data_entities_processor.data_store_provider.write_claim_chunk
     reads = write.await_args.args[3]
@@ -308,6 +341,79 @@ async def test_rows_any_save_path_writes_carry_their_claims(writing: None) -> No
     processor.on_new_records.assert_awaited_once()
     write = processor.data_store_provider.write_claim_chunk
     assert [r.record_id for r in write.await_args.args[3]] == [record.id]
+
+
+@pytest.mark.parametrize("claims", [True, False], ids=["claims", "map"])
+async def test_a_row_moved_out_of_its_data_source_does_not_keep_its_values_as_current(
+        writing: None, monkeypatch: pytest.MonkeyPatch, claims: bool) -> None:
+    """A row moved to a page or the workspace is read as a plain page. Its save must record the version read, so the
+    claims it holds from its data source go stale (claims), or clear the map (map); left alone, they stay current."""
+    monkeypatch.setattr(entities.attr_rev, "ATTR_REV_WRITE", claims)
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    moved = world.ROWS[4]
+    record = _row_record(moved)
+    connector._set_row_values(record, moved)
+    assert record.source_version == record.source_updated_at and record.source_attributes == {}
+    stored = record.to_arango_base_record()
+    if claims:
+        assert stored["sourceVersion"] == record.source_updated_at and "sourceAttributes" not in stored
+    else:
+        assert "sourceAttributes" in stored and stored["sourceAttributes"] is None, "an empty map removes the field"
+    await connector._write_row_values([record])
+    # Its upsert's version makes the old claims stale: a plain page costs no claim write.
+    connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
+
+
+async def test_a_per_user_run_sets_no_row_values(writing: None) -> None:
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    connector._per_user = True
+    record = _row_record(world.ROWS[0])
+    connector._set_row_values(record, world.ROWS[0])
+    assert record.source_attributes is None and record.source_version is None
+
+
+async def test_a_reindexed_row_that_changed_writes_its_version_and_claims(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reindex saves a row Notion changed since the sync. Without its version the upsert keeps the last sync's, and
+    the claims read at that version stay current although the row's values changed."""
+    from app.connectors.sources.notion import connector as connector_module
+
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    page = world.ROWS[0]
+    stored = _row_record(page, revision="2026-01-01T00:00:00.000Z")
+    fresh = _row_record(page, revision="2026-02-01T00:00:00.000Z")
+    connector._load_access_mode = AsyncMock(return_value=False)
+    connector._ensure_workspace_from_bot = AsyncMock()
+    connector._bot_ids_complete = True
+    connector._transform_to_webpage_record = AsyncMock(return_value=fresh)
+    connector._get_fresh_datasource.return_value.retrieve_page = AsyncMock(return_value=SimpleNamespace(
+        success=True, error=None, data=SimpleNamespace(status=200, json=lambda: page)))
+    saved = AsyncMock()
+    monkeypatch.setattr(connector_module, "save_synced_records", saved)
+    connector.data_entities_processor.reindex_existing_records = AsyncMock()
+    await connector.reindex_records([stored])
+    saved.assert_awaited_once()
+    assert fresh.source_version == fresh.source_updated_at and fresh.source_attributes == _values(page)
+    write = connector.data_entities_processor.data_store_provider.write_claim_chunk
+    assert [r.record_id for r in write.await_args.args[3]] == [fresh.id]
+
+
+async def test_a_promoted_placeholder_row_writes_its_version_and_claims(writing: None) -> None:
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    page = world.ROWS[0]
+    stub = _row_record(page)
+    promoted = _row_record(page, revision="2026-02-01T00:00:00.000Z")
+    connector._transform_to_webpage_record = AsyncMock(return_value=promoted)
+    connector._with_user_grants = AsyncMock(side_effect=lambda rows, _connection: rows)
+    connector.data_entities_processor.on_new_records = AsyncMock()
+    await connector._materialize_placeholder(stub, page)
+    assert promoted.source_version == promoted.source_updated_at and promoted.source_attributes == _values(page)
+    write = connector.data_entities_processor.data_store_provider.write_claim_chunk
+    assert [r.record_id for r in write.await_args.args[3]] == [stub.id]
 
 
 async def test_a_run_reset_forgets_the_last_runs_properties(writing: None) -> None:
@@ -410,6 +516,29 @@ async def test_a_run_without_properties_stores_only_the_version_read(writing: No
 _LAST_FULL_PROPERTY_VERSION = "2026-03-11"
 
 
+def _page_walk_passes_filter_properties(source: str) -> bool:
+    """Whether every Search call of the page walk passes ``filter_properties``. It is a query parameter of Search, not a
+    body field (https://developers.notion.com/reference/post-search), so the client takes it as a keyword argument."""
+    walk = next((node for node in ast.walk(ast.parse(source))
+                 if isinstance(node, ast.AsyncFunctionDef) and node.name == "_sync_objects_by_type"), None)
+    calls = [node for node in ast.walk(walk) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Attribute) and node.func.attr == "search"] if walk else []
+    return bool(calls) and all(any(k.arg == "filter_properties" for k in call.keywords) for call in calls)
+
+
+def test_the_filter_properties_guard_reads_the_walks_search_call() -> None:
+    planted = (
+        "class C:\n"
+        "    async def _sync_objects_by_type(self, object_type):\n"
+        "        log('pass \"filter_properties\" before a version bump')\n"
+        "        return await datasource.search(request_body={})\n"
+    )
+    assert not _page_walk_passes_filter_properties(planted), "a literal outside the walk's Search call satisfied it"
+    assert _page_walk_passes_filter_properties(planted.replace(
+        "search(request_body={})", "search(request_body={}, filter_properties=['title'])"))
+    assert not _page_walk_passes_filter_properties("async def other():\n    await d.search(filter_properties=[])\n")
+
+
 def test_a_notion_version_bump_past_full_page_properties_needs_filter_properties() -> None:
     """Row values come from the page objects of the walk. On a version that returns only the title there, every row
     would be written with an empty value set, read as cleared, unless the walk passes ``filter_properties``."""
@@ -420,7 +549,7 @@ def test_a_notion_version_bump_past_full_page_properties_needs_filter_properties
     assert all(pinned.values()), "a pinned Notion-Version moved: update this guard to read it"
     newer = {v for versions in pinned.values() for v in versions if v > _LAST_FULL_PROPERTY_VERSION}
     walk = (root / "app/connectors/sources/notion/connector.py").read_text()
-    assert not newer or '"filter_properties"' in walk, (
+    assert not newer or _page_walk_passes_filter_properties(walk), (
         f"Notion-Version {sorted(newer)} returns only the title in search and query page results: pass "
         "filter_properties (raw property ids, title included) in the page walk before bumping it")
 

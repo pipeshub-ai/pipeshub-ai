@@ -33,7 +33,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
-from app.connectors.core.attributes.kit import AttributeKit, field_ref
+from app.connectors.core.attributes.kit import (
+    AttributeKit,
+    DefinitionsUnreadable,
+    field_ref,
+)
 from app.connectors.core.attributes.source import AttributeSource, FieldSpec
 from app.connectors.sources.notion.declaration import NOTION_DECLARATION
 from app.modules.attributes.definition import AttributeType, Cardinality
@@ -80,15 +84,33 @@ def row_data_source(page: Mapping[str, Any]) -> str:
     return str(parent.get("data_source_id") or "")
 
 
+class MalformedSchema(DefinitionsUnreadable):
+    """A live data source without an id, or without a schema of property objects. Notion's data source object always
+    holds ``properties`` ("Data source results always include their full property schema",
+    https://developers.notion.com/reference/post-search), so this is an unreadable answer, not an empty schema: read as
+    one, the save would drop the data source's attributes from the catalog."""
+
+    def __init__(self, malformed: int) -> None:
+        super().__init__(f"{malformed} data source schema(s) unreadable")
+        self.malformed = malformed
+
+
 def property_definitions(data_sources: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """One definitions item per property of each live data source, carrying the data source's id."""
+    """One definitions item per property of each live data source, carrying the data source's id. A trashed data source
+    adds none; one whose id or schema is unreadable refuses the whole pass (``MalformedSchema``)."""
     out: list[dict[str, Any]] = []
+    malformed = 0
     for ds in data_sources:
+        if ds.get("in_trash") or ds.get("archived"):
+            continue
         ds_id = ds.get("id")
         properties = ds.get("properties")
-        if not ds_id or ds.get("in_trash") or ds.get("archived") or not isinstance(properties, dict):
+        if not ds_id or not isinstance(properties, dict) or not all(isinstance(p, dict) for p in properties.values()):
+            malformed += 1
             continue
-        out.extend({**prop, "data_source_id": ds_id} for prop in properties.values() if isinstance(prop, dict))
+        out.extend({**prop, "data_source_id": ds_id} for prop in properties.values())
+    if malformed:
+        raise MalformedSchema(malformed)
     return out
 
 

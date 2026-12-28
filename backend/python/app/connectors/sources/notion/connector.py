@@ -2022,13 +2022,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                   restricted=found.restricted, left_out=found.left_out, refused=found.refused)
 
     def _set_row_values(self, record: Record, page: dict[str, Any]) -> None:
-        """A row's property values from the page object the walk already holds. A run that could not read the
-        properties stores, when values go through claims, only the version read, so the row's values read as unknown,
-        never as cleared; otherwise it leaves what is stored."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE or not property_attributes.row_data_source(page):
+        """A row's property values from the page object just read, on every path that saves a page. A run that could
+        not read the properties stores, when values go through claims, only the version read, so the row's values read
+        as unknown, never as cleared; otherwise it leaves what is stored. A page that is not a row holds no values: a
+        row moved out of its data source must not keep the values it had there as current."""
+        if self._per_user or not entities.SOURCE_ATTRIBUTES_WRITE:
             return
         record.source_version = record.source_updated_at
-        if self._property_defs_read:
+        if not property_attributes.row_data_source(page):
+            record.source_attributes = {}
+        elif self._property_defs_read:
             record.source_attributes = self._property_kit().values(page, self._property_defs.fetched)
         elif entities.writes_claims(self.connector_name):
             record.source_attributes = {}
@@ -2038,7 +2041,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         unknown until a later read writes them."""
         if self._per_user or not (entities.writes_claims(self.connector_name) and self._property_defs_read):
             return
-        rows = [r for r in records if r.record_type == RecordType.WEBPAGE and r.source_attributes is not None]
+        # A page that is not a row writes no claims: its upsert's version already makes any old ones stale.
+        rows = [r for r in records if r.record_type == RecordType.WEBPAGE
+                and r.parent_record_type == RecordType.DATASOURCE and r.source_attributes is not None]
         if not rows:
             return
         reads = [ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0))
@@ -2590,12 +2595,15 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not indexing_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
+        if object_type == "page":
+            self._set_row_values(record, payload)
         mark = self._row_mark(payload, object_type)
         record.external_revision_id = with_row_mark(record.external_revision_id, mark)
         if mark and indexing_enabled and object_type == "page":
             self._keep_row_properties(payload, record.external_revision_id)
         rows = await self._with_user_grants([(record, [])], active_connection())
         await self.data_entities_processor.on_new_records(rows)
+        await self._write_row_values([record])
         self.logger.debug(
             "Placeholder sweep: resolved %s -> %r",
             stub.external_record_id, record.record_name,
@@ -3031,6 +3039,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     carry_stored_version(fresh, stored)
                     routed.append(synced(fresh, permissions, stored))
                 await save_synced_records(self.data_entities_processor, routed)
+                await self._write_row_values([fresh for fresh, _, _ in updated_records])
                 self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             if non_updated_records:
@@ -3117,6 +3126,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not updated or _edit_part(updated.external_revision_id) == _edit_part(record.external_revision_id):
             return None
 
+        if object_type == "page":
+            self._set_row_values(updated, obj_data)
         if _is_unread(record.external_revision_id):
             updated.external_revision_id = _as_unread(updated.external_revision_id)  # its files are still not stored
         updated.id = record.id
@@ -3861,7 +3872,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not indexing_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         out: list[tuple[Record, list[Permission]]] = [(record, [])]
-        if object_type == "page" and not self._per_user:
+        if object_type == "page":
             self._set_row_values(record, obj_data)
         if not obj_id:
             return out
