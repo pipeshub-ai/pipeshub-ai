@@ -427,9 +427,23 @@ async def test_a_values_pass_page_asks_jira_for_its_chunks_fields_of_the_issues_
 @pytest.mark.usefixtures("claims_on")
 async def test_a_stored_issue_answered_without_a_version_leaves_the_chunk_unfinished() -> None:
     # Dropped, it would let the page end the chunk, and the chunk's keys would read indexed for an issue never stamped.
-    _, _, _, fetch = await _values_page([10001, 10002], _bulk(200, [_issue("10001"), {"id": "10002", "fields": {}}]))
-    with pytest.raises(ValuesPageUnreadable):
-        await fetch(None)
+    # The page's other reads are still written.
+    _, _, budget, fetch = await _values_page([10001, 10002], _bulk(200, [_issue("10001"), {"id": "10002", "fields": {}}]))
+    reads, _ = await fetch(None)
+    assert [r.record_id for r in reads] == ["rec-10001"]
+    assert budget.unread == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_budget_spent_on_the_reask_keeps_the_first_answers_reads() -> None:
+    connector, _, budget, fetch = await _values_page(
+        [10001, 10002], _bulk(200, [_issue("10001")], errors=[{"id": "10002", "errorMessage": "retry"}]),
+        _bulk(200, [_issue("10002")]), points=3)
+    reads, _ = await fetch(None)
+    assert [r.record_id for r in reads] == ["rec-10001"], "the issue already paid for is written"
+    assert connector.data_source.bulk_fetch_issues.await_count == 1
+    assert budget.spent_out and budget.unread == 1
 
 
 @pytest.mark.asyncio
@@ -462,12 +476,13 @@ async def test_ids_jira_could_not_return_are_asked_for_again_and_the_page_is_don
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
-async def test_a_page_with_ids_still_unanswered_raises_and_is_never_read_as_complete() -> None:
-    _, _, _, fetch = await _values_page(
+async def test_a_page_with_ids_still_unanswered_writes_what_it_read_and_is_never_read_as_complete() -> None:
+    _, _, budget, fetch = await _values_page(
         [10001, 10002], _bulk(200, [_issue("10001")], errors=[{"id": "10002", "errorMessage": "payload"}]),
         _bulk(200, [], errors=[{"id": "10002", "errorMessage": "payload"}]))
-    with pytest.raises(ValuesPageUnreadable):
-        await fetch(None)
+    reads, _ = await fetch(None)
+    assert [r.record_id for r in reads] == ["rec-10001"]
+    assert budget.unread == 1
     _, _, _, fetch = await _values_page([10001], _bulk(200, [], errors=[{"errorMessage": "no id"}]))
     with pytest.raises(ValuesPageUnreadable):
         await fetch(None)

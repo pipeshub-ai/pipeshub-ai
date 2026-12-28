@@ -6,6 +6,8 @@ for, after the sync's own writes, so a record's first values never wait for them
 - each chunk is one ``values_pass.run_chunk_pass``; chunks run one after another, so a pass holds one page in memory;
 - source calls are charged to a ``PassBudget`` of ``MAX_VALUE_PASS_POINTS``, at what the source bills for them (Jira:
   one point a call and one an issue returned); a call that could go past it is not made and the pass stops unfinished;
+- a page that could not read some of its records still returns the others to be written and leaves the chunk
+  unfinished (``PassBudget.leave_unread``);
 - the source can stop the passes (``PassStopped``): its quota is running low, or it throttled a call. A stopped pass is
   unfinished and is never retried here, so background reads never spend the quota the sync itself needs;
 - a stop or a lost lease cancels the sync's task, and with it the passes: ``CancelledError`` is never caught here;
@@ -74,11 +76,14 @@ class PassBudget:
         self.spent = 0
         self.calls = 0
         self._stop: str | None = None
+        self._spent_out = False
+        self._unread = 0
 
     def before_call(self, most: int) -> None:
         if self._stop is not None:
             raise PassStopped(self._stop)
         if self.spent + most > self.points:
+            self._spent_out = True
             raise PassBudgetSpent
 
     def charge(self, points: int) -> None:
@@ -93,6 +98,20 @@ class PassBudget:
     def stopped(self) -> str | None:
         """The signal the source stopped the passes with, if it did."""
         return self._stop
+
+    @property
+    def spent_out(self) -> bool:
+        """Whether a call was refused for the budget, even one a fetcher caught to return the reads it had."""
+        return self._spent_out
+
+    def leave_unread(self, records: int) -> None:
+        """A page returned its other reads to be written but could not read ``records`` of its records: the chunk
+        being read cannot finish."""
+        self._unread += records
+
+    @property
+    def unread(self) -> int:
+        return self._unread
 
 
 #: The pages of one chunk, given the chunk, the definitions it reads and the budget its calls are charged to.
@@ -144,12 +163,15 @@ async def run_values_passes(
               keys=sum(len(v) for v in chunks.values()), complete=complete)
     budget = PassBudget(max_points)
     for chunk, defs in chunks.items():
+        unread_before = budget.unread
         try:
             await run_chunk_pass(graph, chunk, [d.key for d in defs], fetcher(chunk, defs, budget),
                                  connector_id=connector_id)
+            # A stop or a refused call on the chunk's last page: no call followed to raise it.
             if budget.stopped is not None:
-                # A stop on the chunk's last page: no call followed to raise it, and the chunk is not finished.
                 raise PassStopped(budget.stopped)
+            if budget.spent_out:
+                raise PassBudgetSpent
         except PassBudgetSpent:
             log_event(logger, "values_pass.budget_spent", level=logging.WARNING, connector_id=connector_id,
                       chunk=chunk, api_calls=budget.calls, points=budget.spent)
@@ -167,6 +189,12 @@ async def run_values_passes(
             break
         finally:
             outcome.api_calls, outcome.points = budget.calls, budget.spent
+        if budget.unread > unread_before:
+            # Every page was written, but some records could not be read: the chunk's keys stay building.
+            log_event(logger, "values_pass.unread", level=logging.WARNING, connector_id=connector_id, chunk=chunk,
+                      records=budget.unread - unread_before)
+            outcome.unfinished = outcome.unfinished or chunk
+            continue
         outcome.finished.append(chunk)
     if complete and outcome.finished:
         read = {d.key for chunk in outcome.finished for d in chunks[chunk]}

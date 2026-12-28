@@ -8,6 +8,7 @@ the keys that pass asked the source for; a stop, an outage or a spent budget pro
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from dataclasses import replace
@@ -127,7 +128,8 @@ def _world(records: int = 150) -> _Graph:
 
 def _fetcher(records: int = 150, page: int = 100, calls: list | None = None, fail_on: tuple[int, int] | None = None,
              gate: asyncio.Event | None = None, started: asyncio.Event | None = None,
-             stop_on: tuple[int, int, str, bool] | None = None) -> vps.PageFetcher:
+             stop_on: tuple[int, int, str, bool] | None = None,
+             unread_on: tuple[int, int] | None = None) -> vps.PageFetcher:
     """Pages of ``page`` records, billed as Jira bills them (1 a call, 1 a record). ``stop_on``: (chunk, start, signal,
     after) has the source stop the passes at that page, refusing it (``after`` false) or after answering it."""
 
@@ -150,6 +152,8 @@ def _fetcher(records: int = 150, page: int = 100, calls: list | None = None, fai
             budget.charge(1 + len(ids))
             if stop_on is not None and stop_on[:2] == (chunk, start):
                 budget.stop(stop_on[2])
+            if unread_on == (chunk, start):
+                budget.leave_unread(1)
             nxt = start + page
             return ([ChunkRead(f"r{i}", {d.key: i for d in defs}, 9) for i in ids],
                     str(nxt) if nxt < records else None)
@@ -306,6 +310,37 @@ async def test_a_quota_running_low_on_a_chunks_last_page_leaves_it_unfinished() 
     assert json.loads(graph.nodes["r99"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_could_not_read_some_records_writes_the_rest_and_leaves_its_chunk_unfinished() -> None:
+    config, kit, graph = _Config(), _kit(), _world()
+    found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
+    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+                                      _fetcher(unread_on=(2, 0)), complete=True, log=LOG)
+    assert (out.finished, out.unfinished) == ([3], 2), "a later chunk still runs"
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "3": 9}, "the page's reads are written"
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
+    assert {state[k] for k in _keys_of(found, 3)} == {cov.INDEXED}
+
+
+@pytest.mark.asyncio
+async def test_a_budget_refusal_a_fetcher_caught_on_a_chunks_last_page_leaves_it_unfinished() -> None:
+    config, kit = _Config(), _kit()
+    found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
+
+    def fetcher(chunk: int, defs: list, budget: vps.PassBudget) -> vps.FetchPage:
+        async def fetch(_: str | None) -> tuple[list[ChunkRead], None]:
+            budget.charge(2)
+            with contextlib.suppress(vps.PassBudgetSpent):
+                budget.before_call(budget.points)
+            return [ChunkRead("r0", {d.key: 1 for d in defs}, 9)], None
+        return fetch
+
+    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, fetcher, complete=True,
+                                      log=LOG)
+    assert (out.finished, out.unfinished, out.promoted) == ([], 2, 0)
 
 
 @pytest.mark.asyncio
