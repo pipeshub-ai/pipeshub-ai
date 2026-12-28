@@ -275,10 +275,60 @@ async def test_of_many_issues_the_listing_leaves_a_comment_out_of_some_are_read_
     assert not any(SECRET in world.indexed[issue.id] for issue, _ in of)
 
 
-async def test_a_full_sync_does_not_index_an_issue_again_for_a_comment_the_listing_leaves_out(
+@pytest.mark.parametrize("days", [1, 3])
+async def test_each_has_its_turn_however_many_days_lie_between_two_syncs(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch, days: int,
+) -> None:
+    """Six of them, two a day: with the third sync all have been read, each once."""
+    monkeypatch.setattr("app.connectors.sources.linear.source_reconciler.LEFT_OUT_READS_A_DAY", 2)
+    issues = [_one_of_two_comments(world)[0].id for _ in range(6)]
+    _the_listing_leaves_out(world, monkeypatch, SECRET)
+    await world.sync()
+    await world.index()
+    await world.sync()
+    read: list[str] = []
+    refresh = world.connector._refresh_issues
+    monkeypatch.setattr(
+        world.connector, "_refresh_issues", lambda ids, *args, **kwargs: read.extend(ids) or refresh(ids, *args, **kwargs))
+
+    for _ in range(3):
+        world.ws.tick(days * DAY)
+        await world.sync()
+
+    assert sorted(read) == sorted(issues)
+    assert await world.index() == [], "nothing was deleted"
+
+
+async def test_a_project_the_listing_leaves_a_comment_out_of_is_indexed_again_only_when_it_says_something_else(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its revision ends with what its links and grants are compared by."""
+    project = world.ws.project("Move", [world.team], comments=[Comment(SECRET, world.alice), Comment("noted", world.alice)])
+    _the_listing_leaves_out(world, monkeypatch, SECRET)
+    await world.sync()
+    await world.index()
+    await world.sync()
+
+    for _ in range(3):
+        world.ws.tick(DAY)
+        await world.sync()
+        assert await world.index() == []
+        assert world.calls("project") == 1, "read once a day"
+        await world.sync()
+        assert (await world.index(), world.calls("project")) == ([], 0)
+
+    project.comments.pop(0)
+    world.ws.tick(DAY)
+    await world.sync()
+    assert await world.index() == [project.id]
+    assert SECRET not in world.indexed[project.id] and "noted" in world.indexed[project.id]
+
+
+async def test_a_full_sync_indexes_nothing_again_for_a_comment_the_listing_leaves_out(
     world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _one_of_two_comments(world)
+    world.ws.project("Move", [world.team], comments=[Comment(SECRET, world.alice), Comment("noted", world.alice)])
     _the_listing_leaves_out(world, monkeypatch, SECRET)
     await world.sync()
     await world.index()

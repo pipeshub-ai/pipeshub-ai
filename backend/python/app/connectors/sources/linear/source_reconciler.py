@@ -26,7 +26,6 @@ that moved to a sub-team outside the sync, and one stored in the wrong place kee
 It also finds the issues and projects a comment or project update was deleted from (``changed_discussions``).
 """
 
-import math
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from logging import Logger
@@ -396,7 +395,7 @@ class SourceReconciler:
         A record indexed before stamps were kept takes the listing's: what is deleted from here on shows."""
         self._calls = 0
         day = self._now() // EXPENSIVE_PASS_INTERVAL_MS
-        read_today = (await self._sync_point.read_sync_point(DISCUSSION_SYNC_POINT_KEY) or {}).get("left_out_day") == day
+        state = await self._sync_point.read_sync_point(DISCUSSION_SYNC_POINT_KEY) or {}
         listed = await self._listed_discussions()
         scope = sorted(set(team_ids))
         stored = [
@@ -411,19 +410,25 @@ class SourceReconciler:
             elif known is not None and known != said:
                 compared = discussion.listed_of(record.external_revision_id) == said
                 (left_out if compared else differing).append((record, said))
-        if not read_today:
-            differing += self._left_out_of_today(left_out, day)
+        turn: dict[str, str] = {}
+        if left_out and state.get("left_out_day") != day:
+            today = self._left_out_of_today(left_out, state.get("left_out_last") or "")
+            turn = {"left_out_last": today[-1][0].external_record_id}
+            differing += today
         await self._take_as_listed(unstamped)
         await self._sync_point.update_sync_point(DISCUSSION_SYNC_POINT_KEY, {
             # Reading the stored records costs too, also where few of them were ever commented on.
-            "last_run": self._now(), "calls": max(self._calls, len(stored) // ID_PAGE), "left_out_day": day})
+            "last_run": self._now(), "calls": max(self._calls, len(stored) // ID_PAGE), "left_out_day": day,
+            **turn})
         return differing
 
     @staticmethod
-    def _left_out_of_today(records: list[tuple[Record, str]], day: int) -> list[tuple[Record, str]]:
-        """At most ``LEFT_OUT_READS_A_DAY`` of these, on every day others, so that each has its turn."""
-        turns = max(1, math.ceil(len(records) / LEFT_OUT_READS_A_DAY))
-        return sorted(records, key=lambda item: item[0].external_record_id)[day % turns::turns]
+    def _left_out_of_today(records: list[tuple[Record, str]], last_read: str) -> list[tuple[Record, str]]:
+        """At most ``LEFT_OUT_READS_A_DAY`` of these: those after ``last_read``, then from the first one on. So each has
+        its turn, however many days lie between two syncs."""
+        ordered = sorted(records, key=lambda item: item[0].external_record_id)
+        after = [item for item in ordered if item[0].external_record_id > last_read]
+        return (after + ordered)[:min(len(ordered), LEFT_OUT_READS_A_DAY)]
 
     async def _listed_discussions(self) -> dict[str, str]:
         """The stamp of what Linear lists as said on each issue and project, by its id."""

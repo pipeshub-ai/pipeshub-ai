@@ -3146,6 +3146,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         else:
             # Without this run's teams a rewrite would wipe the grants; keep the stored ones.
             self.logger.warning(f"Team permissions not read in this run; project {project_id} keeps its stored grants")
+        # Now that it is whole: the stored one has the stamp of the grants, too.
+        project_record.external_revision_id = kept(
+            getattr(existing_record, "external_revision_id", None), project_record.external_revision_id)
         # The project first: a child written before it finds no parent in its team.
         return [(project_record, grants), *batch_records]
 
@@ -4481,7 +4484,6 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         children_stamp = self._project_children_stamp(project_data)
         if external_revision_id and children_stamp:
             external_revision_id = f"{external_revision_id}:{children_stamp}"
-        external_revision_id = kept(getattr(existing_record, "external_revision_id", None), external_revision_id)
 
         # Create ProjectRecord
         project = ProjectRecord(
