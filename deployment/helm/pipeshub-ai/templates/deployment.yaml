@@ -162,6 +162,8 @@ spec:
               value: {{ .Values.agentHarness.killSwitch | quote }}
             - name: HARNESS_ENGINE_IMAGE_REGISTRY
               value: {{ include "pipeshub-ai.engineImageRegistry" . | quote }}
+            - name: HARNESS_REPO_MAX_MB
+              value: {{ .Values.agentHarness.repositoryMaxMb | default "" | toString | quote }}
             - name: AGENT_HARNESS_INTERNAL_PORT
               value: {{ .Values.config.agentHarnessInternalPort | quote }}
             - name: AGENT_HARNESS_INTERNAL_HOST
