@@ -158,6 +158,21 @@ async def test_a_binary_file_is_relayed_in_chunks_unchanged(monkeypatch, head) -
     assert storage.asked == [("org-1", DOC), ("org-1", DOC)]
 
 
+async def test_a_large_pdf_is_relayed_however_storage_cuts_its_first_bytes(monkeypatch) -> None:
+    content = b"%PDF-1.7\n" + b"\x00\xff" * (stream.MAX_TEXT_BYTES // 2 + 1)
+
+    class _Cut(_Read):
+        async def chunks(self, size: int = 64 * 1024) -> AsyncIterator[bytes]:
+            yield self.content[:1]
+            yield self.content[1:3]
+            yield self.content[3:]
+
+    storage = _Storage(content)
+    storage.read = _Cut(content)
+    _, chunks = await _serve(monkeypatch, storage, _record("application/pdf"))
+    assert b"".join(chunks) == content
+
+
 async def test_text_over_the_limit_is_refused_not_served_unread(monkeypatch) -> None:
     monkeypatch.setattr(stream, "MAX_TEXT_BYTES", 100_000)
     storage = _Storage(b"x" * 200_000)
