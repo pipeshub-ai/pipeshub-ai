@@ -94,7 +94,8 @@ _PROMOTED_EXTRA_SECTIONS = ("preloaded_skills", "preloaded_tools")
 # Where the classes of the platform's own tools live: their descriptions are its words. A tool of another class (an MCP
 # server's, one made from an API description, one that names an unconnected action) brings words nobody accounts for.
 _OWN_TOOLS = (
-    "app.agent_loop_lib.tools.", "harness_core.", "app.agents.agent_loop.tool_adapter", "app.agents.agent_loop.hooks.citations",
+    "app.agent_loop_lib.tools.", "harness_core.", "app.agents.agent_loop.tool_adapter",
+    "app.agents.agent_loop.web_tool_adapter", "app.agents.agent_loop.hooks.citations",
     "app.agents.agent_loop.sandbox_bridge", "app.agents.agent_loop.schedule_tool", "app.agents.agent_loop.loops.orchestrator",
     "app.harness.schedules", "app.harness.engines.", "app.harness.assembly.workspace_view",
 )

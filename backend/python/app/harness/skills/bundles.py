@@ -32,19 +32,21 @@ def skill_bundle_workspace_prefix(session_id: str, workspace_id: str | None = No
 def engine_skill_md(content: bytes) -> bytes:
     """A pinned SKILL.md as an engine's sandbox gets it: that the text has sources, never which
     (``render_shared_skill_md``). The run's own record of them is ``mounted_skills``'s."""
+    from app.agent_loop_lib.modules.providers.skills.base import SkillSource
     from app.agent_loop_lib.modules.providers.skills.loader import (
         parse_skill_md,
         render_shared_skill_md,
     )
 
-    if b"label" not in content:
+    if b"label" not in content and b"agent_created" not in content:
         return content
     try:
         skill = parse_skill_md(content.decode("utf-8"))
     except Exception:
         # Not a text the store wrote: only what follows its frontmatter, if that ends at all.
         return content.partition(b"\n---")[2]
-    return render_shared_skill_md(skill).encode("utf-8") if skill.metadata.label is not None else content
+    by_a_run = skill.metadata.label is not None or skill.metadata.source == SkillSource.AGENT_CREATED
+    return render_shared_skill_md(skill).encode("utf-8") if by_a_run else content
 
 
 class SkillBundleService(StoredSkillBundleBuilder):

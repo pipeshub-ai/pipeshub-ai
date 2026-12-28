@@ -179,7 +179,7 @@ describe('SLASH1: commands on the chat routes', () => {
       try {
         const answer = await expandViaSkillsService({ aiBackend: 'http://ai' })({ headers: {} } as unknown as Request, 'triage', '');
         const out = await run({ query: '/triage' }, answer);
-        expect(out.error).to.include({ statusCode: 400, code: 'COMMAND_SAVED_BY_AGENT', message: detail.message });
+        expect(out.error).to.include({ statusCode: 400, code: 'HTTP_COMMAND_SAVED_BY_AGENT', message: detail.message });
       } finally {
         post.restore();
       }

@@ -15,7 +15,11 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from app.agent_loop_lib.core.exceptions import RegistryError
-from app.agents.agent_loop.skills.provenance import content_label, is_source_free
+from app.agents.agent_loop.skills.provenance import (
+    UNKNOWN_LABEL,
+    content_label,
+    is_source_free,
+)
 from app.agents.agent_loop.skills.resource_blobs import (
     SkillResourcesUnavailable,
     skill_files_refusal_text,
@@ -109,23 +113,29 @@ class LabelledSkillManager:
         await self._note(skill)
         return skill
 
+    async def _note_since(self, name: str, before: Skill) -> None:
+        """After a file of ``before`` is read: the skill can be edited in between, or deleted and made again under its
+        name. When it was, the file can be of a version neither read saw: not known."""
+        after = await self.activate_skill(name)
+        if (after.metadata.created_at, after.metadata.version) != (before.metadata.created_at, before.metadata.version):
+            await self._note(after.model_copy(update={"metadata": after.metadata.model_copy(update={"label": dict(UNKNOWN_LABEL)})}))
+
     async def load_resource(self, name: str, path: str) -> str | bytes:
-        # Before and after the file: the skill can be edited in between, or deleted and made again under its name.
-        await self._note(await self._manager.activate_skill(name))
+        before = await self.activate_skill(name)
         try:
             content = await self._manager.load_resource(name, path)
         except SkillResourcesUnavailable as exc:
             raise _unreadable(name, exc) from exc
-        await self._note(await self._manager.activate_skill(name))
+        await self._note_since(name, before)
         return content
 
     async def get_resources(self, name: str) -> dict[str, str | bytes]:
-        await self._note(await self._manager.activate_skill(name))
+        before = await self.activate_skill(name)
         try:
             contents = await self._manager.get_resources(name)
         except SkillResourcesUnavailable as exc:
             raise _unreadable(name, exc) from exc
-        await self._note(await self._manager.activate_skill(name))
+        await self._note_since(name, before)
         return contents
 
 

@@ -123,6 +123,13 @@ async def test_an_engine_is_given_a_skill_that_says_it_has_sources_and_not_which
     assert (b"Step 1. learned." in seen, b"complete: false" in seen, b"rec-1" in seen) == (True, True, False)
 
 
+@pytest.mark.parametrize(("source", "marked"), [("agent_created", True), ("manual", False)])
+def test_an_engine_is_told_that_an_agents_text_from_before_labels_may_have_sources(source: str, marked: bool) -> None:
+    text = SKILL_MD.format(marker="old").replace("\n---\n\n", f"\nmetadata:\n  agent-loop:\n    source: {source}\n---\n\n").encode()
+    seen = engine_skill_md(text)
+    assert (b"complete: false" in seen, seen == text) == (marked, not marked)
+
+
 @pytest.mark.parametrize("text", [b"---\nlabel: [rec-1\n---\n\nStep 1.\n", b"---\nlabel: rec-1\n"])
 def test_a_frontmatter_that_cannot_be_read_is_left_out(text: bytes) -> None:
     assert b"rec-1" not in engine_skill_md(text)

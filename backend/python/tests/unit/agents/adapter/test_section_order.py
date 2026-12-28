@@ -14,6 +14,7 @@ from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
+from langchain_core.tools import StructuredTool
 
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.types import Goal
@@ -31,6 +32,7 @@ from app.agents.agent_loop.section_order import (
     Volatility,
     given_part,
 )
+from app.agents.agent_loop.web_tool_adapter import WebToolAdapter
 from app.agents.chat_modes.policy import WEB_SEARCH_POLICY
 from app.agents.chat_modes.prefetch import PREFETCHED_CONTEXT
 from app.agents.chat_modes.setup import apply_mode_instructions
@@ -80,9 +82,10 @@ def _run_build_blocks(
     sandbox_has_network: bool = False,
     extra_sections: dict | None = None,
     time_output: str = "Current time: 2026-01-01T00:00:00Z",
+    system_prompt: str = "BASE_REACT_PROMPT",
 ) -> tuple[str, str]:
     builder = PipesHubPromptBuilder(context)
-    spec = _make_spec()
+    spec = _make_spec().model_copy(update={"system_prompt": system_prompt})
     runtime = _make_runtime()
     patches = dict(
         _build_knowledge_context=MagicMock(return_value=""),
@@ -323,7 +326,8 @@ _NOT_KNOWN = {
 
 
 def _parts(context, extra: dict[str, str] | None = None, goal: Goal | None = None) -> frozenset[str]:
-    _ = _run_build_blocks(context, extra_sections=extra, goal=goal)
+    # A run's spec holds the builder, not a text of its own.
+    _ = _run_build_blocks(context, extra_sections=extra, goal=goal, system_prompt="")
     return context.tool_state[PROMPT_PARTS_STATE]
 
 
@@ -429,10 +433,14 @@ class _ServersTool(Tool):
         raise NotImplementedError
 
 
-@pytest.mark.parametrize("own", [True, False])
-def test_another_services_tool_is_not_known(own: bool) -> None:
+@pytest.mark.parametrize(("tool", "own"), [("the loop's", True), ("a web search", True), ("a server's", False)])
+def test_another_services_tool_is_not_known(tool: str, own: bool) -> None:
     context, runtime = make_context(), _make_runtime()
-    runtime.tool_registry.register_tool(CallToolTool() if own else _ServersTool())
+    search = StructuredTool.from_function(lambda query: query, name="web_search", description="Search the web.")
+    runtime.tool_registry.register_tool({
+        "the loop's": CallToolTool, "a server's": _ServersTool,
+        "a web search": lambda: WebToolAdapter(search, "dynamic", "web_search", context),
+    }[tool]())
     names = runtime.tool_registry.names()
     with patch.multiple("app.agents.agent_loop.prompt_builder", **_PATCH_PROMPT_BUILDER):
         _ = PipesHubPromptBuilder(context).build(_make_spec(names), runtime, Goal(description="hello"), [], {})

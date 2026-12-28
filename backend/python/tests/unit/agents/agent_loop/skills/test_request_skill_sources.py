@@ -30,7 +30,11 @@ from app.agents.agent_loop.section_order import (
 from app.agents.agent_loop.skills import provenance as provenance_module
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from app.agents.agent_loop.skills.graph_tracker import GraphUsageTracker
-from app.agents.agent_loop.skills.labelled_manager import RequestSkillManager
+from app.agents.agent_loop.skills.labelled_manager import (
+    SKILL_LABELS_STATE,
+    LabelledSkillManager,
+    RequestSkillManager,
+)
 from app.agents.agent_loop.skills.ledger_manager import (
     LedgerSkillManager,
     SkillOrigins,
@@ -503,6 +507,55 @@ async def test_a_file_of_a_skill_made_again_names_the_sources_of_both(read: str)
     assert sorted(answer_sources_read(state)["recordIds"]) == ["rec-1", "rec-2"]
 
 
+class _TwiceInOneRead(_Manager):
+    """While a file is read, a run saves the skill with sources, and then a person makes it again under its name."""
+
+    def __init__(self, store: GraphSkillStore, graph: FakeGraphProvider) -> None:
+        super().__init__(store)
+        self._graph = graph
+
+    async def _changes(self) -> str | bytes | None:
+        await _run_store(self._graph, _state("rec-2")).update_skill(NAME, BY_HAND.replace("kind", "brief"), {"a.md": "after"})
+        content = await self._store.get_resource(NAME, "a.md")
+        await self._store.delete_skill(NAME)
+        await self._store.create_skill(NAME, BY_HAND)
+        # Never made in the millisecond of the first.
+        self._graph._col("agentSkills")[f"{ORG}_{NAME}"]["createdAtTimestamp"] += 1000
+        return content
+
+    async def load_resource(self, _name: str, _path: str) -> str | bytes | None:
+        return await self._changes()
+
+    async def get_resources(self, _name: str) -> dict[str, str | bytes | None]:
+        return {"a.md": await self._changes()}
+
+
+@pytest.mark.parametrize("read", ["one", "all"])
+@pytest.mark.parametrize("durable", [False, True])
+async def test_a_file_of_a_version_no_read_saw_is_not_known(read: str, durable: bool) -> None:
+    state, graph = {**_state(), SKILL_LABELS_STATE: []}, FakeGraphProvider()
+    store = GraphSkillStore(graph, ORG, "u1")
+    await store.create_skill(NAME, BY_HAND, resources={"a.md": "before"})
+    manager = (LabelledSkillManager if durable else RequestSkillManager)(_TwiceInOneRead(store, graph), state, HELD)
+    given = await manager.load_resource(NAME, "a.md") if read == "one" else (await manager.get_resources(NAME))["a.md"]
+    assert given == "after"
+    if durable:
+        assert [entry["label"]["complete"] for entry in state[SKILL_LABELS_STATE]] == [False]
+    else:
+        assert answer_sources_read(state)["complete"] is False
+
+
+@pytest.mark.parametrize("durable", [False, True])
+async def test_a_file_of_a_skill_nobody_changed_adds_nothing(durable: bool) -> None:
+    state, graph = {**_state(), SKILL_LABELS_STATE: []}, FakeGraphProvider()
+    store = GraphSkillStore(graph, ORG, "u1")
+    await store.create_skill(NAME, BY_HAND, resources={"a.md": "before"})
+    manager = (LabelledSkillManager if durable else RequestSkillManager)(_Files(store), state, HELD)
+    _ = await manager.load_resource(NAME, "a.md")
+    _ = await manager.get_resources(NAME)
+    assert (state[SKILL_LABELS_STATE], await _whole(state)) == ([], True)
+
+
 @pytest.mark.parametrize(("parts", "whole"), [
     (SOURCE_FREE_PARTS, True), ({"identity"}, True), (None, False), (set(), False),
     ({"identity", "project_instructions"}, False), ({"identity", "selected_nodes"}, False), ({given_part("identity")}, False),
@@ -640,6 +693,18 @@ async def test_a_list_from_before_a_restart_counts_for_what_is_saved_after_it(ca
     label = (await RequestSkillProvenance(state)()).label
     assert label is not None
     assert [s["recordId"] for s in label["sources"]] == (["rec-1"] if listed else [])
+
+
+@pytest.mark.parametrize(("called", "whole"), [("skills_list", False), ("skill_search", False), ("load_skill", True)])
+async def test_a_skill_deleted_after_a_list_that_named_it_is_not_known_after_a_restart(called: str, whole: bool) -> None:
+    graph, state = FakeGraphProvider(), _state()
+    await _seen_skill(graph, "a run's")
+    await GraphSkillStore(graph, ORG, "u1").delete_skill(NAME)
+    manager = await _manager_of(graph, state)
+    sessions = SessionSourceLedger()
+    sessions.apply([journal_event(1, "tool.intent", {"invocationId": "i1", "toolId": f"pipeshub@skills/{called}"})])
+    await _ListedSkills(SimpleNamespace(manager=manager), sessions, "run-1").restore([])  # type: ignore[arg-type]
+    assert await _whole(state) is whole
 
 
 async def test_a_list_that_cannot_be_read_again_is_not_known() -> None:

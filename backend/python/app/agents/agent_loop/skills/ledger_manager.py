@@ -128,13 +128,13 @@ class LedgerSkillManager:
 
     async def count_listed(self) -> None:
         """An earlier attempt or turn listed the skills, and the model still holds the list: it may name some that the
-        catalog doesn't (a disabled one). One that is gone since can't be found."""
+        catalog doesn't (a disabled one). One that is gone since can't be found, so the list is never known to be whole."""
         try:
             listed = [m.name for m in await self._manager.list_skills()]
         except Exception as exc:
             log_failure(logger, "skills.listing_unreadable", exc, include_error_text=False)
-            listed = [""]  # no skill's name: not known
-        self._keep_texts(listed)
+            listed = []
+        self._keep_texts([*listed, ""])  # no skill's name: not known
 
     def _given(self, name: str) -> None:
         """The run was handed the skill's body or a file of it, not only its name and description."""
