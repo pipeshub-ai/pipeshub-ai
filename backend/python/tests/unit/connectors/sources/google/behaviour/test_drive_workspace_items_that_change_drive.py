@@ -1045,7 +1045,7 @@ async def test_the_people_of_a_run_are_synced_one_after_another(drives: Workspac
 
 @pytest.mark.parametrize("refused", [
     "the list", "a person", "a person after a missing answer", "a group", "an inherited edge", "a group from above"])
-async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check(
+async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check_of_a_move(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, refused: str,
 ) -> None:
     """The refusal says that a sync has run, whose stored sharing is newer than what the re-index asked Google."""
@@ -1064,6 +1064,8 @@ async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check(
         _to(ws, "f", "sd-2", "sd-2")
         with pytest.raises(ReindexSuperseded):
             await connector.reindex_records([record])
+        assert _owed(ws) == ["f:"], "a plain check: nothing says that the grants stored are of another drive"
+        return
     elif refused in ("an inherited edge", "a group from above"):
         monkeypatch.setattr(ws.records, "get_record_by_external_id", AsyncMock(side_effect=[record, RuntimeError("no answer")]))
         monkeypatch.setattr(connector, "_load_audience_groups", AsyncMock())
