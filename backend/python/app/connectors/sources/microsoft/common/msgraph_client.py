@@ -14,6 +14,7 @@ from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
 from kiota_abstractions.serialization import Parsable, ParseNode, SerializationWriter
 from kiota_abstractions.serialization.parsable_factory import ParsableFactory
+from kiota_http.middleware.options import RedirectHandlerOption
 from msgraph import GraphServiceClient
 from msgraph.generated.directory.deleted_items.graph_user.graph_user_request_builder import (
     GraphUserRequestBuilder,
@@ -407,7 +408,8 @@ class MSGraphClient:
 
                 if hasattr(result, 'odata_next_link') and result.odata_next_link:
                     async with self.rate_limiter:
-                        result = await self.client.users.with_url(result.odata_next_link).get()
+                        # Paging carries no request headers on, so every page is asked for with them.
+                        result = await self.client.users.with_url(result.odata_next_link).get(request_configuration)
                     complete = complete and bool(result)    # a next page with no data
                 else:
                     break
@@ -788,6 +790,28 @@ class MSGraphClient:
             if raise_on_error:
                 raise
             return None
+
+    async def get_version_download_url(self, drive_id: str, item_id: str, version_id: str) -> Optional[str]:
+        """A short-lived download URL for an earlier version of a file (not its current one), from the redirect
+        Graph answers its ``content`` with. Raises when Graph refuses."""
+        content = (
+            self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id)
+            .versions.by_drive_item_version_id(version_id).content
+        )
+        request = content.to_get_request_information(
+            RequestConfiguration(options=[RedirectHandlerOption(should_redirect=False)])
+        )
+        adapter = self.client.request_adapter
+        span = adapter.start_tracing_span(request, "get_version_download_url")  # as the adapter's own calls do
+        try:
+            async with self.rate_limiter:
+                response = await adapter.get_http_response_message(request, span)
+        finally:
+            span.end()
+        if not response.is_redirect:
+            response.raise_for_status()
+            return None
+        return response.headers.get("Location")
 
     async def search_query(
         self,

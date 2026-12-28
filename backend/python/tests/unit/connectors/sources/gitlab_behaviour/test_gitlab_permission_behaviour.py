@@ -371,8 +371,24 @@ async def test_a_failed_group_listing_or_lookup_removes_no_project(harness, gitl
 
 
 
-async def test_a_project_the_filter_now_leaves_out_is_left_to_the_full_sync(harness, gitlab, db) -> None:
-    # Same path in GitLab: the filter changed, not the project. The full sync's unlink hides it and keeps its records.
+async def test_a_project_the_listing_left_out_by_mistake_is_kept(harness, gitlab, db) -> None:
+    """GitLab lists a group page by page: a project deleted meanwhile moves the ones behind it up, past the next page."""
+    build_acme(gitlab)
+    harness.set_sync_filter("group_ids", "in", ["acme"])
+    await harness.sync()
+    list_projects = gitlab._offset_page
+
+    def without_web(rows: list[dict], *args: object, **kwargs: object) -> object:
+        return list_projects([r for r in rows if r.get("path_with_namespace") != "acme/web"], *args, **kwargs)
+
+    gitlab._offset_page = without_web
+    await harness.sync()
+
+    assert {str(WEB), f"{WEB}-code-repository", str(API)} <= set(db.record_groups)
+
+
+async def test_a_project_the_filter_now_leaves_out_goes_at_once(harness, gitlab, db) -> None:
+    # Same path in GitLab: the filter changed, not the project. Its members are not read any more, so it cannot wait for a full sync.
     build_acme(gitlab)
     harness.set_sync_filter("group_ids", "in", ["acme"])
     await harness.sync()
@@ -381,4 +397,4 @@ async def test_a_project_the_filter_now_leaves_out_is_left_to_the_full_sync(harn
     harness.set_sync_filter("group_ids", "in", ["acme/platform"])
     await harness.sync()
 
-    assert str(WEB) in db.record_groups and f"{WEB}-code-repository" in db.record_groups
+    assert str(API) in db.record_groups and not {str(WEB), f"{WEB}-code-repository"} & set(db.record_groups)

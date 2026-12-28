@@ -121,12 +121,13 @@ a connected host):
 
 Only the services of your profile run (`slim` uses Neo4j and Redis; `full` adds ArangoDB, etcd and Kafka; web search
 is optional and needs the internet anyway). The PostgreSQL services run only under the `postgres` and
-`postgres-migrate` profiles, and Compose builds their two images, which needs the internet: build them on a connected
-host and `docker load` them under these names. With every image on the host, `install.sh --no-pull` and
+`postgres-migrate` profiles. Releases from 2.0 publish their two images; for a checkout ahead of a release, build them on
+a connected host. Either way `docker load` them under these names. With every image on the host, `install.sh --no-pull` and
 `--offline-bundle` build nothing (each image must be there for the platform its service runs on: the service's
-`platform:`, else `DOCKER_DEFAULT_PLATFORM`, when one is set); by hand, start with `docker compose up -d --no-build`,
-as Compose otherwise rebuilds the migration job's image on every `up`. The installer uses the migration image it finds
-only when it was built from this checkout (the image records a digest of its source and its Dockerfile, `backend/db/source-digest.sh`).
+`platform:`, else `DOCKER_DEFAULT_PLATFORM`, when one is set); by hand, start with `docker compose up -d --no-build`.
+The migration image must be the one of the app image's release, which has the same tag. If a Compose file of your own sets
+`pull_policy: build` on the migration job, the installer uses the image it finds only when it was built from this checkout
+(the image records a digest of its source and its Dockerfile, `backend/db/source-digest.sh`).
 Otherwise it names the image, and Compose rebuilds it, which needs the internet. On an air-gapped host, build it from
 this checkout on a connected host and `docker load` it again. To take this checkout's digest, the installer exports the
 Dockerfile's `source` stage with `docker build --target source --output type=local,...`, which needs no internet but

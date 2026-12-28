@@ -43,7 +43,6 @@ from app.models.entities import TicketRecord
 
 CONNECTOR_ID = "jira-personal-1"
 JIRA = f"/ex/jira/{CLOUD_ID}/rest/api/3"
-ID_FIELDS = ["id"]
 ATTACHMENT = {"id": "900", "filename": "log.txt", "mimeType": "text/plain", "size": 12, "created": "2024-05-02T15:00:00.000+0000"}
 NOT_FOUND = {"errorMessages": ["Issue does not exist or you do not have permission to see it."]}
 
@@ -70,17 +69,18 @@ class FakeJiraSite:
         self.unlisted_projects: set[str] = set()
         # Ids the incremental search (``updated > ...``) returns.
         self.changed_issues: set[str] = set()
-        # Staged pages of a project's id listing, by page token; unset, every visible id comes in one page.
-        self.id_pages: dict[str, dict[str | None, Any]] = {}
+        # The answer to every look-up of stored issues; unset, those the account can see.
+        self.look_up_answer: httpx.Response | None = None
+        self.looked_up: list[list[str]] = []
         self.failing_issue_search: set[str] = set()
         # Projects whose issue search Jira cuts short: only the first issue, with a warning.
         self.cut_short_searches: set[str] = set()
         self.project_answers: dict[str, httpx.Response] = {}
-        self.id_bodies: list[dict[str, Any]] = []
         self.search_bodies: list[dict[str, Any]] = []
         api.on("GET", f"{JIRA}/myself", self._myself)
         api.on("GET", f"{JIRA}/project/search", self._project_search)
         api.on("POST", f"{JIRA}/search/jql", self._search)
+        api.on("POST", f"{JIRA}/issue/bulkfetch", self._bulk)
 
     def add_project(self, key: str, project_id: str) -> None:
         self.projects[key] = {"id": project_id, "key": key, "name": f"{key} project"}
@@ -139,11 +139,18 @@ class FakeJiraSite:
             name: fields[name] for name in ("project", "created", "updated")
         }})
 
+    def _bulk(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body["fields"] == ["project"]:
+            self.looked_up.append(sorted(body["issueIdsOrKeys"]))
+            if self.look_up_answer is not None:
+                return self.look_up_answer
+        return json_response({"issueErrors": [], "issues": [self.issues[i] for i in body["issueIdsOrKeys"] if self._visible_issue(i)]})
+
     def _search(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         key = body["jql"].split('project = "')[1].split('"')[0]
-        listing_ids = body.get("fields") == ID_FIELDS
-        (self.id_bodies if listing_ids else self.search_bodies).append(body)
+        self.search_bodies.append(body)
         if not self._visible_project(key):
             return json_response(
                 {"errorMessages": [f"The value '{key}' does not exist for the field 'project'."]}, status=400,
@@ -157,11 +164,6 @@ class FakeJiraSite:
         if created_cut:  # the account's timezone is UTC (see _myself)
             cut = datetime.strptime(created_cut.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
             found = [t for t in found if datetime.fromisoformat(t["fields"]["created"].replace("+0000", "+00:00")) >= cut]
-        if listing_ids:
-            if key in self.id_pages:
-                page = self.id_pages[key].get(body.get("nextPageToken"), {"issues": []})
-                return page if isinstance(page, httpx.Response) else json_response(page)
-            return json_response({"issues": [{"id": t["id"]} for t in found], "isLast": True})
         if key in self.failing_issue_search:
             return json_response({"errorMessages": ["boom"]}, status=500)
         if "updated >" in body["jql"]:
@@ -258,17 +260,15 @@ class TestDeletedIssues:
         connector, _ = await synced(db, checkpoints)
         del site.issues["2"]
         site.unsearchable_issues.add("3")
+        site.looked_up.clear()
 
         await connector.run_sync()
 
         assert tickets(db) == {"1", "3", "5"}
         assert "attachment_900" not in db.records, "the attachment goes with its issue"
-        assert site.issue_reads(3) == 1, "an issue Jira still has (moved, or not yet searchable) is checked and stays"
-        assert site.issue_reads(1) == 0 and site.issue_reads(5) == 0, "listed issues are not checked"
-        eng_listings = [b for b in site.id_bodies if '"ENG"' in b["jql"]]
-        assert len(eng_listings) == 2, "one listing per project per sync"
-        assert eng_listings[-1]["jql"] == 'project = "ENG" ORDER BY id ASC'
-        assert eng_listings[-1]["maxResults"] == 5000 and "expand" not in eng_listings[-1]
+        assert site.issue_reads(2) == 1, "one missing from the answer is asked for alone before it goes"
+        assert [site.issue_reads(n) for n in (1, 3, 5)] == [0, 0, 0], "the others are not, nor one no search returns yet"
+        assert site.looked_up == [["1", "2", "3"], ["5"], ["2"]], "one request per project per sync, and one for what went"
         assert site.api.calls("GET", f"{JIRA}/auditing/record") == [], "a personal account is never asked for the audit log"
 
     async def test_the_first_sync_after_a_full_resync_removes_deleted_issues(self, site, db, checkpoints) -> None:
@@ -281,26 +281,25 @@ class TestDeletedIssues:
         assert tickets(db) == {"1", "3", "5"}
         assert "attachment_900" not in db.records
 
-    @pytest.mark.parametrize("broken_listing", [
-        pytest.param({None: {"issues": [{"id": "1"}], "nextPageToken": "T2"}, "T2": json_response({"errorMessages": ["boom"]}, status=500)}, id="a-later-page-fails"),
-        pytest.param({None: {"issues": [{"id": "1"}], "nextPageToken": "T2"}, "T2": {"issues": [{"id": "1"}], "nextPageToken": "T3"}}, id="the-pages-repeat"),
-        pytest.param({None: {"issues": [{"id": "1"}], "isLast": False}}, id="more-pages-but-no-token"),
-        pytest.param({None: {"issues": [{"key": "ENG-1"}], "isLast": True}}, id="an-issue-without-an-id"),
-        pytest.param({None: json_response({"errorMessages": ["no"]}, status=400)}, id="the-first-page-fails"),
+    @pytest.mark.parametrize("no_answer", [
+        pytest.param(json_response({"errorMessages": ["boom"]}, status=500), id="it-fails"),
+        pytest.param(json_response({"errorMessages": ["no"]}, status=400), id="it-is-refused"),
+        pytest.param(json_response({"issueErrors": []}), id="no-list-of-issues"),
+        pytest.param(httpx.Response(200, content=b"<html>proxy error</html>"), id="not-json"),
     ])
-    async def test_an_unfinished_listing_removes_nothing_and_a_later_full_one_does(
-        self, site, db, checkpoints, broken_listing
+    async def test_without_an_answer_for_all_nothing_is_removed_and_a_later_one_does(
+        self, site, db, checkpoints, no_answer
     ) -> None:
         connector, _ = await synced(db, checkpoints)
         del site.issues["2"]
-        site.id_pages["ENG"] = dict(broken_listing)
+        site.look_up_answer = no_answer
 
         await connector.run_sync()
 
         assert tickets(db) == {"1", "2", "3", "5"}
         assert site.issue_reads(2) == site.issue_reads(3) == 0
 
-        site.id_pages["ENG"] = {None: {"issues": [{"id": "1"}], "nextPageToken": "T2"}, "T2": {"issues": [{"id": "3"}], "isLast": True}}
+        site.look_up_answer = None
         await connector.run_sync()
 
         assert tickets(db) == {"1", "3", "5"}
@@ -309,12 +308,12 @@ class TestDeletedIssues:
         connector, _ = await synced(db, checkpoints)
         del site.issues["2"]
         site.failing_issue_search.add("ENG")
-        listings_before = len(site.id_bodies)
+        site.looked_up.clear()
 
         await connector.run_sync()
 
         assert tickets(db) == {"1", "2", "3", "5"}
-        assert [b["jql"] for b in site.id_bodies[listings_before:]] == ['project = "OPS" ORDER BY id ASC']
+        assert site.looked_up == [["5"]]
 
         site.failing_issue_search.clear()
         await connector.run_sync()
@@ -366,7 +365,7 @@ class TestProjectsOutOfView:
     async def test_a_project_the_account_can_no_longer_see_is_removed_with_its_issues(self, site, db, checkpoints) -> None:
         connector, _ = await synced(db, checkpoints)
         site.hidden_projects.add("ENG")
-        listings_before = len(site.id_bodies)
+        searches_before = len(site.search_bodies)
 
         await connector.run_sync()
 
@@ -376,8 +375,8 @@ class TestProjectsOutOfView:
         assert checkpoints.values_for("project_ENG") is None
         assert site.project_reads("10000") == 1
         assert [site.issue_reads(n) for n in (1, 2, 3)] == [1, 1, 1], "each issue is still confirmed with Jira"
-        assert all('"ENG"' not in b["jql"] for b in site.id_bodies[listings_before:]), (
-            "Jira refuses to search a project the account can't see, so its ids are not listed"
+        assert all('"ENG"' not in b["jql"] for b in site.search_bodies[searches_before:]), (
+            "Jira refuses to search a project the account can't see"
         )
 
         await connector.run_sync()
@@ -584,5 +583,5 @@ class TestAFullSyncKeepsWhatItCouldNotWrite:
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
         missed = self._missed(db, graph, stored)
-        assert {"2", "attachment_900"} <= set(db.records), "the id listing still lists ENG-2"
+        assert {"2", "attachment_900"} <= set(db.records), "Jira still has ENG-2"
         assert missed == set(), "ENG-2 and its file may be past where Jira stopped"

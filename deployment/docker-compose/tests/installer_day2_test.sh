@@ -117,9 +117,10 @@ case " $* " in
   *" ps "*"-a "*|*" ps -a "*) echo "pipeshub-ai  Up" ;;
   *" config -q "*) exit 0 ;;
   *" config --services "*) printf 'pipeshub-ai\nredis\n'; exit 0 ;;
-  *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
+  *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nexample/off:1\nexample/scaled:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
   *" config --images "*) exit 0 ;;
-  *" config "*) printf 'services:\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
+  *" config "*) printf 'services:\n  pipeshub-ai:\n    image: pipeshubai/pipeshub-ai:%s\n    x-note:\n      replicas: 0\n  redis:\n    image: "redis:7"\n  mongodb:\n    image: mongo:8\n' "${IMAGE_TAG:-latest}"
+    printf '  off:\n    deploy:\n      replicas: 0\n    image: example/off:1\n  scaled:\n    image: example/scaled:1\n    scale: 0\n  mongo-copy:\n    image: mongo:8\n    scale: 0\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
   *" logs "*) [[ -n "${PLANT:-}" ]] && cat "$PLANT"; echo "log line for ${!#}"; exit 0 ;;
   *" exec "*python3*) [[ "${HEALTHY:-0}" == 1 ]]; exit ;;
   # ORG_EXISTS=1: the app answers that the first organisation was created.
@@ -212,12 +213,15 @@ PULL_FAILS=1 HEALTHY=1 run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "a clone: the run fails" "$rc" 1
 check "naming every missing image" "$out" "pipeshubai/pipeshub-ai:9.9.9"
 refute "but not one this host builds" "$out" "example/built"
+refute "nor one of a service scaled to 0" "$out" "example/off"
+refute "in the short form too" "$out" "example/scaled"
 check_exact ".env and the files are as they were" "$(files_of "$work")" "$before"
 refute "nothing is started, stopped or recreated" "$(cat "$DOCKER_LOG")" " up "
 work="$TMP_ROOT/pull-fails-third"; new_install "$work"; before="$(files_of "$work")"
 HAVE="pipeshubai/pipeshub-ai:9.9.9 redis:7" PULL_FAILS=1 run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "a store image alone missing: the run fails" "$rc" 1
-check "naming it" "$out" "mongo:8"
+check "naming it, though a service scaled to 0 has the same image" "$out" "mongo:8"
+refute "and not one that is here, its name in quotes" "$out" "redis:7"
 check_exact "with nothing changed" "$(files_of "$work")" "$before"
 
 echo "== Root installer on an existing install =="
@@ -235,6 +239,7 @@ make_release() { # args: dir [exit-status] [starts: 1 to mark containers started
   cp "$COMPOSE_DIR/docker-compose.yml" "$1/"; echo "# release 9.9.9" >>"$1/docker-compose.yml"
   cp "$COMPOSE_DIR/neo4j/memory-entrypoint.sh" "$1/neo4j/"; cp "$COMPOSE_DIR/seccomp/qdrant-io-uring.json" "$1/seccomp/"
   cp "$COMPOSE_DIR"/scripts/local-ai-model.sh "$COMPOSE_DIR"/scripts/pipeshub-updater.sh "$1/scripts/"
+  cp "$COMPOSE_DIR"/docker-compose.postgres-docstore.yml "$COMPOSE_DIR"/docker-compose.postgres-graph.yml "$1/"
   cp "$COMPOSE_DIR/rollback.sh" "$1/"; echo "# release 9.9.9" >>"$1/rollback.sh"
   {
     printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\n'
@@ -329,7 +334,7 @@ check_exact "a plain restart of a standalone install moves no file" "$(snapshot 
 refute "and downloads none" "$(cat "$CURL_LOG")" "raw.githubusercontent"
 
 fn_of() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
-for fn in compose_download_files installer_download_files; do
+for fn in compose_download_files installer_download_files store_override_files; do
   check_exact "$fn is the same in both installers" "$(fn_of "$fn" "$INSTALLER")" "$(fn_of "$fn" "$ROOT_INSTALLER")"
 done
 
