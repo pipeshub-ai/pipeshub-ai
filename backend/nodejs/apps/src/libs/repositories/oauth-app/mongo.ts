@@ -336,11 +336,14 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     );
   }
 
-  async listIngestClientIds(orgId: string): Promise<string[]> {
+  async listIngestClientIds(
+    orgId: string,
+    options?: { removed?: boolean },
+  ): Promise<string[]> {
     const apps = await OAuthApp.find({
       orgId: oid(orgId),
       clientId: new RegExp(`^${INGEST_APP_CLIENT_ID_PREFIX}`),
-      isDeleted: false,
+      ...(options?.removed === true ? {} : { isDeleted: false }),
     })
       .select('clientId')
       .lean()
@@ -352,6 +355,7 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     orgId: string,
     clientId: string,
     deletedBy: string | null,
+    options?: { detach?: boolean },
   ): Promise<void> {
     if (!clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)) return;
     await OAuthApp.updateOne(
@@ -364,6 +368,9 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
           deletedAt: Date.now(),
           clientSecretEncrypted: '',
         },
+        ...(options?.detach === true
+          ? { $unset: { tokenIdentityUserId: 1 as const } }
+          : {}),
       },
     );
   }

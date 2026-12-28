@@ -236,16 +236,21 @@ export interface OAuthAppRepository {
     orgId: string,
     dynamicClientOrgId: string,
   ): Promise<number>;
-  /** Client ids of the org's live push clients, which no list of apps shows. */
-  listIngestClientIds(orgId: string): Promise<string[]>;
+  /** Client ids of the org's live push clients, which no list of apps shows; `removed` adds the soft-deleted ones. */
+  listIngestClientIds(
+    orgId: string,
+    options?: { removed?: boolean },
+  ): Promise<string[]>;
   /**
    * Soft-deletes one push client of the org and clears its secret; the owned-app writes never reach it.
-   * Any other client, another org's, or an already deleted one is left as it is.
+   * Any other client, another org's, or an already deleted one is left as it is. `detach` also forgets the account
+   * it acted as.
    */
   softDeleteIngestClient(
     orgId: string,
     clientId: string,
     deletedBy: string | null,
+    options?: { detach?: boolean },
   ): Promise<void>;
   /** Client ids of live apps whose tokens act as the given user (a service account). */
   listClientIdsActingAs(userId: string): Promise<string[]>;
