@@ -40,15 +40,21 @@ if TYPE_CHECKING:
     from app.sources.external.github.github_async import GhObject
 
 
+class _BudgetSpent(Exception):
+    """A further page of labels would spend a call GitHub sync already owes on the account."""
+
+
 class LabelAttributes:
     def __init__(self, connector: Any) -> None:  # noqa: ANN401
         self.c = connector
+        self._reindexed: dict[str, TicketRecord] = {}  # changed issues a reindex is storing, by external id
         self.reset()
 
     def reset(self) -> None:
         """A new run: the next issue page reads the definitions again."""
         self.attempted = False
         self.deferred = False  # the pass waited for budget this run
+        self._spare_pages: int | None = None  # calls left for pages past each repository's first; None: not counted
         self.found: DefinitionsPass | None = None
         # Repositories whose issues this run listed whole (from the first issue, not from a watermark or a saved
         # place) and stored with their values; coverage needs every fetched one.
@@ -75,7 +81,11 @@ class LabelAttributes:
         for repo in repos:
             if getattr(repo, "has_issues", True) is False:
                 continue
-            labels = await self._read(repo)
+            try:
+                labels = await self._read(repo)
+            except _BudgetSpent:
+                self._defer(repos=len(repos), calls=len(definitions) + 1, spare=0)
+                return
             if labels is None:
                 return
             definitions.append(issue_labels.repository_definition(
@@ -95,7 +105,8 @@ class LabelAttributes:
 
     async def affordable(self, repos: Iterable[GhObject]) -> bool:
         """Whether the account can pay for one page of labels per repository without spending the calls GitHub sync
-        already owes on it (an unreadable ledger counts as a full window, so the pass then waits)."""
+        already owes on it (an unreadable ledger counts as a full window, so the pass then waits). What is left over
+        pays for the further pages, which only the read shows; the pass waits too once it runs out."""
         repos = list(repos)
         calls = sum(1 for r in repos if getattr(r, "has_issues", True) is not False)
         git = getattr(getattr(self.c, "repos", None), "git", None)
@@ -104,17 +115,25 @@ class LabelAttributes:
         window = git._account_window()
         spare = window.usable_now - await git._outstanding(window)
         if spare >= calls:
+            self._spare_pages = spare - calls
             return True
+        self._defer(repos=len(repos), calls=calls, spare=max(spare, 0))
+        return False
+
+    def _defer(self, *, repos: int, calls: int, spare: int) -> None:
         self.deferred = True
         log_event(self.c.logger, "github.labels.pass_deferred", level=logging.WARNING,
-                  connector_id=self.c.connector_id, repos=len(repos), calls=calls, spare=max(spare, 0))
-        return False
+                  connector_id=self.c.connector_id, repos=repos, calls=calls, spare=spare)
 
     async def _read(self, repo: GhObject) -> list[Mapping[str, Any]] | None:
         c = self.c
 
         async def page(number: int) -> Any:  # noqa: ANN401
-            return await c.runtime.ds_call(c.data_source.list_labels, repo.owner.login, repo.name,
+            if number > 1 and self._spare_pages is not None:
+                if self._spare_pages <= 0:
+                    raise _BudgetSpent
+                self._spare_pages -= 1
+            return await c.runtime.ds_call(c.data_source.list_labels, repo.id,
                                            per_page=issue_labels.LABELS_PAGE_SIZE, page=number)
 
         try:
@@ -179,6 +198,15 @@ class LabelAttributes:
         if not written:
             self.claims_unwritten = True
         return written
+
+    def await_reindex(self, ticket: Record) -> None:
+        """A changed issue a reindex is about to store: its claims follow the upsert (``GithubConnector.reindex_records``)."""
+        if isinstance(ticket, TicketRecord) and entities.writes_claims(ticket.connector_name):
+            self._reindexed[ticket.external_record_id] = ticket
+
+    def take_reindexed(self, records: Iterable[Record]) -> list[TicketRecord]:
+        found = (self._reindexed.pop(r.external_record_id, None) for r in records)
+        return [t for t in found if t is not None]
 
     async def record_coverage(self) -> None:
         """Chunk 1's keys are ``indexed`` once this run listed every fetched repository whole and wrote every claim;

@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import inspect
 import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ from app.connectors.sources.github.connector import (
     GithubConnector,
     GitHubPersonalIssuesSync,
     GitHubPersonalProjectsSync,
+    LabelValuesUnwrittenError,
 )
 from app.connectors.sources.github.declaration import GITHUB_DECLARATION
 from app.connectors.sources.github.issue_labels import (
@@ -46,6 +48,7 @@ from app.connectors.sources.github.issue_labels import (
 )
 from app.connectors.sources.github.label_attributes import LabelAttributes
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+from app.connectors.sources.github_teams.git_sync import GitSync
 from app.models import entities
 from app.models.entities import TicketRecord
 from app.modules.attributes import coverage as cov
@@ -55,6 +58,7 @@ from app.services.graph_db import attr_rev
 from app.sources.client.github.github import GitHubClient, GitHubClientViaToken
 from app.sources.external.github.github_async import GitHubAsyncDataSource
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -224,9 +228,13 @@ def _connector() -> MagicMock:
     return c
 
 
+#: The repositories the label pages below are given for, by the numeric id the pass reads them with.
+_REPO_NAMES = {901: "api", 902: "web"}
+
+
 def _labels_by_repo(by_repo: dict[str, Any]) -> AsyncMock:
-    async def ds_call(method: object, owner: str, name: str, **kwargs: Any) -> MagicMock:  # noqa: ANN401
-        return by_repo[name] if kwargs["page"] == 1 else ok_response([])
+    async def ds_call(method: object, repo_id: int, **kwargs: Any) -> MagicMock:  # noqa: ANN401
+        return by_repo[_REPO_NAMES[repo_id]] if kwargs["page"] == 1 else ok_response([])
 
     return AsyncMock(side_effect=ds_call)
 
@@ -484,6 +492,10 @@ def test_the_github_guard_catches_a_planted_branch() -> None:
     (GitHubPersonalIssuesSync, "_process_issue_to_ticket"),
     (GitHubPersonalIssuesSync, "_build_issue_records"),
     (GitHubPersonalIssuesSync, "process_new_records"),
+    (GitHubPersonalIssuesSync, "_read_checkpoint"),
+    (GitHubPersonalIssuesSync, "_write_checkpoint"),
+    (GitHubPersonalIssuesSync, "check_and_fetch_updated_ticket_for_reindex"),
+    (GithubConnector, "reindex_records"),
     (GitHubPersonalProjectsSync, "resolve_repo_scope"),
 ])
 def test_each_override_still_overrides_a_base_method_of_the_same_shape(subclass: type, name: str) -> None:
@@ -569,10 +581,10 @@ async def test_a_labels_page_has_a_next_page_only_when_github_links_one(link: st
         return httpx.Response(200, json=[_label(11, "bug")], headers={"link": link} if link else {})
 
     ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
-    res = await ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=2)
+    res = await ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=2)
 
     assert res.success is True and res.has_next_page is more
-    assert (seen["path"], seen["per_page"], seen["page"]) == ("/repos/acme/api/labels", "100", "2")
+    assert (seen["path"], seen["per_page"], seen["page"]) == ("/repositories/9/labels", "100", "2")
     assert res.data[0]._rawData == _label(11, "bug")
 
 
@@ -581,11 +593,11 @@ async def test_a_labels_page_that_is_not_a_list_is_a_failed_read_not_an_empty_on
         return httpx.Response(200, json={"message": "not a list"})
 
     ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
-    res = await ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=1)
+    res = await ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=1)
 
     assert res.success is False
     with pytest.raises(LabelsUnread):
-        await read_repository_labels(lambda _page: ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=1))
+        await read_repository_labels(lambda _page: ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=1))
 
 
 async def test_an_empty_page_with_a_next_link_reads_on() -> None:
@@ -686,14 +698,14 @@ def _sweep(c: MagicMock, repo: Any, issues: list[Any], labels: Any, *, checkpoin
     c.issue_reconciler.reconcile = AsyncMock(return_value=(len(issues), max(i.number for i in issues)))
     sync = GitHubPersonalIssuesSync(c)
     sync._issues_indexing_enabled = lambda: True
-    sync._read_checkpoint = AsyncMock(return_value=dict(checkpoint or {}))
-    sync._write_checkpoint = AsyncMock()
+    c.record_sync_point.read_sync_point = AsyncMock(return_value=dict(checkpoint or {}))
+    c.record_sync_point.update_sync_point = AsyncMock()
     c.issues = sync
     return sync
 
 
 def _watermark_moved(sync: GitHubPersonalIssuesSync) -> bool:
-    return any("last_sync_time" in call.args[1] for call in sync._write_checkpoint.await_args_list)
+    return any("last_sync_time" in call.args[1] for call in sync.c.record_sync_point.update_sync_point.await_args_list)
 
 
 def _stored(c: MagicMock) -> dict[str, Any]:
@@ -803,9 +815,8 @@ async def test_a_deferred_pass_is_logged_once_per_run_with_its_counts(
         await sync.fetch_issues_batched(repos[0])
         await sync.fetch_issues_batched(repos[1])
 
-    deferrals = [r for r in caplog.records if r.getMessage() == "github.labels.pass_deferred"]
-    assert len(deferrals) == 1
-    assert (deferrals[0].repos, deferrals[0].calls, deferrals[0].spare) == (2, 2, 1)
+    line = logged_line(caplog.records, logging.WARNING, "github.labels.pass_deferred")
+    assert (line.repos, line.calls, line.spare) == (2, 2, 1)
 
 
 # ---------------------------------------------------------------- the claim writer
@@ -894,3 +905,227 @@ async def test_no_coverage_is_recorded_without_this_run_s_definitions(claims_on:
     labels.attempted = True
     await labels.record_coverage()
     assert await cov.CoverageStore(c.config_service).load("org-1", CONNECTOR) == {}
+
+
+# ---------------------------------------------------------------- one checkpoint read decides what a sweep listed
+
+
+@pytest.mark.parametrize(("reads", "whole"), [
+    # The store fails once: the sweep then starts from the first issue, whatever a later read would say.
+    ([RuntimeError("store"), {"last_sync_time": 1}], True),
+    ([{"last_sync_time": 1}, RuntimeError("store")], False),
+])
+async def test_a_sweep_counts_as_whole_by_the_checkpoint_it_started_from(
+    claims_on: None, reads: list[Any], whole: bool,
+) -> None:
+    c = _connector()
+    repo = make_repo(repo_id=901, name="api")
+    sync = _sweep(c, repo, [_listed_issue(5, [_label(12, "P1")])], ok_response([_label(12, "P1")]))
+    c.record_sync_point.read_sync_point = AsyncMock(side_effect=reads)
+    c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    c.record_sync_point.read_sync_point.assert_awaited_once()
+    assert ("901" in c.label_attributes.listed_whole) is whole
+
+
+# ---------------------------------------------------------------- an interrupted sweep keeps what it owes
+
+
+class _SyncPoints:
+    """A sync-point store whose writes merge, as the graph's do."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, dict[str, Any]] = {}
+
+    async def read_sync_point(self, key: str) -> dict[str, Any]:
+        return dict(self.data.get(key, {}))
+
+    async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
+        self.data.setdefault(key, {}).update(data)
+
+
+def _day(day: int) -> int:
+    return int(datetime(2024, 3, day, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+@pytest.mark.parametrize("owes", [True, False])
+async def test_a_sweep_that_resumes_past_an_owed_issue_lists_it_again(claims_on: None, owes: bool,
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """Page 1 holds an issue whose labels cannot be read, page 2 is stored, page 3 fails. The next sync reads on from
+    page 3 and owes nothing itself; its watermark must still stay behind the owed issue."""
+    monkeypatch.setattr("app.connectors.sources.github_teams.issues.ISSUE_PAGE_SIZE", 1)
+    c = _connector()
+    repo = make_repo(repo_id=901, name="api")
+
+    def issue(number: int, day: int, labels: list[Any]) -> SimpleNamespace:
+        made = _listed_issue(number, [])
+        made._rawData = {"labels": labels}
+        made.updated_at = datetime(2024, 3, day, tzinfo=timezone.utc)
+        return made
+
+    newest = issue(9, 9, ["bug"] if owes else [_label(11, "bug")])
+    pages: dict[str | None, Any] = {None: newest, "c2": issue(8, 8, []), "c3": issue(7, 7, [])}
+    follows = {None: "c2", "c2": "c3", "c3": None}
+    broken = {"c3"}
+    sync = _sweep(c, repo, [newest], ok_response([_label(11, "bug")]))
+    c.record_sync_point = store = _SyncPoints()
+    c.issue_reconciler.reconcile = AsyncMock(return_value=(3, 9))
+    c.issue_reconciler.source_total = AsyncMock(return_value=3)
+    c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+
+    async def ds_call(method: object, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if method is c.data_source.list_labels:
+            return ok_response([_label(11, "bug")])
+        after = kwargs["after"]
+        if after in broken:
+            return failed_response("boom", 502)
+        res = ok_response([pages[after]])
+        res.next_cursor = follows[after]
+        return res
+
+    c.runtime.ds_call = AsyncMock(side_effect=ds_call)
+
+    assert await sync.fetch_issues_batched(repo) is False
+    (saved,) = store.data.values()
+    assert saved["listing_resume_page"] == 3 and saved["listing_resume_cursor"] == "c3"
+    assert saved["listing_resume_watermark"] == (None if owes else _day(9))
+
+    broken.clear()
+    c.label_attributes.reset()
+    assert await sync.fetch_issues_batched(repo) is True
+    (saved,) = store.data.values()
+    # From here the next listing starts: at the older issue, so the owed one is on it; or past everything listed.
+    assert saved["last_sync_time"] == (_day(7) if owes else _day(9))
+    assert saved["listing_resume_page"] is None
+
+
+# ---------------------------------------------------------------- a reindex writes the values it read
+
+
+def _reindexing(c: MagicMock, *, stored: Any = None) -> tuple[GithubConnector, MagicMock]:  # noqa: ANN401
+    """The personal connector with a reindex that finds issue 5 changed at the source."""
+    connector = GithubConnector(c.logger, c.data_entities_processor, MagicMock(), c.config_service, CONNECTOR,
+                                "personal", "user-1")
+    repo = make_repo(repo_id=901, name="api")
+    issue = _listed_issue(5, [_label(12, "P1")])
+    connector.data_source = MagicMock()
+    connector.runtime = MagicMock()
+    connector.runtime.refresh_token_if_needed = AsyncMock()
+    connector.runtime.get_repo_by_id = AsyncMock(return_value=ok_response(repo))
+    connector.runtime.ds_call = AsyncMock(return_value=ok_response(issue))
+    connector.issues._confirmed_here = AsyncMock(return_value=(repo, issue))
+    c.data_entities_processor.on_new_records = AsyncMock(side_effect=stored)
+    c.data_entities_processor.reindex_existing_records = AsyncMock()
+    record = MagicMock(spec=TicketRecord)
+    record.id, record.record_type, record.external_record_id = "r5", "TICKET", "901/issues/5"
+    record.external_record_group_id, record.external_revision_id = "901-work-items", "old"
+    return connector, record
+
+
+async def _with_labels(connector: GithubConnector) -> None:
+    connector.label_attributes.found = await _kit().register(connector.config_service, "org-1", [
+        repository_definition(901, "acme/api", [_label(12, "P1")], shown_to_every_reader=True)])
+
+
+async def test_a_reindexed_issue_gets_its_label_values_after_its_upsert(claims_on: None) -> None:
+    c = _connector()
+    connector, record = _reindexing(c)
+    await _with_labels(connector)
+    order: list[str] = []
+    c.data_entities_processor.on_new_records = AsyncMock(side_effect=lambda _: order.append("upsert"))
+    write = c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(
+        side_effect=lambda *_: order.append("claims"))
+
+    await connector.reindex_records([record])
+
+    assert order == ["upsert", "claims"]
+    (_, chunk, keys, reads), _ = write.await_args
+    assert (chunk, keys) == (1, [f"{CONNECTOR}/{KIND}:901"])
+    assert [r.values for r in reads] == [{f"{CONNECTOR}/{KIND}:901": ["12"]}]
+
+
+async def test_a_reindex_whose_values_cannot_be_written_reports_it(claims_on: None) -> None:
+    c = _connector()
+    connector, record = _reindexing(c)
+    await _with_labels(connector)
+    c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(side_effect=RuntimeError("store"))
+
+    with pytest.raises(LabelValuesUnwrittenError):
+        await connector.reindex_records([record])
+
+
+async def test_a_reindex_that_stored_nothing_writes_no_values_and_keeps_none(claims_on: None) -> None:
+    c = _connector()
+    connector, record = _reindexing(c, stored=RuntimeError("graph"))
+    await _with_labels(connector)
+    write = c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+
+    with pytest.raises(RuntimeError, match="graph"):
+        await connector.reindex_records([record])
+
+    write.assert_not_awaited()
+    assert connector.label_attributes.take_reindexed([record]) == []
+
+
+# ---------------------------------------------------------------- the budget the pass is measured by
+
+
+@pytest.mark.parametrize(("outstanding", "reads", "deferred"), [(3, 2, True), (2, 3, False)])
+async def test_a_further_label_page_never_spends_a_call_sync_owes(
+    claims_on: None, outstanding: int, reads: int, deferred: bool,
+) -> None:
+    """Two repositories, the first with two pages of labels, five calls left: owing three leaves two, one page each."""
+    c = _connector()
+    repos = [make_repo(repo_id=901, name="api"), make_repo(repo_id=902, name="web")]
+    window = AccountWindow(limit=100, remaining=5, reset_in_s=600.0, window_s=3600.0)
+    c.repos.git = SimpleNamespace(_account_window=lambda: window, _outstanding=AsyncMock(return_value=outstanding))
+    first, second = ok_response([_label(11, "bug")]), ok_response([_label(12, "P1")])
+    first.has_next_page = True
+    asked: list[tuple[int, int]] = []
+
+    async def ds_call(_method: object, repo_id: int, *, per_page: int, page: int) -> Any:  # noqa: ANN401
+        asked.append((repo_id, page))
+        return {(901, 1): first, (901, 2): second}.get((repo_id, page), ok_response([]))
+
+    c.runtime.ds_call = AsyncMock(side_effect=ds_call)
+    labels = LabelAttributes(c)
+
+    assert await labels.affordable(repos) is True
+    await labels.load(repos, complete=True)
+
+    assert len(asked) == (1 if deferred else reads)
+    assert labels.deferred is deferred and (labels.found is None) is deferred
+    assert await _catalog_keys(c) == ([] if deferred else [f"{CONNECTOR}/{KIND}:901", f"{CONNECTOR}/{KIND}:902"])
+
+
+async def test_the_account_window_is_the_one_github_last_reported() -> None:
+    reset = int(time.time()) + 600
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[], headers={
+            "x-ratelimit-resource": "core", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "40",
+            "x-ratelimit-reset": str(reset)})
+
+    ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
+    window = GitSync._account_window(SimpleNamespace(c=SimpleNamespace(data_source=ds)))
+    assert (window.limit, window.remaining, window.reserve_percent) == (5000, 5000, ds._rest._reserve_percent)
+
+    await ds.list_labels(9, per_page=1, page=1)
+
+    window = GitSync._account_window(SimpleNamespace(c=SimpleNamespace(data_source=ds)))
+    assert (window.limit, window.remaining) == (5000, 40)
+    assert window.reserve_percent == ds._rest._reserve_percent > 0
+
+
+@pytest.mark.parametrize("bad_page", [1, 2])
+async def test_a_repository_listing_that_is_not_a_list_is_a_failed_read(bad_page: int) -> None:
+    """Discovery reads every page; a short list called complete would drop the catalog of the repositories missing."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        return httpx.Response(200, json={"message": "odd"} if page == bad_page else [{"id": i} for i in range(100)])
+
+    ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
+    res = await ds.list_user_repos(None, "all")
+    assert res.success is False and not res.data
