@@ -19,6 +19,7 @@ import { CONNECTOR_INGEST_SCOPE } from '../../../src/libs/utils/ingest-scope';
 import * as feature from '../../../src/modules/custom_source/feature';
 import { OAuthAppService } from '../../../src/modules/oauth_provider/services/oauth.app.service';
 import { OAuthTokenService } from '../../../src/modules/oauth_provider/services/oauth_token.service';
+import { ServiceTokenService } from '../../../src/modules/oauth_provider/services/service-token.service';
 import { ScopeValidatorService } from '../../../src/modules/oauth_provider/services/scope.validator.service';
 import { buildServiceAccountEmail } from '../../../src/modules/user_management/constants/service-account.constants';
 import { ServiceAccountsService } from '../../../src/modules/user_management/services/service-accounts.service';
@@ -52,6 +53,8 @@ export function describeSourceCredentials(world: SourceWorld): void {
     /** The clients each org's source accepts, as the connectors service keeps them. */
     let bound: Map<string, string[]>;
     const servers: http.Server[] = [];
+    /** The connectors service takes no new client, though it still answers the rest. */
+    let down = false;
 
     const listen = async (server: http.Server): Promise<string> => {
       servers.push(server);
@@ -76,6 +79,13 @@ export function describeSourceCredentials(world: SourceWorld): void {
         stop: async () => undefined,
         publishEvent: async () => undefined,
       } as never);
+      // What the application supplies to end an account's credentials.
+      accounts.setTokenRevoker(
+        new ServiceTokenService(logger, {} as never, {} as never, tokens, {} as never, {
+          revokeAllForServiceAccount: async () => undefined,
+        } as never),
+      );
+      down = false;
 
       const python = await listen(http.createServer((req, res) => {
         const who = String(req.headers.authorization).slice('Bearer '.length);
@@ -83,7 +93,10 @@ export function describeSourceCredentials(world: SourceWorld): void {
         const held = bound.get(who) ?? [];
         let body: object | undefined;
         if (req.method === 'GET') body = { clientIds: held };
-        else if (req.method === 'PUT') {
+        else if (req.method === 'PUT' && down) {
+          res.writeHead(503).end();
+          return;
+        } else if (req.method === 'PUT') {
           bound.set(who, [id!]);
           body = { replaced: held };
         } else bound.set(who, held.filter((c) => c !== id));
@@ -155,6 +168,9 @@ export function describeSourceCredentials(world: SourceWorld): void {
     const LIVE: [boolean, boolean] = [true, true];
     const DEAD: [boolean, boolean] = [false, false];
 
+    /** The token endpoint's two conditions: a client that stands, acting as an account that is live. */
+    const canFetchToken = async (key: Key): Promise<boolean> =>
+      (await works(key))[0] && (await liveAccounts()).some((account) => account.id === key.account);
     const liveAccounts = (orgId = org) => world.inOrg(orgId, () => accounts.list(orgId));
     const deleteAccount = (id: string, orgId = org) => world.inOrg(orgId, () => accounts.remove(orgId, id));
     const removeSource = async (orgId = org) => {
@@ -216,6 +232,47 @@ export function describeSourceCredentials(world: SourceWorld): void {
       expect((await liveAccounts(other)).map((a) => a.id)).to.deep.equal([theirs.account]);
     });
 
+    it('ends the client with its account, so making the account again by hand does not revive the key', async () => {
+      const first = await newKey();
+      await deleteAccount(first.account);
+      expect(await world.inOrg(org, () => getOAuthAppRepository().listClientIdsActingAs(first.account))).to.deep.equal([]);
+
+      await world.inOrg(org, () => accounts.create(org, { slug: SLUG, fullName: 'Nightly sync' }));
+
+      expect(await works(first)).to.deep.equal(DEAD);
+      // The account made by hand is not the source's, so it is refused.
+      expect((await call(org, 'POST')).status).to.equal(409);
+    });
+
+    it('leaves the old key dead when a new one cannot be given to the source', async () => {
+      const first = await newKey();
+      await deleteAccount(first.account);
+
+      down = true;
+      const failed = await call(org, 'POST');
+      expect(failed.status, failed.text).to.not.equal(201);
+      expect(await works(first)).to.deep.equal(DEAD);
+
+      down = false;
+      expect(await works(await newKey())).to.deep.equal(LIVE);
+      expect(await works(first)).to.deep.equal(DEAD);
+    });
+
+    it('gets no token for a client left standing by an earlier deletion, whether or not a new key is made', async () => {
+      const first = await newKey();
+      const left = sinon.stub(getOAuthAppRepository(), 'softDeleteIngestClient').resolves();
+      await deleteAccount(first.account);
+      left.restore();
+
+      down = true;
+      expect((await call(org, 'POST')).status).to.not.equal(201);
+      expect(await canFetchToken(first)).to.equal(false);
+
+      down = false;
+      expect(await works(await newKey())).to.deep.equal(LIVE);
+      expect(await canFetchToken(first)).to.equal(false);
+    });
+
     it('keeps the account after an admin renames it, and removes it with the source', async () => {
       const first = await newKey();
       await world.inOrg(org, () => accounts.update(org, first.account, { fullName: 'Renamed' }));
@@ -225,6 +282,28 @@ export function describeSourceCredentials(world: SourceWorld): void {
       await removeSource();
 
       for (const key of [first, second]) expect(await works(key)).to.deep.equal(DEAD);
+      expect(await liveAccounts()).to.deep.equal([]);
+    });
+
+    it('keeps a renamed account after its only key is revoked', async () => {
+      const first = await newKey();
+      await world.inOrg(org, () => accounts.update(org, first.account, { fullName: 'Renamed' }));
+      const revoked = await call(org, 'DELETE', `${CREDENTIALS}/${first.clientId}`);
+      expect(revoked.status, revoked.text).to.equal(204);
+
+      expect((await newKey()).account).to.equal(first.account);
+    });
+
+    it('removes a renamed account when the removal of the source is repeated after it failed', async () => {
+      const first = await newKey();
+      await world.inOrg(org, () => accounts.update(org, first.account, { fullName: 'Renamed' }));
+      const failing = sinon.stub(accounts, 'remove').rejects(new Error('not now'));
+      const path = `/api/v1/connectors/internal/custom-sources/${SOURCE}/remove-access`;
+      expect((await call(org, 'POST', path)).status).to.not.equal(204);
+      failing.restore();
+
+      await removeSource();
+
       expect(await liveAccounts()).to.deep.equal([]);
     });
 

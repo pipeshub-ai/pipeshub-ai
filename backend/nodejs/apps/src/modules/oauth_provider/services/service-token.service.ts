@@ -18,6 +18,7 @@ import {
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import {
+  INGEST_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_PREFIX,
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../constants/constants';
@@ -453,6 +454,16 @@ export class ServiceTokenService {
 
     for (const actingClientId of actingClientIds) {
       await this.oauthTokenService.revokeAllTokensForApp(actingClientId);
+      // A push client is ended with its account and forgets it, so an account brought back under the name neither
+      // revives its secret nor counts as the one it acted as. After its tokens: a client that could not be ended is still listed when the call is made again.
+      if (actingClientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)) {
+        await getOAuthAppRepository().softDeleteIngestClient(
+          orgId,
+          actingClientId,
+          null,
+          { detach: true },
+        );
+      }
     }
 
     // Tokens this account obtained to act as other people. They are stored

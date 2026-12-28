@@ -77,7 +77,10 @@ export interface CredentialDeps {
     clientId: string;
     revokedBy: string | null;
   }) => Promise<void>;
-  listClientIds: (orgId: string) => Promise<string[]>;
+  listClientIds: (
+    orgId: string,
+    options?: { removed?: boolean },
+  ) => Promise<string[]>;
   findClient: (clientId: string) => Promise<Client | null>;
 }
 
@@ -156,9 +159,10 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
   const clientsOf = async (
     orgId: string,
     connectorId: string,
+    removed = false,
   ): Promise<Array<[string, Client]>> => {
     const found: Array<[string, Client]> = [];
-    for (const clientId of await deps.listClientIds(orgId)) {
+    for (const clientId of await deps.listClientIds(orgId, { removed })) {
       const client = await deps.findClient(clientId);
       if (isOfSource(client, orgId, connectorId)) {
         found.push([clientId, client]);
@@ -169,7 +173,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
 
   /**
    * Whether the account of the source's name is its own: made for it, or acted as by one of its clients, which only
-   * these routes make. The second holds after an admin renames the account.
+   * these routes make, revoked ones included. The second holds after an admin renames the account.
    */
   const isOwnAccount = async (
     account: Account,
@@ -177,7 +181,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
     connectorId: string,
   ): Promise<boolean> =>
     account.fullName === accountName(connectorId) ||
-    (await clientsOf(orgId, connectorId)).some(
+    (await clientsOf(orgId, connectorId, true)).some(
       ([, client]) => String(client.tokenIdentityUserId) === account.id,
     );
 
