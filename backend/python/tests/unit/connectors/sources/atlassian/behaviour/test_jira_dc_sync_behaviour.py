@@ -664,15 +664,55 @@ class TestAccessControlSafety:
         (acl,) = db.record_group_permissions.values()
         assert [(p.entity_type, p.email) for p in acl] == [(EntityType.USER, "owner@example.com")]
 
+    @pytest.mark.parametrize(("path", "status"), [
+        ("project/ENG/permissionscheme", 403), ("project/ENG/permissionscheme", 401), ("permissionscheme/7/permission", 403),
+    ])
+    @pytest.mark.parametrize("roles_refused", [False, True])
+    async def test_a_refused_scheme_keeps_the_stored_access_until_it_is_read_again(
+        self, jira, db, store, search, path, status, roles_refused
+    ) -> None:
+        stub_site(jira, search)
+        if status == 401:  # a refusal only once Jira confirms the sign-in still works
+            jira.on("GET", f"{API}/myself", user("alice-key", "alice", "alice@example.com"))
+        connector, notes = await make_connector(db, store)
+        await connector.run_sync()
+        before = acl_summary(db.record_group_permissions["10000"])
+        assert len(before) == 5
+        jira.on("GET", f"{API}/{path}", json_response({"errorMessages": ["no"]}, status=status))
+        if roles_refused:
+            jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == 1 + roles_refused, "the run ends partial, not succeeded"
+        finally:
+            reset_run_stats(token)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "a refusal doesn't say who left the project"
+        [notice] = [n for n in notes.sent if "permissions for project ENG" in n["title"]]
+        assert "keeps the access it last read, even for someone since removed" in notice["message"]
+
+        store.sync_points.clear()
+        await run_full_sync(connector, db)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "kept through a full sync's unlink"
+
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs"}}]})
+        await connector.run_sync()
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
+            (EntityType.GROUP, "devs")], "the real access, removals included"
+
     async def test_a_forbidden_scheme_with_no_owner_email_keeps_the_project_acl(self, jira, db, store, search) -> None:
         stub_site(jira, search)
-        connector, _ = await make_connector(db, store)
+        connector, notes = await make_connector(db, store)
         await connector.run_sync()
         before = acl_summary(db.record_group_permissions["10000"])
 
         connector.creator_email = None
         jira.on("GET", f"{API}/project/ENG/permissionscheme", json_response({"errorMessages": ["no"]}, status=403))
         await connector.run_sync()
+        assert any("permissions for project ENG" in t for t in notes.titles())
 
         assert acl_summary(db.record_group_permissions["10000"]) == before, "a 403 doesn't mean no one can see the project"
 

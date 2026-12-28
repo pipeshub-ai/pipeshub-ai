@@ -63,7 +63,7 @@ from app.models.entities import (
     RecordType,
     TicketRecord,
 )
-from app.models.permission import EntityType
+from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.jira.jira import JiraRESTClientViaToken
 from app.sources.external.jira.jira import JiraDataSource
 from tests.support.log_capture import assert_not_logged, logged_line
@@ -538,6 +538,43 @@ class TestAccessControlSafety:
         await connector.run_sync()
 
         assert acl(site_db) == before
+
+    @pytest.mark.parametrize("path", ["project/ENG/permissionscheme", "permissionscheme/1/permission"])
+    @pytest.mark.parametrize("roles_refused", [False, True])
+    async def test_a_refused_scheme_keeps_the_stored_access_until_it_is_read_again(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, path, roles_refused
+    ) -> None:
+        stub_site(api)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        # Ana holds a grant of her own too: with the scheme refused, nothing says it is gone.
+        site_db.record_group_permissions["10000"].append(
+            Permission(entity_type=EntityType.USER, external_id="acc-ana", email="ana@acme.com", type=PermissionType.READ))
+        before = acl(site_db)
+        api.on("GET", f"{JIRA}/{path}", json_response({"errorMessages": ["no"]}, status=403))
+        if roles_refused:
+            api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == 1 + roles_refused, "the run ends partial, not succeeded"
+        finally:
+            reset_run_stats(token)
+        assert acl(site_db) == before, "a refusal doesn't say who left the project"
+        await drain_notifications(connector)
+        [notice] = [n for n in connector._notification_service.sent if "permissions for project ENG" in n["title"]]
+        assert "keeps the access it last read, even for someone since removed" in notice["message"]
+
+        checkpoints.sync_points.clear()
+        await run_full_sync(connector, site_db)
+        assert acl(site_db) == before, "kept through a full sync's unlink"
+
+        stub_site(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "ops", "value": "grp-ops"}}]})
+        await connector.run_sync()
+        assert acl(site_db) == [("EntityType.GROUP", "grp-ops", None)], "the real access, removals included"
 
     async def test_a_forbidden_scheme_with_no_jira_account_email_keeps_the_project_acl(self, api, site_db, checkpoints, search) -> None:
         stub_site(api)

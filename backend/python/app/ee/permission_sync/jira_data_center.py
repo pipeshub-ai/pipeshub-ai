@@ -191,14 +191,11 @@ class JiraDataCenterPermissionsMixin:
         status: int,
         stage: str,
     ) -> Optional[list[Permission]]:
-        """Build a single-user BROWSE permission for the configuring user when
-        the permission-scheme endpoints return 401/403 for this project.
+        """Jira refused (401/403) to share who may open this project: the connected account isn't a project admin.
 
-        Mirrors the ``_app_roles_forbidden`` fallback in
-        ``_fetch_application_roles_to_groups_mapping``: rather than indexing
-        the project with no ACLs (which would silently hide it from search
-        results across the org), give the configuring user direct READ access
-        so they can still discover their own data.
+        The project is noted, so ``_keep_stored_project_access`` keeps the access already stored on it. What is
+        returned is for a project with nothing stored: direct READ for the configuring user, never the organisation.
+        None when that user's email is unknown: nothing is written for the project then.
         """
         if status == HttpStatusCode.UNAUTHORIZED.value and not await self._stop_if_signed_out():
             # The sign-in may be dead: it must not replace stored access with the owner's alone.
@@ -207,39 +204,33 @@ class JiraDataCenterPermissionsMixin:
                 stage, project_key,
             )
             return None
-        if self.creator_email:
-            self.logger.warning(
-                "%s for %s returned %s — configuring user lacks Administer "
-                "Projects. Granting the configuring user direct BROWSE access "
-                "instead of dropping all ACLs for this project.",
-                stage, project_key, status,
-            )
-            await self.notify(
-                type=NotificationType.CONNECTOR_WARNING,
-                severity=NotificationSeverity.WARNING,
-                title=self._notification_title(f"couldn't read permissions for project {project_key}"),
-                message=(
-                    f"The connector's Jira account can't read the permission scheme for "
-                    f"{project_key}. Grant it project admin access; until then, only the "
-                    "connector owner can access this project's issues in PipesHub."
-                ),
-            )
-            # The authenticated account's user key (``/myself``) names it, so after its address passes to another
-            # account this grant reaches only the account the connector signs in as.
-            return [Permission(
-                entity_type=EntityType.USER,
-                email=self.creator_email,
-                external_id=self._own_key,
-                type=PermissionType.READ,
-            )]
-
-        # A 403 doesn't say the project grants no one; saving [] would replace its stored access.
+        self._projects_scheme_refused.add(project_key)
         self.logger.warning(
-            "%s for %s returned %s and no configuring user email resolved — "
-            "keeping the project's stored access.",
+            "%s for %s returned %s: the connected Jira account needs Administer Projects. Keeping the project's "
+            "stored access; with nothing stored, only the configuring user is granted, when their email is known",
             stage, project_key, status,
         )
-        return None
+        await self.notify(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=self._notification_title(f"couldn't read permissions for project {project_key}"),
+            message=(
+                f"Jira refused to share who can open {project_key}, so the sync can finish only in part. PipesHub "
+                "keeps the access it last read, even for someone since removed from the project in Jira. If it has "
+                "never read this project's access, nobody but the connector owner can open it. Give the connector's "
+                f"Jira account project admin on {project_key}; the next sync then updates access."
+            ),
+        )
+        if not self.creator_email:
+            return None
+        # The authenticated account's user key (``/myself``) names it, so after its address passes to another
+        # account this grant reaches only the account the connector signs in as.
+        return [Permission(
+            entity_type=EntityType.USER,
+            email=self.creator_email,
+            external_id=self._own_key,
+            type=PermissionType.READ,
+        )]
 
     async def _fetch_project_permission_scheme(
         self,
@@ -296,10 +287,8 @@ class JiraDataCenterPermissionsMixin:
                 # get a 401/403 with ``"You cannot edit the configuration of
                 # this project."`` — same shape as the applicationroles 403
                 # handled in ``_fetch_application_roles_to_groups_mapping``.
-                # Mirror that fallback: rather than silently dropping all
-                # BROWSE holders (which leaves the project indexed with empty
-                # ACLs), grant the configuring user direct BROWSE so they can
-                # at least see their own project content.
+                # Same rule as there: the stored access is kept, and a project
+                # with nothing stored is granted to the configuring user only.
                 if scheme_response.status in (
                     HttpStatusCode.UNAUTHORIZED.value,
                     HttpStatusCode.FORBIDDEN.value,

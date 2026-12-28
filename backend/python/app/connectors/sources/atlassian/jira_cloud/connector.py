@@ -692,6 +692,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._projects_naming_unread_roles: set[str] = set()
         # Per project, the connected account's grant that stands in for a refused role list.
         self._refused_role_grants: dict[str, Permission] = {}
+        # Keys of the projects whose permission scheme Jira refused to share: their access is unknown this sync.
+        self._projects_scheme_refused: set[str] = set()
         # The role list security levels apply: the one read this sync, or the last one kept (``roles_for_levels``).
         self._level_roles: dict[str, list[dict[str, Any]]] = {}
         # Members of each group (by id and name) and role (``<key>_<role id>``, ``<key>_projectLead``) read in full by the
@@ -1256,8 +1258,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     def _project_access_may_be_partial(self, project_key: str) -> bool:
         """Whether this project's access list may be partial: the user list was not read in
         full, so a user it names, or a role or lead under a renamed key, may be missing; or it
-        grants an application role that this sync's unread role list could not map to groups."""
-        return self._user_read_unfinished or project_key in self._projects_naming_unread_roles
+        grants an application role that this sync's unread role list could not map to groups; or
+        Jira refused to share who may open it."""
+        return (
+            self._user_read_unfinished
+            or project_key in self._projects_naming_unread_roles
+            or project_key in self._projects_scheme_refused
+        )
 
     # ============================================================================
     # Authentication & Token Management
@@ -1397,6 +1404,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     # Noted as seen by a full sync in progress when it has stored grants, so
                     # the unlink after that sync does not take away the access kept here.
                     await self._has_stored_access("record_group", str(group.external_group_id))
+            # Each is a project whose access may be out of date: the run is not a plain success.
+            note_unread_parts(sum(
+                perms is None or group.short_name in self._projects_scheme_refused for group, perms in projects))
             readable_projects = await self._keep_stored_project_access(readable_projects)
             await self.data_entities_processor.on_new_record_groups(readable_projects)
             # A project kept as stored may still be granted through roles under its old key.
@@ -1939,7 +1949,11 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 "record_group", str(group.external_group_id)
             ):
                 # A user list not read in full can miss a person who still has access, so it keeps the whole list.
-                if self._app_roles_forbidden and self._directory_read_complete():
+                # So does a refused permission scheme: nothing of that project's access was read.
+                if (
+                    self._app_roles_forbidden and self._directory_read_complete()
+                    and group.short_name not in self._projects_scheme_refused
+                ):
                     kept.append((group, await self._with_stored_groups(group, permissions)))
                     continue
                 self.logger.warning(
@@ -3993,6 +4007,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
         self._scheme_members = {}
         self._browse_issue_holders = {}
+        self._projects_scheme_refused = set()
 
         # Build accountId -> AppUser lookup for permission scheme resolution
         perm_user_by_account_id: dict[str, AppUser] = {}
