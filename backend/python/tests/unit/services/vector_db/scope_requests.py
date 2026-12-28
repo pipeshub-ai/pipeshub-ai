@@ -52,6 +52,7 @@ def plain_requests() -> dict[str, HybridSearchRequest]:
 def _qdrant() -> tuple[Any, AsyncMock]:
     svc = QdrantService(QdrantConfig(host="localhost", port=6333, api_key="k", prefer_grpc=True, https=False, timeout=180))
     client = AsyncMock()
+    client.info.return_value = MagicMock(version="1.15.0")      # a release that takes neither ACORN nor an IDF corpus
     client.query_batch_points = AsyncMock(side_effect=lambda collection_name, requests: [MagicMock(points=[]) for _ in requests])
     svc.client = client
     return svc, client

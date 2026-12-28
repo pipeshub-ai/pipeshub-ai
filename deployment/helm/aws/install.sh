@@ -5,6 +5,9 @@
 # values-eks.yaml (TLS 1.3 preferred, TLS 1.2 with ECDHE + AES-GCM only), for
 # example ELBSecurityPolicy-TLS13-1-3-2021-06 for TLS 1.3 only; a policy that
 # allows less than TLS 1.2 is refused. See docs/deployment/aws-eks.md.
+# PIPESHUB_INBOUND_CIDRS lists the address ranges that may reach the load
+# balancer. A new internet-facing one is refused without it, unless
+# PIPESHUB_ALLOW_PUBLIC_ACCESS=true. See ingress-access.sh.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -31,6 +34,8 @@ ssl_policy_is_tls12_plus() { # <policy name>
 }
 # shellcheck source=registry-auth.sh
 source "${ROOT}/deployment/helm/aws/registry-auth.sh"
+# shellcheck source=ingress-access.sh
+source "${ROOT}/deployment/helm/aws/ingress-access.sh"
 
 export PATH="${PIPESHUB_BIN_DIR:-${PIPESHUB_HOME:-${HOME}/.pipeshub}/bin}:${PATH}"
 for tool in aws kubectl helm openssl; do
@@ -52,6 +57,13 @@ case "${PIPESHUB_INGRESS}" in
 esac
 if [[ -n "${ALB_SSL_POLICY:-}" ]] && ! ssl_policy_is_tls12_plus "${ALB_SSL_POLICY}"; then
   die "ALB_SSL_POLICY ${ALB_SSL_POLICY} is not a TLS 1.2 or newer policy. Use ELBSecurityPolicy-TLS13-1-2-Res-2021-06 (the default) or ELBSecurityPolicy-TLS13-1-3-2021-06 (TLS 1.3 only)"
+fi
+# Before anything is created: a refusal here leaves the cluster as it was.
+if [[ "${PIPESHUB_INGRESS}" == true ]]; then
+  trap drop_values_copies EXIT
+  copy_extra_values
+  resolve_inbound_cidrs "${PIPESHUB_TOPOLOGY}" live
+  echo "install-eks: access: ${INGRESS_ACCESS}"
 fi
 
 kubectl get storageclass "${STORAGE_CLASS}" >/dev/null 2>&1 || die "StorageClass ${STORAGE_CLASS} is missing. kubectl apply -f deployment/helm/aws/storageclass-gp3.yaml"
@@ -241,11 +253,23 @@ else
   if [[ -n "${ALB_SSL_POLICY:-}" ]]; then
     helm_args+=(--set-string "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/ssl-policy=${ALB_SSL_POLICY}")
   fi
+  # What resolve_inbound_cidrs settled. Helm splits --set-string at a bare comma.
+  for access in "scheme=${INGRESS_SCHEME}" "inbound-cidrs=${INBOUND_CIDRS}" "security-groups=${SECURITY_GROUPS}"; do
+    [[ -n "${access#*=}" ]] || continue
+    helm_args+=(--set-string "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/$(printf '%s' "$access" | sed 's/,/\\,/g')")
+  done
 fi
 if [[ ${#helm_image_args[@]} -gt 0 ]]; then
   helm_args+=("${helm_image_args[@]}")
 fi
 helm_args+=(--wait --timeout 30m)
+
+# The upgrade writes back what was read at the start: stop if somebody changed it meanwhile.
+if [[ "${PIPESHUB_INGRESS}" == true && -n "${LIVE_ACCESS}" ]]; then
+  access="$(read_live_access)" || die "cannot read the Ingress of release ${RELEASE} again. The release was not upgraded"
+  [[ "$access" == "$LIVE_ACCESS" ]] \
+    || die "who may reach the load balancer of release ${RELEASE} was changed while this script ran. The release was not upgraded. Run the script again"
+fi
 
 echo "install-eks: waiting up to 30 minutes for pods to become Ready"
 progress_stop="$(mktemp -u)"

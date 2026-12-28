@@ -13,18 +13,16 @@ candidates only through the same readable-record probe.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
-    dated_cursor,
     dates_note,
     limited_scope_note,
     load_entity_access_context,
-    offset_of,
-    undated_cursor,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     LOOKUP_FAILED_MSG,
@@ -35,13 +33,19 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
 from app.agents.actions.knowledge_graph.views import _read_hint, _trunc
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.config.constants.arangodb import CollectionNames
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.privacy.ledger import note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
+from app.modules.retrieval.context.hit_choice import choice_note, shown_records
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     list_accessible_person_records,
-    parse_cursor,
     readable_person_offsets,
+)
+from app.modules.retrieval.listing_cursor import (
+    BAD_CURSOR_MSG,
+    ListingCursor,
+    check_listing_cursor,
 )
 from app.modules.retrieval.person_identity import (
     Person,
@@ -108,23 +112,30 @@ async def execute_find_records_by_person(
     is_self = asked.casefold() in SELF_NAMES
     try:
         # Before anyone is looked up, so a bad cursor reads the same whoever is named.
-        parse_cursor(offset_of(cursor))
+        check_listing_cursor(cursor)
         # The turn's dates hold who is matched and every record listed, in the store's query.
         context = await load_entity_access_context(state, turn_dates=True)
-        cursor = undated_cursor(cursor, context)
         shown = await match_people(state, graph, context, asked, edge_types=edge_types, record_types=wanted_types)
+        if cursor and len(shown) != 1:
+            # A page is only ever of one matched person: whoever printed this cursor, it was not this question.
+            raise ValueError(BAD_CURSOR_MSG)
         if len(shown) > 1:
             note_unnamed(state)
             return True, _ambiguous(asked, [g for g, _ in shown])
         if not shown:
             return True, _dated(_no_match(state, asked, context), context)
         group, start = shown[0]
+        cursors = ListingCursor.of_person(
+            state.get("config_service"), context,
+            nodes=_nodes(group), edge_types=edge_types, record_types=wanted_types,
+        )
         page = await list_accessible_person_records(
             graph, context, nodes=_nodes(group), edge_types=edge_types,
             record_types=wanted_types, limit=bounded_limit,
             # The probe already walked the newer candidates and found none readable.
-            cursor=cursor or (str(start) if start else None),
+            offset=await cursors.open(cursor) if cursor else start or 0,
         )
+        next_cursor = await cursors.seal(page.next_offset)
     except ValueError as exc:
         return False, str(exc)
     except Exception:  # access, permission-service and query failures all read the same to the model
@@ -133,10 +144,10 @@ async def execute_find_records_by_person(
 
     if not page.records:
         # Only the caller or a person with a readable record gets here, so naming them is allowed.
-        if page.next_cursor is not None:
-            note_unnamed(state)  # their email, beside no record
+        if next_cursor is not None:
+            note_unnamed(state)  # the person asked for, beside no record
             again = _continue_call(
-                asked, group, wanted_roles, wanted_types, dated_cursor(page.next_cursor, context),
+                asked, wanted_roles, wanted_types, next_cursor,
                 is_self=is_self, limit=bounded_limit,
             )
             return True, f"No readable records in this part of the listing yet. Continue with: {again}"
@@ -144,6 +155,8 @@ async def execute_find_records_by_person(
             return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, dates_note(context))))
         return True, _dated(_no_match(state, asked, context), context)
 
+    choice = get_chat_extension().hit_choice(state)
+    page = replace(page, records=await shown_records(choice, page.records))
     record_ids = [r["_key"] for r in page.records if r.get("_key")]
     remember_record_ids(
         state, record_ids, names={r["_key"]: r.get("recordName") or "" for r in page.records if r.get("_key")},
@@ -171,25 +184,26 @@ async def execute_find_records_by_person(
         for record in page.records
     )
     lines.append("")
-    if page.next_cursor is not None:
+    if next_cursor is not None:
         again = _continue_call(
-            asked, group, wanted_roles, wanted_types, dated_cursor(page.next_cursor, context), is_self=is_self,
+            asked, wanted_roles, wanted_types, next_cursor, is_self=is_self,
             limit=bounded_limit,
         )
         lines.append(f"More records may exist: {again}")
     elif page.capped:
         lines.append(_CAPPED_NOTE)
-    elif not cursor:
+    elif not cursor and choice is None:
         lines.append(f"That is all {len(page.records)} readable, indexed record(s).")
     else:
         lines.append("That was the last page of readable, indexed records for this person.")
     if note := dates_note(context):
         lines.append(note)
-    lines.append(
-        f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
-        "knowledgegraph__navigate(node_id=...) to see where a record sits."
-    )
-    return True, "\n".join(lines)
+    if record_ids:
+        lines.append(
+            f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
+            "knowledgegraph__navigate(node_id=...) to see where a record sits."
+        )
+    return True, "\n".join(lines) + choice_note(choice)
 
 
 async def _caller(state: "ChatState", graph: Any, context: EntityAccessContext) -> list[dict[str, Any]]:  # noqa: ANN401
@@ -359,19 +373,16 @@ def _no_match(state: "ChatState", asked: str, context: EntityAccessContext) -> s
 
 
 def _continue_call(
-    asked: str, group: list[dict[str, Any]], roles: list[str], record_types: list[str] | None,
+    asked: str, roles: list[str], record_types: list[str] | None,
     cursor: str, *, is_self: bool, limit: int,
 ) -> str:
-    # The cursor offsets this person's candidate set, so the next call must resolve to the same nodes:
-    # "me" stays "me" (it keeps the caller's own node), anyone else is pinned by email when there is one.
-    # With emails hidden a member's email is neither shown nor a match key, so the name asked is passed again.
-    email = next((u["email"] for u in _members(group) if u.get("email")), "") if Viewer.of_install().shows_member_email else ""
-    who = "me" if is_self else email or asked
-    args = [f'person="{who}"']
+    # The cursor is bound to the nodes found, so the next call asks as this one did: another way to say the same person
+    # (her email for her name) can find another set of nodes.
+    args = [f"person={json.dumps('me' if is_self else asked, ensure_ascii=False)}"]
     if roles:
-        args.append(f"roles={roles!r}".replace("'", '"'))
+        args.append(f"roles={json.dumps(roles, ensure_ascii=False)}")
     if record_types:
-        args.append(f"record_types={record_types!r}".replace("'", '"'))
+        args.append(f"record_types={json.dumps(record_types, ensure_ascii=False)}")
     if limit != _DEFAULT_LIMIT:
         args.append(f"limit={limit}")
     args.append(f'cursor="{cursor}"')

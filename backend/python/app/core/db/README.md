@@ -27,6 +27,11 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
   then raises `FailedTransaction` instead of reporting success. Recover inside a unit only with
   `async with tx.savepoint("name"):` (the error is re-raised after `ROLLBACK TO`). Raw `SAVEPOINT`/`ROLLBACK`/`COMMIT` and
   statements that re-bind `app.*`, `role` or `session_authorization` are refused (runtime `UowUsageError`, and the lint).
+* **A setting is changed only by its plain name and only for the unit:** `SET LOCAL name = ..` or `set_config('name', value, true)`
+  with the name written out. The unit's own (`app.*`, `role`, `session_authorization`, `standard_conforming_strings`) are not changed,
+  also not in `settings=`, and statements that run other SQL (`DO`, `CALL`, ..) are refused. `set_config`, `pg_settings`,
+  `query_to_xml`, `ts_stat` and `ts_rewrite` are looked for in the whole text, on purpose more widely than the server reads a name:
+  `data$set_config` or `'pg_settings'` is refused too. Use another name, or pass the text as a parameter.
 * **The server is asked before COMMIT.** Write units run `SELECT now()` right before COMMIT; an aborted transaction
   (`InFailedSQLTransactionError`) raises `FailedTransaction` and rolls back, whatever path caused it (COPY, cancellation,
   anything the flag misses). A unit whose task was cancelled inside it also fails. `BEGIN`/`COMMIT`/`ROLLBACK`/`END`/
@@ -37,6 +42,10 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
   happened; it is detected immediately and the unit fails loudly. (`COMMIT; BEGIN` in one statement string does not show in
   the connection status; a write unit still catches it, because the `now()` asked before COMMIT differs from the one the unit
   started with, and the text guard refuses the plain forms.)
+* **Read units hand their transaction on** (`lane.py`; the main pool of the query service only). A read unit that ended well does not wait for its
+  `COMMIT`. The next unit takes the connection over: one with the same `BEGIN` text (org, role, request, limits) goes on in the open transaction, if
+  that is `READ COMMITTED` and nothing was changed in it (its `now()` is then up to 0.25 s old); any other ends it in the message that begins its
+  own. When none comes, it is committed after 2 ms (20 ms while the event loop is behind).
 * **No nesting.** A unit started inside an open one (same task or a child task) raises `UowUsageError` at once; pass `tx`.
   An async generator that holds a unit must be consumed under the org that created it.
 * **Prepared statements:** `statement_cache_size` is 0 for every pooler profile; only `PG_POOLER=none` (direct) caches.

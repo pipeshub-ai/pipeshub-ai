@@ -236,6 +236,7 @@ async def test_dd9_the_definition_and_the_budget_share() -> None:
 
 
 async def test_cas1_a_child_runs_as_the_role_sub_agent_it_was_pinned_as() -> None:
+    from app.agents.agent_loop.prompt_builder import sub_agent_recipient_rule
     from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
 
     runtime = await _runtime(subAgent={"role": "tickets", "toolNames": ["jira__search_issues", "internaltools__ask_user_question"]})
@@ -250,7 +251,10 @@ async def test_cas1_a_child_runs_as_the_role_sub_agent_it_was_pinned_as() -> Non
     import re
 
     clock = re.compile(r"\d{2}:\d{2}:\d{2}\.\d+")
-    expected = build_sub_agent_prompt("tickets", runtime.shaper._env.context)  # pyright: ignore[reportPrivateUsage]
+    context = runtime.shaper._env.context  # pyright: ignore[reportPrivateUsage]
+    rule = sub_agent_recipient_rule(context, ["jira__search_issues"])
+    assert rule is not None and "find_members" not in rule, "a lookup the child was not pinned with is not named"
+    expected = build_sub_agent_prompt("tickets", context, extra_instructions=rule)
     assert clock.sub("<now>", spec.system_prompt) == clock.sub("<now>", expected)
     from app.harness.assembly.loop import SubAgentGoalStep
 
@@ -334,6 +338,20 @@ async def test_ci1_a_childs_citations_are_renumbered_into_the_parents_answer() -
     assert {(r["url"], r["ref"]) for r in event.data["refs"]} >= {("https://records/a/0", "ref2")}
     assert "rec-a" in context.tool_state["known_record_ids"]
     assert b.events == ()  # nothing new: the parent already held that source
+
+
+async def test_ci1_records_a_child_only_counted_stay_so_in_the_parent() -> None:
+    from app.harness.labels import counted_entry
+    from app.modules.agents.privacy.sources_read import sources_read_of_state
+
+    runtime = await _runtime()
+    delegation: DeepDelegation = runtime.delegation
+    state = delegation._citations._context.tool_state  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+    sources = {"knownRecordIds": ["rec-a", "rec-b"], "skillLabels": [counted_entry(["rec-b"])]}
+    child = {"output": "One record.", "success": True, CITATIONS_KEY: sources}
+    _ = await delegation.outcome(_call("programmatic_spawn_a_00000000"), child)
+    assert state["known_record_ids"] == {"rec-a"}
+    assert sources_read_of_state(state) == {"recordIds": ["rec-a", "rec-b"], "complete": True, "counted": ["rec-b"]}
 
 
 async def test_ci1_a_childs_own_number_does_not_stay_as_a_figure_beside_the_parents_ref() -> None:

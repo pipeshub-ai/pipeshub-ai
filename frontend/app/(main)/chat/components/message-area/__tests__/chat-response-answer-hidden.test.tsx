@@ -471,6 +471,7 @@ describe('ChatResponse hidden answer', () => {
     ['deleted', 'a source it used was deleted'],
     ['stopped', 'The person who asked stopped this answer.'],
     ['no_access', "it used a source you don't have access to"],
+    ['sources_not_known', "Not everyone in this chat can see this answer, because its sources aren't known."],
   ] as const)('someone else\'s answer hidden as %s says that cause, and offers no Ask again', (reason, words) => {
     renderRow({ answerHidden: { redacted: true, reason } });
     expect(screen.getByTestId('answer-hidden').textContent).toContain(words);

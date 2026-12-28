@@ -1010,6 +1010,51 @@ describe('Knowledge base page — inside a collection', () => {
     expect(screen.queryByRole('row', { name: 'Engineering' })).toBeNull();
   });
 
+  it('says why an open collection is refused as too large, and offers no Try again, which could not help', async () => {
+    withCollections([ENGINEERING]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reason = 'This folder has too many items to list. Narrow it with a filter.';
+    api.hub.loadFolderData.mockRejectedValue(serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason)));
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.queryByText(/Please try again/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Try again/ })).toBeNull();
+  });
+
+  it('keeps the search in reach for a collection refused as too large, whose message says to use it', async () => {
+    withCollections([ENGINEERING]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reason = 'This view has too many records to list at once. Open a folder, or narrow by search.';
+    const refuse = async (_type: string, _id: string, params?: { q?: string }) => {
+      if (params?.q !== 'spec') throw serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason));
+      return engineeringContents([SPEC]);
+    };
+    api.hub.loadFolderData.mockImplementation(refuse);
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByText(reason);
+    // Without the open node, New folder would create a collection.
+    expect(screen.queryByTestId('new-dropdown-trigger')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Find/ }));
+    typeInto(screen.getByPlaceholderText('eg: Sales Docs'), 'spec');
+    expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.getByTestId('new-dropdown-trigger')).toBeTruthy();
+  });
+
+  it('offers Try again for the collections list after leaving a collection refused as too large', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getNavigationNodes.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode: 500 });
+    const reason = 'Too many to list.';
+    api.hub.loadFolderData.mockRejectedValue(serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason)));
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByText(reason);
+
+    act(() => nav.current!.setUrl('/knowledge-base'));
+    expect(await screen.findByRole('button', { name: /Try again/ })).toBeTruthy();
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
   it('loads the members of an open collection once, even as the tree fills in', async () => {
     await openEngineering();
     await waitFor(() => expect(share.getSharedMembers).toHaveBeenCalledTimes(1));
@@ -2639,6 +2684,29 @@ describe('Knowledge base page — All Records', () => {
       expect.objectContaining({ cursor: 'p2' }),
       expect.anything(),
     );
+  });
+
+  it('says "at least" for a long list, then the exact total once it is counted, also on the next page', async () => {
+    withCollections();
+    let count: () => void = () => {};
+    const page = { limit: 50, totalItems: 10_000, totalCapped: true, exactTotalAvailable: true, hasNext: true };
+    api.hub.getAllRootItems.mockImplementation(async (params?: { cursor?: string; include?: string }) => {
+      if (params?.include === 'exactTotal') {
+        await new Promise<void>((resolve) => (count = resolve));
+        return hubResponse([CONNECTOR_FILE], { pagination: { ...page, totalItems: 4_355_491, totalCapped: false, exactTotalAvailable: false, hasPrev: false } });
+      }
+      return hubResponse([CONNECTOR_FILE], { pagination: params?.cursor
+        ? { ...page, startIndex: 51, endIndex: 100, hasPrev: true, nextCursor: 'p3', prevCursor: 'p1' }
+        : { ...page, startIndex: 1, endIndex: 50, hasPrev: false, nextCursor: 'p2', prevCursor: null } });
+    });
+    openAt('/knowledge-base?view=all-records');
+    expect(await screen.findByText('Showing 1-50 of at least 10,000')).toBeTruthy();
+
+    await act(async () => count());
+    expect(await screen.findByText('Showing 1-50 of 4,355,491')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    expect(await screen.findByText('Showing 51-100 of 4,355,491')).toBeTruthy();
+    expect(api.hub.getAllRootItems.mock.calls.filter(([params]) => params?.include === 'exactTotal')).toHaveLength(1);
   });
 
   it.each([

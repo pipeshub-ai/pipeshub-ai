@@ -64,7 +64,10 @@ class _Graph:
     async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict:
         self._graph_calls.append(repr(record_ids))
         if self.fail:
-            raise ConnectionError("graph down")
+            # As every provider: an empty answer unless the caller asks for the error.
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return {}
         return {rid: self.records[rid] for rid in record_ids if rid in self.records}
 
     async def get_records_by_external_ids(self, org_id: str, external_ids: list[str], connector_names: list[str]) -> list[dict]:

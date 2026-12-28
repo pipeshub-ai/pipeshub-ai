@@ -298,6 +298,25 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
     });
 
+    it('updateOwned that sets a list over a value that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      const patch = { allowedGrantTypes: [...app.allowedGrantTypes, OAuthGrantType.CLIENT_CREDENTIALS] };
+      let failure: (Error & { statusCode?: number }) | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, patch, { overTokenIdentityUserId: fx.newId() });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect([failure?.statusCode, failure?.message]).to.deep.equal([
+        409,
+        'This application changed while you were editing it. Reload it and save again.',
+      ]);
+      await repo.updateOwned(org, me, app._id, patch, { overTokenIdentityUserId: fx.newId(), ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.allowedGrantTypes).to.deep.equal(app.allowedGrantTypes);
+    });
+
     it('updateOwned over grant types that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
       const org = fx.newId();
       const me = fx.newId();
@@ -418,6 +437,9 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
         allowedScopes: ['a', 'b'],
         clientSecretEncrypted: app.clientSecretEncrypted,
       });
+      const account = fx.newId();
+      await repo.updateOwned(org, me, app._id, { tokenIdentityUserId: account });
+      expect((await repo.findLiveAllowedScopes(app.clientId))?.tokenIdentityUserId).to.equal(account);
       await repo.updateOwned(org, me, app._id, { isDeleted: true });
       expect(await repo.findLiveAllowedScopes(app.clientId)).to.equal(null);
     });

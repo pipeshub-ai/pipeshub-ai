@@ -23,6 +23,7 @@ from app.services.artifact_registry.access import AccessDeniedError, ArtifactNot
 from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.services.graph_db.neo4j.neo4j_client import describe_neo4j_error
 from app.utils.error_class import mark_error
+from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
 from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.web.own_files import ISSUED_DOWNLOAD_LINKS_KEY, IssuedFile, issued_file
 from tests.support.record_access import InMemoryRecordAccess
@@ -690,6 +691,8 @@ class TestRecordDownloadLinksAreRemembered:
         assert isinstance(out, ToolOutput) and out.success is False
         blob.get_record_page_url.assert_not_awaited()
         assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
+        # The run names the record also when its download is refused.
+        assert manager.chat_state[NAMED_STATE_KEY] == {"rec-1"}
         return out
 
     async def test_a_connector_record_that_is_not_a_file_gets_no_download_link(self) -> None:
@@ -914,6 +917,14 @@ class TestRecordDownloadLinksAreRemembered:
         }
 
 class TestListArtifacts:
+    async def test_files_that_cannot_be_read_are_told_as_that(self) -> None:
+        registry = MagicMock()
+        registry.list_for_conversation = AsyncMock(side_effect=RuntimeError("db down"))
+        manager, _ = _make_manager(registry=registry)
+        success, payload = await manager.list_artifacts()
+        assert success is False
+        assert "could not be read" in json.loads(payload)["error"] and "db down" not in payload
+
     async def test_lists_artifacts_with_lineage(self) -> None:
         metadata = _make_metadata(
             derived_from_code_artifact_id="code-1", derived_from_code_version=2,

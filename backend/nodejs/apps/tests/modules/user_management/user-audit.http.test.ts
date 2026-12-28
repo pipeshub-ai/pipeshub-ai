@@ -664,6 +664,19 @@ describe('user and group audit lines (HTTP)', function () {
       expect(audits().filter((a) => a.event === 'user.role.change')).to.deep.equal([]);
     });
 
+    it('T6 an invite that is undone leaves an admin whom another request promoted while it waited (no replica set)', async () => {
+      // At the last moment: once the invite holds the lease, nobody else makes admins.
+      wrapUserRepo('withAdminLease', (real) => (...args) => { live(orgId, mia._id)!.role = 'admin'; return real(...args); });
+      let granted = false;
+      wrapUserRepo('createMany', (real) => (...args) => { granted = true; return real(...args); });
+      wrapUserRepo('countActiveAdmins', (real) => (...args) => (granted ? Promise.reject(new Error('store down')) : real(...args)));
+      const res = await call('POST', `${U}/bulk/invite`, ada, { emails: [mia.email, CREATED], role: 'admin' });
+      expect(res.status).to.equal(500);
+      expect(granted).to.equal(true);
+      expect(users.some((u) => u.email === CREATED)).to.equal(false);
+      expect(live(orgId, mia._id)!.role).to.equal('admin');
+    });
+
     it('T6 invite a pending account as admin → user.invite reinvite, then user.role.change promote', async () => {
       expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [mia.email], role: 'admin' })).status).to.equal(200);
       expect(audits()).to.deep.equal([

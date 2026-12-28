@@ -61,8 +61,8 @@ class ConnectorState(Enum):
     ACTIVE = "active"
     OFF = "off"
     REMOVED = "removed"
-    # Its app is marked DELETING. Not REMOVED: a delete can be put back (an unsent event, a
-    # graph delete that failed with the connector still there), so its events are held, not dropped.
+    # Its app is marked DELETING. Not REMOVED: a delete can be put back (a graph delete that failed
+    # before it removed anything), so its events are held, unless a put-back queues their record again.
     DELETING = "deleting"
     UNKNOWN = "unknown"
 
@@ -219,13 +219,17 @@ def auto_indexing_turned_off(
     A record parked while its connector was off (reason CONNECTOR_OFF) only when ``held_for_manual``: otherwise the
     turn-on re-queue and the stranded sweep send those as they stand, and with manual indexing on its release may not
     have reached it yet. Not a reindexRecord: it is published before its record is marked QUEUED. Nor an
-    event that asks for the run itself: a forced reindex, a first use, a vector-store rebuild.
+    event that asks for the run itself: a forced reindex, a first use, a vector-store rebuild. An ``automatic`` forced
+    reindex is one nobody asked for, sent only for records that were not switched off then, so it counts.
     """
-    return (
+    unasked = bool(payload.get("automatic")) or (
         event_type in (EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value)
         and not payload.get("forceReindex")
         and not payload.get("firstUse")
         and not payload.get("vectorDbOnly")
+    )
+    return (
+        unasked
         and record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
         and (record.get("reason") != CONNECTOR_OFF or held_for_manual)
     )
@@ -306,6 +310,10 @@ def connector_off_updates(record: Mapping[str, Any]) -> dict[str, Any]:
     return updates
 
 
+def _parked_while_off(record: Mapping[str, Any]) -> bool:
+    return record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value and record.get("reason") == CONNECTOR_OFF
+
+
 def read_time_outcome(
     event_type: str,
     payload: Mapping[str, Any],
@@ -336,14 +344,17 @@ def read_time_outcome(
         return ReadTimeOutcome.SETTLE if removed else ReadTimeOutcome.PASS
     if not is_live_record(record):
         return ReadTimeOutcome.SETTLE
+    connector_id = gating_connector_id(record)
+    state = None if connector_id is None else state_of(connector_id)
+    if state is ConnectorState.DELETING:
+        # The delete's request turns the connector off, which parks its queued records. Held, their events would come
+        # back every HELD_FOR_DELETE_DELAY_S until the delete ends, and the waiting ones fill the lane for every other
+        # connector on it. A delete that is put back queues parked records again, as turning the connector on does.
+        return ReadTimeOutcome.SETTLE if _parked_while_off(record) else ReadTimeOutcome.PASS
     if clears_embeddings_first(event_type, payload) or already_indexed(event_type, payload, record):
         return ReadTimeOutcome.PASS
     if indexing_stopped(payload, record):     # the handler keeps its reason; CONNECTOR_OFF would have it indexed at the turn-on
         return ReadTimeOutcome.PASS
-    connector_id = gating_connector_id(record)
-    if connector_id is None:
-        return ReadTimeOutcome.PASS
-    state = state_of(connector_id)
     if state not in (ConnectorState.OFF, ConnectorState.REMOVED) or resuming_enrichment(record):
         return ReadTimeOutcome.PASS
     status = record.get("indexingStatus")
@@ -461,7 +472,7 @@ class GraphConnectorOffFilter:
         candidates = [
             i for i in candidates
             if states[str(messages[i].payload["connectorId"])]
-            in (ConnectorState.OFF, ConnectorState.REMOVED)
+            in (ConnectorState.OFF, ConnectorState.REMOVED, ConnectorState.DELETING)
         ]
         if not candidates:
             return ConnectorOffResult()

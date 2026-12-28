@@ -64,6 +64,7 @@ from harness_core.models.transports.content_filter import (
 )
 from harness_core.models.transports.failures import transport_error
 from harness_core.models.transports.openai_responses import normalise_tool_call
+from harness_core.models.transports.reply_end import check_reply_end
 from harness_core.models.transports.tool_results import (
     relocated_images,
     relocated_message,
@@ -771,6 +772,7 @@ class GeminiTransport(LLMTransport):
         signed: list[dict[str, Any]] = []
         last_chunk: Any = None
         usage_chunk: Any = None
+        ended = False
 
         try:
             stream = await self._client.aio.models.generate_content_stream(
@@ -780,6 +782,8 @@ class GeminiTransport(LLMTransport):
             )
             async for chunk in stream:
                 last_chunk = chunk
+                candidates = getattr(chunk, "candidates", None) or []
+                ended = ended or bool(candidates and getattr(candidates[0], "finish_reason", None))
                 if getattr(chunk, "usage_metadata", None) is not None:
                     usage_chunk = chunk
                 for part in self._candidate_parts(chunk):
@@ -813,6 +817,10 @@ class GeminiTransport(LLMTransport):
             content="".join(text_parts) or None, tool_calls=tool_calls or None,  # pyright: ignore[reportArgumentType]
         ), GEMINI_GENERATE_CONTENT, signed)
         stop_reason = self._stop_reason(last_chunk, bool(tool_calls), "stream")
+        check_reply_end(
+            "Gemini transport error (stream)", message, model=resolved_model, address="", ended=ended,
+            tool_choice=tool_choice,
+        )
         if stop_reason == StopReason.MAX_TOKENS:
             message.truncated = True
         usage = (

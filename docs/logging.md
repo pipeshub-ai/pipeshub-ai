@@ -450,9 +450,10 @@ short: a count that is absent is 0.
 A write counts once its transaction commits; deletes count after theirs. Limits: on a deadlock retry,
 `retry_on_deadlock` re-runs the whole `on_new_records` call, so `records_unchanged` and `records_failed` can count again
 records an earlier attempt stored or refused; likewise a connector that sends a failed batch again counts it failed, then
-new. A slice whose transaction timed out is not a whole-call retry: `on_new_records` writes that slice's records again in
-halves and keeps the halved size for the rest of the call, so only the records of slices that never committed count
-failed. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
+new. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
+writes that slice's records again in halves and keeps the halved size for the rest of the call, so only the records of
+slices that never committed count failed. A record that still loses a write conflict alone is written again up to five times
+with growing waits, then fails the call. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
 the same way. A run retries two timed-out writes in all (`run_context.GraphTimeoutBudget`), each under a 30 s transaction limit
 on Neo4j; the next timeout fails the run, which stores `stopReason: graph_busy` in `lastSyncSummary`, as does a run whose
 writes kept colliding with other writers past their retries. A run whose start status could not be written keeps
@@ -462,6 +463,19 @@ after `run_sync` returns, is not counted. On Neo4j with `NEO4J_EXPLICIT_TRANSACT
 although some of it stayed; batch writes still run in a real transaction. Records a connector writes to the graph without
 the processor are not counted. A rename or move that the connector sends through `on_records_moved` rewrites the
 stored record in place and is not counted either, unless the old record is missing and the move falls back to a plain add.
+
+## Connector deletes (Python)
+
+A delete runs in the background (`EventService._run_delete`; [indexing-service.md](./indexing-service.md), "Deleting a
+connector"). Each line carries `org_id`, `connector_id` and the `log_failure` fields.
+
+| Event | Level | Meaning |
+| --- | --- | --- |
+| `connector_delete.request_unanswered` | WARNING | a store did not say whether the connector is marked `DELETING` or its delete recorded, so the request did not fail; if either is so, the delete goes on |
+| `connector_delete.event_not_sent` | WARNING | the delete event was not sent; the storage-release loop starts the delete |
+| `connector_delete.try_failed` | WARNING; ERROR for the last try | one try failed; `retry_in_s` is the wait before the next one, absent on the last |
+| `connector_delete.not_put_back` | the failure's level | the connector could not be put back: it stays `DELETING` and its delete goes on |
+| `connector_delete.cleanup_failed` | the failure's level | the graph rows are gone, a later step failed; the storage-release loop goes on with it |
 
 ## Crawling jobs (Node)
 
@@ -1611,6 +1625,10 @@ after the open; a missing folder (an unmounted storage root) is a 500 whose line
 `cause`.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
+- A connector's storage release writes one INFO `Deleted storage documents for a connector` (`connector_id`, `deleted`) when
+  it is done, however many calls waited for it. If it fails, the requests that wait log it as any other failure; if none
+  waits any more (the last was answered 202), it writes one WARNING `A connector storage release failed after its last
+  caller left` with `connector_id`, `error_type` and the vendor's `status` and `code`.
 - The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,
   when storage takes its endpoint from an old variable (`AWS_ENDPOINT_URL_S3`, or `AWS_ENDPOINT_URL`) instead of
   `PIPESHUB_STORAGE_S3_ENDPOINT`, or when one of those is set next to it while other AWS SDKs in the container (boto3, so the

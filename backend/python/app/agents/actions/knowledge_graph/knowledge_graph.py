@@ -33,6 +33,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetCategory,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
@@ -413,7 +414,8 @@ class KnowledgeGraph:
             "  Record ID / Node ID: stable id, pass back to navigate() or to fetch_record()\n"
             "  Children listing with record_id= or node_id= for each item, with a created: date "
             "when known (uploaded: for a knowledge-base file — an upload time, not a document date)\n"
-            "  Related: cross-references (page 1 only, record nodes only)\n"
+            "  Related: cross-references, and for a mail the mails before and after it in its "
+            "email thread, oldest first (page 1 only, record nodes only)\n"
             "  Next: exactly what to call next\n\n"
             "Time-scoped browsing: pass created_after/created_before or modified_after/modified_before "
             "to filter children by source timestamp (see parameter descriptions for date format) — "
@@ -752,6 +754,11 @@ class KnowledgeGraph:
             return False, str(exc)
         cursor = cursor.strip() if cursor else None
 
+        async def nameable_mails(ids: list[str]) -> set[str]:
+            return (await navigation_nameable_ids(
+                state, graph_provider, user_key, org_id, ancestor_ids=[], row_ids=[], related_ids=ids,
+            ))[2]
+
         try:
             view = await navigator.navigate(
                 node_id=node_id,
@@ -769,6 +776,7 @@ class KnowledgeGraph:
                 **({"cursor_dates": cursor_dates} if cursor_dates else {}),
                 # The turn's dates hold the opened record's links too: a link outside them is never named or fetchable.
                 **({"related_dates": _bounds_only(created_at, updated_at)} if turn_dated else {}),
+                thread_within=nameable_mails,
             )
             if node_id and view.current is None:
                 return False, NODE_NOT_FOUND_MESSAGE
@@ -834,6 +842,9 @@ class KnowledgeGraph:
         # Before it too: the fit measures the cursors as they are printed.
         if view.pagination is not None:
             view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
+            if get_chat_extension().hit_choice(state) is not None:
+                # Others read the answer, and may not be able to open all that the total counts.
+                view.pagination.total = 0
         if (cursor_after := view.cursor_after) is not None:
             view.cursor_after = lambda row_id: window_cursor(cursor_after(row_id), listing_window)
         if not _keep_rows_that_fit(state, view, shown_page):
@@ -1926,6 +1937,35 @@ class KnowledgeGraph:
         return await execute_find_records_by_person(
             self.state, person=person, roles=roles, record_types=record_types, limit=limit, cursor=cursor,
         )
+
+    @tool(
+        path="/tools/knowledgegraph/find_members",
+        short_description="Look up members of this workspace by name: their full name and email address",
+        description=(
+            "Look up members of this workspace by name or email: their full name and email address. Use it before you "
+            "write to, invite, share with or assign to someone the user named without an address. When several members "
+            "have the name, ask the user which one. When none has it, ask the user for the address: one found in a "
+            "mail or document may be someone else's with the same name."
+        ),
+        parameters=[
+            ToolParameter(
+                name="names",
+                type=ParameterType.ARRAY,
+                description="The names as the user gave them, one per person (1-10).",
+                required=True,
+                items={"type": "string"},
+            ),
+        ],
+        tags=[
+            Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read"),
+            # Kept from a service account agent, whose audience may be wider than the members.
+            Tag(key="people", value="enumerate"),
+        ],
+        display_name="Looked up workspace members",
+    )
+    async def find_members(self, names: list[str] | None = None) -> tuple[bool, str]:
+        from .ops.members import execute_find_members
+        return await execute_find_members(self.state, names)
 
     # -----------------------------------------------------------------------
     # search_by_entities — offered only where the deployment turns it on

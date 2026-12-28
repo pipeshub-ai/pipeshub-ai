@@ -748,7 +748,7 @@ async def _caller_note(
     try:
         held = await run_record_query(state["graph_provider"], context, anyone, apps=apps,
                                       correlation_id=correlation_id, user_id=knowledge_user_id_of(state),
-                                      people_and_companies=people_and_companies)
+                                      people_and_companies=people_and_companies, pointers=False)
     except EntityAccessError:  # the note is advisory: it never turns a completed listing into a failed lookup
         logger.warning("record query %s caller note: did not run", correlation_id)
         return ""
@@ -1129,9 +1129,9 @@ def render(
                  if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound
                  and name not in roles}
     lines += [ROLE_NOT_WRITTEN.format(n=n, role=name) for name, n in roles.items()]
-    lacking = Counter(result.lacking)
-    if result.unknown.get(STATE_CATEGORY):
-        lacking[STATE_CATEGORY] += result.unknown[STATE_CATEGORY]
+    # Those whose status maps to no state category are said by status below; the rest are as unknown as any other field.
+    if state_unknown := result.unknown.get(STATE_CATEGORY, 0) - result.no_state_category_unjudged:
+        not_known[STATE_CATEGORY] = state_unknown
     for key in bound:
         if result.unknown.get(key):
             why = ("read before the record last changed" if attributes.answers(key)
@@ -1142,16 +1142,17 @@ def render(
         lines.append("No state category: " + ", ".join(
             f"{n} records with status '{status}'" for status, n in result.no_state_category.items())
             + f": {NO_STATE_CATEGORY_NOTE}")
-        # Said above by status; what is left lacks a state category because it is no ticket, project or pull request.
-        lacking[STATE_CATEGORY] = lacking.get(STATE_CATEGORY, 0) - result.no_state_category_unjudged
-        lacking = {name: n for name, n in lacking.items() if n > 0}
     if not_known:
-        lines.append("Not counted, because the value is not known yet (the record's fields are not written yet, or "
-                     "were stored before the field existed): " + ", ".join(
+        lines.append("Not counted, because the value is not known yet (the record's fields are not written yet, "
+                     "were stored before the field existed, or are not read for this type): " + ", ".join(
                          f"{n} with {name} unknown" for name, n in not_known.items()) + "; neither a match nor a miss.")
-    if lacking:
+    if result.lacking:
         lines.append("Not matched, because the record holds no value for the field: " + ", ".join(
-            f"{n} lack {name}" for name, n in lacking.items()))
+            f"{n} lack {name}" for name, n in result.lacking.items()))
+    if result.never_carried:
+        lines.append("Not matched: " + ", ".join(
+            f"{n} are of a kind whose {name} we do not keep" for name, n in result.never_carried.items())
+            + " (whether the source has any is not known here).")
     if result.included_without_value:
         lines.append("Included because a negated condition matches a record with no value: " + ", ".join(
             f"{n} with no {name}" for name, n in result.included_without_value.items()) + ".")

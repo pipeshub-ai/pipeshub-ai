@@ -131,6 +131,22 @@ function extractAuthValues(
 }
 
 /**
+ * An API client could store an on/off indexing filter without its operator or type. The panel hides a
+ * row without an operator and a save leaves it out, so it gets the ones the panel itself saves and shows as stored.
+ * Every other row stays as it is.
+ */
+function completeSwitchRow(row: unknown): unknown {
+  if (typeof row !== 'object' || row === null) return row;
+  const { value, operator, type } = row as Record<string, unknown>;
+  if (typeof value !== 'boolean' || (type && type !== 'boolean')) return row;
+  return {
+    ...row,
+    type: 'boolean',
+    operator: typeof operator === 'string' && operator.trim() ? operator : 'is',
+  };
+}
+
+/**
  * Overlay saved config values onto the schema structure.
  * Schema provides field definitions; config provides saved values.
  */
@@ -188,7 +204,7 @@ export function mergeConfigWithSchema(
         })();
 
   const rawIndexingFilterValues = configResponse?.config?.filters?.indexing?.values;
-  const indexingFilterValues: Record<string, unknown> =
+  const storedIndexingFilterValues: Record<string, unknown> =
     rawIndexingFilterValues && Object.keys(rawIndexingFilterValues).length > 0
       ? { ...rawIndexingFilterValues }
       : (() => {
@@ -202,6 +218,9 @@ export function mergeConfigWithSchema(
           }
           return result;
         })();
+  const indexingFilterValues = Object.fromEntries(
+    Object.entries(storedIndexingFilterValues).map(([name, row]) => [name, completeSwitchRow(row)])
+  );
 
   return {
     config: {

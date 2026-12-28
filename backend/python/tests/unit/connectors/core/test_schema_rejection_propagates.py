@@ -125,6 +125,7 @@ def _slice_processor(
     # The slice first reads which of its records are stored: none here.
     tx.get_records_by_external_ids = AsyncMock(return_value={})
     tx.get_nodes_by_field_in = AsyncMock(return_value=[])
+    tx.delete_access_edges_of_missing_records = AsyncMock(return_value=0)
     proc = _processor(tx)
     proc.logger = MagicMock()
     proc._access_changed = AsyncMock()

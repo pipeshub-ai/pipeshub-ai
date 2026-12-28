@@ -53,7 +53,7 @@ event: STATE_SNAPSHOT
 data: {"type": "STATE_SNAPSHOT", "runId": "uuid-1", "snapshot": {"run_id": "uuid-1", "agent_id": "uuid-2", "trace_id": "uuid-3", "parent_run_id": null, "role_name": "pipeshub-agent", "status": "completed", "current_turn": 1, "current_tool": null, "current_child_run_id": null, "hil_request_id": null, "goal_description": "How much paid leave do I get?", "started_at": "<timestamp>", "updated_at": "<timestamp>"}}
 
 event: STATE_DELTA
-data: {"type": "STATE_DELTA", "runId": "uuid-1", "delta": [{"op": "replace", "path": "/citations", "value": []}, {"op": "replace", "path": "/normalizedAnswer", "value": "You get 25 days of paid leave a year."}, {"op": "replace", "path": "/rawLength", "value": 37}]}
+data: {"type": "STATE_DELTA", "runId": "uuid-1", "delta": [{"op": "replace", "path": "/normalizedAnswer", "value": "You get 25 days of paid leave a year."}, {"op": "replace", "path": "/rawLength", "value": 37}]}
 
 event: STATE_DELTA
 data: {"type": "STATE_DELTA", "runId": "uuid-1", "delta": [{"op": "replace", "path": "/citations", "value": []}, {"op": "replace", "path": "/normalizedAnswer", "value": "You get 25 days of paid leave a year."}, {"op": "replace", "path": "/rawLength", "value": 37}]}

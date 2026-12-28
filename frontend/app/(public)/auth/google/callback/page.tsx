@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { buildDesktopDeepLink, isDesktopOAuthState } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
+import { takeSignInState } from '@/lib/auth/sign-in-state';
 import SignInNotCompleted from '@/app/(public)/auth/sign-in-not-completed';
 
 /** One handoff per page load: React strict mode runs the effect twice. */
@@ -58,14 +59,10 @@ export default function GoogleCallbackPage() {
     // Opened outside the sign-in popup: nobody is waiting for an answer, and window.close() does nothing.
     if (!window.opener) setNotCompleted(true);
 
-    // Validate state (CSRF protection) — GoogleSignInButton stores the expected
-    // value in localStorage before opening the popup.
-    const expectedState = localStorage.getItem('google_oauth_state');
-    localStorage.removeItem('google_oauth_state');
-    localStorage.removeItem('google_oauth_nonce');
-
-    // None stored: this browser started no sign-in, so whose answer this is cannot be told.
-    if (!expectedState || state !== expectedState) {
+    // Validate state (CSRF protection) — GoogleSignInButton remembers it before
+    // opening the popup. Not remembered: this browser did not start this
+    // sign-in, so whose answer this is cannot be told.
+    if (!takeSignInState('google', state)) {
       if (window.opener) {
         window.opener.postMessage(
           {

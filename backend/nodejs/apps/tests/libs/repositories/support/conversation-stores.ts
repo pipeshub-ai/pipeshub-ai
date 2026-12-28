@@ -314,7 +314,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${SHARES_MONGO}::clearArchivedConsents`]: SHARE_ASK,
   // PostgreSQL
   [`${R}answer-shares/pg.ts::writeAnswer`]: SHARE_ASK,
-  [`${PG}::insertCitation`]: CITATIONS,
+  [`${PG}::insertCitations`]: CITATIONS,
   [`${PG}::fillCitationBlocks`]: CITATIONS,
   [`${PG}::takeChangeRevs`]: COUNTERS,
   [`${PG}::insertSession`]: { none: "a new session holds no row yet; the appends of its rows write their change rows" },
@@ -352,6 +352,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${PG}::markAnswerActed`]: { none: 'that a failed try acted: not its text and not who can read it' },
   [`${PG}::appendFeedback`]: { none: "a reader's feedback on an answer: not its text and not who can read it" },
   [`${PG}::saveAnswerClosures`]: { none: "the reader check's stored closures of answers: derived, not a message's text" },
+  [`${PG}::markAnswerServable`]: { none: "an answer's memory mark: derived at its run's end and pinned to its revision, not a message's text and not who can read it" },
   [`${PG}::deleteCitations`]: CITATIONS,
   [`${PG}::setMemoryOn`]: { emits: true },
   [`${PG}::setHarnessFields`]: RUN,

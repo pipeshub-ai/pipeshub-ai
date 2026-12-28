@@ -150,6 +150,7 @@ from app.models.entities import (
     SourcePerson,
 )
 from app.models.permission import Permission
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.microsoft.microsoft import (
     GraphMode,
     MSGraphClientWithDelegatedAuth,
@@ -874,14 +875,19 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             if known_ids and (thread_id, parent_index) in known_ids:
                 return known_ids[(thread_id, parent_index)]
 
-            parent_record = await self.data_entities_processor.get_record_by_conversation_index(
-                self.connector_id, parent_index, thread_id, user.source_user_id
-            )
-
-            if parent_record:
-                return parent_record.id
-            else:
-                return None
+            # Not get_record_by_conversation_index: it finds only mail the user has an OWNER grant on, and a mail of
+            # this connector has none (it inherits from its folder). The connector is checked because another one on
+            # the same mailbox stores its own copy of the mail.
+            async with self.data_store_provider.transaction() as tx_store:
+                mails = await tx_store.get_nodes_by_filters(
+                    CollectionNames.MAILS.value, {"threadId": thread_id, "conversationIndex": parent_index},
+                    return_fields=["_key"], raise_on_error=True,
+                )
+                records = await tx_store.get_nodes_by_field_in(
+                    CollectionNames.RECORDS.value, "id", [mail["_key"] for mail in mails], ["id", "connectorId"],
+                    raise_on_error=True,
+                ) if mails else []
+            return next((r["id"] for r in records if r["connectorId"] == self.connector_id), None)
 
         except Exception as e:
             log_skipped_part(self.logger, e, f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
@@ -1685,7 +1691,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # Skip DB lookup if existing_record is provided (reindex case)
             if existing_record is None:
                 existing_record = await self._get_existing_record(org_id, message_id)
-            is_new = existing_record is None
+            # A mail back from Deleted Items is as it was. Taken as new, it is written, which takes it out of our trash.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False

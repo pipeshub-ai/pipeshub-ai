@@ -31,7 +31,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.connectors.core.registry.filters import SyncFilterKey
-from app.connectors.core.sync.run_context import note_unread_parts
+from app.connectors.core.sync.run_context import note_unread_parts, unread_parts
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.microsoft.common.outlook_constants import (
     OutlookDefaults,
@@ -47,6 +47,7 @@ from app.models.entities import AppUser, FileRecord, RecordType, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
+from app.sources.client.microsoft.send_safe_middleware import ONE_MAILBOX
 from app.sources.client.resilience import ResiliencePolicy
 from app.utils.error_class import classify_error, log_failure, log_skipped_part
 from app.utils.logging_fields import log_event
@@ -184,7 +185,8 @@ def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> 
     """Keep the mail calls ``client`` has in flight on one mailbox within what Outlook serves at once.
 
     A call holds its slot from before it is paced until its body is read or closed, the SDK's retries
-    included. ``app_id`` is the Microsoft app's client id: Outlook counts per app and mailbox.
+    included, so a mailbox that answers 429 holds back only itself. ``app_id`` is the Microsoft app's
+    client id: Outlook counts per app and mailbox.
     Shortcuts: the cap is per event loop, and a mailbox read by its address (a shared one) counts apart from the
     same mailbox read by its owner's object id, which only a wider directory permission could match up. So several
     processes, or such a pair, can still exceed it together; the SDK's retries and the indexer's deferral handle
@@ -203,6 +205,7 @@ def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> 
         mailbox = _request_mailbox(request.url.path)
         slot = None
         if mailbox is not None:
+            request.extensions[ONE_MAILBOX] = True
             slot = await _take_mailbox_slot(app_id, own_mailbox if mailbox == "me" else mailbox)
         try:
             response = await send(request, stream=stream, **kwargs)
@@ -544,11 +547,18 @@ class OutlookFolderInventoryMixin:
         """The run's last line: a success only when nothing failed, otherwise how much did."""
         counts = [f"{kind} skipped {count}" for kind, count in self._skipped.items() if count]
         refused = len(getattr(self, "_refused_mailboxes", ()))  # only the personal connector has them
-        if refused:
-            counts.append(f"shared mailboxes refused {refused}")
         if self._changes_to_retry:
             counts.append(f"mail changes to retry {self._changes_to_retry}")
-        if counts or self._full_sync_incomplete:
+        if not counts and (unread := unread_parts()):
+            counts.append(f"parts not read {unread}")  # on its own: the counts above can name the same parts
+        in_part = bool(counts) or self._full_sync_incomplete
+        if refused and not in_part:
+            # A refusal does not make the run partial: it is stored as succeeded, and a retry would not help.
+            self.logger.info("%s sync completed, except for shared mailboxes Microsoft refused: %d", name, refused)
+            return
+        if refused:
+            counts.append(f"shared mailboxes refused {refused}")
+        if in_part:
             self.logger.info("%s sync finished in part: %s", name, ", ".join(counts) or "not everything could be read")
         else:
             self.logger.info("%s sync completed successfully", name)

@@ -934,7 +934,7 @@ describe('storage/utils/utils - additional coverage', () => {
     const failStream = (error: Error): { records: Record<string, any>[]; dir: string } => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'n5d-stream-'))
       const file = path.join(dir, 'Q3-board-minutes.pdf')
-      fs.writeFileSync(file, 'abc')
+      fs.writeFileSync(file, Buffer.alloc(64 * 1024))
       const res: any = Object.assign(new PassThrough(), { setHeader: () => undefined, headersSent: true })
       let source: NodeJS.EventEmitter | undefined
       res.on('pipe', (s: NodeJS.EventEmitter) => { source = s })
@@ -987,6 +987,7 @@ describe('serveFileFromLocalStorage - a stored .json file (QAFIX3 bug 5)', () =>
     const chunks: Buffer[] = []
     res.on('data', (chunk: Buffer) => chunks.push(chunk))
     const ended = new Promise((resolve) => res.on('end', resolve))
+    const streams = sinon.spy(require('fs'), 'createReadStream')
     try {
       serveFileFromLocalStorage(
         { local: { localPath: file }, documentName: 'receipt', extension: '.json' } as any,
@@ -994,10 +995,13 @@ describe('serveFileFromLocalStorage - a stored .json file (QAFIX3 bug 5)', () =>
       )
       await ended
     } finally {
+      streams.restore()
       fs.rmSync(dir, { recursive: true, force: true })
     }
     expect(headers['Content-Type']).to.equal('application/json')
     expect(headers['Content-Disposition']).to.match(/^attachment;/)
     expect(Buffer.concat(chunks).toString()).to.equal('{"state":"started"}')
+    // A small file is read and closed in one go: a stream made for it too could close the next file opened under its number.
+    expect(streams.called).to.equal(false)
   })
 })

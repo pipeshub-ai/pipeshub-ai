@@ -5,6 +5,7 @@ import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
+import sinon from 'sinon'
 import { serveFileFromLocalStorage, parseByteRange } from '../../../src/modules/storage/utils/utils'
 import { PreconditionFailedError } from '../../../src/libs/errors/http.errors'
 
@@ -121,6 +122,41 @@ describe('local stored file: range reads', () => {
     expect(parseByteRange('bytes=-100000', 4096)).to.deep.equal({ start: 0, end: 4095 })
     expect(parseByteRange('bytes=-0', 4096)).to.equal('unsatisfiable')
     expect(parseByteRange('bytes=0-0', 0)).to.equal('unsatisfiable')
+  })
+
+  it('a small file that has grown since it was looked at is served whole', async () => {
+    const real = fs.fstatSync
+    const stat = sinon.stub(fs, 'fstatSync').callsFake(((fd: number, options: fs.StatSyncOptions) =>
+      Object.assign(real(fd, options)!, { size: BigInt(100) })) as never)
+    try {
+      expect((await get({})).body.equals(body)).to.equal(true)
+    } finally {
+      stat.restore()
+    }
+  })
+
+  it('a small file whose first read falls short is served whole', async () => {
+    const real = fs.read
+    const read = sinon.stub(fs, 'read').callsFake(((fd: number, buffer: Buffer, offset: number, length: number, position: number | null,
+      done: (error: Error | null, bytesRead: number, buffer: Buffer) => void) => real(fd, buffer, offset, Math.min(length, 5), position, done)) as never)
+    try {
+      expect((await get({})).body.equals(body)).to.equal(true)
+      expect(read.callCount).to.be.greaterThan(1)
+    } finally {
+      read.restore()
+    }
+  })
+
+  it('a small file that cannot be read answers 500, not a broken body', async () => {
+    const read = sinon.stub(fs, 'read').callsFake(((_fd: number, buffer: Buffer, _offset: number, _length: number, _position: number | null,
+      done: (error: Error | null, bytesRead: number, buffer: Buffer) => void) => done(new Error('EIO'), 0, buffer)) as never)
+    try {
+      const res = await get({})
+      expect(res.status).to.equal(500)
+      expect(JSON.parse(res.body.toString())).to.deep.equal({ error: 'Error streaming file' })
+    } finally {
+      read.restore()
+    }
   })
 
   it('a 512 MiB body is streamed: the server never holds more than a few chunks of it', async function () {

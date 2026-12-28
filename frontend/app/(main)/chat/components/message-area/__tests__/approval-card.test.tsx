@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { i18n } from '@/lib/i18n';
+import { SUPPORTED_LNG_KEYS } from '@/lib/i18n/supported-languages';
 import { ApprovalCard } from '../approval-card';
 import type { PendingApproval } from '../../../types';
 
@@ -95,5 +96,27 @@ describe('ApprovalCard (P2.6c UI-1..UI-3)', () => {
     cleanup();
     renderCard({ approval: approval({ errorCode: 'HTTP_SOMETHING_ELSE' }) });
     expect(screen.getByRole('alert').textContent).toBe('Your decision did not reach the server. Check your connection, then choose again.');
+  });
+
+  it('UI-3: access lost since the action was asked for says so, and what to do, in every language', async () => {
+    const lost = { errorCode: 'HTTP_AGENT_HARNESS_ACCESS_LOST', errorMessage: 'the server\'s English words' };
+    const said = new Set<string>();
+    try {
+      for (const language of SUPPORTED_LNG_KEYS) {
+        await i18n.changeLanguage(language);
+        renderCard({ approval: approval(lost) });
+        const text = screen.getByRole('alert').textContent ?? '';
+        expect(text, language).toBe(i18n.t('approvalCard.refusedAccessLost'));
+        expect(text, language).not.toContain('approvalCard.');
+        expect(screen.getAllByRole('button'), language).toHaveLength(2);
+        said.add(text);
+        cleanup();
+      }
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
+    // The two Englishes and the two Simplified Chineses share theirs.
+    expect(said.size).toBe(SUPPORTED_LNG_KEYS.length - 2);
+    expect(said).toContain("Something this action used is no longer accessible, so it can't run. Deny it, then ask again in a new chat.");
   });
 });
