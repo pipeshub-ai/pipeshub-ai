@@ -15,6 +15,7 @@ import {
 } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * A record that was deleted is no longer readable by anyone, but its redaction removed the answer that used it
@@ -58,7 +59,7 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
   let finished: sinon.SinonStub
   beforeEach(() => {
     finished = sinon.stub().resolves(['r-gone'])
-    setConversationRepository({ listRedactedRecordIds: finished } as never)
+    setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: finished } as never)
   })
   afterEach(() => {
     setConversationRepository()

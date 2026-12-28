@@ -16,6 +16,7 @@ import { inMemoryBackend } from './support/in-memory-backend';
 import { testCipher } from './support/data-protection';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
+import { answersWithoutLabels } from '../enterprise_search/helpers/unlabelled-store';
 
 /**
  * The answers of a chat others read, stored as a run's real ending stores them, once its asker can't open a source of an
@@ -61,6 +62,7 @@ describe('answers asked for after a source of an earlier one was closed', () => 
       listMessageLabels: async () => new Map(),
       // A store that keeps what a run read apart from its answer is asked for it.
       sourcesReadOf: async () => new Map(),
+      listLabelledAnswers: answersWithoutLabels,
       listRedactedRecordIds: async (_o: string, ids: string[]) => ids.filter((i) => removed.includes(i)),
     } as never);
     h.setSenderHistory(async (q: any) => { actor = q.actorId; return senderHistoryCheck(() => appConfig)(q); });
