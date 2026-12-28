@@ -315,7 +315,7 @@ def _own_sources(state: Mapping[str, Any]) -> frozenset[str] | None:
         if name in SUB_AGENTS and call.get("status") == "error":
             # What it says of a work it did not finish is not known.
             return None
-        if _accounted_here(name):
+        if _accounted_here(name) or _echoes_a_skill_write(call):
             continue
         if name in READ_ARTIFACT:
             # A read that failed showed the model nothing.
@@ -384,6 +384,15 @@ def _from_arguments(name: str) -> bool:
     """Whether the tool's result comes from the call's own arguments alone (a calculator)."""
     toolset, sep, tool = name.partition("__")
     return bool(sep) and derived_output(f"pipeshub@{toolset}/{tool}")
+
+
+def _echoes_a_skill_write(call: Any) -> bool:  # noqa: ANN401 - an entry of the tool list
+    """Whether a skill write answered with the call's own words alone. A refused one, a patch and every other action
+    tell something of the skill that is there."""
+    if not isinstance(call, dict) or call.get("tool_name") != "skill_manage" or call.get("status") != "success":
+        return False
+    args = call.get("args")
+    return isinstance(args, dict) and args.get("action") in ("create", "edit", "write_file", "remove_file")
 
 
 def _accounted_here(name: str) -> bool:

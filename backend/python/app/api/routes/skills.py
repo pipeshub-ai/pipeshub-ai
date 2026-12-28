@@ -74,7 +74,10 @@ from app.agent_loop_lib.modules.providers.skills.base import (
     SkillSource,
     SkillStatus,
 )
-from app.agent_loop_lib.modules.providers.skills.loader import render_skill_md
+from app.agent_loop_lib.modules.providers.skills.loader import (
+    render_shared_skill_md,
+    render_skill_md,
+)
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
 from app.agent_loop_lib.modules.providers.skills.validator import (
     MAX_RESOURCE_FILE_BYTES,
@@ -1214,7 +1217,7 @@ async def export_skill(request: Request, name: str) -> PlainTextResponse:
     except RegistryError as e:
         raise _handle_registry_error(e) from e
     return PlainTextResponse(
-        content=render_skill_md(skill), media_type="text/markdown",
+        content=render_shared_skill_md(skill), media_type="text/markdown",
         # A download like any skill file (`get_resource`): never sniffed into a page, never kept in a shared cache.
         headers={
             "Content-Disposition": f'attachment; filename="{name}.SKILL.md"',

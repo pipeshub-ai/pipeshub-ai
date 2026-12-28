@@ -8,26 +8,31 @@ into the loading run. Labels only rise: a write joins the label the skill had wi
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.modules.providers.skills.base import (
     SkillProvenance,
     SkillSource,
 )
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillMetadata
     from harness_core.security.labels import LabelsContext
 
 __all__ = [
     "UNKNOWN_LABEL",
+    "RequestSkillProvenance",
     "RunSkillProvenance",
     "content_label",
     "is_source_free",
     "join_wire",
 ]
+
+logger = logging.getLogger(__name__)
 
 UNKNOWN_LABEL: dict[str, Any] = {"complete": False, "sources": []}
 
@@ -91,3 +96,25 @@ class RunSkillProvenance:
             # What it names beside "not known" is for the files a child run makes.
             label = {**label, "sources": []}
         return SkillProvenance(label=dict(label) if label is not None else None, session_id=self._session_id)
+
+
+class RequestSkillProvenance:
+    """What the skill writes of a request that is no durable run are stamped with: the records the request's tools have
+    read by the write, or unknown where something they read names no record."""
+
+    def __init__(self, tool_state: Mapping[str, Any]) -> None:
+        self._state = tool_state
+
+    def __call__(self) -> SkillProvenance:
+        from app.agents.agent_loop.artifact_provenance import request_sources
+        from app.harness.labels import MAX_LABEL_SOURCES, UNNAMED_READS_KEY
+
+        try:
+            records = request_sources(self._state)
+        except Exception as exc:
+            log_failure(logger, "skills.sources_unreadable", exc, include_error_text=False)
+            records = None
+        if records is None or len(records) > MAX_LABEL_SOURCES:
+            return SkillProvenance()
+        sources = [{"kind": "indexed", "recordId": record_id} for record_id in sorted(records)]
+        return SkillProvenance(label={"complete": True, "sources": sources, UNNAMED_READS_KEY: False})

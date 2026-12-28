@@ -28,6 +28,7 @@ with existing call sites that import it from here.
 __all__ = [
     "SkillFormatError",
     "parse_skill_md",
+    "render_shared_skill_md",
     "render_skill_md",
     "discover_resources",
     "read_resources",
@@ -90,6 +91,17 @@ def render_skill_md(skill: Skill) -> str:
     # Leading blank lines go, not a first line's indent: `    code` is a code block (`parse_skill_md` strips "\n" alone).
     text = skill.body.lstrip("\n").rstrip()
     return f"---\n{frontmatter_yaml}---\n\n{text}\n"
+
+
+def render_shared_skill_md(skill: Skill) -> str:
+    """`render_skill_md` for a copy that leaves the store (an export, the files staged for code): it says that the
+    text has sources, never which. An agent's text that says nothing of them has some that aren't known."""
+    from app.agent_loop_lib.modules.providers.skills.base import SkillSource
+
+    metadata = skill.metadata
+    if metadata.label is not None or metadata.source == SkillSource.AGENT_CREATED:
+        metadata = metadata.model_copy(update={"label": {"complete": False, "sources": []}})
+    return render_skill_md(skill.model_copy(update={"metadata": metadata}))
 
 
 def _should_ignore_resource(rel_path: str) -> bool:

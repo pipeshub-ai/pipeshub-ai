@@ -10,7 +10,8 @@ older Node), such a skill is not handed over at all.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import logging
+from typing import TYPE_CHECKING, Any, cast
 
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agents.agent_loop.skills.provenance import content_label, is_source_free
@@ -18,13 +19,17 @@ from app.agents.agent_loop.skills.resource_blobs import (
     SkillResourcesUnavailable,
     skill_files_refusal_text,
 )
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import MutableMapping
 
     from app.agent_loop_lib.modules.providers.skills.base import Skill
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-__all__ = ["SKILL_LABELS_STATE", "LabelledSkillManager", "ReadableFilesSkillManager"]
+__all__ = ["SKILL_LABELS_STATE", "LabelledSkillManager", "ReadableFilesSkillManager", "RequestSkillManager"]
+
+logger = logging.getLogger(__name__)
 
 # The request's ``tool_state`` list of the labels of skill content handed to the model; absent: the run's journal
 # cannot record them.
@@ -39,7 +44,7 @@ class LabelledSkillManager:
     def __getattr__(self, item: str) -> Any:  # noqa: ANN401 - transparent delegation
         return getattr(self._manager, item)
 
-    def _note(self, skill: Skill) -> None:
+    async def _note(self, skill: Skill) -> None:
         label = content_label(skill.metadata)
         if is_source_free(label):
             return
@@ -56,23 +61,67 @@ class LabelledSkillManager:
 
     async def activate_skill(self, name: str, session_id: str | None = None) -> Skill:
         skill = await self._manager.activate_skill(name, session_id)
-        self._note(skill)
+        await self._note(skill)
         return skill
 
     async def load_resource(self, name: str, path: str) -> str | bytes:
         # The resource is read from the same content the skill's own read returns, pinned or current.
-        self._note(await self._manager.activate_skill(name))
+        await self._note(await self._manager.activate_skill(name))
         try:
             return await self._manager.load_resource(name, path)
         except SkillResourcesUnavailable as exc:
             raise _unreadable(name, exc) from exc
 
     async def get_resources(self, name: str) -> dict[str, str | bytes]:
-        self._note(await self._manager.activate_skill(name))
+        await self._note(await self._manager.activate_skill(name))
         try:
             return await self._manager.get_resources(name)
         except SkillResourcesUnavailable as exc:
             raise _unreadable(name, exc) from exc
+
+
+class RequestSkillManager(LabelledSkillManager):
+    """`LabelledSkillManager` for a request that is no durable run. It has no journal: what a loaded skill was written
+    from joins the request's own reads, so the answer names it (``sourcesRead``)."""
+
+    def __init__(self, manager: Any, state: MutableMapping[str, Any], graph: IGraphDBProvider) -> None:  # noqa: ANN401 - a SkillManager or its wrapper
+        super().__init__(manager, state)
+        self._graph = graph
+        self._named: list[dict[str, Any] | None] = []
+
+    async def _note(self, skill: Skill) -> None:
+        from app.harness.labels import label_from_wire, unnamed_reads
+        from app.models.citation_source import LIVE_SOURCE_KIND
+        from app.modules.agents.privacy.ledger import note_named, note_unnamed
+
+        wire = content_label(skill.metadata)
+        # One load reads a skill more than once: its sources are looked up and named once.
+        if is_source_free(wire) or wire in self._named:
+            return
+        state = cast("dict[str, Any]", self._state)
+        label = label_from_wire(wire)
+        records = {s.record_id for s in label.sources if s.record_id and s.kind != LIVE_SOURCE_KIND} if label else set()
+        held = await self._held(records)
+        if held:
+            note_named(state, records=sorted(held))
+        if label is None or not label.complete or unnamed_reads(wire) or len(held) < len(label.sources):
+            note_unnamed(state)
+        self._named.append(wire)
+
+    async def _held(self, ids: set[str]) -> set[str]:
+        """Those of ``ids`` the graph still holds. A skill outlives the records it was written from: an answer that
+        named a deleted one would lose its text with it. None when the graph can't say."""
+        from app.modules.indexing.conversation_redaction import (
+            container_ids,
+            gone_record_ids,
+        )
+
+        try:
+            missing = await gone_record_ids(self._graph, ids)
+            return ids - (set(missing) - await container_ids(self._graph, missing))
+        except Exception as exc:
+            log_failure(logger, "skills.sources_not_checked", exc, include_error_text=False)
+            return set()
 
 
 class ReadableFilesSkillManager:

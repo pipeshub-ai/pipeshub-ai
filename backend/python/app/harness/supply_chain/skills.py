@@ -109,6 +109,9 @@ def with_imported_source(content: str) -> str:
     loop = _mapping(metadata.get(_AGENT_LOOP))
     loop["source"] = IMPORTED
     _ = loop.pop("status", None)
+    # What a package says it was written from is no record of ours, and is not nothing either: not known.
+    if "label" in loop:
+        loop["label"] = {"complete": False, "sources": []}
     metadata[_AGENT_LOOP] = loop
     front["metadata"] = metadata
     return f"---\n{yaml.safe_dump(front, sort_keys=False)}---{parts[2]}"

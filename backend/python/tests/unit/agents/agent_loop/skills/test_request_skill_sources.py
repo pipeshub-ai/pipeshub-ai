@@ -1,0 +1,238 @@
+"""A skill a chat's run writes keeps the sources of what the run had read, and an answer whose run loads the skill names them."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
+from app.agent_loop_lib.modules.providers.skills.bundle import SkillBundleResolver
+from app.agent_loop_lib.modules.providers.skills.loader import (
+    parse_skill_md,
+    render_shared_skill_md,
+    render_skill_md,
+)
+from app.agent_loop_lib.modules.providers.skills.validator import (
+    MAX_BODY_LENGTH,
+    MAX_RESOURCE_FILE_BYTES,
+)
+from app.agents.agent_loop.artifact_provenance import answer_sources_read
+from app.agents.agent_loop.skills import provenance as provenance_module
+from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+from app.agents.agent_loop.skills.labelled_manager import RequestSkillManager
+from app.agents.agent_loop.skills.provenance import (
+    UNKNOWN_LABEL,
+    RequestSkillProvenance,
+    content_label,
+)
+from app.harness.labels import MAX_LABEL_SOURCES
+from app.harness.supply_chain.skills import with_imported_source
+from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
+
+ORG, NAME = "org-1", "refund-help"
+BY_HAND = f"---\nname: {NAME}\ndescription: d\n---\n\nBe kind.\n"
+BY_A_RUN = f"---\nname: {NAME}\ndescription: d\nmetadata:\n  agent-loop:\n    source: agent_created\n---\n\nBe kind.\n"
+
+
+def _state(*records: str, calls: tuple[str, ...] = ()) -> dict[str, Any]:
+    return {"all_tool_results": [{"tool_name": c, "status": "success"} for c in calls], "known_record_ids": set(records)}
+
+
+class _Manager:
+    """The store's reads under the manager's names."""
+
+    def __init__(self, store: GraphSkillStore) -> None:
+        self._store = store
+
+    async def activate_skill(self, name: str, _session_id: str | None = None) -> Any:  # noqa: ANN401
+        return await self._store.get_skill(name)
+
+    async def load_resource(self, _name: str, _path: str) -> str:
+        return "text"
+
+
+class _Files(_Manager):
+    async def get_resources(self, _name: str) -> dict[str, str]:
+        return {}
+
+
+class _Records:
+    """Which ids the graph still holds, as what; ``held`` None: it can't say."""
+
+    def __init__(self, held: dict[str, str] | None) -> None:
+        self._held = held
+
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        if self._held is None:
+            raise RuntimeError("no answer")
+        return {k for k in keys if self._held.get(k) == collection}
+
+
+HELD = _Records({"rec-1": "records", "rec-2": "records"})
+
+
+async def _read_by_the_answer_of_a_run_that_loads_it(graph: FakeGraphProvider, records: _Records = HELD) -> dict[str, Any]:
+    state = _state()
+    _ = await RequestSkillManager(_Manager(GraphSkillStore(graph, ORG, "u1")), state, records).activate_skill(NAME)
+    return answer_sources_read(state)
+
+
+def _run_store(graph: FakeGraphProvider, state: dict[str, Any]) -> GraphSkillStore:
+    return GraphSkillStore(graph, ORG, "u1", provenance=RequestSkillProvenance(state), run_writes=True)
+
+
+async def test_the_answer_names_what_the_skill_was_written_from() -> None:
+    graph = FakeGraphProvider()
+    await _run_store(graph, _state("rec-1", "rec-2")).create_skill(NAME, BY_A_RUN)
+    read = await _read_by_the_answer_of_a_run_that_loads_it(graph)
+    assert (sorted(read["recordIds"]), read["complete"]) == (["rec-1", "rec-2"], True)
+
+
+@pytest.mark.parametrize(("held", "named", "whole"), [
+    ({"rec-2": "records"}, ["rec-2"], False),
+    ({"rec-1": "recordGroups", "rec-2": "records"}, ["rec-1", "rec-2"], True),
+    ({}, [], False),
+    (None, [], False),
+], ids=["one deleted", "a folder", "all deleted", "no answer"])
+async def test_only_what_the_graph_still_holds_is_named(held: dict[str, str] | None, named: list[str], whole: bool) -> None:
+    graph = FakeGraphProvider()
+    await _run_store(graph, _state("rec-1", "rec-2")).create_skill(NAME, BY_A_RUN)
+    read = await _read_by_the_answer_of_a_run_that_loads_it(graph, _Records(held))
+    assert (sorted(read["recordIds"]), read["complete"]) == (named, whole)
+
+
+async def test_a_run_that_loads_a_skill_of_a_deleted_record_saves_one_whose_sources_are_not_known() -> None:
+    state, graph = _state(), FakeGraphProvider()
+    await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
+    _ = await RequestSkillManager(_Manager(GraphSkillStore(graph, ORG, "u1")), state, _Records({})).activate_skill(NAME)
+    assert RequestSkillProvenance(state)().label is None
+
+
+@pytest.mark.parametrize(("action", "status", "known"), [
+    ("create", "success", True), ("edit", "success", True), ("write_file", "success", True), ("remove_file", "success", True),
+    ("create", "error", False), ("patch", "success", False), ("versions", "success", False), (None, "success", False),
+])
+def test_a_skill_write_that_answers_with_the_runs_own_words_adds_nothing(action: str | None, status: str, known: bool) -> None:
+    state = _state("rec-1")
+    state["all_tool_results"] = [{"tool_name": "skill_manage", "status": status, "args": {"action": action}}]
+    assert (RequestSkillProvenance(state)().label is not None) is known
+
+
+async def test_a_copy_that_leaves_says_it_has_sources_and_not_which() -> None:
+    graph = FakeGraphProvider()
+    store = GraphSkillStore(graph, ORG, "u1")
+    await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
+    skill = await store.get_skill(NAME)
+    assert skill is not None
+    assert "rec-1" in render_skill_md(skill)
+    shared = render_shared_skill_md(skill)
+    staged = (await SkillBundleResolver(_Files(store)).resolve(NAME))[0].files["SKILL.md"].decode()  # type: ignore[arg-type]
+    for text in (shared, staged):
+        assert "rec-1" not in text
+        assert content_label(parse_skill_md(text).metadata) == UNKNOWN_LABEL
+    assert content_label(parse_skill_md(with_imported_source(shared)).metadata) == UNKNOWN_LABEL
+
+
+def test_a_copy_of_a_skill_saved_before_labels_says_it_and_a_persons_says_nothing() -> None:
+    assert content_label(parse_skill_md(with_imported_source(render_shared_skill_md(parse_skill_md(BY_A_RUN)))).metadata) == UNKNOWN_LABEL
+    by_hand = parse_skill_md(BY_HAND)
+    assert render_shared_skill_md(by_hand) == render_skill_md(by_hand)
+    assert content_label(parse_skill_md(with_imported_source(BY_HAND)).metadata) is None
+
+
+@pytest.mark.parametrize("claim", ["{complete: true, sources: []}", "{complete: true, sources: [{kind: indexed, recordId: rec-1}]}", "null"])
+def test_what_a_package_says_of_its_sources_is_not_taken_over(claim: str) -> None:
+    package = BY_HAND.replace("---\n\nBe", f"metadata:\n  agent-loop:\n    label: {claim}\n---\n\nBe")
+    assert content_label(parse_skill_md(with_imported_source(package)).metadata) == UNKNOWN_LABEL
+
+
+async def test_a_skill_with_as_many_sources_as_a_label_holds_is_saved_and_read() -> None:
+    ids = [f"0a1b2c3d-0000-4000-8000-{n:012d}" for n in range(MAX_LABEL_SOURCES)]
+    graph = FakeGraphProvider()
+    await _run_store(graph, _state(*ids)).create_skill(NAME, BY_A_RUN.replace("Be kind.", "\U0001f642" * (MAX_BODY_LENGTH - 10)))
+    read = await _read_by_the_answer_of_a_run_that_loads_it(graph, _Records(dict.fromkeys(ids, "records")))
+    assert read["recordIds"], "the skill is stored and its sources are named"
+    assert len(graph._col("agentSkills")[f"{ORG}_{NAME}"]["content"].encode()) < MAX_RESOURCE_FILE_BYTES
+
+
+async def test_a_persons_skill_a_run_changed_names_what_the_run_read() -> None:
+    graph = FakeGraphProvider()
+    await GraphSkillStore(graph, ORG, "u1").create_skill(NAME, BY_HAND)
+    await _run_store(graph, _state("rec-1")).update_skill(NAME, BY_HAND.replace("kind", "brief"))
+    read = await _read_by_the_answer_of_a_run_that_loads_it(graph)
+    assert (read["recordIds"], read["complete"]) == (["rec-1"], True)
+
+
+async def test_a_persons_skill_and_one_written_from_nothing_add_nothing() -> None:
+    for store, text in ((lambda g: GraphSkillStore(g, ORG, "u1"), BY_HAND), (lambda g: _run_store(g, _state()), BY_A_RUN)):
+        graph = FakeGraphProvider()
+        await store(graph).create_skill(NAME, text)
+        read = await _read_by_the_answer_of_a_run_that_loads_it(graph)
+        assert (read["recordIds"], read["complete"]) == ([], True)
+
+
+async def test_a_skill_a_run_wrote_before_labels_is_not_known_to_be_whole() -> None:
+    graph = FakeGraphProvider()
+    await GraphSkillStore(graph, ORG, "u1").create_skill(NAME, BY_A_RUN)
+    assert (await _read_by_the_answer_of_a_run_that_loads_it(graph))["complete"] is False
+
+
+async def test_a_run_that_loads_and_then_saves_hands_the_sources_on() -> None:
+    state = _state()
+    graph = FakeGraphProvider()
+    await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
+    _ = await RequestSkillManager(_Manager(GraphSkillStore(graph, ORG, "u1")), state, HELD).load_resource(NAME, "a.md")
+    stamped = RequestSkillProvenance(state)().label
+    assert stamped is not None
+    assert [s["recordId"] for s in stamped["sources"]] == ["rec-1"]
+
+
+@pytest.mark.parametrize("state", [{}, _state("rec-1", calls=("jira__search_issues",))], ids=["no calls kept", "a call that names no record"])
+def test_what_is_not_known_is_never_none(state: dict[str, Any]) -> None:
+    assert RequestSkillProvenance(state)() == SkillProvenance(label=None)
+
+
+async def test_sources_that_cannot_be_read_are_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_state: object) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr("app.agents.agent_loop.artifact_provenance.request_sources", broken)
+    graph = FakeGraphProvider()
+    await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
+    skill = await GraphSkillStore(graph, ORG, "u1").get_skill(NAME)
+    assert skill is not None
+    assert content_label(skill.metadata) == provenance_module.UNKNOWN_LABEL == UNKNOWN_LABEL
+
+
+async def test_a_label_that_cannot_be_read_is_unknown() -> None:
+    graph = FakeGraphProvider()
+    await GraphSkillStore(graph, ORG, "u1").create_skill(NAME, BY_HAND.replace("---\n\nBe", "metadata:\n  agent-loop:\n    label: broken\n---\n\nBe"))
+    assert (await _read_by_the_answer_of_a_run_that_loads_it(graph))["complete"] is False
+
+
+async def test_a_stored_text_that_cannot_be_read_is_unknown_once_it_is_saved_again() -> None:
+    graph = FakeGraphProvider()
+    store = GraphSkillStore(graph, ORG, "u1")
+    await store.create_skill(NAME, BY_HAND)
+    graph._col("agentSkills")[f"{ORG}_{NAME}"]["content"] = "cut off"
+    await store.update_skill(NAME, BY_HAND)
+    assert (await _read_by_the_answer_of_a_run_that_loads_it(graph))["complete"] is False
+
+
+async def test_what_the_answers_before_the_turn_used_counts() -> None:
+    state = {**_state(), "sources_given": {"recordIds": ["rec-1"], "complete": True}}
+    stamped = RequestSkillProvenance(state)().label
+    assert stamped is not None
+    assert [s["recordId"] for s in stamped["sources"]] == ["rec-1"]
+    state["sources_given"]["complete"] = False
+    assert RequestSkillProvenance(state)().label is None
+
+
+async def test_a_sub_agents_reads_count_and_one_that_failed_is_unknown() -> None:
+    state = _state("rec-1", calls=("internal_exploration_agent",))
+    stamped = RequestSkillProvenance(state)().label
+    assert stamped is not None
+    assert [s["recordId"] for s in stamped["sources"]] == ["rec-1"]
+    state["all_tool_results"][0]["status"] = "error"
+    assert RequestSkillProvenance(state)().label is None

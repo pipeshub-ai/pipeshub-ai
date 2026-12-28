@@ -1171,8 +1171,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         try:
             stored = parse_skill_md(doc["content"], expected_name=doc.get("name"), validator=self._validator)
         except Exception:
-            # Unparseable stored content cannot show it holds nothing a run wrote.
-            return dict(UNKNOWN_LABEL) if doc.get("source") == SkillSource.AGENT_CREATED.value else None
+            # Unparseable stored content cannot show it holds nothing a run wrote, whoever created the skill.
+            return dict(UNKNOWN_LABEL)
         return content_label(stored.metadata)
 
     def _stamped_columns(self, doc: dict) -> dict[str, Any]:
