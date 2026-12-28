@@ -816,10 +816,11 @@ class RuntimeHelper:
                 log_skipped_part(self.logger, err, "%s: error after %s items: %s", progress_label, len(items), err)
                 if getattr(err, "response_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value and person_waits() is None:
                     self.c.run_state.rate_limited = True
-                return GitLabResponse(
-                    success=False, data=items, error=str(err),
-                    status_code=None if person_waits() is None else status_of(err),  # for the words the person reads
-                )
+                failed = GitLabResponse(success=False, data=items, error=str(err))
+                if person_waits() is not None:  # for the words the person reads
+                    failed.status_code = _TOO_MANY if limited else status_of(err)
+                    failed.retry_after = signal.wait if limited and signal is not None else None
+                return failed
             if done:
                 break
 

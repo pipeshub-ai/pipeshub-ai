@@ -286,6 +286,19 @@ async def test_a_later_gitlab_page_that_fails_keeps_its_reason(
     assert (response.success, response.data, response.status_code) == (False, [1], status)
 
 
+async def test_a_later_gitlab_page_refused_by_the_rate_limit_is_not_a_missing_permission(gitlab: Callable[..., Any]) -> None:
+    def answer(request: Any, _: float) -> requests.Response:  # noqa: ANN401
+        if "page=2" in request.url:
+            return _http(request, 403, b"{}", Retry_After="30")
+        return _http(request, 200, b'[{"id": 1}]', Link=f'<{request.url}&page=2>; rel="next"')
+
+    connector = gitlab(answer)
+    with PersonWaiting(WAIT):
+        response = await settle(connector.runtime.paged_list(connector.data_source.list_groups, progress_label="groups"))
+    assert (response.success, len(response.data), response.status_code, response.retry_after) == (False, 1, 429, 30)
+    assert connector.run_state.rate_limited is False
+
+
 async def test_a_group_whose_own_request_timed_out_first_is_told(gitlab: Callable[..., Any]) -> None:
     """The socket's timeout wins over the caller's: it carries the same status."""
     def answer(request: Any, _: float) -> requests.Response:  # noqa: ANN401
