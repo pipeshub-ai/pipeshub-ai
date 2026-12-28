@@ -11,12 +11,14 @@ SCHEMA_RETRY_DELAY="${SCHEMA_RETRY_DELAY:-10}"
 # Set once a file has used up its attempts, so that a host that is down is not waited for again on every other file.
 SCHEMAS_UNREACHABLE=false
 
-# Whether every failure in kubeconform's output is a download that failed. args: output
+# Whether every failure in kubeconform's output is a download that failed; "failed parsing schema from" is its wording
+# for one that broke off. args: output
 only_downloads_failed() {
   local other
   [[ "$1" == *"Summary: "*"Invalid: 0,"* ]] || return 1
   other="$(grep -v -e '^Summary: ' -e ' failed validation: failed downloading schema at ' \
-    -e ' failed validation: error while downloading schema at ' <<<"$1" || true)"
+    -e ' failed validation: error while downloading schema at ' \
+    -e ' failed validation: failed parsing schema from ' <<<"$1" || true)"
   [[ -z "$other" ]]
 }
 

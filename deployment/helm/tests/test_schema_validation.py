@@ -32,6 +32,11 @@ REFUSED_BY_HOST = (
     "1\n/o/a.yaml - Secret s failed validation: error while downloading schema at https://h/secret-v1.json - "
     "received HTTP status 429\nSummary: 1 resource found in 1 file - Valid: 0, Invalid: 0, Errors: 1, Skipped: 0"
 )
+# kubeconform's words for a response body that broke off, not for a schema it could not parse
+CUT_SHORT = (
+    "1\n/o/a.yaml - Secret s failed validation: failed parsing schema from https://h/secret-v1.json: unexpected EOF\n"
+    "Summary: 1 resource found in 1 file - Valid: 0, Invalid: 0, Errors: 1, Skipped: 0"
+)
 INVALID = (
     "1\n/o/a.yaml - Service s is invalid: problem validating schema\n"
     "Summary: 2 resources found in 1 file - Valid: 1, Invalid: 1, Errors: 0, Skipped: 0"
@@ -66,7 +71,7 @@ class SchemaValidation(unittest.TestCase):
         self.assertEqual(len({call.split("-cache ")[1].split()[0] for call in calls}), 1)
 
     def test_a_download_that_fails_is_tried_again(self) -> None:
-        for failure in (UNREACHABLE, REFUSED_BY_HOST):
+        for failure in (UNREACHABLE, REFUSED_BY_HOST, CUT_SHORT):
             status, _, calls = self.run_it(failure, VALID)
             self.assertEqual((status, len(calls)), (0, 2))
 
