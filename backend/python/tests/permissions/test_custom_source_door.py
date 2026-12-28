@@ -38,7 +38,9 @@ async def _compare(layer, world: World, states: tuple[str, ...] = door.STATES) -
     worlds = [door.as_custom(world, apps), world, door.without(world, apps)]
     spaces = [await _load(layer, w) for w in worlds]
     try:
-        # Both stores list what retrieval then checks record by record, not exactly what the viewer may read.
+        # Both stores list what retrieval then checks record by record, not exactly what the viewer may read. ArangoDB lists such
+        # records of other connectors with or without this source, and the comparison holds the closed source to the world that
+        # never had it: a record listed only because of the closed source is a finding here too.
         return await door.door_findings(door.InOrg(layer._provider, spaces), world, *spaces, states, exact=False)
     finally:
         await layer.release(worlds)

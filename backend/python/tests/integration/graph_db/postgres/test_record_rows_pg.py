@@ -79,12 +79,13 @@ async def test_rows_on_store_postgres(pg_service_provider: PostgresGraphProvider
 
 
 async def test_rows_of_a_collection_with_records_that_were_not_uploaded(pg_service_provider: PostgresGraphProvider, pg_db: object) -> None:
-    """A known gap: the list of a collection holds uploads only, and the generated worlds also file other records in one. No way
-    into a collection writes such a record. Only those records may be missing, and none may be shown too many."""
+    """A known gap of this store: its list of a collection holds uploads only, while Neo4j and ArangoDB list every record of a
+    collection the viewer may open. The generated worlds file other records in one too; no way into a collection writes such a
+    record. Only those three may be missing here."""
     layer = RowsLayer(pg_service_provider, pg_db)
     try:
         with pytest.raises(AssertionError, match=r"over \[\], under \['\w+-v-A-r0', '\w+-v-A-r4', '\w+-v-A-r7'\], other copy \[\]"):
             await store_conformance(pg_service_provider, layer, [NOT_UPLOADED], ask=_ask)
     finally:
         await layer.release(list(layer._prefix))
-    pytest.xfail("the list of a collection leaves out a record that was not uploaded there")
+    pytest.xfail("on PostgreSQL the list of a collection leaves out a record that was not uploaded there; the other two stores list it")
