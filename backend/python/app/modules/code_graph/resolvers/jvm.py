@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from app.config import file_types
 from app.modules.parsers.code_parser.languages import kotlin
 
 if TYPE_CHECKING:
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 
 # What precedes the package path: up to the last `src/`, and a source set's `main/java/` after it.
 _SOURCE_ROOT = re.compile(r"^(?:.*/)?src/(?:[^/]+/(?:java|kotlin)/)?")
-_JVM = (".java", ".kt", ".kts")
+_JVM = tuple(f".{ext}" for key in ("java", "kt") for ext in file_types.by_extension(key).extensions)
 
 
 def _package_key(path: str) -> str:
