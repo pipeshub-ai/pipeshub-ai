@@ -10,6 +10,7 @@ import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { CONNECTOR_OAUTH_POST_MESSAGE } from '@/app/(main)/connectors/oauth/connector-oauth-window-messages';
 import { ConnectorsApi } from '../../api';
 import type { UserAccessConnector } from '../../types';
+import { webUrlOrThrow } from '@/lib/utils/web-url';
 
 // shortcut: Notion is the only per-user connector type; add a link per type when another one arrives.
 const TOKEN_HELP_URL: Record<string, string> = {
@@ -213,7 +214,7 @@ export function ConnectAccountAction({
     try {
       const url = await ConnectorsApi.startUserAccessSignIn(connector.connectorId);
       if (attempt !== signInAttempt.current) return; // closed while the URL was on its way
-      popup.location.href = url;
+      popup.location.href = webUrlOrThrow(url);
     } catch (err) {
       if (attempt !== signInAttempt.current) return;
       signInAttempt.current += 1;

@@ -252,6 +252,12 @@ class ConcreteTransactionStore(TransactionStore):
     async def get_first_user_with_permission_to_node(self, node_id, node_collection):
         return None
 
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        return set()
+
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        return 0
+
     async def batch_create_edges(self, edges, collection):
         pass
 

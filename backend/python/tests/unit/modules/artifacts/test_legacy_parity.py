@@ -100,6 +100,9 @@ class _GoldenReader:
     async def lookup_many(self, virtual_record_ids: list[str]) -> dict[str, dict[str, Any]]:
         return {}
 
+    async def for_batch(self) -> "_GoldenReader":
+        return self
+
 
 class _QueryServices:
     """What the chat path needs besides the reader. It has no record download,
@@ -187,7 +190,9 @@ async def _artifact_backend(records: dict[str, dict[str, Any]]) -> RecordArtifac
         side_effect=lambda vrids: {v: mappings[v] for v in vrids if v in mappings}
     )
     lookups.get_document_id_by_virtual_record_id = AsyncMock(side_effect=mappings.get)  # type: ignore[attr-defined]
-    return ArtifactRecordBackend(lookups, NodeArtifactStore(storage.blob_storage()))  # type: ignore[arg-type]
+    backend = ArtifactRecordBackend(lookups, NodeArtifactStore(storage.blob_storage()))  # type: ignore[arg-type]
+    backend.for_batch = AsyncMock(return_value=backend)  # type: ignore[attr-defined]
+    return backend
 
 @pytest.fixture(autouse=True)
 def _fresh_membership(monkeypatch: pytest.MonkeyPatch) -> None:

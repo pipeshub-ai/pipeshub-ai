@@ -712,6 +712,32 @@ export function describeMemoryAdmissionContract(
         expect((await keptAfter([began, marks], sessionId)).result).to.deep.equal(HELD);
       });
 
+      it('yes: a call of it failed and no record of the call was kept, and so for a later turn; not one that was refused or is accounted for', async () => {
+        const call = (status: string, toolId = 'pipeshub@sql/execute_sql_query', beside: ReturnType<typeof workerEvent>[] = []) => [
+          workerEvent('tool.intent', { invocationId: 't9.0', toolId, argsDigest: `sha256:${'c'.repeat(64)}`, effect: 'read', sink: { egress: 'none', argsLeaveBoundary: false } }),
+          ...beside,
+          workerEvent('tool.outcome', { invocationId: 't9.0', status, labels: { integrity: 'internal' } }),
+          marksIt,
+        ];
+        const record = (rule: string) => workerEvent(
+          'x.pipeshub.provenance.recorded',
+          { invocationId: 't9.0', toolId: 'pipeshub@sql/execute_sql_query', rule, provenance: { readers: 'public', integrity: 'first_party', sources: [] } },
+          { critical: false },
+        );
+        const marksIt = workerEvent(
+          'x.pipeshub.citations.recorded',
+          { skillLabels: [{ skill: 'harness/marks_unnamed/attempt-worker-a', label: { ...labelOf(), unnamedReads: false } }] },
+          { critical: false },
+        );
+        expect((await keptAfter(call('ok'))).result, 'it answered').to.deep.equal(GIVEN);
+        expect((await keptAfter(call('error', undefined, [record('opaque_refused')]))).result, 'refused').to.deep.equal(GIVEN);
+        expect((await keptAfter(call('error', 'pipeshub@coding_sandbox/run_code'))).result, 'accounted for').to.deep.equal(GIVEN);
+        const { sessionId, result } = await keptAfter(call('error'));
+        expect(result, 'its worker died, or gave no record').to.deep.equal(WAITS);
+        expect((await keptAfter([marksIt], sessionId)).result, 'a turn later').to.deep.equal(WAITS);
+        expect((await keptAfter(call('timeout'))).result, 'out of time').to.deep.equal(WAITS);
+      });
+
       it('yes: the label names no source, yet the journal names something the turn was given, and so for a later turn', async () => {
         const live = { recordId: 'live:1', connector: 'Drive', externalRecordId: 'x1' };
         const unlisted = ['something no id names', 'a chat message'];

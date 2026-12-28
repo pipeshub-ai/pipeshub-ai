@@ -480,7 +480,7 @@ async def test_the_sweeper_empties_what_was_set_aside_even_when_it_cannot_be_wri
     async def live(_org: str, _connector: str) -> str:
         return "ACTIVE"
 
-    for place in (tmp_path / ".trash" / "aaaa", _cdir(tmp_path) / ".trash.bbbb"):
+    for place in (tmp_path / ".trash" / ("a" * 16), _cdir(tmp_path) / ".trash.bbbb"):
         (place / "content.git" / "objects").mkdir(parents=True)
         (place / "content.git" / "objects" / "pack").write_text("A")
         place.chmod(0o500)

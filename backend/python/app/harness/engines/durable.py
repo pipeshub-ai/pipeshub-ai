@@ -32,6 +32,7 @@ from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES, noted_
 from app.agents.agent_loop.connected_sources import ConnectedSources
 from app.harness.activity import journals_commands
 from app.harness.approvals import engine_guarded, layer_ask_answers
+from app.harness.artifact_saves import with_save_review
 from app.harness.artifacts.events import EventPublicationLog, presented_event
 from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.harness.assembly.assembler import (
@@ -152,6 +153,7 @@ from app.harness.workspace.node_store import (
 )
 from app.harness.write_identity.ports import write_identity_port
 from app.harness.write_identity.settings import use_write_identity
+from app.modules.agents.context.told_files import own_files_only
 from app.services.artifact_registry.models import Actor
 from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
@@ -1100,7 +1102,8 @@ class PipesHubEngineAssembler:
                 sources_of=call_provenance, log=log,
                 late_rule=engine_late_rule(registry, lazy) if lazy is not None else None,
                 # WP83-FU-3: a page from an address only the org reaches is not public.
-                review=PageReview(reachability, log=log) if reachability is not None else None,
+                # A save that made a new artifact carries no content; any other save stays unknown.
+                review=with_save_review(PageReview(reachability, log=log) if reachability is not None else None),
             ),
             # C7.14: the same connector read asked again in this run is answered from the first answer.
             read_cache=RunReadCache(
@@ -1129,12 +1132,18 @@ class PipesHubEngineAssembler:
             steps=steps,
             given=(lambda: citations_for(None)) if claim.input_artifacts or citations.unsaid else None,
         )
-        actor = Actor(org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "")
+        told = own_files_only(env.context.tool_state)
+        actor = Actor(
+            org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "",
+            # A run kept to its own files knows them by it.
+            run_id=env.context.run_id if told is not None else None,
+        )
         publisher = WorkspaceArtifactPublisher(
             RegistryArtifactStore(
                 env.context.artifact_registry, actor,
                 read_as_agent=reads_as_agent,
                 read_back=lambda: noted_inputs(env.context.tool_state),
+                told=told,
             ),
             TaskCardPublicationLog(attempt, presenter),
             objects,

@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import re
 import time
 import uuid
 import weakref
@@ -73,6 +74,7 @@ from app.modules.indexing.embed_resume import POINT_PRECISION
 from app.modules.retrieval import degraded_notice
 from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.services.messaging.work_hold import embedding_held
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_pin import (
     FP32,
@@ -115,7 +117,11 @@ from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
 from app.utils.embedding_model_name import same_embedding_model
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import error_text, log_failure
-from app.utils.llm import build_embeddings, require_embeddings_placement
+from app.utils.llm import (
+    LLMUnavailableError,
+    build_embeddings,
+    require_embeddings_placement,
+)
 from app.utils.query_instruction import instruct_query
 
 if TYPE_CHECKING:
@@ -489,9 +495,11 @@ class EntityVectorStore:
                     "it re-reads the config on the next call",
                     details={"collection": self.collection_name},
                 ) from None
-            except Exception:
-                self._init_failed_at = time.monotonic()
-                self._init_failed_hash = config_hash
+            except Exception as exc:
+                # A plug-in's hold that sent nothing ends at once: no window for it to outlast.
+                if not (isinstance(exc, LLMUnavailableError) and exc.requests == 0 and await embedding_held()):
+                    self._init_failed_at = time.monotonic()
+                    self._init_failed_hash = config_hash
                 raise
             finally:
                 # A write that started while the attributes were being
@@ -1245,7 +1253,11 @@ class EntityVectorStore:
     async def _embed_sparse(self, texts: list[str]) -> list[Any]:
         if not self._sparse_embedder:
             return [None] * len(texts)
-        return await self._sparse_embedder.embed_documents(texts)
+        # File names join their words with underscores, which the embedder takes for letters: "Protocol_Harbor_77" would be one word.
+        # That word stays beside its parts: it is all that a point stored before has, and an unchanged point is not written again.
+        return await self._sparse_embedder.embed_documents([
+            " ".join([text.replace("_", " "), *(word for word in re.findall(r"\w+", text) if "_" in word)]) for text in texts
+        ])
 
     # ------------------------------------------------------------------
     # Public API — upsert
@@ -2561,9 +2573,9 @@ class EntityVectorStore:
             return []
         await self._ensure_initialized()
         query_vec, _ = await self._query_vectors(query)
-        query_norm = math.sqrt(sum(x * x for x in query_vec)) or 1.0
+        query_norm = math.sqrt(math.sumprod(query_vec, query_vec)) or 1.0
         return [
-            sum(x * y for x, y in zip(query_vec, vec)) / (query_norm * (math.sqrt(sum(y * y for y in vec)) or 1.0))
+            math.sumprod(query_vec, vec) / (query_norm * (math.sqrt(math.sumprod(vec, vec)) or 1.0))
             for vec in await self._embed(texts)
         ]
 
@@ -2604,10 +2616,7 @@ class EntityVectorStore:
             # The model is built without SDK retries (it is shared with indexing): a remote provider's transient failure is
             # repeated by the gateway, the one retry layer, instead of escaping from the first 503.
             dense_vec = await get_embedding_gateway().call(lambda: asyncio.to_thread(embeddings.embed_query, text))
-        sparse_vec = None
-        if self._sparse_embedder:
-            sparse_results = await self._sparse_embedder.embed_documents([query])
-            sparse_vec = sparse_results[0] if sparse_results else None
+        [sparse_vec] = await self._embed_sparse([query])
         if generation != self._generation:
             # The store reset while this was in flight: the vector is the old
             # model's, and cached it would fail every later search for the text.

@@ -47,6 +47,9 @@ _RECORDS_DYNAMIC_NAMES: Final = frozenset({
     "slack__fetch_slack_thread", "slack__fetch_slack_nearby_messages",
 })
 _PUBLIC_DYNAMIC_TOOLS: Final = frozenset({"web_search", "fetch_url"})
+# Where the executor puts a call to a tool the run does not have (a name the model made up): nothing runs, and the
+# model reads "Unknown tool" and, at most, the names of tools it was offered.
+UNRESOLVED_ROOT: Final = "unresolved"
 # Library toolsets, and the stubs of tools the asker hasn't connected (`not_connected_tools`): a call runs
 # nothing and answers with fixed text.
 _NONE_TOOLSETS: Final = frozenset({"builtin", "agents", "not_connected"})
@@ -111,6 +114,8 @@ def explicit_class(tool_path: str | None, *, extra: Mapping[str, LabelClass] | N
         return None
     root, app = parts[0], parts[1]
     tool = parts[-1] if len(parts) > 2 else ""
+    if root == UNRESOLVED_ROOT:
+        return LabelClass.NONE
     if root in ("mcp", "api-toolsets"):
         return LabelClass.PERSONAL
     if root == "tools":

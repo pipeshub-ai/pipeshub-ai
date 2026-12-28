@@ -36,6 +36,7 @@ import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ConversationSkeleton } from './conversation-skeleton';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { loadOlderMessagesForSlot } from '../../streaming';
+import { drawnRows } from '../../utils/older-rows';
 import { buildMessagePairs, keepUnchangedPairs, retryTurnMessage } from './message-pairs';
 import type { MessagePair, RetryTurn } from './message-pairs';
 import { ErrorBoundary, ErrorFallback } from '@/app/components/ui/error-boundary';
@@ -43,15 +44,16 @@ import { shouldShowJumpToNewest } from './jump-to-newest';
 import { BuiltinResultRows, useSavedUndoRows } from './builtin-result-rows';
 import { InitDraftAction } from './init-draft-action';
 import { NEW_CHAT_KEY, useBuiltinResults, useBuiltinRows } from '../../builtin-results';
+import { answersIn } from './chat-rows';
 import { revealScrollTop } from './reveal-row';
-import { ThreadOwnerContext, threadOwnerOf } from '../../hooks/use-thread-owner';
+import { ThreadOwnerContext, threadOwnerOf, type ThreadOwner } from '../../hooks/use-thread-owner';
 
 /** The room left around a revealed command row. */
 const REVEAL_GAP_PX = 16;
 import { JumpToLatest } from './jump-to-latest';
 import { QuestionRail, questionLandmark } from './question-rail';
 import { RowRenderKeyContext, useLiveRowAliases } from './row-render-key';
-import { FOLLOWS_END_ATTR, keepOnScreen, type ScreenHold } from './keep-on-screen';
+import { FOLLOWS_END_ATTR, GOES_ALONG_ATTR, keepOnScreen, type ScreenHold } from './keep-on-screen';
 import {
   AnswerPanelScope,
   READING_END_PX,
@@ -325,6 +327,8 @@ export function MessageList({
   const spacerHeldAtZeroRef = useRef(false);
   /** The scroll position the reader last had, from the scroll event. */
   const readerScrollTopRef = useRef<number | null>(null);
+  /** How far the list could scroll at the last scroll event. */
+  const scrollRangeRef = useRef(0);
   /** The least spacer that keeps the reader where they were after the transcript got shorter; 0 when none. */
   const spacerFloorRef = useRef(0);
   /** The transcript column. */
@@ -344,10 +348,13 @@ export function MessageList({
   const panelScope = useMemo(() => ({ column: !isBelowDesktop }), [isBelowDesktop]);
 
   // Reactive thread messages plus the client used to append follow-up messages
-  const threadMessages = useAuiState((s) => s.thread.messages);
+  const allMessages = useAuiState((s) => s.thread.messages);
+  const drawnFrom = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.drawnFrom : undefined));
+  const threadMessages = useMemo(() => drawnRows(allMessages, drawnFrom), [allMessages, drawnFrom]);
   const aui = useAui();
-  const threadExtras = useAuiState((s) => s.thread.extras);
-  const threadOwner = useMemo(() => threadOwnerOf(threadExtras), [threadExtras]);
+  // Keyed by what it says: the runtime makes it anew with each change of the messages, and every answer listens to it.
+  const ownerKey = useAuiState((s) => JSON.stringify(threadOwnerOf(s.thread.extras)));
+  const threadOwner = useMemo(() => JSON.parse(ownerKey) as ThreadOwner | null, [ownerKey]);
 
   // Track threadMessages changes as a render reason
   const prevThreadMsgsRef = useRef(threadMessages);
@@ -382,6 +389,14 @@ export function MessageList({
       ),
     [threadMessages, isStreaming, streamingQuestion, pendingCollections, regenerateMessageId, remoteRunInProgress]
   );
+  // The slot has an older page a commit before its rows reach the list. After the last page the button's row waits for
+  // them: gone first, a list near its top has nowhere to scroll, and the row being read would move up by its height.
+  const firstRowId = threadMessages[0]?.id;
+  const olderRowsToCome = useChatStore((s) => {
+    const loaded = s.activeSlotId ? s.slots[s.activeSlotId]?.messages : undefined;
+    return firstRowId !== undefined && loaded !== undefined && loaded.findIndex((m) => m.id === firstRowId) > 0;
+  });
+  const showsOlderRow = isLoadingOlder || (hasOlderMessages && messagePairs.length > 0) || olderRowsToCome;
   // A built-in's result row sits after the pairs shown when it was typed (SLASH2 §3).
   const builtinRowKey = activeSlotId ?? NEW_CHAT_KEY;
   const builtinRows = useBuiltinRows(builtinRowKey);
@@ -549,12 +564,28 @@ export function MessageList({
    */
   const topInsetRef = useRef(topInset);
   topInsetRef.current = topInset;
+  /** The question at rest at the top, or on its way there (opening a chat): the key of its row. */
+  const restingKeyRef = useRef<string | null>(null);
+  /** The list's width when it was last measured. */
+  const listWidthRef = useRef(0);
   const questionRestOffset = useCallback((container: HTMLElement): number => {
     const inset = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
     if (!topInsetRef.current) return inset;
     const column = contentColumnRef.current;
     return inset + (column ? parseFloat(window.getComputedStyle(column).paddingTop) || 0 : 0);
   }, []);
+  /** The scroll position that brings `row` to rest at the top. */
+  const restTopOf = useCallback((container: HTMLElement, row: Element): number => {
+    const top = row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+    return Math.max(0, top - questionRestOffset(container));
+  }, [questionRestOffset]);
+  /** Notes which question rests at the top with the list scrolled to `scrollTop`, if one does. */
+  const noteResting = useCallback((container: HTMLElement, scrollTop: number) => {
+    restingKeyRef.current = null;
+    messageRefs.current.forEach((row, key) => {
+      if (Math.abs(restTopOf(container, row) - scrollTop) <= 1) restingKeyRef.current = key;
+    });
+  }, [restTopOf]);
 
   // ── The column beside the chat: the answer being read, and the picker's jump ──
   // The answer read is the last whose top passed 40% of the box above the composer; at the end of the list, the
@@ -572,11 +603,7 @@ export function MessageList({
       frame = 0;
       if (held) return;
       const line = el.getBoundingClientRect().top + Math.max(0, el.clientHeight - dockHeightRef.current) * READING_LINE;
-      const answers = Array.from(el.querySelectorAll<HTMLElement>('[data-answer-id]'), (row) => ({
-        key: row.dataset.answerId ?? '',
-        top: row.getBoundingClientRect().top,
-      }));
-      const key = readingKeyAt(answers, line, el.scrollHeight - el.clientHeight - el.scrollTop <= READING_END_PX);
+      const key = readingKeyAt(answersIn(el), line, el.scrollHeight - el.clientHeight - el.scrollTop <= READING_END_PX);
       if (!key) return;
       spied = key;
       setReadingAnswer(slotId, key);
@@ -812,13 +839,13 @@ export function MessageList({
       const element = messageRefs.current.get(key);
       if (!element) return;
 
-      const containerRect = container.getBoundingClientRect();
-      const elementRect = element.getBoundingClientRect();
-      const topBuffer = questionRestOffset(container);
-      targetScrollTop = Math.max(0, elementRect.top - containerRect.top + container.scrollTop - topBuffer);
+      targetScrollTop = restTopOf(container, element);
+      restingKeyRef.current = key;
     } else {
       // bottom-of-container
       targetScrollTop = container.scrollHeight - container.clientHeight;
+      // Noted here: the scroll events of a guarded move note nothing. The end can be where the last question rests.
+      noteResting(container, targetScrollTop);
     }
 
     // Guard programmatic scrolls so handleScroll does not treat them as the user
@@ -858,7 +885,7 @@ export function MessageList({
     } else {
       container.scrollTo({ top: targetScrollTop, behavior });
     }
-  }, [questionRestOffset]);
+  }, [restTopOf, noteResting]);
 
   /**
    * Instant tail-follow while SSE is active: runs after DOM/layout knows the new
@@ -879,8 +906,10 @@ export function MessageList({
   const syncStreamingMessageTail = useCallback((catchingUp = false) => {
     if (!isStreamingRef.current || isScrolledUpRef.current) {
       scrollContainerRef.current?.removeAttribute(FOLLOWS_END_ATTR);
+      scrollContainerRef.current?.removeAttribute(GOES_ALONG_ATTR);
       return;
     }
+    scrollContainerRef.current?.setAttribute(GOES_ALONG_ATTR, '');
     // The run's end holds the answer where it was: what grows at the end is not followed.
     if (runEndHoldRef.current && !runEndHoldRef.current.done) return;
 
@@ -950,6 +979,8 @@ export function MessageList({
     // churn / layout it triggers).
     if (Math.abs(nextTop - scrollTop) < 1) {
       lastTailSyncScrollTopRef.current = scrollTop;
+      // A line that came in and went again within a frame took the view up with it: the scroll told of next is no reader's.
+      readerScrollTopRef.current = scrollTop;
       return;
     }
 
@@ -1113,10 +1144,19 @@ export function MessageList({
 
     const container = scrollContainerRef.current;
     const { scrollTop, scrollHeight, clientHeight } = container;
-    readerScrollTopRef.current = scrollTop;
+    // The reader's own way up: the view went up, and not because the list got shorter or the box taller under it.
+    const range = scrollHeight - clientHeight;
+    // Safari lets a flick go past the end and springs back from there: past the end is at the end.
+    const place = Math.min(scrollTop, range);
+    const wentUp =
+      readerScrollTopRef.current !== null && place < readerScrollTopRef.current - 0.5 && range >= scrollRangeRef.current;
+    readerScrollTopRef.current = place;
+    scrollRangeRef.current = range;
     const distFromBottom = scrollHeight - scrollTop - clientHeight;
 
     updateJumpToNewestVisibility();
+    // Not while the width changes: the rows have moved by themselves.
+    if (!isAutoScrollingRef.current && container.clientWidth === listWidthRef.current) noteResting(container, scrollTop);
 
     if (isStreamingRef.current) {
       const flushWithBottom = isStreamingFlushWithBottom(container);
@@ -1124,6 +1164,13 @@ export function MessageList({
       // User can reach the bottom while programmatic tail-sync still holds the
       // guard flag; always evaluate resume so follow turns back on.
       if (isAutoScrollingRef.current && !flushWithBottom) return;
+
+      // However small the step: a slow trackpad, a finger or a key starts with a pixel or two, still at the end by any
+      // measure, and following the next word put the reader back there each time.
+      if (wentUp && !isAutoScrollingRef.current) {
+        isScrolledUpRef.current = true;
+        return;
+      }
 
       if (flushWithBottom) {
         runStreamingBottomResume(scrollTop);
@@ -1162,7 +1209,7 @@ export function MessageList({
     ) {
       triggerLoadOlderMessages();
     }
-  }, [runStreamingBottomResume, triggerLoadOlderMessages, updateJumpToNewestVisibility]);
+  }, [runStreamingBottomResume, triggerLoadOlderMessages, updateJumpToNewestVisibility, noteResting]);
 
   // Stream start: clear scroll lock in layout phase (before paint), not in useEffect,
   // so the first tail sync is not skipped. On every streaming commit, pin the tail
@@ -1191,6 +1238,7 @@ export function MessageList({
 
     if (!isStreaming) {
       scrollContainerRef.current?.removeAttribute(FOLLOWS_END_ATTR);
+      scrollContainerRef.current?.removeAttribute(GOES_ALONG_ATTR);
       return;
     }
     if (sentHere) {
@@ -1268,6 +1316,7 @@ export function MessageList({
     const el = scrollContainerRef.current;
     if (!el) return;
     const onWheel = (ev: WheelEvent) => {
+      restingKeyRef.current = null;
       if (!isStreamingRef.current) return;
       if (
         ev.deltaY < -STREAMING_WHEEL_UP_OPT_OUT_MIN_DELTA &&
@@ -1284,6 +1333,9 @@ export function MessageList({
     const onTouchStart = () => {
       touchScrollTop0 = el.scrollTop;
     };
+    const onTouchMove = () => {
+      restingKeyRef.current = null;
+    };
     const onTouchEnd = () => {
       if (!isStreamingRef.current) return;
       if (el.scrollTop < touchScrollTop0 - STREAMING_TOUCH_SCROLL_UP_THRESHOLD_PX) {
@@ -1292,10 +1344,12 @@ export function MessageList({
     };
     el.addEventListener('wheel', onWheel, { passive: true });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     return () => {
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
     };
   }, [runStreamingBottomResume]);
@@ -1331,6 +1385,7 @@ export function MessageList({
       runEndHoldRef.current?.stop();
       spacerHeldAtZeroRef.current = false;
       spacerFloorRef.current = 0;
+      restingKeyRef.current = null;
       readerScrollTopRef.current = null;
       lockClearedAtMsRef.current = 0;
       focusPagesLoadedRef.current = 0;
@@ -1374,13 +1429,13 @@ export function MessageList({
   // The last older page takes the button away: focus that was on it goes to the list, not to the page.
   const olderButtonFocusedRef = useRef(false);
   useEffect(() => {
-    if (hasOlderMessages || !olderButtonFocusedRef.current) return;
+    if (showsOlderRow || !olderButtonFocusedRef.current) return;
     olderButtonFocusedRef.current = false;
     const container = scrollContainerRef.current;
     if (!container || document.activeElement !== document.body) return;
     container.tabIndex = -1;
     container.focus({ preventScroll: true });
-  }, [hasOlderMessages]);
+  }, [showsOlderRow]);
 
   // ── 1. Initialization & Activation: first scroll for a slot ───────
   // Fires when messages become available (isInitialized + pairs > 0)
@@ -1398,12 +1453,12 @@ export function MessageList({
     const focusPair = focusId ? messagePairs.find((p) => p.messageId === focusId) : undefined;
     if (
       focusId && !focusPair && activeSlotId &&
-      hasOlderMessages && focusPagesLoadedRef.current < FOCUS_MESSAGE_MAX_PAGES
+      (olderRowsToCome || (hasOlderMessages && focusPagesLoadedRef.current < FOCUS_MESSAGE_MAX_PAGES))
     ) {
-      // Wait out a load already in flight; the effect re-runs when it settles.
-      if (!isLoadingOlder) {
+      // Wait out a load already in flight, and rows on their way to the list; the effect re-runs when it settles.
+      if (!isLoadingOlder && !olderRowsToCome) {
         focusPagesLoadedRef.current += 1;
-        void loadOlderMessagesForSlot(activeSlotId);
+        void loadOlderMessagesForSlot(activeSlotId, { atOnce: true });
       }
       return;
     }
@@ -1473,7 +1528,7 @@ export function MessageList({
         chatBecameActive: true,
       });
     }));
-  }, [isInitialized, messagePairs.length, activeSlotId, hasOlderMessages, isLoadingOlder, recalcSpacerHeight, executeScroll]);
+  }, [isInitialized, messagePairs.length, activeSlotId, hasOlderMessages, isLoadingOlder, olderRowsToCome, recalcSpacerHeight, executeScroll]);
 
   // ── 2. ResizeObserver on last message element ─────────────────────
   // Tracks the last message's DOM size changes (streaming content growing,
@@ -1568,15 +1623,22 @@ export function MessageList({
 
     const measureDock = () => setComposerDockHeight(composerDockRef.current?.offsetHeight ?? 0);
     measureDock();
+    listWidthRef.current = container.clientWidth;
     const observer = new ResizeObserver(() => {
       recalcSpacerHeight();
       measureDock();
+      // A column opening or closing beside the chat, or the window: every row wraps anew, so the question at rest is
+      // put back there. A running answer's own follow does that while it streams.
+      if (container.clientWidth === listWidthRef.current) return;
+      listWidthRef.current = container.clientWidth;
+      const row = restingKeyRef.current ? messageRefs.current.get(restingKeyRef.current) : undefined;
+      if (row && !isStreamingRef.current) container.scrollTop = restTopOf(container, row);
     });
     observer.observe(container);
     if (composerDockRef.current) observer.observe(composerDockRef.current);
 
     return () => observer.disconnect();
-  }, [recalcSpacerHeight, hasComposer]);
+  }, [recalcSpacerHeight, restTopOf, hasComposer]);
 
   // ── 4. New message pair added (user sends a message) ──────────────
   useEffect(() => {
@@ -1673,10 +1735,11 @@ export function MessageList({
         isAutoScrollingRef.current = false;
         autoScrollTimeoutRef.current = null;
       }, 500);
+      noteResting(container, top);
       container.scrollTo({ top, behavior: 'smooth' });
     });
     return () => cancelAnimationFrame(raf);
-  }, [builtinReveal, builtinRowKey]);
+  }, [builtinReveal, builtinRowKey, noteResting]);
 
   // Lands on the end of the latest message and, if an answer is streaming, re-arms tail-follow.
   const handleJumpToNewest = useCallback(() => {
@@ -1869,7 +1932,7 @@ export function MessageList({
             {/* Scrolling up loads older messages by itself. At the very top nothing scrolls, so after a page that
                 failed, or in a list too short to scroll, the button asks. It stays in place while a page loads, with
                 its focus. Older rows land below it, so the browser must not hold it in place of the row being read. */}
-            {(isLoadingOlder || (hasOlderMessages && messagePairs.length > 0)) && (
+            {showsOlderRow && (
               <Flex
                 align="center"
                 justify="center"

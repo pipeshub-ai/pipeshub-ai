@@ -78,7 +78,10 @@ class PgInbox:
         with org_context.bind(ctx):
             async with (await self.rt.db()).uow(write=True) as tx:
                 await self._record_in(tx, consumer, ctx)
-                return await queue.ack_in(tx, group_id, d)
+                acked = await queue.ack_in(tx, group_id, d)
+        if acked:
+            queue.finished(d)
+        return acked
 
     async def _record_in(self, tx: Any, consumer: str, ctx: OrgContext) -> None:  # noqa: ANN401 - the unit of work
         await tx.execute(_RECORD, ctx.org_id, inbox_message_id(consumer, ctx.event_id or ""))

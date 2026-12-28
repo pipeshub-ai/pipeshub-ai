@@ -4,6 +4,7 @@
  * projections, sorts, lean/populate, options, call order). Ids come in as
  * strings and go out as strings; Mongoose casts them the way it always did.
  */
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { ChatSession } from '../../../modules/enterprise_search/schema/chat.session.schema';
@@ -105,6 +106,7 @@ import type {
   ShareRequestDto,
   MessageDto,
   ConversationChangeKind,
+  AnswerQuestionRef,
   PartVersionDto,
   SessionStateDto,
   MessageLabelRow,
@@ -167,6 +169,7 @@ import {
 } from './types';
 import { orgOfCall } from './mongo-org';
 import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
+import { readsDeleted } from '../../../modules/agent-harness/domain/sources-given';
 
 const DUPLICATE_KEY = 11000;
 
@@ -181,6 +184,7 @@ export type RedactRow = RedactableFields & {
   inReplyTo?: unknown;
   citations?: Array<{ citationId?: unknown }>;
   sourcesRead?: { recordIds?: unknown } | null;
+  sourcesGiven?: unknown;
 };
 export const REDACT_ROW_FIELDS = {
   _id: 1,
@@ -195,6 +199,7 @@ export const REDACT_ROW_FIELDS = {
   referenceData: 1,
   citations: 1,
   sourcesRead: 1,
+  sourcesGiven: 1,
   sourceRemoved: 1,
   notFound: 1,
   limits: 1,
@@ -506,7 +511,7 @@ export function buildSessionFilter(
     filter.$and = [
       {
         $or: [
-          { title: { $regex: q.search, $options: 'i' } },
+          lists.titleMatch(q.search),
           ...(q.contentMatchIds && q.contentMatchIds.length > 0
             ? [{ _id: { $in: oids(q.contentMatchIds) } }]
             : []),
@@ -1208,15 +1213,13 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listSessions(q: SessionListQuery): Promise<SessionPage> {
     const filter = buildSessionFilter(q);
-    let selection = ChatSession.find(filter)
-      .sort(withTiebreak(q.sort))
-      .skip(q.skip)
-      .limit(q.limit)
-      .select('-__v');
-    if (q.omitSharedWith)
-      selection = selection.select('-sharedWith -isPinned') as typeof selection;
     const [rows, total] = await Promise.all([
-      selection.lean().exec(),
+      lists.rowsInOrder(
+        filter,
+        withTiebreak(q.sort),
+        q,
+        q.omitSharedWith ? '-__v -sharedWith -isPinned' : '-__v',
+      ),
       ChatSession.countDocuments(asQueryFilter<IChatSessionDocument>(filter)),
     ]);
     return { rows: rows.map(sessionOfDoc), total };
@@ -1232,14 +1235,12 @@ export class MongoConversationRepository implements ConversationRepository {
     limit: number;
   }): Promise<ChatSessionDto[]> {
     const filter = buildAgentSharedWithMeFilter(q);
-    const rows = await ChatSession.find(filter)
-      .sort(withTiebreak(q.sort))
-      .skip(q.skip)
-      .limit(q.limit)
-      .select('-__v')
-      .select('-sharedWith')
-      .lean()
-      .exec();
+    const rows = await lists.rowsInOrder(
+      filter,
+      withTiebreak(q.sort),
+      q,
+      '-__v -sharedWith',
+    );
     return rows.map(sessionOfDoc);
   }
 
@@ -1256,7 +1257,7 @@ export class MongoConversationRepository implements ConversationRepository {
     const userOid = oid(q.userId);
     const titleOrContentMatch = {
       $or: [
-        { title: { $regex: q.escapedSearch, $options: 'i' } },
+        lists.titleMatch(q.escapedSearch),
         ...(q.contentMatchIds.length > 0
           ? [{ _id: { $in: oids(q.contentMatchIds) } }]
           : []),
@@ -1371,7 +1372,7 @@ export class MongoConversationRepository implements ConversationRepository {
       ...notAnEarlierOwners(owner, handed),
       ...NOT_REMOVED,
       messageType: { $ne: 'tool_call' },
-      content: { $regex: escapedSearch, $options: 'i' },
+      ...lists.wordsMatch(escapedSearch),
     };
     const rows = await ChatSessionMessage.aggregate<{
       _id: mongoose.Types.ObjectId;
@@ -3649,6 +3650,50 @@ export class MongoConversationRepository implements ConversationRepository {
     }
   }
 
+  async markAnswerServable(
+    orgId: string,
+    sessionId: string,
+    runId: string,
+    question: AnswerQuestionRef,
+  ): Promise<boolean> {
+    if (!validIds(sessionId, orgId)) return false;
+    const row = await ChatSessionMessage.findOne(
+      {
+        sessionId,
+        orgId: oid(orgId),
+        runId,
+        messageType: 'bot_response',
+        removedAt: null,
+      },
+      { _id: 1, contentRev: 1 },
+    )
+      .read('primary')
+      .lean<{ _id: mongoose.Types.ObjectId; contentRev?: number }>();
+    if (!row) return false;
+    // Only while the text is the one read: a rewrite in between leaves the row unmarked, never marked for other words.
+    return rows.setMessageFields(
+      sessionId,
+      orgId,
+      {
+        _id: row._id,
+        // The same text written again by another run keeps the revision: the run must still be this one.
+        runId,
+        messageType: 'bot_response',
+        contentRev: row.contentRev ?? { $in: [null, 0] },
+      },
+      {
+        memoryServable: {
+          v: 1,
+          contentRev: row.contentRev ?? 0,
+          question: {
+            messageId: question.messageId,
+            contentRev: question.contentRev,
+          },
+        },
+      },
+    );
+  }
+
   /** One attempt of `currentPartVersions`: the rows that held still, and the ids of those that moved during it. */
   private async readPartVersions(
     orgId: string,
@@ -3672,6 +3717,8 @@ export class MongoConversationRepository implements ConversationRepository {
         foreignTurn: 1,
         copied: 1,
         metadata: 1,
+        label: 1,
+        memoryServable: 1,
       },
     )
       .read('primary')
@@ -3682,6 +3729,8 @@ export class MongoConversationRepository implements ConversationRepository {
           contentRev?: number;
           removedAt?: Date;
           content?: string;
+          label?: unknown;
+          memoryServable?: unknown;
           parts?: unknown;
           messageType?: string;
           createdAt?: Date;
@@ -3774,6 +3823,10 @@ export class MongoConversationRepository implements ConversationRepository {
           ...(row.metadata != null ? { metadata: row.metadata } : {}),
           ...(row.parts !== undefined && row.parts !== null
             ? { parts: row.parts }
+            : {}),
+          ...(row.label != null ? { label: row.label } : {}),
+          ...(row.memoryServable != null
+            ? { memoryServable: row.memoryServable }
             : {}),
           removed: row.removedAt != null,
           session,
@@ -4201,9 +4254,7 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     // The rules that found a row, judged again on the row as it is written: a regenerate may have replaced its answer.
     const names = (row: RedactRow): boolean => {
-      const read = row.sourcesRead?.recordIds;
-      if (Array.isArray(read) && read.some((r) => gone.has(String(r))))
-        return true;
+      if (readsDeleted(row, gone)) return true;
       if ((row.citations ?? []).some((c) => citing.has(String(c.citationId))))
         return true;
       const session = String(row.sessionId);
@@ -4220,7 +4271,7 @@ export class MongoConversationRepository implements ConversationRepository {
       const change = rowWithoutRecords(
         row,
         goneRecords,
-        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)),
+        readsDeleted(row, gone),
       );
       approvals.push(...redactionExpiredApprovals(change?.parts ?? row.parts));
       return change;
@@ -4576,10 +4627,12 @@ export class MongoConversationRepository implements ConversationRepository {
       }
     }
     const sessions = new Set(citing);
+    const gone = new Set(recordIds);
     for (const r of await ChatSessionMessage.find(
       { orgId: org, 'sourcesRead.recordIds': { $in: [...recordIds] } },
-      { _id: 1, sessionId: 1 },
+      { _id: 1, sessionId: 1, sourcesRead: 1, sourcesGiven: 1 },
     ).lean()) {
+      if (!readsDeleted(r, gone)) continue;
       rows.add(String(r._id));
       sessions.add(String(r.sessionId));
     }
@@ -4617,8 +4670,8 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = String(oid(orgId));
     const found = await RedactedRecord.find(
       {
+        // The id names the org. With `orgId` beside it, MongoDB may walk an index of the org's rows instead: all of them.
         _id: { $in: ids.map((id) => `${org}/${id}`) },
-        orgId: oid(orgId),
         ...(opts.finished === true && {
           version: { $gte: CURRENT_REDACTION_VERSION },
         }),
@@ -4639,8 +4692,8 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = String(oid(orgId));
     await RedactedRecord.updateMany(
       {
+        // By id alone, as in `listRedactedRecordIds`.
         _id: { $in: ids.map((id) => `${org}/${id}`) },
-        orgId: oid(orgId),
         // A later request reached the record: it is that caller's to finish.
         ...(request !== undefined && { request }),
       },
@@ -4655,8 +4708,6 @@ export class MongoConversationRepository implements ConversationRepository {
     limit: number,
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
-    // shortcut: walks the org's requested records in record order, finished ones too; a partial index on unfinished
-    // rows when an org's requested records outgrow one sweep.
     const rows = await RedactedRecord.find(
       {
         orgId: oid(orgId),
@@ -4683,11 +4734,14 @@ export class MongoConversationRepository implements ConversationRepository {
     if (!validIds(orgId)) return false;
     const found = await RedactedRecord.exists({
       orgId: oid(orgId),
+      // Each branch is one short range of the index on (orgId, version, doneAt); `null` is an absent version too.
       $or: [
-        { version: { $exists: false } },
         { version: null },
         { version: { $lt: CURRENT_REDACTION_VERSION } },
-        { doneAt: { $gte: new Date(sinceMs) } },
+        {
+          version: { $gte: CURRENT_REDACTION_VERSION },
+          doneAt: { $gte: new Date(sinceMs) },
+        },
       ],
     });
     return found !== null;
@@ -4884,7 +4938,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select('title')
       .lean<Array<{ _id: unknown; title?: string }>>();
     for (const session of sessions)
-      found.set(String(session._id), session.title ?? '');
+      found.set(String(session._id), shownTitle(session.title) ?? '');
     return found;
   }
 

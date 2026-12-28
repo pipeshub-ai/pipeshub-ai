@@ -863,6 +863,7 @@
    "hint"
   ],
   "write_attempt_start": [
+   "\" AND \".join(conditions)",
    "run_patch",
    "run_with"
   ]

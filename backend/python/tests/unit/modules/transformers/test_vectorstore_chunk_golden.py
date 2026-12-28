@@ -14,13 +14,17 @@ import json
 import os
 import random
 import sys
-import time
+import threading
 import unicodedata
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.modules.transformers import vectorstore
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 GOLDEN = Path(__file__).parent / "fixtures" / "chunk_cut_golden.json"
 CEILINGS = (7, 13, 50, 512)
@@ -108,23 +112,51 @@ def _set_mode(monkeypatch: pytest.MonkeyPatch, mode: str | None) -> None:
         monkeypatch.setenv("PIPESHUB_AI_MODE", mode)
 
 
-@pytest.mark.perf
+def _steps(work: Callable[[], object]) -> int:
+    """How many bytecode instructions this thread runs for *work*: its cost in Python, the same on any machine."""
+    steps = 0
+    thread = threading.get_ident()
+
+    def count(_code: object, _offset: int) -> None:
+        nonlocal steps
+        steps += threading.get_ident() == thread
+
+    monitoring = sys.monitoring
+    tool = next(i for i in range(6) if monitoring.get_tool(i) is None)
+    monitoring.use_tool_id(tool, "chunk-cut-steps")
+    try:
+        monitoring.register_callback(tool, monitoring.events.INSTRUCTION, count)
+        monitoring.set_events(tool, monitoring.events.INSTRUCTION)
+        work()
+    finally:
+        monitoring.set_events(tool, 0)
+        monitoring.register_callback(tool, monitoring.events.INSTRUCTION, None)
+        monitoring.free_tool_id(tool)
+    return steps
+
+
+def _checks_every_character(pieces: list[str]) -> list[str]:
+    """A costlier rule with the same cut for text without marks: it asks of each character, not of each piece's ends."""
+    return pieces if not any(vectorstore._continues(" ", c) for piece in pieces for c in piece) else pieces[:]
+
+
 def test_keeping_syllables_whole_costs_normal_text_nothing_measurable(monkeypatch) -> None:
     """In a mode that keeps syllables whole, the cut of text without marks at a model window (512), against the same
-    cut with the rule replaced by a pass-through: alternating, median of nine each, within 15 % or 2 ms."""
+    cut with the rule replaced by a pass-through: the rule looks at the ends of the pieces, so it adds less than one
+    step for five characters. Steps are counted, not timed; a pass over the text inside one C call would not show."""
     monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
-    texts = _texts()
-    text = "\n".join(t for name, t in texts.items() if name not in MARKED) * 4
+    text = "\n".join(t for name, t in _texts().items() if name not in MARKED) * 4
     real = vectorstore._whole_clusters
-    times: dict[bool, list[float]] = {True: [], False: []}
-    for _ in range(9):
-        for rule in (True, False):
-            monkeypatch.setattr(vectorstore, "_whole_clusters", real if rule else (lambda pieces: pieces))
-            started = time.perf_counter()
-            vectorstore._slice_on_character_boundaries(text, 512)
-            times[rule].append(time.perf_counter() - started)
-    with_rule, without = (sorted(times[k])[4] for k in (True, False))
-    assert with_rule <= without * 1.15 + 0.002, (with_rule, without)
+
+    def steps_with(rule: Callable[[list[str]], list[str]]) -> int:
+        monkeypatch.setattr(vectorstore, "_whole_clusters", rule)
+        return _steps(lambda: vectorstore._slice_on_character_boundaries(text, 512))
+
+    steps_with(real)  # the first cut also loads the tokenizer and imports
+    without = steps_with(lambda pieces: pieces)
+    allowed = len(text) / 5
+    assert 0 < steps_with(real) - without < allowed
+    assert steps_with(_checks_every_character) - without > allowed, "the count would miss a costlier rule"
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--write"]:

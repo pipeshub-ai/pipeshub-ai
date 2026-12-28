@@ -259,6 +259,10 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
       forkTranscript([message], who, OWNER, new Set(passing))[0]!.fields.sourcesRead;
     expect(listOf(BOB, '0', 'earlier:0')).to.deep.equal({ ...sourcesRead, recordIds: ['rec-A', 'rec-F'] });
     expect(listOf(BOB, '0'), 'the last reply alone').to.deep.equal(sourcesRead);
+    // A record its run only counted stays so, but not one of the files.
+    message.fields = { sourcesRead: { ...sourcesRead, recordIds: ['rec-A', 'rec-C', 'rec-F'], counted: ['rec-C', 'rec-F'] } };
+    expect(listOf(BOB, '0', 'earlier:0')).to.deep.equal({ ...sourcesRead, recordIds: ['rec-A', 'rec-C', 'rec-F'], counted: ['rec-C'] });
+    message.fields = { sourcesRead };
     expect(listOf(OWNER), 'her own').to.deep.equal(sourcesRead);
   });
 

@@ -292,6 +292,70 @@ async def test_rc9_an_executed_call_gives_its_output_and_the_files_its_attempt_s
     await runtime.close()  # type: ignore[misc]
 
 
+async def test_a_call_whose_receipt_cannot_be_looked_up_is_not_run_again(
+    artifacts: ParityArtifactRegistry, executions: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.artifact_registry.registry import ArtifactLookupError
+
+    runtime = await _build(w.pinned_spec(tool_ids=[], sandbox="agent-code"))
+    first = await _call(runtime)
+    assert first.status == "ok" and len(executions) == 1
+
+    async def away(*_: object, **__: object) -> None:
+        raise ArtifactLookupError("the chat's files could not be read")
+
+    with monkeypatch.context() as down:
+        down.setattr(artifacts, "resolve_by_logical_name", away)
+        try:
+            unread = await _call(runtime)
+        except ArtifactLookupError:
+            pass
+        else:
+            assert unread.status == "error"
+    assert len(executions) == 1
+    again = await _call(runtime)
+    assert again.status == "ok" and len(executions) == 1
+    assert _data(again)["stdout"] == "rows 1\n"
+    await runtime.close()  # type: ignore[misc]
+
+
+async def test_a_file_an_executed_call_saved_that_cannot_be_looked_up_is_told_and_the_output_still_given(
+    artifacts: ParityArtifactRegistry, executions: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.services.artifact_registry.registry import ArtifactLookupError
+
+    started = datetime.now(UTC)
+    raw = {"stdout": "rows 1\n", "stderr": "", "exit_code": 0, "artifacts": ["output/report.csv"]}
+    await _receipts(artifacts).put(KEY, ExecutionReceipt("started", started))
+    await _receipts(artifacts).put(KEY, ExecutionReceipt("executed", started, raw))
+    look_up = artifacts.resolve_by_logical_name
+
+    async def away(actor: Actor, name: str, **more: Any) -> Any:  # noqa: ANN401
+        if name == "report.csv":
+            raise ArtifactLookupError("the chat's files could not be read")
+        return await look_up(actor, name, **more)
+
+    runtime = await _build(w.pinned_spec(tool_ids=[], sandbox="agent-code"))
+    with monkeypatch.context() as down:
+        down.setattr(artifacts, "resolve_by_logical_name", away)
+        result = await _call(runtime)
+    assert executions == [] and result.status == "ok"
+    assert _data(result)["stdout"] == "rows 1\n" and _data(result)["artifacts"] == []
+    (unread,) = _data(result)["artifact_errors"]
+    assert unread["file"] == "report.csv" and "could not be checked" in unread["error"]
+    assert "artifact_errors_note" not in _data(result)      # it says to run the code again
+    # Not settled: a later try looks for the file again, and still does not run the code.
+    kept = await _receipts(artifacts).get(KEY)
+    assert kept is not None and kept.state == "executed"
+    again = await _call(runtime)
+    assert executions == [] and "could not be checked" not in str(_data(again))
+    settled = await _receipts(artifacts).get(KEY)
+    assert settled is not None and settled.state == "done"
+    await runtime.close()  # type: ignore[misc]
+
+
 async def test_rc10_outside_the_runs_own_port_the_tool_runs_as_today(
     artifacts: ParityArtifactRegistry, executions: list[str]
 ) -> None:

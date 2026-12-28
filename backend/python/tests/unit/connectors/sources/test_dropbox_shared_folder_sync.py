@@ -179,7 +179,8 @@ class TestSharedFolderGroups:
         connector.data_source.team_log_get_events_continue = AsyncMock(return_value=DropboxResponse(
             success=True, data=MagicMock(events=[event], cursor="c2", has_more=False),
         ))
-        connector.dropbox_cursor_sync_point = MagicMock(update_sync_point=AsyncMock())
+        connector.dropbox_cursor_sync_point = MagicMock(
+            read_sync_point=AsyncMock(return_value={"cursor": "c1"}), update_sync_point=AsyncMock())
 
         await connector._sync_sharing_changes_with_cursor("key", "c1")
 

@@ -285,7 +285,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, connectors-core, sharepoint, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -443,6 +443,32 @@ jobs:
           # it those suites skip and the cluster-safety checks never actually
           # run here. It also brings pytest-xdist and pytest-cov.
           requirements/install.sh dev --project . --editable
+
+      # Docling's PDF models, at the revisions and hashes docling_models.py pins, as the image carries them. The parser reads
+      # them from this directory and asks the Hub for nothing: an anonymous download on every run was refused with 429.
+      - name: Cache the PDF models
+        if: ${{ matrix.shard == 'modules' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/docling-models
+          key: docling-pdf-models-${{ hashFiles('backend/python/app/modules/parsers/pdf/docling_models.py') }}
+
+      - name: Fetch the PDF models
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 8
+        run: |
+          models="$RUNNER_TEMP/docling-models"
+          script=backend/python/app/modules/parsers/pdf/docling_models.py
+          for attempt in 1 2 3 4; do
+            if python3 "$script" verify "$models" || python3 "$script" bake "$models" --licences deployment/docling-models/LICENSES; then
+              echo "PIPESHUB_DOCLING_MODELS_DIR=$models" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 15))
+          done
+          echo "Could not fetch the PDF models" >&2
+          exit 1
 
       # The legacy skew test (CPD10-83) loads the agent route of the last release before the resolved-turn header from
       # git; the shallow checkout has no tags. It fails, never skips, without them.
@@ -936,6 +962,29 @@ jobs:
         run: |
           cd backend/python
           requirements/install.sh dev --project . --editable
+
+      # As in the modules shard: no request to the Hub from the test that reads a PDF with Docling.
+      - name: Cache the PDF models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/docling-models
+          key: docling-pdf-models-${{ hashFiles('backend/python/app/modules/parsers/pdf/docling_models.py') }}
+
+      - name: Fetch the PDF models
+        timeout-minutes: 8
+        run: |
+          models="$RUNNER_TEMP/docling-models"
+          script=backend/python/app/modules/parsers/pdf/docling_models.py
+          for attempt in 1 2 3 4; do
+            if python3 "$script" verify "$models" || python3 "$script" bake "$models" --licences deployment/docling-models/LICENSES; then
+              echo "PIPESHUB_DOCLING_MODELS_DIR=$models" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 15))
+          done
+          echo "Could not fetch the PDF models" >&2
+          exit 1
 
       # The OCR suite runs again with the tools required, so a runner without Tesseract fails instead of skipping it.
       - name: OCR suite ran in full

@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import json
+import threading
 import time
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from app.config.key_value_store import (
 from app.config.providers.etcd.etcd3_connection_manager import (
     ConnectionConfig,
     Etcd3ConnectionManager,
+    held,
 )
 from app.utils.error_class import error_text
 from app.utils.logger import create_logger
@@ -37,6 +39,14 @@ def _is_rejected_login(error: grpc.RpcError) -> bool:
     token the client got at login has expired; etcd3 re-raises it untranslated."""
     code = getattr(error, "code", None)
     return callable(code) and code() == grpc.StatusCode.UNAUTHENTICATED
+
+
+def _is_unanswered(error: Exception) -> bool:
+    """The call was sent and etcd did not answer it, so a write may have landed. etcd3 translates these errors, except
+    for the request this store builds itself (``_swap``)."""
+    if isinstance(error, grpc.RpcError):
+        return error.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.INTERNAL)
+    return isinstance(error, etcd3.exceptions.Etcd3Exception)
 
 
 CLEAR_ALL = "__CLEAR_ALL__"
@@ -86,6 +96,7 @@ class _Watch:
     on_response: Callable[[object], None] = lambda _response: None
     client: Any = None
     watch_id: Any = None
+    registration: object = None
     dead: bool = False
     gap_reported: bool = False
     retry_in: float = 0.0
@@ -158,7 +169,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         # new client after a fresh login reuses the ids the old one gave out.
         self._watches: dict[int, _Watch] = {}
         self._handles = itertools.count(1)
-        self._login_lock = asyncio.Lock()
+        self._login_lock = threading.Lock()
         self._clock: Callable[[], float] = time.monotonic
         logger.debug("ETCD3 store initialized")
 
@@ -183,7 +194,8 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         the call once. A call that fails because another call's new login
         closed its client (in-flight RPCs end CANCELLED, later ones hit a
         closed channel) is retried once on the new client too. A second
-        failure, or any failure on the client that is still current, is raised.
+        failure, any failure on the client that is still current, or a call
+        etcd did not answer (a write may have landed), is raised.
         """
         client = await self._client_for_call()
         try:
@@ -192,10 +204,10 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             rejected = isinstance(e, grpc.RpcError) and _is_rejected_login(e)
             # Taken before looking: a new login holds this lock from closing
             # the old client until the new one is in place.
-            async with self._login_lock:
+            async with held(self._login_lock):
                 if rejected:
                     client = await self._log_in_again_locked(client)
-                elif client is not self.connection_manager.client:
+                elif client is not self.connection_manager.client and not _is_unanswered(e):
                     client = await self._get_client()
                 else:
                     raise
@@ -211,7 +223,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
     async def _client_for_call(self) -> etcd3.client:
         client = await self._get_client()
         if any(self._due(w, client) for w in list(self._watches.values())):
-            async with self._login_lock:
+            async with held(self._login_lock):
                 client = await self._get_client()
                 await self._sync_watches_locked(client)
         return client
@@ -290,8 +302,15 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             watch.on_missed_changes()
 
     async def _register_locked(self, watch: _Watch, client: etcd3.client) -> None:
+        registration = watch.registration = object()
+
+        def on_response(response: object) -> None:
+            # The watch thread of a client that was replaced can end long after the watch moved to the next one.
+            if watch.registration is registration:
+                watch.on_response(response)
+
         watch.watch_id = await asyncio.to_thread(
-            getattr(client, watch.add), watch.key, watch.on_response
+            getattr(client, watch.add), watch.key, on_response
         )
         watch.client = client
         watch.dead = False
@@ -323,7 +342,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             handler(response)
 
         watch.on_response = on_response
-        async with self._login_lock:
+        async with held(self._login_lock):
             client = await self._get_client()
             try:
                 await self._register_locked(watch, client)
@@ -336,7 +355,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         return handle
 
     async def _cancel(self, handle: object) -> None:
-        async with self._login_lock:
+        async with held(self._login_lock):
             watch = self._watches.pop(handle, None)
             if watch is not None and watch.client is not None and not watch.dead:
                 await self._cancel_on_owner(watch)

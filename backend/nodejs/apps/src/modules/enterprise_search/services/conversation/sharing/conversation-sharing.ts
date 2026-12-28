@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../../libs/utils/quoted-selection';
 import {
   BadRequestError,
   ConflictError,
@@ -244,7 +245,7 @@ export class ConversationSharing implements IConversationSharing {
         const conversation = await freshGranted(grant, identity, tx);
         // Read before the merge below, which edits the shares in place.
         before(conversation);
-        title = conversation.title;
+        title = shownTitle(conversation.title);
         projectId = conversation.projectId?.toString();
         const existingSharedWith = persistableSharedWith(
           conversation.sharedWith,

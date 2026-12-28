@@ -172,7 +172,7 @@ jobs:
             echo "::notice::The pull request for $branch is updated."
             exit 0
           fi
-          gh pr create --repo "$repo" --base "$BASE" --head "$branch" \
+          gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" \
             --title "chore(release): prepare v${VERSION}" \
             --body "$(printf '%s\n\n%s\n\n%s\n' \
               "Records what v${VERSION} ships, on \`${BASE}\` (${RUN_URL}): its migration heads in \`backend/db/released_heads.json\` (\`python -m db.released_heads v${VERSION}\`) and the version of the Helm chart in \`deployment/helm/pipeshub-ai/Chart.yaml\`. A file that was already current is left out." \

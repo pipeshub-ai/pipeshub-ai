@@ -98,7 +98,7 @@ async def test_a_file_document_is_logged_as_a_change_of_the_records_typed_by_it(
         await p.batch_upsert_nodes([{"_key": "f1", "orgId": org, "isFile": True, "sizeInBytes": 10}, {"_key": "f9", "orgId": org, "isFile": True}], "files")
         await p.batch_create_edges([edge("r1", "records", "f1", "files"), edge("r2", "records", "f1", "files")], "isOfType")
         await p.batch_create_edges([edge("r1", "records", "m1", "mails")], "isOfType")
-    assert await log(p, org) == [("", ["3:r1", "3:r2"])]                                  # an edge, as every edge, under no connector
+    assert await log(p, org) == [("c1", ["3:r1", "3:r2"])]                                # an edge, under the connector of the records it names (kg_0041)
     await clear(p, org)
     with ctx(org):
         await p.batch_upsert_nodes([{"_key": "f1", "orgId": org, "isFile": True, "sizeInBytes": 10, "path": "/x"}], "files")        # nothing the listing reads
@@ -155,18 +155,18 @@ async def marked(p, org: str) -> list[tuple[bool, list[str]]]:
         return await p._q(go, None)
 
 
-async def test_a_grant_on_a_record_or_a_record_group_is_logged_in_a_row_of_its_own_marked_grant_only(pg_db) -> None:
-    """kg_0021: the rows of a grant added, removed, retyped or re-keyed on a record or record group are marked; a membership, a grant on an app and every other edge are not,
-    and one statement that changes both kinds writes each in a row of its own."""
+async def test_a_change_that_leaves_its_node_where_it_is_is_logged_in_a_row_of_its_own_marked_grant_only(pg_db) -> None:
+    """The rows of a grant added, removed, retyped or re-keyed on a record or record group are marked (kg_0021), and so are a membership and a grant on an app (kg_0041); every other
+    edge of a record is not, and one statement that changes both kinds writes each in a row of its own."""
     p, org = prov(pg_db), new_org()
     await world(p, org)
     with ctx(org):
         await p.batch_create_edges([edge("u1", "users", "r2", "records", type="USER", role="OWNER")], "permission")
         await p.batch_create_edges([edge("t1", "teams", "g1", "recordGroups", type="TEAM", role="READER")], "permission")
         await p.batch_create_edges([edge("u1", "users", "grp", "groups", type="USER")], "permission")              # a membership: the member
-        await p.batch_create_edges([edge("u1", "users", "c1", "apps", type="USER", role="READER")], "permission")   # a grant on an app restamps its connector whole
+        await p.batch_create_edges([edge("u1", "users", "c1", "apps", type="USER", role="READER")], "permission")   # a grant on an app: no stamp of its records reads it
         await p.batch_create_edges([edge("r1", "records", "c1", "apps")], "belongsTo")
-    assert await marked(p, org) == [(True, ["3:r2"]), (True, ["2:g1"]), (False, ["4:u1"]), (False, ["1:c1"]), (False, ["3:r1"])]
+    assert await marked(p, org) == [(True, ["3:r2"]), (True, ["2:g1"]), (True, ["4:u1"]), (True, ["1:c1"]), (False, ["3:r1"])]
     await clear(p, org)
     await raw(p, org, "/* pipeshub:test.edge_role */ UPDATE graph.edges SET doc = jsonb_set(doc, '{role}', '\"WRITER\"') WHERE org_id = $1 AND coll = 'permission' AND to_id = 'r2'", org)
     await raw(p, org, "/* pipeshub:test.rekey_edge */ UPDATE graph.edges SET ekey = ekey || 'x' WHERE org_id = $1 AND coll = 'permission' AND to_id = 'r2'", org)

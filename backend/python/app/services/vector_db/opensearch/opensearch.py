@@ -187,8 +187,10 @@ _TERMS_LIMIT_SAYS = ("index.max_terms_count", "used in the Terms Query request h
 _CLAUSE_LIMIT_SAYS = ("too_many_clauses", "too_many_nested_clauses", "maxClauseCount")
 _T = TypeVar("_T")
 def _shards_failed(result: Mapping[str, Any]) -> int:
-    """How many shards failed a search that OpenSearch still answered (it answers 200 while any shard succeeded)."""
-    return int((result.get("_shards") or {}).get("failed") or 0)
+    """How many shards did not answer a search that OpenSearch still answered (it answers 200 while any shard succeeded). A shard that no
+    node holds is not in ``failed``, only missing from ``successful``."""
+    shards = result.get("_shards") or {}
+    return max(int(shards.get("failed") or 0), int(shards.get("total") or 0) - int(shards.get("successful") or 0))
 
 
 class _TermsLimitRefused(Exception):
@@ -216,10 +218,12 @@ def _refuse_terms_limit(result: Mapping[str, Any]) -> None:
 
 def _refuse_partial(result: Mapping[str, Any], collection_name: str, action: str) -> None:
     """A page read to walk every matching point is not served from part of the shards: a page short by a shard would end
-    the walk early or skip points, so it raises ``PartialResult`` as ``count_points`` does."""
+    the walk early or skip points, so it raises ``PartialResult``. So does one a time limit of the cluster cut."""
     _refuse_terms_limit(result)
     if failed := _shards_failed(result):
         raise PartialResult(f"{collection_name}: {failed} shard(s) failed to {action}")
+    if result.get("timed_out"):
+        raise PartialResult(f"{collection_name}: ran out of time to {action}")
 
 
 def _longest_list(exprs: tuple[FilterExpression | None, ...]) -> int:
@@ -1170,8 +1174,7 @@ class OpenSearchService(IVectorDBService):
             return reply
 
         result = await self._sized(collection_name, (count_filter,), count)
-        if result.get("_shards", {}).get("failed"):
-            raise PartialResult(f"{collection_name}: {result['_shards']['failed']} shard(s) failed to count")
+        _refuse_partial(result, collection_name, "count")
         return int(result["count"])
 
     async def make_searchable(self, collection_name: str) -> None:

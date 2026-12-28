@@ -22,6 +22,7 @@ from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.errors import FilterFieldNotIndexed, IndexBackfilling
 from app.services.vector_db.redis.redis_vector import (
     _DEFAULT_BACKFILL_WAIT_SECONDS,
+    _DELETE_UNCHANGED,
     RedisVectorService,
     _backfill_wait_seconds,
 )
@@ -31,6 +32,7 @@ from app.services.vector_db.redis.utils import (
     filter_expression_to_redis_query,
     query_fields,
 )
+from tests.support.redis_schema import deleted_keys
 
 ORG = "o1"
 
@@ -46,7 +48,6 @@ def _service(*replies) -> tuple[RedisVectorService, AsyncMock]:
     svc = RedisVectorService(RedisVectorConfig(host="localhost", port=6379))
     client = MagicMock()
     client.execute_command = AsyncMock(side_effect=list(replies) if replies else None)
-    client.delete = AsyncMock()
     svc.client = client
     return svc, client.execute_command
 
@@ -192,7 +193,6 @@ class TestNothingRunsOnARefusedFilter:
         with pytest.raises(FilterFieldNotIndexed):
             await svc.delete_points("col", self._filter())
         assert [c.args[0] for c in execute.await_args_list] == ["FT.INFO", "FT.INFO"]
-        svc.client.delete.assert_not_awaited()
 
     async def test_delete_with_a_length_bound_sends_no_aggregate(self) -> None:
         svc, execute = _service(_info("metadata_orgId", "connectorIds"), _info("metadata_orgId", "connectorIds"))
@@ -224,7 +224,8 @@ class TestNothingRunsOnARefusedFilter:
 class TestDialectIsPinned:
     async def test_every_search_and_aggregate_carries_dialect_2(self) -> None:
         schema = _info("metadata_orgId", "metadata_virtualRecordId")
-        svc, execute = _service(schema, [1], [1], schema, 1, [1, b"k"], [0], schema, 1, schema, 1, [1], [[1, [b"__key", b"col:k"]], 0])
+        svc, execute = _service(schema, [1], [1], schema, 1, [1, b"k", [b"metadata_orgId", ORG.encode()]], 0, [0],
+                                schema, 1, schema, 1, [1], [[1, [b"__key", b"col:k"]], 0])
         flt = FilterExpression(must=[
             FieldCondition(key="metadata.orgId", value=ORG),
             FieldCondition(key="metadata.virtualRecordId", value="v"),
@@ -299,6 +300,8 @@ class _Server:
         if cmd == "EVAL" and "SISMEMBER" in str(args[1]):  # the script that reads the fields recorded in this server run
             members = self.sets.get(str(args[3]), set())
             return [m.encode() for m in members] if f"run:{self.run_id}" in members else []
+        if cmd == "EVAL" and args[1] == _DELETE_UNCHANGED:  # no point changed since the search read it
+            return 0
         if cmd == "EVAL":  # the script that records the schema of an idle index as complete
             if self.scan_polls > 0:
                 return 0
@@ -351,7 +354,6 @@ class _Server:
         svc = RedisVectorService(RedisVectorConfig(host="localhost", port=6379))
         svc.client = MagicMock()
         svc.client.execute_command = AsyncMock(side_effect=self.execute)
-        svc.client.delete = AsyncMock()
         return svc
 
     def searched(self) -> bool:
@@ -391,7 +393,7 @@ class TestBackfill:
         assert raised.value.index == "col_idx"
         assert not isinstance(raised.value, NonRetryableError)
         assert not server.searched()
-        svc.client.delete.assert_not_awaited()
+        assert deleted_keys(svc.client.execute_command) == []
 
     async def test_a_delete_by_the_field_being_filled_waits_for_the_scan_then_runs(self, monkeypatch) -> None:
         monkeypatch.setenv("REDIS_VECTOR_BACKFILL_WAIT_SECONDS", "30")
@@ -573,6 +575,8 @@ class TestBackfill:
             keys = pages.pop(0) if pages else []
             if args[0] == "FT.AGGREGATE":
                 return [[len(keys), *[[b"__key", k] for k in keys]], 0]
+            if "RETURN" in args:
+                return [len(keys), *[part for k in keys for part in (k, [b"metadata_orgId", ORG.encode()])]]
             return [len(keys), *keys]
 
         svc.client.execute_command.side_effect = execute
@@ -584,8 +588,7 @@ class TestBackfill:
         # page 1, then the re-created index has not reached the rest (empty page), then after its scan the rest shows up
         self._recreated_mid_walk(server, svc, [[b"col:a"], [], [b"col:b"], []])
         await svc.delete_points("col", self._record_filter())
-        deleted = [k for c in svc.client.delete.await_args_list for k in c.args]
-        assert deleted == [b"col:a", b"col:b"]
+        assert deleted_keys(svc.client.execute_command) == [b"col:a", b"col:b"]
 
     async def test_a_scan_that_starts_during_a_payload_write_is_waited_out_and_its_matches_written(self, monkeypatch) -> None:
         monkeypatch.setenv("REDIS_VECTOR_BACKFILL_WAIT_SECONDS", "30")

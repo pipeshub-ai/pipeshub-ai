@@ -322,6 +322,24 @@ def _is_query_safe(query: str) -> tuple[bool, str]:
     return True, ""
 
 
+# What MariaDB does not run: quoted text, line comments and plain block comments. Read in one pass, so that a quote inside
+# a comment, or a comment mark inside quotes, opens nothing. ASCII: MariaDB starts no comment at ``--`` and a no-break space.
+_MARIADB_INERT_RE = re.compile(
+    r"""'(?:[^']|'')*+'|"(?:[^"]|"")*+"|`(?:[^`]|``)*+`|\#[^\n]*|--(?=[\s\x00-\x1f\x7f]|\Z)[^\n]*|/\*(?!!|M!)(?:[^*]|\*(?!/))*+(?:\*/|\Z)""", re.DOTALL | re.ASCII,
+)
+
+
+def _has_versioned_comment(statement: str) -> bool:
+    """Whether *statement* holds a comment that MariaDB runs as code (``/*! */``, ``/*M! */``).
+
+    ``_is_query_safe`` looks for whole words, and a version number right before a word hides it from that check. A
+    backslash can move the end of a quote, so text with one is judged as written, unless it stands in a comment only. So is
+    text with a ``[`` outside quotes: it opens a name in one of MariaDB's modes, where a quote inside the name opens nothing.
+    """
+    code = _MARIADB_INERT_RE.sub(lambda m: m[0] if m[0][0] in "'\"`" and "\\" in m[0] else " ", statement)
+    if "\\" in code or "[" in code:
+        code = statement
+    return "/*!" in code or "/*M!" in code
 
 
 def _results_to_markdown(columns: List[str], rows: List[tuple]) -> str:
@@ -610,6 +628,8 @@ async def _execute_mariadb_query(
         refusal = refused_calls(query, "mariadb")
         if refusal:
             return {"ok": False, "error": refusal}
+    if _has_versioned_comment(query):
+        return {"ok": False, "error": "Blocked: on MariaDB, write the statement without '/*! */' comments."}
     try:
         from app.sources.client.mariadb.mariadb import MariaDBClientBuilder
 

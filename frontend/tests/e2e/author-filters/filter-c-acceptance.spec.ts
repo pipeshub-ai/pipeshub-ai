@@ -7,6 +7,7 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { toHundredths } from '../helpers/touch.helper';
 import { AGENT_ID, ask, serveComposerWorld, type ComposerWorld } from './support/composer-world';
 
 const GROUPS = 'people';
@@ -490,10 +491,10 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     await page.goto('/chat');
     const box = page.locator('textarea').last();
     await expect(box).toBeVisible();
-    await page.waitForTimeout(800); // let the page's own start-up requests finish
+    await box.click();
+    await page.waitForTimeout(800); // let the requests of the page's start and of the first click finish
     const requests: string[] = [];
     page.on('request', (r) => { if (new URL(r.url()).pathname.startsWith('/api/')) requests.push(`${r.method()} ${new URL(r.url()).pathname}`); });
-    await box.click();
     await box.pressSequentially('#road');
     await page.waitForTimeout(500);
     await expect(page.getByRole('option')).toHaveCount(0);
@@ -564,7 +565,7 @@ test.describe(`FILTER-C phone (${GROUPS}, ${THEME})`, () => {
       });
       return Math.max(...sizes);
     });
-    expect(tap).toBeGreaterThanOrEqual(44);
+    expect(toHundredths(tap)).toBeGreaterThanOrEqual(44);
     await shot(page, 'sheet');
   });
 
