@@ -91,6 +91,7 @@ class Graph:
     def __init__(self) -> None:
         self.apps = [{"id": SOURCE, "orgId": ORG, "isActive": True, "ingestTotals": json.dumps({"items": 3})}]
         self.records: list[dict] = []
+        self.documents: dict[str, list[dict]] = {}
         self.statuses: dict[str, int] = {"COMPLETED": 2, "QUEUED": 1, "PAUSED": 3, "IN_PROGRESS": 1, "FAILED": 1, "EMPTY": 5}
         self.stats_calls = 0
         self.stats_ok = True
@@ -108,8 +109,12 @@ class Graph:
 
     async def get_nodes_by_field_in(self, collection, field, values, return_fields=None, *, raise_on_error=False) -> list:
         assert raise_on_error, "a failed read must not look like an absent source or record"
-        found = self.apps if collection == "apps" else self.records
-        return [dict(d) for d in found if d["id"] in values]
+        found = {"apps": self.apps, "records": self.records}.get(collection, self.documents.get(collection, []))
+        return [dict(d) for d in found if d.get("id" if field == "_key" else field) in values]
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *_: object, **__: object) -> list[dict]:
+        """As the stores answer: the documents that match every filter; none unless a test put some in."""
+        return [dict(d) for d in self.documents.get(collection, []) if all(d.get(k) == v for k, v in filters.items())]
 
     async def count_connector_records_by_status(self, connector_id, statuses) -> dict:
         self.stats_calls += 1

@@ -76,6 +76,7 @@ class Graph:
         self.raced = False
         self.open = 0
         self.failed: list[str] = []
+        self.documents: dict[str, list[dict]] = {}
         self.asked: list[dict] = []
         self.users = {"dana@acme.com": SimpleNamespace(id="k-dana", email="dana@acme.com")}
 
@@ -97,6 +98,13 @@ class Graph:
         self.asked.append(filters)
         status = filters["indexingStatus"]
         return [{"_key": key, "indexingStatus": status} for key in sorted(self.failed) if status == "FAILED"]
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *_: object, **__: object) -> list[dict]:
+        """As the stores answer: the documents that match every filter; none unless a test put some in."""
+        return [dict(d) for d in self.documents.get(collection, []) if all(d.get(k) == v for k, v in filters.items())]
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list, *_: object, **__: object) -> list[dict]:
+        return [dict(d) for d in self.documents.get(collection, []) if d.get(field) in values]
 
     async def begin_transaction(self, **_: object) -> str:
         self.open += 1
