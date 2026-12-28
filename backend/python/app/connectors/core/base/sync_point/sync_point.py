@@ -2,6 +2,9 @@ import logging
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    current_reindex_stamp,
+)
 from app.connectors.core.base.data_processor.source_accounts import settle_listings
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.interfaces.sync_point.isync_point import ISyncPoint
@@ -141,7 +144,7 @@ class SyncPoint(ISyncPoint):
 
         return decrypted_data
 
-    async def create_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None) -> Dict[str, Any]:
+    async def create_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None, *, unless_synced: bool = False) -> Dict[str, Any]:
         # A user listing left open is saved before the sync point moves past it, so a restart resumes judging it. Not
         # judged here: a sync point may be saved between pages, and an account on a later page keeps its address.
         await settle_listings(connector_id=self.connector_id, org_id=self.org_id, hold=True)
@@ -158,8 +161,11 @@ class SyncPoint(ISyncPoint):
             **encrypted_data
         }
 
-        async with self.data_store_provider.transaction() as tx_store:
+        stamp = current_reindex_stamp() if unless_synced else None
+        async with self.data_store_provider.transaction(**({"explicit": True} if stamp else {})) as tx_store:
             await tx_store.update_sync_point(full_sync_point_key, document_data)
+            if stamp:
+                await stamp.check(tx_store)
 
         return document_data
 
@@ -187,8 +193,10 @@ class SyncPoint(ISyncPoint):
 
             return decrypted_data
 
-    async def update_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None) -> Dict[str, Any]:
-        result = await self.create_sync_point(sync_point_key, sync_point_data, encrypt_fields)
+    async def update_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None, *, unless_synced: bool = False) -> Dict[str, Any]:
+        """With ``unless_synced`` a re-index's write is refused like its other writes once a sync has run
+        (``unless_synced_since``): for what a later run acts on, which the re-index read before that sync did."""
+        result = await self.create_sync_point(sync_point_key, sync_point_data, encrypt_fields, unless_synced=unless_synced)
         # A saved checkpoint is headway even when no record changed, which is
         # what tells a long quiet stretch from a stalled sync.
         progress = current_sync_progress(self.connector_id)

@@ -2753,6 +2753,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         try:
             if read and (settled := await self._checks_owed_after_move(read)):
                 await self._change_owed_checks(answered=settled)
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             self.logger.warning(f"The checks owed for {len(read)} item(s) stay listed ({type(e).__name__})")
 
@@ -3801,7 +3803,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def _save_limited_pending(self, entries: list[dict[str, object]]) -> None:
         await self.drive_delta_sync_point.update_sync_point(
-            LIMITED_SUBTREES_SYNC_POINT_KEY, {"pending": json.dumps(entries, sort_keys=True)}
+            LIMITED_SUBTREES_SYNC_POINT_KEY, {"pending": json.dumps(entries, sort_keys=True)}, unless_synced=True
         )
 
     async def _is_drive_member(self, drive_id: str, email: str) -> bool:
@@ -4826,6 +4828,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 from_above = set(self._audience_groups)
             for group_id in sorted(from_above):
                 await self.data_entities_processor.delete_group_permission_from_record(existing.id, group_id, self.connector_id)
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             log_skipped_part(self.logger, e, f"Could not stop the inheritance of unreadable limited item {file_id}: {e}")
 
@@ -6165,6 +6169,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY,
                 {"known": json.dumps(sorted(known)), "folders": json.dumps(sorted(pending)),
                  "reopened": json.dumps(sorted(reopened))},
+                unless_synced=True,
             )
             return limited
 

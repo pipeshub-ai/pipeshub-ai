@@ -27,6 +27,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     PERMISSION_HIERARCHY,
+    ReindexSuperseded,
 )
 from app.connectors.core.base.data_processor.source_accounts import (
     SourceAccountModeUnread,
@@ -1380,7 +1381,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             items = [str(x) for x in stored.get("items") or []]
             if (left := sorted({*items, *(owed or ())} - (answered or set()))) != items:
                 await self.drive_delta_sync_point.update_sync_point(
-                    HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left, "keepOnFullSync": True}
+                    HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left, "keepOnFullSync": True}, unless_synced=True
                 )
             self._owed_after_move = {x for x in left if x.endswith(":moved")}
 
@@ -1471,6 +1472,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                     await self.data_entities_processor.delete_permission_from_record(
                         record_id=record.id, user_email=holder.email, connector_id=record.connector_id
                     )
+            except ReindexSuperseded:
+                raise
             except Exception as e:
                 failure = failure or e
         groups = await self.data_entities_processor.get_groups_with_permission_to_node(
@@ -1524,6 +1527,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                     await self.data_entities_processor.delete_group_permission_from_record(
                         record.id, group_id, record.connector_id
                     )
+                except ReindexSuperseded:
+                    raise
                 except Exception as e:
                     failure = failure or e
             elif found and all(f is None for f in found):
@@ -2034,8 +2039,9 @@ class GoogleDriveWorkspacePermissionsMixin:
             ):
                 # It turned limited (it still inherits as stored): the changes feed reports it alone, so what
                 # its descendants hold for members it now cuts out is checked once the run has written it.
-                self._limited_subtrees.setdefault(item_drive_id, set()).add(file_id)
+                # Noted once it is listed: a re-index whose write is refused must not keep a sync from listing it.
                 await self._queue_limited_subtree(item_drive_id, file_id)
+                self._limited_subtrees.setdefault(item_drive_id, set()).add(file_id)
             elif (
                 # Another organization's folder that turned limited: no Manager of it lists the members it now
                 # cuts out, so each member's own grant below it is checked with Google once the run is written.
@@ -2186,6 +2192,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                                 await self._drop_grants_of_people_who_cannot_open(
                                     existing_record, self._holder_sources, skip_email=user_email
                                 )
+                        except ReindexSuperseded:
+                            raise  # what a sync stored since is newer than these answers: no check is owed for them
                         except Exception as e:
                             self.logger.warning(
                                 f"Could not check who can still open {existing_record.record_name} "
