@@ -540,6 +540,35 @@ describe('agent-harness projection: what the asker of a running answer can open 
         await clock.tickAsync(35_000);
         expect(sources.isPaused).to.equal(false);
       });
+
+      it('a check that was out before something could not be read again lets nothing go', async () => {
+        const settles: Array<{ done: () => void; fail: (error: Error) => void }> = [];
+        const read = sinon.stub().callsFake(() => new Promise<void>((done, fail) => settles.push({ done, fail })));
+        read.onFirstCall().rejects(new Error('down'));
+        let answer: () => void = () => undefined;
+        check.onSecondCall().returns(new Promise((resolve) => (answer = () => resolve(said(['rec-1', 'rec-2'])))));
+        sources.watch(['rec-1']);
+        sources.unread(read);
+        await clock.tickAsync(5000);
+        void sources.refresh([], { afresh: true });
+        expect(settles).to.have.length(2);
+        // The newer read finds another source: all is asked about, and that check is out.
+        sources.watch(['rec-2']);
+        settles[1]!.done();
+        await clock.tickAsync(0);
+        expect([check.callCount, sources.isPaused]).to.deep.equal([2, true]);
+        settles[0]!.fail(new Error('down'));
+        await clock.tickAsync(0);
+        sources.unread(read);
+        let went = false;
+        void sources.passes(sources.mark)!.then(() => (went = true));
+        answer();
+        await clock.tickAsync(0);
+        expect([went, sources.isPaused]).to.deep.equal([false, true]);
+        read.resolves();
+        await clock.tickAsync(35_000);
+        expect([went, sources.isPaused]).to.deep.equal([true, false]);
+      });
     });
 
     it('nothing known: nothing is asked, nobody waits, no timer runs', () => {

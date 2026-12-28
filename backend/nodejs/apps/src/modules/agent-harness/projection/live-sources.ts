@@ -384,12 +384,12 @@ export class LiveSources implements SourceAccess {
    */
   unread(read: () => Promise<void>): void {
     if (this.closed || this.held || this.silenced || this.hasEnded) return;
+    // A check already out knows nothing of the rest.
+    this.missed = this.asked + 1;
     if (this.readRest !== undefined && this.isUnsure) return;
     this.readRest = bindOrgContext(bindKnowledgeLimit(read));
     this.isUnsure = true;
     this.coveredTo = -1;
-    // A check already out knows nothing of the rest.
-    this.missed = this.asked + 1;
     void this.askAgain();
   }
 
@@ -401,7 +401,8 @@ export class LiveSources implements SourceAccess {
     try {
       await read();
     } catch (error) {
-      // Another check's read may have succeeded since this one began.
+      // Another check's read may have succeeded since this one began: what is out since then says nothing either.
+      if (this.readRest === undefined) this.missed = this.asked + 1;
       this.readRest ??= read;
       throw error;
     }

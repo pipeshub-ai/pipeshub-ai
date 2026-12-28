@@ -896,7 +896,11 @@ describe("a run still going, in its asker's views, once a source it rests on is 
           readJournal: async (of, after) => {
             if (of.runId !== 'run-2') return readRun(of.orgId, of.runId, after, 1000);
             if (read === 'down') throw new Error('down');
-            if (read === 'slow') await new Promise((resolve) => setTimeout(resolve, 1000));
+            if (read === 'slow') {
+              // The clock's read alone: the one the card brings is answered before it.
+              read = 'ok';
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+            }
             return [];
           },
           check: () => check,

@@ -545,6 +545,8 @@ describe('a source of a running answer its asker can no longer open', () => {
   let answers: 'yes' | 'fails' | 'never'
   /** Whom `closed` is closed to. */
   let closedTo: string
+  /** Records that were deleted; set, the check answers in full, as the query service does. */
+  let deleted: string[] | undefined
   let asked: string[][]
   /** Who the check was made for. */
   let askers: Set<string>
@@ -555,6 +557,7 @@ describe('a source of a running answer its asker can no longer open', () => {
     accessCheckBreakers.reset()
     closed = []
     closedTo = String(OWNER)
+    deleted = undefined
     answers = 'yes'
     asked = []
     askers = new Set()
@@ -582,6 +585,23 @@ describe('a source of a running answer its asker can no longer open', () => {
           askers.add(claims.userId)
           if (answers === 'fails') return { status: 503, body: {} }
           if (answers === 'never') return { status: 200, body: {}, delayMs: Number.POSITIVE_INFINITY }
+          if (deleted !== undefined) {
+            const gone = deleted
+            const accessible = ids.filter((id) => !gone.includes(id))
+            return {
+              status: 200,
+              body: {
+                accessible,
+                published: [],
+                publishedUnread: [],
+                names: Object.fromEntries(accessible.map((id) => [id, `NAME-${id}`])),
+                accessibleUrls: [],
+                unmatchedUrls: [],
+                deleted: ids.filter((id) => gone.includes(id)),
+                validUntil: Date.now() + 60_000,
+              },
+            }
+          }
           return { status: 200, body: { accessible: ids.filter((id) => claims.userId !== closedTo || !closed.includes(id)), accessibleUrls: [], unmatchedUrls: [] } }
         })
       })
@@ -641,6 +661,28 @@ describe('a source of a running answer its asker can no longer open', () => {
           // The end is the saved answer, as the chat judges it.
           expect(run.res.eventsOf('RUN_FINISHED')).to.have.length(1)
           expect(run.res.body).to.include('Saved.').and.not.include('MARK-')
+        })
+      }
+
+      for (const [id, isRead] of [['lost', true], ['other', false]] as const) {
+        it(`${flow.name}: a record it ${isRead ? 'read is deleted: no word more, and what it shows is taken back' : 'does not rest on is deleted: it goes on'}`, async () => {
+          const run = await start(flow)
+          deleted = []
+          await reads(run)
+          run.ai.send('TEXT_MESSAGE_CONTENT', delta('MARK-early'))
+          await settle(20)
+          await later(600)
+          expect(marks(run)).to.deep.equal(['MARK-early'])
+          deleted = [id]
+          await later(5000)
+          run.ai.send('TEXT_MESSAGE_CONTENT', delta('MARK-late'))
+          await settle(20)
+          await later(5000)
+          expect(marks(run)).to.deep.equal(isRead ? ['MARK-early'] : ['MARK-early', 'MARK-late'])
+          expect(run.res.eventsOf('STATE_DELTA').map((e) => e.data.delta)).to.deep.equal(isRead ? [[TAKE_BACK]] : [])
+          await ends(run)
+          expect(run.res.eventsOf('RUN_FINISHED')).to.have.length(1)
+          expect(JSON.stringify(run.res.eventsOf('RUN_FINISHED'))).to.include('Saved.')
         })
       }
 
