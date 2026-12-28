@@ -7,6 +7,8 @@ Run: KERNEL_TEST_PG_BINS=<pg bin> KERNEL_TEST_PGBOUNCER=<pgbouncer> pytest tests
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import uuid
 from typing import TYPE_CHECKING
 
@@ -99,6 +101,31 @@ async def test_points_the_search_may_not_read_move_no_answer(store, case: str) -
     assert alone == [["two", "one"]] * 2
     await store.upsert_points("records", [point(f"hidden{i}", {SECOND: 3.0, HIDDEN_ONLY: 1.0}, **unreadable) for i in range(30)])
     assert await answer(store, **ask) == alone
+
+
+async def test_points_that_stop_being_readable_while_the_search_runs_change_all_of_the_answer_or_none(store, monkeypatch) -> None:
+    """The stamps of the hidden points change after the points to count over were chosen: the answer is the one from before the change."""
+    from app.services.vector_db.pgvector import counted
+
+    def hidden(group: str) -> list[VectorPoint]:
+        return [point(f"hidden{i}", {SECOND: 1.0}, groups=[group], stamp=CONTAINER) for i in range(30)]
+
+    async def ask() -> list[str]:
+        asked = request((FIRST, SECOND), should=MINE, scope_filter=f(current=frozenset({"mine"}), readable_groups=frozenset({"g1"})), limit=100)
+        return [h.payload["page_content"] for h in (await store.query_nearest_points("records", [asked]))[0]]
+
+    await store.upsert_points("records", [point("one", {FIRST: 1.0}, groups=["g1"], stamp=CONTAINER), point("two", {SECOND: 1.1}, groups=["g1"], stamp=CONTAINER), *hidden("g1")])
+    before, real = await ask(), counted.points
+    assert len(before) == 32 and before[0] == "one"          # the second word is common while the points that hold it are readable
+
+    async def then_hidden(*args: object) -> list[int] | None:
+        chosen = await real(*args)
+        monkeypatch.setattr(counted, "points", real)
+        await asyncio.create_task(store.upsert_points("records", hidden("g2")), context=contextvars.Context())
+        return chosen
+    monkeypatch.setattr(counted, "points", then_hidden)
+    assert await ask() == before
+    assert await ask() == ["two", "one"]
 
 
 async def test_a_point_left_to_the_access_check_is_searched_and_not_counted(store) -> None:

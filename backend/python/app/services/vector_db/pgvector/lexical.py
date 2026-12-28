@@ -110,9 +110,11 @@ async def search(
         return [], None
     over = counted.scope_to_count(asked or scope)
     try:
+        # One snapshot for the statements: a stamp or a membership that changes after the points were chosen would otherwise leave a point the
+        # search may no longer read among the ones the words are counted over.
         rows, partial = await db.run(
             lambda tx: _run_in(tx, t.h_timeout_ms(leg), org, collection_id, space_id, sparse, scope, over, leg, t), timeout_ms=t.h_timeout_ms(leg), pool_wait_ms=POOL_WAIT_MS,
-            custom_plan=True)
+            custom_plan=True, isolation="repeatable_read")
         if partial:
             platform_events.emit("vector_search.leg.degraded", reason="partial", tier="lexical", leg_size=leg)
         platform_events.emit("vector_search.leg.completed", tier="lexical", leg_size=leg, duration_seconds=time.monotonic() - started)
