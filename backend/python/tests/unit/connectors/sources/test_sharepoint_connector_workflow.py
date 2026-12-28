@@ -87,9 +87,15 @@ def _make_mock_deps():
     return logger, data_entities_processor, data_store_provider, config_service, mock_tx_store
 
 
+# Draft settings of a library with neither minor versions nor approval: readers see every current version.
+NO_DRAFTS = {"EnableMinorVersions": False, "EnableModeration": False, "DraftVersionVisibility": 0}
+
+
 def _make_connector():
     logger, dep, dsp, cs, tx = _make_mock_deps()
     connector = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "user-1"))
+    connector._library_draft_settings = AsyncMock(return_value=NO_DRAFTS)  # libraries without drafts (draft_visibility)
+    connector._note_draft_settings = AsyncMock()  # and no stored draft settings to compare
     return connector, dep, dsp, cs, tx
 
 

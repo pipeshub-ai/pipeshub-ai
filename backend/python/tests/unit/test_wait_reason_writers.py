@@ -78,7 +78,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
-    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 2,  # cleared when indexing is switched off for a record
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 3,  # cleared when indexing is switched off for a record, and when one is put back in line
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {_text_of(e)}'"): 1,
@@ -121,7 +121,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
-    ('events/events.py', 'dict', 'None'): 1,
+    ('events/events.py', 'dict', 'None'): 2,
     ('events/events.py', 'dict', 'RETRY_SCHEDULED'): 1,
     ('events/events.py', 'dict', "record.get('reason')"): 1,
     ('events/events.py', 'keyword', "'duplicate'"): 1,
@@ -414,7 +414,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'org_deleted'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'parse_now_refused'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'queued_copies_release_failed'"): 1,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', "'rate_limited'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'source_settling' if waits_for is not None else 'rate_limited'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'refresh_already_ran'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'replayed' if replayed else 'already_indexed'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'stage_moved'"): 1,

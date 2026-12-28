@@ -30,6 +30,7 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     CountryToRegionMapper,
     SharePointConnector,
 )
+from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import CURRENT
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
 )
@@ -855,6 +856,8 @@ class TestGetSignedUrl:
     async def test_success(self):
         c, *_ = _make_connector()
         c._reinitialize_credential_if_needed = AsyncMock()
+        # The library shows readers the current version (draft_visibility).
+        c._shown_file_version = AsyncMock(return_value=CURRENT)
         c.msgraph_client = MagicMock()
         c.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed-url.com")
         record = MagicMock()

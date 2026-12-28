@@ -18,6 +18,7 @@ from ms_graph_fakes import graph_error, json_response, page
 from sharepoint_behaviour_fakes import (
     DRIVE_ID,
     LIBRARY_REST,
+    NO_DRAFTS,
     SITE_ID,
     SITE_PAGES_REST,
     SP_HOST,
@@ -102,7 +103,7 @@ def api(cloud: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
     cloud.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o1", OPS_DRIVE)))
     have_their_own(cloud)
     cloud.on("GET", f"/v1.0/drives/{OPS_DRIVE}", {"id": OPS_DRIVE, "sharePointIds": {"listId": "ops-list", "siteUrl": OPS_URL}})
-    cloud.on("GET", f"{OPS_REST}/lists(guid'ops-list')", rest_body({"HasUniqueRoleAssignments": False}))
+    cloud.on("GET", f"{OPS_REST}/lists(guid'ops-list')", rest_body({"HasUniqueRoleAssignments": False, **NO_DRAFTS}))
     cloud.on("GET", f"{OPS_REST}/lists(guid'ops-list')/items", rest_results())
     for item in IN_THE_LIST:
         serve_item(cloud, item, [])

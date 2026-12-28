@@ -555,3 +555,68 @@ class TestARecordWaitingBehindItsConnectorsBacklog:
 
         assert setup.graph.records["gh-7"][RATE_LIMITED_SINCE_FIELD] == now - 5 * HOUR_MS
         setup.graph.has_records_indexed_since.assert_not_awaited()
+
+
+SETTLING = "Waiting for this library's settings to settle before reading it."
+
+
+def _settling(retry_after_s: float = 300.0) -> ApiCallError:
+    """The fetch answered as a connector's ``source_settling`` 429 reads after ``make_api_call``."""
+    return ApiCallError(
+        "API call failed with status 429", status_code=429, retry_after_seconds=retry_after_s,
+        source_reason=SETTLING, settling=True,
+    )
+
+
+class TestASourceThatIsSettling:
+    """A 429 the source marks as settling (``SOURCE_WAIT_HEADER``) is not a rate limit: the record waits alone, says
+    what it waits for in the source's words, is counted as ``source_settling``, and its wait is bounded from its own
+    first deferral, whatever else of its connector is indexed meanwhile."""
+
+    async def test_the_record_waits_in_the_sources_words_and_nothing_else_pauses(self, setup: Setup) -> None:
+        setup.fetch.side_effect = _settling()
+        now = get_epoch_timestamp_in_ms()
+        setup.graph.add_queued("sp-1", CONNECTOR, queued_at_ms=now - 60_000)
+        noted: list[dict] = []
+
+        with patch("app.services.messaging.kafka.handlers.record.note", side_effect=lambda **facts: noted.append(facts)):
+            await _run(setup, "sp-1")
+
+        stored = setup.graph.records["sp-1"]
+        assert stored["indexingStatus"] == ProgressStatus.QUEUED.value
+        assert stored["reason"].startswith(SETTLING)
+        assert "limiting" not in stored["reason"]
+        assert now + 299_000 <= stored[RETRY_NOT_BEFORE_FIELD] <= get_epoch_timestamp_in_ms() + 301_000
+        assert setup.retries.counted == []
+        assert setup.handler._connector_pauses.hold(CONNECTOR, get_epoch_timestamp_in_ms()) is None
+        assert [n["reason"] for n in noted if n.get("outcome") == "skipped"] == ["source_settling"]
+
+    async def test_after_a_day_it_fails_even_while_its_connector_keeps_indexing(self, setup: Setup) -> None:
+        setup.fetch.side_effect = _settling()
+        now = get_epoch_timestamp_in_ms()
+        since = now - 24 * HOUR_MS + 60_000  # its next 300 s wait would end past its day
+        setup.graph.add_queued("sp-2", CONNECTOR, queued_at_ms=now - 120_000,
+                               **{RATE_LIMITED_SINCE_FIELD: since, RETRY_NOT_BEFORE_FIELD: now - 60_000})
+        _indexed(setup, "sp-other", CONNECTOR, at_ms=since + HOUR_MS)  # another library of the connector indexes fine
+
+        await _run(setup, "sp-2")
+
+        stored = setup.graph.records["sp-2"]
+        assert stored["indexingStatus"] == ProgressStatus.FAILED.value
+        assert stored["reason"].startswith(SETTLING)
+        assert "24 hours" in stored["reason"] and "limiting" not in stored["reason"]
+        assert RATE_LIMITED_SINCE_FIELD not in stored
+
+    async def test_a_wait_inside_its_day_carries_on_from_its_first_deferral(self, setup: Setup) -> None:
+        setup.fetch.side_effect = _settling()
+        now = get_epoch_timestamp_in_ms()
+        since = now - 3 * HOUR_MS
+        setup.graph.add_queued("sp-3", CONNECTOR, queued_at_ms=now - 120_000,
+                               **{RATE_LIMITED_SINCE_FIELD: since, RETRY_NOT_BEFORE_FIELD: now - 60_000})
+        _indexed(setup, "sp-other", CONNECTOR, at_ms=since + HOUR_MS)
+
+        await _run(setup, "sp-3")
+
+        stored = setup.graph.records["sp-3"]
+        assert stored["indexingStatus"] == ProgressStatus.QUEUED.value
+        assert stored[RATE_LIMITED_SINCE_FIELD] == since

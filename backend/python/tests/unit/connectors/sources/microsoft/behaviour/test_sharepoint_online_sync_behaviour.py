@@ -39,6 +39,7 @@ from sharepoint_behaviour_fakes import (
     LIBRARY_REST,
     LIST_ID,
     MODULE,
+    NO_DRAFTS,
     ROOT_ITEM_ID,
     SITE_ID,
     SITE_PAGES_REST,
@@ -1305,16 +1306,35 @@ def serve_empty_delta(api) -> None:
     delta_pages(api, {None: page([], delta_link=delta_url("d1"))})
 
 
+def drafts_only(api, refusal: httpx.Response) -> object:
+    """A list that gives its draft settings (none: no drafts) and refuses its permissions with ``refusal``."""
+    def answer(request: httpx.Request) -> httpx.Response:
+        if "DraftVersionVisibility" in api.query(request).get("$select", ""):
+            return json_response(rest_body(NO_DRAFTS))
+        return httpx.Response(refusal.status_code, headers=refusal.headers, content=refusal.content)
+    return answer
+
+
+def published_page(api, page_id: str) -> None:
+    """A page whose current version every reader sees, as a reindex asks for it."""
+    api.on("GET", f"{SITE_REST}/GetFileById('{page_id}')/ListItemAllFields",
+           rest_body({"OData__UIVersionString": "1.0", "OData__ModerationStatus": 0, "ParentList": NO_DRAFTS}))
+
+
+def permission_reads(api, path: str) -> list[httpx.Request]:
+    return [r for r in api.calls("GET", path) if "DraftVersionVisibility" not in api.query(r).get("$select", "")]
+
+
 def unreadable_library(api) -> None:
     """A library with unique content whose permissions SharePoint REST refuses to give."""
     serve_library_permissions(api, unique=True, unique_items=((7, ADMIN_FOLDER_ID),))
-    api.on("GET", LIBRARY_REST, graph_error(500, "serverError"))
+    api.on("GET", LIBRARY_REST, drafts_only(api, graph_error(500, "serverError")))
 
 
 async def unreadable_site_pages(connector, api) -> None:
     serve_site(api)
     await connector._get_all_sites()
-    api.on("GET", SITE_PAGES_REST, graph_error(500, "serverError"))
+    api.on("GET", SITE_PAGES_REST, drafts_only(api, graph_error(500, "serverError")))
 
 
 def seed_page(db, connector, page_id: str, title: str, *, etag: str, permissions=None) -> SharePointPageRecord:
@@ -1555,7 +1575,7 @@ class TestUniquePermissions:
 
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING and LIST_ID in r.getMessage()]
         assert len(warnings) == 1, [r.getMessage() for r in warnings]
-        assert len(api.calls("GET", LIBRARY_REST)) == 1
+        assert len(permission_reads(api, LIBRARY_REST)) == 1
 
     async def test_a_new_page_waits_when_the_page_permissions_cannot_be_read(self, connector, api, db) -> None:
         await unreadable_site_pages(connector, api)
@@ -1621,6 +1641,7 @@ class TestUniquePermissions:
         if stored_inherits:
             checkpoints.inheriting.add(f"records/rec-{SECRET_PAGE_ID}")
         api.on("GET", f"{PAGES}/{SECRET_PAGE_ID}", site_page(SECRET_PAGE_ID, "Secret", etag="pe2"))
+        published_page(api, SECRET_PAGE_ID)
 
         page_record, _ = await connector._check_and_fetch_updated_page_record(stored)
 
@@ -1632,6 +1653,7 @@ class TestUniquePermissions:
         stored = seed_page(db, connector, HOME_PAGE_ID, "Home", etag="pe1")
         api.on("GET", f"{PAGES}/{HOME_PAGE_ID}", site_page(HOME_PAGE_ID, "Home", etag="pe2"))
         api.on("GET", f"/v1.0/sites/{SITE_ID}", {**site_payload(), "name": "", "displayName": ""})
+        published_page(api, HOME_PAGE_ID)
 
         page_record, _ = await connector._check_and_fetch_updated_page_record(stored)
 
@@ -1833,6 +1855,7 @@ class TestPageLibraryAccess:
         serve_page_library(api, page_library_item(4, SECRET_PAGE_ID, "Reorg.aspx"), unique=True, grants={None: (CAROL,)})
         stored = seed_page(db, connector, SECRET_PAGE_ID, "Reorg", etag="pe1")
         api.on("GET", f"{PAGES}/{SECRET_PAGE_ID}", site_page(SECRET_PAGE_ID, "Reorg", etag="pe2"))
+        published_page(api, SECRET_PAGE_ID)
 
         record, permissions = await connector._check_and_fetch_updated_page_record(stored)
 
@@ -2174,7 +2197,7 @@ class TestPageContent:
         webpart = '{"properties": {"selectedListId": "list-9"}, "serverProcessedContent": {"searchablePlainTexts": {"listTitle": "Salaries <b>2026</b>"}}}'
         canvas = (f"<div><p>Hello</p><img src=\"/sites/eng/Shared Documents/secret.png\"/>"
                   f"<div data-sp-webpartdata='{webpart}'></div></div>")
-        api.on("GET", f"{SITE_REST}/GetFileById('pg1')/ListItemAllFields", rest_body({"CanvasContent1": canvas, "Title": "Home"}))
+        api.on("GET", f"{SITE_REST}/GetFileById('pg1')/ListItemAllFields", rest_body({"CanvasContent1": canvas, "Title": "Home", "OData__UIVersionString": "1.0", "OData__ModerationStatus": 0}))
 
         html = await connector._get_page_content(SITE_ID, "pg1")
 

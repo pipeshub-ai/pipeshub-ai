@@ -4583,9 +4583,10 @@ class DataSourceEntitiesProcessor:
             if current_status == ProgressStatus.QUEUED.value:
                 self.logger.debug(f"Record {record_id} already has status {current_status}, skipping reset")
                 return
-            # Only the status and the clock the stranded sweep ages it from: re-upserting the whole stored document would make strict validation see every legacy key.
+            # Only the status, the clock the stranded sweep ages it from and the reason: re-upserting the whole stored document would make strict validation see every legacy key.
+            # The old reason goes: a queued record shows its reason, and an earlier attempt's would read as why it waits now.
             await tx_store.batch_update_nodes(
-                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms()}],
+                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms(), "reason": None}],
                 CollectionNames.RECORDS.value,
             )
             self.logger.debug(f"Reset record {record_id} status from {current_status} to QUEUED")
@@ -9801,7 +9802,8 @@ class DataSourceEntitiesProcessor:
                         dropped |= {PARSE_NOW_STATUS: None, "reason": None, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value}
                     else:
                         # A stored parse-now copy is served by id too: it waits for the new copy like search does.
-                        dropped |= {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now,
+                        # The old reason goes too: a queued record shows its reason, and an earlier attempt's would read as why it waits now.
+                        dropped |= {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now, "reason": None,
                                     PARSE_NOW_STATUS: ProgressStatus.QUEUED.value, **run_reference(stored, WriteKind.QUEUE, now)}
                     updates.append((record_id, dropped, {name: stored.get(name) for name in ("virtualRecordId", "indexingStatus")}))
                 if updates:

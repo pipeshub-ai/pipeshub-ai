@@ -81,9 +81,15 @@ def _make_mock_deps():
     return logger, dep, dsp, cs
 
 
+# Draft settings of a library with neither minor versions nor approval: readers see every current version.
+NO_DRAFTS = {"EnableMinorVersions": False, "EnableModeration": False, "DraftVersionVisibility": 0}
+
+
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
     c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-cov", "team", "test-user-id"))
+    c._library_draft_settings = AsyncMock(return_value=NO_DRAFTS)  # libraries without drafts (draft_visibility)
+    c._note_draft_settings = AsyncMock()  # and no stored draft settings to compare
     return c
 
 
@@ -2776,7 +2782,7 @@ class TestGetPageContent:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {
-            "d": {"CanvasContent1": "<div>Hello World</div>"}
+            "d": {"CanvasContent1": "<div>Hello World</div>", "OData__UIVersionString": "1.0", "OData__ModerationStatus": 0}
         }
 
         with patch("httpx.AsyncClient") as mock_client_cls:
@@ -2837,7 +2843,7 @@ class TestGetPageContent:
 
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        mock_resp.json.return_value = {"d": {"CanvasContent1": ""}}
+        mock_resp.json.return_value = {"d": {"CanvasContent1": "", "OData__UIVersionString": "1.0", "OData__ModerationStatus": 0}}
 
         with patch("httpx.AsyncClient") as mock_client_cls:
             mock_client = AsyncMock()

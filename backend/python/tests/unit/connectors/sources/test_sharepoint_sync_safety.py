@@ -427,6 +427,17 @@ class TestSharePointRestReads:
 
         assert response.status_code == 200
 
+    @pytest.mark.parametrize(("status", "expected"), [(403, "forbidden"), (404, "not_found"), (500, "upstream_5xx")])
+    async def test_a_refusal_keeps_the_class_of_sharepoints_answer(self, status: int, expected: str) -> None:
+        from app.utils import error_class
+
+        connector = _rest_connector(["t"])
+
+        with pytest.raises(RuntimeError) as refused:
+            await connector._sharepoint_rest_get(_answers(httpx.Response(status)), self.URL, "contoso.sharepoint.com")
+
+        assert error_class.classify_error(refused.value) == expected
+
 
 class _GraphError(Exception):
     def __init__(self, status: int) -> None:

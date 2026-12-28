@@ -219,6 +219,9 @@ WEB_REST = "/sites/eng/_api/web"
 LIBRARY_REST = f"{WEB_REST}/lists(guid'{LIST_ID}')"
 SITE_PAGES_REST = f"{WEB_REST}/GetList('/sites/eng/SitePages')"
 
+# A list with neither minor versions nor approval: every reader sees the current version of what is in it.
+NO_DRAFTS = {"EnableMinorVersions": False, "EnableModeration": False, "DraftVersionVisibility": 0}
+
 # SharePoint's own permission levels: RoleTypeKind and BasePermissions.Low, whose lowest bit is View Items.
 PERMISSION_LEVELS = {
     "Limited Access": (1, 134287360), "Read": (2, 138612833), "Contribute": (3, 1011028719),
@@ -271,7 +274,7 @@ def serve_library_permissions(
     """The drive's SharePoint ids on Graph, and its list on SharePoint REST. ``other_items`` take their folder's access."""
     stub.on("GET", f"/v1.0/drives/{drive_id}",
             {"id": drive_id, "sharePointIds": {"listId": LIST_ID, "siteUrl": SITE_URL}})
-    stub.on("GET", LIBRARY_REST, rest_body({"Id": LIST_ID, "HasUniqueRoleAssignments": unique}))
+    stub.on("GET", LIBRARY_REST, rest_body({"Id": LIST_ID, "HasUniqueRoleAssignments": unique, **NO_DRAFTS}))
     others = [{"Id": item_id, "UniqueId": unique_id, "HasUniqueRoleAssignments": False} for item_id, unique_id in other_items]
     stub.on("GET", f"{LIBRARY_REST}/items", rest_results(*unique_list_items(*unique_items)["d"]["results"], *others))
     stub.on("GET", f"{LIBRARY_REST}/roleassignments", rest_results(*role_assignments))
@@ -303,7 +306,7 @@ def serve_page_library(
         others = [page_library_item(100 + n, page_id, f"{page_id}.aspx") for n, page_id in enumerate(shown) if page_id.lower() not in named]
         return json_response(rest_results(*({field: item[field] for field in asked} for item in (*items, *others))))
 
-    stub.on("GET", SITE_PAGES_REST, rest_body({"HasUniqueRoleAssignments": unique}))
+    stub.on("GET", SITE_PAGES_REST, rest_body({"HasUniqueRoleAssignments": unique, **NO_DRAFTS}))
     stub.on("GET", f"{SITE_PAGES_REST}/items", listed)
     for item_id, assignments in (grants or {}).items():
         holder = SITE_PAGES_REST if item_id is None else f"{SITE_PAGES_REST}/items({item_id})"

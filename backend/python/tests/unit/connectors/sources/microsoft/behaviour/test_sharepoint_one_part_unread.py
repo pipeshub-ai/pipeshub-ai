@@ -26,6 +26,7 @@ from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 from sharepoint_behaviour_fakes import (
     DRIVE_ID,
     LIBRARY_REST,
+    NO_DRAFTS,
     SITE_ID,
     SITE_URL,
     delta_path,
@@ -191,7 +192,7 @@ def serve_ops(api: Any) -> None:  # noqa: ANN401
     api.on("GET", f"/v1.0/drives/{OPS_DRIVE}", {"id": OPS_DRIVE, "sharePointIds": {
         "listId": OPS_LIST_REST.rsplit("'", 2)[1], "siteUrl": OPS_URL}})
     api.on("GET", f"/v1.0/drives/{OPS_DRIVE}/root", ops_root_item())
-    api.on("GET", OPS_LIST_REST, rest_body({"HasUniqueRoleAssignments": False}))
+    api.on("GET", OPS_LIST_REST, rest_body({"HasUniqueRoleAssignments": False, **NO_DRAFTS}))
     api.on("GET", f"{OPS_LIST_REST}/items", rest_results())
     list_ops(api, None, ops_root_item(), ops_file("o1", "ops.pdf"))
     api.on("GET", f"/v1.0/sites/{OPS_ID}/pages", page([]))
@@ -221,7 +222,7 @@ def serve_third(api: Any, site_id: str, url: str, answer: Any = None) -> dict[st
     served = {f"/v1.0/sites/{site_id}": payload, f"/v1.0/sites/{site_id}/sites": page([]), drive_path(site_id): page([]),
               f"/v1.0/sites/{site_id}/pages": page([{**site_page("past", "Past"), "webUrl": f"{url}/SitePages/past.aspx"}]),
               f"{path}/_api/web/sitegroups": rest_results(), f"{path}/_api/web/roleassignments": rest_results(),
-              f"{path}/_api/web/GetList('{path}/SitePages')": rest_body({"HasUniqueRoleAssignments": False}),
+              f"{path}/_api/web/GetList('{path}/SitePages')": rest_body({"HasUniqueRoleAssignments": False, **NO_DRAFTS}),
               f"{path}/_api/web/GetList('{path}/SitePages')/items": rest_results(
                   {"Id": 3, "UniqueId": "past", "HasUniqueRoleAssignments": False, "FileRef": f"{path}/SitePages/past.aspx"})}
     for route, body in served.items():
@@ -1555,7 +1556,7 @@ class TestTheLicenceIsBack:
     async def test_a_library_and_a_file_that_cannot_be_read_stay_shut_too(self, lapsed, api, library, db, checkpoints, own, unread) -> None:
         """Also the file that was edited: its new text is no reason to open it. ops.pdf takes the access of its library, unless
         nobody can tell: which files have their own is read with the library."""
-        api.on("GET", OPS_LIST_REST, rest_body({"HasUniqueRoleAssignments": own}))
+        api.on("GET", OPS_LIST_REST, rest_body({"HasUniqueRoleAssignments": own, **NO_DRAFTS}))
         api.on("GET", f"{OPS_LIST_REST}/roleassignments", rest_results(role_assignment(BO, "Read")))
         db.access_limit = None
         assert await run(lapsed) == "succeeded"

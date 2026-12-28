@@ -694,6 +694,13 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         # What was stored meanwhile, its items with it, stays.
         return self._library_scopes.setdefault(drive_id, scope)
 
+    @staticmethod
+    def _page_library_url(web_url: str) -> str:
+        """By its address: its title is in the site's language. OData wants an apostrophe in the address doubled."""
+        path = urllib.parse.unquote(urllib.parse.urlsplit(web_url).path).replace("'", "''")
+        address = urllib.parse.quote(f"{path}/SitePages", safe="/'")
+        return f"{web_url}/_api/web/GetList('{address}')"
+
     async def _get_site_pages_scope(self, site_id: str, web_url: str | None = None) -> ListPermissionScope | None:
         """The unique permissions of a site's Site Pages library, read once per sync run."""
         if await self._copies_no_source_access():
@@ -708,10 +715,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         scope = None
         if isinstance(web_url, str) and web_url:
             web_url = web_url.rstrip('/')
-            # By its address: its title is in the site's language. OData wants an apostrophe in the address doubled.
-            path = urllib.parse.unquote(urllib.parse.urlsplit(web_url).path).replace("'", "''")
-            address = urllib.parse.quote(f"{path}/SitePages", safe="/'")
-            scope = await self._read_list_permission_scope(web_url, f"{web_url}/_api/web/GetList('{address}')", pages=True)
+            scope = await self._read_list_permission_scope(web_url, self._page_library_url(web_url), pages=True)
         else:
             self.logger.warning(
                 f"No web URL for site {site_id}; new pages are saved without inheritance "
