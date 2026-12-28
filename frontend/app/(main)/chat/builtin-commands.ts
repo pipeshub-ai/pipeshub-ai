@@ -45,6 +45,8 @@ export interface BuiltinContext {
   forkable: boolean;
   /** The selected model has a reasoning-effort setting. */
   reasoningModel: boolean;
+  /** Admins let people choose a reasoning effort (Labs); absent counts as allowed. */
+  reasoningChoice?: boolean;
   /** An agent chat whose strategy chip is shown (not an engine agent). */
   planStrategy: boolean;
   mcp: boolean;
@@ -135,6 +137,7 @@ export function builtinReason(command: BuiltinCommand, ctx: BuiltinContext): Bui
     case 'fork':
       return ctx.forkable ? null : 'noFork';
     case 'effort':
+      if (ctx.reasoningChoice === false) return 'off';
       return ctx.reasoningModel ? null : 'noEffort';
     case 'plan':
       return ctx.planStrategy ? null : 'agentOnly';

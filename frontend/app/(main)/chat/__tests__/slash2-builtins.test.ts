@@ -176,6 +176,14 @@ describe('the menu', () => {
     });
     expect(builtinReason(get('rename'), { ...ALL, conversation: false })).toBe('noConversation');
   });
+
+  it('/effort is greyed out while an admin has turned off choosing the reasoning effort', () => {
+    expect(builtinReason(get('effort'), { ...ALL, reasoningModel: true, reasoningChoice: false })).toBe('off');
+    expect(builtinReason(get('effort'), { ...ALL, reasoningModel: true, reasoningChoice: true })).toBeNull();
+    expect(builtinReason(get('effort'), { ...ALL, reasoningModel: true })).toBeNull();
+    expect(builtinReason(get('effort'), { ...ALL, reasoningModel: false, reasoningChoice: true })).toBe('noEffort');
+    expect(enUS.slashCommands.builtin.effort.reason.off).toBeTruthy();
+  });
 });
 
 describe('O7: while a reply runs', () => {
