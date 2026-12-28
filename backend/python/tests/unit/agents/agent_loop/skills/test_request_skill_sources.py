@@ -223,6 +223,10 @@ async def test_a_copy_of_a_skill_written_from_nothing_comes_back_as_such() -> No
         assert content_label(parse_skill_md(with_imported_source(render_shared_skill_md(odd))).metadata) == UNKNOWN_LABEL
 
 
+def test_an_agents_copy_made_before_copies_said_what_they_have_is_not_known() -> None:
+    assert content_label(parse_skill_md(with_imported_source(BY_A_RUN)).metadata) == UNKNOWN_LABEL
+
+
 @pytest.mark.parametrize("claim", ["{complete: true, sources: []}", "{complete: true, sources: [{kind: indexed, recordId: rec-1}]}", "null"])
 def test_what_a_package_says_of_its_sources_is_not_taken_over(claim: str) -> None:
     package = BY_HAND.replace("---\n\nBe", f"metadata:\n  agent-loop:\n    label: {claim}\n---\n\nBe")

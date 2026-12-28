@@ -26,6 +26,7 @@ with existing call sites that import it from here.
 """
 
 __all__ = [
+    "SOURCE_FREE_LABEL",
     "SkillFormatError",
     "parse_skill_md",
     "render_shared_skill_md",
@@ -93,16 +94,18 @@ def render_skill_md(skill: Skill) -> str:
     return f"---\n{frontmatter_yaml}---\n\n{text}\n"
 
 
+# The label of an agent's text that was written from nothing.
+SOURCE_FREE_LABEL = {"complete": True, "sources": [], "unnamedReads": False}
+
+
 def render_shared_skill_md(skill: Skill) -> str:
     """`render_skill_md` for a copy that leaves the store (an export, the files staged for code): it says that the
     text has sources, never which. An agent's text that says nothing of them has some that aren't known. One written
-    from nothing carries no label, so an import (which takes no package's word) keeps it that way."""
+    from nothing says so: a copy without a word on it was made before copies said it."""
     from app.agent_loop_lib.modules.providers.skills.base import SkillSource
 
     metadata = skill.metadata
-    if metadata.label == {"complete": True, "sources": [], "unnamedReads": False}:
-        metadata = metadata.model_copy(update={"label": None})
-    elif metadata.label is not None or metadata.source == SkillSource.AGENT_CREATED:
+    if metadata.label != SOURCE_FREE_LABEL and (metadata.label is not None or metadata.source == SkillSource.AGENT_CREATED):
         metadata = metadata.model_copy(update={"label": {"complete": False, "sources": []}})
     return render_skill_md(skill.model_copy(update={"metadata": metadata}))
 
