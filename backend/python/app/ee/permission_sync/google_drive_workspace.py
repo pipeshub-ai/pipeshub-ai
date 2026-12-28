@@ -32,6 +32,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_processor.source_accounts import (
     SourceAccountModeUnread,
 )
+from app.connectors.core.base.data_store.graph_data_store import retry_on_deadlock
 from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.common.access_problems import (
     AccessProblem,
@@ -140,6 +141,7 @@ EMPTY_LIST_RUNS_SYNC_POINT_KEY = "empty_permission_list_runs"
 # undecided removal: nothing reported these items removed, so they are never settled as one.
 # Items whose sharing nobody synced can read again and whose holders' check failed, asked again on later runs.
 HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
+OWED_CHECKS_WRITES = 5  # tries at that list, when another process writes it between the read and the write
 
 # The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
 _failed_items: ContextVar[set[str] | None] = ContextVar("drive_failed_items", default=None)
@@ -1371,30 +1373,66 @@ class GoogleDriveWorkspacePermissionsMixin:
         entry = f"{file_id}:{(reader_email or '').lower()}{':moved' if changed_drive else ''}"  # Drive ids never contain ":"
         await self._change_owed_checks(owed={entry})
 
-    async def _owe_checks_of_refused_writes(self, file_ids: set[str]) -> None:
-        """A sync has run beside a re-index, so what the re-index read of these files is not written. That sync may not
-        have met them, and no feed may report them again: the next run asks Drive anew who can open them. A plain check:
-        it takes away only what Drive then denies, so nothing that sync stored rightly goes, and who can't be asked stays."""
-        try:
-            await self._change_owed_checks(owed={f"{file_id}:" for file_id in file_ids}, unless_synced=False)
-        except Exception as e:
-            self.logger.warning(f"No check could be noted for {len(file_ids)} item(s) of a re-index ({type(e).__name__})")
+    def _list_stored_by_sync(self, file_id: str) -> object | None:
+        """The sync, if any, whose notes say that it read this file's list and stored it."""
+        return self._sync_notes if file_id in self._sync_notes.sharing_read else None
 
+    async def _owe_check_of_refused_write(self, file_id: str) -> None:
+        """A sync, or a pass that links new users, has run beside this re-index, so what it asked about a file whose list
+        nobody can read is not written. That run may not have met the file, and no feed may report it again: the next run
+        asks Drive anew who can open it. A plain check: who can't be asked stays. None is owed for another file, whose
+        list a sync reads when it changes (a member who has left a group must not cost the group its grant there), nor
+        when a sync has stored the file's list since the asking began."""
+        asked = self._notes.holders_asked
+        if file_id not in asked or self._list_stored_by_sync(file_id) not in (None, asked[file_id]):
+            return
+        try:
+            await self._change_owed_checks(owed={f"{file_id}:"}, unless_synced=False)
+        except Exception as e:
+            self.logger.warning(f"No check could be noted for item {file_id} of a re-index ({type(e).__name__})")
+
+    @retry_on_deadlock()
     async def _change_owed_checks(
         self, *, owed: set[str] | None = None, answered: set[str] | None = None, unless_synced: bool = True,
     ) -> None:
         """Every write of the list, on what it holds now: a check that came to be owed meanwhile stays on it. None
-        leaves it while no access is written: what was answered, or read, is then not in the stored grants."""
+        leaves it while no access is written: what was answered, or read, is then not in the stored grants. A re-index and
+        a sync may write it from two processes, so it is written only over what was read, and else read again."""
         if answered and await self._copies_no_source_access():
             answered = None
         async with self._holder_recheck_lock:
+            for _ in range(OWED_CHECKS_WRITES):
+                stored = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
+                items = [str(x) for x in stored.get("items") or []]
+                left = sorted({*items, *(owed or ())} - (answered or set()))
+                if left == items or await self._write_owed_checks(stored, left, unless_synced=unless_synced):
+                    self._owed_after_move = {x for x in left if x.endswith(":moved")}
+                    return
+        raise RuntimeError("The list of checks owed kept changing")
+
+    async def _write_owed_checks(self, stored: dict, items: list[str], *, unless_synced: bool) -> bool:
+        """Write the list if it is still as ``stored`` (empty: there is none). Returns whether it was written."""
+        point, data = self.drive_delta_sync_point, {"items": items, "keepOnFullSync": True}
+        if stored:
+            return await point.update_sync_point_if(
+                HOLDER_RECHECK_SYNC_POINT_KEY, {"items": stored.get("items")}, data, unless_synced=unless_synced)
+        try:
+            return await point.create_sync_point_if_absent(HOLDER_RECHECK_SYNC_POINT_KEY, data, unless_synced=unless_synced)
+        except NotImplementedError:
+            # A Neo4j without the sync points' uniqueness constraint. Only a write no sync can run beside may be plain.
+            if not unless_synced:
+                raise
+            await point.update_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY, data, unless_synced=True)
+            return True
+
+    async def _checks_owed_at_start(self) -> frozenset[str]:
+        """The checks owed before this run reads any list. Unknown is none: each is then asked about."""
+        try:
             stored = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
-            items = [str(x) for x in stored.get("items") or []]
-            if (left := sorted({*items, *(owed or ())} - (answered or set()))) != items:
-                await self.drive_delta_sync_point.update_sync_point(
-                    HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left, "keepOnFullSync": True}, unless_synced=unless_synced
-                )
-            self._owed_after_move = {x for x in left if x.endswith(":moved")}
+            return frozenset(str(x) for x in stored.get("items") or [])
+        except Exception as e:
+            self.logger.warning(f"The checks owed before this run could not be read ({type(e).__name__})")
+            return frozenset()
 
     async def _checks_owed_after_move(self, file_ids: set[str]) -> set[str]:
         """The listed checks of these files that came with a change of drive. The list is read once a run."""
@@ -1419,11 +1457,14 @@ class GoogleDriveWorkspacePermissionsMixin:
                 record = await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=file_id
                 )
-                if record is not None and (not changed_drive or not_stored):
+                # A list read and stored in this run is newer than what was asked before the run. One that came to be owed
+                # in the run may know more than the list, so it is still asked about.
+                settled = not changed_drive and entry in self._owed_at_start and file_id in self._notes.sharing_read
+                if record is not None and not settled and (not changed_drive or not_stored):
                     await self._drop_grants_of_people_who_cannot_open(
                         record, self._holder_sources, skip_email=None if not_stored else reader_email or None
                     )
-                elif record is not None and file_id not in self._notes.sharing_read:  # its grants are the list read
+                elif record is not None and changed_drive and file_id not in self._notes.sharing_read:  # its grants are the list read
                     await self._settle_stored_grants(record)
                 if not not_stored:
                     answered.add(entry)
@@ -2136,7 +2177,22 @@ class GoogleDriveWorkspacePermissionsMixin:
                     )
 
             if is_fallback_permissions:
-                permissions_changed = False
+                permissions_changed = changes_drive = asks_holders = False
+                if existing_record is not None:
+                    stored_in_no_drive = existing_record.external_record_group_id is None
+                    # The grants stored are those of the drive it was in: only what Drive confirms now stays, whatever
+                    # was asked earlier in this run, while it was still there.
+                    changes_drive = (moved_between_drives and not stored_in_no_drive) or (
+                        # A grantee stored it, in no drive: it joins this one now, or its folder is not known here.
+                        stored_in_no_drive and self._notes.asked_in.get(file_id, "") != item_drive_id
+                        and (moved_between_drives or (item_drive_id and file_record.external_record_group_id == item_drive_id))
+                    )
+                    asks_holders = changes_drive or (
+                        not item_drive_id and not owner_emails & await self._synced_user_emails()
+                        and existing_record.id not in self._holders_checked
+                    )
+                if asks_holders:  # before the first write, which may be refused
+                    self._notes.holders_asked[file_id] = self._list_stored_by_sync(file_id)
                 if limited_access:
                     # Its own metadata says it inherits nothing, whatever the list held. Its stored grants stay:
                     # on a shared drive item they are its own (what it inherits is not stored on it), and a writer
@@ -2172,22 +2228,11 @@ class GoogleDriveWorkspacePermissionsMixin:
                             existing_record.id, user_email, self.connector_id
                         )
                     await self._drop_grants_the_drive_keeps_out(existing_record, item_drive_id)
-                    stored_in_no_drive = existing_record.external_record_group_id is None
-                    unasked = existing_record.id not in self._holders_checked
-                    # The grants stored are those of the drive it was in: only what Drive confirms now stays, whatever
-                    # was asked earlier in this run, while it was still there.
-                    changes_drive = (moved_between_drives and not stored_in_no_drive) or (
-                        # A grantee stored it, in no drive: it joins this one now, or its folder is not known here.
-                        stored_in_no_drive and self._notes.asked_in.get(file_id, "") != item_drive_id
-                        and (moved_between_drives or (item_drive_id and file_record.external_record_group_id == item_drive_id))
-                    )
                     if self._notes.asked_in.get(file_id, item_drive_id) != item_drive_id:
                         self._notes.sharing_read.discard(file_id)  # a list read in this run was of the place it left
                     if self._notes.sharing_not_stored.get(file_id, item_drive_id) != item_drive_id:
                         del self._notes.sharing_not_stored[file_id]  # the same of one still to be stored
-                    if changes_drive or (
-                        not item_drive_id and not owner_emails & await self._synced_user_emails() and unasked
-                    ):
+                    if asks_holders:
                         # Nobody synced can read this item's sharing again (its owner is suspended or not synced),
                         # so the grants stored from an earlier read are never replaced: each is checked instead.
                         # A check that fails is listed and asked again on later runs; the item is still written,
@@ -2204,7 +2249,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                                     existing_record, self._holder_sources, skip_email=user_email
                                 )
                         except ReindexSuperseded:
-                            raise  # what a sync stored since is newer than these answers: no check is owed for them
+                            raise  # not a check that failed: `_owe_check_of_refused_write` says what the next run asks
                         except Exception as e:
                             self.logger.warning(
                                 f"Could not check who can still open {existing_record.record_name} "

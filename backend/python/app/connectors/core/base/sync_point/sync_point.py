@@ -1,4 +1,6 @@
+import contextlib
 import logging
+from collections.abc import AsyncIterator
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
@@ -6,7 +8,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     current_reindex_stamp,
 )
 from app.connectors.core.base.data_processor.source_accounts import settle_listings
-from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.data_store.data_store import (
+    DataStoreProvider,
+    TransactionStore,
+)
 from app.connectors.core.interfaces.sync_point.isync_point import ISyncPoint
 from app.connectors.core.sync.sync_progress import current_sync_progress
 from app.utils.encryption.encryption_service import (
@@ -144,6 +149,18 @@ class SyncPoint(ISyncPoint):
 
         return decrypted_data
 
+    @contextlib.asynccontextmanager
+    async def _writing(self, *, unless_synced: bool) -> AsyncIterator[TransactionStore]:
+        """The transaction of one write. With ``unless_synced`` a re-index's write is refused like its other writes once a
+        sync has run (``unless_synced_since``): for what a later run acts on, which the re-index read before that sync did.
+        The check comes first and locks the app until the block ends, so no sync starts before what is written in it has
+        landed: a compare-and-set commits on its own."""
+        stamp = current_reindex_stamp() if unless_synced else None
+        async with self.data_store_provider.transaction(**({"explicit": True} if stamp else {})) as tx_store:
+            if stamp:
+                await stamp.check(tx_store)
+            yield tx_store
+
     async def create_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None, *, unless_synced: bool = False) -> Dict[str, Any]:
         # A user listing left open is saved before the sync point moves past it, so a restart resumes judging it. Not
         # judged here: a sync point may be saved between pages, and an account on a later page keeps its address.
@@ -161,11 +178,8 @@ class SyncPoint(ISyncPoint):
             **encrypted_data
         }
 
-        stamp = current_reindex_stamp() if unless_synced else None
-        async with self.data_store_provider.transaction(**({"explicit": True} if stamp else {})) as tx_store:
+        async with self._writing(unless_synced=unless_synced) as tx_store:
             await tx_store.update_sync_point(full_sync_point_key, document_data)
-            if stamp:
-                await stamp.check(tx_store)
 
         return document_data
 
@@ -194,8 +208,6 @@ class SyncPoint(ISyncPoint):
             return decrypted_data
 
     async def update_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None, *, unless_synced: bool = False) -> Dict[str, Any]:
-        """With ``unless_synced`` a re-index's write is refused like its other writes once a sync has run
-        (``unless_synced_since``): for what a later run acts on, which the re-index read before that sync did."""
         result = await self.create_sync_point(sync_point_key, sync_point_data, encrypt_fields, unless_synced=unless_synced)
         # A saved checkpoint is headway even when no record changed, which is
         # what tells a long quiet stretch from a stalled sync.
@@ -204,22 +216,22 @@ class SyncPoint(ISyncPoint):
             progress.touch()
         return result
 
-    async def update_sync_point_if(self, sync_point_key: str, expected: dict[str, Any], sync_point_data: dict[str, Any]) -> bool:
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict[str, Any], sync_point_data: dict[str, Any], *, unless_synced: bool = False) -> bool:
         """Compare-and-set: write ``sync_point_data`` only if every ``expected`` field of the stored point still holds
         its value (``None`` matches a missing field). False when it does not, or the point does not exist yet (create it
         with ``create_sync_point_if_absent`` first). A ``None`` in the data removes that field."""
         # This path does not go through ``create_sync_point``, so it skips that method's ``settle_listings(hold=True)``.
-        # That is harmless for the point it exists for (the GitLab deleted-item check's state), which holds no listing
-        # judgement: nothing here is a listing to settle. Do not use it for a point that does.
+        # That is harmless for a point that moves no run past a listing (the GitLab deleted-item check's state, the checks
+        # Drive owes): nothing here is a listing to settle. Do not use it for a point that does.
         full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._writing(unless_synced=unless_synced) as tx_store:
             return await tx_store.update_sync_point_if(full_sync_point_key, expected, sync_point_data)
 
-    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict[str, Any]) -> bool:
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict[str, Any], *, unless_synced: bool = False) -> bool:
         """Create the point only when there is none; True for the one caller that created it. Like
         ``update_sync_point_if``, not for a point that holds a listing judgement."""
         full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._writing(unless_synced=unless_synced) as tx_store:
             return await tx_store.create_sync_point_if_absent(full_sync_point_key, {
                 "orgId": self.org_id, "connectorId": self.connector_id, "syncPointKey": full_sync_point_key,
                 "syncDataPointType": self.sync_data_point_type.value, **sync_point_data})

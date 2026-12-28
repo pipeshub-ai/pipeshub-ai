@@ -333,6 +333,9 @@ class _ItemNotes:
     sharing_not_stored: dict[str, str | None] = field(default_factory=dict)
     # The shared drive (None: a My Drive) a file was in when its sharing was read, or its holders were asked.
     asked_in: dict[str, str | None] = field(default_factory=dict)
+    # Files nobody could read the list of, whose holders were asked instead, with the sync that had stored a list of theirs
+    # by then (`_list_stored_by_sync`).
+    holders_asked: dict[str, object | None] = field(default_factory=dict)
 
 
 # The notes of the re-index this runs in; a sync's are on the connector (`_notes`).
@@ -657,6 +660,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holder_recheck_lock = asyncio.Lock()
         # The checks owed for items that changed drives, as stored; None until the list is read in this run.
         self._owed_after_move: set[str] | None = None
+        self._owed_at_start: frozenset[str] = frozenset()
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
@@ -989,6 +993,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holders_checked = set()
         self._sync_notes = _ItemNotes(access_written=not await self._copies_no_source_access())
         self._owed_after_move = None
+        self._owed_at_start = await self._checks_owed_at_start()
         self._holder_sources = {}
         self._listed_to_end = set()
         self._asked_files = {}
@@ -7674,7 +7679,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
         notes = _reindex_notes.set(_ItemNotes())
-        unwritten: set[str] = set()  # the files read here whose writes a refusal leaves out
+        reading: str | None = None  # the file whose access is read and written now
         try:
             self._notes.access_written = not await self._copies_no_source_access()
             # Folder sharing may have changed since an earlier call cached it.
@@ -7705,7 +7710,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 non_updated_records = []
                 unreadable: list[Record] = []
                 for record in records:
-                    unwritten = {*(r.external_record_id for r, _ in updated_records), record.external_record_id}
+                    reading = record.external_record_id
                     try:
                         updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
                         if updated_record_data:
@@ -7720,6 +7725,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     except Exception as e:
                         log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                         continue
+                reading = None  # those left have new content: what was asked about their holders is written
 
                 if unreadable:
                     # Skipped, not processed: the caller marked them NOT_STARTED for this run. FAILED is what a
@@ -7731,7 +7737,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                 # Update DB only for records that changed at source
                 if updated_records:
-                    unwritten = {r.external_record_id for r, _ in updated_records}
                     await self._store_new_records(updated_records)
                     self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
@@ -7740,7 +7745,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
                 self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except ReindexSuperseded:
-            await self._owe_checks_of_refused_writes(unwritten)
+            if reading:
+                await self._owe_check_of_refused_write(reading)
             raise
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
