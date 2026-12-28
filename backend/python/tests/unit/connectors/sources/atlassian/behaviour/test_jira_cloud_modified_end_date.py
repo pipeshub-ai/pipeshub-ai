@@ -12,6 +12,7 @@ import json
 import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -63,6 +64,7 @@ class DatedJira(Jira):
         self.not_searchable_yet: set[str] = set()      # edits Jira's search does not know so far
         self.breaks_off = False      # a search says that more issues follow, and gives no way to them
         self.edits_per_page = 5000
+        self.cut_after: int | None = None      # so many edits, the oldest: an answer that ends there warns that it was cut
         self.pages_until_refused: int | None = None      # of the edits; no page is refused without it
         self.refusal: httpx.Response | BaseException = json_response({"errorMessages": ["try later"]}, status=500)
         self.keeps_to_the_dates = True
@@ -97,8 +99,10 @@ class DatedJira(Jira):
         edited = sorted(((i["fields"]["updated"], int(n)) for n, i in self.issues.items()
                          if n not in self.hidden | self.not_searchable_yet and i["fields"]["project"]["key"] == key
                          and (not self.keeps_to_the_dates or self._within(i, body["jql"]))))
+        edited = edited[:self.cut_after]
         end = start + self.edits_per_page
         return json_response({
+            **({} if self.cut_after is None else {"warnings": ["The search results were truncated."]}),
             "isLast": end >= len(edited), **({"nextPageToken": str(end)} if end < len(edited) else {}),
             "issues": [{"id": str(n), "fields": {"updated": updated}} for updated, n in edited[start:end]]})
 
@@ -280,6 +284,23 @@ async def test_nothing_goes_when_the_edits_cannot_be_listed(jira: DatedJira) -> 
     assert jira.where(1) == [None]
 
 
+async def test_what_the_store_fails_to_delete_goes_with_the_next_sync(
+    jira: DatedJira, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jira.add(1)
+    await jira.sync()
+    jira.edit(1)
+    jira.clock["ms"] += 2 * DAY_MS      # more than a finished read looks back
+    with monkeypatch.context() as failing:
+        failing.setattr(jira.trash.processor, "on_records_deleted_cascade", AsyncMock(return_value={"success": False}))
+        await jira.sync()
+    assert jira.where(1) == [LIVE]
+
+    await jira.sync()
+
+    assert jira.where(1) == [None]
+
+
 def _edited_in_turn(jira: DatedJira, *nums: int) -> None:
     """Each a minute after the one before, and an hour passes."""
     for minute, num in enumerate(nums):
@@ -306,6 +327,22 @@ async def test_a_read_of_the_edits_that_breaks_off_goes_on_from_there(jira: Date
     assert jira.where(5) == [None]
     # In New York: a minute before the edit of the fourth.
     assert [since for key, since in jira.edits_asked_for if key == "ENG"][-1] == "2024-05-03 08:02"
+
+
+async def test_an_answer_jira_cut_short_is_not_the_last(jira: DatedJira) -> None:
+    for num in (1, 2, 3):
+        jira.add(num)
+    await jira.sync()
+    _edited_in_turn(jira, 1, 2, 3)
+    jira.clock["ms"] += 2 * DAY_MS      # more than a finished read looks back
+    jira.cut_after = 2
+    await jira.sync()
+    assert jira.where(1, 2, 3) == [None, None, LIVE]
+
+    jira.cut_after = None
+    await jira.sync()
+
+    assert jira.where(3) == [None]
 
 
 async def test_no_more_edits_are_read_within_an_hour_than_the_limit(jira: DatedJira, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2611,12 +2611,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 raise JiraReadError(response.status, "the edits could not be read")
             edits = {str(i["id"]): self._parse_jira_timestamp(i["fields"].get("updated")) for i in issues}
             token = data.get("nextPageToken")
-            if data.get("isLast") is True or (not token and data.get("isLast") is not False):
+            cut_short = bool(data.get("warnings"))  # Jira may have left out the newest: go on from what came
+            if not cut_short and (data.get("isLast") is True or (not token and data.get("isLast") is not False)):
                 yield edits, None
                 return
             if edits:
                 yield edits, max(edits.values())
-            if not edits or not token or token in used_tokens:
+            if cut_short or not edits or not token or token in used_tokens:
                 raise JiraReadError(response.status, "the edits stopped early")
             used_tokens.add(token)
 
@@ -2960,6 +2961,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             [issue_record.id, *below_comments], self.connector_id, cascade_children=False,
             **({"soft_delete": False, "include_trashed_roots": True} if for_good else {}),
         )
+        if not result.get("success", True):
+            # Answered, not raised: without this the caller takes the issue for gone and moves its checkpoint past it.
+            raise RuntimeError(f"Issue {issue_ref} could not be deleted")
 
         # successfully_deleted counts only root IDs; deleted_records includes attachments.
         total_deleted = len(result.get("deleted_records") or [])
