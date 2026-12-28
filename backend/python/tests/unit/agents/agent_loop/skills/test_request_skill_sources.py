@@ -195,10 +195,10 @@ async def test_a_run_that_loads_a_skill_of_a_deleted_record_saves_one_whose_sour
     ("create", "success", True), ("edit", "success", True), ("write_file", "success", True), ("remove_file", "success", True),
     ("create", "error", False), ("patch", "success", False), ("versions", "success", False), (None, "success", False),
 ])
-def test_a_skill_write_that_answers_with_the_runs_own_words_adds_nothing(action: str | None, status: str, known: bool) -> None:
+async def test_a_skill_write_that_answers_with_the_runs_own_words_adds_nothing(action: str | None, status: str, known: bool) -> None:
     state = _state("rec-1")
     state["all_tool_results"] = [{"tool_name": "skill_manage", "status": status, "args": {"action": action}}]
-    assert _whole(state) is known
+    assert await _whole(state) is known
 
 
 async def test_a_copy_that_leaves_says_it_has_sources_and_not_which() -> None:

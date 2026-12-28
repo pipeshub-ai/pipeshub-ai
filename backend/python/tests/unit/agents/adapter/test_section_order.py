@@ -18,7 +18,7 @@ import pytest
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.types import Goal
 from app.agent_loop_lib.runtime.runtime import AgentRuntime
-from app.agent_loop_lib.tools.base import Tool, ToolParameter, ToolResult
+from app.agent_loop_lib.tools.base import Tool, ToolOutput, ToolParameter
 from app.agent_loop_lib.tools.builtin.lazy_toolsets import CallToolTool
 from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
@@ -425,7 +425,7 @@ class _ServersTool(Tool):
     path = "/mcp/shop/refunds"
     parameters: ClassVar[list[ToolParameter]] = []
 
-    async def execute(self, **_: object) -> ToolResult:
+    async def execute(self, **_: object) -> ToolOutput:
         raise NotImplementedError
 
 
