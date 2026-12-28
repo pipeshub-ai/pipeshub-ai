@@ -847,6 +847,43 @@ describe("a run still going, in its asker's views, once a source it rests on is 
       expect(clock.countTimers()).to.equal(0);
     });
 
+    for (const isClosed of [true, false]) {
+      it(`a sub-agent's journal can't be read while it is open: nothing new is shown until it is, then ${isClosed ? 'its source is closed: it all goes' : 'all of it'}`, async () => {
+        let isDown = false;
+        const rule = new OwnRunViews(
+          { get: async () => runs[0]! },
+          () => async () => verdicts(shown),
+          {
+            readJournal: async (of, after) => {
+              if (of.runId !== 'run-2') return readRun(of.orgId, of.runId, after, 1000);
+              if (isDown) throw new Error('down');
+              const read = new ActivityJournal('run-2', 'ses-1', 'org-1');
+              reads(read, 'c-9', ['rec-9']);
+              return read.events.filter((e) => e.seq > after);
+            },
+            check: () => check,
+          },
+        );
+        const { handle, sent, snapshots } = await watch(null, { ownRuns: rule });
+        expect(snapshots().at(-1)).to.include(TITLE);
+        isDown = true;
+        if (isClosed) closed = ['rec-9'];
+        const works = new ActivityJournal('run-1', 'ses-1', 'org-1');
+        works.add('child.spawned', { childRunId: 'run-2', invocationId: 't2.0' }, 'node');
+        works.add('task.created', { taskId: 't-9', title: 'LATE-title', status: 'pending' });
+        events = [...events, ...works.events].map((e, at) => ({ ...e, seq: at + 1 }));
+        changed();
+        await settled(30_000);
+        expect(sent.join('')).to.not.include('LATE');
+        isDown = false;
+        await settled(35_000);
+        expect(sent.join('').includes('LATE-title')).to.equal(!isClosed);
+        expect(snapshots().at(-1)!.includes(TITLE)).to.equal(!isClosed);
+        handle.close();
+        expect(clock.countTimers()).to.equal(0);
+      });
+    }
+
     describe('what comes while it is open waits for the check as the words in the chat do', () => {
       /** Watched with a live command, whose output comes by `says`. */
       const withCommand = async () => {

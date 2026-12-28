@@ -65,7 +65,11 @@ import {
 } from './live-sources';
 import { OwnerRecords, ownerSources, RunReads } from './owner-records';
 import { planReplay, ReplayOptions } from './replay';
-import { RunProjector, TELEMETRY_RECORDED } from './run-projector';
+import {
+  ENGINE_PROGRESS,
+  RunProjector,
+  TELEMETRY_RECORDED,
+} from './run-projector';
 import {
   broughtInRun,
   readAsAgentBy,
@@ -284,7 +288,7 @@ const citedIn = (deltas: readonly LiveDelta[]): unknown[] =>
  */
 const SAYS: ReadonlySet<string> = new Set([
   'model.response',
-  'x.pipeshub.engine.progress',
+  ENGINE_PROGRESS,
   'x.pipeshub.answer.finalized',
   'x.pipeshub.goal.presented',
   'x.pipeshub.artifact.presented',
@@ -295,15 +299,24 @@ const SAYS: ReadonlySet<string> = new Set([
   'interaction.requested',
 ]);
 
+/** Those of `SAYS` that hold no word of the answer, as a progress state: the words after them still get their own check. */
+const isProgress = ({ type, data }: JournalEvent): boolean =>
+  type === 'task.updated' ||
+  type === 'child.spawned' ||
+  // An engine's last line holds what it answered.
+  (type === ENGINE_PROGRESS && data?.['kind'] !== 'finished');
+
+type Says = 'words' | 'progress' | undefined;
+
 /** Where words stand in one read of the journal beside what reached the model: those after it can hold it. */
 class Batch {
-  saysBefore = false;
+  saysBefore: Says;
   brings = false;
-  saysAfter = false;
+  saysAfter: Says;
 
   brought(): void {
     this.brings = true;
-    this.saysAfter = false;
+    this.saysAfter = undefined;
   }
 
   /** `isNew`: the event names something the run had not read yet. A person's decision may come hours after the last. */
@@ -315,8 +328,11 @@ class Batch {
     )
       this.brought();
     else if (!SAYS.has(event.type)) return;
-    else if (this.brings) this.saysAfter = true;
-    else this.saysBefore = true;
+    else {
+      const at = this.brings ? 'saysAfter' : 'saysBefore';
+      if (!isProgress(event)) this[at] = 'words';
+      else this[at] ??= 'progress';
+    }
   }
 }
 
@@ -801,15 +817,17 @@ class RunStream implements StreamHandle {
     }
     this.childJournals.spawnedBy(events, runId);
     if (batch.brings || reread) await this.watchChildren(live, batch);
+    const isFirst = reread && !ended && !this.opened;
+    if (!isFirst) this.waitForUnread(live);
     // The check of a read from the start, and the one of the end, are of everything already.
     const asks = !reread && !ended;
-    if (batch.saysBefore && asks) await live.ready();
+    if (batch.saysBefore && asks)
+      await live.ready(batch.saysBefore === 'words');
     if (batch.brings) live.brought(asks);
     if (asks) await live.answered();
     if (reread) this.held = false;
-    if (reread && !ended && !this.opened) {
-      if (this.childJournals.isUnread || this.requestJournals.isUnread)
-        live.doubt();
+    if (isFirst) {
+      if (this.isUnread) live.doubt();
       else await live.confirm(named);
       this.held = live.held;
       if (this.held) return;
@@ -821,11 +839,28 @@ class RunStream implements StreamHandle {
       });
       await checked;
     }
-    if (batch.saysAfter) await live.ready();
+    if (batch.saysAfter) await live.ready(batch.saysAfter === 'words');
     if (events.some((e) => e.runId === runId && TERMINAL_EVENTS.has(e.type)))
       live.end();
     else await this.passes();
     if (citing !== undefined && !live.lost) this.lastCited = citing;
+  }
+
+  /** A journal of what the answer rests on could not be read the last time. */
+  private get isUnread(): boolean {
+    return this.childJournals.isUnread || this.requestJournals.isUnread;
+  }
+
+  /** While that is so nothing more is sent, as while no check answers; the clock reads it again. */
+  private waitForUnread(live: LiveSources): void {
+    if (!this.isUnread) return;
+    live.unread(async () => {
+      const batch = new Batch();
+      if (await this.watchRequest(live, false)) batch.brought();
+      await this.watchChildren(live, batch);
+      if (batch.brings) live.brought(false);
+      if (this.isUnread) throw new Error('A journal can not be read');
+    });
   }
 
   /**
@@ -864,6 +899,7 @@ class RunStream implements StreamHandle {
     try {
       const was = this.silent;
       if (await this.watchRequest(live, true)) live.brought();
+      this.waitForUnread(live);
       if ((await this.ownAnswerHidden()) && !was) this.sayLost();
     } catch (error) {
       this.journalUnread(error);
@@ -1497,10 +1533,13 @@ class RunStream implements StreamHandle {
       if (this.live !== null) {
         const batch = new Batch();
         await this.watchChildren(this.live, batch);
-        if (batch.saysBefore) await this.live.ready();
+        this.waitForUnread(this.live);
+        if (batch.saysBefore)
+          await this.live.ready(batch.saysBefore === 'words');
         if (batch.brings) this.live.brought();
         await this.live.answered();
-        if (batch.saysAfter) await this.live.ready();
+        if (batch.saysAfter)
+          await this.live.ready(batch.saysAfter === 'words');
         await this.passes();
       }
       if (this.silent) return;

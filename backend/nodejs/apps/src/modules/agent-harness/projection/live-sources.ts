@@ -164,6 +164,8 @@ export class LiveSources implements SourceAccess {
   /** The last check got no whole answer: words wait until one of everything does. */
   private isUnsure = false;
   private hasEnded = false;
+  /** Set while what the answer rests on is not all known (`unread`): reads the rest, or rejects. */
+  private readRest: (() => Promise<void>) | undefined;
   /** How many whole checks in a row got no answer: the clock asks less often with each (`ASK_AGAIN_MS`). */
   private misses = 0;
   private missedAt = 0;
@@ -375,6 +377,34 @@ export class LiveSources implements SourceAccess {
     this.start();
   }
 
+  /**
+   * What an answer already shown rests on is not all known, as a journal could not be read: a check that gets no answer.
+   * What comes waits (`passes`), and every check calls `read` first, now and then by the clock, until it no longer
+   * rejects. A `held` read is made again as a whole instead (`doubt`).
+   */
+  unread(read: () => Promise<void>): void {
+    if (this.readRest !== undefined || this.closed || this.held) return;
+    if (this.silenced || this.hasEnded) return;
+    this.readRest = bindOrgContext(bindKnowledgeLimit(read));
+    this.isUnsure = true;
+    this.coveredTo = -1;
+    // A check already out knows nothing of the rest.
+    this.missed = this.asked + 1;
+    void this.askAgain();
+  }
+
+  /** What the check says of `ids`, once all that the answer rests on is known. */
+  private async readAndSay(
+    read: () => Promise<void>,
+    ids: readonly string[],
+  ): Promise<OwnSources> {
+    await read();
+    this.readRest = undefined;
+    return ids.length === 0
+      ? { open: new Set(), denied: new Set() }
+      : this.sayOf(ids, true);
+  }
+
   private open(): void {
     this.isHeld = false;
     if (!this.closed) this.toldOpen();
@@ -438,8 +468,8 @@ export class LiveSources implements SourceAccess {
   /**
    * What the next words wait for: the first ones after `brought`, once, for a check that started no longer than
    * `FIRST_WORDS_MS` ago. After one that fails or takes too long they wait on (`passes`). Undefined when there is
-   * nothing to wait for. `isWords` false: a frame that waits as they do, the first one after `brought` alone, and
-   * leaves the check to them.
+   * nothing to wait for. `isWords` false: a progress state, which can hold a tool's own message. The first one after
+   * `brought` waits as they do and leaves the check to them; a later one goes on the clock's check, as later words do.
    */
   ready(isWords = true): Promise<void> | undefined {
     if (!this.opens) return undefined;
@@ -464,7 +494,8 @@ export class LiveSources implements SourceAccess {
   /** One check of everything the answer is known to rest on, started now. Undefined when there is nothing to ask. */
   private checkAll(again?: true): Promise<void> | undefined {
     const all = this.all();
-    if (all.length === 0 || this.isLost || this.isLeftOut) return undefined;
+    if (this.isLost || this.isLeftOut) return undefined;
+    if (all.length === 0 && this.readRest === undefined) return undefined;
     // In a pause only the clock asks, however much the run goes on to read.
     if (this.isPaused && again !== true) return undefined;
     this.start();
@@ -626,10 +657,14 @@ export class LiveSources implements SourceAccess {
       settle(null);
     }, LAST_WAIT_MS);
     limit.unref();
-    const answer = this.sayOf(
-      asking,
-      again === true || this.unanswered ? true : undefined,
-    );
+    const { readRest } = this;
+    const answer =
+      readRest !== undefined
+        ? this.readAndSay(readRest, asking)
+        : this.sayOf(
+            asking,
+            again === true || this.unanswered ? true : undefined,
+          );
     check.answered = answer
       .then(
         (found) => {
@@ -646,7 +681,8 @@ export class LiveSources implements SourceAccess {
           settle(found);
           if (!this.isUnsure) this.goOn();
           else if (whole && !this.unanswered && turn === this.answeredAll) {
-            this.covers(came, heldBack);
+            // What it had to read first may name more than it was asked about.
+            if (readRest === undefined) this.covers(came, heldBack);
             // One for all that came meanwhile, so never more than the run reads.
             if (this.askedTo < this.came) void this.askAgain();
           }

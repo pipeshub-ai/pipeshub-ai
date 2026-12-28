@@ -1732,6 +1732,23 @@ describe('agent-harness projection: RunStreamService', () => {
         expect(sink.body).to.match(WORDS);
       });
 
+      it("the request's journal can't be read while the job's page is open: no word until it is", async () => {
+        const { world, watch, read } = jobOf();
+        const { sink } = watch();
+        await later(100);
+        read(2, 'rec-later');
+        closed = ['rec-later'];
+        world.unreadable.add(REQUEST);
+        world.commit(READ);
+        await later(5000);
+        await speaks(world);
+        await later(20_000);
+        expect(sink.body).to.not.match(WORDS);
+        world.unreadable.clear();
+        await later(35_000);
+        expect(sink.body).to.include(JSON.stringify([TAKE_BACK])).and.to.not.match(WORDS);
+      });
+
       it('a source its request reads while a reply is being written, closed: no word after one interval', async () => {
         const { world, watch, read } = jobOf();
         const { sink } = watch();
@@ -1858,6 +1875,87 @@ describe('agent-harness projection: RunStreamService', () => {
         const { sink: last } = open(world);
         await later(100);
         expect(last.body).to.not.match(WORDS);
+      });
+    }
+
+    describe("the journal of a sub-agent can't be read while the page is open", () => {
+      /** Followed from its start; `reader` has read `rec-child`, which the run rests on from `READ` on. */
+      const spawning = async (own: string[], reader = 'run-child') => {
+        const world = reading({ knownRecordIds: own });
+        const at = world.journal.events.findIndex((e) => e.seq === 10);
+        const base = world.journal.events[at]!;
+        world.journal.events[at] = { ...base, type: 'child.spawned', writer: 'node', data: { childRunId: 'run-child', invocationId: 't1.0', taskId: 'research', grantDigest: `sha256:${'a'.repeat(64)}` } };
+        if (reader !== 'run-child')
+          world.visible.push({ ...world.journal.events[at]!, streamId: 'run-child', runId: 'run-child', seq: 1, data: { ...world.journal.events[at]!.data, childRunId: reader } });
+        world.visible.push({ ...base, streamId: reader, runId: reader, seq: 1, type: CITATIONS, data: { callId: 'c', knownRecordIds: ['rec-child'] } });
+        world.commit(5);
+        const page = open(world);
+        await later(100);
+        return { world, ...page };
+      };
+
+      for (const [own, reader] of [[['rec-own'], 'run-child'], [[], 'run-child'], [['rec-own'], 'run-helper'], [[], 'run-helper']] as const) {
+        for (const isClosed of [true, false]) {
+          it(`${reader}: no word goes out until it is (${own.length === 0 ? 'nothing else is known' : 'the rest is open'}), then ${isClosed ? 'its source is found closed: none ever' : 'all of them'}`, async () => {
+            const { world, sink } = await spawning([...own], reader);
+            world.unreadable.add(reader);
+            if (isClosed) closed = ['rec-child'];
+            world.commit(READ);
+            await later(100);
+            await speaks(world);
+            const reads = world.storeReads;
+            await later(60_000);
+            expect(sink.body).to.not.match(WORDS);
+            expect(world.storeReads - reads, 'read again by the clock alone').to.be.lessThan(12);
+            world.unreadable.clear();
+            await later(35_000);
+            expect(world.openNow.lastCall.args[0].recordIds).to.include('rec-child');
+            expect(text(sink.frames())).to.equal(isClosed ? '' : 'You get 25 days of paid leave a year.');
+            expect(sink.body.includes(JSON.stringify([TAKE_BACK]))).to.equal(isClosed);
+          });
+        }
+      }
+
+      it('one read that fails holds nothing up: it is read again at once', async () => {
+        const { world, sink } = await spawning(['rec-own']);
+        let reads = 0;
+        sinon.stub(world.unreadable, 'has').callsFake((runId) => runId === 'run-child' && (reads += 1) === 1);
+        world.commit(READ);
+        await later(100);
+        expect(reads).to.be.greaterThan(1);
+        await speaks(world);
+        expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
+      });
+
+      it('the end of the run does not wait for it: the saved answer comes as the chat shows it', async () => {
+        const { world, sink, handle } = await spawning(['rec-own']);
+        world.unreadable.add('run-child');
+        world.commit(READ);
+        await later(100);
+        await speaks(world);
+        world.commit(Number.MAX_SAFE_INTEGER);
+        await later(100);
+        await handle.done;
+        expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+      });
+    });
+
+    for (const [type, data] of [
+      ['task.updated', { taskId: 't-1', status: 'in_progress' }],
+      ['x.pipeshub.engine.progress', { tool: 'code_task', taskId: 't-1', kind: 'command', text: 'ls', data: { callId: 'c-1' } }],
+    ] as const) {
+      it(`${type} between a result and the words does not use up their check`, async () => {
+        const world = reading();
+        const at = world.journal.events.findIndex((e) => e.seq === READ + 1);
+        world.journal.events[at] = { ...world.journal.events[at]!, type, data };
+        const { sink } = open(world);
+        world.commit(READ);
+        await later(1200);
+        world.commit(READ + 1);
+        await later(1200);
+        closed = ['rec-read'];
+        await speaks(world);
+        expect(sink.body).to.not.match(WORDS);
       });
     }
 

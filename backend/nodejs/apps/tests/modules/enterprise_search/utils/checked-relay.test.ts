@@ -679,17 +679,55 @@ describe('a source of a running answer its asker can no longer open', () => {
         }
       }
 
-      it(`${flow.name}: a progress state between a tool's result and the words does not use up their check`, async () => {
+      for (const [type, data] of [
+        ['STATE_SNAPSHOT', { runId: RUN, snapshot: { status: 'calling_llm' } }],
+        ['status', { status: 'retrying', message: 'Trying again' }],
+      ] as const) {
+        it(`${flow.name}: ${type} between a tool's result and the words does not use up their check`, async () => {
+          const run = await start(flow)
+          await reads(run)
+          run.ai.send(type, data)
+          await settle(20)
+          expect(run.res.eventsOf(type)).to.have.length(1)
+          await later(3000)
+          closed = ['lost']
+          await speaks(run)
+          await later(1000)
+          expect(marks(run)).to.deep.equal([])
+          await ends(run)
+        })
+      }
+
+      const progresses = async (run: Run, message: string) => {
+        run.ai.send('STATE_SNAPSHOT', { runId: RUN, snapshot: { status: 'running_tool', current_tool: 'search', progress: 1, progress_message: message } })
+        await settle(20)
+      }
+
+      it(`${flow.name}: a progress state with a tool's own message is held back as the words are`, async () => {
         const run = await start(flow)
         await reads(run)
-        run.ai.send('STATE_SNAPSHOT', { runId: RUN, snapshot: { status: 'calling_llm' } })
-        await settle(20)
-        expect(run.res.eventsOf('STATE_SNAPSHOT')).to.have.length(1)
         await later(3000)
         closed = ['lost']
-        await speaks(run)
-        await later(1000)
+        await progresses(run, 'MARK-first')
         expect(marks(run)).to.deep.equal([])
+        await ends(run)
+      })
+
+      it(`${flow.name}: a later progress state goes no further than the words do: not once a source is closed, nor while no check answers`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        await progresses(run, 'MARK-first')
+        answers = 'fails'
+        await later(5500)
+        await progresses(run, 'MARK-paused')
+        expect(marks(run)).to.deep.equal(['MARK-first'])
+        answers = 'yes'
+        await later(10_000)
+        expect(marks(run)).to.deep.equal(['MARK-first', 'MARK-paused'])
+        closed = ['lost']
+        await later(10_000)
+        await progresses(run, 'MARK-closed')
+        expect(marks(run)).to.deep.equal(['MARK-first', 'MARK-paused'])
         await ends(run)
       })
 

@@ -106,6 +106,9 @@ function citing(frame: string): CitingFrame | undefined {
 const WORDLESS =
   /^event: (HEARTBEAT|RUN_STARTED|RUN_FINISHED|TEXT_MESSAGE_START|TEXT_MESSAGE_END|REASONING_START|REASONING_MESSAGE_START|REASONING_MESSAGE_END|REASONING_END|TOOL_CALL_END|TOOL_CALL_RESULT)\n/;
 
+/** What comes between a tool's result and the words, as a retry's notice does: these still get their own check. */
+const PROGRESS = /^event: (STATE_SNAPSHOT|status)\n/;
+
 /** What is left of `frames` once a source of the answer was lost: that the stream lives, and that its run failed. */
 function withoutWords(frames: string): string {
   return frames
@@ -238,10 +241,7 @@ export class CheckedRelay {
         const cited = citing(frame);
         if (!WORDLESS.test(frame) && cited?.last !== true) {
           brought = false;
-          // A progress state comes between a tool's result and the words: these still get their own check.
-          const wait = sources.ready(
-            !frame.startsWith('event: STATE_SNAPSHOT\n'),
-          );
+          const wait = sources.ready(!PROGRESS.test(frame));
           if (wait !== undefined) {
             this.pass(plain);
             plain = '';

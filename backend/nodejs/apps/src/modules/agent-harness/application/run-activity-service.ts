@@ -477,7 +477,7 @@ class ActivityStream implements ActivityStreamHandle {
     try {
       const request = (await this.deps.ownRuns?.requestOf?.(run)) ?? null;
       if (request !== null && !TERMINAL_RUN_STATUSES.has(request.status)) {
-        if (await sources.read()) sources.live.brought();
+        if (await sources.readOn()) sources.live.brought();
         return false;
       }
       hidden = (await this.deps.ownRuns?.hidden(run)) === true;
@@ -531,7 +531,7 @@ class ActivityStream implements ActivityStreamHandle {
     if (
       !this.hidden &&
       !this.endJudged &&
-      ((await this.sources?.read()) === true ||
+      ((await this.sources?.readOn()) === true ||
         read.some(({ type }) => type === 'interaction.resolved'))
     )
       this.sources?.live.brought();

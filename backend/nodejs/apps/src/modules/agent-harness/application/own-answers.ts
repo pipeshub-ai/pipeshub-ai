@@ -139,6 +139,17 @@ export class RunningSources {
     return (await this.watchBrought()) || isNew;
   }
 
+  /** `read` for a view that stays open: while something can't be read what comes waits, as while no check answers. */
+  async readOn(): Promise<boolean> {
+    const isNew = await this.read();
+    if (this.isUnread)
+      this.live.unread(async () => {
+        if (await this.read()) this.live.brought(false);
+        if (this.isUnread) throw new Error('A journal can not be read');
+      });
+    return isNew;
+  }
+
   /** Counts what a service agent read that the asker brought themselves. */
   private async watchBrought(): Promise<boolean> {
     this.broughtUnknown = false;
