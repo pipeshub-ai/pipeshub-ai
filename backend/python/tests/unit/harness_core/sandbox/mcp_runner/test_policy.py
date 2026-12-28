@@ -4,6 +4,16 @@ from __future__ import annotations
 
 import pytest
 
+from harness_core.sandbox.egress import (
+    EgressBinding,
+    EgressProxy,
+    EgressRefusalReason,
+    EgressRefused,
+    InMemoryEgressBindings,
+    ProxyRequest,
+    StaticResolver,
+)
+from harness_core.sandbox.egress.sealed import CredentialSealer, SealedTokenSource
 from harness_core.sandbox.mcp_runner import (
     MCPRunnerSpec,
     RunnerEgressHost,
@@ -16,8 +26,16 @@ from harness_core.sandbox.mcp_runner import (
     parse_egress_host,
     runner_egress_policy,
 )
-from harness_core.sandbox.mcp_runner.policy import check_spec, secrets_fingerprint
+from harness_core.sandbox.mcp_runner.policy import (
+    check_spec,
+    secret_routes,
+    secrets_fingerprint,
+)
 from harness_core.sandbox.types import EgressDefault, EgressPolicy
+from harness_core.testing.clock import ManualClock
+from harness_core.testing.ids import SeededIds
+
+PLACEHOLDER = "pxh-ph-runner-0123456789abcdef"
 
 
 def spec(**changes: object) -> MCPRunnerSpec:
@@ -79,9 +97,13 @@ def test_check_spec_accepts_a_pinned_server() -> None:
 @pytest.mark.parametrize(
     ("entry", "expected"),
     [
-        ("api.example.com", RunnerEgressHost("api.example.com", (80,))),
-        ("api.example.com:8080", RunnerEgressHost("api.example.com", (8080,))),
-        (" api.example.com ", RunnerEgressHost("api.example.com", (80,))),
+        ("api.example.com", RunnerEgressHost("api.example.com", (443,), https=True)),
+        ("api.example.com:8080", RunnerEgressHost("api.example.com", (8080,), https=True)),
+        (" api.example.com ", RunnerEgressHost("api.example.com", (443,), https=True)),
+        ("https://api.example.com", RunnerEgressHost("api.example.com", (443,), https=True)),
+        ("https://api.example.com:8443", RunnerEgressHost("api.example.com", (8443,), https=True)),
+        ("http://api.example.com", RunnerEgressHost("api.example.com", (80,), https=False)),
+        ("HTTP://api.example.com:8080", RunnerEgressHost("api.example.com", (8080,), https=False)),
     ],
 )
 def test_parse_egress_host(entry: str, expected: RunnerEgressHost) -> None:
@@ -92,6 +114,70 @@ def test_parse_egress_host(entry: str, expected: RunnerEgressHost) -> None:
 def test_parse_egress_host_refuses_a_bad_port(entry: str) -> None:
     with pytest.raises(RunnerEgressInvalid):
         _ = parse_egress_host(entry)
+
+
+@pytest.mark.parametrize("entry", ["ftp://api.example.com", "https://api.example.com/v1", "api.example.com/v1"])
+def test_parse_egress_host_refuses_another_scheme_and_a_path(entry: str) -> None:
+    with pytest.raises(RunnerEgressInvalid):
+        _ = parse_egress_host(entry)
+
+
+def test_plain_http_on_443_is_refused_when_it_is_listed() -> None:
+    with pytest.raises(RunnerEgressInvalid, match="443 is https only"):
+        _ = parse_egress_host("http://api.example.com:443")
+
+
+def test_a_host_listed_with_several_ports_gets_one_route_per_secret() -> None:
+    listed = spec(egress=tuple(parse_egress_host(e) for e in ("api.example.test", "http://API.example.test", "b.example")))
+    placeholders = iter((PLACEHOLDER, PLACEHOLDER + "2"))
+    secrets = {"TOKEN": "secret-value-0123456789", "OTHER": "other-value-0123456789"}
+    _, routes = secret_routes(listed, secrets, CredentialSealer(b"deployment-secret"), lambda: next(placeholders))
+    assert [r.destination for r in routes] == ["api.example.test", "b.example"] * 2
+    assert [d.ports for d in runner_egress_policy(listed, routes).destinations] == [(443,), (80,), (443,)]
+
+
+async def _forwarded_url(entry: str, url: str) -> str:
+    """Where the egress proxy sends a plain http request that carries the server's placeholder."""
+    clock, sealer = ManualClock(), CredentialSealer(b"deployment-secret")
+    listed = spec(egress=(parse_egress_host(entry),))
+    _, routes = secret_routes(listed, {"TOKEN": "secret-value-0123456789"}, sealer, lambda: PLACEHOLDER)
+    proxy = EgressProxy(
+        bindings=InMemoryEgressBindings(),
+        tokens=SealedTokenSource(sealer, clock),
+        resolver=StaticResolver({"api.example.test": ["93.184.216.34"]}),
+        upstreams={},
+        clock=clock,
+        ids=SeededIds(),
+    )
+    await proxy.bindings.register(EgressBinding("sbx", "127.0.0.2", "127.0.0.1", runner_egress_policy(listed, routes)))
+    request = ProxyRequest("GET", url, (("X-Key", PLACEHOLDER),))
+    return (await proxy.authorize(request, local="127.0.0.2", peer="127.0.0.1")).url
+
+
+@pytest.mark.parametrize(
+    ("entry", "url", "reason"),
+    [
+        ("api.example.test:8443", "http://api.example.test:8443/v1", EgressRefusalReason.SCHEME_NOT_ALLOWED),
+        ("api.example.test:80", "http://api.example.test/v1", EgressRefusalReason.SCHEME_NOT_ALLOWED),
+        ("api.example.test", "http://api.example.test:443/v1", EgressRefusalReason.SCHEME_NOT_ALLOWED),
+        ("api.example.test", "http://api.example.test/v1", EgressRefusalReason.DESTINATION_NOT_ALLOWED),
+    ],
+)
+async def test_a_secret_never_leaves_in_the_clear_for_an_https_host(entry: str, url: str, reason: EgressRefusalReason) -> None:
+    with pytest.raises(EgressRefused) as refused:
+        _ = await _forwarded_url(entry, url)
+    assert refused.value.reason is reason
+
+
+async def test_a_host_listed_as_http_is_reached_over_plain_http() -> None:
+    url = await _forwarded_url("http://api.example.test:8080", "http://api.example.test:8080/v1")
+    assert url == "http://93.184.216.34:8080/v1"
+
+
+def test_only_a_port_other_than_443_carries_the_https_mark() -> None:
+    entries = ("a.example", "b.example:8443", "http://c.example")
+    policy = runner_egress_policy(spec(egress=tuple(parse_egress_host(entry) for entry in entries)))
+    assert [(d.ports, d.https) for d in policy.destinations] == [((443,), False), ((8443,), True), ((80,), False)]
 
 
 def test_no_hosts_is_deny_and_hosts_are_exactly_the_allowlist() -> None:
@@ -127,3 +213,5 @@ def test_the_spec_digest_changes_with_what_runs() -> None:
     assert base.digest() == spec().digest()
     for changed in (spec(args=("x",)), spec(image="other"), spec(egress=(RunnerEgressHost("a.example"),))):
         assert changed.digest() != base.digest()
+    https, plain = (spec(egress=(parse_egress_host(entry),)) for entry in ("a.example:8080", "http://a.example:8080"))
+    assert https.digest() != plain.digest()

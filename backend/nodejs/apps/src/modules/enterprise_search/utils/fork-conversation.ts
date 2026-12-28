@@ -15,6 +15,7 @@ import {
   parseSourcesGiven,
   sourcesOfCopy,
   recordsBehindText,
+  withoutOlderText,
 } from '../../agent-harness/domain/sources-given';
 import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
@@ -60,6 +61,7 @@ import {
   type ToldAction,
 } from '../../agent-harness/domain/started-actions';
 import {
+  gaveNothing,
   messageActor,
   newReadable,
   othersFiltersFor,
@@ -889,7 +891,7 @@ export async function copySessionUpToMessage(
     readCopied: new Set<string>(),
   };
   const told = new Map<string, ToldAction | undefined>();
-  const threads = new ThreadsLeftOut();
+  const threads = new RowsLeftOut();
   const append = async (kept: object[]): Promise<void> => {
     const rows = threads.toldBy(kept);
     if (rows.length === 0) return;
@@ -1301,13 +1303,16 @@ class QuestionsWithAnswers {
 /**
  * A row that came with what its thread says and is left out of a copy: the next row that is copied tells it in its
  * place, since a later answer may repeat it. Where the copy loses the words themselves, every answer copied after them
- * says that not all it was given is known.
+ * says that not all it was given is known. So does every answer copied after one left out whose text it was given
+ * (`withoutOlderText`). A stub in a row's place leaves nothing out: a Compare branch is read by its owner alone.
  */
-class ThreadsLeftOut {
+class RowsLeftOut {
   private readonly seqOf = new Map<string, number>();
   private open: number[] = [];
   /** The rows that hold the words, as stored, until one is copied with them. */
   private readonly words = new Set<number>();
+  /** The answers no copy was made of so far, in order; one that gave a later run nothing is not among them. */
+  private readonly answers = new Set<number>();
 
   /** The source's rows, in order, before any of them is copied. */
   read(rows: readonly MessageDto[]): void {
@@ -1315,6 +1320,7 @@ class ThreadsLeftOut {
       this.seqOf.set(row._id, row.seq);
       if (cameWithThreadText(row)) this.open.push(row.seq);
       if (holdsThreadText(row)) this.words.add(row.seq);
+      if (isAnswerRow(row) && !gaveNothing(row)) this.answers.add(row.seq);
     }
   }
 
@@ -1332,14 +1338,21 @@ class ThreadsLeftOut {
       this.open = this.open.filter((at) => at > seq);
       if (holdsThreadText(row)) this.words.delete(seq);
       const told = reached ? { ...row, carriedThread: true as const } : row;
-      const { messageType } = row as { messageType?: unknown };
-      return (messageType === 'bot_response' || messageType === 'error') &&
-        [...this.words].some((at) => at <= seq)
-        ? givenUnnamedWords(told)
-        : told;
+      this.answers.delete(seq);
+      if (!isAnswerRow(row)) return told;
+      const [firstLeft = Infinity] = this.answers;
+      const answer = firstLeft < seq ? withoutOlderText(told) : told;
+      return [...this.words].some((at) => at <= seq)
+        ? givenUnnamedWords(answer)
+        : answer;
     });
   }
 }
+
+const isAnswerRow = (row: object): boolean => {
+  const { messageType } = row as { messageType?: unknown };
+  return messageType === 'bot_response' || messageType === 'error';
+};
 
 /** A question that opens a turn: not the app's answer to a card, which carries one on. */
 const opensTurn = (row: ReaderRow): boolean =>
@@ -1609,7 +1622,7 @@ export async function createCompareBranch(
       compareCopyOf(ownerId, userId),
       thread,
     );
-    const threads = new ThreadsLeftOut();
+    const threads = new RowsLeftOut();
     threads.read(thread.map(({ dto }) => dto));
     const copied = threads.toldBy(
       rows,

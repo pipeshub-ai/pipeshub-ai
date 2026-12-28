@@ -75,7 +75,8 @@ mongo_eval() { # service-container mongosh with root credentials
 }
 
 # ── the real installer functions, run in isolation ───────────────────────────
-extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
+# A function on one line ends there, also with a comment after its brace: reading on would take in the ones below it.
+extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1; s=NR} g{print} g&&(/^\}/||(NR==s&&/\} *(#.*)?$/)){exit}' "$2"; }
 definitions="$(grep '^MONGO_CONVERT_WAIT_SECS=' "$installer")"$'\n'
 eval "$definitions"
 for fn in external_store_override project_has_mongodb \

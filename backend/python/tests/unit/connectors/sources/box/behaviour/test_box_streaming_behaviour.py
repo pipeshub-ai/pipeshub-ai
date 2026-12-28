@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from box_behaviour_fakes import (
@@ -17,6 +18,10 @@ from box_behaviour_fakes import (
     ready_connector,
 )
 from fastapi import HTTPException
+
+from app.connectors.sources.box.connector import BULK_CAP_RETRY_AFTER, OTHER_READERS
+from app.connectors.sources.box.events import NO_DRIVE
+from app.sources.client.box.box import BoxResponse
 
 if TYPE_CHECKING:
     from app.connectors.sources.box.connector import BoxConnector
@@ -197,16 +202,285 @@ class TestBoxTenAnswers:
         assert (error.status_code, error.headers["Retry-After"]) == (429, "100")
         assert sdk_sleeps[before:] == [] and len(box_api.calls("GET", "/2.0/files/file-1/content")) == 1
 
-    async def test_a_deactivated_owner_s_file_costs_one_call(self, box_api, db, checkpoints) -> None:
+    async def test_a_deactivated_owner_s_file_is_asked_for_once(self, box_api, db, checkpoints) -> None:
         connector = await synced(box_api, db, checkpoints)
         box_api.deactivate(ALICE)
         before = len(box_api.requests)
 
         error = await open_error(connector, db)
 
-        assert [(r.path, r.as_user) for r in box_api.requests[before:]] == [("/2.0/files/file-1/content", ALICE)]
-        # The connection is fine; only the owner cannot be acted as. The user is still told to reconnect (409).
+        # One more tells her trouble from the app's own.
+        assert [(r.path, r.as_user) for r in box_api.requests[before:]] == [("/2.0/files/file-1/content", ALICE), ("/2.0/users/me", None)]
+        # The connection is fine and the file is there; only its owner cannot be acted as, and nobody else has it.
         assert error.status_code == 409
+        assert "switched off" in error.detail and "Reconnect" not in error.detail and "no longer exists" not in error.detail
+
+
+CANNOT_BE_ASKED = ["switched off before the first sync", "switched off later", "a partner", "whom Box refuses for now"]
+WAYS = ["the folder is his", "the folder is a group's", "the file is his"]
+CONTENT = "/2.0/files/f-2/content"
+
+
+async def shared(
+    api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, owner: str = CANNOT_BE_ASKED[0], way: str = WAYS[0],
+) -> BoxConnector:
+    """alice's folder holds f-2, which bob can open, and she cannot be asked. Box keeps what she shared open to others. eve has nothing of hers."""
+    api.resolves_groups = True
+    api.add_user(ALICE, ALICE_EMAIL, "Alice")
+    for name in ("bob", "eve"):
+        api.add_user(f"u-{name}", f"{name}@acme.test", name.title())
+        db.active_emails.add(f"{name}@acme.test")
+    api.add_group("g-1", "Team", ("u-bob",) if way == WAYS[1] else ())
+    api.add_folder("d-1", "Shared", ALICE)
+    api.add_file("f-2", "plan.txt", ALICE, parent="d-1")
+    api.collaborate("f-2" if way == WAYS[2] else "d-1", *(("g-1",) if way == WAYS[1] else ("u-bob",)), kind="group" if way == WAYS[1] else "user")
+    if owner == "a partner":
+        api.external_users.add(ALICE)
+        api.refuse_as_user.add(ALICE)
+    elif owner == CANNOT_BE_ASKED[0]:
+        api.set_status(ALICE, "inactive", keep_available=True)
+    connector = await ready_connector(db, checkpoints)
+    await connector.run_sync()
+    if owner == "switched off later":
+        api.set_status(ALICE, "inactive", keep_available=True)
+        await connector.run_sync()
+    elif owner == "whom Box refuses for now":
+        api.refuse_content("terms_of_service_required", 400, as_user=ALICE)
+    assert "f-2" in db.readable("bob@acme.test") and "f-2" not in db.readable("eve@acme.test")
+    return connector
+
+
+def fetched_as(api: FakeBoxApi, since: int = 0) -> list[str | None]:
+    return [r.as_user for r in api.requests[since:] if r.path == CONTENT]
+
+
+class TestAFileWhoseOwnerCannotBeAsked:
+    """It is fetched as somebody who may open it: for a preview, a download and for indexing alike."""
+
+    @pytest.mark.parametrize("way", WAYS)
+    @pytest.mark.parametrize("owner", CANNOT_BE_ASKED)
+    async def test_it_is_fetched_as_a_colleague_who_has_it(self, box_api, db, checkpoints, owner, way) -> None:
+        connector = await shared(box_api, db, checkpoints, owner, way)
+        since = len(box_api.requests)
+
+        url = await connector.get_signed_url(db.records["f-2"])
+
+        assert url == "https://dl.boxcloud.test/d/f-2"
+        # The first question is as ever: the owner, or without one the app's own account.
+        assert [(r.path, r.as_user) for r in box_api.requests[since:]] == [(CONTENT, db.records["f-2"].external_record_group_id), (CONTENT, "u-bob")]
+
+    async def test_a_process_that_has_made_no_sync_asks_box_who_is_in_the_group(self, box_api, db, checkpoints) -> None:
+        await shared(box_api, db, checkpoints, way="the folder is a group's")
+        connector = await ready_connector(db, checkpoints)
+        since = len(box_api.requests)
+
+        assert await connector.get_signed_url(db.records["f-2"])
+
+        # Beside it only a token, and the app's own id, once a process.
+        asked = [r.path for r in box_api.requests[since:] if r.path.startswith("/2.0/") and r.path != "/2.0/users/me"]
+        assert asked == [CONTENT, "/2.0/groups/g-1/memberships", CONTENT] and fetched_as(box_api, since) == [None, "u-bob"]
+
+    @pytest.mark.parametrize(("answer", "status"), [(503, 502), (403, 403), (404, 403)], ids=["an outage", "a right the app lacks", "it is gone"])
+    async def test_a_process_that_cannot_learn_who_is_in_the_group(self, box_api, db, checkpoints, answer, status) -> None:
+        """After an outage the file is asked for again later (502). Otherwise the group has nobody to offer."""
+        await shared(box_api, db, checkpoints, way="the folder is a group's")
+        connector = await ready_connector(db, checkpoints)
+        box_api.fail("GET", "/2.0/groups/g-1/memberships", answer, times=100)
+
+        with pytest.raises(HTTPException) as err:
+            await connector.get_signed_url(db.records["f-2"])
+
+        assert err.value.status_code == status and ("switched off" in err.value.detail) == (status == 403)
+
+    async def test_at_the_monthly_cap_the_group_is_read_later(self, box_api, db, checkpoints) -> None:
+        await shared(box_api, db, checkpoints, way="the folder is a group's")
+        connector = await ready_connector(db, checkpoints)
+        held = BoxResponse(success=False, error="the cap is reached", code="budget_exhausted")
+        connector.data_source.groups_get_group_memberships = AsyncMock(return_value=held)
+
+        with pytest.raises(HTTPException) as err:
+            await connector.get_signed_url(db.records["f-2"])
+
+        assert (err.value.status_code, err.value.headers["Retry-After"]) == (429, str(BULK_CAP_RETRY_AFTER))
+
+    async def test_a_store_that_cannot_say_who_has_it_settles_nothing(self, box_api, db, checkpoints, monkeypatch) -> None:
+        """Taken as nobody, the file would be given up."""
+        connector = await shared(box_api, db, checkpoints)
+
+        async def unreadable(*_: object, raise_on_error: bool = False) -> list[object]:
+            if raise_on_error:
+                raise RuntimeError("database unavailable")
+            return []
+
+        monkeypatch.setattr(db, "get_users_with_permission_to_node", unreadable)
+
+        with pytest.raises(HTTPException) as err:
+            await connector.get_signed_url(db.records["f-2"])
+
+        assert err.value.status_code == 500
+
+    async def test_who_may_only_preview_it_is_passed_over(self, box_api, db, checkpoints) -> None:
+        connector = await shared(box_api, db, checkpoints)
+        box_api.add_user("u-cat", "cat@acme.test", "Cat")
+        db.active_emails.add("cat@acme.test")
+        box_api.collaborate("d-1", "u-cat")
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+        first = (await db.get_users_with_permission_to_node(db.records["f-2"].id, "records"))[0].source_user_id
+        box_api.fail("GET", CONTENT, 403, times=100, as_user=first, code="access_denied_insufficient_permissions")
+
+        assert await connector.get_signed_url(db.records["f-2"])
+
+        assert fetched_as(box_api)[-2:] == [first, ({"u-bob", "u-cat"} - {first}).pop()]
+
+    async def test_a_moment_s_refusal_of_the_owner_settles_nothing(self, box_api, db, checkpoints) -> None:
+        """So reads a new token that Box drops, too. Indexing tries a 409 again, a 403 never. bob may only preview the file."""
+        connector = await shared(box_api, db, checkpoints, "whom Box refuses for now")
+        box_api.allow_content()
+        box_api.fail("GET", CONTENT, 401, as_user=ALICE)
+        box_api.fail("GET", CONTENT, 403, times=100, as_user="u-bob", code="access_denied_insufficient_permissions")
+
+        with pytest.raises(HTTPException) as err:
+            await connector.get_signed_url(db.records["f-2"])
+
+        assert err.value.status_code == 409 and await connector.get_signed_url(db.records["f-2"])
+
+    async def test_a_reader_stored_without_a_box_id_is_passed_over(self, box_api, db, checkpoints) -> None:
+        connector = await shared(box_api, db, checkpoints)
+        box_api.add_user("u-cat", "cat@acme.test", "Cat")
+        db.active_emails.add("cat@acme.test")
+        box_api.collaborate("d-1", "u-cat")
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+        first, second = await db.get_users_with_permission_to_node(db.records["f-2"].id, "records")
+        first.source_user_id = ""
+        since = len(box_api.requests)
+
+        assert await connector.get_signed_url(db.records["f-2"])
+
+        assert fetched_as(box_api, since) == [None, second.source_user_id]
+
+    @pytest.mark.parametrize("way", WAYS)
+    async def test_nobody_is_asked_whom_the_graph_does_not_give_it_to(self, box_api, db, checkpoints, way) -> None:
+        """bob has lost it in Box, and PipesHub has not heard of it yet. eve could never open it, and is not tried."""
+        connector = await shared(box_api, db, checkpoints, way=way)
+        box_api.collaborations["d-1"], box_api.collaborations["f-2"] = [], []
+        since = len(box_api.requests)
+
+        with pytest.raises(HTTPException) as err:
+            await connector.get_signed_url(db.records["f-2"])
+
+        assert [(r.path, r.as_user) for r in box_api.requests[since:]] == [(CONTENT, None), (CONTENT, "u-bob")]
+        assert err.value.status_code == 403 and "switched off" in err.value.detail and "no longer exists" not in err.value.detail
+
+    @pytest.mark.parametrize("named", [True, False], ids=["bob has it as well", "the graph names nobody"])
+    @pytest.mark.parametrize("whose", ["the folder is the app's own", "the app is a guest in it"])
+    async def test_what_the_app_s_own_account_can_open_is_fetched_as_it(self, box_api, db, checkpoints, whose, named) -> None:
+        """As until now, whoever else has the file. Box leaves that account out of its user list, so nothing is stored in a drive of its."""
+        app = box_api.service_account
+        for user, email in ((app, "app@box.test"), (ALICE, ALICE_EMAIL), ("u-bob", "bob@acme.test")):
+            box_api.add_user(user, email, user)
+        db.active_emails.add("bob@acme.test")
+        box_api.external_users |= {app, ALICE}
+        box_api.refuse_as_user.add(ALICE)
+        box_api.add_folder("d-1", "Shared", app if whose == "the folder is the app's own" else ALICE)
+        box_api.add_file("f-2", "plan.txt", app if whose == "the folder is the app's own" else ALICE, parent="d-1")
+        for guest in (app, "u-bob") if whose == "the app is a guest in it" else ("u-bob",):
+            box_api.collaborate("d-1", guest)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        if not named:
+            for permissions in db.permissions.values():
+                permissions.clear()
+        assert not db.records["f-2"].external_record_group_id
+        box_api.fail("GET", CONTENT, 403, times=100, as_user="u-bob", code="access_denied_insufficient_permissions")
+        since = len(box_api.requests)
+
+        assert await connector.get_signed_url(db.records["f-2"])
+
+        assert [(r.path, r.as_user) for r in box_api.requests[since:]] == [(CONTENT, None)]
+
+    async def test_a_file_the_app_s_own_account_does_not_see_is_not_called_gone(self, box_api, db, checkpoints) -> None:
+        connector = await shared(box_api, db, checkpoints)
+        for permissions in db.permissions.values():
+            permissions.clear()
+
+        with pytest.raises(HTTPException) as err:
+            await connector.get_signed_url(db.records["f-2"])
+
+        assert fetched_as(box_api) == [None]
+        assert err.value.status_code == 403 and "switched off" in err.value.detail and "no longer exists" not in err.value.detail
+
+    @pytest.mark.parametrize(("status", "says"), [(404, "no longer exists"), (403, "denied")])
+    async def test_what_its_owner_says_counts(self, box_api, db, checkpoints, status, says) -> None:
+        """alice can be asked, so nobody else is, whatever she is told."""
+        connector = await shared(box_api, db, checkpoints, "whom Box refuses for now")
+        box_api.allow_content()
+        box_api.fail("GET", CONTENT, status, times=100, as_user=ALICE)
+        since = len(box_api.requests)
+
+        with pytest.raises(HTTPException) as err:
+            await connector.get_signed_url(db.records["f-2"])
+
+        assert err.value.status_code == status and says in err.value.detail and fetched_as(box_api, since) == [ALICE]
+
+    @pytest.mark.parametrize(("answer", "code", "status"), [(503, "", 502), (403, "insufficient_scope", 403), (429, "rate_limit_exceeded", 429), (429, "", 429)], ids=["an outage", "a right the app lacks", "a limit", "a limit without a code"])
+    async def test_what_is_wrong_for_everybody_is_no_reason_to_ask_the_next(self, box_api, db, checkpoints, answer, code, status) -> None:
+        connector = await shared(box_api, db, checkpoints, "whom Box refuses for now")
+        box_api.fail("GET", CONTENT, answer, times=100, as_user="u-bob", **({"code": code} if code else {}))
+        since = len(box_api.requests)
+
+        with pytest.raises(HTTPException) as err:
+            await connector.get_signed_url(db.records["f-2"])
+
+        assert err.value.status_code == status and "switched off" not in err.value.detail
+        assert set(fetched_as(box_api, since)) == {ALICE, "u-bob"}
+
+    @pytest.mark.parametrize("way", WAYS[:2])
+    async def test_a_few_are_asked_once_each_and_not_everybody(self, box_api, db, checkpoints, way) -> None:
+        """Twenty more have the folder, by shares of their own or as members of the group. There bob has it by both."""
+        connector = await shared(box_api, db, checkpoints, way=way)
+        for user in [f"u-{n:02}" for n in range(20)]:
+            box_api.add_user(user, f"{user}@acme.test", user)
+            db.active_emails.add(f"{user}@acme.test")
+            if way == WAYS[1]:
+                box_api.memberships["g-1"].append(user)
+            else:
+                box_api.collaborate("d-1", user)
+        if way == WAYS[1]:
+            box_api.collaborate("d-1", "u-bob")
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+        box_api.fail("GET", CONTENT, 403, times=1000)
+        since = len(box_api.requests)
+
+        with pytest.raises(HTTPException):
+            await connector.get_signed_url(db.records["f-2"])
+
+        first, *others = fetched_as(box_api, since)
+        assert first is None and len(others) == OTHER_READERS == len(set(others) - {None})
+
+    @pytest.mark.parametrize("drive", [NO_DRIVE, ""], ids=["none for a moment", "not named"])
+    async def test_a_drive_that_stands_for_none_is_nobody_s(self, box_api, db, checkpoints, drive) -> None:
+        """So a file is stored while it is taken out of a drive, or after a move that names no owner: with the grants on itself."""
+        connector = await shared(box_api, db, checkpoints, way="the file is his")
+        db.records["f-2"].external_record_group_id = drive
+        since = len(box_api.requests)
+
+        assert await connector.get_signed_url(db.records["f-2"])
+        await connector.reindex_records([db.records["f-2"]])
+
+        assert [(r.path, r.as_user) for r in box_api.requests[since:]] == [(CONTENT, None), (CONTENT, "u-bob")]
+        assert [r.external_record_id for r in db.reindexed] == ["f-2"]
+
+    @pytest.mark.parametrize("owner", CANNOT_BE_ASKED)
+    async def test_it_can_be_indexed_again(self, box_api, db, checkpoints, owner) -> None:
+        """An admin asks for it once more, after a failure, say. What is stored is published; the fetch finds whom to ask."""
+        connector = await shared(box_api, db, checkpoints, owner)
+
+        await connector.reindex_records([db.records["f-2"]])
+
+        assert [r.external_record_id for r in db.reindexed] == ["f-2"]
 
 
 class TestReindex:

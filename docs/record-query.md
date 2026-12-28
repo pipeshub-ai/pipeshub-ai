@@ -274,7 +274,10 @@ a count of records the user cannot see. With emails hidden a member's email
 is no match key either (`find_users(match_email=False)`, and the `people`
 argument's name rules): `me` still resolves, and an email typed for a
 non-member is still looked up (the reply names them only through readable
-records and prints no address).
+records and prints no address). `find_members` lists members from the member
+list and writes its own lines (`ops/members.py`) under the same switch: with
+emails hidden it matches and prints names only
+(`get_organization_users(match_email=False)`).
 
 **A link to a record the user cannot read is a link to none.** The engine runs the
 access check on every `linked_to` id before pushdown and keeps only the readable

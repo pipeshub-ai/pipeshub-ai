@@ -27,7 +27,10 @@ SKIPPED = {
 # `admin_logs` and `admin_logs_streaming`) has ITEM_MODIFY as "Item is modified" and FILE_VERSION_RESTORE as "A previous
 # version of a file is restored"; it ties no type to one of the two:
 # https://developer.box.com/guides/events/enterprise-events/for-enterprise/ (read 2026-11-29).
-NOT_RECORDED = frozenset({"COLLABORATION_EXPIRATION", "NEW_USER", "DELETE_USER", "ITEM_MODIFY", "FILE_VERSION_RESTORE"})
+NOT_RECORDED = frozenset({
+    "COLLABORATION_EXPIRATION", "UPDATE_COLLABORATION_EXPIRATION", "NEW_USER", "DELETE_USER", "ITEM_MODIFY",
+    "FILE_VERSION_RESTORE",
+})
 # Reads and other activity that change nothing the sync keeps.
 NEVER_ACTED_ON = frozenset({
     "DOWNLOAD", "PREVIEW", "ITEM_OPEN", "ITEM_SYNC", "ITEM_UNSYNC", "LOGIN", "FAILED_LOGIN", "ADMIN_LOGIN",
@@ -57,5 +60,5 @@ def test_no_read_is_acted_on() -> None:
 def test_each_type_acted_on_is_in_exactly_one_group() -> None:
     groups = (box._COLLABORATION_EVENTS, box._DIRECTORY_EVENTS, box._ITEM_EVENTS)
 
-    assert sum(len(group) for group in groups) == len(box.BOX_EVENTS_ACTED_ON) == 25
+    assert sum(len(group) for group in groups) == len(box.BOX_EVENTS_ACTED_ON) == 26
     assert frozenset().union(*groups) == box.BOX_EVENTS_ACTED_ON

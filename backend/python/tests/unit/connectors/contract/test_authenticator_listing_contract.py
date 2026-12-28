@@ -747,7 +747,7 @@ class Salesforce(Source):
         conn.authenticator_email = AsyncMock(return_value=CREATOR)
         checkpoint = {"lastSyncTimestamp": 1700000000000 if self.incremental else None}
         conn.user_sync_point = MagicMock(read_sync_point=AsyncMock(return_value=checkpoint))
-        conn.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}))
+        conn.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
         return conn
 
     async def query(self, *, q: str, **_: object) -> SalesforceResponse:

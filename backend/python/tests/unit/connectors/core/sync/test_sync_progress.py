@@ -29,7 +29,7 @@ from app.connectors.core.sync.progress_view import (
     _live_run,
     build_progress_view,
 )
-from app.connectors.core.sync.sync_errors import classify_sync_error
+from app.connectors.core.sync.sync_errors import SyncErrorCode, classify_sync_error
 from app.connectors.core.sync.sync_progress import (
     SYNC_RUNS_KEPT,
     ChangeKind,
@@ -223,6 +223,12 @@ def test_a_refused_confluence_site_is_named_by_what_it_answered(status: int, cod
 @pytest.mark.parametrize("message", [SIGN_IN_AGAIN, NOT_SIGNED_IN, RECONNECT_MESSAGE])
 def test_a_connector_that_must_be_reconnected_says_so(message: str) -> None:
     assert classify_sync_error(ReconnectRequiredError(message))["code"] == "auth"
+
+
+def test_a_code_the_error_states_itself_is_taken() -> None:
+    """The connector that raised it knows more than its name says ("incomplete", here)."""
+    error = type("DriveSyncIncomplete", (Exception,), {"sync_error_code": SyncErrorCode.PERMISSION})("turn on the scope")
+    assert classify_sync_error(error) == {"code": "permission", "detail": "turn on the scope"}
 
 
 def test_a_wrapped_error_is_classified_by_its_cause() -> None:

@@ -1525,6 +1525,8 @@ _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[s
     # No index holds these two statuses with the connector: the connector's records are read in id order and the status is checked on them.
     ("Record", ("connectorId", "parsingStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
     ("Record", ("connectorId", "extractionStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+    # Nor the record type: a connector's records of one type, walked once.
+    ("Record", ("connectorId", "recordType")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
     # The code symbols of one repository, which a code edge build walks. This index holds every filter; it is listed here because the read must
     # answer. Left alone the planner took, by its statistics of the day, the unique index on id: each page then read every symbol of the store
     # from the cursor on.
@@ -34043,6 +34045,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         *,
         include_service_accounts: bool = False,
         raise_on_error: bool = False,
+        match_email: bool = True,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -34055,8 +34058,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
             # Build search filter (case-insensitive)
             search_where = ""
-            if search:
+            if search and match_email:
                 search_where = "AND (toLower(u.fullName) CONTAINS toLower($search) OR toLower(u.email) CONTAINS toLower($search))"
+            elif search:
+                search_where = "AND (toLower(u.fullName) CONTAINS toLower($search) AND NOT u.fullName CONTAINS '@')"
 
             # The row carries `userId`, which is the id an agent stores when
             # it is bound to a service account, so this listing decides who
