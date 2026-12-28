@@ -200,6 +200,11 @@ async def test_who_cannot_open_it_any_more_loses_it_though_no_feed_reports_it(
         world.files["f"].perms[:] = [p for p in world.files["f"].perms if p.get("emailAddress") != CAROL]
 
         outside, met, real = contextvars.copy_context(), [], GoogleDriveTeamConnector._file_state_for
+        readers = drive_module.get_impersonation_candidates
+
+        async def alice_first(*args: object) -> list:
+            """A re-index reads the file as the first person the store names, and only PostgreSQL names them in an order."""
+            return sorted(await readers(*args), key=lambda user: user.email != ALICE)
 
         async def state(self: GoogleDriveTeamConnector, record: object, user: object, sources: dict) -> str:
             found = await real(self, record, user, sources)
@@ -217,6 +222,7 @@ async def test_who_cannot_open_it_any_more_loses_it_though_no_feed_reports_it(
         record = await _stored(sim)
         with monkeypatch.context() as patched:
             patched.setattr(GoogleDriveTeamConnector, "_file_state_for", state)
+            patched.setattr(drive_module, "get_impersonation_candidates", alice_first)
             async with unless_synced_since(sim.provider, sim.connector_id) as stamp:
                 with contextlib.suppress(ReindexSuperseded):
                     await sim.connector.reindex_records([record])
