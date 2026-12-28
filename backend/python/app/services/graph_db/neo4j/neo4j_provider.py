@@ -25569,11 +25569,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         n = len(value)
         return n if n <= 1 else 10 ** math.ceil(math.log10(n))
 
+    @classmethod
+    def _kh_plan_key(cls, key: str, parameters: dict[str, Any]) -> str:
+        """``key`` with the size class of each parameter: a string of another length is another cached plan."""
+        sizes = sorted((k, c) for k, v in parameters.items() if (c := cls._kh_size_class(v)) is not None)
+        return f"{key}|{sizes}" if sizes else key
+
     def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> list[Any]:
-        # One entry per size class as well: a search string of another length is another cached plan, kept fresh on its own.
-        sizes = sorted((k, c) for k, v in parameters.items() if (c := self._kh_size_class(v)) is not None)
-        if sizes:
-            key = f"{key}|{sizes}"
+        key = self._kh_plan_key(key, parameters)  # each cached plan is kept fresh on its own
         seen, now = self._kh_statements(), time.monotonic()
         entry = seen.get(key)
         if entry is not None:
@@ -25659,9 +25662,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
         self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
         if timeout is not None:
-            limited = self._kh_limited()
-            entry = limited.pop(key, None)
-            limited[key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
+            limited, plan_key = self._kh_limited(), self._kh_plan_key(key, parameters)
+            entry = limited.pop(plan_key, None)
+            limited[plan_key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
             if len(limited) > self._KH_BEHIND_STATEMENTS:
                 del limited[next(iter(limited))]
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
@@ -25732,11 +25735,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     # The client's own ends for the two calls: the driver may wait on a dead connection far past the server's limit.
     _KH_BEHIND_PLAN_S = 120.0
     _KH_BEHIND_RUN_S = 30.0
-    # The limited statements a process remembers: an access check has three.
+    # The plans of limited statements a process remembers, the last used: an access check has three statements, each with
+    # one plan per size class of the ids it is asked with.
     _KH_BEHIND_STATEMENTS = 8
 
     def _kh_limited(self) -> dict[str, list[Any]]:
-        """The statements run under a caller's own limit: ``key -> [text, invented parameters, last planned behind, its task]``."""
+        """The statements run under a caller's own limit: ``_kh_plan_key -> [text, invented parameters, last planned behind, its task]``."""
         return vars(self).setdefault("_kh_limited_statements", {})
 
     def _kh_plan_behind_refusal(self) -> None:
@@ -25750,15 +25754,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
     async def _kh_plan_behind(self, query: str, parameters: dict[str, Any]) -> None:
         """Plan ``query`` and run it once, so that the checks that follow find a plan that is ready. Both calls take
-        invented values (``_kh_nobodys_parameters``), never a caller's: the run finds nothing."""
+        invented values (``_kh_nobodys_parameters``), never a caller's: the run finds nothing. Nobody waits for them, so a
+        lost connection fails them and never replaces the driver that other requests are using."""
         step = "explain"
         try:
             await asyncio.wait_for(self.client.execute_query(
-                self._kh_explain(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_PLAN_S),
+                self._kh_explain(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_PLAN_S,
+                may_rebuild=False),
                 self._KH_BEHIND_PLAN_S)
             step = "run"
             await asyncio.wait_for(self.client.execute_query(
-                self._kh_text(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_RUN_S),
+                self._kh_text(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_RUN_S,
+                may_rebuild=False),
                 self._KH_BEHIND_RUN_S)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.WARNING,

@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -20,13 +20,18 @@ STATEMENTS = [f"MATCH (u:User {{id: $user_key}}) RETURN u.id AS s{n}" for n in r
 LIMIT = 0.05
 
 
+def plan(statement: str, user: str) -> tuple[str, int]:
+    """2 to 10 characters are one size class, 11 to 100 the next."""
+    return statement, len(str(len(user) - 1))
+
+
 class Store:
     """A store with a plan cache: a run of a statement it has no plan for takes longer than a check's limit and keeps none;
-    ``EXPLAIN`` under a long limit keeps the plan. While ``dead`` is set, those long-limit calls are never answered; while
+    ``EXPLAIN`` under a long limit keeps the plan. A plan is one of a text and the size class of the id it is asked with. While ``dead`` is set, those long-limit calls are never answered; while
     ``dead_run`` is, the long-limit runs are not."""
 
     def __init__(self) -> None:
-        self.cached: set[str] = set()
+        self.cached: set[tuple[str, int]] = set()
         self.calls: list[tuple[str, dict[str, Any], float]] = []
         self.dead = False
         self.dead_run = False
@@ -36,7 +41,7 @@ class Store:
             return [{"started": 1}]
         limit = kw["timeout"]
         self.calls.append((query, parameters, limit))
-        statement = next(s for s in STATEMENTS if s in query)
+        statement = plan(next(s for s in STATEMENTS if s in query), parameters["user_key"])
         if "EXPLAIN" in query:
             if self.dead and limit > 1:
                 await asyncio.Event().wait()
@@ -80,9 +85,9 @@ async def planning_ended(p: Neo4jProvider) -> None:
     await settle(asyncio.gather(*(entry[3] for entry in p._kh_limited().values() if entry[3] is not None)))
 
 
-async def answered_within(p: Neo4jProvider, tries: int) -> bool:
+async def answered_within(p: Neo4jProvider, tries: int, user: str = "alice") -> bool:
     for _ in range(tries):
-        if await settle(check(p, "alice")):
+        if await settle(check(p, user)):
             return True
         await asyncio.sleep(0.01)
     return False
@@ -100,6 +105,32 @@ async def test_checks_come_back_after_the_store_dropped_its_plans() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ids_of_another_length_come_back_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store plans a statement again for ids of another size class: each of those plans is made behind a refusal."""
+    monkeypatch.setattr(Neo4jProvider, "_KH_BEHIND_EVERY_S", 0.0)
+    store = Store()
+    p = provider(store)
+    short, long = "alice", "an-id-of-thirty-six-characters-in-all"
+    assert await answered_within(p, 3, short) and await answered_within(p, 5, long)
+    store.cached.clear()
+
+    assert not await settle(check(p, long))
+    await planning_ended(p)
+
+    assert store.cached == {plan(s, user) for s in STATEMENTS for user in (short, long)}
+    assert await settle(check(p, long)) and await settle(check(p, short))
+
+
+@pytest.mark.asyncio
+async def test_a_planning_nobody_waits_for_never_replaces_the_driver() -> None:
+    """Replacing it ends every other statement and transaction on it."""
+    store = MagicMock()
+    store.execute_query = AsyncMock(return_value=[])
+    await provider(store)._kh_plan_behind(STATEMENTS[0], {"user_key": "-----"})
+    assert [call.kwargs["may_rebuild"] for call in store.execute_query.await_args_list] == [False, False]
+
+
+@pytest.mark.asyncio
 async def test_a_planning_that_never_answers_holds_no_check_back() -> None:
     store = Store()
     p = provider(store)
@@ -110,8 +141,8 @@ async def test_a_planning_that_never_answers_holds_no_check_back() -> None:
     assert await planning_is_out(store), "no planning is out: the case proves nothing"
 
     # The connections are fine again and the store has its plans: the hung planning is still out, and nobody waits for it.
-    store.cached.update(STATEMENTS)
-    assert all(await settle(asyncio.gather(*(check(p, f"user-{n}") for n in range(20)))))
+    store.cached.update(plan(s, "user-1") for s in STATEMENTS)
+    assert all(await settle(asyncio.gather(*(check(p, f"user-{n % 10}") for n in range(20)))))
 
 
 @pytest.mark.asyncio
@@ -155,7 +186,7 @@ async def test_many_refusals_at_once_plan_each_statement_once() -> None:
     assert await answered_within(p, 3)
     store.cached.clear()
 
-    await settle(asyncio.gather(*(check(p, f"user-{n}") for n in range(20))))
+    await settle(asyncio.gather(*(check(p, f"user-{n % 10}") for n in range(20))))
     await planning_ended(p)
 
     assert sorted(query for query, _, _ in planned_behind(store)) == sorted(
