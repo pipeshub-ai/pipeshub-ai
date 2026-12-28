@@ -21,6 +21,22 @@ series divided by a rate of the matching count. The alert rules are in `deployme
 Each push, sweep and backlog writes one log line, `custom_source.write`, `custom_source.sweep` or `custom_source.backlog`, with the
 source id, counts, bytes and time. They hold no names or e-mail addresses.
 
+## Running the commands of this page
+
+The `python -m` commands below run from `/app/python`. `docker exec` starts in `/app`, where they end with `ModuleNotFoundError`.
+In the Docker Compose setup, run them in a one-off container of the same image, with the same environment and network:
+
+```bash
+docker compose run --rm --no-deps -u 1000:1000 -w /app/python pipeshub-ai python -m app.connectors.sources.custom_source.restore mark
+```
+
+The `restore` commands need the graph store and the configuration store running; `--no-deps` starts neither. `busiest` reads
+standard input, so add `-T`:
+
+```bash
+docker compose run --rm -T --no-deps -u 1000:1000 -w /app/python pipeshub-ai python -m app.connectors.sources.custom_source.busiest < connectors.log
+```
+
 ## The ten busiest sources
 
     python -m app.connectors.sources.custom_source.busiest < connectors.log
@@ -102,7 +118,8 @@ record-scoped path, set `SEARCH_CONTAINER_FILTER=on`. **Over when:** no new refu
 
 A restore brings back access that was taken away since the backup. Do these steps in order.
 
-1. Keep every service stopped. Restore the databases.
+1. Keep every service of PipesHub stopped (Docker Compose: `docker compose stop pipeshub-ai`). Restore the databases, and
+   have the graph store and the configuration store running for step 2.
 2. Run `python -m app.connectors.sources.custom_source.restore mark`. It closes every custom source. It also leaves a note in the
    configuration store, because the restored user service may say "never had a custom source" about an organisation that has one in
    the graph.
@@ -110,7 +127,7 @@ A restore brings back access that was taken away since the backup. Do these step
    finish (`<organisation>/<source>`). Such a source may still be open, with the access of the backup. Repair what the
    graph store's log reports and run the same command again. Repeating it is safe: a source that is closed stays closed.
    Nothing alerts you to this; the command's output and exit code are the only signal.
-4. Start the services. The Node API reads the note before it answers anything and takes every "never" back: until a source is noted
+4. Start the services (`docker compose start pipeshub-ai`). The Node API reads the note before it answers anything and takes every "never" back: until a source is noted
    again, every return of a removed or deactivated account asks the graph first, which is one short call to the connectors service.
    Without an answer the account stays off. This holds for a backup from an earlier release too, whether its schema is upgraded before or
    after step 2. If the note cannot be read, the Node API does not start. A note left while it runs is found within the hour; restart
