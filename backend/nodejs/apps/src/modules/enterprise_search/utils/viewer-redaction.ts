@@ -2276,12 +2276,10 @@ const namedByLabelsOf = async <M extends ViewerMessage>(
       try {
         const labels = await held.labels;
         for (const { m, seq } of rows) {
-          const { labelVer } = m as { labelVer?: string };
-          // One that says no version (stored before there were any, or shaped for a frame) goes by the label as it is.
-          if (
-            labelVer === undefined ||
-            labels.find((own) => own.seq === seq)?.labelVer === labelVer
-          ) {
+          // None on both sides is a match: a row from before there were versions, not written again since.
+          const inHand = (m as { labelVer?: string | null }).labelVer;
+          const own = labels.find((label) => label.seq === seq);
+          if (own?.labelVer === (inHand ?? undefined)) {
             out.set(m, { seq, labels });
             continue;
           }

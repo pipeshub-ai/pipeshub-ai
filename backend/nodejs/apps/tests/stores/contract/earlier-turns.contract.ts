@@ -408,15 +408,39 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       sinon.restore();
     });
 
-    // The answer is written again after the page read its words, before the page reads its label.
+    /** The answers in the frame a turn of `user`'s ends with, which carries the whole chat. */
+    const framedTo = async (org: string, user: string, chat: ToldChat, open: string[] = []): Promise<PageRow[]> => {
+      accessCheckBreakers.reset();
+      const ai = new FakeAIBackend();
+      ai.install();
+      ai.replyWith(/\/chat\/records\/access/, access(open));
+      const frame = await inOrg(org, async () =>
+        searchUtils.conversationForViewer(appConfig, viewerOf(user, org), (await searchUtils.attachPopulatedCitations(await repo.findById(chat.chatId), [], [], null, user)) as { messages: PageRow[] }), user);
+      return frame.messages.filter((m) => m.messageType === 'bot_response');
+    };
+
+    it("a turn's frame shows an answer by its label, as the page does", async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+      const chat = await chatOf(org, bob, ann, {}, true);
+      for (const stored of ['with versions', 'before versions']) {
+        if (stored === 'before versions') await fx.withoutVersions(chat.chatId);
+        expect(among(await framedTo(org, ann, chat, [READ])), stored).to.deep.equal(NAMES);
+        expect(among(await framedTo(org, ann, chat)), stored).to.deep.equal([]);
+      }
+    });
+
+    // The answer is written again after its words were read, before its label is.
+    for (const [view, shownBy] of [['a page', shownTo], ["a turn's frame", framedTo]] as const)
+    for (const versions of [true, false])
     for (const [what, before, after, open] of [
       ['a label that names less', { ...lists, label: label(READ) }, { ...lists, label: label(OWN) }, [OWN]],
       ['no label', { ...lists, label: label(READ) }, lists, [OWN]],
       ['a label that names more', { ...lists, label: label(OWN) }, { ...lists, label: label(READ) }, [OWN, READ]],
     ] as const)
-      it(`an answer remade with ${what} while a page reads it is unconfirmed on that page alone, and never for its asker`, async () => {
+      it(`an answer${versions ? '' : ' from before versions'} remade with ${what} while ${view} is read is unconfirmed there alone, and never for its asker`, async () => {
         const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
         const chat = await chatWith(org, bob, ann, {}, turnOf(bob, 'wren', before));
+        if (!versions) await fx.withoutVersions(chat.chatId);
         const [, remade] = turnOf(bob, 'rook', after);
         const read = repo.listLabelledAnswers.bind(repo);
         const remake = () =>
@@ -425,19 +449,20 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             return read(...of);
           });
         remake();
-        const during = await shownTo(org, ann, chat, [...open]);
-        expect(during.map((row) => row.answerHidden?.reason), 'that page').to.deep.equal(['access_check_unavailable']);
+        const during = await shownBy(org, ann, chat, [...open]);
+        expect(during.map((row) => row.answerHidden?.reason), 'that time').to.deep.equal(['access_check_unavailable']);
         expect(JSON.stringify(during)).to.not.include('answered');
         sinon.restore();
-        expect(among(await shownTo(org, ann, chat, [...open])), 'the next one').to.deep.equal(['rook']);
-        expect(among(await shownTo(org, ann, chat)), 'nothing open').to.deep.equal(what === 'no label' ? ['rook'] : []);
+        expect(among(await shownBy(org, ann, chat, [...open])), 'the next time').to.deep.equal(['rook']);
+        expect(among(await shownBy(org, ann, chat)), 'nothing open').to.deep.equal(what === 'no label' ? ['rook'] : []);
         const own = await chatWith(org, eve, undefined, {}, turnOf(eve, 'wren', before));
+        if (!versions) await fx.withoutVersions(own.chatId);
         const [, theirs] = turnOf(eve, 'rook', after);
         const stub = sinon.stub(repo, 'listLabelledAnswers').callsFake(async (...of) => {
           await repo.replaceMessage(own.lastAnswer, org, theirs!);
           return read(...of);
         });
-        expect(among(await shownTo(org, eve, own)), 'its asker').to.deep.equal(['wren']);
+        expect(among(await shownBy(org, eve, own)), 'its asker').to.deep.equal(['wren']);
         stub.restore();
         sinon.restore();
       });

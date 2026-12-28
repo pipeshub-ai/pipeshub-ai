@@ -770,10 +770,17 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await page(DANA, settled(), rows)).to.deep.equal([undefined])
       expect(await page(CAROL, known, [ask(1), answer(2, { ...LISTS, labelVer: 'v2' })])).to.deep.equal([undefined])
       expect(labels.callCount).to.equal(2)
-      // A row that says no version, as a turn's frame has them, goes by the label as it is.
+    })
+
+    it('one from before versions goes by its label, unless it was written again since its words were read', async () => {
       for (const [names, seen] of [[label('rec-1'), LOST], [label(), undefined]] as const) {
-        store([ask(1), answer(2, { ...LISTS, labelVer: 'v2', label: names })])
-        expect(await page(CAROL, settled(), [ask(1), answer(2, LISTS)])).to.deep.equal([seen])
+        const read = [ask(1), answer(2, LISTS)]
+        store([ask(1), answer(2, { ...LISTS, label: names })])
+        expect(await page(CAROL, settled(), read)).to.deep.equal([seen])
+        // Written again, it has a version: the label is of the new words.
+        store([ask(1), answer(2, { ...LISTS, labelVer: 'v1', label: names })])
+        expect(await page(CAROL, settled('rec-1'), read)).to.deep.equal([UNCONFIRMED])
+        expect(await page(DANA, settled(), read)).to.deep.equal([undefined])
       }
     })
 
