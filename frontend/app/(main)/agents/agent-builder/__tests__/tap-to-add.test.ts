@@ -57,4 +57,42 @@ describe('tap to add', () => {
       expect.objectContaining({ source: added.id, target: 'agent-core-1', targetHandle: 'toolsets' }),
     ]);
   });
+
+  it('adds a model once, and refuses the same model again, as it does a collection', () => {
+    const gemini = {
+      type: 'llm-gemini-flash',
+      label: 'Gemini 3.5 Flash',
+      description: '',
+      icon: 'psychology',
+      defaultConfig: { modelKey: 'k1', modelName: 'gemini-3.5-flash', provider: 'gemini' },
+      inputs: [],
+      outputs: ['response'],
+      category: 'llm' as const,
+    };
+    const onError = vi.fn();
+    const add = (nodes: Node<FlowNodeData>[]) =>
+      addNodeAtViewportCenter({
+        data: { 'application/reactflow': gemini.type },
+        reactFlow: { screenToFlowPosition: (p) => p },
+        canvas: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 600 }) } as Element,
+        nodes,
+        edges: [],
+        drop: {
+          nodeTemplates: [gemini],
+          configuredConnectors: [],
+          activeAgentConnectors: [],
+          readOnly: false,
+          t: ((k: string) => k) as unknown as TFunction,
+          onError,
+        },
+      });
+
+    const once = add([agentCore]);
+    expect(once.nodes).toHaveLength(2);
+    expect(onError).not.toHaveBeenCalled();
+
+    const twice = add(once.nodes);
+    expect(twice.nodes).toHaveLength(2);
+    expect(onError).toHaveBeenCalledWith('agentBuilder.dropDuplicateModel');
+  });
 });

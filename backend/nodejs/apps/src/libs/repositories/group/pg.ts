@@ -390,10 +390,15 @@ export class PgGroupRepository implements GroupRepository, Importable {
     });
   }
 
-  async removeFromAll(orgId: string, userId: string): Promise<void> {
+  async removeFromAll(
+    orgId: string,
+    userId: string,
+    _opts?: { everyGroup?: boolean },
+    tx?: Tx,
+  ): Promise<void> {
     const uid = oidOf(userId);
     if (uid === undefined) return;
-    await inUnit(undefined, { write: true }, async (k) => {
+    await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       await k.query(
         '/* pipeshub:identity.group_leave_all */ DELETE FROM identity.user_group_members m WHERE m.org_id = $1 AND m.user_id = $2::text',

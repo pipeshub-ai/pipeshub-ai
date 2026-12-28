@@ -86,6 +86,7 @@ function TeamActionsPageContent() {
   const [isLoading, setIsLoading] = useState(true);
   /** The org's stored actions cannot be read (SECRET_KEY): the catalog says so instead of "not configured". */
   const [catalogStoredSettingsError, setCatalogStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   /** After "Replace stored settings": the admin picks the action to set up again (there is no card to open). */
   const [replacePickerOpen, setReplacePickerOpen] = useState(false);
   const [configureToolset, setConfigureToolset] = useState<BuilderSidebarToolset | null>(null);
@@ -183,9 +184,11 @@ function TeamActionsPageContent() {
       });
       setCatalogRows(toolsets);
       setCatalogStoredSettingsError(null);
+      setLoadFailed(false);
     } catch (error: unknown) {
       const kind = claimStoredSettingsError(error);
       setCatalogStoredSettingsError(kind);
+      setLoadFailed(!kind);
       if (kind) setCatalogRows([]);
       else toastApiFailure(error, t('workspace.actions.loadError'));
     } finally {
@@ -532,6 +535,7 @@ function TeamActionsPageContent() {
         onCta={handleCta}
         onCardClick={handleCardClick}
         isLoading={isLoading}
+        onRetry={loadFailed ? () => void load() : undefined}
         loadingLabel={t('workspace.actions.loading')}
         // The note above already says why the list is empty.
         emptyLabel={catalogStoredSettingsError ? '' : t('workspace.actions.empty')}

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from .support import REPO, generator
+from .support import CODEGEN_TIMEOUT_S, REPO, generator
 from .test_c5_codegen_drift import _skip_or_fail, _tree, _ts_unavailable
 
 if TYPE_CHECKING:
@@ -145,6 +145,7 @@ def test_the_repository_carries_an_overlay_directory_only_for_an_overlay_present
 
 
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
+@pytest.mark.timeout(CODEGEN_TIMEOUT_S)
 def test_python_overlay_models_generate_beside_the_built_in_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     overlay = _overlay(tmp_path / "overlay")
     into = tmp_path / "out"
@@ -180,10 +181,15 @@ def test_typescript_overlay_schemas_generate_into_an_ee_directory_with_a_barrel(
     overlay = _overlay(tmp_path / "overlay")
     into = tmp_path / "out"
     GENERATE.main(["--skip-python", "--skip-vectors", "--into", str(into), "--overlay", str(overlay)])
+    extended = {group.root for group in GENERATE.overlay_groups(overlay)}
+    assert {"harness", "control-plane"} <= extended
     for target in GENERATE.TS_TARGETS:
         out = into / target.out
         extra = out / GENERATE.OVERLAY_DIR
-        assert extra.is_dir(), target.out
+        assert extra.is_dir() == (target.root in extended), target.out
+        if target.root not in extended:
+            _same_built_in(REPO / target.out, out)
+            continue
         files = sorted(p.relative_to(extra).as_posix() for p in extra.rglob("*.ts"))
         own = [f.removeprefix(f"{GENERATE.OVERLAY_DIR}/") for f in _with_own([], REPO / target.out, "*.ts")]
         if target.root == "harness":

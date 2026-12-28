@@ -17,9 +17,12 @@ import pytest
 
 from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agents.agent_loop import mcp_session as mcp_session_module
+from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.lazy_tools_wiring import MCP_PARENT
 from app.agents.agent_loop.mcp_session import MCPSessionManager
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
+from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
+from app.agents.agent_loop.respond import AnswerFinalizer
 from app.agents.mcp.client import ToolListing
 from app.agents.mcp.models import MCPToolInfo
 from app.agents.mcp.service import (
@@ -105,6 +108,52 @@ class TestAListingRefusedForPermission:
 
         assert context.mcp_tool_load_failures == [{"instanceId": "inst-1", "name": "JiraMCP", "reason": "needs_permission"}]
         assert context.mcp_sign_in_needed == []
+
+
+class TestTheNoticeOfAServerTheReplyGoesWithout:
+    @staticmethod
+    async def _load(monkeypatch: pytest.MonkeyPatch, failure: Exception, **extra: Any) -> Any:  # noqa: ANN401
+        async def _fails(*_: object, **__: object) -> list[MCPToolInfo]:
+            raise failure
+
+        monkeypatch.setattr(MCPSessionManager, "tools", _session_discovery(_fails))
+        context = _context_with_server(client_name="pipeshub-ai", conversation_id="conv-1", protocol="agui", **extra)
+        context.mcp_server_configs["inst-1"]["instance"]["authMode"] = "oauth"
+        await MCPToolProvider().load_into(ToolRegistry(), context)
+        return context
+
+    async def test_an_agent_chat_names_the_server_and_why(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.mcp.token_refresh import MCPTokenRefreshError
+
+        notice = {"type": "notice", "code": "mcp_unavailable", "item": "JiraMCP"}
+        down = await self._load(monkeypatch, RuntimeError("connection refused"), is_assistant=False)
+        assert down.mcp_unused_notices == [{**notice, "reason": "unreachable"}]
+        refused = await self._load(monkeypatch, MCPTokenRefreshError("no refresh token"), is_assistant=False)
+        assert refused.mcp_unused_notices == [{**notice, "reason": "sign_in", "instance": "inst-1"}]
+
+    async def test_the_assistant_says_nothing_of_a_server_nobody_named(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        context = await self._load(monkeypatch, RuntimeError("connection refused"), is_assistant=True)
+        assert context.mcp_unused_notices == []
+        assert context.mcp_tool_load_failures
+
+    async def test_the_card_for_more_permission_is_not_doubled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.mcp.errors import MCPInsufficientScopeError
+
+        context = await self._load(monkeypatch, MCPInsufficientScopeError("more", scopes=["read"]), is_assistant=False)
+        assert context.mcp_sign_in_needed
+        assert context.mcp_unused_notices == []
+
+    def test_the_saved_reply_carries_it_but_not_one_stopped_before_it_showed_anything(self) -> None:
+        context = make_context(protocol="agui")
+        context.transcript_collector = TranscriptCollector()
+        context.mcp_unused_notices.append({"type": "notice", "code": "mcp_unavailable", "item": "JiraMCP", "reason": "unreachable"})
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        stopped: dict[str, Any] = {}
+        finalizer._attach_parts(stopped)
+        assert stopped["parts"] == []
+        answered: dict[str, Any] = {}
+        finalizer._attach_parts(answered, final_text="From the other system.")
+        assert [p["type"] for p in answered["parts"]] == ["text", "notice"]
 
 
 class TestLoadInto:

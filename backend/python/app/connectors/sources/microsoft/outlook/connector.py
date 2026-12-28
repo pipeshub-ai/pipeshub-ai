@@ -124,6 +124,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     MailThreadRef,
     OutlookFolderInventoryMixin,
     cap_attachment_indexing,
+    cap_mailbox_calls,
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
@@ -154,6 +155,7 @@ from app.models.entities import (
     SourcePerson,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.microsoft.microsoft import (
     GraphMode,
     MSGraphClientWithClientIdSecretConfig,
@@ -170,6 +172,7 @@ from app.sources.external.microsoft.users_groups.users_groups import (
     UsersGroupsDataSource,
     UsersGroupsResponse,
 )
+from app.utils.error_class import log_skipped_part, mark_error
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import (
     datetime_to_epoch_ms,
@@ -178,6 +181,9 @@ from app.utils.time_conversion import (
 
 
 MAILBOX_GROUP_PREFIX = "mailbox:"
+
+# What _process_user_emails answers for a mailbox with no folder to read.
+NO_FOLDERS = "No folders found"
 
 
 class AttachmentListingError(Exception):
@@ -379,6 +385,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         self._user_mailbox_ids: set[str] | None = set()
         self._member_ids: dict[str, set[str]] = {}  # group id -> member ids, read once per sync
         self._delegate_ids: set[str] | None = None  # see _delegates, worked out once per sync
+        self._unread_folders: set[str] = set()  # folders of the mailbox in turn whose readers could not be read
         self._user_cache_ttl: int = 3600  # 1 hour TTL in seconds
 
         # Group cache for web URL construction
@@ -436,6 +443,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     mode=GraphMode.APP,
                     resilience=self.resilience,
                 ))
+                cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
             except ValueError as e:
                 # azure-identity rejects a malformed tenant id or an empty secret before any request.
                 raise ConnectorInitError(
@@ -483,6 +491,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             mode=GraphMode.APP,
             resilience=self.resilience,
         ))
+        cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
         self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
         self.external_users_client = UsersGroupsDataSource(self.external_client)
 
@@ -531,22 +540,27 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         if response.success:
             return
         error = response.error
-        self.logger.error(f"Connection test failed checking {permission}: {error}")
+        self.logger.warning(f"Connection test failed checking {permission}: {error}")
         problem = describe_sign_in_error(error)
         if problem:
             raise ConnectorInitError(problem)
         status = graph_error_status(error)
+        # The customer's app registration, which they fix from this message: logged as the refusal it is, not our bug.
         if status == HttpStatusCode.FORBIDDEN.value or "Authorization_RequestDenied" in str(error) or "ErrorAccessDenied" in str(error):
-            raise ConnectorInitError(
+            refused = ConnectorInitError(
                 f"The app is missing the Microsoft Graph application permission {permission}, or admin "
                 "consent was not granted for it. Add it in the app registration's API permissions and "
                 "grant admin consent."
             )
+            mark_error(refused, "forbidden")
+            raise refused
         if status == HttpStatusCode.UNAUTHORIZED.value:
-            raise ConnectorInitError(
+            refused = ConnectorInitError(
                 "Microsoft rejected the app's token (401). Check the Directory (Tenant) ID, the "
                 "Application (Client) ID and the client secret."
             )
+            mark_error(refused, "auth_expired")
+            raise refused
         raise ConnectorInitError(f"Could not check the {permission} permission: Microsoft Graph returned an error ({status or 'no status'}).")
 
     async def _get_credentials(self, connector_id: str) -> OutlookCredentials:
@@ -598,7 +612,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             return self._user_cache.get(email.lower())
         except Exception as e:
-            self.logger.error(f"Error getting user ID from cache for {email}: {e}")
+            log_skipped_part(self.logger, e, f"Error getting user ID from cache for {email}: {e}")
             return None
 
 
@@ -623,6 +637,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # full_sync_coverage.
             self._full_sync_incomplete = False
             self._skipped = {"mailboxes": 0, "shared mailboxes": 0, "folders": 0, "groups": 0, "mails": 0}
+            self._changes_to_retry = 0
 
             # Recover from an idle-closed HTTP transport before the first Graph call.
             await self._reinitialize_client_if_needed()
@@ -648,13 +663,14 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     self._skipped["groups"] += 1
                     self._full_sync_incomplete = True
             except Exception as e:
-                self.logger.error(f"Microsoft 365 groups sync failed; syncing mailboxes anyway: {e}")
+                log_skipped_part(self.logger, e, f"Microsoft 365 groups sync failed; syncing mailboxes anyway: {e}")
                 self._skipped["groups"] += 1
                 self._full_sync_incomplete = True
 
             # Process emails per user
             async for status in self._process_users(org_id, users_to_sync):
-                self.logger.info(status)
+                # A mailbox with nothing to read is not a line an operator needs.
+                (self.logger.debug if status.endswith(NO_FOLDERS) else self.logger.info)(status)
 
             # Before the check below: shared mailboxes are synced even when every user mailbox failed.
             await self._process_shared_mailboxes(org_id, shared_mailboxes)
@@ -662,11 +678,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if users_to_sync and self._skipped["mailboxes"] == len(users_to_sync):
                 raise Exception(f"All {len(users_to_sync)} mailboxes failed to sync")
 
-            self.logger.info("Outlook sync completed successfully")
+            self._log_sync_end("Outlook")
             await notify_sync_outcome(self, None, self._skipped)
 
         except Exception as e:
-            self.logger.error(f"Error during Outlook sync: {e}")
             await notify_sync_outcome(self, e, self._skipped)
             raise
         finally:
@@ -692,7 +707,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self._exchange_access = True
             mailboxes = await exchange.shared_mailboxes()
         except Exception as e:
-            self.logger.error(f"Could not list shared mailboxes; none are synced this run: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Could not list shared mailboxes; none are synced this run: {e}")
             self._skipped["shared mailboxes"] += 1
             self._full_sync_incomplete = True
             # Exchange may still be granted: every mailbox keeps its stored access rather than dropping to its owner.
@@ -703,7 +718,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self._user_mailbox_ids = await exchange.user_mailbox_ids()
         except Exception as e:
             # Unknown who has a mailbox: every mailbox keeps its stored access this run.
-            self.logger.error(f"Could not list user mailboxes; mailboxes keep their stored access this run: {e}")
+            log_skipped_part(self.logger, e, f"Could not list user mailboxes; mailboxes keep their stored access this run: {e}")
             self._user_mailbox_ids = None
             self._full_sync_incomplete = True
         return mailboxes
@@ -762,9 +777,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     full_name=mailbox.name,
                 )
                 result = await self._process_user_emails(org_id, owner, grants=grants, denied=denied)
-                self.logger.info(f"Shared mailbox {i+1}/{len(mailboxes)} ({mailbox.object_id}): {result}")
+                (self.logger.debug if result == NO_FOLDERS else self.logger.info)(
+                    f"Shared mailbox {i+1}/{len(mailboxes)} ({mailbox.object_id}): {result}"
+                )
             except Exception as e:
-                self.logger.error(f"Shared mailbox {mailbox.object_id} was not synced: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Shared mailbox {mailbox.object_id} was not synced: {e}")
                 self._skipped["shared mailboxes"] += 1
                 self._full_sync_incomplete = True
 
@@ -843,7 +860,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return users_to_sync
 
         except Exception as e:
-            self.logger.error(f"Error syncing users: {e}")
+            self.logger.debug(f"Error syncing users: {e}")
             raise
 
     async def _withdraw_disabled_app_users(self, listing: OutlookUserListing) -> bool:
@@ -903,7 +920,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         continue
                     # Azure AD guest users have no mailbox in this tenant; never sync them.
                     if user.user_type == "Guest":
-                        self.logger.info(
+                        self.logger.debug(
                             "Skipping guest user %s (userType=Guest): no mailbox in this tenant",
                             user.mail or user.user_principal_name,
                         )
@@ -952,7 +969,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         except Exception as e:
             # Propagate instead of returning [] — a swallowed failure here makes a dead
             # transport or auth error look like a legitimately empty tenant.
-            self.logger.error(f"Error getting users from external API: {e}")
+            self.logger.debug(f"Error getting users from external API: {e}")
             raise
 
     async def _sync_user_groups(self) -> list[AppUserGroup]:
@@ -1011,7 +1028,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                     if is_deleted:
                         group_id = group.id
-                        self.logger.info(f"Deleting group: {group_id}")
+                        self.logger.debug(f"Deleting group: {group_id}")
                         await self.data_entities_processor.on_user_group_deleted(
                             external_group_id=group_id,
                             connector_id=self.connector_id
@@ -1060,10 +1077,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         self._full_sync_incomplete = True
                         self._skipped["groups"] += 1
                         if await grace.refused(group_id, e):
-                            self.logger.error(f"Withdrawing the stored members of group {group_id}: {e}")
+                            log_skipped_part(self.logger, e, f"Withdrawing the stored members of group {group_id}: {e}")
                             members = []
                         else:
-                            self.logger.error(f"Keeping stored members of group {group_id}: {e}")
+                            log_skipped_part(self.logger, e, f"Keeping stored members of group {group_id}: {e}")
                             await self.data_entities_processor.note_kept_user_group(self.connector_id, group_id)
                             members = None
 
@@ -1101,7 +1118,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         for read_id in batch_read:
                             grace.read(read_id)
                         batch_read = []
-                        self.logger.info(f"Processed batch of {len(user_groups_batch)} groups")
+                        self.logger.debug(f"Processed batch of {len(user_groups_batch)} groups")
                         user_groups_batch = []
 
                         # Also sync group mailbox RecordGroups
@@ -1111,7 +1128,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                 except Exception as e:
                     group_name = group.display_name or 'unknown'
-                    self.logger.error(f"Error processing group {group_name}: {e}")
+                    log_skipped_part(self.logger, e, f"Error processing group {group_name}: {e}")
                     self._full_sync_incomplete = True
                     self._skipped["groups"] += 1
                     # Unknown is not empty: keep the stored members of this group.
@@ -1122,7 +1139,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # Process remaining groups
             if user_groups_batch:
                 await self.data_entities_processor.on_new_user_groups(user_groups_batch)
-                self.logger.info(f"Processed final batch of {len(user_groups_batch)} groups")
+                self.logger.debug(f"Processed final batch of {len(user_groups_batch)} groups")
             for read_id in batch_read:
                 grace.read(read_id)
             await grace.finish()
@@ -1139,7 +1156,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return all_synced_user_groups
 
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
+            self.logger.debug(f"Error syncing user groups: {e}", exc_info=True)
             raise
 
     async def _drop_missing_groups(self, current_group_ids: set[str]) -> None:
@@ -1159,7 +1176,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         failed: set[str] = set()  # kept in the inventory, so the next run deletes them again
         if previous.get(OutlookSyncPointKeys.FILTER_FINGERPRINT) == fingerprint:
             for group_id in set(previous.get(OutlookSyncPointKeys.GROUP_IDS) or []) - current_group_ids:
-                self.logger.info("Microsoft 365 group %s is gone; deleting it", group_id)
+                self.logger.debug("Microsoft 365 group %s is gone; deleting it", group_id)
                 if not await self._delete_record_group(group_id):
                     failed.add(group_id)
                     continue
@@ -1228,7 +1245,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return microsoft_365_groups
 
         except Exception as e:
-            self.logger.error(f"Error getting Microsoft 365 groups: {e}", exc_info=True)
+            self.logger.debug(f"Error getting Microsoft 365 groups: {e}", exc_info=True)
             raise
 
     def _transform_group_to_record_group(self, group: Group) -> RecordGroup | None:
@@ -1283,7 +1300,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
 
         except Exception as e:
-            self.logger.error(f"Error transforming group to RecordGroup: {e}")
+            log_skipped_part(self.logger, e, f"Error transforming group to RecordGroup: {e}")
             return None
 
     async def _sync_group_conversations(self, user_groups: list[AppUserGroup]) -> None:
@@ -1306,13 +1323,13 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     count = await self._sync_single_group_conversations(group)
                     total_conversations += count
                 except Exception as e:
-                    self.logger.error(f"Error syncing conversations for group {group.name}: {e}")
+                    log_skipped_part(self.logger, e, f"Error syncing conversations for group {group.name}: {e}")
                     continue
 
             self.logger.info(f"✅ Synced {total_conversations} group conversation posts across {len(user_groups)} groups")
 
         except Exception as e:
-            self.logger.error(f"Error syncing group conversations: {e}", exc_info=True)
+            self.logger.debug(f"Error syncing group conversations: {e}", exc_info=True)
             raise
 
     async def _sync_single_group_conversations(self, group: AppUserGroup) -> int:
@@ -1322,7 +1339,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             group_name = group.name
             org_id = self.data_entities_processor.org_id
 
-            self.logger.info(f"Syncing conversations for group: {group_name}")
+            self.logger.debug(f"Syncing conversations for group: {group_name}")
 
             # Get sync point for this group (tracks last thread sync)
             sync_point_key = generate_record_sync_point_key(
@@ -1353,7 +1370,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self.logger.debug(f"No updated threads found for group {group_name}")
                 return 0
 
-            self.logger.info(f"Found {len(threads)} updated threads for group {group_name}")
+            self.logger.debug(f"Found {len(threads)} updated threads for group {group_name}")
 
             total_posts = 0
             failed_threads = 0
@@ -1367,7 +1384,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 except Exception as e:
                     # threads are Pydantic ConversationThread objects from _get_group_threads
                     thread_id = thread.id if hasattr(thread, 'id') else 'unknown'
-                    self.logger.error(f"Error processing thread {thread_id}: {e}")
+                    log_skipped_part(self.logger, e, f"Error processing thread {thread_id}: {e}")
                     failed_threads += 1
 
             if failed_threads:
@@ -1399,7 +1416,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return total_posts
 
         except Exception as e:
-            self.logger.error(f"Error syncing conversations for group {group.name}: {e}")
+            log_skipped_part(self.logger, e, f"Error syncing conversations for group {group.name}: {e}")
             self._full_sync_incomplete = True
             self._skipped["groups"] += 1
             return 0
@@ -1536,7 +1553,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                                 batch_records.extend(attachment_updates)
                 except Exception as e:
                     post_id = post.id if hasattr(post, 'id') else 'unknown'
-                    self.logger.error(f"Error processing post {post_id}: {e}")
+                    self.logger.debug(f"Error processing post {post_id}: {e}")
                     raise
 
             # Save batch
@@ -1548,7 +1565,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return len(batch_records)
 
         except Exception as e:
-            self.logger.error(f"Error processing thread: {e}")
+            self.logger.debug(f"Error processing thread: {e}")
             raise
 
     async def _get_thread_posts(self, group_id: str, thread_id: str) -> list[Post]:
@@ -1671,7 +1688,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         except Exception as e:
             # Raise, not None: a skipped post would let its thread count as synced.
-            self.logger.error(f"Error processing group post: {e}")
+            self.logger.debug(f"Error processing group post: {e}")
             raise
 
     async def _process_group_post_attachments(
@@ -1713,7 +1730,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     attachment_id = attachment.id
                     kind = unsynced_attachment_kind(attachment)
                     if kind:
-                        self.logger.info(f"Skipping attachment '{attachment.name}' of post {post_id}: {kind} has no file to index")
+                        self.logger.debug(f"Skipping attachment '{attachment.name}' of post {post_id}: {kind} has no file to index")
                         continue
                     existing_record = await self._get_existing_record(org_id, attachment_id)
 
@@ -1770,7 +1787,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                 except Exception as e:
                     # Raise, not skip: the post is not read again once the cursor moves past it.
-                    self.logger.error(f"Error processing group post attachment: {e}")
+                    self.logger.debug(f"Error processing group post attachment: {e}")
                     raise
 
             return attachment_records
@@ -1778,7 +1795,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         except Exception as e:
             # Raise so the thread counts as failed and the group cursor stays put; returning []
             # saved the post and lost its attachments for good.
-            self.logger.error(f"Error processing attachments for post: {e}")
+            self.logger.debug(f"Error processing attachments for post: {e}")
             raise
 
     async def _get_group_post_attachments(self, group_id: str, thread_id: str, post_id: str) -> list[Attachment]:
@@ -1861,8 +1878,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
     async def _process_users(self, org_id: str, users: list[AppUser]) -> AsyncGenerator[str, None]:
         """Process users sequentially."""
+        self.progress.set_units("mailbox", 0, len(users))
         for i, user in enumerate(users):
-            self.logger.info(f"Processing user {i+1}/{len(users)}: {user.email}")
+            self.logger.debug(f"Processing user {i+1}/{len(users)}: {user.email}")
             try:
                 grants, denied = await self._user_mailbox_access(user)
                 # Process emails from all folders (includes folder discovery)
@@ -1871,10 +1889,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 )
                 yield f"User {i+1}/{len(users)}: {email_result}"
             except Exception as e:
-                self.logger.error(f"Error processing user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error processing user {user.email}: {e}")
                 self._full_sync_incomplete = True
                 self._skipped["mailboxes"] += 1
                 yield f"User {i+1}/{len(users)}: Failed - {str(e)}"
+            self.progress.advance_units("mailbox")
 
     def _keeps_stored_access(self) -> bool:
         """Whether mailboxes keep their stored grants this run: Exchange can be read, but the user listing may be
@@ -1895,8 +1914,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         try:
             return await self._user_mailbox_grants(exchange, user.source_user_id, user.email)
         except Exception as e:
-            self.logger.error(
-                f"Could not read who else may open mailbox {user.source_user_id}; it keeps its stored access: {e}"
+            log_skipped_part(
+                self.logger, e, f"Could not read who else may open mailbox {user.source_user_id}; it keeps its stored access: {e}"
             )
             self._full_sync_incomplete = True
             return None, None
@@ -1915,7 +1934,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             if not folders:
                 self._full_sync_incomplete = incomplete_before or self._full_sync_incomplete
-                return f"No folders found for {user.email}"
+                return NO_FOLDERS
 
             total_processed = 0
             folder_results = []
@@ -1934,7 +1953,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     total_processed += result
                     all_mail_records.extend(folder_mail_records)  # Collect mail records
                 except Exception as e:
-                    self.logger.error(f"Error processing folder {folder_name}: {e}")
+                    log_skipped_part(self.logger, e, f"Error processing folder {folder_name}: {e}")
                     folder_results.append(f"{folder_name}: Failed")
                     failed_folders += 1
 
@@ -1948,14 +1967,14 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             try:
                 thread_edges_created = await self._create_all_thread_edges_for_user(org_id, user, all_mail_records)
                 if thread_edges_created > 0:
-                    self.logger.info(f"Created {thread_edges_created} thread edges for user {user.email}")
+                    self.logger.debug(f"Created {thread_edges_created} thread edges for user {user.email}")
             except Exception as e:
-                self.logger.error(f"Error creating thread edges for user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error creating thread edges for user {user.email}: {e}")
 
             return f"Processed {total_processed} items across {len(folders)} folders: {'; '.join(folder_results)}"
 
         except Exception as e:
-            self.logger.error(f"Error processing all folders for user {user.email}: {e}")
+            self.logger.debug(f"Error processing all folders for user {user.email}: {e}")
             raise
 
     async def _find_parent_by_conversation_index_from_db(
@@ -1996,7 +2015,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
             return None
 
     async def _find_parent_in_mailbox(self, mailbox_id: str, thread_id: str, parent_index: str) -> str | None:
@@ -2071,13 +2090,13 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         lambda tx_store: tx_store.batch_create_edges(edges, collection=CollectionNames.NODE_RELATIONS.value)
                     )
                 except Exception as e:
-                    self.logger.error(f"Error creating thread edges batch for user {user.email}: {e}")
+                    log_skipped_part(self.logger, e, f"Error creating thread edges batch for user {user.email}: {e}")
                     processed_count = 0
 
             return processed_count
 
         except Exception as e:
-            self.logger.error(f"Error creating all thread edges for user {user.email}: {e}")
+            log_skipped_part(self.logger, e, f"Error creating all thread edges for user {user.email}: {e}")
             return 0
 
     def _determine_folder_filter_strategy(self) -> tuple[list[str] | None, str | None]:
@@ -2123,16 +2142,16 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # No folders selected - behavior depends on sync_custom_folders
             if sync_custom_folders:
                 # Scenario 1: Sync everything but Deleted Items (default behavior)
-                self.logger.info("No folders selected, custom enabled - syncing all folders but Deleted Items")
+                self.logger.debug("No folders selected, custom enabled - syncing all folders but Deleted Items")
                 return list(OutlookFolders.DEFAULT_EXCLUDED), "exclude"
             else:
                 # Scenario 2: Sync only standard folders
-                self.logger.info("No folders selected, custom disabled - syncing only standard folders")
+                self.logger.debug("No folders selected, custom disabled - syncing only standard folders")
                 return [f for f in OutlookFolders.STANDARD_FOLDERS if f not in OutlookFolders.DEFAULT_EXCLUDED], "include"
 
         if not sync_custom_folders:
             # Scenario 3: Only selected standard folders
-            self.logger.info(f"Syncing only selected standard folders: {selected_folders}")
+            self.logger.debug(f"Syncing only selected standard folders: {selected_folders}")
             return selected_folders, "include"
 
         # Custom folders are enabled and some standard folders are selected
@@ -2140,13 +2159,13 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         if all_standard_selected:
             # Scenario 4: All standard folders + custom = everything
-            self.logger.info("All standard folders selected + custom enabled - syncing all folders")
+            self.logger.debug("All standard folders selected + custom enabled - syncing all folders")
             return None, None
 
         # Scenario 5: Selected standard + all custom folders
         # Strategy: Exclude the non-selected standard folders
         non_selected = [f for f in OutlookFolders.STANDARD_FOLDERS if f not in selected_folders]
-        self.logger.info(
+        self.logger.debug(
             f"Syncing selected standard folders {selected_folders} + all custom folders "
             f"(excluding non-selected standard: {non_selected})"
         )
@@ -2197,7 +2216,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         if not child_folders:
             return []
 
-        self.logger.info(
+        self.logger.debug(
             f"Found {len(child_folders)} child folder(s) under '{parent_folder_name}'"
         )
 
@@ -2278,7 +2297,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     if page_num == 1 and await self._has_no_mailbox(user_id, response.error):
                         # An unlicensed user: an empty mailbox, not a failed one that keeps
                         # every run incomplete.
-                        self.logger.info(f"User {user_id} has no Exchange Online mailbox; nothing to sync")
+                        self.logger.debug(f"User {user_id} has no Exchange Online mailbox; nothing to sync")
                         self._no_mailbox = True
                         return [], set()
                     # Fail the whole listing: a partial one makes the rest look deleted.
@@ -2295,7 +2314,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                 page_num += 1
 
-            self.logger.info(f"Retrieved {len(top_level_folders)} top-level folders across {page_num} page(s)")
+            self.logger.debug(f"Retrieved {len(top_level_folders)} top-level folders across {page_num} page(s)")
 
             if folder_names is not None and folder_filter_mode:
                 self._standard_folder_missing = self._hold_folders_maybe_present = False
@@ -2322,17 +2341,17 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             total_nested = len(all_folders) - len(top_level_folders)
             if total_nested > 0:
-                self.logger.info(
+                self.logger.debug(
                     f"Total: {len(top_level_folders)} top-level + "
                     f"{total_nested} nested = {len(all_folders)} total folders"
                 )
             else:
-                self.logger.info(f"Total: {len(all_folders)} folders (no nested folders found)")
+                self.logger.debug(f"Total: {len(all_folders)} folders (no nested folders found)")
 
             return all_folders, top_level_folder_ids
 
         except Exception as e:
-            self.logger.error(f"Error getting folders for user {user_id}: {e}")
+            self.logger.debug(f"Error getting folders for user {user_id}: {e}")
             raise
 
     async def _folders_listed_before_upgrade(self, user: AppUser, listed: list[MailFolder]) -> set[str]:
@@ -2439,7 +2458,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             )
 
         except Exception as e:
-            self.logger.error(f"Error transforming folder to RecordGroup: {e}")
+            log_skipped_part(self.logger, e, f"Error transforming folder to RecordGroup: {e}")
             return None
 
     async def _sync_user_folders(
@@ -2463,6 +2482,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             # Get all folders for this user (respects filter settings)
             self._folder_listing_complete, self._folders_maybe_present, self._no_mailbox = True, set(), False
+            self._unread_folders = set()
             folder_names, folder_filter_mode = self._determine_folder_filter_strategy()
             folders, top_level_folder_ids = await self._get_all_folders_for_user(
                 user_id,
@@ -2505,6 +2525,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             for folder in folders:
                 is_top_level = folder.id in top_level_folder_ids
                 own = None if keep_folders else folder_readers.get(folder.id, {})
+                if own is None and folder.id:
+                    self._unread_folders.add(folder.id)
                 extra = [] if own is None else sorted(e for e in own if e.lower() not in audience)
                 if folder.id and (own is None or extra):
                     opened.add(folder.id)
@@ -2520,7 +2542,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         for email in extra
                     )]))
 
-            self.logger.info(f"Syncing {len(record_groups)} folders for user {user.email}")
+            self.logger.debug(f"Syncing {len(record_groups)} folders for user {user.email}")
 
             if record_groups:
                 # The mailbox is written first so a top-level folder's parent exists in the same call.
@@ -2537,7 +2559,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return folders
 
         except Exception as e:
-            self.logger.error(f"Error syncing folders for user {user.email}: {e}")
+            self.logger.debug(f"Error syncing folders for user {user.email}: {e}")
             raise
 
     async def _stored_shown_alone(self, folder_id: str | None, user: AppUser) -> bool:
@@ -2564,8 +2586,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self._exchange, user.source_user_id, [f.id for f in folders if f.id], denied,
             )
         except Exception as e:
-            self.logger.error(
-                f"Could not read the folder permissions of mailbox {user.source_user_id}; its folders keep their "
+            log_skipped_part(
+                self.logger, e, f"Could not read the folder permissions of mailbox {user.source_user_id}; its folders keep their "
                 f"stored access: {e}"
             )
             self._full_sync_incomplete = True
@@ -2674,12 +2696,12 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 await self._note_full_read(folder_id, seen_ids)
 
             # Log final summary
-            self.logger.info(f"Folder '{folder_name}' completed: {processed_count} records processed from {message_count} messages")
+            self.logger.debug(f"Folder '{folder_name}' completed: {processed_count} records processed from {message_count} messages")
 
             return processed_count, mail_records
 
         except Exception as e:
-            self.logger.error(f"Error processing messages in folder '{folder_name}' for user {user.email}: {e}")
+            self.logger.debug(f"Error processing messages in folder '{folder_name}' for user {user.email}: {e}")
             raise
 
     async def _get_all_messages_delta_external(
@@ -2723,15 +2745,15 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 # API supports 'ge' (greater than or equal) - apply server-side
                 if received_after_iso:
                     filter_string = f"{OutlookODataFields.RECEIVED_DATE_TIME} ge {received_after_iso}Z"
-                    self.logger.info(f"Applying received date filter (server-side): {filter_string}")
+                    self.logger.debug(f"Applying received date filter (server-side): {filter_string}")
 
                 # API doesn't support 'le' - we'll filter client-side
                 if received_before_iso:
                     # Parse ISO string to datetime for client-side comparison
                     received_before_dt = datetime.strptime(received_before_iso, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-                    self.logger.info(f"Will apply received date filter (client-side): receivedDateTime before {received_before_iso}")
+                    self.logger.debug(f"Will apply received date filter (client-side): receivedDateTime before {received_before_iso}")
 
-            def fetch_page(url: str | None) -> Awaitable[object]:
+            def fetch_page(url: str | None, headers: dict[str, str] | None = None) -> Awaitable[object]:
                 return self.external_outlook_client.users_user_mail_folders_mail_folder_messages_delta(
                     user_id=user_id,
                     mailFolder_id=folder_id,
@@ -2740,9 +2762,12 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     filter=filter_string,
                     select=OutlookAPIFields.MESSAGE_SELECT_FIELDS,
                     expand=list(source_metadata().mail_expand()) or None,
+                    headers=headers,
                 )
 
-            async for page_messages, new_delta_link, full_read in read_delta_pages(fetch_page, delta_link, folder_id, self.logger):
+            async for page_messages, new_delta_link, full_read in read_delta_pages(
+                fetch_page, delta_link, folder_id, self.logger, shared_mailbox=user_id in self._shared_mailbox_ids,
+            ):
                 messages = page_messages
                 # Apply client-side filtering for IS_BEFORE if needed
                 if received_before_dt is not None and messages:
@@ -2772,7 +2797,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     messages = filtered_messages
                     filtered_out = original_count - len(messages)
                     if filtered_out > 0:
-                        self.logger.info(
+                        self.logger.debug(
                             f"Client-side date filter applied: {original_count} -> {len(messages)} messages "
                             f"(filtered out {filtered_out} messages received after cutoff)"
                         )
@@ -2781,7 +2806,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         except Exception as e:
             # Raise, not an empty result: the folder counts as failed and keeps its link.
-            self.logger.error(f"Error getting messages delta for folder {folder_id}: {e}", exc_info=True)
+            self.logger.debug(f"Error getting messages delta for folder {folder_id}: {e}", exc_info=True)
             raise
 
     async def _process_single_message(
@@ -2810,14 +2835,18 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if '@removed' in additional_data:
                 return [removed_mail_update(message_id)], True
 
+            if folder_id in self._unread_folders and in_connector_trash(await self._get_existing_record(org_id, message_id)):
+                # It inherits its folder, whose stored readers may be out by now: the folder's link is held, so a run
+                # that can read them restores it.
+                self.logger.debug("Mail %s stays in the trash until the readers of its folder can be read", message_id)
+                return [], False
+
             # Process email with attachments
             email_update = await self._process_single_email_with_folder(
                 org_id, user.email, message, folder_id, folder_name, metadata_read=metadata_read
             )
-            if email_update and not email_update.is_new and not email_update.is_updated and not self._full_sync_running():
-                # Same content, same folder (a read or flag change): nothing to write and no
-                # attachment listing. A full sync still writes it, so it counts as seen.
-                email_update = None
+            if email_update and await self._nothing_to_write(email_update):
+                email_update = None  # and no attachment listing
             if email_update:
                 updates.append(email_update)
 
@@ -2836,7 +2865,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self.logger.debug(f"Skipping attachment processing for unchanged email {message_id}")
 
         except Exception as e:
-            self.logger.error(f"Error processing message {message.id if hasattr(message, 'id') else 'unknown'}: {e}")
+            log_skipped_part(self.logger, e, f"Error processing message {message.id if hasattr(message, 'id') else 'unknown'}: {e}")
             if updates:
                 # The mail is saved without a revision, so the next read takes it as changed
                 # and lists its attachments again instead of skipping it as unchanged.
@@ -2870,7 +2899,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # Skip DB lookup if existing_record is provided (reindex case)
             if existing_record is None:
                 existing_record = await self._get_existing_record(org_id, message_id)
-            is_new = existing_record is None
+            # A mail back from Deleted Items is as it was. Taken as new, it is written, which takes it out of our trash.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
@@ -2881,14 +2911,18 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 if existing_record.external_revision_id != current_revision:
                     content_changed = True
                     is_updated = True
-                    self.logger.info(f"Email {message_id} content changed")
+                    self.logger.debug(f"Email {message_id} content changed")
 
                 current_folder_id = folder_id
                 existing_folder_id = existing_record.external_record_group_id
                 if existing_folder_id and current_folder_id != existing_folder_id:
                     metadata_changed = True
                     is_updated = True
-                    self.logger.info(f"Email {message_id} moved from folder {existing_folder_id} to {current_folder_id}")
+                    self.logger.debug(f"Email {message_id} moved from folder {existing_folder_id} to {current_folder_id}")
+
+                if message.web_link and message.web_link != existing_record.weburl:  # one that could not be read before
+                    metadata_changed = True
+                    is_updated = True
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
@@ -2949,7 +2983,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             )
 
         except Exception as e:
-            self.logger.error(f"Error processing email {message.id if hasattr(message, 'id') else 'unknown'}: {str(e)}")
+            self.logger.debug(f"Error processing email {message.id if hasattr(message, 'id') else 'unknown'}: {str(e)}")
             raise
 
     async def _drop_removed_attachments(self, message_id: str, current_attachment_ids: set[str]) -> None:
@@ -2963,7 +2997,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         )
         for child in existing:
             if child.external_record_id not in current_attachment_ids:
-                self.logger.info("Attachment %s was removed from mail %s; deleting it", child.external_record_id, message_id)
+                self.logger.debug("Attachment %s was removed from mail %s; deleting it", child.external_record_id, message_id)
                 await self.data_entities_processor.delete_record_by_external_id(
                     self.connector_id, child.external_record_id
                 )
@@ -3009,7 +3043,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         kind = unsynced_attachment_kind(attachment)
         if kind:
-            self.logger.info(f"Skipping attachment '{attachment.name}' (id: {attachment_id}) of mail {message_id}: {kind} has no file to index")
+            self.logger.debug(f"Skipping attachment '{attachment.name}' (id: {attachment_id}) of mail {message_id}: {kind} has no file to index")
             return None
 
         # Check if content_type is available, skip attachment if not
@@ -3027,9 +3061,6 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         attachment_record_id = existing_record.id if existing_record else str(uuid.uuid4())
         revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
-
-        if not parent_weburl:
-            self.logger.error(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
 
         attachment_record = FileRecord(
             id=attachment_record_id,
@@ -3109,7 +3140,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     if existing_record.external_revision_id != current_revision:
                         content_changed = True
                         is_updated = True
-                        self.logger.info(f"Attachment {attachment_id} content changed (revision changed)")
+                        self.logger.debug(f"Attachment {attachment_id} content changed (revision changed)")
 
                     current_folder_id = folder_id
                     existing_folder_id = existing_record.external_record_group_id
@@ -3152,7 +3183,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return attachment_updates
 
         except Exception as e:
-            self.logger.error(f"Error processing attachments for email {message.id if hasattr(message, 'id') else 'unknown'}: {e}")
+            self.logger.debug(f"Error processing attachments for email {message.id if hasattr(message, 'id') else 'unknown'}: {e}")
             raise
 
     async def _get_message_attachments_external(self, user_id: str, message_id: str) -> list[Attachment]:
@@ -3193,7 +3224,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             raise
         except Exception as e:
             # Raise, not []: an empty list here would delete the mail's attachment records.
-            self.logger.error(f"Error getting attachments for message {message_id}: {e}")
+            self.logger.debug(f"Error getting attachments for message {message_id}: {e}")
             raise AttachmentListingError(str(e)) from e
 
     async def _group_post_thread_id(self, post_record: Record) -> str | None:
@@ -3551,10 +3582,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Outlook records")
+            self.logger.debug(f"Starting reindex for {len(records)} Outlook records")
 
             # Ensure external clients are initialized
             if not self.external_outlook_client or not self.external_users_client:
@@ -3585,7 +3616,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 else:
                     user_mailbox_records.append(record)
 
-            self.logger.info(f"Separated: {len(user_mailbox_records)} user mailbox records, {len(group_mailbox_records)} group mailbox records")
+            self.logger.debug(f"Separated: {len(user_mailbox_records)} user mailbox records, {len(group_mailbox_records)} group mailbox records")
 
             # Process user mailbox records
             user_updated, user_non_updated = await self._reindex_user_mailbox_records(user_mailbox_records)
@@ -3602,14 +3633,14 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 await self.data_entities_processor.on_new_records(
                     all_updated_records_with_permissions, replace_permissions=True
                 )
-                self.logger.info(f"Updated {len(all_updated_records_with_permissions)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(all_updated_records_with_permissions)} records in DB that changed at source")
 
             # Publish reindex events for non-updated records
             if all_non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(all_non_updated_records)
-                self.logger.info(f"Published reindex events for {len(all_non_updated_records)} non-updated records")
+                self.logger.debug(f"Published reindex events for {len(all_non_updated_records)} non-updated records")
 
-            self.logger.info(f"Outlook reindex completed for {len(records)} records")
+            self.logger.debug(f"Outlook reindex completed for {len(records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during Outlook reindex: {e}")
@@ -3942,7 +3973,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                 records_by_user.setdefault((user_email or "", mailbox_id), []).append(record)
             except Exception as e:
-                self.logger.error(f"Error getting owner for record {record.id}: {e}")
+                log_skipped_part(self.logger, e, f"Error getting owner for record {record.id}: {e}")
                 continue
 
         # Collect updated and non-updated records across all users
@@ -3958,7 +3989,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 all_updated_records_with_permissions.extend(updated)
                 all_non_updated_records.extend(non_updated)
             except Exception as e:
-                self.logger.error(f"Error reindexing records for user {user_email}: {e}")
+                log_skipped_part(self.logger, e, f"Error reindexing records for user {user_email}: {e}")
 
         return (all_updated_records_with_permissions, all_non_updated_records)
 
@@ -3977,10 +4008,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         try:
             user_id = user_id or await self._get_user_id_from_email(user_email)
             if not user_id:
-                self.logger.error(f"Could not find user ID for email {user_email}")
+                self.logger.warning(f"Could not find user ID for email {user_email}")
                 return ([], records)  # Return all as non-updated if user not found
 
-            self.logger.info(f"Checking {len(records)} records at source for user {user_email}")
+            self.logger.debug(f"Checking {len(records)} records at source for user {user_email}")
 
             org_id = self.data_entities_processor.org_id
 
@@ -3995,10 +4026,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
-            self.logger.info(f"Completed source check for user {user_email}: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
+            self.logger.debug(f"Completed source check for user {user_email}: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
 
         except Exception as e:
             self.logger.error(f"Error reindexing records for user {user_email}: {e}")
@@ -4023,7 +4054,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         try:
             org_id = self.data_entities_processor.org_id
 
-            self.logger.info(f"Checking {len(records)} GROUP_MAIL records at source")
+            self.logger.debug(f"Checking {len(records)} GROUP_MAIL records at source")
 
             for record in records:
                 try:
@@ -4034,10 +4065,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking GROUP_MAIL record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking GROUP_MAIL record {record.id} at source: {e}")
                     continue
 
-            self.logger.info(f"Completed GROUP_MAIL source check: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
+            self.logger.debug(f"Completed GROUP_MAIL source check: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
 
         except Exception as e:
             self.logger.error(f"Error reindexing GROUP_MAIL records: {e}")
@@ -4071,7 +4102,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking GROUP_MAIL record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking GROUP_MAIL record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_group_post(
@@ -4151,7 +4182,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return (record_update.record, record_update.new_permissions or [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching GROUP_MAIL post {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching GROUP_MAIL post {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_group_post_attachment(
@@ -4203,7 +4234,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 current_ts = datetime_to_epoch_ms(current_modified)
                 if current_ts and current_ts > record.source_updated_at:
                     is_updated = True
-                    self.logger.info(f"GROUP_MAIL attachment {attachment_id} has changed at source")
+                    self.logger.debug(f"GROUP_MAIL attachment {attachment_id} has changed at source")
 
             if not is_updated:
                 self.logger.debug(f"GROUP_MAIL attachment {attachment_id} has not changed at source")
@@ -4254,7 +4285,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return (attachment_record, [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching GROUP_MAIL attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching GROUP_MAIL attachment {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_record(
@@ -4281,7 +4312,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_email(
@@ -4295,6 +4326,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if not message:
                 self.logger.warning(f"Email {message_id} not found at source, may have been deleted")
                 return None
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             folder_id = record.external_record_group_id or ""
             folder_name = OutlookDefaults.UNKNOWN_FOLDER_LABEL
@@ -4314,7 +4346,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return (email_update.record, email_update.new_permissions or [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching email {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching email {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -4333,6 +4365,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if not message:
                 self.logger.warning(f"Parent message {parent_message_id} not found at source")
                 return None
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             # attachments are Pydantic Attachment objects from _get_message_attachments_external
             attachments = await self._get_message_attachments_external(user_id, parent_message_id)
@@ -4353,7 +4386,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             current_revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
             if record.external_revision_id != current_revision:
                 is_updated = True
-                self.logger.info(f"Attachment {attachment_id} has changed at source (revision changed)")
+                self.logger.debug(f"Attachment {attachment_id} has changed at source (revision changed)")
 
             if not is_updated:
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source, skipping update")
@@ -4389,7 +4422,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return (attachment_record, email_permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     def _extract_email_from_recipient(self, recipient: object) -> str:

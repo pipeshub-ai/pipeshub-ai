@@ -102,7 +102,7 @@ class RepoScopeReconciler:
         try:
             missing: dict[str, int] | None = await self._read_missing()
         except Exception as e:
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self._logger, "github_teams.repo_scope.missing_read_failed", e, include_error_text=False,
             )
             missing = None
@@ -201,7 +201,8 @@ class RepoScopeReconciler:
                 while True:
                     page = await p.get_records_in_record_group(
                         conn, group_id, _KEEP_PAGE, after_key, visibility=RecordVisibility.ALL)
-                    p.note_kept_records(conn, [r.id for r in page])
+                    # Read through the repository noted above, which holds an access limit while it keeps grants.
+                    p.note_kept_records(conn, [r.id for r in page], access_read=True)
                     if len(page) < _KEEP_PAGE:
                         break
                     after_key = page[-1].id

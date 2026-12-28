@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 ORG_ONLY_ADDRESSES: Final = "orgOnlyAddresses"
 PUBLIC_READABLE: Final = "publicReadable"
 MAX_ORG_ONLY: Final = 100
+_NAT64: Final = ipaddress.IPv6Network("64:ff9b::/96")
 # ``OrgOnlyAddress``'s name branch: lower-case labels, the last starting with a letter (so never a bad address).
 _NAME: Final = re.compile(r"(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -76,6 +77,11 @@ class PublicReachability:
         return cls(tuple(networks), frozenset(names), tuple(refused))
 
     @property
+    def declares(self) -> bool:
+        """Whether the org lists any address only it reaches, or may: its list could not be read."""
+        return bool(self.networks or self.names) or not self.read
+
+    @property
     def declares_ranges(self) -> bool:
         """Whether an address must be known to clear content (the org lists addresses or ranges)."""
         return bool(self.networks)
@@ -105,9 +111,14 @@ class PublicReachability:
             ip = ipaddress.ip_address(address)
         except ValueError:
             return None
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        return any(ip.version == net.version and ip in net for net in self.networks)
+        forms: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip]
+        if isinstance(ip, ipaddress.IPv6Address):
+            # An IPv6-only network reaches an IPv4 address through one that carries it.
+            if ip.ipv4_mapped is not None:
+                forms.append(ip.ipv4_mapped)
+            elif ip in _NAT64:
+                forms.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        return any(form.version == net.version and form in net for form in forms for net in self.networks)
 
     def repository_public(self, host: str, address: str | None, entry: Mapping[str, JsonValue] | None) -> bool:
         """Whether a clone the fetcher made from a public address (``FetchedRepository.public``) is public too by the

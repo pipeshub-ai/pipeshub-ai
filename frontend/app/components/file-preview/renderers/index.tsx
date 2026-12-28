@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Flex, Text } from '@radix-ui/themes';
+import { Button, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isLegacyWordDocFile, isPresentationFile } from '../utils';
 import type { FilePreviewRendererProps } from '../types';
 
@@ -70,34 +71,12 @@ export function DocumentPreview({ fileUrl, fileName, fileType, fileBlob }: FileP
           : 'Preview not available for this document type. Please download to view.'}
       </Text>
       {downloadHref && downloadHref.trim() !== '' && (
-        <a
-          href={downloadHref}
-          download={fileName}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 'var(--space-2)',
-            padding: 'var(--space-2) var(--space-4)',
-            backgroundColor: 'var(--accent-9)',
-            color: 'white',
-            borderRadius: 'var(--radius-2)',
-            textDecoration: 'none',
-            fontSize: 'var(--font-size-2)',
-            fontWeight: 500,
-            transition: 'background-color 0.15s ease',
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.backgroundColor = 'var(--accent-10)';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.backgroundColor = 'var(--accent-9)';
-          }}
-        >
-          <span className="material-icons-outlined" style={{ fontSize: '18px' }}>
-            download
-          </span>
-          Download File
-        </a>
+        <Button asChild>
+          <a href={downloadHref} download={fileName}>
+            <MaterialIcon name="download" size={16} />
+            Download file
+          </a>
+        </Button>
       )}
     </Flex>
   );
@@ -124,18 +103,6 @@ export function UnknownPreview({ fileName, fileUrl, fileBlob, webUrl, previewRen
 
   const downloadHref = (fileUrl && fileUrl.trim() !== '') ? fileUrl : blobUrl;
 
-  const buttonStyle: React.CSSProperties = {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 'var(--space-2)',
-    padding: 'var(--space-2) var(--space-4)',
-    borderRadius: 'var(--radius-2)',
-    textDecoration: 'none',
-    fontSize: 'var(--font-size-2)',
-    fontWeight: 500,
-    transition: 'background-color 0.15s ease',
-  };
-
   return (
     <Flex
       direction="column"
@@ -161,41 +128,20 @@ export function UnknownPreview({ fileName, fileUrl, fileBlob, webUrl, previewRen
       </Text>
       <Flex gap="3">
         {previewRenderable !== false && downloadHref && downloadHref.trim() !== '' && (
-          <a
-            href={downloadHref}
-            download={fileName}
-            style={{ ...buttonStyle, backgroundColor: 'var(--accent-9)', color: 'white' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--accent-10)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--accent-9)';
-            }}
-          >
-            <span className="material-icons-outlined" style={{ fontSize: '18px' }}>
-              download
-            </span>
-            Download File
-          </a>
+          <Button asChild>
+            <a href={downloadHref} download={fileName}>
+              <MaterialIcon name="download" size={16} />
+              Download file
+            </a>
+          </Button>
         )}
         {webUrl && webUrl.trim() !== '' && (
-          <a
-            href={webUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ ...buttonStyle, backgroundColor: 'var(--olive-4)', color: 'var(--olive-12)', border: '1px solid var(--olive-6)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--olive-5)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--olive-4)';
-            }}
-          >
-            <span className="material-icons-outlined" style={{ fontSize: '18px' }}>
-              open_in_new
-            </span>
-            Open in Browser
-          </a>
+          <Button asChild variant="outline" color="gray">
+            <a href={webUrl} target="_blank" rel="noopener noreferrer">
+              <MaterialIcon name="open_in_new" size={16} />
+              Open in browser
+            </a>
+          </Button>
         )}
       </Flex>
     </Flex>

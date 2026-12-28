@@ -46,7 +46,9 @@ class TestArango:
         assert bind["org_id"] == "org-1"
         assert bind["external_ids"] == ["f1", "f2"]
         assert bind["connector_names"] == ["DRIVE", "DRIVE WORKSPACE"]
-        for clause in ("externalRecordId IN @external_ids", "orgId == @org_id", "connectorName IN @connector_names", "isDeleted != true"):
+        # One seek an id: an IN list keeps one of the ids ArangoDB sorts as equal (two Unicode forms of one name).
+        assert "FOR external_id IN @external_ids FOR doc IN records FILTER doc.externalRecordId == external_id" in " ".join(query.split())
+        for clause in ("orgId == @org_id", "connectorName IN @connector_names", "isDeleted != true"):
             assert clause in query
 
     @pytest.mark.asyncio

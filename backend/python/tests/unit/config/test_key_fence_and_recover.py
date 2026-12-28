@@ -5,11 +5,13 @@ process whose key is not the install's; ``recover`` never deletes a value (it qu
 unless the fence names its key and no process holding another key is alive, and audits before it changes anything.
 """
 
+import contextlib
 import hashlib
 import io
 import json
 import logging
-from unittest.mock import patch
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -40,6 +42,7 @@ from app.utils.encryption.secret_key_ring import (
     deployment_cipher_key,
     platform_cipher_key,
 )
+from tests.support.log_capture import assert_not_logged
 
 log = logging.getLogger("test-key-fence")
 A, B = "key-A-random-enough", "key-B-random-enough"
@@ -157,6 +160,20 @@ async def test_the_fence_proof_looks_past_forty_skipped_keys_for_a_readable_one(
     assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
 
 
+async def test_a_refused_fence_proof_names_the_keys_that_do_not_decrypt(caplog: pytest.LogCaptureFixture) -> None:
+    inner = InMemoryKeyValueStore(log)
+    assert await _service(inner, A).create_config_if_absent("/services/smtp", {**SMTP, "password": "Fence-pw-7c1"})
+    assert await _service(inner, B).create_config_if_absent("/services/zz", SMTP)
+    with caplog.at_level(logging.ERROR, logger="fence-proof-test"):
+        record = await ensure_key_fence(_store(inner, B), "connectors", logging.getLogger("fence-proof-test"))
+    assert record.state == "absent"
+    lines = [r for r in caplog.records if r.name == "fence-proof-test"]
+    [message] = [r.getMessage() for r in lines]
+    assert message.startswith("Key fence not established: 1 stored secret(s) do not decrypt with this SECRET_KEY")
+    assert "/services/smtp" in message and "/services/zz" not in message  # the lost one, not the one that reads
+    assert_not_logged(lines, "smtp.example", "Fence-pw-7c1")  # a key path, never a stored value
+
+
 async def test_a_template_default_key_never_establishes_the_fence() -> None:
     assert (await ensure_key_fence(_store(InMemoryKeyValueStore(log), "my-secret"), "connectors", log)).state == "absent"
 
@@ -244,14 +261,16 @@ async def test_the_lost_key_path_then_restoring_under_the_found_key() -> None:
 
     code, out = await _recover(inner, B, "regenerate", "--yes")
     assert code == EXIT_OK and "every session ends" in out
-    assert await inner.get_raw("/services/secretKeys") is None and await inner.get_raw("/services/arangodb") is None
+    # never a moment without an entry: a start takes a missing one for lost settings
+    assert await _service(inner, B).get_config("/services/secretKeys") == {}
+    assert await inner.get_raw("/services/arangodb") is None
     assert await inner.get_raw("org1/services/smtp") == originals["org1/services/smtp"]  # an admin page's value stays
     quarantined = sorted(k for k in await inner.get_all_keys() if k.startswith("/recovery/quarantine/"))
     assert len(quarantined) == 2 and any(k.startswith("/recovery/audit/") for k in await inner.get_all_keys())
     ts = quarantined[0].split("/")[3]
 
     b = _service(inner, B)
-    assert await b.create_config_if_absent("/services/secretKeys", {"jwtSecret": "new"})  # Node creates it again
+    assert await b.update_config("/services/secretKeys", lambda _c: {"jwtSecret": "new"})  # Node fills it
 
     # The operator finds key A again.
     assert (await _recover(inner, A, "adopt-key", "--replacing", fp_b, "--old-key-lost", "--yes"))[0] == EXIT_OK
@@ -274,7 +293,10 @@ async def test_regenerate_with_a_login_the_store_refuses_to_delete_with_is_refus
     async def refused(key: str, expected_raw: bytes, **_kwargs: object) -> bool:
         return False  # no row deleted, nothing changed
 
-    with patch.object(inner, "compare_and_delete", refused):
+    async def not_written(key: str, *args: object, **kwargs: object) -> bool:
+        return False
+
+    with patch.object(inner, "compare_and_delete", refused), patch.object(inner, "compare_and_set", not_written):
         code, out = await _recover(inner, B, "regenerate", "--yes")
 
     assert code == EXIT_REFUSED and "refused to remove" in out
@@ -388,7 +410,7 @@ async def test_restore_under_a_key_that_cannot_read_the_quarantined_bytes_is_ref
     --over-regenerated, and nothing is written at all (no partial restore, no audit record)."""
     inner = await _install_written_with_a()
     ts = await _quarantined_by_b(inner)
-    assert await _service(inner, B).create_config_if_absent("/services/secretKeys", {"jwtSecret": "new-under-B"})
+    assert await _service(inner, B).update_config("/services/secretKeys", lambda _c: {"jwtSecret": "new-under-B"})
     before = await _snapshot(inner)
 
     for argv in (("restore", ts, "--over-regenerated", "--yes"), ("restore", ts, "--yes")):
@@ -407,6 +429,7 @@ async def test_restore_writes_through_the_fenced_compare_and_set() -> None:
     ts = await _quarantined_by_b(inner)
     fp_b = fingerprint_of_secret(B)[:8]
     assert (await _recover(inner, A, "adopt-key", "--replacing", fp_b, "--old-key-lost", "--yes"))[0] == EXIT_OK
+    left = await inner.get_raw("/services/secretKeys")
     real = InMemoryKeyValueStore.compare_and_set
 
     async def fence_moves_first(self: InMemoryKeyValueStore, key: str, expected: object, value: object, **kw: object) -> bool:
@@ -417,7 +440,41 @@ async def test_restore_writes_through_the_fenced_compare_and_set() -> None:
     with patch.object(InMemoryKeyValueStore, "compare_and_set", fence_moves_first):
         code, out = await _recover(inner, A, "restore", ts, "--yes")
     assert code == EXIT_REFUSED and "fence" in out, out
-    assert await inner.get_raw("/services/secretKeys") is None and await inner.get_raw("/services/arangodb") is None
+    assert await inner.get_raw("/services/secretKeys") == left and await inner.get_raw("/services/arangodb") is None
+
+
+async def test_regenerate_stopped_at_the_entry_leaves_the_old_value_to_be_done_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    inner = await _install_written_with_a()
+    fp_a = fingerprint_of_secret(A)[:8]
+    assert (await _recover(inner, B, "adopt-key", "--replacing", fp_a, "--old-key-lost", "--yes"))[0] == EXIT_OK
+    before = await inner.get_raw("/services/secretKeys")
+    cas = inner.compare_and_set
+
+    async def stop_at_the_entry(key: str, *args: object, **kwargs: object) -> bool:
+        if key == "/services/secretKeys":
+            raise ConnectionError("store went away")
+        return await cas(key, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(inner, "compare_and_set", stop_at_the_entry)
+        with contextlib.suppress(ConnectionError):
+            await _recover(inner, B, "regenerate", "--yes")
+    assert await inner.get_raw("/services/secretKeys") == before
+
+    assert (await _recover(inner, B, "regenerate", "--yes"))[0] == EXIT_OK
+    assert await _service(inner, B).get_config("/services/secretKeys") == {}
+
+
+async def test_restore_takes_a_still_empty_entry_for_one_not_regenerated() -> None:
+    inner = await _install_written_with_a()
+    original = await inner.get_raw("/services/secretKeys")
+    ts = await _quarantined_by_b(inner)
+    assert (await _recover(inner, A, "adopt-key", "--replacing", fingerprint_of_secret(B)[:8], "--old-key-lost", "--yes"))[0] == EXIT_OK
+
+    code, out = await _recover(inner, A, "restore", ts, "--yes")
+
+    assert code == EXIT_OK, out
+    assert await inner.get_raw("/services/secretKeys") == original
 
 
 def _tamper_planted(record: dict, ts: str) -> tuple[str, dict]:
@@ -575,3 +632,83 @@ async def test_unreadable_platform_settings_are_recovered_on_their_admin_page() 
     _, out = await _recover(inner, B, "list")
     line = next(row for row in out.splitlines() if f"cannot read {key} " in row)
     assert "admin page" in line and "no recovery action" not in line
+
+
+@pytest.mark.parametrize(("key", "stored", "refused"), [
+    ("my-secret", False, True), ("your_random_encryption_secret_key", False, True),
+    ("my-secret", True, False), (A, False, False),
+])
+async def test_a_published_key_is_refused_on_a_new_store_only(
+    monkeypatch: pytest.MonkeyPatch, key: str, stored: bool, refused: bool
+) -> None:
+    from app.config import boot_keys
+    from app.utils.encryption.secret_key_ring import SecretKeyRingError
+
+    inner = InMemoryKeyValueStore(log)
+    if stored:
+        await inner.create_key("/services/aiModels", "x", overwrite=True)
+    monkeypatch.setenv("SECRET_KEY", key)
+    monkeypatch.delenv("PIPESHUB_HARDENED", raising=False)
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, key))
+    started = []
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: object) -> AsyncIterator[None]:
+        started.append(True)
+        yield
+
+    guard = boot_keys.boot_guard("query", lifespan, lambda _app: None, log)
+    if refused:
+        with pytest.raises(SecretKeyRingError, match="published placeholder"):
+            async with guard(object()):
+                pass
+    else:
+        async with guard(object()):
+            pass
+    assert started == ([] if refused else [True])
+
+
+@pytest.mark.parametrize("stored", [[], ["/services/aiModels"]])
+async def test_the_mark_of_a_copy_from_etcd_is_no_data(monkeypatch: pytest.MonkeyPatch, stored: list[str]) -> None:
+    from app.config.boot_keys import refuse_published_key_on_new_store
+    from app.utils.encryption.secret_key_ring import SecretKeyRingError
+
+    inner = InMemoryKeyValueStore(log)
+    for key in ["/migrations/etcd_to_redis", *stored]:
+        await inner.create_key(key, "true", overwrite=True)
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, "x"))
+    monkeypatch.setenv("SECRET_KEY", "my-secret")
+    monkeypatch.delenv("PIPESHUB_HARDENED", raising=False)
+    if stored:
+        await refuse_published_key_on_new_store(log)
+    else:
+        with pytest.raises(SecretKeyRingError, match="published placeholder"):
+            await refuse_published_key_on_new_store(log)
+
+
+async def test_a_store_that_cannot_be_listed_is_not_taken_for_one_with_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config.boot_keys import refuse_published_key_on_new_store
+
+    inner = InMemoryKeyValueStore(log)
+    monkeypatch.setattr(inner, "get_all_keys", AsyncMock(side_effect=ConnectionError("store down")))
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, "x"))
+    monkeypatch.setenv("SECRET_KEY", "my-secret")
+    with pytest.raises(ConnectionError):
+        await refuse_published_key_on_new_store(log)
+    monkeypatch.setenv("SECRET_KEY", A)  # a random key asks the store nothing
+    await refuse_published_key_on_new_store(log)
+
+
+async def test_a_service_that_writes_the_first_secret_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Parsing, extraction and the paid calls start through here, without the boot guard."""
+    from app.services.llm_gateway import fleet_breaker, fleet_redis
+    from app.utils.encryption.secret_key_ring import SecretKeyRingError
+
+    inner, write = InMemoryKeyValueStore(log), AsyncMock()
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, "x"))
+    monkeypatch.setattr(fleet_breaker, "load_install_secret", write)
+    monkeypatch.setenv("SECRET_KEY", "my-secret")
+    monkeypatch.delenv("PIPESHUB_HARDENED", raising=False)
+    with pytest.raises(SecretKeyRingError, match="published placeholder"):
+        await fleet_redis.bind_service_fleet(None, log)
+    write.assert_not_awaited()

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Flex, IconButton, Switch, Text } from '@radix-ui/themes';
+import { Badge, Button, Flex, IconButton, Switch, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { CONTENT_FLAGGED, type SkillMetadata, type SkillTrustStanding } from '../types';
@@ -67,6 +67,8 @@ export function SkillCard({ skill, onManage, onToggleAvailability, onShare }: Sk
   return (
     <Flex
       direction="column"
+      // A click anywhere on the card opens it; the View/Manage button is the keyboard way in.
+      onClick={onManage}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
@@ -221,39 +223,21 @@ function ReviewNotice({ standing }: { standing: SkillTrustStanding }) {
 function ManageButton({ onClick, readOnly }: { onClick: () => void; readOnly: boolean }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const [isHovered, setIsHovered] = useState(false);
 
   return (
-    <button
+    <Button
       type="button"
+      size="2"
+      variant="soft"
+      color="gray"
       onClick={(e) => {
         e.stopPropagation();
         onClick();
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: '1px solid var(--accent-a6)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 'var(--space-2)',
-        width: '100%',
-        height: isMobile ? 44 : 'var(--space-6)',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--accent-a4)' : 'var(--accent-a3)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
+      style={{ width: '100%', height: isMobile ? 44 : undefined }}
     >
-      <MaterialIcon name={readOnly ? 'visibility' : 'settings'} size={16} color="var(--accent-11)" />
-      <span style={{ fontSize: 14, fontWeight: 500, lineHeight: '20px', color: 'var(--accent-11)' }}>
-        {readOnly ? t('workspace.skills.cta.view') : t('workspace.skills.cta.manage')}
-      </span>
-    </button>
+      <MaterialIcon name={readOnly ? 'visibility' : 'settings'} size={16} color="currentColor" />
+      {readOnly ? t('workspace.skills.cta.view') : t('workspace.skills.cta.manage')}
+    </Button>
   );
 }

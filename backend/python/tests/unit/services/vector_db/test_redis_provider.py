@@ -1,7 +1,6 @@
 """Unit tests for the Redis vector DB provider."""
 
 import asyncio
-import contextlib
 import dataclasses
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,7 +21,7 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.redis_vector import RedisVectorService, _check_version
-from tests.support.redis_schema import with_schema
+from tests.support.redis_schema import deleted_keys, with_schema
 from tests.unit.services.vector_db.redis_mocks import holding
 
 # ---------------------------------------------------------------------------
@@ -468,7 +467,6 @@ def _make_redis_service() -> RedisVectorService:
     svc.client = holding(MagicMock())
     svc.client.pipeline = MagicMock()
     svc.client.execute_command = AsyncMock()
-    svc.client.delete = AsyncMock()
     svc.client.info = AsyncMock()
     svc.client.ping = AsyncMock()
     svc._dense_dtype = "FLOAT16"
@@ -539,29 +537,19 @@ class TestRedisDeletePointsPaged:
         filt = FilterExpression(
             must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
-        # Simulate: page 1 → 2 keys, page 2 → 2 keys, page 3 → 0 keys (stop)
+        fields = [b"metadata_orgId", b"o1", b"metadata_virtualRecordId", b"vr-1"]
+        # page 1 → 2 keys, page 2 → 2 keys, page 3 → 0 keys (stop); each page's delete script (EVAL) leaves none alone
         responses = [
-            [4, b"records:k1", b"records:k2"],   # page 1 (total=4)
-            [4, b"records:k3", b"records:k4"],   # page 2 (still 4 remaining after first delete)
-            [0],                                  # page 3 (nothing left)
+            [4, b"records:k1", fields, b"records:k2", fields], 0,
+            [2, b"records:k3", fields, b"records:k4", fields], 0,
+            [0],
         ]
         svc = _make_redis_service()
         svc.client.execute_command = AsyncMock(side_effect=responses)
 
-        svc.client.delete = AsyncMock()
+        await svc.delete_points("records", filt)
 
-        with MagicMock() as _:
-            pass
-
-        # Actually run: the third side_effect raises StopIteration which pytest
-        # wraps; instead ensure delete called per non-empty page
-        # The third call returns nothing, which is fine for this test.
-        with contextlib.suppress(StopIteration):
-            await svc.delete_points("records", filt)
-
-        assert svc.client.delete.await_count >= 1, (
-            "client.delete must be called at least once per non-empty page"
-        )
+        assert deleted_keys(svc.client.execute_command) == [b"records:k1", b"records:k2", b"records:k3", b"records:k4"]
 
         # Verify all LIMIT offsets in FT.SEARCH calls start at 0
         ft_calls = [
@@ -1226,9 +1214,11 @@ class TestRedisFailuresAreLoud:
         leaving the surviving points orphaned and undiscoverable."""
         calls = {"n": 0}
 
-        full_page = [f"records:{i}".encode() for i in range(500)]
+        full_page = [part for i in range(500) for part in (f"records:{i}".encode(), [b"metadata_orgId", b"o1"])]
 
-        async def _search(*args: object, **kwargs: object) -> list:
+        async def _search(*args: object, **kwargs: object) -> list | int:
+            if args[0] == "EVAL":
+                return 0
             calls["n"] += 1
             if calls["n"] == 1:
                 # A full page keeps the loop going to a second query.
@@ -1236,12 +1226,11 @@ class TestRedisFailuresAreLoud:
             raise Exception("connection reset")
 
         mock_redis_client.execute_command = AsyncMock(side_effect=_search)
-        mock_redis_client.delete = AsyncMock()
 
         filter_expr = FilterExpression(
             must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
-        with pytest.raises(RuntimeError, match="aborted after"):
+        with pytest.raises(RuntimeError, match="aborted after 500 point"):
             await service.delete_points("records", filter_expr)
 
     @pytest.mark.asyncio
@@ -1526,6 +1515,10 @@ class _TimeoutPronePoints:
         if args[0] == "FT.AGGREGATE":  # the key scan: same silent truncation without TIMEOUT 0
             matches = self.keys if args[args.index("TIMEOUT") + 1:][:1] == ("0",) else self.keys[: self.TRUNCATED_AT]
             return [[len(matches), *[[b"__key", k] for k in matches]], 0]
+        if args[0] == "EVAL":  # the delete script; no point changed since the search read it
+            taken = args[3:3 + args[2]]
+            self.keys = [k for k in self.keys if k not in taken]
+            return 0
         assert args[0] == "FT.SEARCH"
         offset, num = int(args[args.index("LIMIT") + 1]), int(args[args.index("LIMIT") + 2])
         matches = self.keys
@@ -1535,9 +1528,6 @@ class _TimeoutPronePoints:
         return [len(matches), *page] if "NOCONTENT" in args else [
             len(matches), *[x for k in page for x in (k, [b"page_content", b"c"])]
         ]
-
-    async def delete(self, *keys) -> None:
-        self.keys = [k for k in self.keys if k not in keys]
 
 
 class TestRedisFilterOpsSeeEveryMatch:
@@ -1563,12 +1553,12 @@ class TestRedisFilterOpsSeeEveryMatch:
         """A page below the page size is not proof that nothing is left."""
         svc = self._svc()
         real = svc.client.execute_command
-        pages = iter([3])  # first reply carries 3 rows although 40 match
+        pages = iter([3])  # first reply carries 3 rows (key and fields each) although 40 match
 
         async def short_first(*args) -> list:
             raw = await real(*args)
-            n = next(pages, None)
-            return [raw[0], *raw[1:1 + n]] if n else raw
+            n = next(pages, None) if args[0] == "FT.SEARCH" else None
+            return [raw[0], *raw[1:1 + 2 * n]] if n else raw
 
         svc.client.execute_command = short_first
         await svc.delete_points("records", self.FILT)

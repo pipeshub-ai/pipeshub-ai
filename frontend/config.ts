@@ -79,6 +79,7 @@ export { SelectedFiltersRow } from '@/app/(main)/chat/components/selected-filter
 export type { SelectedFiltersRowProps } from '@/app/(main)/chat/components/selected-filters-row';
 export { ConversationHeaderOverlay } from '@/app/(main)/chat/components/conversation-header-overlay';
 export { SearchResultsExtras } from '@/app/(main)/chat/components/search-results/search-results-extras';
+export { SearchResultCardExtras } from '@/app/(main)/chat/components/search-results/search-result-card-extras';
 // Filters of the results page that search again with what they hold (OSS: none)
 export { useSearchFilterRowExtras } from '@/app/(main)/chat/components/search-results/search-filter-row-extras';
 // Extra actions in the knowledge-base selection bar, and extras for uploading into a collection (OSS: none)
@@ -99,6 +100,8 @@ export { useUsageNotice as useSignUpNotice } from '@/app/(public)/sign-up/usage-
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
 // How the access check words a connector's results (OSS: the dialog's own wording for every connector)
 export { useAccessCheckKeys } from '@/app/(main)/workspace/connectors/components/instance-panel/access-check-keys';
+// Whether a connector's overview lists the people who connected their accounts (OSS: for an admin, on every team connector)
+export { useShowConnectedUsers } from '@/app/(main)/workspace/connectors/components/instance-panel/use-show-connected-users';
 // Team connectors to warn about before setup: their data is searchable by the whole organization (OSS: no source permissions applied)
 export { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/app/(main)/workspace/connectors/utils/team-visibility-warning';
 // A toolset's "Tool approvals" (OSS: what its tools do by default; organization rules aren't set here)

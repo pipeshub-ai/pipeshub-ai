@@ -23,8 +23,17 @@ from app.agent_loop_lib.sandbox.coding.docker import DockerCodingSandbox
 from app.sandbox import docker_executor
 from app.sandbox.broker_executor import BrokerExecutor
 from app.sandbox.models import SandboxLanguage
+from harness_core.sandbox.egress import (
+    EgressBinding,
+    EgressProxy,
+    EgressRefusalReason,
+    EgressRefused,
+    InMemoryEgressBindings,
+    ProxyRequest,
+    StaticResolver,
+)
 from harness_core.sandbox.egress.policy import basic_password, policy_errors
-from harness_core.sandbox.egress.sealed import CredentialSealer
+from harness_core.sandbox.egress.sealed import CredentialSealer, SealedTokenSource
 from harness_core.sandbox.egress.trust import (
     TRUST_BUNDLE,
     TRUST_SCRIPT_ENV,
@@ -32,6 +41,7 @@ from harness_core.sandbox.egress.trust import (
 )
 from harness_core.sandbox.types import CredentialInjection
 from harness_core.testing.clock import ManualClock
+from harness_core.testing.ids import SeededIds
 from harness_core.testing.sandbox import FakeSandboxBroker
 from harness_core.testing.sandbox.egress import FakeEgressProxy
 
@@ -84,6 +94,52 @@ class TestRc1Pure:
         assert (ran.returncode, ran.stdout) == (0, "trusted\nzero|one\n")
         failed = subprocess.run(command, env={TRUST_SCRIPT_ENV: "raise SystemExit(7)", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False)
         assert (failed.returncode, failed.stdout) == (7, "")
+
+
+class TestRegistryScheme:
+    HOST = "pypi.corp.example"
+    ADDRESS = "93.184.216.34"
+    PLACEHOLDER = "pxh-ph-0123456789abcdef0123"
+    SENT = "Basic " + base64.b64encode(f"pxh:{PLACEHOLDER}".encode()).decode()
+    INJECTED = "Basic " + base64.b64encode(f"ci-user:{SECRET}".encode()).decode()
+
+    async def _proxy(self, url: str) -> EgressProxy:
+        clock = ManualClock()
+        proxy = EgressProxy(
+            bindings=InMemoryEgressBindings(),
+            tokens=SealedTokenSource(SEALER, clock),
+            resolver=StaticResolver({self.HOST: [self.ADDRESS]}),
+            upstreams={},
+            clock=clock,
+            ids=SeededIds(),
+        )
+        proxied = cred.proxied_registry(cred.registry(url), SEALER, self.PLACEHOLDER)
+        await proxy.bindings.register(EgressBinding("sbx-r", "127.0.0.2", "127.0.0.1", proxied.egress))
+        return proxy
+
+    @pytest.mark.parametrize("port", [443, 8443])
+    async def test_an_https_registrys_credential_is_never_sent_in_the_clear(self, port: int) -> None:
+        proxy = await self._proxy(PIP_URL.replace(":8443", f":{port}"))
+        request = ProxyRequest("GET", f"http://{self.HOST}:{port}/simple/", (("Authorization", self.SENT),))
+        with pytest.raises(EgressRefused) as refused:
+            _ = await proxy.authorize(request, local="127.0.0.2", peer="127.0.0.1")
+        assert refused.value.reason is EgressRefusalReason.SCHEME_NOT_ALLOWED
+
+    async def test_inside_tls_an_https_registry_on_another_port_gets_its_credential(self) -> None:
+        proxy = await self._proxy(PIP_URL)
+        request = ProxyRequest("GET", "/simple/", (("Host", f"{self.HOST}:8443"), ("Authorization", self.SENT)))
+        forward = await proxy.authorize_intercepted(
+            request, host=self.HOST, port=8443, local="127.0.0.2", peer="127.0.0.1"
+        )
+        assert forward.url == f"https://{self.ADDRESS}:8443/simple/"
+        assert dict(forward.headers)["Authorization"] == self.INJECTED
+
+    async def test_a_registry_configured_as_http_on_another_port_is_still_served(self) -> None:
+        proxy = await self._proxy(PIP_URL.replace("https://", "http://"))
+        request = ProxyRequest("GET", f"http://{self.HOST}:8443/simple/", (("Authorization", self.SENT),))
+        forward = await proxy.authorize(request, local="127.0.0.2", peer="127.0.0.1")
+        assert forward.url == f"http://{self.ADDRESS}:8443/simple/"
+        assert dict(forward.headers)["Authorization"] == self.INJECTED
 
 
 def _no_secret(*things: object) -> None:
@@ -247,5 +303,5 @@ class TestRc2LegacyDockerExecutor:
         cmd, _, _ = docker_executor.install_command(["p"], SandboxLanguage.PYTHON)
         assert cmd == [
             "sh", "-c",
-            f"pip install --quiet --no-cache-dir --target /deps --index-url {docker_executor._DEFAULT_PIP_INDEX_URL} p",  # pyright: ignore[reportPrivateUsage]
+            f"pip install --quiet --no-cache-dir --only-binary=:all: --target /deps --index-url {docker_executor._DEFAULT_PIP_INDEX_URL} p",  # pyright: ignore[reportPrivateUsage]
         ]

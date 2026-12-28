@@ -261,7 +261,7 @@ def connectors_exact_open_path() -> str:
 
 def refused_record_group_reindex_code() -> int:
     """What ``reindex_record_group_records`` answers a caller who may not reach the record group."""
-    return 403
+    return 404
 
 
 def golden_snapshot(path: Path) -> Path:
@@ -274,6 +274,11 @@ def golden_snapshot(path: Path) -> Path:
 def edition_chat_driver() -> None:
     """What a test that drives a chat route below its route guard (``tests/integration/test_chat_turn_*``,
     ``test_private_chat_turn_e2e.py``) needs from this build beyond ``loop_caller_verified``. Here nothing."""
+
+
+def golden_records_of_this_build(path: Path) -> Path | None:
+    """The file with the records of the golden file ``path`` that this build answers otherwise. Here none."""
+    return None
 
 
 def route_config_updates_to_set_config(config_service: object) -> None:
@@ -322,3 +327,22 @@ def raw_llm_readers_extra() -> frozenset[str]:
     """Modules this build adds to ``RAW_LLM_READERS`` in ``tests/unit/harness/test_wp49_meter_all.py`` (paths under
     ``backend/python``): each reads the provider's model without handing it on. Here none."""
     return frozenset()
+
+
+# The fields that make a service agent, on create or on an agent that becomes one.
+NEW_SERVICE_AGENT: dict[str, object] = {"isServiceAccount": True}
+
+# Whether a service agent has an account from the start and keeps one. If not, an administrator may take it away.
+SERVICE_AGENTS_ARE_BOUND = False
+
+# What a save that takes a service agent's account away is told when the agent has a source its editor cannot open.
+REMOVED_SERVICE_ACCOUNT_ANSWER = "what it searches as can't be changed"
+
+
+@pytest.fixture
+def service_agent_caller() -> None:
+    """Who makes and changes service agents in the shared route tests: here any editor."""
+
+
+def add_service_agent_accounts(graph: object) -> None:
+    """The service accounts ``NEW_SERVICE_AGENT`` names, in the in-memory graph of the agent route tests. Here it names none."""

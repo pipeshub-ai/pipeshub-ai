@@ -7,6 +7,7 @@ import {
   FileProcessingType,
   FileRejectionReason,
 } from '../../../../src/libs/middlewares/file_processor/fp.constant'
+import { extensionToMimeType } from '../../../../src/modules/storage/mimetypes/mimetypes'
 import { Logger } from '../../../../src/libs/services/logger.service'
 
 // ---------------------------------------------------------------------------
@@ -658,6 +659,37 @@ describe('FileProcessorService - partial upload content signature check', () => 
     return req
   }
 
+  it('checks a macro-enabled or template Office file like the plain one', () => {
+    const service = new FileProcessorService(createPartialConfig({
+      allowedExtensions: Object.keys(extensionToMimeType),
+      allowedMimeTypes: Object.values(extensionToMimeType),
+      resolveMimeType: (ext: string) => extensionToMimeType[ext],
+      checkContent: true,
+    }))
+    const zip = Buffer.from('504b030414000600', 'hex')
+    const withPassword = Buffer.concat([
+      Buffer.from('d0cf11e0a1b11ae1', 'hex'),
+      Buffer.from('EncryptedPackage', 'utf16le'),
+    ])
+    for (const ext of ['pptm', 'xlsm', 'docm', 'potx', 'dotx']) {
+      const type = extensionToMimeType[ext] as string
+      const files = [
+        file(`good.${ext}`, zip, type.toLowerCase()),
+        // indexing tells the person that it needs the password
+        file(`locked.${ext}`, withPassword, type.toLowerCase()),
+        file(`script.${ext}`, PHP, type.toLowerCase()),
+        file(`old.${ext}`, Buffer.from('d0cf11e0a1b11ae1', 'hex'), 'application/octet-stream'),
+      ]
+      const req = createMockRequest({ files })
+      void service.processFiles()(req, createMockResponse(), createMockNext())
+      expect(req.body.fileBuffers.map((f: any) => [f.originalname, f.mimetype])).to.deep.equal([
+        [`good.${ext}`, type],
+        [`locked.${ext}`, type],
+      ])
+      expect(req.body.rejectedFiles.map((f: any) => f.originalname)).to.deep.equal([`script.${ext}`, `old.${ext}`])
+    }
+  })
+
   it('keeps files whose bytes match their type, and files of types with no signature', () => {
     const req = run([
       file('a.png', Buffer.from('89504e470d0a1a0a0000', 'hex'), 'image/png'),
@@ -675,6 +707,16 @@ describe('FileProcessorService - partial upload content signature check', () => 
     ])
     expect(req.body.rejectedFiles).to.deep.equal([])
     expect(req.body.fileBuffers).to.have.length(10)
+  })
+
+  it('keeps a password-protected Office file and refuses an old one named as a new one', () => {
+    const ole = Buffer.from('d0cf11e0a1b11ae1', 'hex')
+    const req = run([
+      file('locked.docx', Buffer.concat([ole, Buffer.from('EncryptedPackage', 'utf16le')]), MIMES.docx!),
+      file('old.docx', Buffer.concat([ole, Buffer.from('WordDocument', 'utf16le')]), MIMES.docx!),
+    ])
+    expect(req.body.fileBuffers.map((f: any) => f.originalname)).to.deep.equal(['locked.docx'])
+    expect(req.body.rejectedFiles.map((r: any) => r.originalname)).to.deep.equal(['old.docx'])
   })
 
   it('checks nothing on a route that does not ask for it', () => {

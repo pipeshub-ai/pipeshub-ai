@@ -38,8 +38,8 @@ services:
     ports:
       # The client talks gRPC (prefer_grpc defaults on) on 6334; its REST calls
       # go to QDRANT_PORT, which backend-matrix sets to 6343.
-      - "6334:6334"
-      - "6343:6333"
+      - "127.0.0.1:6334:6334"
+      - "127.0.0.1:6343:6333"
     healthcheck:
       # The image ships no curl or wget.
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 && printf \"GET /readyz HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
@@ -55,7 +55,7 @@ services:
   opensearch-vector-it:
     image: opensearchproject/opensearch:3.6.0@sha256:b5dd1512af2a99748c942cfbbd7f32162623336b210667d0fc6333c6321f171d
     ports:
-      - "9299:9200"
+      - "127.0.0.1:9299:9200"
     environment:
       - discovery.type=single-node
       - OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g
@@ -92,7 +92,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "6399:6379"
+      - "127.0.0.1:6399:6379"
     command:
       - redis-server
       - --appendonly
@@ -121,7 +121,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "6401:6379"
+      - "127.0.0.1:6401:6379"
     command:
       - redis-server
       - --appendonly
@@ -150,7 +150,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "6402:6379"
+      - "127.0.0.1:6402:6379"
     command:
       - redis-server
       - --appendonly

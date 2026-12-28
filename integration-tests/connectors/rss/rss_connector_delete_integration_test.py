@@ -149,7 +149,7 @@ class TestRSSConnectorDeletion:
             # all-nodes check cannot pass here; the connector's own data must still go.
             async def _connector_data_gone() -> bool:
                 return (
-                    await graph_provider.count_records(connector_id) == 0
+                    await graph_provider.count_records(connector_id, include_trashed=True) == 0
                     and await graph_provider.count_record_groups(connector_id) == 0
                 )
 
@@ -190,7 +190,7 @@ class TestRSSConnectorDeletion:
             await graph_provider.assert_all_records_cleaned(connector_id, timeout=CLEANUP_TIMEOUT)
             # The stopped sync must not write once the delete has cleaned up.
             await asyncio.sleep(45)
-            assert await graph_provider.count_records(connector_id) == 0, (
+            assert await graph_provider.count_records(connector_id, include_trashed=True) == 0, (
                 "TC-DEL-003: records came back after the connector was deleted mid-sync"
             )
         finally:

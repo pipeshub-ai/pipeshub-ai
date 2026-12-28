@@ -4,12 +4,14 @@ import React from 'react';
 import { Flex, Box, Text, Button } from '@radix-ui/themes';
 import { SECTION_PADDING_BOTTOM, SECTION_CONTENT_MARGIN_TOP, EMPTY_STATE_PADDING_X, EMPTY_STATE_PADDING_Y, FEATURED_ITEM_MARGIN_BOTTOM, ELEMENT_BORDER, SIDEBAR_COLLECTION_LIMIT } from '@/app/components/sidebar';
 import { useTranslation } from 'react-i18next';
+import { Fold } from '@/app/components/ui/fold';
 import { KBSectionHeader } from './section-header';
 import { AppSection, appSectionKey } from './section';
 import { SidebarLoadMoreButton } from './sidebar-load-more-button';
 import { isKbCollectionsHubApp } from '../utils/all-records-transformer';
 import { findNodeInCategorized } from '../utils/find-node';
 import { ConnectorItemComponent } from './section-element';
+import { useSyncingConnectorIds } from './use-syncing-connector-ids';
 import type {
   Connector,
   ConnectorItem as ConnectorItemType,
@@ -116,6 +118,7 @@ export function AllRecordsMode({
   isLoadingRootAppListMore,
 }: AllRecordsModeProps) {
   const { t } = useTranslation();
+  const syncingConnectorIds = useSyncingConnectorIds();
 
   return (
     <>
@@ -183,6 +186,7 @@ export function AllRecordsMode({
               }
             }}
             onAppSelect={() => onAppSelect?.(app.id)}
+            isSyncing={!isKbApp && syncingConnectorIds.has(app.id)}
             isLoading={loadingAppIds.has(app.id)}
             onFolderSelect={(nodeType, nodeId) => {
               // For KB root-level collections, also update the selection state
@@ -243,7 +247,7 @@ export function AllRecordsMode({
             isExpanded={expandedSections.has(connector.type)}
             onToggle={() => onToggleSection(connector.type)}
           />
-          {expandedSections.has(connector.type) && (
+          <Fold open={expandedSections.has(connector.type)}>
             <Flex direction="column" gap="0" style={{ marginTop: `${SECTION_CONTENT_MARGIN_TOP}px` }}>
               {connector.items.length > 0 ? (
                 connector.items.map((item) => (
@@ -261,7 +265,7 @@ export function AllRecordsMode({
                 </Text>
               )}
             </Flex>
-          )}
+          </Fold>
         </Box>
       ))}
 

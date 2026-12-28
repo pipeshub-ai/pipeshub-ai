@@ -118,13 +118,13 @@ async def test_deleting_the_connector_removes_its_accounts(setup: Setup) -> None
     assert accounts == [] and [link for link in links if link.get("connectorId") == APP] == []
 
 
-async def test_an_address_passed_to_a_new_account_links_it_once_the_old_one_is_withdrawn(setup: Setup) -> None:
-    """The old account keeps its grants; while both are stored the address links neither, and the new holder never reads the old grants."""
+async def test_an_address_passed_to_a_new_account_never_opens_the_old_ones_grants(setup: Setup) -> None:
+    """The old account keeps its grants, and the new holder never reads them: not when the address passes on, nor after the withdrawal."""
     await scenario.enable(setup.processor, APP)
     records = await setup.write()
     newcomer = scenario.account(APP, setup.emails, "s-ana-new", "ana")
     await setup.processor.on_new_app_users([newcomer])
-    assert (await setup.readers(records))["by-id"] == set(), "two stored accounts hold ana's address: neither is linked"
+    assert (await setup.readers(records))["by-id"] == set(), "ana's address links the new account, which has no grant yet"
 
     await setup.processor.withdraw_app_user_access(APP, [scenario.account(APP, setup.emails, "s-ana").model_copy(update={"id": setup.users["ana"]})])
     await setup.processor.on_new_app_users([newcomer])
@@ -164,6 +164,24 @@ async def test_the_authenticator_link_survives_every_relink_of_its_pair(setup: S
     await scenario.enable(setup.processor, APP)
     await setup.write()
     await scenario.authenticator_survives_relinks(setup.processor, setup.w.p, APP, setup.w.org, setup.emails, setup.users, "uid-cal")
+
+
+async def test_credentials_moved_to_another_account_remove_the_link_and_what_it_read(setup: Setup) -> None:
+    await scenario.enable(setup.processor, APP)
+    records = await setup.write()
+    await scenario.credentials_moved_unlink(setup.processor, APP, "uid-creator", setup.readers, records)
+
+
+async def test_the_linked_account_lookup_answers_only_for_this_connectors_account_under_its_key(setup: Setup) -> None:
+    await scenario.enable(setup.processor, APP)
+    await setup.write()
+    await scenario.linked_account_edges(setup.processor, setup.w.p, APP, setup.w.org, setup.users, "uid-creator")
+
+
+async def test_the_linked_account_id_is_read_from_the_source_account_the_sign_in_names(setup: Setup) -> None:
+    await scenario.enable(setup.processor, APP)
+    await setup.write()
+    await scenario.linked_account_reads(setup.processor, setup.w.p, APP, setup.w.org, setup.users, "uid-creator")
 
 
 async def test_a_user_of_another_org_with_the_same_address_is_never_linked(setup: Setup, pg_db, org_ctx) -> None:

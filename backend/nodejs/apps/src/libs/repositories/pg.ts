@@ -84,7 +84,10 @@ export function mapPgStoreError(error: unknown): unknown {
   if (e instanceof DbTimeout)
     return new GatewayTimeoutError('Database timed out');
   if (e instanceof LockNotAvailable)
-    return new ConflictError('Another change holds this record; try again');
+    return withCause(
+      new ConflictError('Another change holds this record; try again'),
+      e,
+    );
   if (e instanceof CheckViolation)
     return new ValidationError('A value broke a database rule', []);
   if (e instanceof InvalidData)

@@ -42,36 +42,41 @@ function ArgumentRow({
   readOnly,
   onChange,
   onRemove,
+  onNameBlur,
 }: {
   arg: CommandArgument;
   readOnly: boolean;
   onChange: (next: CommandArgument) => void;
   onRemove: () => void;
+  onNameBlur: () => void;
 }) {
   const { t } = useTranslation();
   return (
-    <Flex gap="2" align="center" wrap="wrap" data-testid="command-argument-row">
+    <Box
+      data-testid="command-argument-row"
+      style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: 'var(--space-2)', padding: 'var(--space-2)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-2)' }}
+    >
       <TextField.Root
         size="1"
-        style={{ width: 120 }}
         aria-label={t('workspace.skills.command.argName')}
         placeholder={t('workspace.skills.command.argName')}
         value={arg.name}
         disabled={readOnly}
         onChange={(e) => onChange({ ...arg, name: e.target.value.trim() })}
+        onBlur={onNameBlur}
       />
       <TextField.Root
         size="1"
-        style={{ flex: 1, minWidth: 140 }}
         aria-label={t('workspace.skills.command.argDescription')}
         placeholder={t('workspace.skills.command.argDescription')}
         value={arg.description ?? ''}
         disabled={readOnly}
         onChange={(e) => onChange({ ...arg, description: e.target.value || undefined })}
       />
+      <Flex gap="2" align="center" style={{ gridColumn: '1 / -1' }}>
       <TextField.Root
         size="1"
-        style={{ width: 130 }}
+        style={{ flex: 1, minWidth: 0 }}
         aria-label={t('workspace.skills.command.argValues')}
         placeholder={t('workspace.skills.command.argValues')}
         value={(arg.enum ?? []).join(', ')}
@@ -80,14 +85,14 @@ function ArgumentRow({
       />
       <TextField.Root
         size="1"
-        style={{ width: 100 }}
+        style={{ width: 140 }}
         aria-label={t('workspace.skills.command.argDefault')}
         placeholder={t('workspace.skills.command.argDefault')}
         value={arg.default ?? ''}
         disabled={readOnly}
         onChange={(e) => onChange({ ...arg, default: e.target.value || undefined })}
       />
-      <Text as="label" size="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <Text as="label" size="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
         <Switch
           size="1"
           checked={arg.required === true}
@@ -101,7 +106,8 @@ function ArgumentRow({
           <MaterialIcon name="close" size={14} />
         </IconButton>
       ) : null}
-    </Flex>
+      </Flex>
+    </Box>
   );
 }
 
@@ -133,7 +139,13 @@ export function SkillCommandTab({
   const [sample, setSample] = useState('');
   const enabled = skill.invocation.user;
   const preview = useMemo(() => renderCommand(skill.body, skill.arguments, sample), [skill.body, skill.arguments, sample]);
-  const problem = commandProblem(skill, name, !isCreate);
+  const rawProblem = commandProblem(skill, name, !isCreate);
+  // A just-added argument has no name yet: that is said once its name field is left, not on "Add argument".
+  const [argNameLeft, setArgNameLeft] = useState(false);
+  const problem =
+    rawProblem === 'argumentName' && !argNameLeft && skill.arguments.every((a) => a.name === '' || ARGUMENT_NAME_PATTERN.test(a.name))
+      ? null
+      : rawProblem;
   const previewProblem = commandProblemText(t, preview);
 
   const setArgs = (next: CommandArgument[]) => setSkill((s) => ({ ...s, arguments: next }));
@@ -151,18 +163,20 @@ export function SkillCommandTab({
         label={t('workspace.skills.command.toggle')}
         description={t('workspace.skills.command.toggleDescription')}
       >
-        <Switch
-          checked={enabled}
-          disabled={readOnly}
-          aria-label={t('workspace.skills.command.toggle')}
-          onCheckedChange={(user) =>
-            setSkill((s) => ({
-              ...s,
-              // A new command stays out of the agent's own catalog unless the author says otherwise (D1).
-              invocation: { user, model: user && isCreate ? false : s.invocation.model },
-            }))
-          }
-        />
+        <Flex justify="end">
+          <Switch
+            checked={enabled}
+            disabled={readOnly}
+            aria-label={t('workspace.skills.command.toggle')}
+            onCheckedChange={(user) =>
+              setSkill((s) => ({
+                ...s,
+                // A new command stays out of the agent's own catalog unless the author says otherwise (D1).
+                invocation: { user, model: user && isCreate ? false : s.invocation.model },
+              }))
+            }
+          />
+        </Flex>
       </SettingsRow>
 
       {enabled ? (
@@ -171,12 +185,14 @@ export function SkillCommandTab({
             label={t('workspace.skills.command.modelToggle')}
             description={t('workspace.skills.command.modelToggleDescription')}
           >
-            <Switch
-              checked={skill.invocation.model}
-              disabled={readOnly}
-              aria-label={t('workspace.skills.command.modelToggle')}
-              onCheckedChange={(model) => setSkill((s) => ({ ...s, invocation: { ...s.invocation, model } }))}
-            />
+            <Flex justify="end">
+              <Switch
+                checked={skill.invocation.model}
+                disabled={readOnly}
+                aria-label={t('workspace.skills.command.modelToggle')}
+                onCheckedChange={(model) => setSkill((s) => ({ ...s, invocation: { ...s.invocation, model } }))}
+              />
+            </Flex>
           </SettingsRow>
 
           <Flex direction="column" gap="2">
@@ -189,6 +205,7 @@ export function SkillCommandTab({
                 readOnly={readOnly}
                 onChange={(next) => setArgs(skill.arguments.map((a, i) => (i === index ? next : a)))}
                 onRemove={() => setArgs(skill.arguments.filter((_, i) => i !== index))}
+                onNameBlur={() => setArgNameLeft(true)}
               />
             ))}
             {!readOnly ? (
@@ -197,7 +214,10 @@ export function SkillCommandTab({
                   size="1"
                   variant="soft"
                   color="gray"
-                  onClick={() => setArgs([...skill.arguments, { name: '' }])}
+                  onClick={() => {
+                    setArgNameLeft(false);
+                    setArgs([...skill.arguments, { name: '' }]);
+                  }}
                   disabled={skill.arguments.length >= 20}
                 >
                   <MaterialIcon name="add" size={14} />

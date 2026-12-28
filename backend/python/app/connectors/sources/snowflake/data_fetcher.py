@@ -35,6 +35,7 @@ from app.sources.external.snowflake.statements import (
     SnowflakeFetchError,
     SnowflakeStatementRunner,
 )
+from app.utils.error_class import log_skipped_part
 
 logger = logging.getLogger(__name__)
 
@@ -310,7 +311,7 @@ class SnowflakeDataFetcher:
             except SnowflakeFetchError as e:
                 hierarchy.errors += 1
                 hierarchy.unreadable_databases.add(db.name)
-                logger.error("Could not list the schemas of %s: %s", db.name, e)
+                log_skipped_part(logger, e, "Could not list the schemas of %s: %s", db.name, e)
                 continue
             if include_schema:
                 schemas = [s for s in schemas if include_schema(schema_key(db.name, s.name))]
@@ -343,7 +344,7 @@ class SnowflakeDataFetcher:
         except SnowflakeFetchError as e:
             hierarchy.errors += 1
             hierarchy.unreadable_schemas.add(key)
-            logger.error("Could not read the objects of %s: %s", key, e)
+            log_skipped_part(logger, e, "Could not read the objects of %s: %s", key, e)
             return
         hierarchy.tables[key] = tables
         hierarchy.views[key] = views
@@ -384,14 +385,14 @@ class SnowflakeDataFetcher:
                     table.columns_read = True
         except SnowflakeFetchError as e:
             failures += 1
-            logger.error("Could not read the columns of %s: %s", key, e)
+            log_skipped_part(logger, e, "Could not read the columns of %s: %s", key, e)
         try:
             keys = await self.key_definitions(database, schema)
             for table in tables:
                 apply_keys(table, keys.get(table.name, []))
         except SnowflakeFetchError as e:
             failures += 1
-            logger.error("Could not read the keys of %s: %s", key, e)
+            log_skipped_part(logger, e, "Could not read the keys of %s: %s", key, e)
         try:
             foreign_keys = await self.foreign_keys(database, schema)
             for table in tables:
@@ -399,7 +400,7 @@ class SnowflakeDataFetcher:
                 table.foreign_keys_read = True
         except SnowflakeFetchError as e:
             failures += 1
-            logger.error("Could not read the foreign keys of %s: %s", key, e)
+            log_skipped_part(logger, e, "Could not read the foreign keys of %s: %s", key, e)
         return failures
 
     async def list_databases(self) -> list[SnowflakeDatabase]:

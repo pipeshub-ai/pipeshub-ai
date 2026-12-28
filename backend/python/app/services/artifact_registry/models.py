@@ -173,8 +173,14 @@ class ArtifactProvenance(BaseModel):
     artifact document (`artifacts.provenance`), never model-asserted.
 
     `source_record_ids` are the records the content was derived from;
-    `None` means unknown, which hides the artifact from every reader who
-    does not own it (`viewer_access.RecordedProvenance`)."""
+    `None` means unknown, never "no sources": it hides the artifact from every
+    reader who does not own it (`source_access`).
+
+    `named_record_ids` are the records the version's owner must still be able to
+    open to be given it (`source_access`). They are kept when they are not simply
+    `source_record_ids`: the sources that are known although others are not, or
+    fewer where the owner never needed to open one (a service agent read it as
+    itself). `None`: `source_record_ids` says it all."""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True)
 
@@ -187,7 +193,20 @@ class ArtifactProvenance(BaseModel):
     input_paths: list[str] = Field(default_factory=list)
     input_artifacts: list[ArtifactVersionPin] = Field(default_factory=list)
     source_record_ids: list[str] | None = None
+    named_record_ids: list[str] | None = None
+    # A copy of a file made for someone else, whose rights its run read with: its owner must open every source.
+    made_for_another: bool = False
     recorded_at: int | None = None
+    # For the write alone, never stored. `opened_record_ids`: what the artifact's owner could open when the run started
+    # or while it worked (its chat's earlier answers, its session), what was used first. One they can't open now was
+    # lost since and is named all the same, unless the record is deleted: that is no access lost, and it would close
+    # every later file of the chat to its maker for good. `given_record_ids`: what the run was handed that they may
+    # never have been able to open; of these, as of the input artifacts' sources, only what they can open now is named.
+    # `read_as_agent`: the run read as a service agent's own identity, so its owner need not be able to open what it
+    # read, as for the answer it came with.
+    opened_record_ids: list[str] = Field(default_factory=list, exclude=True)
+    given_record_ids: list[str] = Field(default_factory=list, exclude=True)
+    read_as_agent: bool = Field(default=False, exclude=True)
 
 
 class ArtifactMetadata(BaseModel):
@@ -219,6 +238,10 @@ class ArtifactMetadata(BaseModel):
     derived_from_code_artifact_id: str | None = None
     derived_from_code_version: int | None = None
     run_id: str | None = None
+    # Of a file listed for a run's model, never sent: every record what is said of it can repeat (None: not all known),
+    # and those of them its owner must be able to open (`source_access`).
+    source_record_ids: frozenset[str] | None = Field(default=None, exclude=True)
+    owner_record_ids: frozenset[str] = Field(default=frozenset(), exclude=True)
 
     def to_tool_response(self) -> dict:
         """Compact block appended to a tool's response so the model sees

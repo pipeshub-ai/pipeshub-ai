@@ -95,6 +95,31 @@ describe('node places while browsing as another viewer', () => {
     expect(useChatStore.getState().collectionMetaCache['folder-1']).toMatchObject({ ancestorIds: ['kb-1'], unavailable: true });
   });
 
+  it.each([400, 401, 408, 422, 429])('does not read %i as a refusal: the source may well open', async (statusCode) => {
+    hub.getNodeChildren.mockRejectedValue({ statusCode });
+    renderHook(() => useNodePlaces([{ id: `folder-${statusCode}`, nodeType: 'folder' }]));
+    await act(async () => {});
+
+    expect(useChatStore.getState().collectionMetaCache[`folder-${statusCode}`]?.unavailable).toBeUndefined();
+  });
+
+  it('asks for the place again once a source that was refused opens without one', async () => {
+    hub.getNodeChildren.mockRejectedValueOnce({ statusCode: 404 });
+    renderHook(() => useNodePlaces([{ id: 'folder-1', nodeType: 'folder' }]));
+    await act(async () => {});
+    expect(hub.getNodeChildren).toHaveBeenCalledTimes(1);
+
+    // As `checkSources` leaves it when its own answer names no place.
+    act(() =>
+      useChatStore.setState({
+        collectionMetaCache: { 'folder-1': { name: '', nodeType: 'folder', connector: '', unavailable: false } },
+      }),
+    );
+    await act(async () => {});
+    expect(hub.getNodeChildren).toHaveBeenCalledTimes(2);
+    expect(useChatStore.getState().collectionMetaCache['folder-1'].ancestorIds).toEqual(['kb-1']);
+  });
+
   it('still marks one you cannot open yourself', async () => {
     hub.getNodeChildren.mockRejectedValue({ statusCode: 404 });
     renderHook(() => useNodePlaces([{ id: 'folder-405', nodeType: 'folder' }]));

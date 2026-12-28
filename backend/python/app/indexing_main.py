@@ -98,6 +98,9 @@ from app.modules.indexing.rate_limit_deferral import (
     deferral_due,
     is_deferred_until_later,
 )
+from app.modules.indexing.record_index_projector_loop import (
+    run_record_index_projector_loop,
+)
 from app.modules.indexing.record_label_repair import run_record_label_repair_loop
 from app.modules.indexing.record_republish import (
     is_parked_duplicate,
@@ -184,6 +187,7 @@ from app.services.messaging.precision_runtime import start_precision_check
 from app.services.messaging.redis_streams.retention import ExternalStreamAges
 from app.services.messaging.storage_protocol import tagged
 from app.services.messaging.utils import MessagingUtils
+from app.services.messaging.work_hold import work_held
 from app.services.messaging.worker_loop import WorkerLoop
 from app.services.parsing.remote_concurrency import remote_parse_concurrency
 from app.services.redis.connection_provider_factory import uses_pg_state
@@ -1333,8 +1337,14 @@ async def _sweep_stored_records(
         return 0
     reader = reader_for(app_container.config_service())
 
+    # The last answer the sweep got: when it paused, the one that paused it.
+    verdict = MembershipVerdict(False, (), "stale")
+
     async def membership() -> MembershipVerdict:
-        return await reader.verdict() if reader is not None else MembershipVerdict(False, (), "stale")
+        nonlocal verdict
+        if reader is not None:
+            verdict = await reader.verdict()
+        return verdict
 
     sweep = StoredRecordRetention(graph_provider, blob_storage, logger, membership=membership)
     total = StoredRetentionReport()
@@ -1367,6 +1377,7 @@ async def _sweep_stored_records(
         logger.warning(
             "Stored-record retention paused: an indexing member does not follow the stored-write protocol, "
             "or the membership check is not available",
+            extra={"reason": verdict.reason, "untagged": ", ".join(verdict.untagged) or None},
         )
     if total.purged or total.strays_purged or total.metadata_strays_purged or total.failed:
         logger.info(
@@ -2118,6 +2129,8 @@ async def _republish_refresh_intents(
         except Exception as exc:
             logger.warning("Could not read connector %s for the refresh sweep; leaving its requests for the next pass: %s", connector_id, error_text(exc))
             return None
+        if await work_held(org_id, connector_id, models=True):
+            return None  # its events wait in the queue: left for a pass after the hold
         return bool(app and app.get("isActive", False) and app.get("status") != APP_STATUS_DELETING)
 
     async def _connector_can_run(record: dict[str, Any]) -> bool | None:
@@ -2547,10 +2560,12 @@ async def _republish_stranded_records(
             else:
                 # A connector or knowledge base being deleted owns its records' fate: a
                 # re-sent event would index content the delete is about to remove.
+                # One on hold is passed over: its records are sent once the hold has ended.
                 connector_active[connector_id] = bool(
                     instance
                     and instance.get("isActive", False)
                     and instance.get("status") != APP_STATUS_DELETING
+                    and not await work_held(org_id, connector_id, models=True)
                 )
         # Unreadable is not active either: the record waits for the next pass.
         return connector_active[connector_id] is True
@@ -3371,10 +3386,10 @@ async def _check_redis_eviction_policy(app_container: Any, logger: logging.Logge
     await check_main_redis_eviction_policy(app_container.config_service(), logger, "indexing")
 
 
-def warn_if_deferral_fields_write(logger: logging.Logger) -> None:
+def note_deferral_fields_write(logger: logging.Logger) -> None:
     """Say at start-up that records are being given the deferral fields, and what that commits the deployment to."""
     if messaging_env.record_deferral_fields_write:
-        logger.warning(
+        logger.info(
             "RECORD_DEFERRAL_FIELDS_WRITE is on: records handed back for a model provider's rate limit are given "
             "deferredUntilMs and rateLimitedSinceMs. Every process must run a release whose record schema lists them, and "
             "the deployment must not be rolled back past this release (a record carrying them cannot be written on an "
@@ -4117,7 +4132,8 @@ def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppConta
             store=os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip() or "qdrant",
             interval_s=interval_s,
             should_run=lambda: _is_reporting_worker(app),
-            # A short report moves the layout one step toward fitting (docs/deployment/vector-storage-autotune.md).
+            # Each report moves the layout one step toward the tier QDRANT_MEMORY_LIMIT holds
+            # (docs/deployment/vector-storage-autotune.md).
             # The rebuild claim is shared, since every indexing pod runs this.
             observers=(LayoutAutotuner(logger, rebuild_gate=SharedRebuildGate(config_service)),),
         ),
@@ -4149,7 +4165,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Indexing writes stage states and record fields declared by the connector service's schema
     # bootstrap, which may not have run yet (a first start, or an older connector image).
     await _ensure_pipeline_schema(cast(IGraphDBProvider, graph_provider), logger)
-    warn_if_deferral_fields_write(logger)
+    note_deferral_fields_write(logger)
     await _check_redis_eviction_policy(app_container, logger)
 
     # One governor per process: derives parse/index ceilings from cgroup/CPU
@@ -4214,6 +4230,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         init_accessible_records_invalidator(logger, cache, graph_provider)
     except Exception as e:
         logger.warning(f"Failed to register accessible-records invalidator: {error_text(e)}")
+    # Node re-checks the memory citations of a record once it is indexed (MEM-V2-CIT-3b).
+    from app.modules.citation_verifier.indexed_events import (
+        install_record_indexed_events,
+        lazy_producer,
+    )
+
+    install_record_indexed_events(lazy_producer(app_container.config_service(), logger))
 
     from app.services.permissions.wiring import register_viewer_scope_version
 
@@ -4276,6 +4299,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids),
             worker_loop,
         )
+        app.state.record_index_projector_future = asyncio.run_coroutine_threadsafe(
+            run_record_index_projector_loop(app_container, graph_provider, _all_org_ids),
+            worker_loop,
+        )
         app.state.property_sweep_future = asyncio.run_coroutine_threadsafe(
             run_property_projection_sweep_loop(app_container, graph_provider, _all_org_ids),
             worker_loop,
@@ -4301,6 +4328,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         app.state.scope_sweep_task = spawn_detached(
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids)
+        )
+        app.state.record_index_projector_task = spawn_detached(
+            run_record_index_projector_loop(app_container, graph_provider, _all_org_ids)
         )
         app.state.property_sweep_task = spawn_detached(
             run_property_projection_sweep_loop(app_container, graph_provider, _all_org_ids)
@@ -4415,6 +4445,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pass
         except Exception as e:
             logger.error(f"Error during scope sweep future shutdown: {error_text(e)}")
+
+    projector_task = getattr(app.state, "record_index_projector_task", None)
+    if projector_task:
+        if not projector_task.done():
+            projector_task.cancel()
+        try:
+            await projector_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during record index projector shutdown: {type(e).__name__}")
+
+    projector_future = getattr(app.state, "record_index_projector_future", None)
+    if projector_future:
+        if not projector_future.done():
+            projector_future.cancel()
+        try:
+            await asyncio.wrap_future(projector_future)
+        except (asyncio.CancelledError, RuntimeError):
+            pass
+        except Exception as e:
+            logger.error(f"Error during record index projector future shutdown: {type(e).__name__}")
 
     backfill_task = getattr(app.state, "backfill_task", None)
     if backfill_task:
@@ -4609,6 +4661,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"Error shutting down parse worker pool: {error_text(e)}")
     try:
+        from app.modules.parsers.pdf.table_hybrid_flow import shutdown_shadow
+        await shutdown_shadow()
+    except Exception as e:
+        logger.error(f"Error stopping the table shadow run: {e}")
+    try:
         from app.modules.parsers.pdf.docling_processor import shutdown_docling_pool
         shutdown_docling_pool()
     except Exception as e:
@@ -4635,6 +4692,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("Accessible-records cache closed")
     except Exception as e:
         logger.error(f"Error closing accessible-records cache: {error_text(e)}")
+
+    try:
+        from app.services.permissions.wiring import stop_scope_generation_follower
+
+        await stop_scope_generation_follower()
+    except Exception as e:
+        error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
 
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:

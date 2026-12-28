@@ -164,6 +164,7 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
                 rows={2}
                 maxLength={PROJECT_DESCRIPTION_MAX}
                 aria-describedby={descriptionCountId}
+                style={{ resize: 'vertical' }}
               />
             </LabeledField>
           </Flex>
@@ -198,7 +199,7 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
           <Flex gap="2" justify="end">
             <Button
               type="button"
-              variant="soft"
+              variant="outline"
               color="gray"
               size="2"
               onClick={() => onOpenChange(false)}

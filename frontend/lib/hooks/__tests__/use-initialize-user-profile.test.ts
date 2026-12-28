@@ -10,7 +10,7 @@ vi.mock('@/app/(main)/workspace/profile/api', () => ({
 }));
 
 import { useInitializeUserProfile } from '../use-initialize-user-profile';
-import { useUserStore } from '@/lib/store/user-store';
+import { selectNeedsFullName, useUserStore } from '@/lib/store/user-store';
 
 function answer(user: unknown, groups: unknown) {
   get.mockImplementation((url: string) => {
@@ -39,6 +39,17 @@ describe('useInitializeUserProfile isAdmin', () => {
     expect(await resolvedIsAdmin()).toBe(true);
     answer({ role: 'member' }, [{ type: 'everyone' }]);
     expect(await resolvedIsAdmin()).toBe(false);
+  });
+
+  it('asks for the groups only when the user record does not say the role', async () => {
+    const groupsAsked = () => get.mock.calls.filter(([url]) => String(url).startsWith('/api/v1/userGroups')).length;
+    answer({ role: 'Member' }, [{ type: 'admin' }]);
+    expect(await resolvedIsAdmin()).toBe(false);
+    expect(groupsAsked()).toBe(0);
+
+    answer({ fullName: 'A' }, [{ type: 'admin' }]);
+    expect(await resolvedIsAdmin()).toBe(true);
+    expect(groupsAsked()).toBe(1);
   });
 
   it('leaves the role unknown when the user record fails and no admin group says otherwise', async () => {
@@ -83,14 +94,50 @@ describe('useInitializeUserProfile isAdmin', () => {
     expect(useUserStore.getState().profile?.isAdmin).toBe(true);
   });
 
-  it('still trusts an admin group when the user record fails', async () => {
+  it('does not take an admin group for the role when the user record fails', async () => {
     answer(new Error('500'), [{ type: 'admin' }]);
+    expect(await resolvedIsAdmin()).toBeNull();
+  });
+
+  it('reads an admin group when the user record loads without a role', async () => {
+    answer({ fullName: 'A' }, [{ type: 'admin' }]);
     expect(await resolvedIsAdmin()).toBe(true);
   });
 
   it('treats a user record without a role and no admin group as a member', async () => {
     answer({ fullName: 'A' }, [{ type: 'everyone' }]);
     expect(await resolvedIsAdmin()).toBe(false);
+  });
+});
+
+describe('useInitializeUserProfile name', () => {
+  const needsName = () => selectNeedsFullName(useUserStore.getState());
+
+  it('asks for a name only when the server answered without one', async () => {
+    answer(new Error('timeout'), new Error('timeout'));
+    await resolvedIsAdmin();
+    expect(needsName()).toBe(false);
+
+    answer({ role: 'member' }, []);
+    await resolvedIsAdmin();
+    expect(needsName()).toBe(true);
+
+    answer({ role: 'member', fullName: 'Ada' }, []);
+    await resolvedIsAdmin();
+    expect(needsName()).toBe(false);
+  });
+
+  it('keeps the known name and email when a later request fails, but not another person\'s', async () => {
+    answer({ role: 'member', fullName: 'Ada', email: 'ada@example.com' }, []);
+    await resolvedIsAdmin();
+    answer(new Error('timeout'), new Error('timeout'));
+    await resolvedIsAdmin();
+    expect(useUserStore.getState().profile).toMatchObject({ fullName: 'Ada', email: 'ada@example.com', isAdmin: null });
+
+    tokenUserId = 'u2';
+    await resolvedIsAdmin();
+    expect(useUserStore.getState().profile).toMatchObject({ userId: 'u2', email: null });
+    expect(useUserStore.getState().profile?.fullName).toBeUndefined();
   });
 });
 

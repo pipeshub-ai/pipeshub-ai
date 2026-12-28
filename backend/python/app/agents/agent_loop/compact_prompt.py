@@ -15,8 +15,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 from app.agent_loop_lib.core.messages import CONTEXT_NOTE_RULE
 from app.agent_loop_lib.tools.base import Tool
+from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
 from app.agents.chat_modes.private_mode import FETCH_TOOL, SEARCH_TOOL
 from app.ai_mode.tokens import estimate_tokens
+from app.utils.output_language import build_response_language
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.agent.spec import AgentSpec
@@ -45,6 +47,7 @@ COMPACT_SYSTEM_PROMPT: Final = f"""You answer questions about a workspace's docu
 - Cite every fact you take from a document right after it, with the document's id: [source](ref1).
 - Use only ids you were shown in this turn: a <doc id="..."> or a Citation ID in a search result. Never cite a title, a record id, a link or an id you made up.
 - One citation per fact is enough. Put several when a sentence combines facts from several documents.
+- {DISAGREEING_SOURCES_RULE}
 
 ## Tools
 - If the documents you have are not enough, call {SEARCH_TOOL} with a short query of the key terms, then answer from what it returns.
@@ -104,12 +107,7 @@ def compact_system_prompt(custom_instructions: str | None, response_language: st
     block stays the same bytes for every turn of the org)."""
     prompt = _with_custom_instructions(custom_instructions)
     if response_language:
-        # The standard builder's words: the workspace's language wins over the question's.
-        prompt += (
-            f"\n\n## Response Language\nWrite every answer to the user in {response_language}, whatever language the "
-            "question, the sources or the other instructions above are in. Keep names, code, quotes and "
-            "citation markers as they are. Use a different language only when the user explicitly asks for one."
-        )
+        prompt += "\n\n" + build_response_language(response_language)
     return prompt
 
 
@@ -269,7 +267,13 @@ def grant_profile_tools(registry: ToolRegistry, allowed: tuple[str, ...], *, com
                 continue
             tags = registry.tags_for_name(name)
             registry.withdraw(name)
-            registry.register_tool(CompactSchemaTool(tool, *spec), extra_tags=tuple(t for t in tags if t not in tool.tags))
+            description, properties, required = spec
+            # Inputs the chat extension gave the tool for this run (`compact_inputs`) stay offered.
+            properties = {**properties, **getattr(tool, "compact_inputs", {})}
+            registry.register_tool(
+                CompactSchemaTool(tool, description, properties, required),
+                extra_tags=tuple(t for t in tags if t not in tool.tags),
+            )
     return granted
 
 

@@ -53,7 +53,7 @@ cut -f1 "$WORK/image.pkgs" | comm -13 "$WORK/base.pkgs" - > "$WORK/added"
 ADDED=$(tr '\n' ' ' < "$WORK/added")
 run -e "ADDED=$ADDED" "$IMAGE" -c '
     for p in $ADDED; do
-        printf "%s\t%s\n" "$p" "$(sed -n "s/^License: *//p" /usr/share/doc/$p/copyright 2>/dev/null | head -n 1)"
+        printf "%s\t%s\n" "$p" "$(sed -n "s/^License: *//p" /usr/share/doc/$p/copyright 2>/dev/null | sed -n 1p)"
     done' > "$WORK/licences"
 run -e "ADDED=$ADDED" -e "NOTICES=$NOTICES" -e "EXCLUDE=$EXCLUDE" "$IMAGE" -c '
     for p in $ADDED; do dpkg -L "$p"; done | while read -r f; do [ -f "$f" ] && echo "${f#/}"; done > /tmp/files

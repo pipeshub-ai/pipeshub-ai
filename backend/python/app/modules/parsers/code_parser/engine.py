@@ -17,6 +17,7 @@ import bisect
 import importlib
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -27,10 +28,15 @@ from app.modules.parsers.code_parser.lang_config import (
     LANGUAGES,
     LanguageConfig,
 )
+from app.modules.parsers.code_parser.languages import cython
 from app.modules.parsers.code_parser.models import (
     DECLARATION,
+    DECORATOR,
     FIXTURE_MARK,
+    PROPERTY_DONOR,
+    READ,
     STAR_EXPORTS_MARK,
+    WRITE,
     ParsedFile,
     ParsedSymbol,
     PendingEdgeFact,
@@ -42,7 +48,7 @@ from app.utils.env_config import env_int
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from tree_sitter import Node, Parser
+    from tree_sitter import Node, Parser, Tree
 
 __all__ = ["LINE_LANGUAGES", "LINE_SPAN_MAX_LINES", "MAX_FILE_SIZE_BYTES", "decode_source", "parse_code"]
 
@@ -57,6 +63,10 @@ DEFAULT_MAX_FILE_SIZE_MB = 5
 # One limit for everything read as code or as plain text out of a repository:
 # the tree-sitter parse here and the text fallback for files with no grammar.
 MAX_FILE_SIZE_BYTES = max(1, env_int("CODE_FILE_MAX_SIZE_MB", DEFAULT_MAX_FILE_SIZE_MB)) * 1024 * 1024
+
+# A real file takes well under a second, one of MAX_FILE_SIZE_BYTES a few; only syntax the grammar cannot recover from takes longer.
+MAX_GRAMMAR_SECONDS = 10.0
+_PIECE_BYTES = 4096
 
 # Names that would otherwise bind a call to a user symbol of the same name.
 _BUILTIN_GLOBALS: dict[str, frozenset[str]] = {
@@ -162,13 +172,40 @@ def _get_parser(cfg: LanguageConfig) -> Parser:
     return Parser(language)
 
 
+class _ParseTookTooLong(Exception):
+    """The grammar did not get through the file within ``MAX_GRAMMAR_SECONDS``."""
+
+
+def _grammar_tree(cfg: LanguageConfig, src: bytes) -> Tree:
+    """Read *src* with its grammar, within ``MAX_GRAMMAR_SECONDS`` of this thread's own CPU time (so a busy machine does
+    not shorten it): recovering from broken syntax can take far longer than linear time, in one call nothing can stop.
+
+    The grammar is handed the source a piece at a time. Past the limit the next piece is an end of file, which ends the
+    parse there. Asking for a piece also lets other threads run, which a parse of plain bytes never does. (The binding's
+    own ``progress_callback`` crashes the process when it cancels.)
+    """
+    parser = _get_parser(cfg)
+    deadline = time.thread_time() + MAX_GRAMMAR_SECONDS
+    late = False
+
+    def piece(offset: int, _point: object) -> bytes:
+        nonlocal late
+        late = late or time.thread_time() > deadline
+        return b"" if late else src[offset:offset + _PIECE_BYTES]
+
+    tree = parser.parse(piece)
+    if late:
+        raise _ParseTookTooLong
+    return tree
+
+
 def decode_source(raw: bytes) -> bytes:
     """Normalise to valid UTF-8 bytes; tree-sitter indexes by byte offset."""
     try:
         raw.decode("utf-8")
         return raw
     except UnicodeDecodeError:
-        return decode_text(raw).encode("utf-8")
+        return decode_text(raw, source_code=True).encode("utf-8")
 
 
 def _text(node: Node, src: bytes) -> str:
@@ -1057,7 +1094,9 @@ def _extends_all(stmt: Node, src: bytes) -> bool:
     return False
 
 
-_PY_SIMPLE_EXPR = re.compile(r"[A-Za-z_][\w.]*(\(.*\))?(\.[A-Za-z_]\w*(\(.*\))?)*", re.S)
+# A name, or one that is called and maybe read from: `a.b`, `a(…)`, `a(…).b.c`. The parentheses are matched once, from the
+# first to the last: a group for each call of a chain could be split in 2^n ways when the text does not match.
+_PY_SIMPLE_EXPR = re.compile(r"[A-Za-z_][\w.]*(?:\(.*\)(?:\.[A-Za-z_]\w*)*)?", re.S)
 
 
 def _py_value(node: Node | None, src: bytes) -> str | None:
@@ -1115,6 +1154,30 @@ def _py_function_types(func: Node, src: bytes, table: dict[str, str], cfg: Langu
         value = _py_value(right, src)
         if obj == "self" and value:
             table.setdefault(f"{owner}.{attr}", value)
+
+
+def _nested_scopes(node: Node) -> list[tuple[int, int]]:
+    """Byte spans of the lambdas, comprehensions and functions under *node*: bodies with a scope of their own. What
+    runs in the enclosing scope is left out: a lambda's or function's defaults (`lambda v=f(): v`), and a
+    comprehension's first iterable (`f()` of `[x for x in f()]`)."""
+    spans, stack = [], list(node.named_children)
+    while stack:
+        child = stack.pop()
+        if child.type not in _VALUE_SCOPE_TYPES:
+            stack.extend(child.named_children)
+            continue
+        if child.type in ("lambda", "function_definition") and (body := _field(child, "body")) is not None:
+            spans.append((body.start_byte, body.end_byte))
+            stack.extend(c for c in child.named_children if c != body)
+            continue
+        clause = next((c for c in child.named_children if c.type == "for_in_clause"), None)
+        first = _field(clause, "right") if clause is not None and child.type != "lambda" else None
+        if first is None:
+            spans.append((child.start_byte, child.end_byte))
+        else:
+            spans += [(child.start_byte, first.start_byte), (first.end_byte, child.end_byte)]
+            stack.append(first)
+    return spans
 
 
 def _py_enclosing_function(node: Node) -> Node | None:
@@ -1956,6 +2019,54 @@ _SELF_RECEIVERS = frozenset({"self", "this"})
 # Decorators (their last segment) that make a method read like an attribute. A setter shares the
 # property's name, so `self.x` may resolve to either.
 _ACCESSOR_DECORATORS = frozenset({"property", "cached_property", "setter", "getter", "deleter"})
+# The modifier words of a Python property's setter, deleter and copied getter (`@x.setter`, `@Base.x.getter`).
+_PROPERTY_ROLES = frozenset({"setter", "deleter", "getter"})
+
+
+# What an attribute target sits in on its way to the statement binding it: `self.a, self.b = ...`,
+# `with f() as self.fh`, `a, *self.rest = ...`.
+_TARGET_PATTERNS = frozenset({"pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern",
+                              "as_pattern_target"})
+
+
+# Receiver types no property of the repo can be on (`x: dict`, `Optional[str]`).
+_UNTYPED_RECEIVERS = frozenset({"Any", "object", "dict", "list", "str", "int", "float", "bool", "bytes", "set",
+                                "tuple", "frozenset", "complex", "bytearray", "type", "None", "Dict", "List", "Set",
+                                "Tuple", "FrozenSet", "Type", "Callable", "Iterable", "Iterator", "Sequence",
+                                "Mapping", "MutableMapping"})
+
+
+_TYPING_MODULES = frozenset({"typing", "typing_extensions", "collections", "collections.abc", "builtins"})
+
+
+def _untyped_receiver(receiver_type: str, repo_names: frozenset[str] = frozenset()) -> bool:
+    """A builtin or typing receiver type; a name the file binds to its own or an imported class (*repo_names*,
+    `class Sequence`) is none."""
+    inner = re.sub(r"^(?:typing\.)?Optional\[(.*)\]$", r"\1", receiver_type.strip())
+    name = inner.split("[", 1)[0].split("|", 1)[0].strip()
+    return name.removeprefix("typing.") in _UNTYPED_RECEIVERS and name not in repo_names
+
+
+def _access_contexts(node: Node) -> tuple[str, ...]:
+    """What a Python attribute access runs: a write (assignment, unpacking, `for`/`with ... as` target), a read and
+    a write (`+=`), a read, or nothing (`del`, a deleter, is not followed)."""
+    target, holder = node, node.parent
+    # `(self.x)`, and `[self.x]` / `(self.x, y)` in their expression form (`with cm() as [self.x]`, `del (a, b)`):
+    # a value one stays a read below, as its holder is no binding (`y = [self.x]`, `for v in [self.x]`).
+    while holder is not None and (holder.type in _TARGET_PATTERNS
+                                  or holder.type in ("parenthesized_expression", "list", "tuple")):
+        target, holder = holder, holder.parent
+    if holder is None or holder.type == "delete_statement" or (
+            holder.type == "expression_list" and holder.parent is not None
+            and holder.parent.type == "delete_statement"):
+        return ()
+    left = _field(holder, "left" if holder.type != "as_pattern" else "alias") == target
+    if holder.type == "augmented_assignment" and left:
+        return (READ, WRITE)
+    if holder.type in ("assignment", "for_statement", "for_in_clause", "as_pattern") and left:
+        # `self.x: int` only annotates: nothing is assigned, no setter runs.
+        return (WRITE,) if holder.type != "assignment" or _field(holder, "right") is not None else ()
+    return (READ,)
 
 
 def _values_of(holder: Node) -> list[Node]:
@@ -1968,10 +2079,12 @@ def _values_of(holder: Node) -> list[Node]:
     return [v for v in values if v is not None]
 
 
-def _is_accessor(def_node: Node | None, decorators: tuple[str, ...]) -> bool:
-    """A method read like an attribute, `@property`/`cached_property` or a `get`/`set` accessor:
-    `self.text` runs it there and then, nothing is handed over (a setter shares its getter's name)."""
-    if any(d.lstrip("@").strip().rsplit(".", 1)[-1] in _ACCESSOR_DECORATORS for d in decorators):
+def _is_accessor(def_node: Node | None, decorators: tuple[str, ...], aliases: frozenset[str] = frozenset()) -> bool:
+    """A method read like an attribute, `@property`/`cached_property` (or a name the file imports one as) or a
+    `get`/`set` accessor: `self.text` runs it there and then, nothing is handed over (a setter shares its getter's
+    name)."""
+    if any((name := d.lstrip("@").strip()).rsplit(".", 1)[-1] in _ACCESSOR_DECORATORS or name in aliases
+           for d in decorators):
         return True
     return def_node is not None and def_node.type == "method_definition" \
         and any(c.type in ("get", "set") for c in def_node.children)
@@ -2072,6 +2185,10 @@ class _Walker:
         self._py_chains: dict[tuple[int | None, str], str | None] = {}
         self._py_function_names: frozenset[str] = frozenset()
         self._py_classes: dict[str, Node] | None = None
+        # class start byte -> (the names its code assigns on `self`, the names of its own properties).
+        self._py_class_attrs: dict[int, tuple[set[str], set[str]]] = {}
+        self._py_accessor_aliases: frozenset[str] | None = None
+        self._py_repo_type_names: frozenset[str] | None = None
 
     # -- symbols --------------------------------------------------------
 
@@ -2462,6 +2579,14 @@ class _Walker:
             return 0
         return self.src[end:start].decode("utf-8", errors="replace").count("\n") - 1
 
+    def _past_trailer(self, cursor: int, end: int) -> int:
+        """Past the rest of the line a span ended on at *cursor* when it holds only a `;`, `,` or a comment: that
+        belongs to the span before, not to a gap of its own."""
+        newline = self.src.find(b"\n", cursor, end)
+        if newline >= 0 and self.src[cursor - 1:cursor] != b"\n" and self._trailer_only(cursor, newline):
+            return newline + 1
+        return cursor
+
     def _tile(self, spans: list[_Span], scope_start: int, scope_end: int,
               *, is_container: bool) -> list[_Span]:
         """Make the spans cover the scope exactly, with no gaps or overlaps."""
@@ -2472,7 +2597,8 @@ class _Walker:
         cursor = scope_start
         for span in spans:
             if span.start > cursor:
-                gap = self.src[cursor:span.start]
+                gap_start = self._past_trailer(cursor, span.start) if tiled else cursor
+                gap = self.src[gap_start:span.start]
                 # UTF-8 BOM is invisible and tree-sitter skips it; treat as ws.
                 if cursor == 0:
                     gap = gap.lstrip(b"\xef\xbb\xbf")
@@ -2480,9 +2606,9 @@ class _Walker:
                     # A container's leading gap is its decorators, signature and
                     # docstring -- the one part of a class that no member covers.
                     kind = "header" if (is_container and not tiled) else _classify_gap(
-                        self.src[cursor:span.start].decode("utf-8", errors="replace")
+                        self.src[gap_start:span.start].decode("utf-8", errors="replace")
                     )
-                    tiled.append(_Span(cursor, span.start, kind))
+                    tiled.append(_Span(gap_start, span.start, kind))
             if span.start < cursor:
                 span.start = cursor
                 if span.end <= span.start:
@@ -2490,6 +2616,8 @@ class _Walker:
             tiled.append(span)
             cursor = span.end
 
+        if tiled:
+            cursor = self._past_trailer(cursor, scope_end)
         if cursor < scope_end and self.src[cursor:scope_end].strip():
             kind = "header" if (is_container and not tiled) else _classify_gap(
                 self.src[cursor:scope_end].decode("utf-8", errors="replace")
@@ -2502,10 +2630,31 @@ class _Walker:
                                    "header" if is_container else "statements"))
             return tiled
 
+        # A trailing comment or `;` on the line a span ends on is that span's (`cpu: int  # tokens`): a span made
+        # of nothing else joins the one before.
+        kept = [tiled[0]]
+        for span in tiled[1:]:
+            line_start, line_end = self._line_bounds(span.start)
+            if (span.kind != "definition" and span.end <= line_end + 1
+                    and _BLANK.match(self.src, line_start, span.start).end() < span.start
+                    and self._trailer_only(span.start, line_end)):
+                continue
+            kept.append(span)
+        tiled = kept
+
         # Whitespace attaches backward: each span runs to the start of the next,
         # so blank lines never become blocks of their own.
         for i in range(len(tiled) - 1):
-            tiled[i].end = tiled[i + 1].start
+            # A member starts after its line's indentation; that indentation is the next span's, or the
+            # span before would end on the next definition's first line.
+            start = tiled[i + 1].start
+            line_start, line_end = self._line_bounds(start)
+            if line_start > tiled[i].start and _BLANK.match(self.src, line_start, start).end() == start:
+                tiled[i + 1].start = start = line_start
+            elif line_end < tiled[i + 1].end - 1 and self._trailer_only(start, line_end):
+                # A span opens on the rest of the line the span before ends on: blank, a comment, `;` or `,`.
+                tiled[i + 1].start = start = line_end + 1
+            tiled[i].end = start
         tiled[0].start = scope_start
         tiled[-1].end = scope_end
         return tiled
@@ -2537,7 +2686,8 @@ class _Walker:
             modifiers=self._modifiers(span, kind) if span.kind == "definition" else (),
             is_exported=span.is_exported,
             parent=parent_idx,
-            is_accessor=kind == "method" and _is_accessor(span.def_node, span.decorators),
+            is_accessor=kind == "method" and _is_accessor(span.def_node, span.decorators,
+                                                          self._accessor_aliases(span.def_node)),
             type_param_count=_type_param_count(span.def_node) if span.kind == "definition" else 0,
             owns_facts=span.owns_facts,
         ))
@@ -2585,7 +2735,13 @@ class _Walker:
                               in_type=kind in cfg.method_container_kinds)
             return
 
+        before = len(self.out.pending)
         self._walk_facts(span.def_node, idx)
+        if kind == "field" and cfg.type_table_handler_name == "python":
+            # `cb = lambda: f()`, `[f() for _ in xs]`: these bodies skip the class body a field's value reads.
+            deferred = _nested_scopes(span.def_node)
+            for fact in self.out.pending[before:]:
+                fact.nested_scope = any(a <= fact.byte_offset < b for a, b in deferred)
 
     def _emit_nested(self, body: Node, enclosing: int, chain: tuple[str, ...],
                      *, in_type: bool) -> None:
@@ -2642,11 +2798,22 @@ class _Walker:
             expr = child.named_children[0] if child.named_children else None
             if expr is None:
                 continue
+            before = len(self.out.pending)
             if expr.type in cfg.call_types:
                 self._emit_call(expr, enclosing)
-                self._walk_facts(expr, enclosing)
             else:
                 self._emit_reference(expr, enclosing)
+            if cfg.type_table_handler_name == "python" and len(self.out.pending) > before:
+                self.out.pending[before].context = DECORATOR
+            if expr.type in cfg.call_types:
+                self._walk_facts(expr, enclosing)
+            if cfg.type_table_handler_name == "python":
+                # `@wrap(make())`: what the decorator expression runs now reads the class body as it does; a lambda
+                # or comprehension inside it has its own scope.
+                deferred = _nested_scopes(expr)
+                for fact in self.out.pending[before:]:
+                    if fact.context is None and not any(a <= fact.byte_offset < b for a, b in deferred):
+                        fact.context = DECORATOR
 
     def _run_handler(self, node: Node, idx: int) -> None:
         cfg = self.cfg
@@ -2707,6 +2874,8 @@ class _Walker:
                 # Lower-case tags are DOM elements; a component is capitalised.
                 if tag is not None and _text(tag, self.src)[:1].isupper():
                     self._emit_reference(tag, enclosing)
+            elif ntype == "attribute" and cfg.type_table_handler_name == "python":
+                self._emit_attribute_access(child, enclosing)
             stack.extend(reversed(child.named_children))
 
     def _emit_call(self, node: Node, enclosing: int) -> None:
@@ -3062,6 +3231,106 @@ class _Walker:
             qualified_prefix=qualifier, context=context,
         ))
 
+    def _emit_attribute_access(self, node: Node, enclosing: int) -> None:
+        """`obj.name` that is not called runs a `@property` getter, `obj.name = v` its setter: CALLS facts READ /
+        WRITE, only on `self` or a typed receiver (an untyped `x.name` would be a guess by name)."""
+        parent = node.parent
+        if parent is None or (parent.type in self.cfg.call_types
+                              and _field(parent, self.cfg.call_function_field) == node):
+            return
+        name, _, receiver, qualifier = _reference_info(node, self.src, self.cfg)
+        if not name or not receiver:
+            return
+        receiver_type = self._receiver_type(node, receiver, qualifier)
+        # `self.engine.power`, `Engine().power`: the chain, as a call on it is typed
+        if not receiver_type and (qualifier != receiver or receiver.endswith(")")):
+            receiver_type = _as_type(_python_chain(_field(node, "object"), self.src, self._python_name_type, 1))
+        if qualifier == "self":
+            if self._plain_self_attribute(_python_owner_class(node), name):
+                return
+        elif not receiver_type or _untyped_receiver(receiver_type, self._repo_type_names(node)):
+            return
+        contexts = _access_contexts(node)
+        for context in contexts:
+            self.out.pending.append(PendingEdgeFact(
+                relation=Relation.CALLS, to_name=name, line=self._line_at(node.start_byte),
+                byte_offset=node.start_byte, from_symbol=enclosing, to_kind="block", is_member_call=True,
+                receiver=receiver, receiver_type=receiver_type, qualified_prefix=qualifier, context=context,
+            ))
+
+    def _repo_type_names(self, node: Node) -> frozenset[str]:
+        """The names a Python file binds to a class of its own or imports from a module other than typing's or the
+        standard collections': `class Sequence`, `from app.types import List`."""
+        if self._py_repo_type_names is None:
+            root = node
+            while root.parent is not None:
+                root = root.parent
+            names = {_text(n, self.src) for c in _nodes_of_types(root, self.cfg, ("class_definition",))
+                     if (n := _field(c, "name")) is not None}
+            for stmt in _nodes_of_types(root, self.cfg, ("import_from_statement",)):
+                module = _field(stmt, "module_name")
+                if module is None or _text(module, self.src) in _TYPING_MODULES:
+                    continue
+                for imported in stmt.children_by_field_name("name"):
+                    bound = _field(imported, "alias") if imported.type == "aliased_import" else imported
+                    if bound is not None:
+                        names.add(_text(bound, self.src).rsplit(".", 1)[-1])
+            self._py_repo_type_names = frozenset(names)
+        return self._py_repo_type_names
+
+    def _accessor_aliases(self, node: Node | None) -> frozenset[str]:
+        """The names a Python file imports a property decorator as: `fcp` of `from functools import
+        cached_property as fcp`."""
+        if self._py_accessor_aliases is None:
+            aliases = set()
+            root = node
+            while root is not None and root.parent is not None:
+                root = root.parent
+            if root is not None and self.cfg.type_table_handler_name == "python":
+                for imported in _nodes_of_types(root, self.cfg, ("aliased_import",)):
+                    name, alias = _field(imported, "name"), _field(imported, "alias")
+                    if name is not None and alias is not None \
+                            and _text(name, self.src).rsplit(".", 1)[-1] in _PY_PROPERTY_DECORATORS:
+                        aliases.add(_text(alias, self.src))
+            self._py_accessor_aliases = frozenset(aliases)
+        return self._py_accessor_aliases
+
+    def _plain_self_attribute(self, cls: Node | None, name: str) -> bool:
+        """Whether `self.<name>` in *cls* is surely no property: the class assigns it, and neither it nor any base
+        has a property so named, every base being `object` or a class of this file (one elsewhere may have it)."""
+        return cls is not None and name in self._python_class_attrs(cls)[0] and self._no_accessor(cls, name, set())
+
+    def _no_accessor(self, cls: Node, name: str, seen: set[int]) -> bool:
+        if cls.start_byte in seen:
+            return True
+        seen.add(cls.start_byte)
+        if name in self._python_class_attrs(cls)[1]:
+            return False
+        self._python_class_chain(cls)  # fills self._py_classes
+        bases = _field(cls, "superclasses")
+        for base in (b for b in (bases.named_children if bases is not None else ()) if b.type != "keyword_argument"):
+            text = _text(base, self.src)
+            if text != "object" and (text not in (self._py_classes or {})
+                                     or not self._no_accessor(self._py_classes[text], name, seen)):
+                return False
+        return True
+
+    def _python_class_attrs(self, cls: Node) -> tuple[set[str], set[str]]:
+        if cls.start_byte not in self._py_class_attrs:
+            assigned = {name for attr in _nodes_of_types(cls, self.cfg, ("attribute",))
+                        if (obj := _field(attr, "object")) is not None and _text(obj, self.src) == "self"
+                        and WRITE in _access_contexts(attr)
+                        and (name := _text(_field(attr, "attribute"), self.src))}
+            body = _field(cls, "body")
+            accessors = set()
+            for child in body.named_children if body is not None else ():
+                fn = _field(child, "definition") if child.type == "decorated_definition" else child
+                if fn is not None and fn.type == "function_definition" and _is_accessor(
+                        fn, tuple(_decorators(fn, self.src)), self._accessor_aliases(fn)):
+                    accessors.add(_text(_field(fn, "name"), self.src))
+            self._py_class_attrs[cls.start_byte] = (assigned, accessors)
+        return self._py_class_attrs[cls.start_byte]
+
     def _emit_value_refs(self, holder: Node, enclosing: int) -> None:
         """INDIRECT_CALL facts for the functions *holder* holds as values: arguments, table
         entries, an assignment's right-hand side, a return value, a JSX prop. Only where the
@@ -3177,10 +3446,49 @@ class _Walker:
         trailing_body = any(node.type in self.cfg.trailing_body_types for node in span.nodes)
         if kind in _CALLABLE_KINDS and _body_of(def_node, self.cfg) is None and not trailing_body:
             words = (DECLARATION, *words)
+        # `@x.setter` / `@x.deleter` / `@Base.x.getter`: which of a property's same-named methods an assignment,
+        # `del` or read runs.
+        if kind == "method" and self.cfg.type_table_handler_name == "python":
+            words = (*words, *(role for d in span.decorators
+                               if (role := d.strip().rpartition(".")[2]) in _PROPERTY_ROLES and "." in d),
+                     *(f"{PROPERTY_DONOR}{d.strip().lstrip('@').rsplit('.', 2)[0]}" for d in span.decorators
+                       if d.strip().rpartition(".")[2] in _PROPERTY_ROLES and d.count(".") >= 2))
         return words
 
     def _line_at(self, offset: int) -> int:
         return bisect.bisect_right(self._line_starts, offset)
+
+    def _line_bounds(self, offset: int) -> tuple[int, int]:
+        """The start of *offset*'s line and its newline (the file's end on a last line without one)."""
+        line = bisect.bisect_right(self._line_starts, offset)
+        end = self._line_starts[line] - 1 if line < len(self._line_starts) else len(self.src)
+        return self._line_starts[line - 1], end
+
+    def _trailer_only(self, start: int, end: int) -> bool:
+        """Whether ``src[start:end]``, the rest of a line, holds nothing but a `;` or `,` and a comment that ends
+        on it. Read in place: a line of a thousand `a = 1; b = 2` members is not copied once per member."""
+        found = _TRAILER.match(self.src, start, end)
+        if (found.group("line") or found.group("hash")) and self.cfg.name == "php" and \
+                self.src.find(b"?>", found.end(), end) >= 0:
+            return False  # PHP's `?>` ends a line comment: code may follow on the same line
+        if found.group("hash"):
+            # `#` opens a comment only where the language says so: not Rust's `#[inline]`, C's `#define` or PHP's
+            # `#[Attr]`.
+            return self.cfg.name in _HASH_COMMENTS and not (
+                self.cfg.name == "php" and self.src[found.end():found.end() + 1] == b"[")
+        if (found.group("line") or found.group("block")) and self.cfg.name in _NO_SLASH_COMMENTS:
+            return False  # Ruby's `//` is an empty regex, Python's and Lua's divides
+        if found.group("block"):
+            # One block comment only: `/*a*/ int x = f(); /*b*/` has code between two.
+            close = self.src.find(b"*/", found.end(), end)
+            return close >= 0 and _BLANK.match(self.src, close + 2, end).end() == end
+        return bool(found.group("line")) or found.end() == end
+
+
+_TRAILER = re.compile(rb"\s*[;,]*\s*(?:(?P<line>//)|(?P<hash>#)|(?P<block>/\*))?")
+_BLANK = re.compile(rb"\s*")
+_HASH_COMMENTS = frozenset({"python", "ruby", "php"})
+_NO_SLASH_COMMENTS = frozenset({"python", "ruby", "lua"})
 
 
 def _line_spans(source: bytes, language: str) -> ParsedFile:
@@ -3217,8 +3525,9 @@ def _line_spans(source: bytes, language: str) -> ParsedFile:
     return parsed
 
 
-def parse_code(source: bytes, language: str) -> ParsedFile:
-    """Parse *source* for *language* into spans that tile it exactly."""
+def parse_code(source: bytes, language: str, *, cython_source: bool = False) -> ParsedFile:
+    """Parse *source* for *language* into spans that tile it exactly. *cython_source*: a .pyx/.pxd file, read
+    with the Python grammar after its Cython statements are masked."""
     cfg = LANGUAGES.get(language)
     if cfg is None and language in LINE_LANGUAGES:
         return _line_spans(source, language)
@@ -3229,13 +3538,27 @@ def parse_code(source: bytes, language: str) -> ParsedFile:
 
     src = decode_source(source)
     try:
-        parser = _get_parser(cfg)
+        tree = _grammar_tree(cfg, src)
+        if cython_source and cfg.name == "python" and tree.root_node.has_error:
+            # Its Cython statements are masked in place; the walker still reads names and text from the file's
+            # bytes, at the same offsets.
+            masked = cython.mask(src)
+            if masked != src:
+                tree = _grammar_tree(cfg, masked)
     except ImportError:
         return ParsedFile(language=cfg.name, skipped_reason="grammar_unavailable")
-    tree = parser.parse(src)
+    except _ParseTookTooLong:
+        return ParsedFile(language=cfg.name, skipped_reason="too_slow")  # read as plain text instead
 
     walker = _Walker(src, cfg)
     parsed = walker.walk(tree.root_node)
+    if cython_source and not any(sym.name for sym in parsed.symbols):
+        # Declarations only (a .pxd), or a file the mask could not make readable: whole lines, not one giant block.
+        if tree.root_node.has_error:
+            lines = _line_spans(source, cfg.name)  # facts from a tree the mask could not repair are noise
+            lines.parse_error_line = _first_error_line(tree.root_node)
+            return lines
+        parsed.symbols = _line_spans(source, cfg.name).symbols  # its imports and calls stay, on the line spans
 
     # A partially-broken file still yields usable definitions above the break;
     # record where parsing degraded so callers can judge the result.

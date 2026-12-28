@@ -107,7 +107,9 @@ from connectors.github_teams.github_block_utils import (  # noqa: E402
     parse_connector_blocks_via_processor,
 )
 from connectors.github_teams.github_expected import (  # noqa: E402
-    PROCESSOR_ASSIGNED_FIELDS,
+    CODE_SKIP,
+    GROUP_SKIP,
+    RECORD_SKIP,
     GitHubExpected,
     epoch_ms,
     expected_repo_grant_emails,
@@ -131,6 +133,7 @@ from connectors.github_teams.github_test_utils import (  # noqa: E402
     get_pull,
     get_tree,
     list_filter,
+    list_issues_and_pulls,
     list_pulls,
     sync_filters,
     teardown_connector,
@@ -146,34 +149,6 @@ pytestmark = [
     pytest.mark.github_teams,
     pytest.mark.asyncio(loop_scope="session"),
 ]
-
-# ``created_at``/``updated_at`` are stamped by the processor at write time with
-# wall-clock values a test cannot know. Every record comparison skips them.
-_SKIP = PROCESSOR_ASSIGNED_FIELDS
-
-# ``RecordGroup.from_arango_base_record_group`` does not hydrate
-# ``inherit_permissions``, so a group read back from the graph always reports the
-# model default regardless of what was written. Comparing the field would assert
-# nothing; the tests assert the real INHERIT_PERMISSIONS edge instead.
-_GROUP_SKIP = _SKIP | frozenset({"inherit_permissions"})
-
-# ``extraction_status`` and ``md5_hash`` are written by the indexing pipeline after the
-# record lands, so comparing them races the pipeline exactly the way ``indexing_status``
-# (already in the validator's default skip set) would.
-_RECORD_SKIP = _SKIP | frozenset({"extraction_status", "md5_hash"})
-
-# TicketRecord.to_arango_record WRITES these three, but from_arango_record never reads
-# them back, so a record loaded from the graph always reports the model default. They
-# are asserted where they are observable instead: the single ASSIGNED_TO edge below
-# covers what assignee_source_id exists to make possible.
-_TICKET_UNHYDRATED = frozenset({
-    "assignee_source_id", "reporter_source_id", "is_email_hidden",
-})
-_TICKET_SKIP = _RECORD_SKIP | _TICKET_UNHYDRATED
-
-# Code-file source timestamps are filled by the background backfill that outlives the
-# sync, so a comparison here races it. TC-GH-CODE-TS-001 polls for them instead.
-_CODE_SKIP = _RECORD_SKIP | frozenset({"source_created_at", "source_updated_at"})
 
 # PermissionType values as stored on a permission edge. The tests assert an edge
 # carries one of these, not which one: the GitHub-role-to-level mapping is product
@@ -394,7 +369,7 @@ class TestGitHubTeamsConnector:
             ),
             org_group, entity="record_group",
             connector_id=connector_id, graph_provider=graph_provider,
-            skip_compare=_GROUP_SKIP,
+            skip_compare=GROUP_SKIP,
         )
 
         repo_group = await graph_provider.get_record_group_by_external_id(
@@ -406,7 +381,7 @@ class TestGitHubTeamsConnector:
         # group — the very invariant asserted at the end of this test.
         assert_graph_entity_matches(
             GitHubExpected.repo_record_group(primary, connector_id=connector_id),
-            repo_group, entity="record_group", skip_compare=_GROUP_SKIP,
+            repo_group, entity="record_group", skip_compare=GROUP_SKIP,
         )
         assert await _group_edge_count(
             graph_provider, from_group=repo_group, to_group=org_group,
@@ -430,7 +405,7 @@ class TestGitHubTeamsConnector:
                 GitHubExpected.child_record_group(
                     primary, kind=kind, connector_id=connector_id,
                 ),
-                child, entity="record_group", skip_compare=_GROUP_SKIP,
+                child, entity="record_group", skip_compare=GROUP_SKIP,
             )
             assert await _group_edge_count(
                 graph_provider, from_group=child, to_group=repo_group,
@@ -566,7 +541,7 @@ class TestGitHubTeamsIssues:
         await assert_graph_entity_with_edges(
             expected, actual, entity="ticket_record",
             connector_id=connector_id, graph_provider=graph_provider,
-            skip_compare=_TICKET_SKIP,
+            skip_compare=RECORD_SKIP,
         )
 
         if not issue.get("issue_field_values"):
@@ -662,9 +637,7 @@ class TestGitHubTeamsIssues:
                 f"{record.assignee!r} — a joined string matches no user and produces "
                 "zero ASSIGNED_TO edges"
             )
-            # assignee_source_id is written but never hydrated back (see
-            # _TICKET_UNHYDRATED), so the observable consequence is asserted instead:
-            # one ASSIGNED_TO edge per assignee. The record's people links resolve
+            # One ASSIGNED_TO edge per assignee. The record's people links resolve
             # each id to a member, or to a person node for someone who is not one.
             expected_email = emails.get(str(assignees[0]["id"]))
             assert record.assignee_email == expected_email, (
@@ -997,7 +970,7 @@ class TestGitHubTeamsPullRequests:
         await assert_graph_entity_with_edges(
             expected, actual, entity="pull_request_record",
             connector_id=connector_id, graph_provider=graph_provider,
-            skip_compare=_RECORD_SKIP,
+            skip_compare=RECORD_SKIP,
         )
         assert str(actual.status) == "DONE", (
             "a merged PR maps to DONE via merged_at; reading `.merged` instead would "
@@ -1088,7 +1061,7 @@ class TestGitHubTeamsCodeFiles:
             ),
             actual, entity="code_file_record",
             connector_id=connector_id, graph_provider=graph_provider,
-            skip_compare=_CODE_SKIP,
+            skip_compare=CODE_SKIP,
         )
 
         # Folder record for the file's immediate parent.
@@ -1578,7 +1551,9 @@ class TestGitHubTeamsIndexing:
 
         Exact values, not presence: the primary repo is read-only, so each watermark
         must equal the newest ``updated_at`` GitHub reports for the listing the
-        connector reads, and the code checkpoint must sit on HEAD.
+        connector reads, and the code checkpoint must sit on HEAD. GitHub's issues
+        listing holds the pull requests too, and the sweep moves past both: stopping
+        at the newest issue would list every later pull request again on each sync.
         """
         connector_id = github_connector["connector_id"]
         repo = github_connector["primary_repo"]
@@ -1587,10 +1562,11 @@ class TestGitHubTeamsIndexing:
         def key(kind: str) -> str:
             return f"{Connectors.GITHUB_TEAMS.value}/{repo_id}-{kind}/"
 
+        issues_listing = await list_issues_and_pulls(
+            github_rest, github_connector["org"], repo["name"],
+        )
         watermarks: dict[str, int] = {
-            "work-items": max(
-                epoch_ms(i["updated_at"]) for i in github_connector["primary_issues"]
-            ),
+            "work-items": max(epoch_ms(i["updated_at"]) for i in issues_listing),
         }
         if github_connector["primary_pulls"]:
             watermarks["pull-requests"] = max(

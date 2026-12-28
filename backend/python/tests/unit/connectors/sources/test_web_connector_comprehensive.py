@@ -35,6 +35,7 @@ from app.connectors.sources.web.connector import (
 )
 from app.connectors.sources.web.fetch_strategy import MAX_RATE_LIMIT_BACKOFF, FetchResponse
 from app.models.entities import RecordType
+from tests.support.log_capture import warnings_of
 from PIL import Image as PILImage
 
 _TINY_PNG = base64.b64decode(
@@ -920,13 +921,14 @@ class TestRunSyncOrchestration:
 
 class TestCrawlSinglePageOrchestration:
     @pytest.mark.asyncio
-    async def test_logs_error_on_exception(self):
+    async def test_a_page_that_could_not_be_crawled_is_a_warning(self):
         c = _make_connector()
         c.url = "https://example.com"
         c._fetch_and_process_url = AsyncMock(side_effect=RuntimeError("boom"))
         c._normalize_url = MagicMock(return_value="https://example.com/")
         await c._crawl_single_page("https://example.com")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_skips_on_new_without_permissions(self):
@@ -974,7 +976,8 @@ class TestAncestorPlaceholderOrchestration:
         c.url = "https://example.com"
         c.data_entities_processor.on_new_records = AsyncMock(side_effect=Exception("db down"))
         await c._create_ancestor_placeholder_records("https://example.com/a/b/")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_value_error_logged(self):
@@ -985,7 +988,8 @@ class TestAncestorPlaceholderOrchestration:
             side_effect=ValueError("bad"),
         ):
             await c._create_ancestor_placeholder_records("https://example.com/a/b/")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 class TestRecursiveCrawlOrchestration:
@@ -2871,7 +2875,8 @@ class TestWebConnectorRemainingCoverageGaps:
             side_effect=RuntimeError("db fail")
         )
         await c._ensure_parent_records_exist("https://example.com/a/b/")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_reindex_records_raises_on_error(self):

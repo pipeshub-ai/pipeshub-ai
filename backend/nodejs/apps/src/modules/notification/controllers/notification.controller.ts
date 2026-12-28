@@ -5,13 +5,16 @@ import {
   type NotificationRow,
   type NotificationScope,
 } from '../../../libs/repositories/notification';
+import { connectionLimitOf } from '../../../libs/utils/connection-limit';
 import {
   buildTokenScopeFilter,
   clampPageSize,
   decodeCursor,
   InvalidNotificationCursorError,
+  type NotificationAuthContext,
   paginateResults,
   resolveNotificationAuthContext,
+  rowForToken,
 } from '../utils/notification-api.utils';
 
 /** Container key of an `INotificationContextResolver`; unbound, rows are returned as stored. */
@@ -39,7 +42,23 @@ const shownRows = async (
 ): Promise<readonly NotificationRow[]> =>
   context?.shown ? context.shown(req, rows) : rows;
 
-/** Without a context resolver the response is exactly the stored rows. */
+/**
+ * The caller's own notices, less those its token does not reach: about chats without `conversation:read`, and about a
+ * connector or collection that the token's knowledge limit does not name.
+ */
+const noticesFor = (
+  ids: NotificationAuthContext,
+  user: AuthenticatedUserRequest['user'],
+): NotificationScope => {
+  const limit = connectionLimitOf(user);
+  return {
+    ...ids,
+    ...buildTokenScopeFilter(user),
+    ...(limit && { onlySources: limit.apps }),
+  };
+};
+
+/** Without a context resolver the response is the stored rows, as `rowForToken` gives them to this caller. */
 export const listNotifications =
   (context?: INotificationContextResolver) =>
   async (
@@ -53,7 +72,7 @@ export const listNotifications =
         res.status(401).json({ message: 'Unauthorized' });
         return;
       }
-      const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
+      const scope = noticesFor(authContext, req.user);
 
       const notificationStatus =
         typeof req.query.status === 'string' ? req.query.status : null;
@@ -81,10 +100,13 @@ export const listNotifications =
       });
 
       const page = paginateResults(rows, limit);
+      const rowsShown = page.notifications.map((row) =>
+        rowForToken(req.user, row),
+      );
       const contexts = context
-        ? await context.resolve(req, page.notifications)
+        ? await context.resolve(req, rowsShown)
         : new Map<number, object>();
-      const shown = await shownRows(req, page.notifications, context);
+      const shown = await shownRows(req, rowsShown, context);
       const notifications =
         contexts.size === 0
           ? shown
@@ -113,7 +135,7 @@ export async function getNotificationStats(
       res.status(401).json({ message: 'Unauthorized' });
       return;
     }
-    const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
+    const scope = noticesFor(authContext, req.user);
     const {
       unread: unreadCount,
       read: readCount,
@@ -136,7 +158,7 @@ export async function markAllRead(
       res.status(401).json({ message: 'Unauthorized' });
       return;
     }
-    const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
+    const scope = noticesFor(authContext, req.user);
     const modifiedCount = await getNotificationRepository().markAllRead(scope);
     res.json({ success: true, modifiedCount });
   } catch (err) {
@@ -164,13 +186,17 @@ const changeNotification =
         res.status(401).json({ message: 'Unauthorized' });
         return;
       }
-      const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
+      const scope = noticesFor(authContext, req.user);
       const doc = await change(scope, req.params.id as string);
       if (!doc) {
         res.status(404).json({ message: 'Notification not found' });
         return;
       }
-      const [notification] = await shownRows(req, [doc], context);
+      const [notification] = await shownRows(
+        req,
+        [rowForToken(req.user, doc)],
+        context,
+      );
       res.json({ notification });
     } catch (err) {
       next(err);
@@ -204,7 +230,7 @@ export async function deleteNotification(
       res.status(401).json({ message: 'Unauthorized' });
       return;
     }
-    const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
+    const scope = noticesFor(authContext, req.user);
     const doc = await getNotificationRepository().softDelete(
       scope,
       req.params.id as string,

@@ -352,6 +352,7 @@ async def test_the_generation_read_touches_the_repos_edges_not_the_organisations
 
         t = await pg_provider.begin_transaction([], [])
         try:
+            await pg_provider._txn(t).run(buffers)      # a new connection first loads the catalogue, which counts as buffers too
             touched = await pg_provider._txn(t).run(buffers)
         finally:
             await pg_provider.rollback_transaction(t)

@@ -72,7 +72,7 @@ class BookStackPermissionsMixin:
             if _answered(response):
                 roles_details_map[role_id] = response.data
             elif _gone(response):
-                self.logger.info(f"Role ID {role_id} is no longer in BookStack")
+                self.logger.debug(f"Role ID {role_id} is no longer in BookStack")
             else:
                 outcome = _combined(outcome, read_failure(response))
                 self.logger.error(f"Failed to get details for role ID {role_id}: {getattr(response, 'error', response)}")
@@ -160,7 +160,7 @@ class BookStackPermissionsMixin:
                 self.logger.warning(f"Could not parse user ID from audit event {event.get('id')}")
                 continue
 
-            self.logger.info(f"Processing role updates for user {user_id}")
+            self.logger.debug(f"Processing role updates for user {user_id}")
 
             try:
                 # Get the updated user details to find their roles
@@ -191,7 +191,7 @@ class BookStackPermissionsMixin:
                 for role in roles:
                     role_id = role.get('id')
                     if role_id:
-                        self.logger.info(f"Resyncing role '{role.get('display_name')}' (ID: {role_id}) due to user update")
+                        self.logger.debug(f"Resyncing role '{role.get('display_name')}' (ID: {role_id}) due to user update")
                         role_reads.append(await self._read_role_with_members(role_id))
                     else:
                         self.logger.warning(f"Role '{role.get('display_name')}' has no ID, skipping resync")
@@ -214,11 +214,11 @@ class BookStackPermissionsMixin:
                 )
 
                 if not roles:
-                    self.logger.info(f"User {user_id} has no roles assigned.")
+                    self.logger.debug(f"User {user_id} has no roles assigned.")
                     continue
 
                 # Resync each role the user is part of
-                self.logger.info(f"User {user_id} is part of {len(roles)} role(s). Resyncing...")
+                self.logger.debug(f"User {user_id} is part of {len(roles)} role(s). Resyncing...")
                 read_roles = [role for _, role in role_reads if role]
                 if read_roles:
                     await self.data_entities_processor.on_new_app_roles(read_roles)
@@ -380,7 +380,7 @@ class BookStackPermissionsMixin:
             return False
         gone = sorted({str(node.get("externalRoleId")) for node in stored if node.get("externalRoleId")} - present)
         for role_id in gone:
-            self.logger.info(f"Role ID {role_id} is no longer in BookStack; removing it")
+            self.logger.debug(f"Role ID {role_id} is no longer in BookStack; removing it")
             await self.data_entities_processor.on_app_role_deleted(
                 external_role_id=role_id, connector_id=self.connector_id
             )
@@ -438,7 +438,7 @@ class BookStackPermissionsMixin:
             if _answered(res):
                 detailed_roles.append(res.data)
             elif _gone(res):
-                self.logger.info(f"Role ID {role['id']} is no longer in BookStack")
+                self.logger.debug(f"Role ID {role['id']} is no longer in BookStack")
             else:
                 outcome = read_failure(res)
                 if outcome is ReadOutcome.REFUSED:
@@ -534,7 +534,7 @@ class BookStackPermissionsMixin:
         """
         if await self._copies_no_source_access():
             return
-        self.logger.info(f"Processing deletion for user group (External ID: {role_id})")
+        self.logger.debug(f"Processing deletion for user group (External ID: {role_id})")
 
         # Call the data processor to delete the group from the database
         await self.data_entities_processor.on_app_role_deleted(

@@ -112,13 +112,36 @@ describe('CLEANUP-G5: chat attachments no message carries', () => {
     );
     const carriers: AttachmentCarriers = {
       orgs: () => Promise.resolve(['org-1']),
-      carriedBy: (orgId, ids) => Promise.resolve(new Map(orgId === 'org-1' && ids.includes('r2') ? [['r2', 'c9']] : [])),
+      carriedBy: (orgId, ids, ownerOf) =>
+        Promise.resolve(new Map(orgId === 'org-1' && ids.includes('r2') && ownerOf?.get('r2') === 'u1' ? [['r2', 'c9']] : [])),
     };
     const report = await sweeperOver(uploads, carriers, clock).tick();
     expect(report?.unsentAttachments).to.equal(1);
     expect(uploads.all.map((u) => u.recordId)).to.deep.equal(['r2', 'r3', 'r4']);
     expect(uploads.all.find((u) => u.recordId === 'r2')).to.include({ sent: true, conversationId: 'c9' });
     expect(uploads.all.find((u) => u.recordId === 'r3')?.sent).to.equal(false);
+  });
+
+  it('erases what an ended temporary chat left, keeps what another chat carries, and finds nothing the next hour', async () => {
+    const clock = { now: T0 };
+    const uploads = new Uploads();
+    const old = T0 - UNSENT_ATTACHMENT_GRACE_MS - 1;
+    // The ended chat's rows are gone, so no message names `left`; a normal chat's message names `kept`.
+    for (const recordId of ['left', 'kept']) {
+      uploads.all.push({ orgId: 'org-1', recordId, ownerId: 'u1', conversationId: 'ended', at: old, sent: false });
+    }
+    const carriers: AttachmentCarriers = {
+      orgs: () => Promise.resolve(['org-1']),
+      carriedBy: (_orgId, ids) => Promise.resolve(new Map(ids.includes('kept') ? [['kept', 'normal']] : [])),
+    };
+    const sweeper = sweeperOver(uploads, carriers, clock);
+
+    expect((await sweeper.tick())?.unsentAttachments).to.equal(1);
+    expect(uploads.all.map((u) => u.recordId)).to.deep.equal(['kept']);
+
+    clock.now += UNSENT_ATTACHMENT_SWEEP_MS;
+    expect((await sweeper.tick())?.unsentAttachments).to.equal(0);
+    expect(uploads.all.map((u) => u.recordId)).to.deep.equal(['kept']);
   });
 
   it('asks once an hour per replica, and pages through an org', async () => {

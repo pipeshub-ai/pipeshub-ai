@@ -101,6 +101,8 @@ interface KnowledgeBaseState {
   appChildrenCache: Map<string, KnowledgeHubNode[]>; // Cache for app children
   /** Where the root app list resumes (getNavigationNodes); null before first page */
   appRootListPagination: { hasNext: boolean; nextCursor: string | null } | null;
+  /** The root app list could not be read, so an empty list does not mean there are none */
+  appRootListFailed: boolean;
   /** Where each app's direct children resume (getNodeChildren with parent app) */
   appChildrenPagination: Map<string, { hasNext: boolean; nextCursor: string | null }>;
   /** True while a "load more" for root app list is in flight */
@@ -246,6 +248,7 @@ interface KnowledgeBaseActions {
   setAppNodes: (nodes: KnowledgeHubNode[]) => void;
   appendAppNodes: (appNodes: KnowledgeHubNode[]) => void;
   setAppRootListPagination: (p: { hasNext: boolean; nextCursor: string | null } | null) => void;
+  setAppRootListFailed: (failed: boolean) => void;
   setAppChildPagination: (appId: string, p: { hasNext: boolean; nextCursor: string | null }) => void;
   setLoadingRootAppListMore: (loading: boolean) => void;
   cacheAppChildren: (appId: string, children: KnowledgeHubNode[]) => void;
@@ -397,6 +400,7 @@ const initialState: KnowledgeBaseState = {
   appNodes: [],
   appChildrenCache: new Map(),
   appRootListPagination: null,
+  appRootListFailed: false,
   appChildrenPagination: new Map(),
   loadingRootAppListMore: false,
   connectorAppTrees: new Map(),
@@ -872,6 +876,11 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
           state.appRootListPagination = p;
         }),
 
+      setAppRootListFailed: (failed) =>
+        set((state) => {
+          state.appRootListFailed = failed;
+        }),
+
       setAppChildPagination: (appId, p) =>
         set((state) => {
           state.appChildrenPagination.set(appId, p);
@@ -1278,8 +1287,8 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
           } else {
             // Name what was kept, and say why when the server refused it.
             const failedNames = items.filter((_, i) => results[i].status === 'rejected').map((item) => item.name);
-            const refused = results.some((r) => {
-              if (r.status !== 'rejected') return false;
+            const refused = results.every((r) => {
+              if (r.status !== 'rejected') return true;
               const err = r.reason as { statusCode?: number; response?: { status?: number } };
               return (err?.statusCode ?? err?.response?.status) === 403;
             });

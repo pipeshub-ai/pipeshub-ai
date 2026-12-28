@@ -165,6 +165,16 @@ class GmailWorld:
         if "INBOX" in before:
             self._record(mailbox, message, "labelsRemoved", ["INBOX"], before, set(message.labels))
 
+    def untrash(self, owner: str, message_id: str) -> None:
+        """Back to the inbox, as "Move to inbox" does from the trash. The message itself is as it was."""
+        mailbox = self.mailboxes[owner]
+        message = mailbox.messages[message_id]
+        before = set(message.labels)
+        assert "TRASH" in before
+        message.labels = sorted((before - {"TRASH"}) | {"INBOX"})
+        self._record(mailbox, message, "labelsRemoved", ["TRASH"], before, set(message.labels))
+        self._record(mailbox, message, "labelsAdded", ["INBOX"], before, set(message.labels))
+
     def delete(self, owner: str, message_id: str) -> None:
         mailbox = self.mailboxes[owner]
         message = mailbox.messages[message_id]

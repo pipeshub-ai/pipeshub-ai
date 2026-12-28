@@ -38,7 +38,7 @@ _INTEGRATION_TESTS_DIR = Path(__file__).resolve().parent.parent
 _DEFAULT_REFRESH_TOKENS_FILE = _INTEGRATION_TESTS_DIR / ".env.refresh_tokens"
 
 # Redis Pub/Sub channel the backend listens on for cache invalidation.
-# The actual channel name may be prefixed by REDIS_KEY_NAMESPACE (R9);
+# The actual channel name may be prefixed by REDIS_KEY_NAMESPACE;
 # see _namespaced_channel() below.
 _CACHE_INVALIDATION_CHANNEL = "pipeshub:cache:invalidate"
 
@@ -114,7 +114,7 @@ async def _write_credentials_to_redis(
     )
     client = provider.create_client(ClientOptions(decode_responses=False))
 
-    # REDIS_KEY_NAMESPACE (R9): from_host_port() already reads the env var,
+    # REDIS_KEY_NAMESPACE: from_host_port() already reads the env var,
     # and the provider exposes it.  Prefix key and channel the same way
     # RedisDistributedKeyValueStore._build_key / _invalidation_channel do.
     ns = provider.key_namespace

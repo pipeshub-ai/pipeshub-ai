@@ -7,7 +7,7 @@ import type { PendingRepository } from './repository-store';
 import type { CodingEngineView } from '@/app/(main)/workspace/ai-accounts/types';
 
 /** Why the picker cannot be used here. */
-export type RepositoryReason = 'orgOff' | 'noEngine' | 'hasRepository';
+export type RepositoryReason = 'orgOff' | 'actionsOff' | 'noEngine' | 'hasRepository';
 
 export interface RepositoryEngineInput {
   engines: CodingEngineView | null;
@@ -34,9 +34,13 @@ export function chatHasEngine(input: RepositoryEngineInput): boolean | undefined
 }
 
 /** Why "Work on a repository" is greyed here, or null when it can be used (or is not known to be unusable). */
-export function repositoryReason(input: RepositoryEngineInput & { repository: string | null }): RepositoryReason | null {
+export function repositoryReason(
+  input: RepositoryEngineInput & { repository: string | null; actionsEnabled: boolean },
+): RepositoryReason | null {
   if (input.repository) return 'hasRepository';
   if (input.engines && !input.engines.engines.some((e) => e.available)) return 'orgOff';
+  // The repositories are listed with the person's GitHub action.
+  if (!input.actionsEnabled) return 'actionsOff';
   return chatHasEngine(input) === false ? 'noEngine' : null;
 }
 

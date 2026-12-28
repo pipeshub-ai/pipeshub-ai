@@ -21,6 +21,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.registry.filters import SyncFilterKey
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts
 from app.connectors.sources.atlassian.core.confluence_access import (
     content_id,
     read_page,
@@ -28,7 +29,10 @@ from app.connectors.sources.atlassian.core.confluence_access import (
     v1_next_start,
 )
 from app.models.entities import Record, RecordGroup, RecordGroupType, RecordType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 
 # A filter date only removes what it leaves out by more than this. The search reads
 # filter dates in the site's time zone, not UTC (up to 14 hours apart), so an item
@@ -226,7 +230,7 @@ class ConfluenceDataCenterRemovalMixin:
         elif not hold and (synced_any or counts_changed):
             # Given-up items are kept until they change: by-id sync would otherwise retry one the search no longer returns.
             checkpoint = {"last_sync_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
-            self.logger.info(f"Updated {content_type}s sync checkpoint to {checkpoint['last_sync_time']}")
+            self.logger.debug(f"Updated {content_type}s sync checkpoint to {checkpoint['last_sync_time']}")
         else:
             return
 
@@ -261,6 +265,7 @@ class ConfluenceDataCenterRemovalMixin:
         existing = await self._list_space_content(space.short_name, record_type)
         if existing is None:
             self._sync_read_incomplete = True
+            note_unread_parts()
             return False
         stored: list[Record] | None = None
         if record_type == RecordType.CONFLUENCE_BLOGPOST and earlier is not None and earlier[0] == space_id:
@@ -280,7 +285,8 @@ class ConfluenceDataCenterRemovalMixin:
             stored = by_type.get(record_type, [])
 
         settled = True
-        stored_ids = {r.external_record_id for r in stored}
+        # One this connector put in the trash is not held: the sync by id below is what takes it out again.
+        stored_ids = {r.external_record_id for r in stored if not in_connector_trash(r)}
         # One never stored leaves nothing unwritten, and a deterministic failure would otherwise flag every full sync.
         if stored_ids & {item_id for item_id, _, _ in listing.failed}:
             self._sync_read_incomplete = True
@@ -300,11 +306,11 @@ class ConfluenceDataCenterRemovalMixin:
             and self._listed_item_filtered_out(r.external_record_id, existing[r.external_record_id], record_type)
         ]
         if gone:
-            self.logger.info(
+            self.logger.debug(
                 f"Removing {len(gone)} {record_type.value} records the account can no longer find in space {space.short_name}"
             )
         if left_out:
-            self.logger.info(
+            self.logger.debug(
                 f"Removing {len(left_out)} {record_type.value} records the sync filters now leave out in space {space.short_name}"
             )
         if listing.full:
@@ -665,7 +671,7 @@ class ConfluenceDataCenterRemovalMixin:
 
     async def _remove_space(self, space_id: str, records: list[Record]) -> bool:
         """Delete one space's records, clear its checkpoints, then drop the space; True if all of it worked."""
-        self.logger.info(f"Removing space {space_id} and its {len(records)} records: this sync no longer lists it")
+        self.logger.debug(f"Removing space {space_id} and its {len(records)} records: this sync no longer lists it")
         try:
             group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, space_id)
         except Exception as e:

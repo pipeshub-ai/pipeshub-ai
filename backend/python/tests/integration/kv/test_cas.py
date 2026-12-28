@@ -4,10 +4,12 @@ the same cases in tests/integration/pg_runtime/test_kv_cas.py, which has the mig
 Needs Docker. A backend whose variable is set (CI) but cannot be reached fails the test, because a skipped CAS test
 proves nothing; with the variable unset the test is skipped (kv_backends.py):
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.kv.yml up -d --wait
-  cd backend/python && pytest tests/integration/kv/test_cas.py -m integration
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.kv.yml up -d --wait
+  cd backend/python && REDIS_IT_HOST=127.0.0.1 REDIS_IT_PORT=6390 ETCD_IT_URL=http://127.0.0.1:2389 \
+    pytest tests/integration/kv/test_cas.py -m integration
 
-Environment: REDIS_IT_HOST / REDIS_IT_PORT (default localhost:6389), ETCD_IT_URL (default http://localhost:2389).
+Environment: REDIS_IT_HOST (no default: unset skips Redis), REDIS_IT_PORT (default 6389; the compose file publishes
+6390), ETCD_IT_URL (no default: unset skips etcd).
 """
 from __future__ import annotations
 

@@ -196,7 +196,7 @@ async def test_an_unknown_connector_type_schema_is_not_named(monkeypatch: pytest
 
     assert (refused.status_code, refused.detail) == (404, "Connector type not found")
     assert EMAIL not in _logged(logger)
-    logger.error.assert_any_call("Connector type not found")
+    logger.warning.assert_any_call("Connector type not found")
 
 
 async def test_an_unknown_connector_type_check_is_not_named(monkeypatch: pytest.MonkeyPatch) -> None:

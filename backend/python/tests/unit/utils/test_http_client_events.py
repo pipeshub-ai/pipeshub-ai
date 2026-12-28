@@ -183,6 +183,27 @@ class TestSessionsOpenedOutsideTheWrappers:
         assert all(set(r) == FIELDS and 0 <= r["duration_seconds"] < 5 for r in requests)
         assert SECRET not in repr(requests)
 
+    async def test_only_a_status_the_request_named_is_announced_as_expected(self) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        async def answer(request: web.Request) -> web.Response:
+            return web.Response(status=int(request.match_info["status"]))
+
+        application = web.Application()
+        application.router.add_get("/{status}", answer)
+        named = http_client_events.expected_statuses(frozenset({404}))
+        async with TestServer(application) as server:
+            with captured_events("http.client.request.completed") as events:
+                async with aiohttp.ClientSession(**http_client_events.aiohttp_tracing("storage")) as session:
+                    for status, context in ((404, named), (400, named), (200, named), (404, None)):
+                        async with session.get(server.make_url(f"/{status}"), trace_request_ctx=context):
+                            pass
+
+        assert [(r["status_class"], r["expected"]) for r in facts(events, "http.client.request.completed")] == [
+            ("4xx", True), ("4xx", False), ("2xx", False), ("4xx", False),
+        ]
+
     async def test_a_request_that_got_no_answer_is_announced_as_an_error_and_still_raised(self) -> None:
         from tests.support.free_port import free_port
 

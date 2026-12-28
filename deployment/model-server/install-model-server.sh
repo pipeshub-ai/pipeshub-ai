@@ -186,7 +186,7 @@ if ! $print_only; then
   (cd "$here" && env "${settings[@]}" docker compose up -d ${recreate[@]+"${recreate[@]}"} "llama-${profile}") || die "docker compose up failed"
   rm -f "$PENDING"
   # Probed where the server was published, which is 127.0.0.1 behind a TLS proxy (README, "TLS"), not the URL above.
-  published="$(cd "$here" && env "${settings[@]}" docker compose port "llama-${profile}" 8080 2>/dev/null | head -n 1)" \
+  published="$(cd "$here" && env "${settings[@]}" docker compose port "llama-${profile}" 8080 2>/dev/null | sed -n 1p)" \
     || published=""
   published="${published:-${bind}:${port}}"
   probe_host="${published%:*}"; probe_host="${probe_host#[}"; probe_host="${probe_host%]}"

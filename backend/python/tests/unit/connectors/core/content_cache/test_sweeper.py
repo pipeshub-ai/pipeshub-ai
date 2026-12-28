@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.connectors.core.base.content_cache import layout
+from app.connectors.core.base.content_cache.access import CacheAccess, repo_lock
 from app.connectors.core.base.content_cache.lifecycle import claim, claim_reader
 from app.connectors.core.base.content_cache.owner import (
     HeartbeatWatcher,
@@ -123,6 +124,83 @@ async def test_a_deleted_connector_waits_for_a_live_history_reader(tmp_path: Pat
     claim(history)  # the commit-date walk of this process
     report = await Sweeper(tmp_path).run_once(NOW, _status({}))
     assert history.exists() and report.retry_later == 1
+
+
+async def test_remove_gone_takes_what_no_sync_will_and_leaves_a_live_connector_whole(tmp_path: Path) -> None:
+    """For a host whose last git connector was deleted: nobody calls ``run_once`` there any more."""
+    cache, scratch = tmp_path / "cache", tmp_path / "scratch"
+    for connector in ("gone", "deleting", "live"):
+        (layout.connector_dir(cache, "o1", connector) / "r1" / "content.git").mkdir(parents=True)
+    live = layout.listing_version(cache, RepoKey("o1", "live", "r1"), "old")
+    live.mkdir(parents=True)
+    _old(live)  # an old version is its own sync's to remove, with the pointer that sync writes
+    (cache / layout.TRASH_DIR / ("a" * 16)).mkdir(parents=True)
+    index = scratch / "index.run.sqlite"
+    index.parent.mkdir()
+    index.write_text("paths")
+    _old(index)
+    status = _status({("o1", "deleting"): "DELETING", ("o1", "live"): "ACTIVE"})
+
+    dry = await Sweeper(cache, scratch=scratch).remove_gone(NOW, status, dry_run=True)
+    assert dry.removed == ["o1/deleting", "o1/gone"] and index.exists()
+    assert layout.connector_dir(cache, "o1", "gone").is_dir() and layout.connector_dir(cache, "o1", "deleting").is_dir()
+
+    await Sweeper(cache, scratch=scratch).remove_gone(NOW, status)
+    assert [d.name for d in (cache / "o1").iterdir()] == ["live"] and live.is_dir()
+    assert not index.exists() and not any((cache / layout.TRASH_DIR).iterdir())
+
+
+async def test_remove_gone_waits_for_a_live_owner_and_for_a_readable_graph(tmp_path: Path) -> None:
+    stage = layout.staging_dir(tmp_path, KEY, "u1")
+    stage.mkdir(parents=True)
+    claim(stage)
+    assert (await Sweeper(tmp_path).remove_gone(NOW, _status({}))).retry_later == 1
+    layout.owner_file(stage).unlink()
+    assert (await Sweeper(tmp_path).remove_gone(NOW, _status({("o1", "c1"): RuntimeError("down")}))).skipped_unknown == 1
+    assert stage.exists()
+    await Sweeper(tmp_path).remove_gone(NOW, _status({}))
+    assert not layout.connector_dir(tmp_path, "o1", "c1").exists()
+
+
+async def test_remove_gone_leaves_a_folder_that_is_no_cache_alone(tmp_path: Path) -> None:
+    """The cache root is a setting: pointed at a data folder, its subfolders look like connectors the graph does not know."""
+    (tmp_path / "postgres" / "data" / "base").mkdir(parents=True)
+    (tmp_path / "postgres" / "data" / "base" / "1").write_text("rows")
+    (tmp_path / "uploads" / "2026").mkdir(parents=True)
+    (tmp_path / "uploads" / "2026" / "a.pdf").write_text("pdf")
+    (tmp_path / "projects" / "shop" / ".git").mkdir(parents=True)
+    (tmp_path / "projects" / "shop" / ".env").write_text("KEY=1")
+    report = await Sweeper(tmp_path).remove_gone(NOW, _status({}))
+    assert not report.removed and report.skipped_unknown == 3
+    assert (tmp_path / "postgres" / "data" / "base" / "1").exists() and (tmp_path / "uploads" / "2026" / "a.pdf").exists()
+    assert (tmp_path / "projects" / "shop" / ".env").exists() and (tmp_path / "projects" / "shop" / ".git").is_dir()
+
+
+async def test_the_marks_the_cache_writes_do_not_keep_a_gone_connectors_directory(tmp_path: Path) -> None:
+    directory, repo = layout.connector_dir(tmp_path, "o1", "c1"), layout.repo_dir(tmp_path, KEY)
+    assert CacheAccess(tmp_path).check("o1", "c1", "account")  # every sync does this first
+    with repo_lock(repo):
+        (repo / "listing").mkdir(parents=True)
+    Sweeper(tmp_path, own=("o1", "c1"), idle_repo_s=60.0).write_idle_age("o1", "c1")
+    (directory / f"{layout.TRASH_DIR}.1234").mkdir()
+    marks = [".access", ".access.lock", f".claim-{repo.name}.lock", ".idle-age", ".trash.1234"]
+    assert sorted(e.name for e in directory.iterdir()) == [*marks, repo.name]
+    assert (await Sweeper(tmp_path).remove_gone(NOW, _status({}))).removed == ["o1/c1"] and not directory.exists()
+
+
+async def test_one_directory_that_cannot_be_removed_does_not_keep_the_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for connector in ("a", "b"):
+        layout.connector_dir(tmp_path, "o1", connector).mkdir(parents=True)
+    real = shutil.rmtree
+
+    def rmtree(path: Path, *args: object, **kwargs: object) -> None:
+        if str(path).endswith("/a"):
+            raise PermissionError(errno.EPERM, "not ours")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    report = await Sweeper(tmp_path).remove_gone(NOW, _status({}))
+    assert report.removed == ["o1/b"] and report.retry_later == 1
 
 
 async def test_an_idle_repository_stays_while_its_history_is_read_and_goes_after(tmp_path: Path) -> None:
@@ -392,6 +470,26 @@ def test_the_rss_model_is_fitted_and_never_prices_below_its_fallback_on_bad_data
     assert fit_rss_model(samples[:3], fallback) is fallback
     assert fit_rss_model([(1, 1, 5)] * 6, fallback).expected(1, 1) >= 0
     assert rss_anon_of(os.getpid()) > 0 and rss_anon_of(_dead_pid()) == 0
+
+
+def test_a_per_byte_cost_is_not_read_from_largest_objects_that_barely_differ() -> None:
+    """Peaks of one-blob fetches recorded on a busy host: the same 3.6 KB fetch peaks at 0.68 MB or 7.8 MB depending on
+    when it is sampled. Read over largest objects 400 bytes apart, that swing became about 10,600 bytes per byte, so one
+    blob at the platform floor was priced at 1.1 TB and every later fetch of unknown size went to REST. A per-byte cost
+    the samples cannot resolve keeps the fallback's, while the fixed and per-object parts are still fitted."""
+    from app.connectors.core.base.content_cache.size_budget import (
+        PLATFORM_MAX_BLOB,
+        BootstrapRss,
+    )
+
+    boot = BootstrapRss()
+    fallback = RssModel(boot.a, boot.b, boot.c)
+    peaks = [7860224, 679936, 675840, 679936, 675840, 675840, 7852032, 7782400, 679936, 7782400]
+    samples = [(150, 4000, 9_000_000)] + [(1, 3600, p) for p in peaks] + [(1, 4000, 7786496)]
+    fit = fit_rss_model(samples, fallback)
+    assert fit.c == fallback.c, fit
+    assert fit.expected(1, PLATFORM_MAX_BLOB) < 2 * PLATFORM_MAX_BLOB, fit
+    assert fit != fallback, "the parts the samples do resolve were not fitted"
 
 
 def test_an_index_whose_removal_is_busy_keeps_its_owner_file_and_an_orphan_owner_file_is_swept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -457,17 +457,14 @@ async def test_connector_delete_still_finds_trashed_records(backend) -> None:
     """Connector delete is a hard delete of everything, trash included."""
     provider = _arango() if backend == "arango" else _neo4j()
     if backend == "neo4j":
-        provider.client.execute_query = AsyncMock(
-            return_value=[{"result": {"record_keys": [], "record_ids": [], "record_group_keys": [],
-                                      "role_keys": [], "group_keys": [], "virtual_record_ids": [],
-                                      "all_node_ids": []}}]
-        )
+        provider.client.execute_query = AsyncMock(return_value=[{"id": "n1"}])
     await provider.collect_connector_entities("c1")
     queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
     assert queries
     assert not any("isDeleted" in q for q in queries)
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
 @pytest.mark.parametrize("method", ["delete_record_by_external_id", "remove_user_access_to_record"])
 async def test_connector_writes_look_up_trashed_records(backend, method) -> None:

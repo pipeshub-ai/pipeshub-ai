@@ -6,10 +6,14 @@ import {
   HarnessLogger,
   silentHarnessLogger,
 } from '../application/harness-log';
+import { orgHarnessTurnedOff } from '../config';
 import { identityString } from './request-identity';
 import { maySharedWatch } from './shared-run-watch';
 import { runViewAudience } from '../domain/session-audience';
 import type { HarnessRun } from '../domain/execution';
+import type { SessionExecutionScope } from '../ports/chat-session-repository';
+import { waitsOnPerson } from '../domain/run-lists';
+import type { ConversationRepository } from '../../../libs/repositories/conversation/types';
 
 /**
  * Adds `conversation.activeRunId` to the conversation GET of a durable
@@ -18,12 +22,16 @@ import type { HarnessRun } from '../domain/execution';
  * legacy session's response, and every response while the harness is off,
  * is left exactly as it was (L-21). Another person's run is named only to a
  * viewer its stream would let watch it (`maySharedWatch`).
+ *
+ * With the org's harness turned off nobody can answer a run that waits on a person, so its conversation reads as
+ * stopped, not as answering. The run itself is kept: turned on again, its card is back.
  */
 export function activeRunIdMiddleware(
   runs: SessionRunService,
   kind: 'agent' | 'chat',
   enabled: () => boolean,
   logger: HarnessLogger = silentHarnessLogger,
+  turnedOff: (orgId: string) => Promise<boolean> = orgHarnessTurnedOff,
 ): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!enabled()) {
@@ -46,11 +54,15 @@ export function activeRunIdMiddleware(
         sessionId,
         ...(kind === 'agent' ? { agentKey: req.params['agentKey'] } : {}),
       })
-      .then((run) => watchableRunId(run, actorId))
-      .then((activeRunId) => {
-        if (activeRunId !== undefined) {
+      .then(async (run) =>
+        run && waitsOnPerson(run) && (await turnedOff(orgId))
+          ? { activeRunId: null, stoppedRunId: run.runId }
+          : { activeRunId: await watchableRunId(run, actorId) },
+      )
+      .then((shown) => {
+        if (shown.activeRunId !== undefined) {
           const json = res.json.bind(res);
-          res.json = (body: unknown) => json(withActiveRun(body, activeRunId));
+          res.json = (body: unknown) => json(withActiveRun(body, shown));
         }
         next();
       })
@@ -90,9 +102,63 @@ async function watchableRunId(
   return watches ? run.runId : null;
 }
 
-function withActiveRun(body: unknown, activeRunId: string | null): unknown {
+/**
+ * Before today's loop takes a turn of an org that turned its harness off: a run that waits on a person holds the
+ * conversation `Inprogress`, which would refuse the turn, so the conversation is stopped. Not when a later turn of
+ * today's loop is what is in progress. A failed read changes nothing.
+ */
+export function setAsideWaitingRun(
+  runs: Pick<SessionRunService, 'activeRun'>,
+  conversations: () => Pick<
+    ConversationRepository,
+    'findById' | 'recordRunState'
+  >,
+  turnedOff: (orgId: string) => Promise<boolean> = orgHarnessTurnedOff,
+): (scope: SessionExecutionScope) => Promise<void> {
+  return async (scope) => {
+    try {
+      if (!(await turnedOff(scope.orgId))) return;
+      const run = await runs.activeRun(scope);
+      if (!run || !waitsOnPerson(run)) return;
+      const held = await conversations().findById(scope.sessionId);
+      if (
+        held?.status !== 'Inprogress' ||
+        new Date(held.lastActivityAt ?? 0).getTime() > run.updatedAt
+      ) {
+        return;
+      }
+      await conversations().recordRunState(scope.sessionId, {
+        status: 'Stopped',
+      });
+    } catch {
+      // The turn is then answered as it was: refused while the conversation reads as in progress.
+    }
+  };
+}
+
+/** `stoppedRunId`: the run that reads as stopped, while no later turn of today's loop is what the conversation says. */
+function withActiveRun(
+  body: unknown,
+  shown: { activeRunId?: string | null; stoppedRunId?: string },
+): unknown {
   if (body === null || typeof body !== 'object') return body;
   const conversation = (body as { conversation?: unknown }).conversation;
   if (conversation === null || typeof conversation !== 'object') return body;
-  return { ...body, conversation: { ...conversation, activeRunId } };
+  const { status, messages } = conversation as {
+    status?: unknown;
+    messages?: Array<{ runId?: unknown }>;
+  };
+  const latest = messages?.[messages.length - 1];
+  const stopped =
+    shown.stoppedRunId !== undefined &&
+    status === 'Inprogress' &&
+    (latest === undefined || latest.runId === shown.stoppedRunId);
+  return {
+    ...body,
+    conversation: {
+      ...conversation,
+      ...(stopped ? { status: 'Stopped' } : {}),
+      activeRunId: shown.activeRunId,
+    },
+  };
 }

@@ -89,6 +89,20 @@ async def test_an_update_of_a_missing_instance_is_none_when_asked() -> None:
     assert await _update(WriteDownGraph(with_connector=False), raise_on_error=True) is None
 
 
+class RemovedOnWriteGraph(WriteDownGraph):
+    """The instance is read, then removed before the write: every store's update_node answers False for a missing node."""
+
+    async def update_node(self, key: str, collection: str, updates: dict[str, Any], **_: Any) -> bool:  # noqa: ANN401
+        self.nodes[collection].pop(key, None)
+        return False
+
+
+@pytest.mark.parametrize("raise_on_error", [True, False])
+async def test_an_update_whose_write_finds_no_instance_is_none(raise_on_error: bool) -> None:
+    """A write that saved nothing is never reported as saved: the route answers its 404, not the merged document."""
+    assert await _update(RemovedOnWriteGraph(), raise_on_error=raise_on_error) is None
+
+
 async def test_an_update_writes_when_the_graph_answers() -> None:
     graph = WriteDownGraph()
     assert (await _update(graph, raise_on_error=True))["isActive"] is True

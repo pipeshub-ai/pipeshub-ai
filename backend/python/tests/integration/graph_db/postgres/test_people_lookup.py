@@ -11,6 +11,7 @@ import os
 import uuid
 from typing import TYPE_CHECKING
 
+import asyncpg
 import pytest
 
 from tests.integration.graph_db import people_lookup_support as cases
@@ -38,12 +39,23 @@ class Store:
         mapped = with_org_ids(world, self.org_ids)
         await seed_into(self.provider, mapped, org_scope=self.org_ctx)
         await cases.write_names(self.provider, mapped, org_scope=self.org_ctx)
-        # A bulk load leaves the planner without statistics, which plans the person's edge join as a nested loop over
-        # every record; a served database has them.
-        with self.org_ctx(next(iter(self.org_ids.values()))):
+
+    async def analyze(self) -> None:
+        """Statistics for the bench's world, called once it is all loaded (``_load_in_chunks``) and by no other test: a served database has
+        them, and a bulk load leaves the planner without, which plans the person's edge join as a nested loop over every record. This ran as the
+        store's role before, which may not analyse: ``permission denied to analyze``, a warning, nothing done, so no other test of the shared
+        database had its statistics changed by it. Run as the admin, then, and only on the partitions that hold this store's orgs (one of
+        the nodes and one of the edges for each)."""
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            orgs = list(self.org_ids.values())
             for table in ("graph.nodes", "graph.edges"):
-                await self.provider._q(
-                    lambda tx, table=table: tx.execute(f"/* pipeshub:test.analyze */ ANALYZE {table}"), None)
+                leaves = [r[0] for r in await admin.fetch(f"SELECT DISTINCT tableoid::regclass::text FROM {table} WHERE org_id = ANY($1)", orgs)]
+                assert len(leaves) <= len(orgs), f"{table}: {len(leaves)} partitions hold {len(orgs)} orgs"  # an org lives in one partition
+                for leaf in leaves:
+                    await admin.execute(f"ANALYZE {leaf}")
+        finally:
+            await admin.close()
 
     async def clear(self, world: World) -> None:
         """Nothing to clear: the next load writes into orgs of its own."""
@@ -54,6 +66,25 @@ class Store:
 
     async def deactivate(self, world: World, user: str) -> None:
         await cases.deactivate(self.provider, with_org_ids(world, self.org_ids), user, org_scope=self.org_ctx)
+
+    async def remove_node_only(self, org: str, key: str, collection: str) -> None:
+        """Remove one document and leave its edges: no foreign key ties an edge to its ends."""
+        with self.org_ctx(org):
+            await self.provider._q(lambda tx: tx.execute(
+                "DELETE FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3", org, collection, key), None, write=True)
+
+    async def add_user_node(self, org: str, key: str, email: str, name: str) -> None:
+        first, _, last = name.partition(" ")
+        doc = {"id": key, "orgId": org, "email": email, "fullName": name, "firstName": first, "lastName": last}
+        with self.org_ctx(org):
+            await self.provider.batch_upsert_nodes([{"_key": key, **{k: v for k, v in doc.items() if k != "id"}}], "users")
+
+    async def add_stray_membership(self, org: str, user: str) -> None:
+        """An edge of this org from a user whose node is another org's (the store matches no ends, so write it raw)."""
+        with self.org_ctx(org):
+            await self.provider._q(lambda tx: tx.execute(
+                """INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc)
+                   VALUES ($1, 'belongsTo', 'users', $2, 'organizations', $1, '{"entityType": "ORGANIZATION"}'::jsonb)""", org, user), None, write=True)
 
     def org(self, org: str) -> str:
         return self.org_ids[org]
@@ -114,7 +145,7 @@ async def test_connector_ids_narrow(store: Store) -> None:
 
 
 async def test_matching_parity_with_the_lookup_it_replaces(store: Store) -> None:
-    """R1-10: exact before prefix, word and email-prefix matching, email widening and caller-first order unchanged."""
+    """Exact before prefix, word and email-prefix matching, email widening and caller-first order unchanged."""
     await cases.check_matching_parity(store)
 
 
@@ -145,11 +176,11 @@ async def test_generated_worlds(store: Store) -> None:
 
 
 @pytest.mark.stress
-@pytest.mark.timeout(7200)
+@pytest.mark.timeout(1800)  # the nightly's own limit; a larger PEOPLE_SCALE_SIZES run by hand raises it
 async def test_broad_prefix_at_scale(store: Store) -> None:
     """Bench (stress-nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
     sizes = [int(n) for n in (os.environ.get("PEOPLE_SCALE_SIZES") or "2000 20000").split()]
-    await cases.check_broad_prefix_at_scale(store, sizes)
+    await cases.check_broad_prefix_at_scale(store, sizes, hidden_decides=True)
 
 
 async def test_empty_name_lists_the_caller_alone(store: Store) -> None:
@@ -167,3 +198,19 @@ async def test_empty_name_lists_the_caller_alone(store: Store) -> None:
     assert await lookup_recent_people(
         store.provider, context, roles=("author",), limit=20, caller_nodes=[("users", "u1")], caller=caller,
     ) == [caller]
+
+
+async def test_member_whose_node_is_gone(store: Store) -> None:
+    await cases.check_member_whose_node_is_gone(store)
+
+
+async def test_other_orgs_dangling_member(store: Store) -> None:
+    await cases.check_other_orgs_dangling_member(store)
+
+
+async def test_reused_key_of_a_dangling_member(store: Store) -> None:
+    await cases.check_reused_key_of_a_dangling_member(store)
+
+
+async def test_stray_membership_edge_from_another_org(store: Store) -> None:
+    await cases.check_stray_membership_edge_from_another_org(store)

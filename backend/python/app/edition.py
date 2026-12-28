@@ -8,6 +8,8 @@ routers, so neither can import that.
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # annotations only: nothing is imported at run time
+    from collections.abc import Callable
+
     from app.config.configuration_service import ConfigurationService
     from app.config.providers.postgres_store import PostgresKeyValueStore
 
@@ -99,6 +101,14 @@ def check_runtime_settings() -> None:
     """
 
 
+def extra_file_types() -> "dict[str, Callable[[bytes], str]]":
+    """Files a build indexes besides the ones ``app/config/file_types.py`` lists: extension -> what writes such a file as
+    Markdown, which is then indexed like any .md. It runs in a worker thread, and raises ``UnsupportedFormatError`` with the
+    sentence people read for a file it does not take. An extension that table already reads stops the start. None here.
+    """
+    return {}
+
+
 def extra_edge_schemas() -> dict[str, dict[str, Any]]:
     """ArangoDB schemas (collection name -> schema) of edge collections this build adds to the shared edge registry in
     ``app.schema.node_schema_registry`` and to the edge collections ``ensure_schema`` creates. Here there are none.
@@ -115,6 +125,13 @@ def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:
     return {}
 
 
+def extra_record_describing_nodes() -> dict[str, tuple[tuple[str, ...], str]]:
+    """Document collections this build adds whose nodes only describe records, as the taxonomy's do: name -> (the edge
+    collections that run from such a node to its records, the key of their count in the answer of
+    ``delete_connector_instance``). A connector's delete takes the ones that describe no record any more. Here there are none."""
+    return {}
+
+
 def extra_feature_flag_safe_values() -> dict[str, dict]:
     """Platform feature flags this build defines beyond the shared registry's ``featureFlags``, each with its safe
     value (the value enforcement uses while the stored platform settings cannot be read). Merged by
@@ -123,11 +140,28 @@ def extra_feature_flag_safe_values() -> dict[str, dict]:
     return {}
 
 
+def extra_unencrypted_keys() -> tuple[str, ...]:
+    """Configuration keys this build stores as plain JSON beyond the shared registry's ``unencryptedKeys`` (exact unscoped
+    paths). Merged into ``app.config.secret_keys.UNENCRYPTED_KEYS``; a key the shared registry already classifies is refused
+    there. Here there are none."""
+    return ()
+
+
 def kv_key_org(key: str) -> str | None:
     """The org a key-value entry belongs to, or ``None`` for an entry of the whole install. Tools that copy or rewrite entries
     outside a request (``app.scripts.kv_redis_to_postgres``) bind this org for each entry's writes. This build's keys belong to
     the whole install, so none."""
     return None
+
+
+def migration_scope(arg: str | None) -> object:
+    """The ``MigrationScope`` a store move (``app.migrations.store_migrate``) covers, from its ``--scope`` value (``None``: none
+    given). This build moves the whole install, so any value is refused. Typed ``object`` so this module stays import-free."""
+    from app.migrations.store_migrate.scope import INSTALL, ScopeNotSupported
+
+    if arg is not None:
+        raise ScopeNotSupported("this build moves the whole install: --scope takes no value here")
+    return INSTALL
 
 
 async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) -> list[str]:

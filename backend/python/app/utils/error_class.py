@@ -6,7 +6,7 @@ answers "retry?" and ``agents/agent_loop/error_classification`` gives user-facin
 where the latter is also imported, call this module qualified:
 ``from app.utils import error_class`` then ``error_class.classify_error(exc)``.
 
-SDK and driver exception types (openai, anthropic, starlette, httpx, aiohttp, neo4j, redis, aiokafka, asyncpg) are looked
+SDK and driver exception types (openai, anthropic, starlette, httpx, aiohttp, neo4j, redis, aiokafka, asyncpg, grpc) are looked
 up in ``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
 """
 
@@ -15,6 +15,7 @@ import concurrent.futures
 import contextlib
 import json
 import logging
+import operator
 import re
 import socket
 import sys
@@ -117,6 +118,32 @@ def key_refusal_level(exc: BaseException, error_class: str | None = None) -> int
     return None
 
 
+# A gRPC status (Qdrant's default transport), as the HTTP status it stands for: read by the same table, so a store's
+# outage is classed as it would be over HTTP. CANCELLED is a store that stopped answering: grpc.aio, Qdrant's transport,
+# raises our own cancellation as asyncio.CancelledError, so its CANCELLED is the other side's (sync gRPC, as etcd3 uses,
+# also reports our own channel close as CANCELLED, but etcd3_store wraps its reads and writes first). A refused key or
+# permission (UNAUTHENTICATED, PERMISSION_DENIED) is left out: from our own store it is our configuration, which stays
+# internal, as a refused Redis password does.
+_GRPC_HTTP_STATUS = {
+    "INVALID_ARGUMENT": 400, "FAILED_PRECONDITION": 400, "OUT_OF_RANGE": 400, "NOT_FOUND": 404,
+    "ALREADY_EXISTS": 409, "ABORTED": 409, "RESOURCE_EXHAUSTED": 429, "INTERNAL": 500, "DATA_LOSS": 500,
+    "CANCELLED": 503, "UNAVAILABLE": 503, "DEADLINE_EXCEEDED": 504,
+}
+
+
+def _grpc_status_name(link: BaseException) -> str | None:
+    """The status name of a gRPC error (``UNAVAILABLE``), or None for anything else."""
+    if not isinstance(link, _types("grpc", "RpcError")):
+        return None
+    code = getattr(link, "code", None)
+    try:
+        status = code() if callable(code) else None
+    except Exception:  # noqa: BLE001 - a bare RpcError has no status to read
+        return None
+    name = getattr(status, "name", None)
+    return name if isinstance(name, str) else None
+
+
 def _status_class(status: int) -> str:
     if isinstance(status, bool) or status < 400:
         return "internal"
@@ -214,6 +241,7 @@ def _classify_link(link: BaseException) -> str | None:
     stamped = getattr(link, "log_error_class", None)  # set by mark_error, or declared by an exception type
     if stamped in ERROR_CLASSES:
         return stamped
+    grpc_status = _grpc_status_name(link)
     if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
     # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
@@ -240,10 +268,14 @@ def _classify_link(link: BaseException) -> str | None:
             return "auth_expired"
     if isinstance(link, (TimeoutError, *_types("httpx", "TimeoutException"), *_types("aiohttp", "ServerTimeoutError"),
                          *_types("openai", "APITimeoutError"), *_types("redis.exceptions", "TimeoutError"),
+                         *_types("requests.exceptions", "Timeout"),
+                         *_types("botocore.exceptions", "ConnectTimeoutError", "ReadTimeoutError"),
                          *_types("aiokafka.errors", "KafkaTimeoutError", "RequestTimedOutError"))):
         return "timeout"
     if isinstance(link, (*OUR_BUGS, *_types("pydantic", "ValidationError"))):
         return "internal"
+    if grpc_status in _GRPC_HTTP_STATUS:
+        return _status_class(_GRPC_HTTP_STATUS[grpc_status])
     # Our own HTTPException 5xx wraps our own failure: keep walking, it is not an upstream answer.
     if (
         isinstance(status, int) and not isinstance(status, bool)
@@ -345,9 +377,10 @@ def provider_code(exc: BaseException) -> str | None:
     on the failure path, so an SDK property that raises is skipped like a missing one."""
     try:
         for link in _chain(exc):
-            for attr in ("code", "type"):
+            # "error.code": the Microsoft Graph SDK's ODataError has its code only there.
+            for attr in ("code", "type", "error.code"):
                 try:
-                    value = getattr(link, attr, None)
+                    value = operator.attrgetter(attr)(link)
                 except Exception:
                     continue
                 if isinstance(value, str) and value:
@@ -363,8 +396,9 @@ def failure_reason(exc: BaseException, error_class: str | None = None) -> str:
     ``bad_request: content_filter (BadRequestError, HTTP 400)``. For what leaves a log line's reach (frames, tool
     results, run results, traces): a provider's or a driver's message can quote the prompt, an email or a key."""
     try:
-        status = next((s for link in _chain(exc)
-                       if isinstance(s := extract_status_code(link), int) and not isinstance(s, bool)), None)  # type: ignore[arg-type]
+        # response_status_code: the only place the Microsoft Graph SDK's ODataError has it (as in _classify_link).
+        status = next((s for link in _chain(exc) for s in (extract_status_code(link), getattr(link, "response_status_code", None))  # type: ignore[arg-type]
+                       if isinstance(s, int) and not isinstance(s, bool)), None)
         code = provider_code(exc)
         head = (error_class or classify_error(exc)) + (f": {code}" if code else "")
         return f"{head} ({innermost_type(exc)}" + (f", HTTP {status})" if status is not None else ")")
@@ -600,6 +634,38 @@ def log_failure(
         # Text-free on purpose: this path skips the masking and include_error_text.
         with contextlib.suppress(Exception):
             logger.log(level or logging.ERROR, event, extra={"error_type": type(exc).__name__}, stacklevel=1 + stacklevel)
+
+
+def skipped_part_level(exc: BaseException) -> int:
+    """The level for one part of a sync (a folder, a user, an item) that failed while the run goes on and records the
+    gap: WARNING, because ``sync_run.end`` decides whether the run alerts. Our own bug is an ERROR: a run that only ever
+    ends ``partial`` would not report it."""
+    return logging.ERROR if chain_has(exc, *OUR_BUGS) else logging.WARNING
+
+
+def log_skipped_part(logger: logging.Logger, exc: BaseException, message: str, /, *args: object) -> None:
+    """The line for such a part, at :func:`skipped_part_level`: the stack for our own bug, and the error behind ``exc``
+    when it was raised from one. A message that does not quote ``exc`` gets its :func:`failure_reason`, which holds no
+    text. Counted on the run, so its ``sync_run.end`` says how many parts it skipped."""
+    # Only connectors call this; utils cannot import them when it loads.
+    from app.connectors.core.sync.run_context import note_skipped_part
+
+    note_skipped_part()
+    level = skipped_part_level(exc)
+    if not str(exc) or str(exc) not in (message % args if args else message):
+        message, args = "%s | reason=%s", (message % args if args else message, failure_reason(exc))
+    if exc.__cause__ is not None:
+        cause = redact_error_for_log(_chain_text(exc.__cause__), max_len=_MAX_ERROR_MESSAGE)
+        message, args = "%s | cause=%s", (message % args if args else message, cause)
+    logger.log(level, message, *args, exc_info=exc if level >= logging.ERROR else None, stacklevel=2)
+
+
+def log_skipped_failure(logger: logging.Logger, event: str, exc: BaseException, /, **fields: object) -> None:
+    """:func:`log_skipped_part` for a part whose line is a :func:`log_failure` event: same level, also counted."""
+    from app.connectors.core.sync.run_context import note_skipped_part
+
+    note_skipped_part()
+    log_failure(logger, event, exc, level=skipped_part_level(exc), stacklevel=2, **fields)
 
 
 def log_unit_end(

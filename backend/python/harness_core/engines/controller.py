@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from harness_core.access.types import ModelApi
+from harness_core.artifacts.errors import ArtifactNotFinished
 from harness_core.artifacts.types import Derivation, OutputFile, PublishedArtifact
 from harness_core.budget.run_budget import (
     Allowance,
@@ -212,6 +213,7 @@ from harness_core.sandbox.types import (
     engines_unavailable,
 )
 from harness_core.sandbox.workspace_fs import WorkspacePathRefused
+from harness_core.security.labels import file_records, named_records
 from harness_core.skills.materializer import skills_mount
 from harness_core.skills.types import SkillBundleError
 from harness_core.telemetry.carrier import trace_env
@@ -503,8 +505,10 @@ class EngineRunContext:
         return self.budget.turn(now_s, self.profile.limits, metered=self.metered)
 
     def derivation(self) -> Derivation:
-        sources = self.ledger.source_records(self.run_id) if self.ledger is not None else None
-        return Derivation(task_id=self.run_id, source_records=sources)
+        sources = file_records(self.ledger, self.run_id) if self.ledger is not None else None
+        return Derivation(
+            task_id=self.run_id, source_records=sources, named_records=named_records(self.ledger, self.run_id),
+        )
 
     @property
     def binding(self) -> RunBinding:
@@ -1246,6 +1250,9 @@ class _Turn:
             derivation=self.run.derivation(),
         )
         self.published.extend(report.published)
+        # Told as stored and not finished before: a version of it is, now.
+        done = {OutputRefusal(p.path, ArtifactNotFinished.reason_code) for p in report.published}
+        self.refused, self._seen_refusals = [r for r in self.refused if r not in done], self._seen_refusals - done
         # The publisher logs its own refusals.
         self.record_refusals(OutputRefusal(r.path, r.reason_code) for r in report.refused)
         await afailpoint("engine.turn.after_publish")

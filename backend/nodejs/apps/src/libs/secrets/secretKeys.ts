@@ -1,4 +1,7 @@
-import { EXTRA_FEATURE_FLAG_SAFE_VALUES } from '../../edition';
+import {
+  EXTRA_FEATURE_FLAG_SAFE_VALUES,
+  EXTRA_UNENCRYPTED_KEYS,
+} from '../../edition';
 import { SECRET_KEY_REGISTRY_JSON } from './secretKeyRegistry.generated';
 
 /** The shapes a legacy encrypted value under a plain key must decrypt to (registry legacyEncryptedPlain). */
@@ -42,8 +45,37 @@ export const SECRET_KEY_REGISTRY = JSON.parse(
   SECRET_KEY_REGISTRY_JSON,
 ) as SecretKeyRegistry;
 
-export const UNENCRYPTED_KEYS: readonly string[] =
-  SECRET_KEY_REGISTRY.unencryptedKeys;
+/**
+ * The shared registry's `unencryptedKeys` plus the plain keys this build adds (`EXTRA_UNENCRYPTED_KEYS`, an
+ * extension point). An extra key must be an unscoped path the shared registry does not already classify (plain,
+ * legacy-plaintext or component-sealed): one key has one class, listed in one place. Python's
+ * `merged_unencrypted_keys` is the same rule.
+ */
+export function mergedUnencryptedKeys(
+  extra: readonly string[],
+): readonly string[] {
+  const refused = extra
+    .filter(
+      (key) =>
+        !key.startsWith('/') ||
+        SECRET_KEY_REGISTRY.unencryptedKeys.includes(key) ||
+        SECRET_KEY_REGISTRY.unencryptedPrefixes.some((prefix) =>
+          key.startsWith(prefix),
+        ) ||
+        SECRET_KEY_REGISTRY.legacyPlaintextKeys.includes(key) ||
+        SECRET_KEY_REGISTRY.componentSealedKeys.includes(key),
+    )
+    .sort();
+  if (refused.length > 0)
+    throw new Error(
+      `plain keys this build adds must be unscoped paths the shared registry does not classify: ${refused.join(', ')}`,
+    );
+  return [...SECRET_KEY_REGISTRY.unencryptedKeys, ...extra];
+}
+
+export const UNENCRYPTED_KEYS: readonly string[] = mergedUnencryptedKeys(
+  EXTRA_UNENCRYPTED_KEYS,
+);
 
 export const UNENCRYPTED_PREFIXES: readonly string[] =
   SECRET_KEY_REGISTRY.unencryptedPrefixes;

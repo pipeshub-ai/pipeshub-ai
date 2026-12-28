@@ -14,6 +14,8 @@ export interface ConnectorServiceCommandOptions {
   /** Attempts in all, the first included. Defaults to 3; pass 1 for a request that must not
    * be sent twice. */
   retries?: number;
+  /** Ends the request, with no further attempt, once the caller stops waiting (`abortOnClientClose`). */
+  signal?: AbortSignal;
 }
 
 export interface ConnectorServiceResponse<T> {
@@ -31,6 +33,7 @@ export class ConnectorServiceCommand<T> extends BaseCommand<ConnectorServiceResp
   private body?: any;
   private timeoutMs?: number;
   private retries: number;
+  private signal?: AbortSignal;
 
   constructor(options: ConnectorServiceCommandOptions) {
     super(options.uri, options.queryParams, options.headers);
@@ -39,6 +42,7 @@ export class ConnectorServiceCommand<T> extends BaseCommand<ConnectorServiceResp
     this.headers = this.sanitizeHeaders(options.headers || {});
     this.timeoutMs = options.timeoutMs;
     this.retries = options.retries ?? 3;
+    this.signal = options.signal;
   }
 
   private attempt(
@@ -46,10 +50,14 @@ export class ConnectorServiceCommand<T> extends BaseCommand<ConnectorServiceResp
     requestOptions: RequestInit,
     attempt: number,
   ): Promise<Response> {
+    const signals = [
+      this.signal,
+      this.timeoutMs ? AbortSignal.timeout(this.timeoutMs) : undefined,
+    ].filter((s): s is AbortSignal => s !== undefined);
     return upstreamFetch(
       url,
-      this.timeoutMs
-        ? { ...requestOptions, signal: AbortSignal.timeout(this.timeoutMs) }
+      signals.length > 0
+        ? { ...requestOptions, signal: AbortSignal.any(signals) }
         : requestOptions,
       attempt,
     );
@@ -69,6 +77,7 @@ export class ConnectorServiceCommand<T> extends BaseCommand<ConnectorServiceResp
       this.retries,
       300,
       (error) => !isTimeout(error),
+      this.signal,
     );
 
     const data = await this.readBody<T>(response);

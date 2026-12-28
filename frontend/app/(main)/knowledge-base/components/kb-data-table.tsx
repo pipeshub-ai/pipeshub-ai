@@ -1,8 +1,8 @@
 'use client';
 
 import { useDemoDataActive } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
-import React, { useState } from 'react';
-import { Box, Flex, Text, Button } from '@radix-ui/themes';
+import React, { useEffect, useRef, useState } from 'react';
+import { Box, Flex, Text, Button, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { TableSkeleton } from '@/app/components/data-display/table-skeleton';
 import { KbGridSkeleton } from './kb-grid-skeleton';
@@ -41,6 +41,8 @@ interface KbDataTableProps {
   items: TableItem[];
   isLoading?: boolean;
   isRefreshing?: boolean;
+  /** `items` belong to the listing being loaded again (a search, a sort, the next page), so they stay until it answers. */
+  keepRows?: boolean;
   error?: string | null;
   /** False when repeating the request cannot help (the view is too large to list), so no retry button. */
   errorRetryable?: boolean;
@@ -113,6 +115,7 @@ function KbDataTableBody({
   items,
   isLoading = false,
   isRefreshing = false,
+  keepRows = false,
   error = null,
   errorRetryable = true,
   preparing = false,
@@ -231,6 +234,7 @@ function KbDataTableBody({
   const handleDeleteConfirm = async () => {
     if (!itemToDelete) return;
     const { kbId, nodeType } = resolveDeleteTarget(itemToDelete);
+    keepFocusAt(itemToDelete);
 
     try {
       await deleteNode(itemToDelete.id, nodeType, kbId || undefined, refreshData);
@@ -254,7 +258,42 @@ function KbDataTableBody({
   const getWarningMessage = (_item: TableItem): string | undefined => undefined;
   const isMobile = useIsMobile();
 
-  const showSkeleton = isRefreshing || isLoading;
+  const busy = isRefreshing || isLoading;
+  const showSkeleton = busy && !(keepRows && items.length > 0);
+  const reloading = busy && !showSkeleton;
+
+  // A rename or a delete reloads the list, which removes the focused row. The focus then goes to the same row, or to the one
+  // that took its place, so the keyboard does not start again at the top of the page.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const focusTarget = useRef<{ id: string; index: number } | null>(null);
+  const keepFocusAt = (item: TableItem) => {
+    focusTarget.current = { id: item.id, index: items.findIndex((row) => row.id === item.id) };
+  };
+  useEffect(() => {
+    const target = focusTarget.current;
+    const root = rootRef.current;
+    if (!target || !root || showSkeleton || deleteTarget) return;
+    if (document.activeElement !== document.body) {
+      if (!root.contains(document.activeElement)) focusTarget.current = null;
+      return;
+    }
+    const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-kb-item]'));
+    const next = rows.find((row) => row.dataset.kbItem === target.id) ?? rows[Math.min(target.index, rows.length - 1)];
+    if (next?.dataset.kbItem) target.id = next.dataset.kbItem;
+    (next ?? root).focus({ preventScroll: true });
+  }, [showSkeleton, deleteTarget, items]);
+  const forgetFocusTarget = (e: React.FocusEvent) => {
+    const focused = e.target as HTMLElement;
+    if (!rootRef.current?.contains(focused) || focused === rootRef.current) return; // the delete dialog, or the list itself
+    if (focused.closest<HTMLElement>('[data-kb-item]')?.dataset.kbItem !== focusTarget.current?.id) focusTarget.current = null;
+  };
+  const renameKeepingFocus = onRename
+    ? (item: TableItem, newName: string) => {
+        keepFocusAt(item);
+        return onRename(item, newName);
+      }
+    : undefined;
+
   // The list keeps its header and shimmers its own body; the grid shimmers placeholder cards.
   if (showSkeleton && viewMode === 'grid') {
     return (
@@ -275,7 +314,7 @@ function KbDataTableBody({
         <AlertSquareIcon size={56} color="var(--red-11)" />
         <Text size="2" color="red" role="alert">{error}</Text>
         {onRefresh && errorRetryable && (
-          <Button onClick={onRefresh} variant="soft" size="2">
+          <Button onClick={onRefresh} variant="soft" color="gray" size="2">
             <MaterialIcon name="refresh" size={16} />
             {t('action.tryAgain')}
           </Button>
@@ -368,7 +407,23 @@ function KbDataTableBody({
   // A page can be empty while the listing says more follows (the server stopped looking for the moment): that page is not "no results".
   const emptyPageMore = items.length === 0 && !showSkeleton && pagination?.hasNext === true;
   return (
-    <Flex direction="column" style={{ flex: 1, overflow: 'hidden', background: 'linear-gradient(to bottom, var(--olive-2), var(--olive-1))' }}>
+    <Flex
+      ref={rootRef}
+      tabIndex={-1}
+      onFocusCapture={forgetFocusTarget}
+      direction="column"
+      aria-busy={reloading || undefined}
+      style={{
+        flex: 1,
+        overflow: 'hidden',
+        outline: 'none',
+        background: 'linear-gradient(to bottom, var(--olive-2), var(--olive-1))',
+        // Dimmed only once the reload takes long enough to notice
+        opacity: reloading ? 0.6 : 1,
+        transition: `opacity var(--motion-micro) var(--motion-ease) ${reloading ? '200ms' : '0ms'}`,
+      }}
+    >
+      {reloading && <VisuallyHidden role="status">{t('common.loading', { defaultValue: 'Loading' })}</VisuallyHidden>}
       {/* Conditional view rendering based on viewMode */}
       {items.length === 0 && !showSkeleton ? (
         <>
@@ -446,10 +501,6 @@ function KbDataTableBody({
                   <Button
                     variant="solid"
                     size="2"
-                    style={{
-                      backgroundColor: 'var(--accent-9)',
-                      color: 'white'
-                    }}
                     onClick={onUpload}
                   >
                     <MaterialIcon name="upload" size={16} />
@@ -470,10 +521,6 @@ function KbDataTableBody({
                 <Button
                   variant="solid"
                   size="2"
-                  style={{
-                    backgroundColor: 'var(--accent-9)',
-                    color: 'white'
-                  }}
                   onClick={onGoToCollection}
                 >
                   {t('kb.goToCollections')}
@@ -500,7 +547,7 @@ function KbDataTableBody({
           onItemClick={onItemClick}
           onPreview={onPreview}
           onGoToParent={hasSearchQuery || hasActiveFilters ? onGoToParent : undefined}
-          onRename={onRename}
+          onRename={renameKeepingFocus}
           onReindex={onReindex}
           onReplace={onReplace}
           onMove={onMove}
@@ -529,7 +576,7 @@ function KbDataTableBody({
           onItemClick={onItemClick}
           onPreview={onPreview}
           onGoToParent={hasSearchQuery || hasActiveFilters ? onGoToParent : undefined}
-          onRename={onRename}
+          onRename={renameKeepingFocus}
           onReindex={onReindex}
           onReplace={onReplace}
           onMove={onMove}

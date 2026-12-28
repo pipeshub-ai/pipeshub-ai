@@ -20,9 +20,6 @@ from kiota_abstractions.base_request_configuration import RequestConfiguration
 from msgraph.generated.drives.item.drive_item_request_builder import (
     DriveItemRequestBuilder,
 )
-from msgraph.generated.groups.item.group_item_request_builder import (
-    GroupItemRequestBuilder,
-)
 from msgraph.generated.models.drive_item import DriveItem
 from msgraph.generated.models.group import Group
 from msgraph.generated.models.site import Site
@@ -59,6 +56,11 @@ from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
 )
 from app.connectors.sources.microsoft.sharepoint_online.utils import (
     sanitize_azure_error,
+    site_display_name,
+)
+from app.ee.permission_sync.m365_owners import (
+    M365OwnersGrantMixin,
+    is_m365_owners_claim,
 )
 from app.models.entities import (
     AppUser,
@@ -79,7 +81,6 @@ SP_LIMITED_ACCESS_ROLE_NAMES = frozenset({"Limited Access", "Web-Only Limited Ac
 
 TENANT_CLAIM_PATTERN = re.compile(r'\|tenant\|([0-9a-fA-F-]{36})')
 DIRECTORY_ROLE_ODATA_TYPE = "#microsoft.graph.directoryRole"
-M365_OWNERS_DISPLAY_SUFFIX = " Owners"
 
 _PERMISSION_RANK = {PermissionType.READ: 0, PermissionType.WRITE: 1, PermissionType.OWNER: 2}
 
@@ -87,10 +88,6 @@ _PERMISSION_RANK = {PermissionType.READ: 0, PermissionType.WRITE: 1, PermissionT
 def is_org_wide_claim(login_name: str) -> bool:
     """Everyone except external users, or Everyone."""
     return 'spo-grid-all-users' in login_name or 'c:0(.s|true' in login_name
-
-
-def is_m365_owners_claim(login_name: str) -> bool:
-    return 'federateddirectoryclaimprovider' in login_name.lower() and login_name.lower().endswith('_o')
 
 
 def role_bindings_to_permission_type(bindings: list[dict]) -> PermissionType | None:
@@ -137,7 +134,7 @@ class GrantsUnknown(RuntimeError):
     log_error_class = "unavailable"
 
 
-class SharePointPermissionsMixin:
+class SharePointPermissionsMixin(M365OwnersGrantMixin):
     """The permission-reading half of ``SharePointConnector``."""
 
     async def _copies_no_source_access(self) -> bool:
@@ -402,36 +399,6 @@ class SharePointPermissionsMixin:
             entity_type=EntityType.GROUP
         )]
 
-    async def _is_m365_owners_grant(self, group: object, site_user: object) -> bool:
-        # The site user's claim says owners or members outright. Without one, an " Owners"
-        # name means the owners grant only on an M365 group: a security group can be named that.
-        login_name = getattr(site_user, 'login_name', None) if site_user else None
-        if isinstance(login_name, str) and 'federateddirectoryclaimprovider' in login_name.lower():
-            return is_m365_owners_claim(login_name)
-        display_name = getattr(group, 'display_name', None)
-        if not (isinstance(display_name, str) and display_name.endswith(M365_OWNERS_DISPLAY_SUFFIX)):
-            return False
-        return await self._is_unified_group(group.id) is not False
-
-    async def _is_unified_group(self, group_id: str) -> bool | None:
-        """Whether a Graph group is an M365 (Unified) group, or None when it can't be read."""
-        if group_id in self._unified_groups:
-            return self._unified_groups[group_id]
-        is_unified = None
-        try:
-            query = GroupItemRequestBuilder.GroupItemRequestBuilderGetQueryParameters(select=["groupTypes"])
-            async with self.rate_limiter:
-                graph_group = await self.client.groups.by_group_id(group_id).get(
-                    request_configuration=RequestConfiguration(query_parameters=query)
-                )
-            is_unified = "Unified" in (getattr(graph_group, 'group_types', None) or [])
-        except Exception as e:
-            self.logger.warning(
-                f"Could not read the type of group {group_id}; its Owners grant is narrowed to the group owners: {error_text(e)}"
-            )
-        self._unified_groups[group_id] = is_unified
-        return is_unified
-
     @staticmethod
     def _everyone_permission(group_id: str, role: PermissionType) -> Permission:
         """A grant to a tenant-wide claim, held by its group (everyone_groups.py), not by the organization."""
@@ -492,7 +459,7 @@ class SharePointPermissionsMixin:
             group_id = match.group(1)
             if is_m365_owners_claim(login_name):
                 return await self._m365_owner_permissions(group_id, role)
-            self.logger.info(f"      Found M365 Group: {principal.get('Title', 'M365 Group')} (ID: {group_id})")
+            self.logger.debug(f"      Found M365 Group: {principal.get('Title', 'M365 Group')} (ID: {group_id})")
             return [Permission(external_id=group_id, email=None, type=role, entity_type=EntityType.GROUP)]
 
         claim_group = everyone_group_for_claim(login_name)
@@ -500,7 +467,7 @@ class SharePointPermissionsMixin:
             return [self._everyone_permission(claim_group, role)]
 
         if principal_type == SP_PRINCIPAL_SECURITY_GROUP:
-            self.logger.info(f"Found Security Group: {principal.get('Title', 'Security Group')} (principal {principal.get('Id')})")
+            self.logger.debug(f"Found Security Group: {principal.get('Title', 'Security Group')} (principal {principal.get('Id')})")
             return await self._tenant_claim_permissions(login_name, role)
 
         if principal_type == SP_PRINCIPAL_SHAREPOINT_GROUP:
@@ -528,7 +495,13 @@ class SharePointPermissionsMixin:
         return [Permission(external_id=object_id, email=None, type=role, entity_type=EntityType.GROUP)]
 
     async def _get_directory_object_type(self, object_id: str) -> str | None:
-        """The ``@odata.type`` of a directory object, or None when it can't be read."""
+        """The ``@odata.type`` of a directory object, or None when Graph has no such object or refuses the app
+        this lookup; the caller then treats it as a group.
+
+        Raises on any other failure, which is not kept for the rest of the run: a directory role taken for a
+        group is answered 404 as one, and would lose its members as a deleted group does. A refusal (403) does
+        not raise: it lasts until an admin grants the permission, and an app without it can still read groups.
+        """
         if object_id in self._directory_object_types:
             return self._directory_object_types[object_id]
         object_type = None
@@ -538,6 +511,8 @@ class SharePointPermissionsMixin:
             odata_type = getattr(directory_object, 'odata_type', None)
             object_type = odata_type if isinstance(odata_type, str) else None
         except Exception as e:
+            if getattr(e, 'response_status_code', None) not in (HTTPStatus.NOT_FOUND, HTTPStatus.FORBIDDEN):
+                raise
             self.logger.warning(f"Could not resolve directory object {object_id}; treating it as a group: {error_text(e)}")
         self._directory_object_types[object_id] = object_type
         return object_type
@@ -823,7 +798,7 @@ class SharePointPermissionsMixin:
             try:
                 sharepoint_groups_with_members.extend(await self._site_groups_with_members(site))
             except Exception as site_error:
-                self._health.skipped(f"SharePoint groups of site {site.display_name or site.name}",
+                self._health.skipped(f"SharePoint groups of site {site_display_name(site)}",
                                      sanitize_azure_error(site_error), cause=site_error)
         if sharepoint_groups_with_members:
             await self.data_entities_processor.on_new_user_groups(sharepoint_groups_with_members)
@@ -1195,7 +1170,7 @@ class SharePointPermissionsMixin:
             True if group deletion was successful, False otherwise.
         """
         try:
-            self.logger.info(f"Handling group deletion for: {group_id}")
+            self.logger.debug(f"Handling group deletion for: {group_id}")
 
             # Call the data entities processor to handle the deletion logic
             success = await self.data_entities_processor.on_user_group_deleted(

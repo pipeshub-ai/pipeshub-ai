@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, RootModel, StrictBool, StrictStr
 
 from harness_core.contracts.generated import common
 from harness_core.contracts.generated.envelope import InlineEnvelope
@@ -163,6 +163,13 @@ class PipeshubCitationsRecordedData(BaseModel):
             alias='skillLabels',
             description="The labels of skill content an agent wrote (a learned skill, or one a run edited) that the call, the run's start or an engine's mount handed the model, each the label of the run that wrote it (FOLLOWUPS1-1). Label evidence only: the run's own-work label joins them as it joins a recalled memory's. A skill a person put in the catalog is never listed. Written only when the claim's journal accepts skill_labels.",
             max_length=200,
+        ),
+    ] = None
+    as_agent: Annotated[
+        StrictBool | None,
+        Field(
+            alias='asAgent',
+            description="The records this delta names were read as the agent's own identity, not as the person asking: the run is a service agent's, whose knowledge its bound account (else its creator) opens. The person's own answer is then shown to them without asking whether they can open these records themselves. Absent when they were read as the person. Written only when the claim's journal accepts agent_reads.",
         ),
     ] = None
 

@@ -269,11 +269,12 @@ interface ConvertOptions {
       }
   
       // --- Headings (# … ######) → *bold text* ---
-      const headingMatch = line.match(/^(#{1,6})\s+(.+?)(\s*#*\s*)$/);
-      if (headingMatch) {
-        transformed.push(placeholder(`*${(headingMatch[2] ?? "").trim()}*`));
-        continue;
-      }
+    const headingMatch = line.match(/^#{1,6}\s+(\S[\s\S]*)?$/);
+    if (headingMatch) {
+      const heading = withoutClosingHashes(headingMatch[1] ?? '');
+      transformed.push(heading && placeholder(`*${heading}*`));
+      continue;
+    }
   
       // --- Unordered list items (-, *, +) → • ---
       const ulMatch = line.match(/^(\s*)[-*+]\s+(.*)/);
@@ -381,7 +382,9 @@ export function markdownToText(md: string): string {
   s = s.replace(/^(.+)\n[=-]{3,}\s*$/gm, "$1");
 
   // 10) ATX headings (# ...) — remove leading #'s
-  s = s.replace(/^\s{0,3}#{1,6}\s*(.*?)\s*#*\s*$/gm, "$1");
+  s = s.replace(/^\s{0,3}#{1,6}\s*(.*)\s*$/gm, (_m: string, heading: string) =>
+    withoutClosingHashes(heading),
+  );
 
   // 11) Blockquotes: remove leading '>'
   s = s.replace(/^\s{0,3}>\s?/gm, "");
@@ -396,7 +399,7 @@ export function markdownToText(md: string): string {
   s = s.replace(/~~(.*?)~~/g, "$1"); // strikethrough
 
   // 14) Tables: remove separator lines and convert pipes to " | "
-  s = s.replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/gm, ""); // header separator row like |---|---|
+  s = s.replace(/^\s*(?:\|\s*)?:?-+:?\s*\|(?:\s*:?-+:?\s*\|)*\s*$/gm, ""); // header separator row like |---|---|
   s = s.replace(/\|/g, " | ");
 
   // 15) Remove any remaining HTML tags
@@ -416,6 +419,16 @@ export function markdownToText(md: string): string {
   return s;
 }
 
+
+/** A heading's text. Its closing #s go only when a space or tab comes before them, as in CommonMark: "C#" keeps its own. */
+function withoutClosingHashes(heading: string): string {
+  const text = heading.trimEnd();
+  let end = text.length;
+  while (text[end - 1] === '#') end--;
+  return end === 0 || text[end - 1] === ' ' || text[end - 1] === '\t'
+    ? text.slice(0, end).trimEnd()
+    : text;
+}
 
 /**
  * Escapes &, <, > in model text (SEC-B-03), keeping only the `>` that opens a blockquote line, which is not a token.

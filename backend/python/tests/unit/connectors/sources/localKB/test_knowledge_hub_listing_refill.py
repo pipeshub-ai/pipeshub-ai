@@ -445,7 +445,7 @@ class TestRefill:
     async def test_breadcrumbs_come_from_the_first_batch_and_counts_and_typed_records_are_not_copied(self) -> None:
         source = Source(3000, crumbs=True)
         with _with_listing(Listing(lambda item: item.id in {"r3"} or int(item.id[1:]) > 900)):
-            page = await _call(source, request=_request({"k": "1"}), include="breadcrumbs,counts", limit=2)
+            page = await _call(source, request=_request({"k": "1"}), include="breadcrumbs,counts,exactTotal", limit=2)
         assert [c.id for c in page.breadcrumbs] == ["b1"]
         assert page.counts is None and page.typed_records is None
         assert source.calls[0]["include"] == ["breadcrumbs"]

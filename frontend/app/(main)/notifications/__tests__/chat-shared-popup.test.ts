@@ -46,6 +46,11 @@ describe('a chat shared with you', () => {
     expect(t.action?.href).toBe('/chat/?conversationId=c1&orgId=o1');
   });
 
+  it('sits clear of the page\'s own buttons: the reader did not ask for it', () => {
+    popUpChatShared(share());
+    expect(toasts()[0].placement).toBe('clear');
+  });
+
   it('says so for an agent chat, and opens it under its agent', () => {
     popUpChatShared(
       share({ redirectLink: '/chat/?agentId=a1&conversationId=c1' }, { agentKey: 'a1' }),
