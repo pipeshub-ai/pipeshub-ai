@@ -75,9 +75,9 @@ from app.connectors.sources.microsoft.onedrive import (
     connector as onedrive_connector_module,
 )
 from app.connectors.sources.microsoft.onedrive.connector import (
-    DrivePageIncompleteError,
     KNOWN_DRIVES_KEY,
     MAX_PAGE_ATTEMPTS,
+    DrivePageIncompleteError,
     OneDriveConnector,
     _drive_permissions_key,
     certificate_pem,
