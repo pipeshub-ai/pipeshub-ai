@@ -177,7 +177,7 @@ describe('SLASH1: commands on the chat routes', () => {
       const detail = { code: 'command_saved_by_agent', message: 'Type this as a message instead.', names: [] };
       const post = sinon.stub(axios, 'post').resolves({ status: 422, data: { detail } });
       try {
-        const answer = await expandViaSkillsService({ aiBackend: 'http://ai' })({ headers: {} } as Request, 'triage', '');
+        const answer = await expandViaSkillsService({ aiBackend: 'http://ai' })({ headers: {} } as unknown as Request, 'triage', '');
         const out = await run({ query: '/triage' }, answer);
         expect(out.error).to.include({ statusCode: 400, code: 'COMMAND_SAVED_BY_AGENT', message: detail.message });
       } finally {
