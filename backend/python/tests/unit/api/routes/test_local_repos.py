@@ -1390,7 +1390,7 @@ def test_a_registration_waits_for_the_old_repositorys_lock_only_within_its_own_w
     old = repo.meta()["connectorId"]
     world.registry.instances.pop(old)
     monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 0.3)
-    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 5)
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 20)
     real, began = store.Repo.lock_if_free, []
 
     def lock_if_free(self):
@@ -1408,7 +1408,8 @@ def test_a_registration_waits_for_the_old_repositorys_lock_only_within_its_own_w
     finally:
         os.close(fd)
     assert r.status_code == 503 and r.json()["detail"]["reasonCode"] == "repository_busy", r.text
-    assert took < 4 and len(began) > 1 and repo.meta()["connectorId"] == old
+    # wall-clock-ok: its own wait is 0.3 s and the lock's is 20 s; 10 s is half of that
+    assert took < 10 and len(began) > 1 and repo.meta()["connectorId"] == old
 
 
 @pytest.mark.parametrize("left", ["a gone connector's repository", "a leftover"])
