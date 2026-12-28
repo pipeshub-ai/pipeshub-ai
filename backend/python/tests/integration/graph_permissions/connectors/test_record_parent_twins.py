@@ -117,6 +117,13 @@ def _hub_cases() -> list:
     return out
 
 
+def test_worlds_built_either_side_of_midnight_compare_equal() -> None:
+    """A listing shows the day a record was last updated; a missing day still differs."""
+    before, after, undated = (twins.World("org", "conn", "drive").neutral({"entity": f"- [FILE] a.txt{day} | url=/record/1"})
+                              for day in (" | updated: 2026-12-27", " | updated: 2026-12-28", ""))
+    assert before == after != undated
+
+
 @pytest.mark.parametrize("spec", sorted(twins.SPECS))
 @pytest.mark.parametrize("shape", SHAPES)
 async def test_spec_worlds_tell_the_reader_the_same_with_or_without_their_hidden_folders(stores, shape: str, spec: str) -> None:
