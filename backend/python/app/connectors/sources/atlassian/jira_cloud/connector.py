@@ -815,6 +815,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # The keys whose values chunk the stored catalog gave them (``DefinitionsPass.carried``).
         self._attribute_chunks_carried: frozenset[str] = frozenset()
         self._attribute_fields_read = False
+        # Whether this run's field list read registered the fields or restricted the stored ones.
+        self._attribute_fields_settled = False
         # A chunk-1 claim write failed this sync: its keys are not indexed yet (``_record_attribute_coverage``).
         self._claims_unwritten = False
         # Jira ids of the issues whose chunk 1 this sync wrote, while later chunks exist: the records their values
@@ -1308,6 +1310,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def run_sync(self) -> None:
         """Main sync flow: users → groups → projects/roles → issues → deletions."""
+        self._attribute_fields_settled = False
         try:
             # First, with no source call: it can raise outside its own try, and must not skip the removal pass.
             self._user_listing = None
@@ -1520,6 +1523,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         else:
             note_token_accepted(self)
         finally:
+            if not self._attribute_fields_settled:
+                # Stopped before the field list was read: Jira may have restricted a field since, and the values stored
+                # issues hold for it would keep reaching their readers under the old visibility.
+                await self._restrict_unconfirmed_attribute_fields()
             await self._stop_values_passes()
             self._app_roles_mapping = None
             self._synced_project_keys = None
@@ -4988,25 +4995,30 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         per sync. Once records store attribute values (``entities.SOURCE_ATTRIBUTES_WRITE``), every issue search
         also asks for the first ``MAX_FETCHED_ATTRIBUTES`` of them; until then it asks for none, since each one is
         a field in every issue of every page and nothing would keep it. A failure leaves the sync without
-        attributes for this run, never failed."""
+        attributes for this run, never failed. It does not keep their stored visibility either: Jira may have restricted
+        a field since, and that change moves no issue, so every stored field is restricted until a read finishes."""
         self._attribute_fields = {}
         self._attribute_definitions = ()
         self._attribute_chunks_carried = frozenset()
         self._attribute_fields_read = False
+        self._attribute_fields_settled = True
         try:
             response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
             if response.status != HttpStatusCode.OK.value:
                 self.logger.warning("Jira custom fields not read (HTTP %s): issues sync without attributes", response.status)
+                await self._restrict_unconfirmed_attribute_fields()
                 return
             try:
                 payload = read_definitions([response.json()])
             except NotAList as e:
                 self.logger.warning("Jira custom fields not read (a %s, not a list): issues sync without attributes",
                                     e.type_name)
+                await self._restrict_unconfirmed_attribute_fields()
                 return
             except NotObjects as e:
                 self.logger.warning("Jira custom fields not read (%d of %d items are not objects): issues sync "
                                     "without attributes", e.malformed, e.total)
+                await self._restrict_unconfirmed_attribute_fields()
                 return
             # The one field list read of the run also names the sprint and story point fields.
             self._note_work_field_ids(payload)
@@ -5017,6 +5029,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
         except Exception as exc:
             self.logger.warning("Jira custom fields not registered (%s): issues sync without attributes", type(exc).__name__)
+            await self._restrict_unconfirmed_attribute_fields()
             return
         definitions, left_out = found.definitions, found.left_out
         if left_out:
@@ -5032,6 +5045,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._attribute_fields_read = True
         self.logger.info("Jira custom fields: %d registered, %d asked for with every issue",
                          len(definitions), len(fetched))
+
+    async def _restrict_unconfirmed_attribute_fields(self) -> None:
+        """Every stored custom field restricted, after a run that did not confirm what Jira shows its readers now."""
+        try:
+            await self._attribute_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id)
+        except Exception as e:
+            # Issues still sync; the next run restricts again or registers what Jira shows.
+            error_class.log_failure(self.logger, "jira.custom_fields.restrict_failed", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
 
     def _writes_claims(self) -> bool:
         return entities.writes_claims(self.connector_name) and self._attribute_fields_read

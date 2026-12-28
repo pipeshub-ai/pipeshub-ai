@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.definition import AttributeDefinition, Visibility
 from tests.support.config_double import bridge_cas
+from tests.support.log_capture import failure_line
 from tests.unit.connectors.sources.test_jira_cloud_connector import (
     _make_connector,
     _make_issue,
@@ -83,6 +86,17 @@ async def _labels(connector: object) -> set[str]:
     return {d.label for d in loaded}
 
 
+async def _stored(connector: object) -> tuple[AttributeDefinition, ...]:
+    return await GenerationalCatalogStore(connector.config_service).load_scope("org-cov-1", "conn-jira-cov")  # type: ignore[attr-defined]
+
+
+def _unconfirmed(stored: tuple[AttributeDefinition, ...], before: tuple[AttributeDefinition, ...]) -> bool:
+    """The fields stored before, each kept with its chunk and status, every one restricted."""
+    return (bool(before) and sorted((d.key, d.values_chunk, d.status) for d in stored)
+            == sorted((d.key, d.values_chunk, d.status) for d in before)
+            and all(d.visibility is Visibility.RESTRICTED and d.fails_closed for d in stored))
+
+
 @pytest.fixture
 def values_written(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.models import entities
@@ -152,15 +166,15 @@ async def test_a_field_list_that_cannot_be_read_or_saved_leaves_the_sync_without
     {"errorMessages": ["rate limited"]}, None, "fields",
     [None], [1, "x"], [*FIELD_LIST[:1], None], [FIELD_LIST[0], ["customfield_10050"]],
 ])
-async def test_a_field_list_that_is_not_a_list_of_objects_keeps_the_stored_catalog(payload: object) -> None:
+async def test_a_field_list_that_is_not_a_list_of_objects_keeps_the_stored_fields_restricted(payload: object) -> None:
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
-    stored = dict(connector.saved)
+    before = await _stored(connector)
     assert await _labels(connector)
 
     connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, payload))
     await connector._load_attribute_fields()
-    assert connector.saved == stored
+    assert _unconfirmed(await _stored(connector), before)
     assert connector._attribute_fields == {}
 
 
@@ -177,3 +191,95 @@ async def test_a_field_list_of_objects_with_no_custom_field_empties_the_catalog(
     connector.data_source.get_fields = AsyncMock(return_value=response)
     await connector._load_attribute_fields()
     assert await _labels(connector) == set()
+
+
+# A field Jira restricted since moves no issue: a run that did not read the field list in full must not keep serving
+# the values issues already hold under the visibility stored before.
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("values_written")
+@pytest.mark.parametrize("failure", ["http", "raises", "not_a_list", "not_objects", "store_down"])
+async def test_a_field_list_read_that_fails_serves_no_field_under_its_old_visibility(failure: str) -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    before = await _stored(connector)
+    assert any(d.visibility is not Visibility.RESTRICTED for d in before)
+
+    connector.data_source.get_fields = AsyncMock(return_value={
+        "http": _make_mock_response(500, FIELD_LIST),
+        "raises": None,
+        "not_a_list": _make_mock_response(200, {"errorMessages": ["x"]}),
+        "not_objects": _make_mock_response(200, [None]),
+        "store_down": _make_mock_response(200, FIELD_LIST),
+    }[failure])
+    if failure == "raises":
+        connector.data_source.get_fields = AsyncMock(side_effect=ConnectionError("down"))
+    if failure == "store_down":
+        kit = connector._attribute_kit()
+        connector._attribute_kit = MagicMock(return_value=MagicMock(
+            register=AsyncMock(side_effect=ConnectionError("store down")), restrict_stored=kit.restrict_stored))
+    await connector._load_attribute_fields()
+    assert not connector._attribute_fields_read
+    assert _unconfirmed(await _stored(connector), before)
+
+
+@pytest.mark.asyncio
+async def test_the_next_field_list_read_in_full_gives_each_field_its_visibility_again() -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    before = {d.key: d.visibility for d in await _stored(connector)}
+    connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(500, FIELD_LIST))
+    await connector._load_attribute_fields()
+    connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    assert {d.key: d.visibility for d in await _stored(connector)} == before
+
+
+def _stops_before_the_field_list(connector: object, error: Exception) -> None:
+    connector.drop_authenticator_link_if_listed = AsyncMock()  # type: ignore[attr-defined]
+    connector.data_entities_processor.withdraw_team_app_edge = AsyncMock()  # type: ignore[attr-defined]
+    connector._stop_if_signed_out = AsyncMock(side_effect=error)  # type: ignore[attr-defined]
+    connector._notify_if_signed_out = AsyncMock(return_value=False)  # type: ignore[attr-defined]
+    connector.notify = AsyncMock()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_stops_before_the_field_list_restricts_every_stored_field() -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    before = await _stored(connector)
+    _stops_before_the_field_list(connector, RuntimeError("users down"))
+
+    with pytest.raises(RuntimeError, match="users down"):
+        await connector.run_sync()
+
+    connector.data_source.get_fields.assert_awaited_once()  # only the seeding read above
+    assert _unconfirmed(await _stored(connector), before)
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_no_users_to_sync_for_restricts_every_stored_field() -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    before = await _stored(connector)
+    _stops_before_the_field_list(connector, None)  # type: ignore[arg-type]
+    connector._stop_if_signed_out = AsyncMock()
+    connector.data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
+    with patch("app.connectors.sources.atlassian.jira_cloud.connector.load_connector_filters",
+               new_callable=AsyncMock, return_value=(None, None)):
+        await connector.run_sync()
+    assert _unconfirmed(await _stored(connector), before)
+
+
+@pytest.mark.asyncio
+async def test_a_restrict_that_fails_is_logged_and_the_run_keeps_its_own_error(caplog: pytest.LogCaptureFixture) -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    connector.logger = logging.getLogger("test.jira.restrict")
+    _stops_before_the_field_list(connector, RuntimeError("users down"))
+    connector._attribute_kit = MagicMock(return_value=MagicMock(
+        restrict_stored=AsyncMock(side_effect=ConnectionError("store down"))))
+
+    with caplog.at_level(logging.DEBUG, logger="test.jira.restrict"), pytest.raises(RuntimeError, match="users down"):
+        await connector.run_sync()
+
+    failure_line(caplog.records, "jira.custom_fields.restrict_failed", "unavailable", logging.WARNING, "store down")

@@ -604,6 +604,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         self._group_of_label: dict[str, str | None] | None = None
         self._label_group_team_ids: tuple[str, ...] = ()
         self._label_groups_reread = False
+        # Whether this run's label read registered the groups or restricted the stored ones.
+        self._label_groups_settled = False
         # Issues built with no known values, until they are stored; and whether this run had any
         self._issues_without_values: set[str] = set()
         self._label_values_missing = False
@@ -923,6 +925,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         this one stopped); any other failure is reported and the remaining steps run.
         """
         self._user_listing = None
+        self._label_groups_settled = False
         try:
             # Needs no client: a run that cannot start still removes a link it should not keep.
             await self.drop_authenticator_link_if_listed()
@@ -1101,6 +1104,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     message=self._sync_failure_message(e),
                 )
             raise
+        finally:
+            if not self._label_groups_settled:
+                # Stopped before the labels were read: Linear may have moved a group to one team since, and the values
+                # stored issues hold for it would keep reaching their readers under the old visibility.
+                await self._restrict_unconfirmed_label_groups()
         note_token_accepted(self)
 
     @staticmethod
@@ -2010,8 +2018,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
     async def _load_label_groups(self, team_ids: Iterable[str]) -> None:
         """Read the workspace's labels and register its label groups in the attribute catalog. A failure leaves the run
-        without them, never failed: the issues it stores have unknown values, and are read again."""
+        without them, never failed: the issues it stores have unknown values, and are read again. Nor does it keep their
+        stored visibility: Linear may have moved a group to one team or deleted it since, and that change moves no issue,
+        so every stored group is restricted until a read registers them, unless this run registered them already."""
         self._group_of_label = None
+        self._label_groups_settled = True
         self._label_group_team_ids = tuple(team_ids)
         config, org_id = self.config_service, self.data_entities_processor.org_id
         writes = entities.writes_claims(self.connector_name)
@@ -2027,6 +2038,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             # Before the new definitions are saved: a run that stops in between finds the change again.
             if not retired:
                 # Groups that may still answer keep the definitions their values are of, and get no newer values beside them.
+                # Closed though: a group Linear deleted is not narrowed above, and its values would stay open.
+                await self._restrict_unregistered_label_groups()
                 return
             if writes:
                 await self._reopen_changed_groups(definitions, labels)
@@ -2035,12 +2048,28 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             # Not even a spent allowance stops the sync here: the issues decide who may read them, and their own requests
             # tell whether Linear still answers.
             self.logger.warning("Linear label groups not read (%s): issues sync without them", type(e).__name__)
+            await self._restrict_unregistered_label_groups()
             return
         if found.left_out:
             self.logger.warning("Linear label groups: %d registered, %d left out past the catalog's bound",
                                 len(found.definitions), found.left_out)
         self._label_groups = found
         self._group_of_label = label_groups.group_of_labels(labels)
+
+    async def _restrict_unregistered_label_groups(self) -> None:
+        # A re-read (a label made during the run) follows a read that registered the groups this run: what it saved
+        # is current, and closing it would hide every group for the rest of the run.
+        if not self._label_groups_reread:
+            await self._restrict_unconfirmed_label_groups()
+
+    async def _restrict_unconfirmed_label_groups(self) -> None:
+        """Every stored label group restricted, after a run that did not confirm what Linear shows its readers now."""
+        try:
+            await self._label_group_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id)
+        except Exception as e:
+            # Issues still sync; the next run restricts again or registers what Linear shows.
+            error_class.log_failure(self.logger, "linear.label_groups.restrict_failed", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
 
     async def _narrow_restricted_groups(self, definitions: Iterable[AttributeDefinition]) -> None:
         """Close the stored definition of a group that is restricted now, on its own: the save of the new definitions waits
