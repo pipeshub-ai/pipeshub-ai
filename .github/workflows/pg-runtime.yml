@@ -308,7 +308,7 @@ jobs:
       fail-fast: false
       matrix:
         # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates, in the files that
-        # run EXPLAIN or read plan_gate): shards 1 to 6 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
+        # run EXPLAIN or read plan_gate): shards 1 to 6 (shard 1 the pinned plan gates, 2 and 3 also tests/integration/pg_runtime). The plan
         # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 6 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
@@ -376,7 +376,7 @@ jobs:
           requirements/install.sh dev --project . --editable
 
       - name: Python database runtime (tests/integration/db)
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ matrix.shard == 5 }}
         working-directory: backend/python
         env:
           KERNEL_TEST_PG_BINS: ${{ env.PG_BIN }}
@@ -403,11 +403,12 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-runtime.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-runtime-junit.xml"
 
+      # The suite of the step above a second time, as long as the first: in shard 3, so that no shard runs both (SHARD_EXTRA_SECONDS).
       - name: Python runtime stores with key-value access by prefix in shadow, nothing outside a role's prefixes
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 3 }}
         working-directory: backend/python
         run: |
-          # the step above runs on the default, enforce, where a read outside a role's prefixes finds nothing instead of failing; in
+          # shard 2 runs the suite on the default, enforce, where a read outside a role's prefixes finds nothing instead of failing; in
           # shadow every such access is admitted and written to the server log, so the same suite must log none. The one test that
           # writes outside the kv role's prefixes on purpose (it checks the shadow behaviour) is left out.
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
@@ -520,8 +521,12 @@ jobs:
           reports=("$RUNNER_TEMP/py-graph-junit.xml")
           collected=(--collected "$RUNNER_TEMP/py-graph.collected")
           if [ "${{ matrix.shard }}" = 2 ]; then
-            reports+=("$RUNNER_TEMP/py-db-junit.xml" "$RUNNER_TEMP/py-runtime-junit.xml")
-            collected+=(--collected "$RUNNER_TEMP/py-db.collected" --collected "$RUNNER_TEMP/py-runtime.collected")
+            reports+=("$RUNNER_TEMP/py-runtime-junit.xml")
+            collected+=(--collected "$RUNNER_TEMP/py-runtime.collected")
+          fi
+          if [ "${{ matrix.shard }}" = 5 ]; then
+            reports+=("$RUNNER_TEMP/py-db-junit.xml")
+            collected+=(--collected "$RUNNER_TEMP/py-db.collected")
           fi
           # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
           # So is the hidden-volume time gap: only a time over the ratio is an expected failure, a wrong answer fails.
