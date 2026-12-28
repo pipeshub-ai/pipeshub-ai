@@ -141,6 +141,13 @@ class TrashStore(MockTransactionStore):
 
     # --- reads -------------------------------------------------------------------------------------------------
 
+    async def filter_linked_record_ids(self, record_ids: list[str]) -> list[str]:
+        """Those filed in a record group or below something: a full sync takes that from each record it did not see."""
+        return [i for i in record_ids
+                if self._s.get_edges_from_node(f"{RECORDS}/{i}", CollectionNames.BELONGS_TO.value)
+                or any(edge.get("relationshipType") in (RecordRelations.PARENT_CHILD.value, RecordRelations.ATTACHMENT.value)
+                       for edge in self._s.get_edges_to_node(f"{RECORDS}/{i}", CollectionNames.NODE_RELATIONS.value))]
+
     async def get_records_by_status(
         self, org_id: str, connector_id: str, status_filters: list[str] | None, limit: int | None = None,
         offset: int = 0, record_group_id: str | None = None, is_placeholder: bool | None = None,

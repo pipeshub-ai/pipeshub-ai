@@ -302,7 +302,9 @@ ISSUE_IDS_LISTED_PER_HOUR: int = 20_000
 ISSUE_COMPARISON_SYNC_KEY: str = "issue_id_comparison"
 # The issues a comparison removed that are remembered, so that one Jira lists again is read again.
 OUT_OF_VIEW_REMEMBERED: int = 5000
-# From when on each project is asked next for issues edited after the end date of the Modified filter.
+_JIRA_LIMITS_REQUESTS = (HttpStatusCode.TOO_MANY_REQUESTS.value, HttpStatusCode.SERVICE_UNAVAILABLE.value)
+# From when on each project is asked next for issues edited after the end date of the Modified filter, and how many
+# were read within the hour: they have a limit of their own, of the same size as the comparison's.
 PAST_END_DATE_SYNC_KEY: str = "issues_past_end_date"
 # How far that request looks back: Jira's search can show an edit late, and our clock can be ahead of Jira's.
 PAST_END_DATE_LOOK_BACK_MS: int = 24 * 60 * 60 * 1000
@@ -863,6 +865,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # (_file_parted_issues), and those parents: nothing is filed under one again in this sync.
         self._parted: dict[str, str] = {}
         self._gone_parents: set[str] = set()
+        # The issues of each project this sync read in full: the filters leave out any other stored in it.
+        self._read_in_full: dict[str, frozenset[str]] = {}
         # Ids of issues this sync could not write in full (a build that failed, or comments, their grants or files
         # not written); saved with the project checkpoint before the cursor passes them, and read first by the next sync.
         self._issues_to_retry: set[str] = set()
@@ -1077,7 +1081,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 lambda ds: ds.get_current_user(), ctx="checking the Jira account"
             )
         except Exception as e:
-            self.logger.warning("Could not ask Jira which account this connector uses: %s", e)
+            self.logger.warning("Could not ask Jira which account this connector uses: %s", type(e).__name__)
             return False
         if response.status != HttpStatusCode.OK.value:
             return False
@@ -1478,6 +1482,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 full_sync_project_ids=(sync_stats.get("full_sync_project_ids") or set())
                 | (sync_stats.get("leveled_reread_project_ids") or set()),
             )
+            self._read_in_full = {}  # the id of every issue: not held until the next sync
             await self._people_to_reread_handed_on(sync_stats, swept=swept)
             await self._join_values_passes()
 
@@ -1578,7 +1583,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             metadata but keeping ``is_placeholder=True`` so out-of-scope ancestors are never
             indexed or searchable;
           - expand to each fetched issue's parent, skipping ones already visited or already
-            real in the graph, until the frontier drains.
+            real in the graph, until the frontier drains. A real one the filters leave out now
+            gives way to a stub first: the end of the full sync would unlink it.
 
         Seeds are restricted to ticket stubs inside ``synced_project_ids``. A Jira parent is
         always in its child's project, so a stub outside that set is a cross-project *link*
@@ -1668,6 +1674,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 if record.parent_external_record_id:
                     parent_refs.append(record.parent_external_record_id)
 
+            await self._put_stubs_for_parents_left_out(set(parent_refs) - visited)
             # Creates/updates the stubs and, via _handle_parent_record, materializes the
             # next level's parent stubs so we can pick them up below.
             await self.data_entities_processor.on_new_records(backfills)
@@ -2518,8 +2525,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
         The search for changes ends at that date, so whoever loses the issue by such an edit (a level, a restricted
         comment, a move, another reporter) would keep it. Each project is asked only for the edits since a day before it
-        was last asked, and an issue listed again costs a look-up in our store. For good, not to the trash: a story still
-        inside the filter names it as its parent, and is to get a stub for it, as after a full sync.
+        was last asked, and an issue listed again costs a look-up in our store. They come oldest first and how far they
+        were read is saved after each page, so where Jira stops answering, or ``ISSUE_IDS_LISTED_PER_HOUR`` were read
+        within the hour, a later sync goes on from there, with the project furthest behind first. For good, not to the
+        trash: a story still inside the filter names it as its parent, and is to get a stub for it, as after a full sync.
         """
         modified = self.sync_filters.get(SyncFilterKey.MODIFIED) if self.sync_filters else None
         end = modified.get_value(default=(None, None))[1] if modified else None
@@ -2528,26 +2537,70 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return
         point = await self.issues_sync_point.read_sync_point(PAST_END_DATE_SYNC_KEY) or {}
         asked: dict[str, int] = json.loads(point.get("asked") or "{}")
+        allowed_since = (now - (point.get("at") or 0)) * ISSUE_IDS_LISTED_PER_HOUR // 3_600_000
+        ids_asked = max(0, (point.get("ids_asked") or 0) - allowed_since)
+
+        async def save() -> None:
+            await self.issues_sync_point.update_sync_point(
+                PAST_END_DATE_SYNC_KEY, {"asked": json.dumps(asked), "at": now, "ids_asked": ids_asked})
+
         left_the_filter = self._jql_datetime(end, upper_bound=True)
-        for project in projects:
+        for project in sorted(projects, key=lambda p: asked.get(p.external_group_id, 0)):
+            if ids_asked >= ISSUE_IDS_LISTED_PER_HOUR:
+                break
             project_id = project.external_group_id
             since = left_the_filter
             if project_id in asked:  # never before the end date: what was edited up to it is inside the filter
                 since = max(since, self._jql_datetime(asked[project_id]))
             try:
-                edited = await self._list_project_issue_ids(project.short_name, f'updated > "{since}"')
-                if edited is None:
-                    continue
-                for record in self._children_first(await self._stored_among(edited)):
-                    await self._delete_issue_record(record, record.external_record_id, for_good=True)
+                async for edits, reached in self._edits_since(project.short_name, since):
+                    # What goes for good does not go on the search's word alone: its date is past the end too.
+                    late = {issue_id for issue_id, at in edits.items() if at > end - end % 60_000}
+                    for record in self._children_first(await self._stored_among(late)):
+                        await self._delete_issue_record(record, record.external_record_id, for_good=True)
+                    # JQL dates are to the minute, so a later sync reads the whole last one again.
+                    asked[project_id] = now - PAST_END_DATE_LOOK_BACK_MS if reached is None else reached - 60_000
+                    ids_asked += len(edits)
+                    if reached is None:
+                        break
+                    await save()
+                    # Not before it got further, or a bulk edit larger than the limit would hold it there for good.
+                    if ids_asked >= ISSUE_IDS_LISTED_PER_HOUR and self._jql_datetime(asked[project_id]) > since:
+                        break
             except Exception as e:
                 self.logger.warning(
                     "Could not remove the issues of project %s edited after the filter's end date; retrying next sync: %s",
-                    project.short_name, e,
+                    project.short_name, type(e).__name__,
                 )
-                continue
-            asked[project_id] = now - PAST_END_DATE_LOOK_BACK_MS
-        await self.issues_sync_point.update_sync_point(PAST_END_DATE_SYNC_KEY, {"asked": json.dumps(asked)})
+                if isinstance(e, JiraReadError) and e.status in _JIRA_LIMITS_REQUESTS:
+                    ids_asked = ISSUE_IDS_LISTED_PER_HOUR  # Jira takes no more for now
+        await save()
+
+    async def _edits_since(self, project_key: str, since: str) -> AsyncGenerator[tuple[dict[str, int], int | None], None]:
+        """The issues of the project edited after ``since``, oldest edit first: page by page the time of each one's last
+        edit, and how far the page reaches (None: there is no more). Raises when no page can be read to go on."""
+        jql = f'project = "{project_key}" AND updated > "{since}" ORDER BY updated ASC, id ASC'
+        token: str | None = None
+        used_tokens: set[str] = set()
+        while True:
+            response = await self._search_issues_with_retry(
+                project_key=project_key, jql=jql, next_page_token=token,
+                max_results=ISSUE_ID_LISTING_PAGE_SIZE, fields=["updated"],
+            )
+            data = self._safe_json_parse(response, "late edits") if response.status == HttpStatusCode.OK.value else None
+            issues = data.get("issues") if isinstance(data, dict) else None
+            if not isinstance(issues, list) or not all(isinstance(i, dict) and i.get("id") and i.get("fields") for i in issues):
+                raise JiraReadError(response.status, "the edits could not be read")
+            edits = {str(i["id"]): self._parse_jira_timestamp(i["fields"].get("updated")) for i in issues}
+            token = data.get("nextPageToken")
+            if data.get("isLast") is True or (not token and data.get("isLast") is not False):
+                yield edits, None
+                return
+            if edits:
+                yield edits, max(edits.values())
+            if not edits or not token or token in used_tokens:
+                raise JiraReadError(response.status, "the edits stopped early")
+            used_tokens.add(token)
 
     async def _stored_among(self, issue_ids: set[str]) -> list[Record]:
         """This connector's live records of these issues, in whatever project, without placeholder ancestors."""
@@ -2564,14 +2617,34 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         return stored
 
     async def _put_stubs_for_parents_left_out(self, issue_ids: set[str]) -> None:
-        """Remove the stored record of each of these issues, which others name as their parent and a full read of the
-        project did not return: the filters leave it out now, or it is archived. The end of the full sync unlinks what was
-        not read, and what hangs below it with it. Read again, its children get a stub for it, as for a parent that was
-        never stored."""
-        for issue_id in sorted(issue_ids):
+        """Remove the stored record of each of these issues, which others name as their parent, and of each one above it
+        that a full read of its project did not return: the filters leave it out now, or it is archived. The end of the
+        full sync unlinks what was not read, and what hangs below it with it. Read again, its children get a stub for
+        it, as for a parent that was never stored."""
+        up, asked = sorted(issue_ids), set()
+        while up:
+            issue_id = up.pop()
+            if issue_id in asked:
+                continue
+            asked.add(issue_id)
             parent = await self.data_entities_processor.get_record_by_external_id(self.connector_id, issue_id)
-            if parent is not None and not parent.is_placeholder and (is_live_record(parent) or in_connector_trash(parent)):
+            if parent is None or issue_id in self._read_in_full.get(parent.external_record_group_id or "", (issue_id,)):
+                continue
+            if parent.parent_external_record_id:
+                up.append(parent.parent_external_record_id)
+            if not parent.is_placeholder and (is_live_record(parent) or in_connector_trash(parent)):
                 await self._delete_issue_record(parent, issue_id, for_good=True)
+
+    async def _without_left_out(self, issues: list[Record]) -> list[Record]:
+        """Those of the stored issues that have a place: not one that this sync's full read of its project did not return,
+        nor one an earlier full sync unlinked. The filters leave it out, whatever becomes of its parent."""
+        issues = [issue for issue in issues if issue.is_placeholder or issue.external_record_id in self._read_in_full.get(
+            issue.external_record_group_id or "", (issue.external_record_id,))]
+        if not issues:
+            return []
+        async with self.data_store_provider.transaction() as tx_store:
+            linked = set(await tx_store.filter_linked_record_ids([issue.id for issue in issues]))
+        return [issue for issue in issues if issue.id in linked]
 
     async def _remove_issues_gone_from_jira(self, projects: list[RecordGroup], *, in_turn: bool = False) -> None:
         """Remove each stored issue this account no longer has in its project (deleted, moved away or hidden from it), by
@@ -2626,8 +2699,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 parent = await self.data_entities_processor.get_record_by_external_id(self.connector_id, parent_id)
                 if parent is None or not is_live_record(parent):  # a live one is in another project
                     self._gone_parents.add(parent_id)
-                    self._parted.update((r.external_record_id, project_id) for r in stored
-                                        if r.parent_external_record_id == parent_id)
+                    left = await self._without_left_out([r for r in stored if r.parent_external_record_id == parent_id])
+                    self._parted.update((r.external_record_id, project_id) for r in left)
             gone = await self._remove_unlisted_issues(project.short_name, stored, listed)
             removed += len(gone)
             out_of_view += gone
@@ -2676,7 +2749,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         unread.difference_update(chunk)
             except Exception as e:
                 self.logger.warning(
-                    "Could not read the issues below a removed one in %s again; retrying next sync: %s", project_key, e
+                    "Could not read the issues below a removed one in %s again; retrying next sync: %s",
+                    project_key, type(e).__name__,
                 )
             if unread := unread | self._issues_to_retry.intersection(issue_ids):
                 await self._read_first_in_next_sync(project_key, unread)
@@ -2694,7 +2768,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             try:
                 now_in = await self._projects_of_issues([record.external_record_id for record in batch])
             except Exception as e:
-                self.logger.warning("Could not look up the issues missing from project %s; retrying next sync: %s", project_key, e)
+                self.logger.warning("Could not look up the issues missing from project %s; retrying next sync: %s",
+                                    project_key, type(e).__name__)
                 return removed
             for record in batch:
                 issue_id, stored_in = record.external_record_id, record.external_record_group_id
@@ -2708,7 +2783,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 except Exception as e:
                     unsure.add(issue_id)
                     self.logger.warning(
-                        "Could not remove issue %s of project %s; retrying next sync: %s", issue_id, project_key, e,
+                        "Could not remove issue %s of project %s; retrying next sync: %s", issue_id, project_key, type(e).__name__,
                     )
                     if isinstance(e, JiraReadError):  # Jira takes no more for now
                         return removed
@@ -2741,7 +2816,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     @staticmethod
     def _raise_if_throttled(response: Any) -> None:  # noqa: ANN401
         """Jira still limits this account's requests after the waits it asked for: asking on only adds to them."""
-        if response.status in (HttpStatusCode.TOO_MANY_REQUESTS.value, HttpStatusCode.SERVICE_UNAVAILABLE.value):
+        if response.status in _JIRA_LIMITS_REQUESTS:
             raise JiraReadError(response.status, f"Jira is limiting requests (HTTP {response.status})")
 
     @staticmethod
@@ -2767,16 +2842,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 return stored
             after_key = page[-1].id
 
-    async def _list_project_issue_ids(self, project_key: str, condition: str = "") -> set[str] | None:
-        """Ids of every issue in the project the account can see (and that meets the JQL ``condition``); None unless
-        read to the end.
+    async def _list_project_issue_ids(self, project_key: str) -> set[str] | None:
+        """Ids of every issue in the project the account can see; None unless read to the end.
 
         Only a page without a next token (or marked last) ends the listing. A failed
         page, a malformed one, a repeated token, or a page that brings no new ids
         (Jira has been seen to hand back the first page again and again) is a failed read.
         Raises ``JiraReadError`` when Jira is limiting requests.
         """
-        jql = " AND ".join(filter(None, (f'project = "{project_key}"', condition))) + " ORDER BY id ASC"
+        jql = f'project = "{project_key}" ORDER BY id ASC'
         ids: set[str] = set()
         token: str | None = None
         used_tokens: set[str] = set()
@@ -2848,21 +2922,22 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         first, and ``_file_parted_issues`` files them where Jira shows them now. One in
         ``unsure``, which Jira gave no answer for, may be gone too: it stays closed below it.
         ``for_good``: not to the trash, and the children may name it as their parent again.
+        A child the filters leave out gets no place (``_without_left_out``).
         """
         issue_id = issue_record.external_record_id
         if not for_good:
             self._gone_parents.add(issue_id)
         self._parted.pop(issue_id, None)
-        below = await self.data_entities_processor.get_records_by_parent(
+        below = await self._without_left_out(await self.data_entities_processor.get_records_by_parent(
             self.connector_id, issue_id, RecordType.TICKET.value,
-        )
+        ))
         self._parted.update((child.external_record_id, child.external_record_group_id) for child in below)
         if staying := [child.id for child in below if child.external_record_id not in unsure]:
             await self.data_entities_processor.on_records_detached_from_parent(staying)
         below_comments = await self._with_their_files(await self._stored_comment_records(issue_record.external_record_id))
         result = await self.data_entities_processor.on_records_deleted_cascade(
             [issue_record.id, *below_comments], self.connector_id, cascade_children=False,
-            **({"soft_delete": False} if for_good else {}),
+            **({"soft_delete": False, "include_trashed_roots": True} if for_good else {}),
         )
 
         # successfully_deleted counts only root IDs; deleted_records includes attachments.
@@ -4350,6 +4425,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._parent_levels = {}
         self._parent_level_failures = set()
         self._gone_parents = set()
+        self._read_in_full = {}
         self._sprints_seen.clear()
         self._claims_unwritten = False
         self._values_pass_ids = array("q")
@@ -4676,8 +4752,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     last_issue_updated=last_issue_updated_in_batch
                 )
 
-        if not self._issue_search_cut_short:
-            await self._put_stubs_for_parents_left_out(named - read - self._issues_to_retry - self._issues_failed_to_build)
+        if is_new_project and not self._issue_search_cut_short:
+            self._read_in_full[project_id] = frozenset(read | self._issues_to_retry | self._issues_failed_to_build)
+            await self._put_stubs_for_parents_left_out(named - self._read_in_full[project_id])
 
         # Final checkpoint update if we processed any issues (ensures last_sync_time stays close to last_issue_updated)
         if last_issue_updated_in_batch:
