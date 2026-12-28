@@ -60,6 +60,11 @@ export interface ForkedMessageFields {
   sourcesRead?: unknown;
   /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
   sourcesGiven?: SourcesGiven;
+  /**
+   * It came with what a thread says (`cameWithThreadText`): a stub in its place says so too, since a later answer may
+   * repeat it.
+   */
+  carriedThread?: true;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
 }
@@ -134,13 +139,18 @@ const stubPair = (
     run[0]?.message.fields.createdAt,
     run.at(-1)?.message.fields.createdAt,
   ];
+  const carriedThread = run.some(({ message }) => message.fields.carriedThread);
   return (['user_query', 'bot_response'] as const).map((messageType, i) => {
     const createdAt = at[i];
     return {
       messageType,
       content: FOREIGN_TURN_STUB,
       citations: [],
-      fields: createdAt === undefined ? {} : { createdAt },
+      fields: {
+        ...(createdAt !== undefined && { createdAt }),
+        ...(messageType === 'user_query' &&
+          carriedThread && { carriedThread: true as const }),
+      },
       foreignTurn: true,
     };
   });

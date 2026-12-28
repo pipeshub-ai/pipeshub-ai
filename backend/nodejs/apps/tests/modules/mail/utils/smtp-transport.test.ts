@@ -4,7 +4,8 @@ import {
   smtpSettingsProblem,
   smtpTransportOptions,
 } from '../../../../src/modules/mail/utils/smtp-transport'
-import { closedPort, startFakeSmtpServer, FakeSmtpServer } from '../../../helpers/fake-smtp-server'
+import { startFakeSmtpServer, FakeSmtpServer } from '../../../helpers/fake-smtp-server'
+import { REFUSED_PORT } from '../../../helpers/refused-port'
 
 // Against a real SMTP conversation on a loopback port, so what is checked is
 // what nodemailer does with these settings, not a stub of it.
@@ -40,7 +41,7 @@ describe('mail/utils/smtp-transport', () => {
     })
 
     it('reports a host and port nothing answers on as unreachable', async () => {
-      expect(await smtpSettingsProblem(settings(await closedPort(), 'mailer', 'right'))).to.equal('unreachable')
+      expect(await smtpSettingsProblem(settings(REFUSED_PORT, 'mailer', 'right'))).to.equal('unreachable')
     })
 
     it('reports a host that may not be reached as unreachable, without connecting to it', async () => {

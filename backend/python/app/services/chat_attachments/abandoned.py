@@ -22,6 +22,7 @@ from app.services.chat_attachments.erasure import AttachmentEraser
 from app.services.chat_attachments.uploads import (
     AWAITING_SEND_FIELD,
     recorded_uploader,
+    uploads_connector_id,
 )
 from app.services.janitor.task import BatchResult, JanitorContext
 from app.utils.error_class import error_text
@@ -156,7 +157,7 @@ class ChatAbandonedUploadsTask:
                 CollectionNames.RECORDS.value,
                 skip=0,
                 limit=PAGE,
-                filters={"orgId": org_id, "connectorName": Connectors.ATTACHMENTS.value, "recordType": "FILE"},
+                filters={"orgId": org_id, "connectorId": uploads_connector_id(org_id), "connectorName": Connectors.ATTACHMENTS.value, "recordType": "FILE"},
                 sort_field="_key",
                 raise_on_error=True,
                 after_key=after,

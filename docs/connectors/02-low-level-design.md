@@ -226,6 +226,22 @@ writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to 
 carried for review and read by nothing. `record_coverage` answers False when the coverage could not be saved: call it
 again with `complete=True` from a later run, and only while every value stored since is still of those fields. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
 
+A field the source retires keeps its key. `FieldSpec.deprecated` marks one the source still lists as inactive (its
+values are still read), and an adapter that sets `deprecates_removed` keeps every field its definitions answer no longer
+lists as a deprecated, RESTRICTED definition placed after the live ones and never fetched. The catalog keeps its
+identity and the live keys keep their chunks; a field that returns is live again under the same key. Query visibility is
+separate: RESTRICTED keeps it out of what any asker may name (`record_query.attributes.visible`), so a filter on its
+key raises `UnknownAttribute` like any key the asker cannot see, and the values records still hold for it are shown to
+nobody. `register` reads the stored scope for that, so pass it only a complete definitions answer:
+a cut list would deprecate every field past the cut. When a pass does not finish (a cut walk, a malformed answer, a
+failed save or an auth failure), call `restrict_stored`: it keeps every stored key and chunk but makes each definition
+RESTRICTED, since a source can make a field staff-only without changing any record, and the stored visibility is no
+longer confirmed. Do the same when a run never starts the pass (it stops on an earlier stage), and run the pass in every
+sync rather than only when the record stage runs: a skipped pass leaves a field the source hid since open to every reader
+of the records that hold its values. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
+that returns to the scope, loses `indexed` in the coverage write `register` makes before it saves the scope. Zendesk's
+adapter (`zendesk/custom_fields.py`) uses all of these.
+
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
 (complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,
 source-scoped keys, inactive mappings, a valid declaration); a guard test fails for an adapter with no case.
@@ -285,7 +301,7 @@ Notion's switch to per-user access is the example (`_prepare_per_user_workspace`
 
 ### The licence gate
 
-`connectors/core/base/data_processor/permission_sync_gate.py`. Copying access from a source needs a licence: the Node backend checks the licence key and writes `{"allowed": bool}` to `PERMISSION_SYNC_LICENCE_KEY`; no value at all means it has not checked yet, moments after the first start: reading it raises `LicenceNotCheckedError`, so a sync that starts then fails and nothing is limited on a guess. A connector is gated when it is company-wide and its type is not in `OPEN_CONNECTOR_TYPES` (storage, database, web and collections, which read no access from their source). Personal connectors are never gated. A connector does nothing to take part; the processor and the sync runner apply it.
+`connectors/core/base/data_processor/permission_sync_gate.py`. Copying access from a source needs a licence: the Node backend checks the licence key and writes `{"allowed": bool}` to `PERMISSION_SYNC_LICENCE_KEY`; no value at all means it has not checked yet, moments after the first start: reading it raises `LicenceNotCheckedError`, so a sync that starts then fails and nothing is limited on a guess. The extension point `edition_services.permission_sync_included()` (default `False`) answers "licensed" without reading the value. A connector is gated when it is company-wide and its type is not in `OPEN_CONNECTOR_TYPES` (storage, database, web and collections, which read no access from their source). Personal connectors are never gated. A connector does nothing to take part; the processor and the sync runner apply it.
 
 - **Unlicensed, at sync start.** `apply_licence_gate` limits the connector to its creator (`limit_unlicensed`): the App gets `accessLimit: CREATOR` and keeps its permission model, so only the user in `createdBy` reads its records, and only those they could read already (`06-permissions.md`). `APP_LEVEL` still stored under that limit is not honoured by any reader, and is put right here before the sync starts. The registry's startup sweep (`_limit_unlicensed_connectors`) and the licence watch (`licence_lift.watch_licence`, which limits every gated connector as soon as the licence lapses) do the same.
 - **Unlicensed, during the sync.** `skips_permission_writes` is true, and every write of access is skipped: grants, source groups and roles, memberships, user-app links, and their withdrawals. Content and placement are still written. A record that moves stops inheriting from the parent or group it left, but gains no edge to its new one. The child of a deleted record keeps inheriting from what is above it only when the deleted record was open and inherited from there itself, so nobody gains it. A new record gets no grant and no edge either, so nobody reads it before the licensed full sync, unless a `RECORD_GROUP_LEVEL` group they already read holds it. A full sync that skipped a write keeps the stored groups and roles as seen (`keep_skipped_groups`) and replaces no group's members.

@@ -539,16 +539,19 @@ async def test_the_verify_names_a_grant_no_node_explains_and_a_closure_row_no_us
     assert not res.ok and any(m.startswith(f"c|{ghost_user}|{user}|0") for m in res.extra), res.extra
 
 
-async def test_a_row_of_the_log_that_cannot_be_read_makes_the_connector_not_current_even_when_nothing_else_does(pg_db) -> None:
-    """The row is logged under a connector that is known and links nothing, so the poison check is the only thing that can refuse."""
+async def test_a_row_of_the_log_that_cannot_be_read_keeps_the_connector_it_waits_on_off_and_no_other(pg_db) -> None:
+    """No drain takes the row, so its connector is not current until an operator drops it; another connector that nothing links to it stays current."""
     p, org = await fresh_world(pg_db)
     assert (await bf.backfill(pg_db, org, "app1", page=4)).flipped and (await bf.backfill(pg_db, org, "app2", page=4)).flipped
 
     log_row = "INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, 'app2', ARRAY[$2])"
     await _admin(log_row, org, "3:x1")
-    assert await is_current(pg_db, org, "app1")                               # a readable change of another known connector that links nothing
     await _admin(log_row, org, "nope")
-    assert not await is_current(pg_db, org, "app1")
+    assert await is_current(pg_db, org, "app1") and not await is_current(pg_db, org, "app2")
+    await drain_org(pg_db, org)
+    assert await is_current(pg_db, org, "app1") and not await is_current(pg_db, org, "app2")
+    await drainer.purge_quarantined(pg_db, org)
+    assert await is_current(pg_db, org, "app2")
 
 
 # ---- F2: the reader's question ------------------------------------------------------------------------------------------------------------------------------------------------------

@@ -16,7 +16,11 @@ import {
   THREAD_TITLE,
   UNTITLED_CHAT,
 } from '../../../libs/utils/quoted-selection';
-import { THREAD_FORMS } from '../../../libs/utils/thread-text';
+import {
+  cameWithThreadText,
+  THREAD_FORMS,
+  THREAD_OPENING,
+} from '../../../libs/utils/thread-text';
 import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
@@ -714,43 +718,61 @@ const citationRecordIdOf = (v: unknown): string | undefined => {
 };
 
 /**
- * One citation row, in the org the unit runs as (the `orgId` inside its metadata is data from the answering service and
- * is kept as given). A citation without a record id, or with a named id that is not a valid id, is refused, as the
+ * Citation rows, in one statement, in the org the unit runs as (the `orgId` inside their metadata is data from the answering
+ * service and is kept as given). A citation without a record id, or with a named id that is not a valid id, is refused, as the
  * MongoDB schema refuses it: the answer that names the id could not find a row stored under another one.
  */
+export async function insertCitations(
+  k: PgKernelTx,
+  raws: readonly NewCitation[],
+): Promise<CitationDto[]> {
+  if (!raws.length) return [];
+  const cs = raws.map((raw) => {
+    const c = stripNul(raw, 'conversation', 'citation');
+    const metadata = storedCitationMetadata(c);
+    const { content, dropped } = cleanCitation(c.content, c.metadata);
+    logDroppedCitationFields(dropped, 'postgres');
+    const named = c.id !== undefined ? oidOf(c.id) : undefined;
+    if (c.id !== undefined && named === undefined) {
+      throw new BadRequestError('Invalid citation id');
+    }
+    const recordId = citationRecordIdOf(metadata.recordId);
+    if (recordId === undefined) {
+      throw new BadRequestError('A citation needs a record id');
+    }
+    return { ...c, content, id: named ?? newObjectId(), recordId, metadata };
+  });
+  const { rows } = await k.query<CitationSqlRow>(
+    SQL(`/* pipeshub:conversation.create_citations */ INSERT INTO conversation.citations AS c
+      (org_id, id, content, chunk_index, citation_type, record_id, record_name, metadata, created_at, updated_at)
+      SELECT $1::text, n.id, n.content, n.chunk_index, n.citation_type, n.record_id, n.record_name, n.metadata::jsonb, $9::timestamptz, $9::timestamptz
+      FROM unnest($2::text[], $3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::text[])
+        AS n(id, content, chunk_index, citation_type, record_id, record_name, metadata)
+      RETURNING @{C}`),
+    [
+      k.orgId,
+      cs.map((c) => c.id),
+      cs.map((c) => c.content),
+      cs.map((c) => c.chunkIndex),
+      cs.map((c) => c.citationType),
+      cs.map((c) => c.recordId),
+      cs.map(({ metadata: m }) =>
+        typeof m.recordName === 'string' ? m.recordName : null,
+      ),
+      cs.map((c) => JSON.stringify(c.metadata)),
+      new Date(),
+    ],
+  );
+  const stored = new Map(rows.map((r) => [r.id, r]));
+  return cs.map((c) => citationDto(stored.get(c.id) as CitationSqlRow, true));
+}
+
+/** One citation row, as {@link insertCitations} stores it. */
 export async function insertCitation(
   k: PgKernelTx,
   raw: NewCitation,
 ): Promise<CitationDto> {
-  const c = stripNul(raw, 'conversation', 'citation');
-  const metadata = storedCitationMetadata(c);
-  const { content, dropped } = cleanCitation(c.content, c.metadata);
-  logDroppedCitationFields(dropped, 'postgres');
-  const named = c.id !== undefined ? oidOf(c.id) : undefined;
-  if (c.id !== undefined && named === undefined) {
-    throw new BadRequestError('Invalid citation id');
-  }
-  const recordId = citationRecordIdOf(metadata.recordId);
-  if (recordId === undefined) {
-    throw new BadRequestError('A citation needs a record id');
-  }
-  const { rows } = await k.query<CitationSqlRow>(
-    SQL(`/* pipeshub:conversation.create_citation */ INSERT INTO conversation.citations AS c
-      (org_id, id, content, chunk_index, citation_type, record_id, record_name, metadata, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $9) RETURNING @{C}`),
-    [
-      k.orgId,
-      named ?? newObjectId(),
-      content,
-      c.chunkIndex,
-      c.citationType,
-      recordId,
-      typeof metadata.recordName === 'string' ? metadata.recordName : null,
-      JSON.stringify(metadata),
-      new Date(),
-    ],
-  );
-  return citationDto(rows[0] as CitationSqlRow, true);
+  return (await insertCitations(k, [raw]))[0] as CitationDto;
 }
 
 /** A ledger as stored: its three fields only. */
@@ -3315,9 +3337,10 @@ export class PgConversationRepository
         consent: unknown;
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
+        content: string | null;
       }>(
         `/* pipeshub:conversation.retire_rows_read */ SELECT m.id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read, m.parts, m.consent, m.consent_to, m.citations
+            m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read, m.parts, m.consent, m.consent_to, m.citations, m.content
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.id = ANY($3::text[]) AND m.removed_at IS NULL
           ORDER BY m.seq FOR UPDATE`,
@@ -3348,7 +3371,8 @@ export class PgConversationRepository
                 THEN COALESCE(content_rev, 0) + 1 ELSE content_rev END,
               label_ver = CASE WHEN $6::jsonb IS NULL THEN label_ver ELSE $7 END,
               provenance = CASE WHEN $6::jsonb IS NULL THEN provenance ELSE NULL END,
-              label_history = COALESCE($6::jsonb, label_history)
+              label_history = COALESCE($6::jsonb, label_history),
+              harness = CASE WHEN $8::boolean THEN COALESCE(harness, '{}'::jsonb) || '{"carriedThread": true}'::jsonb ELSE harness END
             WHERE org_id = $1 AND id = $2::text`,
           [
             k.orgId,
@@ -3358,6 +3382,12 @@ export class PgConversationRepository
             first + i,
             history ? JSON.stringify(history) : null,
             newObjectId(),
+            // What it came with is told by its text alone in a row from before the mark, and the text goes.
+            cameWithThreadText({
+              messageType: row.message_type,
+              content: row.content,
+              parts: row.parts,
+            }),
           ],
         );
       }
@@ -3464,10 +3494,11 @@ export class PgConversationRepository
         author_user_id: string | null;
         requested_by: string | null;
         copied: boolean;
+        content: string | null;
         owner_id: string;
         handed_over: unknown;
       }>(
-        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
+        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content, m.content_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
             m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
             s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
           FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
@@ -3490,6 +3521,15 @@ export class PgConversationRepository
         files,
         writer?.userId,
       );
+      const kept = {
+        ...(filesPutBy && { filesPutBy }),
+        // As at a retirement: its text alone may tell what it came with, and the text goes.
+        ...(content !== null &&
+          cameWithThreadText({
+            messageType: 'user_query',
+            content: before.content,
+          }) && { carriedThread: true }),
+      };
       const asks =
         becomes && writer
           ? storedMessage(
@@ -3539,10 +3579,8 @@ export class PgConversationRepository
             : null,
           new Date(),
           changeRev,
-          filesPutBy
-            ? JSON.stringify(
-                stripNul({ filesPutBy }, 'conversation', 'message'),
-              )
+          Object.keys(kept).length > 0
+            ? JSON.stringify(stripNul(kept, 'conversation', 'message'))
             : null,
           asks && writer ? writer.userId : null,
           asks?.appliedFilters ? JSON.stringify(asks.appliedFilters) : null,
@@ -4200,11 +4238,7 @@ export class PgConversationRepository
   // ---- citations
   async createCitations(cs: NewCitation[], tx?: Tx): Promise<CitationDto[]> {
     if (!cs.length) return [];
-    return inUnit(tx, { write: true }, async (k) => {
-      const out: CitationDto[] = [];
-      for (const c of cs) out.push(await insertCitation(k, c));
-      return out;
-    });
+    return inUnit(tx, { write: true }, (k) => insertCitations(k, cs));
   }
 
   async getCitations(ids: string[], orgId: string): Promise<CitationDto[]> {
@@ -4483,6 +4517,26 @@ export class PgConversationRepository
         removed: r.removed,
         session: conversationStateOf(r),
       }));
+    });
+  }
+
+  async threadTextReached(orgId: string, sessionId: string): Promise<boolean> {
+    const sid = oidOf(sessionId);
+    if (!sid || !oidOf(orgId)) return false;
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ reached: boolean }>(
+        `/* pipeshub:conversation.thread_text_reached */ SELECT EXISTS (
+          SELECT 1 FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND (
+            m.harness->>'carriedThread' = 'true'
+            OR (m.message_type = 'user_query' AND m.content ~ $3::text)
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(m.parts) = 'array' THEN m.parts ELSE '[]'::jsonb END) p
+              WHERE p->>'type' = 'user_input' AND p->>'content' ~ $3::text))) AS reached`,
+        [k.orgId, sid, `^${THREAD_OPENING}`],
+      );
+      return rows[0]?.reached === true;
     });
   }
 
