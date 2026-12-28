@@ -585,7 +585,7 @@ class BoxWalk:
 
     async def walk_as(self, entry: dict, seer: str) -> bool:
         """What one stored folder holds, walked as someone who sees it, and the folder kept where it is stored. Whether Box
-        listed it."""
+        listed it and the walk came to its end: one that stopped (``budget``) may have left out what lies further down."""
         item_id = str(entry["id"])
         self._one_root = True
         self.entries[item_id], self._owner_of[item_id], self.seers[item_id] = entry, owner_of(entry), [seer]
@@ -593,7 +593,7 @@ class BoxWalk:
             for root in await self.plan():
                 await self._walk_root(root)
             await self._flush()
-        return item_id in self.listed
+        return item_id in self.listed and not self.report.stopped
 
     async def list_roots(self, users: Sequence["AppUser"]) -> None:
         """Only list these users' roots (``roots_listed``): nothing is read or written."""

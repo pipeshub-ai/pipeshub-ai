@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from box_behaviour_fakes import SERVICE_ACCOUNT_ID, ready_connector
 
+from tests.support.log_capture import assert_not_logged
+
 if TYPE_CHECKING:
     import pytest
     from box_behaviour_fakes import FakeBoxApi, FakeBoxRecordsDb
@@ -296,4 +298,4 @@ class TestNoFileNameInTheLog:
         assert "file-2" not in db.records or not db.live("file-2")
         removed = [r for r in scanned(caplog) if "Removed" in r.getMessage()]
         assert removed and all(getattr(r, "item_id", None) == "file-2" for r in removed)
-        assert [r.getMessage() for r in scanned(caplog) if "notes.txt" in r.getMessage()] == []
+        assert_not_logged(scanned(caplog), "notes.txt")

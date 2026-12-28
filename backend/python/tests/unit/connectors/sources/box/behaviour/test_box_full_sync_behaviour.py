@@ -843,6 +843,19 @@ class TestGroupsKeptOnABadAnswer:
         assert "plan-5" in team_files(db, 10) and db.group_members["t-5"] == [ALICE_EMAIL, BOB_EMAIL]
         assert "no longer shows 1 of the 12 stored groups" in told
 
+    async def test_groups_kept_unread_leave_the_licences_access_limit_in_place(self, box_api, db, checkpoints) -> None:
+        """Most groups are missing from Box's list, and Box shows none of their members: they keep those stored before the
+        limit, so the full sync that would lift it leaves it, and nobody comes in by a group that was not read."""
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        db.access_limit = "CREATOR"
+        for g in range(1, 10):
+            del box_api.groups[f"t-{g}"]
+            box_api.fail("GET", f"/2.0/groups/t-{g}/memberships", 403, times=100)
+
+        assert await platform_full_sync(connector, checkpoints, db) == "partial"
+
+        assert db.group_members["t-5"] == [ALICE_EMAIL, BOB_EMAIL] and connector.kept_unread_access is True
+
     async def test_a_sign_in_refused_while_missing_groups_are_asked_for_ends_the_questions(
         self, box_api, db, checkpoints,
     ) -> None:

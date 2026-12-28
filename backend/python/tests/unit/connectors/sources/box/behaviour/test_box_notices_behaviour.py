@@ -58,6 +58,7 @@ from app.connectors.sources.box.governor import SERVER_BACKOFF
 from app.services.notification.types import NotificationType
 from app.sources.client.box.box import SignInRefused
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Container
@@ -75,6 +76,12 @@ def cache(monkeypatch: pytest.MonkeyPatch) -> dict:
     c: dict = {}
     monkeypatch.setattr(BaseConnector, "_notification_cache", c)
     return c
+
+
+@pytest.fixture(autouse=True)
+def no_full_sync_retry_owed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runner's set of connectors it repeats a full sync for lives as long as the process."""
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
 
 
 def with_broker(connector: BoxConnector) -> AsyncMock:
@@ -541,8 +548,8 @@ class TestAStartThatFails:
 
         [notice] = sent(publish)
         assert notice["title"].endswith("could not start") and "RuntimeError" in notice["message"]
-        for text in (notice["message"], caplog.text):
-            assert "csecret" not in text and ALICE_EMAIL not in text
+        assert "csecret" not in notice["message"] and ALICE_EMAIL not in notice["message"]
+        assert_not_logged(caplog.records, "csecret", ALICE_EMAIL)
 
     async def test_a_refused_sign_in_at_start_asks_to_reconnect(self, db, checkpoints, monkeypatch) -> None:
         async def refuse(_config: object) -> object:
@@ -651,7 +658,8 @@ async def test_the_log_does_not_name_the_box_account(box_api, db, checkpoints, c
     with caplog.at_level(logging.DEBUG):
         assert await connector.init() is True
 
-    assert "box.init.done" in caplog.text and "77310" not in caplog.text
+    assert "box.init.done" in caplog.text
+    assert_not_logged(caplog.records, "77310")
 
 
 class TestRepeatedPartialReads:
@@ -862,7 +870,7 @@ class TestNoEmailInNotices:
         blob = " ".join(f"{n['title']} {n['message']}" for n in sent(publish))
         assert sent(publish) and "'Manage users'" in blob
         assert "alice" not in blob.lower() and "csecret" not in blob
-        assert "alice" not in caplog.text.lower() and "csecret" not in caplog.text
+        assert_not_logged(caplog.records, "alice", "Alice", "csecret")
 
     async def test_a_run_error_naming_a_person_and_a_token_url(self, box_api, db, checkpoints) -> None:
         alice(box_api, db)

@@ -5513,7 +5513,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         return walk
 
     async def _walk_as(self, entry: dict, seer: str) -> bool:
-        """What a stored folder whose owner the app cannot act as holds, read as someone who sees it; whether Box listed it."""
+        """What a stored folder whose owner the app cannot act as holds, read as someone who sees it; whether all of it was read."""
         walk = BoxWalk(
             self, [self._linked_users[seer]], self._linked_users, await self.data_source.service_account_id(),
             budget=self._walk_budget,
