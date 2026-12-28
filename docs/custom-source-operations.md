@@ -97,7 +97,7 @@ the last 15 minutes, the second about sources that are closed now. The `restore 
 "After a restore from a backup". **Do:** repair what refuses the write (the graph store's log says so; after an upgrade
 it is usually a schema that was not brought up to date). After a restore, run
 `python -m app.connectors.sources.custom_source.restore mark` again, before clients send anything: it stores the reason. Every
-run of `mark` closes every custom source again and removes its credential, so then do steps 5 to 7 of "After a restore from a
+run of `mark` closes every custom source again, and a push with its old credential is refused, so then do steps 5 to 7 of "After a restore from a
 backup" for each of them.
 If a source still has no reason after the second run of `mark`, that run took its limit for one from before the restore, and `open`
 would never lift it. When the first run named the source as not finished, set `closedForResync` to true on its document in `apps`
@@ -137,7 +137,7 @@ A restore brings back access that was taken away since the backup. Do these step
    it to be sure.
 5. A source holds no push credential after step 2. The old one may still get a token, but every push with it is refused
    (404). On the page of each source, an
-   administrator creates a new credential and sets each client up with it. Every run of `mark` removes the credentials again,
+   administrator creates a new credential and sets each client up with it. Every run of `mark` takes the credentials off the sources again,
    also those created since the run before.
 6. Each client sends every entry again, and repeats its deletions with their versions. A source with an entry that was
    neither sent nor deleted again does not open.
