@@ -43,6 +43,9 @@ if TYPE_CHECKING:
     import logging
     from collections.abc import Awaitable, Callable
 
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
     from app.services.graph_db.ingest_rows import IngestRows
 
 logger = create_logger("custom_source_restore")
@@ -186,18 +189,20 @@ async def _main(argv: list[str]) -> int:
     opening.add_argument("--source", required=True)
     args = parser.parse_args(argv)
 
-    from app.connectors.core.base.data_processor.data_source_entities_processor import (
-        DataSourceEntitiesProcessor,
-    )
-    from app.containers.connector import ConnectorAppContainer
+    from app.edition_config import build_graph_data_store
+    from app.edition_containers import ConnectorAppContainer
 
     container = ConnectorAppContainer.init(_JOB)
     if (on_command := edition_services.custom_source_edition().on_command) is not None:
         on_command(container)
-    graph_provider = (await container.data_store()).graph_provider
+    # Not through the container's data store: an edition may start work of the running service when that is made.
+    graph_provider = await container.graph_provider()
 
     async def open_processor(org_id: str) -> DataSourceEntitiesProcessor:
-        processor = DataSourceEntitiesProcessor(logger, await container.data_store(), container.config_service())
+        """As the service makes it, on a store and settings of this org alone."""
+        config, store = await edition_services.scope_org_resources(
+            container, build_graph_data_store(logger, graph_provider, org_id), org_id)
+        processor = edition_services.get_data_entities_processor_cls()(logger, store, config)
         processor.org_id = org_id
         return processor
 
