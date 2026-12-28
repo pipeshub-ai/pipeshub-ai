@@ -63,6 +63,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
     let rows: Row[];
     let opens: Record<string, string[]>;
     let deleted: string[];
+    /** The deleted records whose removal is through. */
+    let removed: string[];
     let silent: string[];
 
     const add = (messageType: string, over: Fields = {}): void => {
@@ -123,6 +125,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       project = undefined;
       agent = {};
       deleted = [];
+      removed = [];
       silent = [];
       opens = { [DANA]: [OPEN, CLOSED], [CAROL]: [OPEN] };
       accessCheckBreakers.reset();
@@ -163,7 +166,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         },
         listMessageLabels: async () => new Map(),
         listLabelledAnswers: answersWithoutLabels,
-        listRedactedRecordIds: async () => [],
+        listRedactedRecordIds: async (_org: string, ids: string[]) => ids.filter((id) => removed.includes(id)),
         sourcesReadOf: async () => new Map(),
       } as never);
     });
@@ -577,18 +580,23 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
 
     describe('after an answer a deleted source emptied', () => {
       const emptiedTurn = (over: Fields = {}): void => {
-        deleted = [CLOSED];
-        closedTurn({ content: '', sourceRemoved: true, ...over });
+        deleted = removed = [CLOSED];
+        const { citationId, citationData } = cite(CLOSED);
+        const citation = { citationId, citationData: { ...citationData, metadata: { ...citationData.metadata, recordDeleted: true } } };
+        closedTurn({ content: '', sourceRemoved: true, citations: [citation], ...over });
       };
       const olderText = { ...list(OPEN), readCut: true, olderText: true };
 
       it('one that could not be confirmed stays unconfirmed, and no later list is a way past it', async () => {
         emptiedTurn();
         ask();
+        // Made with a memory, and nothing here can say whether its reader may see that.
         say([], list(), { label: { complete: true, sources: [], memories: ['m1'] }, sourcesRead: list() });
         ask();
-        say([OPEN], { ...list(), memories: false });
-        expect((await answers(CAROL)).at(-1)).to.not.equal('open');
+        say([OPEN], list());
+        const [emptied, middle, later] = await answers(CAROL);
+        expect([emptied, middle], 'an emptied one is not hidden itself').to.deep.equal(['open', 'access_check_unavailable']);
+        expect(later).to.not.equal('open');
         expect(await last()).to.not.equal('open');
       });
 
@@ -613,7 +621,9 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         rows = [];
         emptiedTurn();
         later();
-        expect((await limited()).at(-1), 'limited').to.not.equal('open');
+        const [emptied, , itsAskers] = await limited();
+        expect(emptied, 'an emptied one is not hidden itself').to.equal('open');
+        expect(itsAskers, 'limited').to.not.equal('open');
         expect((await answers(CAROL)).at(-1), 'not limited').to.equal('open');
       });
 
@@ -631,7 +641,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         rows = [];
         emptiedTurn(copied(CAROL));
         turns();
-        const [, theirs, own] = await answers(CAROL);
+        const [emptied, theirs, own] = await answers(CAROL);
+        expect(emptied, 'an emptied one is not hidden itself').to.equal('open');
         expect([theirs, own]).to.not.include('open');
       });
     });

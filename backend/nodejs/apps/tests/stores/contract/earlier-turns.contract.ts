@@ -282,7 +282,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       user,
     );
     expect(refused, 'refused').to.equal(undefined);
-    expect(ai.streamCalls, res.body).to.have.length(1);
+    expect(ai.streamCalls, res.body.replace(/\s+/g, ' ')).to.have.length(1);
     return ai.streamCalls[0]!.body as Record<string, unknown>;
   };
 
@@ -776,39 +776,46 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect(now, 'removed').to.deep.equal(removed);
         });
 
+      /**
+       * A chat of `owner`'s with these turns of `bob`'s and a last one of its owner's. With another owner it is one handed over
+       * before chats kept that: the rows alone say whose they are, so a model is given them as the page shows them.
+       */
+      const askedNext = async (org: string, owner: string, turns: NewMessage[]): Promise<ToldChat> =>
+        chatWith(org, owner, undefined, {}, [...turns, ...plainTurn('the last', { requestedBy: owner, ...lists }, { authorUserId: owner })]);
+
       for (const [kind, { removed }] of Object.entries(KINDS))
         for (const how of ASKS)
-          it(`one that ${kind}: a model is given what the page shows whoever asks, ${how}`, async () => {
-            // The chat is `ann`'s since, then `bob`'s own all along; the last turn is whose chat it is.
-            for (const since of ['ann', undefined]) {
+          it(`one that ${kind}: a model is given no more than the page shows whoever asks, ${how}`, async () => {
+            for (const isAsker of [false, true]) {
               deleted = [];
-              const org = fx.newId(), bob = fx.newId(), ann = since && fx.newId();
-              const asks = ann ?? bob;
-              const chat = await chatWith(org, bob, ann, {}, await threeTurns(org, bob, kind));
-              const last = await inOrg(org, () => repo.appendMessages(chat.chatId, org, turnOf(asks, 'the last', lists)), asks);
-              const asked = { ...chat, lastAnswer: last.at(-1)!._id };
-              await remove(org, asks);
-              const shown = removed[ann === undefined ? 0 : 1]!;
-              expect(among(await shownTo(org, asks, asked, [OWN])).join(' '), 'the page').to.equal(shown);
-              const model = among(await told(how, org, asks, asked, [OWN]));
+              const org = fx.newId(), bob = fx.newId(), owner = isAsker ? bob : fx.newId();
+              const chat = await askedNext(org, owner, await threeTurns(org, bob, kind));
+              await remove(org, owner);
+              const shown = removed[isAsker ? 0 : 1]!;
+              expect(among(await shownTo(org, owner, chat, [OWN])).join(' '), 'the page').to.equal(shown);
+              const model = among(await told(how, org, owner, chat, [OWN])).join(' ');
               sinon.restore();
-              expect(model.includes('rook'), ann === undefined ? 'its asker' : 'someone else').to.equal(shown.includes('rook'));
-              if (ann !== undefined) expect(model.join(' ')).to.equal(shown);
+              // Someone else's answer the history leaves out for its source takes along every later one of theirs.
+              const isCut = !isAsker && kind === 'lists that it was given that record';
+              expect(model, isAsker ? 'its asker' : 'someone else').to.equal(isCut ? '' : shown);
             }
           });
 
       for (const how of ASKS)
         it(`none emptied, after a question of someone else that came with what a thread says: a model is not given a later answer without a list, ${how}`, async () => {
-          for (const isAnswered of [true, false]) {
+          for (const [asked, isAnswered, shown] of [
+            ['wren asked', false, ['rook']],
+            [formatUntrustedThreadContextQuery('wren asked', ['Bob: threadonly']), false, []],
+            [formatUntrustedThreadContextQuery('wren asked', ['Bob: threadonly']), true, []],
+          ] as const) {
             const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
-            const threaded = { ...question(formatUntrustedThreadContextQuery('wren asked', ['Bob: threadonly'])), authorUserId: bob } as NewMessage;
-            const chat = await chatWith(org, bob, ann, {}, [threaded, ...(isAnswered ? [turnOf(bob, 'wren', {})[1]!] : []), ...turnOf(bob, 'rook', {})]);
-            const last = await inOrg(org, () => repo.appendMessages(chat.chatId, org, turnOf(ann, 'the last', lists)), ann);
-            const asked = { ...chat, lastAnswer: last.at(-1)!._id };
-            expect(among(await shownTo(org, ann, asked, [OWN])), 'the page').to.deep.equal([]);
-            const model = among(await told(how, org, ann, asked, [OWN]));
+            const first = { ...question(asked), authorUserId: bob } as NewMessage;
+            const chat = await askedNext(org, ann, [first, ...(isAnswered ? [turnOf(bob, 'wren', {})[1]!] : []), ...turnOf(bob, 'rook', {})]);
+            const which = `${shown.length > 0 ? 'no thread' : 'a thread'}, ${isAnswered ? 'answered' : 'not answered'}`;
+            expect(among(await shownTo(org, ann, chat, [OWN])), `the page, ${which}`).to.deep.equal(shown);
+            const model = among(await told(how, org, ann, chat, [OWN]));
             sinon.restore();
-            expect(model, isAnswered ? 'answered' : 'not answered').to.deep.equal([]);
+            expect(model, which).to.deep.equal(shown);
           }
         });
 
@@ -828,6 +835,9 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           await shareWith(org, bob, ann, copy);
           const rows = await inOrg(org, () => repo.listMessages(copy.chatId, { orgId: org }), bob);
           expect(rows[1]!.dto).to.include({ content: '', sourceRemoved: true });
+          // The copy asks for the record's removal once more: as while it is being removed, until that is through.
+          expect(await seen(org, bob, ann, copy), 'just copied').to.deep.equal(KINDS[kind]!.deleted);
+          await remove(org, bob);
           expect(await seen(org, bob, ann, copy)).to.deep.equal(KINDS[kind]!.removed);
         });
 
