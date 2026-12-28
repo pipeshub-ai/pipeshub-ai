@@ -380,10 +380,10 @@ class TestTheHostsACustomStdioServerReaches:
     def test_its_setup_lists_them_and_the_record_keeps_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
         monkeypatch.setenv("MCP_STDIO_ALLOWED_COMMANDS", "/opt/mcp/server")
-        payload = self._payload([" api.internal.test ", "api.other.test:8080"])
+        payload = self._payload([" api.internal.test ", "api.other.test:8080", "http://api.plain.test"])
         _validate_instance_config(payload, self._registry())
         record = _build_instance_record(payload, "inst-h", "org-1", "user-1", self._registry())
-        assert record["declaredEgressHosts"] == ["api.internal.test", "api.other.test:8080"]
+        assert record["declaredEgressHosts"] == ["api.internal.test", "api.other.test:8080", "http://api.plain.test"]
 
     def test_a_bad_entry_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")

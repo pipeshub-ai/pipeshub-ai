@@ -6378,8 +6378,10 @@ components:
         egressHosts:
           type: array
           maxItems: 32
-          description: Custom STDIO only — the hosts its program calls (`host` or `host:port`), which its MCP
-            runner may reach when STDIO servers run in runners. Changing them signs everyone out of the server.
+          description: Custom STDIO only — the hosts its program calls, which its MCP runner may reach when STDIO
+            servers run in runners. `host` (port 443) or `host:port` is reached over https, and the server's secrets
+            go there over https only; `http://host[:port]` (port 80 without one) allows plain http. Changing them
+            signs everyone out of the server.
           items:
             type: string
             maxLength: 261

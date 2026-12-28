@@ -5736,7 +5736,7 @@
         "requiredEnvPlaceholder": "添加环境变量名称（例如 API_KEY）",
         "egressHosts": "访问的主机",
         "egressHostsPlaceholder": "添加主机（例如 api.example.com）",
-        "egressHostsHint": "其 MCP 运行器只能访问这些主机。更改后，所有人都会从此服务器退出登录。",
+        "egressHostsHint": "其 MCP 运行器只能通过 HTTPS 访问这些主机。如果主机使用未加密的 HTTP，请以 http:// 开头。更改后，所有人都会从此服务器退出登录。",
         "defaultTokenEnvHint": "未列出变量时，令牌会以 {{name}} 传给命令。",
         "url": "URL",
         "authMode": "认证模式",
