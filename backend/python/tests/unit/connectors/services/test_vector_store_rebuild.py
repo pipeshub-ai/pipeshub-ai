@@ -335,19 +335,22 @@ async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("published", "still_stored", "fails"),
+    ("published", "lookup", "queued_write_error", "fails"),
     [
-        pytest.param(["r1", "r3"], {"r1", "r3"}, False, id="all-published"),
-        pytest.param(["r3"], {"r1", "r3"}, True, id="parked-refused"),
-        pytest.param(["r3"], {"r3"}, False, id="parked-deleted-meanwhile"),
+        pytest.param(["r1", "r3", "r5"], {"r1", "r5"}, None, False, id="all-published"),
+        pytest.param(["r3", "r5"], {"r1"}, None, True, id="parked-refused"),
+        pytest.param(["r3", "r5"], set(), None, False, id="parked-deleted-meanwhile"),
+        pytest.param(["r3", "r5"], ConnectionError("store down"), None, True, id="lookup-fails"),
+        pytest.param(["r1", "r3", "r5"], set(), ConnectionError("store down"), True, id="queued-write-fails"),
     ],
 )
 async def test_reindex_queues_published_parked_records_and_reports_the_rest(
-    published: list[str], still_stored: set[str], fails: bool,
+    published: list[str], lookup: set[str] | Exception, queued_write_error: Exception | None, fails: bool,
 ) -> None:
-    """An indexed manual-indexing record is QUEUED once its event is sent, and a send that failed fails the job.
+    """An indexed manual-indexing record is QUEUED once its event is sent, and a failed send or write fails the job.
 
-    The publish only promotes NOT_STARTED, and nothing sends a parked record again.
+    The publish only promotes NOT_STARTED, and nothing sends a parked record again. A record
+    is left out of the failure only when the store said it is gone.
     """
     from app.connectors.services import vector_store_rebuild as rebuild
 
@@ -362,13 +365,15 @@ async def test_reindex_queues_published_parked_records_and_reports_the_rest(
         id="r3", is_placeholder=False, virtual_record_id=None,
         indexing_status=ProgressStatus.NOT_STARTED.value,
     )
+    later = MagicMock(id="r5", is_placeholder=False, is_internal=False, virtual_record_id="v5", indexing_status=off)
     graph = AsyncMock()
-    # One page per connector; the second shows a refused send does not stop the job.
-    graph.get_records_by_status = AsyncMock(side_effect=[[parked, never_indexed, pending], []])
+    # One page per connector; the second shows a failure in the first does not stop the job.
+    graph.get_records_by_status = AsyncMock(side_effect=[[parked, never_indexed, pending], [later]])
+    graph.get_existing_keys = AsyncMock(side_effect=[lookup])
     graph.get_document = AsyncMock(return_value={"indexingStatus": off, "hasIndexedCopy": True})
 
     data_store = AsyncMock()
-    data_store.get_existing_record_keys = AsyncMock(return_value=still_stored)
+    data_store.compare_and_set_indexing_status = AsyncMock(side_effect=queued_write_error)
     processor = AsyncMock()
     processor.reindex_existing_records = AsyncMock(return_value=published)
 
@@ -386,18 +391,17 @@ async def test_reindex_queues_published_parked_records_and_reports_the_rest(
             apps=[("org-1", "app-1"), ("org-1", "app-2")],
         )
         if fails:
-            with pytest.raises(RuntimeError, match=r"1 manual-indexing record\(s\).*r1"):
+            # r5, on the second connector, fails too when its own QUEUED write does.
+            count = 2 if queued_write_error else 1
+            with pytest.raises(RuntimeError, match=rf"{count} manual-indexing record\(s\).*r1"):
                 await job
         else:
             await job
 
-    if "r1" in published:
-        data_store.compare_and_set_indexing_status.assert_awaited_once_with(
-            ["r1"], off, ProgressStatus.QUEUED.value
-        )
-    else:
-        data_store.compare_and_set_indexing_status.assert_not_awaited()
-    assert graph.get_records_by_status.await_count == 2
+    queued = [c.args for c in data_store.compare_and_set_indexing_status.await_args_list]
+    assert queued == [
+        ([record_id], off, ProgressStatus.QUEUED.value) for record_id in ("r1", "r5") if record_id in published
+    ]
     assert JOB_LOCK_KEY not in redis.store
 
 

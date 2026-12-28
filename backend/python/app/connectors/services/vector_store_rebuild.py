@@ -154,20 +154,23 @@ async def _parked_record_has_index(graph_provider: IGraphDBProvider, record_id: 
 
 
 async def _queue_published_parked(
+    graph_provider: IGraphDBProvider,
     data_store_provider: Any,  # noqa: ANN401
     logger: Logger,
     record_ids: list[str],
     published_ids: list[str],
 ) -> list[str]:
-    """Mark the published AUTO_INDEX_OFF records QUEUED and return the ones that were not published.
+    """Mark the published AUTO_INDEX_OFF records QUEUED and return the ones the job must report.
 
     The publish only promotes NOT_STARTED, and a parked record is never reset to it: without
     QUEUED the busy gate would let a cleanup start while its event is still waiting. The write
-    is a compare-and-swap, so a status the consumer has already written stays. An unpublished
-    one stays parked, where nothing sends it again; one deleted meanwhile is not a failure.
+    is a compare-and-swap, so a status the consumer has already written stays. Reported: an
+    unpublished record (it stays parked, where nothing sends it again) unless the graph says
+    it was deleted meanwhile, and every published one when the QUEUED write fails.
     """
     published = set(published_ids)
     sent = [record_id for record_id in record_ids if record_id in published]
+    failed: list[str] = []
     if sent:
         try:
             await data_store_provider.compare_and_set_indexing_status(
@@ -176,11 +179,17 @@ async def _queue_published_parked(
         except Exception:
             # The events are on the topic; a status write must not stop the rest of the job.
             logger.exception("Failed to mark %d manual-indexing record(s) QUEUED", len(sent))
+            failed += sent
     unsent = [record_id for record_id in record_ids if record_id not in published]
-    if not unsent:
-        return []
-    existing = await data_store_provider.get_existing_record_keys(unsent)
-    return [record_id for record_id in unsent if record_id in existing]
+    if unsent:
+        try:
+            # Raises on a failed read, unlike get_existing_record_keys, which answers "none".
+            existing = await graph_provider.get_existing_keys(CollectionNames.RECORDS.value, unsent)
+        except Exception:
+            logger.exception("Could not check %d unpublished manual-indexing record(s)", len(unsent))
+            existing = set(unsent)
+        failed += [record_id for record_id in unsent if record_id in existing]
+    return failed
 
 
 class VectorStoreRebuildConflictError(Exception):
@@ -466,7 +475,7 @@ async def start_vector_store_reindex(
         page_size = _page_size()
         exclude_statuses = [ProgressStatus.IN_PROGRESS.value]
         seen_vrids: set[str] = set()
-        unpublished_parked: list[str] = []
+        failed_parked: list[str] = []
         for org_id, connector_id in apps:
             # Reset this app as we reach it rather than resetting every org
             # upfront: nothing consumes NOT_STARTED on its own, so a job that
@@ -526,16 +535,16 @@ async def start_vector_store_reindex(
                         if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value and not r.is_internal
                     ]
                     if parked_ids:
-                        unpublished_parked += await _queue_published_parked(
-                            data_store_provider, logger, parked_ids, published_ids
+                        failed_parked += await _queue_published_parked(
+                            graph_provider, data_store_provider, logger, parked_ids, published_ids
                         )
                 if fetched_count < page_size:
                     break
         # Raised after every connector had its turn, so one refused send does not leave the rest unpublished.
-        if unpublished_parked:
+        if failed_parked:
             raise RuntimeError(
-                f"The reindex could not publish {len(unpublished_parked)} manual-indexing record(s) "
-                f"that had a search copy ({', '.join(unpublished_parked[:5])}); run the reindex again"
+                f"The reindex could not publish or mark QUEUED {len(failed_parked)} manual-indexing record(s) "
+                f"that had a search copy ({', '.join(failed_parked[:5])}); run the reindex again"
             )
     except Exception:
         logger.exception("Vector-store reindex failed")
