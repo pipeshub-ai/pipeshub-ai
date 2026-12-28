@@ -67,6 +67,7 @@ from app.harness.supply_chain.skills import with_imported_source
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
 from harness_core.skills import legacy_skill_pin_digest
 from harness_core.testing.contracts.durable_ports import journal_event
+from tests.support.log_capture import assert_not_logged
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
 ORG, NAME = "org-1", "refund-help"
@@ -478,14 +479,14 @@ class _Changed:
         how, self._how = self._how, ""
         edited = _run_store(self._graph, _state("rec-2"))
         if how in ("edited before", "twice"):
-            await edited.update_skill(NAME, BY_A_RUN.replace("kind", "brief"), {"a.md": "after"})
+            await edited.update_skill(NAME, BY_A_RUN.replace("kind", "brief"), {"a.md": "file two"})
         content = await read()
         if how == "edited after":
-            await edited.update_skill(NAME, BY_A_RUN.replace("kind", "brief"), {"a.md": "after"})
+            await edited.update_skill(NAME, BY_A_RUN.replace("kind", "brief"), {"a.md": "file two"})
         elif how == "made again":
-            await self._made_again("rec-2", "after")
+            await self._made_again("rec-2", "file two")
         elif how == "twice":
-            await self._made_again("rec-1", "last")
+            await self._made_again("rec-1", "file three")
         elif how == "deleted":
             await GraphSkillStore(self._graph, ORG, "u1").delete_skill(NAME)
         return content
@@ -500,14 +501,14 @@ class _Changed:
 @pytest.mark.parametrize("read", ["one", "all", "the skill"])
 @pytest.mark.parametrize("durable", [False, True])
 @pytest.mark.parametrize(("how", "file", "named"), [
-    ("edited before", "after", ["rec-2", "rec-3"]), ("edited after", "after", ["rec-2", "rec-3"]),
-    ("made again", "after", ["rec-2", "rec-3"]), ("twice", "last", ["rec-1", "rec-3"]), ("deleted", None, ["rec-3"]),
+    ("edited before", "file two", ["rec-2", "rec-3"]), ("edited after", "file two", ["rec-2", "rec-3"]),
+    ("made again", "file two", ["rec-2", "rec-3"]), ("twice", "file three", ["rec-1", "rec-3"]), ("deleted", None, ["rec-3"]),
 ])
 async def test_a_file_of_a_skill_that_changed_meanwhile_is_refused_and_can_be_read_again(
     how: str, file: str | None, named: list[str], read: str, durable: bool, caplog: pytest.LogCaptureFixture,
 ) -> None:
     state, graph = {**_state(), SKILL_LABELS_STATE: []}, FakeGraphProvider()
-    await _run_store(graph, _state("rec-3")).create_skill(NAME, BY_A_RUN, resources={"a.md": "before"})
+    await _run_store(graph, _state("rec-3")).create_skill(NAME, BY_A_RUN, resources={"a.md": "file one"})
     changed = _Changed(await _manager_of(graph, _state()), graph, how)
     held = _Records(dict.fromkeys(("rec-1", "rec-2", "rec-3"), "records"))
     manager: Any = (LabelledSkillManager if durable else RequestSkillManager)(changed, state, held)
@@ -537,7 +538,10 @@ async def test_a_file_of_a_skill_that_changed_meanwhile_is_refused_and_can_be_re
     with caplog.at_level(logging.DEBUG):
         refused, text = await given()
     assert refused is not None and text is None
-    assert not any(content in refused + caplog.text for content in ("before", "after", "last", "Be kind", "Be brief"))
+    contents = ("file one", "file two", "file three", "Be kind", "Be brief")
+    assert not any(content in refused for content in contents)
+    if caplog.records:  # a refusal may log nothing, which the helper takes for a silenced logger
+        assert_not_logged(caplog.records, *contents)
     assert ("can't be read right now; try again shortly" in refused) is (how != "deleted")
     assert named_and_whole() == (["rec-3"], True), "the run was given nothing of what the skill is by now"
 
