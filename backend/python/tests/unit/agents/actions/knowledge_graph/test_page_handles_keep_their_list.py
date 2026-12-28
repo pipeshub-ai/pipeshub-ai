@@ -61,6 +61,7 @@ _NARROWED: dict[str, tuple[dict, dict, dict]] = {
     ),
 }
 narrowed = pytest.mark.parametrize("name", list(_NARROWED))
+mistyped = pytest.mark.parametrize("typed", ["{1}", "{0}0", '"{0}"', "cursor={0}"], ids=["short", "long", "in quotes", "with its name"])
 
 
 def _rows(name: str, *, gone: int | None = None) -> list[dict]:
@@ -174,14 +175,16 @@ class TestThePrintedCall:
         assert 'navigate(node_id="space-1", node_types=["record"], page=2) to go back' in third
         assert 'Call navigate(node_id="space-1", node_types=["record"], page=1) for the first page' in past
 
-    async def test_after_a_mistyped_handle_names_the_list(self) -> None:
-        tool = _browsing("modified after")
-        handle = _handle(await _call(tool, node_id="space-1", limit=200, modified_after=_DAY))
+    @mistyped
+    async def test_after_a_mistyped_handle_names_the_list(self, typed: str) -> None:
+        tool, asked = _browsing("modified after"), {"node_id": "space-1", "limit": 200, "modified_after": _DAY}
+        handle = _handle(await _call(tool, **asked))
 
-        said = await _call(tool, node_id="space-1", limit=200, modified_after=_DAY, cursor=handle[:-1])
+        said = await _call(tool, **asked, cursor=typed.format(handle, handle[:-1]))
+        later = await _call(_browsing("modified after"), **asked, cursor=typed.format(handle, handle[:-1]))
 
-        assert "This call listed nothing. Go on with" in said
-        assert _printed(said) == {"node_id": "space-1", "limit": 200, "modified_after": _DAY, "cursor": handle}
+        assert "This call listed nothing. Go on with" in said and _printed(said) == {**asked, "cursor": handle}
+        assert "This call listed nothing. Start the list again now" in later and _printed(later) == asked
 
 
 class TestWhatACallLeavesOut:
@@ -221,7 +224,18 @@ class TestWhatACallLeavesOut:
         for page in (first, second):
             refused = await _call(_browsing(name), node_id="space-1", cursor=_handle(page))
             assert "cannot go on" in refused and not _listed(refused)
-            assert "with the filters of the call that printed that cursor" in refused
+            assert "with all filters of the call that printed that cursor" in refused
+
+    @pytest.mark.parametrize("left_out", ["node_types", "modified_after", "depth"])
+    async def test_is_asked_for_where_only_a_part_is_left_out(self, left_out: str) -> None:
+        """Nothing in such a call says that a filter is missing, and the list it starts would be a longer one."""
+        asked, *_ = _NARROWED["several"]
+        call = _printed(await _call(_browsing("several"), node_id="space-1", limit=200, **asked))
+        del call[left_out]
+
+        refused = await _call(_browsing("several"), **call)
+
+        assert "cannot go on" in refused and "with all filters of the call that printed that cursor" in refused
 
     async def test_the_node_too_and_it_is_checked_as_any(self) -> None:
         tool = _browsing("node types")
@@ -321,6 +335,17 @@ class TestTheFileListing:
             assert "cannot go on" in refused and not _files_listed(refused)
         other = await _files_text(tool, query="something else", cursor=_handle(first))
         assert "cannot go on" in other and _printed(other) == {"query": "something else"}
+
+    @mistyped
+    async def test_says_how_to_go_on_after_a_mistyped_handle(self, typed: str) -> None:
+        tool, asked = _budgets(), {"query": "budget", "source_ids": ["conn-jira"], "limit": 50}
+        handle = _handle(await _files_text(tool, **asked))
+
+        said = await _files_text(tool, **asked, cursor=typed.format(handle, handle[:-1]))
+        later = await _files_text(_budgets(), **asked, cursor=typed.format(handle, handle[:-1]))
+
+        assert "This call listed nothing. Go on with" in said and _printed(said) == {**asked, "cursor": handle}
+        assert "This call listed nothing. Start the list again now" in later and _printed(later) == asked
 
     async def test_and_the_browse_tool_refuse_each_others_handles(self) -> None:
         tool = _budgets()

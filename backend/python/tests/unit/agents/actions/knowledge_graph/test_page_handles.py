@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 _ROWS = 127
 _CONVERSATION = "conversation-1"
 _HANDLE = re.compile(r'cursor="([^"]+)"')
-_LOST_FILTERS = ", with the filters of the call that printed that cursor, if it had any"
+_START_AGAIN = "Start the list again now, with all filters of the call that printed that cursor: "
 # A model's window whose cap for one result holds fewer rows than any page asks for.
 _WINDOW = 32_000
 
@@ -129,7 +129,7 @@ class TestTheHandle:
 
         assert "does not verify" in same_run and "does not verify" in later and not _listed(same_run + later)
         assert f'Go on with {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200, cursor="{handle}")' in same_run
-        assert f'Start the list again now{_LOST_FILTERS}: {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)' in later
+        assert f'{_START_AGAIN}{NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)' in later
 
     async def test_a_handle_whose_page_fails_is_not_the_way_on(self) -> None:
         tool = _question()
@@ -139,7 +139,7 @@ class TestTheHandle:
         text = await _list(tool, cursor=handle)
 
         assert "does not verify" in text and handle not in text
-        assert f'Start the list again now{_LOST_FILTERS}: {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)' in text
+        assert f'{_START_AGAIN}{NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)' in text
 
 
 class TestALaterQuestionOrAnotherProcess:
@@ -227,7 +227,7 @@ class TestALaterQuestionOrAnotherProcess:
         assert "not the whole list, so do not answer from them" in refused.error
         # The exact call, and it works.
         call = f'{NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)'
-        assert refused.error.endswith(f"Start the list again now{_LOST_FILTERS}: {call}")
+        assert refused.error.endswith(f"{_START_AGAIN}{call}")
         assert _listed(await _list(tool, node_id="space-1", limit=200))[0] == (900 if change == "a new row on top" else 0)
 
     async def test_the_call_to_start_again_repeats_the_filters_of_this_one(self) -> None:
@@ -236,7 +236,7 @@ class TestALaterQuestionOrAnotherProcess:
         )
 
         assert refused.error.endswith(
-            f'Start the list again now: {NAVIGATE_TOOL_NAME}'
+            f'{_START_AGAIN}{NAVIGATE_TOOL_NAME}'
             '(node_id="space-1", depth=2, node_types=["record"], created_after="2026-01-01")'
         )
 
@@ -544,7 +544,7 @@ class TestListFiles:
         ok, text = await _list_files(_files(rows), node_types=["record"], cursor=handle)
 
         assert not ok and text.endswith(
-            f'Start the list again now: {_LIST_FILES}(source_ids=["conn-jira"], node_types=["record"], limit=50)'
+            f'{_START_AGAIN}{_LIST_FILES}(source_ids=["conn-jira"], node_types=["record"], limit=50)'
         )
 
     async def test_a_page_past_the_end_is_not_an_empty_list(self) -> None:

@@ -698,6 +698,8 @@ async def execute_list_files(
             )
         else:
             response = await planned.fetch(page, limit, cursor)
+            if cursor and not response.success and response.errorCode == HTTPStatus.BAD_REQUEST:
+                return False, f"Listing failed: {response.error}. This call listed nothing. {pages.way_on(call, handle)}"
             if (
                 cursor and planned.connector_ids and response.success
                 and not cursor_keeps_to(response, list(planned.connector_ids))

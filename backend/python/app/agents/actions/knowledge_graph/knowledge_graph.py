@@ -74,10 +74,8 @@ from .ops.entity_records import LOOKUP_FAILED_MSG
 from .ops.page_handles import (
     ListingPages,
     arguments_text,
-    call_text,
     cannot_go_on,
     is_page_handle,
-    start_again,
     whole_call,
 )
 from .ops.people_args import people_parameter
@@ -777,16 +775,10 @@ class KnowledgeGraph:
         list_call = pages.call | {"node_id": shown_id}
 
         handle, cursor, number = pages.resume(cursor, page)
-
-        def way_on() -> str:
-            if pages.last and pages.last != handle:
-                return f"Go on with {call_text(NAVIGATE_TOOL_NAME, **list_call, cursor=pages.last)}"
-            return start_again(NAVIGATE_TOOL_NAME, list_call)
-
         if not (handle or cursor) and pages.cannot_count_to(page):
             return ToolOutput(success=False, error_code=INVALID_CALL, error=(
                 f"Page {page} of this list is not known yet: its pages showed fewer rows than asked for, and a page starts "
-                f"where the one before it ended. {way_on()}"
+                f"where the one before it ended. {pages.way_on(list_call, handle)}"
             ))
         # A cursor printed in a dated turn names its dates: one from other dates (or none) resumes another listing.
         listing_window = turn_window(state) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
@@ -880,7 +872,7 @@ class KnowledgeGraph:
                     "or search, can reach its records instead."
                 )
             if cursor and exc.status_code == HTTPStatus.BAD_REQUEST:
-                return False, f"Listing failed: {exc}. This call listed nothing. {way_on()}"
+                return False, f"Listing failed: {exc}. This call listed nothing. {pages.way_on(list_call, handle)}"
             return False, f"Listing failed: {exc}"
         except Exception:
             logger.exception("navigate failed for node_id=%s", node_id)

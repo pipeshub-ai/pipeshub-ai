@@ -39,10 +39,6 @@ _HANDLE = re.compile(r"(?:after(\d+)|next)-[0-9a-f]{6}")
 _REREAD_ROWS = 200
 
 
-# The arguments of a call that choose no rows: a list called for with nothing else has no filters.
-_NOT_FILTERS = frozenset({"node_id", "limit", "depth", "sort_by", "sort_order"})
-
-
 @dataclass
 class _Listing:
     """One list of a run: the call that asks for it and what is known of its pages."""
@@ -83,11 +79,9 @@ def call_text(tool: str, **arguments: object) -> str:
 
 
 def start_again(tool: str, call: dict[str, Any]) -> str:
-    """Said when a cursor opened nothing: the call that reads the list from its start. One that names no filters may have
-    lost them: the call that printed the cursor names them, and the model has it."""
-    filtered = any(value for name, value in call.items() if name not in _NOT_FILTERS)
-    lost = "" if filtered else ", with the filters of the call that printed that cursor, if it had any"
-    return f"Start the list again now{lost}: {call_text(tool, **call)}"
+    """Said when a cursor opened nothing: the call that reads the list from its start. Nobody here can tell whether it
+    left a filter out; the call that printed the cursor names them all, and the model has it."""
+    return f"Start the list again now, with all filters of the call that printed that cursor: {call_text(tool, **call)}"
 
 
 def cannot_go_on(handle: str, tool: str, call: dict[str, Any]) -> str:
@@ -183,10 +177,13 @@ class ListingPages:
             return False
         return self._listing.cut
 
-    @property
-    def last(self) -> str | None:
-        """The handle of the furthest page known."""
-        return self._listing.opens[max(self._listing.opens)] if self._listing.opens else None
+    def way_on(self, call: dict[str, Any], failed: str | None) -> str:
+        """What to do after a page that could not be read: go on from the furthest page known, unless its handle is the
+        one that ``failed``, or else start the list again. ``call``: the list's own call, as it is to be printed."""
+        opens, tool = self._listing.opens, self._listing.tool
+        if opens and (last := opens[max(opens)]) != failed:
+            return f"Go on with {call_text(tool, **call, cursor=last)}"
+        return start_again(tool, call)
 
     async def reopen(
         self, handle: str, read: Callable[[int, int], Awaitable[tuple[Sequence[str], Callable[[str], str | None] | None]]],
@@ -206,5 +203,5 @@ class ListingPages:
 
 
 __all__ = [
-    "PAGE_HANDLES_KEY", "ListingPages", "arguments_text", "call_text", "cannot_go_on", "is_page_handle", "start_again", "whole_call",
+    "PAGE_HANDLES_KEY", "ListingPages", "arguments_text", "call_text", "cannot_go_on", "is_page_handle", "whole_call",
 ]
