@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import requests
 from fastapi import HTTPException
+from gitlab.exceptions import GitlabHttpError
 
 from app.connectors.api import router as routes
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
@@ -262,6 +263,42 @@ async def test_gitlab_pages_that_keep_coming_are_not_cut(gitlab: Callable[..., A
     with PersonWaiting(WAIT):
         response = await settle(connector.runtime.paged_list(pages, progress_label="groups"))
     assert (response.success, response.data) == (True, list(range(6)))
+
+
+@pytest.mark.parametrize(("failure", "status"), [
+    (requests.exceptions.ReadTimeout("no answer"), 504),
+    (GitlabHttpError("busy", response_code=429), 429),
+    (GitlabHttpError("down", response_code=503), 503),
+])
+async def test_a_later_gitlab_page_that_fails_keeps_its_reason(
+    gitlab: Callable[..., Any], failure: Exception, status: int,
+) -> None:
+    connector = gitlab(lambda request, _: _http(request, 200))
+
+    def pages(**_: object) -> GitLabResponse:
+        def rows() -> Iterator[int]:
+            yield 1
+            raise failure
+        return GitLabResponse(success=True, data=rows())
+
+    with PersonWaiting(WAIT):
+        response = await settle(connector.runtime.paged_list(pages, progress_label="groups"))
+    assert (response.success, response.data, response.status_code) == (False, [1], status)
+
+
+async def test_a_group_whose_own_request_timed_out_first_is_told(gitlab: Callable[..., Any]) -> None:
+    """The socket's timeout wins over the caller's: it carries the same status."""
+    def answer(request: Any, _: float) -> requests.Response:  # noqa: ANN401
+        if "slow" in request.url:
+            raise requests.exceptions.ReadTimeout("no answer")
+        return _http(request, 200)
+
+    connector = gitlab(answer)
+    connector.data_source._sdk.retry_transient_errors = False
+    connector._request_filter_context_group_paths = ["quick", "slow"]
+    with PersonWaiting(WAIT), pytest.raises(ApiCallError) as told:
+        await settle(connector.get_filter_options("project_ids"))
+    assert told.value.status_code == 504
 
 
 async def test_a_start_somebody_else_makes_is_not_waited_for_past_the_wait() -> None:

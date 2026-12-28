@@ -41,6 +41,7 @@ from app.sources.client.gitlab.gitlab import (
     clear_rate_limit_signal,
     take_rate_limit_signal,
 )
+from app.sources.external.gitlab.gitlab_data_source import _status_of as status_of
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_skipped_part
@@ -815,7 +816,10 @@ class RuntimeHelper:
                 log_skipped_part(self.logger, err, "%s: error after %s items: %s", progress_label, len(items), err)
                 if getattr(err, "response_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value and person_waits() is None:
                     self.c.run_state.rate_limited = True
-                return GitLabResponse(success=False, data=items, error=str(err))
+                return GitLabResponse(
+                    success=False, data=items, error=str(err),
+                    status_code=None if person_waits() is None else status_of(err),  # for the words the person reads
+                )
             if done:
                 break
 
