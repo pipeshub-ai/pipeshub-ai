@@ -577,6 +577,50 @@ async def test_an_item_back_in_another_folder_of_its_drive_is_stored_there(
     assert not await _met(ws, ALICE, row), "it is stored where it is now"
 
 
+@pytest.mark.parametrize("first", [ALICE, BOB])
+@pytest.mark.parametrize(("before", "after", "alice_is_shown_it"), [("sd-1", "one", True), ("one", "sd-1", True), ("sd-1", "one", False)])
+async def test_an_item_that_left_its_drive_and_came_back_keeps_its_folder_from_then_on(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, before: str, after: str, alice_is_shown_it: bool, first: str,
+) -> None:
+    """Both read a list of the other drive that is older than the way back. Drive names the item's one folder to Bob, and
+    to Alice that folder or none."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"][BOB] = "organizer"
+    ws.world.folder("one", "one", parent="sd-1", drive_id="sd-1")
+    ws.world.add_item("f", "f.txt", parent=before, drive_id="sd-1")
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2")
+    old = {email: ws.world._for_viewer(ws.world.files["f"], email) for email in (ALICE, BOB)}
+    _to(ws, "f", after, "sd-1")
+    shown = ws.world._for_viewer
+    if not alice_is_shown_it:
+        monkeypatch.setattr(ws.world, "_for_viewer", lambda state, email: {
+            **shown(state, email), **({"parents": []} if (state.meta["id"], email) == ("f", ALICE) else {})})
+    for email in (first, BOB if first == ALICE else ALICE):
+        await _met(ws, email, old[email])
+    await ws.sync()
+
+    def stored() -> tuple:
+        record = ws.records.records["f"]
+        return (record.external_record_group_id, record.parent_external_record_id, record.inherit_permissions, ws.grants("f"))
+
+    settled = stored()
+    assert settled[:3] == ("sd-1", None if after == "sd-1" else after, True)
+    written, asked, check, place = [], [], ws.records._check_write, type(ws.connector)._stored_item_as_it_is_now
+
+    async def asks(self: object, record: Record, *args: object, **kwargs: object) -> dict | None:
+        asked.append(record.external_record_id)
+        return await place(self, record, *args, **kwargs)
+
+    monkeypatch.setattr(ws.records, "_check_write", lambda item: (written.append(item), check(item))[1])
+    monkeypatch.setattr(type(ws.connector), "_stored_item_as_it_is_now", asks)
+    await ws.sync()
+    assert "f" not in written and stored() == settled
+    await _full_sync(ws)
+    assert stored() == settled and "f" not in asked
+    assert "f" not in json.loads((ws.sync_points.value("drive_places_owed") or {}).get("items") or "{}")
+
+
 async def test_a_moved_item_stays_out_of_its_old_drive_while_that_drives_people_give_no_answer(drives: Workspace) -> None:
     """Bob belongs to the old drive alone. Alice, of the new one, is not shown the item by id at first."""
     ws = drives  # noqa: F811
