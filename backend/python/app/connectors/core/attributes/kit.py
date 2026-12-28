@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from app.config.configuration_service import ConfigurationService
-    from app.connectors.core.attributes.source import AttributeSource
+    from app.connectors.core.attributes.source import AttributeSource, FieldSpec
     from app.modules.attributes.values_pass import ChunkRead
 
 logger = logging.getLogger(__name__)
@@ -101,8 +101,9 @@ class DefinitionsPass:
     """One pass over the source's definitions.
 
     ``left_out``: attributes past ``MAX_DEFINITIONS_PER_CONNECTOR``. ``refused``: fields whose id the key grammar
-    cannot hold. ``fetched``: the fields the list call asks for, by source field id, in the source's order.
-    ``carried``: the keys whose chunk the stored scope gave them, as opposed to one placed by this pass."""
+    cannot hold, or with no kind in a source whose ids repeat across kinds. ``fetched``: the fields the list call asks
+    for, by ``source_field_ref``, in the source's order. ``carried``: the keys whose chunk the stored scope gave them,
+    as opposed to one placed by this pass."""
 
     definitions: tuple[AttributeDefinition, ...]
     left_out: int = 0
@@ -120,9 +121,33 @@ def source_field_id(definition: AttributeDefinition) -> str:
     return keys.parse_key(definition.key).parts[-1]
 
 
+def field_ref(kind: str, field_id: str) -> str:
+    """How a source whose field ids repeat across its kinds names one field: kind and id, spelled as the key spells
+    them, so ``record_fields`` and the kit agree. Raises ``keys.InvalidKey`` for a part a key cannot hold."""
+    return keys.PART_SEPARATOR.join(keys.encode_part(part) for part in (kind, field_id))
+
+
+def source_field_ref(source: AttributeSource, definition: AttributeDefinition) -> str:
+    """The name ``source`` gives a field the kit keyed: its id, or its ``field_ref`` when ids repeat across kinds."""
+    if not source.field_ids_per_kind:
+        return source_field_id(definition)
+    return keys.parse_key(definition.key).field_id
+
+
+def spec_ref(source: AttributeSource, spec: FieldSpec) -> str:
+    """``source_field_ref`` of a field before it is keyed."""
+    if not source.field_ids_per_kind:
+        return spec.field_id
+    try:
+        return field_ref(spec.kind, spec.field_id)
+    except keys.InvalidKey:
+        # Refused when it is keyed; it still needs a place in the order.
+        return spec.field_id
+
+
 def record_values(source: AttributeSource, record: Mapping[str, Any],
                   fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
-    """A record's values by catalog key, for the ``fetched`` fields (by source field id). A field the record leaves
+    """A record's values by catalog key, for the ``fetched`` fields (by ``source_field_ref``). A field the record leaves
     empty is left out, so an empty map clears what the record held."""
     fields = source.record_fields(record)
     out: dict[str, Any] = {}
@@ -163,12 +188,16 @@ class AttributeKit:
             spec = self.source.field_spec(raw)
             if spec is not None and spec.field_id and spec.label.strip():
                 specs.append(spec)
-        specs.sort(key=lambda s: self.source.field_order(s.field_id))
+        specs.sort(key=lambda s: self.source.field_order(spec_ref(self.source, s)))
         out: list[AttributeDefinition] = []
         left_out = refused = 0
         for spec in specs:
             if len(out) >= max_definitions:
                 left_out += 1
+                continue
+            if self.source.field_ids_per_kind and not spec.kind:
+                # Its id names nothing without the kind: two such fields would share one key.
+                refused += 1
                 continue
             try:
                 key = keys.make_key(self.connector_id, *((spec.kind,) if spec.kind else ()), spec.field_id)
@@ -189,12 +218,13 @@ class AttributeKit:
 
     def fetched(self, definitions: Iterable[AttributeDefinition], *,
                 max_fetched: int = MAX_FETCHED_FIELDS) -> dict[str, AttributeDefinition]:
-        """The fields the list call asks for, in the source's order: values chunk 1 as stored on the definitions, or the
-        first ``max_fetched`` when none carries a chunk (definitions built before chunks were stored)."""
-        ordered = sorted(definitions, key=lambda d: self.source.field_order(source_field_id(d)))
+        """The fields the list call asks for, by ``source_field_ref``, in the source's order: values chunk 1 as stored on
+        the definitions, or the first ``max_fetched`` when none carries a chunk (definitions built before chunks were
+        stored)."""
+        ordered = sorted(definitions, key=lambda d: self.source.field_order(source_field_ref(self.source, d)))
         if any(d.values_chunk > 0 for d in ordered):
             ordered = [d for d in ordered if d.values_chunk == FIRST_CHUNK]
-        return {source_field_id(d): d for d in ordered[:max_fetched]}
+        return {source_field_ref(self.source, d): d for d in ordered[:max_fetched]}
 
     def values(self, record: Mapping[str, Any], fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
         return record_values(self.source, record, fetched)

@@ -279,11 +279,12 @@ def _recalled(call_id: str) -> Reply:
 
 
 async def _recall_mid_run(*, compiled: bool, observed: bool = True) -> tuple[list[str], Window]:
-    """Run-1 said VENUE; run-2 recalls "offsite", grows past the window so run-1's turn is compacted, recalls again."""
+    """Run-1 said VENUE; run-2 recalls "offsite" twice, grows past the window so run-1's turn is compacted, recalls
+    again."""
     world = World(extension_writers=WRITERS)
     world.tools.add("lookup", _lookup, tags=[("category", "read")])  # type: ignore[arg-type]
     held: list[Message] = []
-    # One tool across both requests, as a run holds it: its query cache and shown passages carry over.
+    # One tool across the requests, as a run holds it: its query cache and shown passages carry over.
     tool = _recall(recall.Gate([VENUE, DATE]), recall.Index([VENUE, DATE]), held)
     answers: list[str] = []
 
@@ -298,7 +299,7 @@ async def _recall_mid_run(*, compiled: bool, observed: bool = True) -> tuple[lis
     _, port = scripted(reply("noted"))
     assert (await world.run(world.kernel(port, context=compiler() if compiled else None), "run-1")).status == "completed"
     world.admit("run-2", text="and the date?", max_turns=12)
-    _, port = scripted(_recalled("call-r0"), *(looked_up(300, f"q{i}") for i in range(5)), _recalled("call-r1"),
+    _, port = scripted(_recalled("call-r0"), _recalled("call-r0b"), *(looked_up(300, f"q{i}") for i in range(5)), _recalled("call-r1"),
                        answered())
     window = Window(port, limit=14_000)
     context = {"context": compiler(strategy=Summaries())} if compiled else {
@@ -314,8 +315,9 @@ async def _recall_mid_run(*, compiled: bool, observed: bool = True) -> tuple[lis
 async def test_pe15_driver_recall_leaves_out_what_the_request_holds_and_gives_back_a_turn_compacted_mid_run(
     compiled: bool,
 ) -> None:
-    (first, second), window = await _recall_mid_run(compiled=compiled)
+    (first, again, second), window = await _recall_mid_run(compiled=compiled)
     assert DATE.text in first and VENUE.text not in first, "run-1's turn is in the request: not memory"
+    assert again == REPEATED_NOTE, "asked again while the request still holds VENUE: searched already"
     last = window.sent[-1].messages
     assert not any(isinstance(m, UserMessage) and not m.injected and m.content == VENUE.text for m in last)
     # The turn is a summary now, so its words are memory again. The same query is not "searched already" (the first
@@ -325,7 +327,7 @@ async def test_pe15_driver_recall_leaves_out_what_the_request_holds_and_gives_ba
 
 @pytest.mark.parametrize("compiled", [True, False], ids=["compiler_on", "compiler_off"])
 async def test_pe15b_driver_with_no_request_observer_the_held_turn_is_served(compiled: bool) -> None:
-    (first, _), _ = await _recall_mid_run(compiled=compiled, observed=False)
+    (first, *_), _ = await _recall_mid_run(compiled=compiled, observed=False)
     assert VENUE.text in first
 
 

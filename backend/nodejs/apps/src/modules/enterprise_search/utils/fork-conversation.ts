@@ -9,6 +9,7 @@ import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import {
+  givenUnnamedWords,
   parseSourcesGiven,
   sourcesOfCopy,
   recordsBehindText,
@@ -73,7 +74,10 @@ import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
 import { SESSION_FORK_MAX_MESSAGES } from '../../agent-harness/domain/session-forks';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
-import { cameWithThreadText } from '../../../libs/utils/thread-text';
+import {
+  cameWithThreadText,
+  holdsThreadText,
+} from '../../../libs/utils/thread-text';
 import {
   PART_AUTHOR_FIELD,
   PART_MESSAGE_TYPES,
@@ -1294,28 +1298,43 @@ class QuestionsWithAnswers {
 
 /**
  * A row that came with what its thread says and is left out of a copy: the next row that is copied tells it in its
- * place, since a later answer may repeat it.
+ * place, since a later answer may repeat it. Where the copy loses the words themselves, every answer copied after them
+ * says that not all it was given is known.
  */
 class ThreadsLeftOut {
   private readonly seqOf = new Map<string, number>();
   private open: number[] = [];
+  /** The rows that hold the words, as stored, until one is copied with them. */
+  private readonly words = new Set<number>();
 
   /** The source's rows, in order, before any of them is copied. */
   read(rows: readonly MessageDto[]): void {
     for (const row of rows) {
       this.seqOf.set(row._id, row.seq);
       if (cameWithThreadText(row)) this.open.push(row.seq);
+      if (holdsThreadText(row)) this.words.add(row.seq);
     }
   }
 
   /** The rows copied now, in order, each with what those left out before it leave it to tell. */
-  toldBy(rows: readonly object[]): object[] {
-    return rows.map((row) => {
-      const seq = this.seqOf.get(String((row as { _id?: unknown })._id));
+  toldBy(
+    rows: readonly object[],
+    /** The row one was copied from. */
+    from: (row: object, i: number) => unknown = (row) =>
+      (row as { _id?: unknown })._id,
+  ): object[] {
+    return rows.map((row, i) => {
+      const seq = this.seqOf.get(String(from(row, i)));
       if (seq === undefined) return row;
       const reached = this.open.some((at) => at <= seq);
       this.open = this.open.filter((at) => at > seq);
-      return reached ? { ...row, carriedThread: true as const } : row;
+      if (holdsThreadText(row)) this.words.delete(seq);
+      const told = reached ? { ...row, carriedThread: true as const } : row;
+      const { messageType } = row as { messageType?: unknown };
+      return (messageType === 'bot_response' || messageType === 'error') &&
+        [...this.words].some((at) => at <= seq)
+        ? givenUnnamedWords(told)
+        : told;
     });
   }
 }
@@ -1580,12 +1599,18 @@ export async function createCompareBranch(
       { userId, orgId },
       identity,
     );
-    const copied = await copiesFor(
+    const rows = await copiesFor(
       source,
       shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
       thread,
     );
+    const threads = new ThreadsLeftOut();
+    threads.read(thread.map(({ dto }) => dto));
+    const copied = threads.toldBy(
+      rows,
+      (_row, i) => thread[i]?.dto._id,
+    ) as NewMessage[];
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);
       await repo.appendMessages(conversation._id, orgId, batch, unit);

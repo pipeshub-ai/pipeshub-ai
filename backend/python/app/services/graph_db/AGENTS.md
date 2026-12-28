@@ -199,7 +199,7 @@ pytest tests/unit/services/graph_db/test_postgres_provider.py tests/unit/service
 ```
 
 - `test_postgres_provider.py` checks that every interface method is implemented or stubbed, that a stub raises `NotImplementedInPostgres`, and that each raising interface default is overridden on PostgreSQL or listed with a reason.
-- Real-store tests in `tests/integration/graph_db/` need running stores. Neo4j and ArangoDB use `NEO4J_IT_URI` and `ARANGO_IT_URL` (see `.github/workflows/backend-matrix.yml`). The tests in `postgres/` need a migrated database in `PG_CORE_URL` (`scripts/prepare_pg_test_db.sh` creates one). Without it they skip.
+- Real-store tests in `tests/integration/graph_db/` need running stores. Neo4j and ArangoDB use `NEO4J_IT_URI` and `ARANGO_IT_URL` (see `.github/workflows/backend-matrix.yml`). The tests in `postgres/`, and the `"postgres"` cases of the shared files (connected with `connect_postgres` in `tests/integration/real_graph.py`), need a migrated database in `PG_CORE_URL` (`scripts/prepare_pg_test_db.sh` creates one). Without it they skip. `scripts/pg_graph_it_local.sh` runs them on a throwaway server; `pg-runtime` runs the shared files' PostgreSQL cases in every file `scripts/pg_shared_graph_files.py` finds.
 - In CI, a skip is a failure. `pg-runtime` fails any skipped case. `backend-matrix` does too, unless the reason begins `not applicable on <store>:`. For a test that applies to one store, use the `arango_only` or `neo4j_only` marker, which leaves it out of the other store's collection. `pg-runtime` runs the PostgreSQL folder in shards. Each shard checks its own collection, so a new test file needs no count change.
 
 ## Keeping this file true
