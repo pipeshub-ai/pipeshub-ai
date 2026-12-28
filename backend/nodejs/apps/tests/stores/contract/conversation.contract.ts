@@ -45,7 +45,7 @@ export interface ConversationFixture {
   newId(): string;
   /** Overwrites the stored appliedFilters of a session's messages past the store's write path, as an older release left them. */
   storeRawAppliedFilters(sessionId: string, appliedFilters: Record<string, unknown>): Promise<void>;
-  /** Sets a requested record's finished redaction version past the store's write path, as an older release left it. */
+  /** Sets a requested record's finished redaction version, with no request id, past the store's write path, as an older release left it. */
   storeRawRedactionVersion(orgId: string, recordId: string, version: number): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
@@ -5105,6 +5105,26 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.listUnfinishedRedactions(fx.newId(), null, 100)).recordIds).to.deep.equal([]);
       });
 
+      it('lists the finished redactions apart from the unfinished ones, paged by record id', async () => {
+        const org = fx.newId();
+        const both = async () => [
+          (await repo.listUnfinishedRedactions(org, null, 100)).recordIds,
+          (await repo.listUnfinishedRedactions(org, null, 100, { finished: true })).recordIds,
+        ];
+        await repo.requestRedaction(org, ['a', 'b', 'c', 'd'], 'r1');
+        expect(await both()).to.deep.equal([['a', 'b', 'c', 'd'], []]);
+        await repo.finishRedaction(org, ['a', 'b', 'd'], 'r1');
+        expect(await both()).to.deep.equal([['c'], ['a', 'b', 'd']]);
+        expect(await repo.listUnfinishedRedactions(org, null, 2, { finished: true })).to.deep.equal({ recordIds: ['a', 'b'], next: 'b' });
+        expect(await repo.listUnfinishedRedactions(org, 'b', 2, { finished: true })).to.deep.equal({ recordIds: ['d'], next: null });
+        // Finished by an older release, before a later step existed: unfinished at this one.
+        await fx.storeRawRedactionVersion(org, 'a', CURRENT_REDACTION_VERSION - 1);
+        // Requested again: unfinished until that request is finished too.
+        await repo.requestRedaction(org, ['b'], 'r2');
+        expect(await both()).to.deep.equal([['a', 'b', 'c'], ['d']]);
+        expect((await repo.listUnfinishedRedactions(fx.newId(), null, 100, { finished: true })).recordIds).to.deep.equal([]);
+      });
+
       it('says which records a redaction of the org was asked for, cited or not', async () => {
         const w = await world();
         expect(await repo.listRedactedRecordIds(w.org, ['gone', 'kept', 'never'])).to.deep.equal([]);
@@ -5125,6 +5145,63 @@ export function describeConversationContract(fx: ConversationFixture): void {
         await repo.requestRedaction(org, ['done'], 'r2');
         expect(await repo.listRedactedRecordIds(org, ['done'], { finished: true })).to.deep.equal([]);
         expect(await repo.listRedactedRecordIds(fx.newId(), ['done'], { finished: true })).to.deep.equal([]);
+      });
+
+      it('takes back a redaction, finished or not, only for the request it was given', async () => {
+        const org = fx.newId(), other = fx.newId();
+        const refs = (o: string, ids: string[]) => repo.listRedactionRequests(o, ids);
+        for (const o of [org, other]) await repo.requestRedaction(o, ['finished', 'open', 'again', 'kept'], 'r1');
+        await repo.finishRedaction(org, ['finished'], 'r1');
+        const read = await refs(org, ['finished', 'open', 'again', 'never']);
+        expect(read).to.deep.equal(['finished', 'open', 'again'].map((recordId) => ({ recordId, request: 'r1' })));
+        // Requested again after the caller read the requests: this one is a later caller's, and stays.
+        await repo.requestRedaction(org, ['again'], 'r2');
+        expect(await repo.withdrawRedactions(org, read)).to.equal(2);
+        expect(await repo.listRedactedRecordIds(org, ['finished', 'open', 'again', 'kept'])).to.deep.equal(['again', 'kept']);
+        expect((await repo.listUnfinishedRedactions(org, null, 100)).recordIds).to.deep.equal(['again', 'kept']);
+        expect(await repo.withdrawRedactions(org, read)).to.equal(0);
+        expect(await repo.withdrawRedactions(org, [])).to.equal(0);
+        // Another org's request for the same ids is its own.
+        expect(await repo.listRedactedRecordIds(other, ['finished', 'open'])).to.deep.equal(['finished', 'open']);
+        // Nothing is left to check a run against once the last one is taken back.
+        expect(await repo.withdrawRedactions(org, await refs(org, ['again', 'kept']))).to.equal(2);
+        expect(await repo.redactionsSince(org, Date.now() - 60_000)).to.equal(false);
+      });
+
+      it('a redaction run again reopens only a request that still exists, and never brings one back', async () => {
+        const w = await world(), org = w.org;
+        const requested = (ids: string[]) => repo.listRedactedRecordIds(org, ids);
+        await repo.requestRedaction(org, ['gone', 'kept'], 'r1');
+        await repo.finishRedaction(org, ['gone', 'kept'], 'r1');
+        const read = await repo.listRedactionRequests(org, ['gone', 'kept']);
+        // The replay reached 'gone' first: the withdrawal of the request read before leaves it.
+        expect(await repo.reopenRedactions(org, ['gone', 'never'], 'again')).to.deep.equal(['gone']);
+        expect(await repo.withdrawRedactions(org, read)).to.equal(1);
+        expect(await requested(['gone', 'kept', 'never'])).to.deep.equal(['gone']);
+        expect((await repo.listUnfinishedRedactions(org, null, 100)).recordIds).to.deep.equal(['gone']);
+        // The withdrawal reached 'kept' first: nothing is left to reopen, no request comes back and no text goes.
+        expect(await repo.reopenRedactions(org, ['kept'], 'again')).to.deep.equal([]);
+        expect(await repo.redactRecordText(org, ['kept'], { request: 'again', stillRequested: true })).to.deep.equal({ citations: 0, messages: 0 });
+        expect(await requested(['kept'])).to.deep.equal([]);
+        expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.include.members(['gone', 'kept']);
+        // The one still requested is cleared.
+        await repo.redactRecordText(org, ['gone', 'kept'], { request: 'again', stillRequested: true });
+        expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.include('kept').and.not.include('gone');
+        await repo.finishRedaction(org, ['gone'], 'again');
+        expect((await repo.listUnfinishedRedactions(org, null, 100)).recordIds).to.deep.equal([]);
+        // Another org's request is its own.
+        expect(await repo.reopenRedactions(fx.newId(), ['gone'], 'x')).to.deep.equal([]);
+      });
+
+      it('takes back a request an older release recorded without its own id', async () => {
+        const org = fx.newId();
+        await repo.requestRedaction(org, ['old'], 'r1');
+        await fx.storeRawRedactionVersion(org, 'old', CURRENT_REDACTION_VERSION);
+        const read = await repo.listRedactionRequests(org, ['old']);
+        expect(read).to.deep.equal([{ recordId: 'old', request: null }]);
+        expect(await repo.withdrawRedactions(org, [{ recordId: 'old', request: 'r1' }])).to.equal(0);
+        expect(await repo.withdrawRedactions(org, read)).to.equal(1);
+        expect(await repo.listRedactedRecordIds(org, ['old'])).to.deep.equal([]);
       });
 
       it('a record only read by an answer that finished after its redaction is found and cleared by the next one', async () => {

@@ -264,9 +264,14 @@ class Graph:
         self._read()
         return [SimpleNamespace(id=r) for r in sorted(self.w.records) if after_key is None or r > after_key]
 
-    async def get_existing_keys(self, _collection: str, keys: list[str], **_: Any) -> set[str]:  # noqa: ANN401
+    async def get_documents_paginated(self, collection: str, *, after_key: str = "", **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         self._read()
-        return self.w.records & set(keys)
+        return [{"_key": g} for g in sorted(self.w.groups) if g > after_key] if collection == CollectionNames.RECORD_GROUPS.value else []
+
+    async def get_existing_keys(self, collection: str, keys: list[str], **_: Any) -> set[str]:  # noqa: ANN401
+        self._read()
+        held = {CollectionNames.RECORD_GROUPS.value: self.w.groups, CollectionNames.APPS.value: {CONNECTOR} if self.w.app else set()}
+        return set(held.get(collection, self.w.records)) & set(keys)
 
     async def update_node(self, key: str, collection: str, updates: dict[str, Any], **_: Any) -> bool:  # noqa: ANN401
         self._read()
