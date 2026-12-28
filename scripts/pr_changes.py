@@ -232,6 +232,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
     f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
     f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/zendesk_world.py",
     f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
     f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",
     # The GitLab re-index migration's fakes, shared with its real-store test.

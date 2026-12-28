@@ -1529,6 +1529,9 @@ class IGraphDBProvider(ABC):
         Batch create edges/relationships between nodes. With ``count_created`` it returns how many edges the call created
         (a found edge that was only rewritten is not one) instead of True; ``edge_effects.note_created`` gets their end ids either way.
 
+        A record is never linked to a category, topic or language (``TAXONOMY_EDGE_COLLECTIONS``) that is gone: Neo4j and PostgreSQL
+        raise ``TaxonomyNodeGoneError``, for the caller to write the node again and repeat its step. ArangoDB cannot see it here.
+
         The statement that writes the edges first holds, until the transaction ends, the app locks of ``lock_grants`` (``common.grant_locks``:
         the apps of their targets, in one order), as :meth:`lock_grant_apps` does: a grant costs no statement of its own (the same in
         ``create_edges_if_absent``, ``replace_edges_to`` and ``replace_record_permissions``). ``lock_held``, when given, is the set of the
@@ -3316,7 +3319,8 @@ class IGraphDBProvider(ABC):
 
     async def collect_connector_entities(self, connector_id: str, transaction: str | None = None) -> dict[str, Any]:
         """The keys of a connector's records, record groups, roles and groups: ``record_keys``, ``record_group_keys``,
-        ``role_keys``, ``group_keys`` (and the node ids of all of them in ``all_node_ids``).
+        ``role_keys``, ``group_keys`` (and the node ids of all of them in ``all_node_ids``). All of them at once, in this
+        process's memory: code that can work a page at a time reads pages.
 
         Raises:
             NotImplementedError: from a provider without it.
@@ -3348,6 +3352,25 @@ class IGraphDBProvider(ABC):
 
         Raises:
             NotImplementedError: from a provider without it.
+        """
+        raise NotImplementedError
+
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str], *, transaction: str | None = None) -> int:
+        """For records about to be created, in the transaction that creates them: remove the ``permission``,
+        ``inheritPermissions`` and ``belongsTo`` edges at either end of those of ``record_ids`` that have no record stored. Their
+        access edges are then the ones their source gives them now. A record that is stored keeps every edge. A child that
+        inherited from a missing one inherits again once it is written again, as after any delete.
+
+        An edge another writer has written meanwhile stays, or the call fails as a write conflict. One exception, on PostgreSQL: an edge
+        first inserted between this call's lock and its delete can go without a conflict, and its reader can be missing until the next
+        full sync; nobody gains access. On ArangoDB the record is looked for
+        in the transaction's snapshot: one stored since then makes the caller's own write of that record conflict, which undoes this
+        too. That is why it belongs in the creating transaction. Returns how many went; a store whose edges cannot
+        outlive their nodes (Neo4j) has none.
+
+        Raises:
+            NotImplementedError: from a provider without it.
+            Exception: on query failure.
         """
         raise NotImplementedError
 
@@ -8242,6 +8265,10 @@ class IGraphDBProvider(ABC):
         (``delete_unlinked_taxonomy_nodes``); those other records link stay.
         Users are NOT deleted - only userAppRelation edges are removed.
 
+        Without ``transaction`` it is not one transaction: a connector of any size goes in
+        steps that each commit, the app last, and the next call finishes what a stopped one
+        left. With one, everything is in it, so it has to fit: a connector that holds little.
+
         Args:
             connector_id (str): The connector instance ID
             org_id (str): The organization ID for validation
@@ -8264,8 +8291,9 @@ class IGraphDBProvider(ABC):
                   stopped part way: some of the connector is gone (its grants
                   first), the app is still there, and a retry of the same call
                   finishes it. The caller keeps the connector marked as being
-                  deleted. Absent or False with ``success`` False: nothing was
-                  deleted.
+                  deleted. Also when the store could not say whether an earlier
+                  call deleted something. Absent or False with ``success`` False:
+                  nothing was deleted.
         """
         pass
 
@@ -9635,6 +9663,11 @@ class IGraphDBProvider(ABC):
         """For a backend with ``kh_grants_per_connector``: whether this listing's pages read the grants themselves (True), or are given them, read once for all
         (False: ``get_knowledge_hub_access_v3``), because a page could only read them as that read does, once per connector."""
         return True
+
+    # Whether this backend's connector page takes ``exact_total`` now (PostgreSQL, with the Labs flag ENABLE_KH_EXACT_TOTALS): its total then counts the rows of the listing past the cap, for a bounded time, where it is otherwise a
+    # lower bound as soon as counting on would make the page wait. It can still end as a lower bound: the caller reads ``totalCapped``.
+    async def kh_exact_totals(self) -> bool:
+        return False
 
     # Rows one read of the rows before a numbered page may take (``KnowledgeHubService._walk_pages``); 0 is a page's worth, a read per page. Raised by a backend
     # whose connector page costs about the same for a large window as for one page: its cost is per read, not per row (and whose memory does not grow with it).

@@ -199,6 +199,9 @@ NAMES_THE_LIMIT = {
     "connectors/core/sync/first_sync_watch.py::_mark_ready":
         "who is told that a first sync is done: under CREATOR the creator alone. A custom source has no sync",
     "connectors/core/sync/full_sync_coverage.py::<module>": "name of a count kept while a sync runs; not the limit itself",
+    "modules/graph_view/knowledge_reads.py::memberships":
+        "names of the caller's own groups: asks gated_app_ids, which weighs the door, and takes a custom source that is not in "
+        "it as closed; the limit only says which other connectors outside it are closed",
     "modules/agents/knowledge_scope.py::_for_everybody":
         "whether a source may be named on an agent without being in one's own list, where sources_not_open_to asks the list for a "
         "custom source all the same; in team_reach_grows True means that the owner or an admin is asked",
@@ -463,3 +466,20 @@ def test_the_closed_door_comparison_notices_what_search_lost() -> None:
     assert sweep._closed_findings(world, {"S"}, kept, twin) == []
     assert sweep._closed_findings(world, {"S"}, nothing, twin) == ["search_vrids: loses ['both', 'v-alone'] of other connectors"]
 
+
+@pytest.mark.parametrize("model", [None, "APP_LEVEL"])
+def test_a_name_the_viewer_may_not_read_is_excused_only_where_the_walks_reach_it_without_a_custom_source(model) -> None:
+    apps = [SimpleNamespace(id="S", connector=None, vrid=None, kind="app", model=None),
+            SimpleNamespace(id="O", connector=None, vrid=None, kind="app", model=model)]
+    world = SimpleNamespace(nodes=[*apps, *(SimpleNamespace(id=i, connector=c, vrid=None, kind="record")
+                                            for i, c in (("closed", "S"), ("reached", "O"), ("not_reached", "O")))])
+    twin = {"check": set(), "search": {"reached"}, "search_copies": {"closed", "reached"}}
+
+    def found(name: str, *, exact: bool) -> list[str]:
+        return sweep._closed_findings(world, {"S"}, {"check": set(), "search": {name}}, twin, exact=exact)
+
+    refused = "search: names ['{}'], which the viewer may not read"
+    assert found("reached", exact=False) == ([] if model is None else [refused.format("reached")])
+    assert found("reached", exact=True) == [refused.format("reached")]
+    assert found("not_reached", exact=False) == [refused.format("not_reached")]
+    assert found("closed", exact=False) == ["search: leaks ['closed']"]

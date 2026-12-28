@@ -141,6 +141,18 @@ describe('WorkspaceVersionSection', () => {
 });
 
 describe('SidebarVersionLine', () => {
+  it('names Business while the community build runs on a Business key', async () => {
+    get.mockImplementation((url: string) =>
+      Promise.resolve({
+        data: url.endsWith('/license')
+          ? { status: 'active', license: { type: 'pro' } }
+          : { edition: 'community', version: '2.0.0', commitId: FULL },
+      }),
+    );
+    renderFresh(<SidebarVersionLine isAdmin />);
+    expect(await screen.findByText(`${V.product.business} 2.0.0`)).toBeTruthy();
+  });
+
   it('shows the edition, version and short commit in one muted line', async () => {
     renderFresh(<SidebarVersionLine isAdmin />);
     expect(await screen.findByText(`${V.product.enterprise} 1.4.0`)).toBeTruthy();
@@ -182,7 +194,8 @@ describe('SidebarVersionLine', () => {
       get.mockRejectedValue({ statusCode: 503 });
       vi.advanceTimersByTime(31_000);
       window.dispatchEvent(new Event('focus'));
-      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      const builds = () => get.mock.calls.filter(([url]) => String(url).includes('/build-info'));
+      await waitFor(() => expect(builds()).toHaveLength(2));
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(screen.getAllByText('e95035cfd1')).toHaveLength(2);
       expect(screen.getByTestId('workspace-version-section')).toBeTruthy();

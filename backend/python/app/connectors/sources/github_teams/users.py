@@ -25,6 +25,7 @@ gains its edge on that sync.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 from typing import TYPE_CHECKING, Any
@@ -32,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.models.entities import AppUser
+from app.utils.logging_fields import log_event
 
 from .constants import (
     _GITHUB_PROFILE_REUSE_SECONDS,
@@ -441,7 +443,8 @@ class UsersSync:
         c = self.c
         res = await c.runtime.ds_call(c.data_source.list_user_orgs)
         if not res.success:
-            self.logger.warning("Failed to list GitHub orgs visible to the connector account: %s", res.error)
+            log_event(self.logger, "github.list_orgs.failed", level=logging.WARNING, connector_id=c.connector_id,
+                      status_code=res.status_code, error_type=res.exception_type)
             if raise_failed:
                 raise failed_call(res)
             return [], False

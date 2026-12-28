@@ -80,6 +80,27 @@ def test_a_chunk_read_before_the_source_changed_is_stale() -> None:
     assert not vp.chunk_is_current(_node({}, {}, version=9), 2)
 
 
+def test_a_clear_removes_every_claim_and_stamps_the_chunk_so_its_keys_read_absent() -> None:
+    out = vp.clear_claims(_node({"a": 1, "z": 2}, {"1": 9, "2": 4}), 1, read_at=9)
+    assert out[SOURCE_ATTRIBUTES] is None
+    assert json.loads(out[VALUES_AS_OF]) == {"1": 9, "2": 4}
+
+
+def test_a_clear_writes_nothing_over_a_record_without_claims_or_over_a_newer_read() -> None:
+    assert vp.clear_claims(_node(), 1, read_at=9) is None
+    assert vp.clear_claims(_node({}, {"1": 9}), 1, read_at=9) is None
+    assert vp.clear_claims(_node({"a": 1}, {"1": 10}), 1, read_at=9) is None
+    assert json.loads(vp.clear_claims(_node({}, {"1": 8}), 1, read_at=9)[VALUES_AS_OF]) == {"1": 9}
+
+
+def test_a_clear_read_in_a_chunk_write_is_cleared_beside_the_merged_ones() -> None:
+    graph = _Graph({"r1": _node({"a": 1}, {"1": 5}, version=5), "r2": _node({"a": 1}) | {"_key": "r2"}})
+    reads = [vp.ChunkRead("r1", {}, read_at=5, clears=True), vp.ChunkRead("r2", {"a": 2}, read_at=5)]
+    asyncio.run(vp.write_chunk(graph, "records", 1, ["a"], reads, connector_id="c1"))
+    assert SOURCE_ATTRIBUTES not in graph.nodes["r1"] and vp.chunk_is_current(graph.nodes["r1"], 1)
+    assert json.loads(graph.nodes["r2"][SOURCE_ATTRIBUTES]) == {"a": 2}
+
+
 # ---- the write and its budget ------------------------------------------------------------------------------------
 
 

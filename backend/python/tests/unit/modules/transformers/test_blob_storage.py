@@ -334,6 +334,28 @@ class TestGetAuthAndConfig:
         assert endpoint is not None
         assert storage_type == "local"
 
+    @pytest.mark.asyncio
+    async def test_one_token_is_signed_per_org_secret_and_second(self) -> None:
+        """Downloads side by side share a token; another second, org or secret never gets an earlier one."""
+        secret = {"scopedJwtSecret": "first"}
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(side_effect=lambda key, **_: secret if key.endswith("secretKeys") else {})
+        bs = _make_blob_storage(config_service=config_service)
+
+        async def token(at: float, org: str = "org-1") -> str:
+            with patch("app.modules.transformers.blob_storage.time", MagicMock(time=lambda: at)):
+                return (await bs._get_auth_and_config(org))[0]["Authorization"]
+
+        with patch("app.modules.transformers.blob_storage.mint_service_token", side_effect=[f"t{n}" for n in range(9)]) as mint:
+            assert await token(100.0) == await token(100.9) == "Bearer t0"
+            assert await token(101.0) == "Bearer t1"
+            assert await token(101.0, "org-2") == "Bearer t2"
+            secret["scopedJwtSecret"] = "second"
+            assert await token(101.0, "org-2") == "Bearer t3"
+        assert [(call.args[0], call.args[1]["orgId"]) for call in mint.call_args_list] == [
+            ("first", "org-1"), ("first", "org-1"), ("first", "org-2"), ("second", "org-2"),
+        ]
+
 
 # ===================================================================
 # apply

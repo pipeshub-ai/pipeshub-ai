@@ -278,6 +278,8 @@ class PgTx:
             n = min(self.edges, args[1])
             self.edges -= n
             return n
+        if "record_status_erase" in sql:  # the status rows that outlived their record: this org holds none
+            return 0
         if "pipeshub:ingest." in sql:  # the custom sources' rows: this org holds none
             return 0
         assert "org_nodes_left" in sql

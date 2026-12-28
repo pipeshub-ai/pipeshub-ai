@@ -11,6 +11,7 @@ from app.migrations.graph_to_pg.model import EDGE, NODE
 from app.migrations.graph_to_pg.ports import Stream, UnknownShape
 from app.migrations.graph_to_pg.readers import arango
 from app.services.graph_db.arango.arango_http_provider import ADDED_EDGE_COLLECTIONS
+from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.memory_collections import (
     MEMORY_ITEMS,
     MEMORY_NODE_COLLECTIONS,
@@ -46,6 +47,17 @@ async def test_a_collection_not_copied_is_left_out_while_empty_and_stops_the_cop
     client.execute_aql.side_effect = [["records", coll], [1]]
     with pytest.raises(UnknownShape, match=coll):
         await arango.ArangoReader(client).streams()
+
+
+async def test_the_notes_of_a_connector_delete_are_not_copied_and_refuse_a_copy_while_there_are_any() -> None:
+    client = AsyncMock()
+    client.execute_aql.return_value = ["records", DELETE_NOTES]
+    assert await arango.ArangoReader(client).streams() == [Stream(NODE, "records")]
+
+    client.collection_exists.return_value = True
+    for notes, problems in ((0, []), (2, ["connector_delete_running"])):
+        client.execute_aql.side_effect = [["records", DELETE_NOTES], [0], [notes]]      # the collections, rows of another org, the notes
+        assert [p.code for p in await arango.ArangoReader(client).preflight("org")] == problems
 
 
 async def test_count_is_the_collections_own_count() -> None:

@@ -919,10 +919,15 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       const prefix = storagePath.endsWith('/')
         ? storagePath
         : `${storagePath}/`;
+      let names: string[] = [];
       for await (const blob of this.containerClient.listBlobsFlat({ prefix })) {
-        const blobClient = this.containerClient.getBlockBlobClient(blob.name);
-        await blobClient.deleteIfExists();
+        names.push(blob.name);
+        if (names.length === 1000) {
+          await this.deleteObjects(names);
+          names = [];
+        }
       }
+      await this.deleteObjects(names);
       // Also try to delete the exact path as a blob
       const exactClient = this.containerClient.getBlockBlobClient(storagePath);
       await exactClient.deleteIfExists();

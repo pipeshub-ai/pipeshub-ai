@@ -50,3 +50,20 @@ async def test_without_the_service_pipeline_the_converter_is_not_reached(title: 
 
     assert read["error"] is None, read
     assert read["reader"] == "process_txt_document", read
+
+
+@pytest.mark.parametrize(("event_mime", "stored", "ending"), [
+    ("text/plain", "text/markdown", "md"), ("text/plain", "application/pdf", "pdf"), ("application/pdf", "text/html", "html"),
+])
+async def test_an_event_of_an_earlier_push_reads_the_stored_item_as_what_it_is_now(
+    event_mime: str, stored: str, ending: str, pushed: None,
+) -> None:
+    """What is read is the stored text, so an event that names the type of the text before it must not choose the reader."""
+    record = handler_tests._record("now", stored)
+    payload = handler_tests._payload("before", "txt", event_mime, signed_url=False)
+
+    envelope, judged = await handler_tests._envelope(record, payload)
+
+    sent = envelope["payload"]
+    assert (sent["mimeType"], sent["extension"], sent["recordName"]) == (stored, ending, "now")
+    assert judged.mimes == [stored]

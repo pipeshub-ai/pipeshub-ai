@@ -157,3 +157,44 @@ async def test_a_reader_who_may_not_change_the_source_opens_one_that_is_not_in_m
         with pytest.raises(HTTPException) as exc:
             await open_it()
         assert exc.value.status_code == 500
+
+
+@pytest.mark.parametrize(
+    ("now", "status"), [(PAUSED, None), (GONE, 409), (PENDING, 409), (None, 404), ({**PAUSED, "orgId": "org-2"}, 404)],
+    ids=["still-paused", "being-removed", "access-check-pending", "gone", "of-another-organization"],
+)
+async def test_a_source_that_closes_while_a_file_read_loads_it_is_not_kept(
+    now: dict | None, status: int | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored: list[dict | None] = [PAUSED]
+    connector = SimpleNamespace(test_connection_and_access=AsyncMock(return_value=True), last_action_items=None)
+
+    async def init(_connector: object) -> bool:
+        stored[0] = now
+        return True
+
+    monkeypatch.setattr(router_mod.ConnectorFactory, "create_connector", AsyncMock(return_value=connector))
+    for name in ("resolve_config_service", "build_graph_data_store", "get_data_entities_processor_cls"):
+        monkeypatch.setattr(router_mod, name, MagicMock())
+    monkeypatch.setattr(router_mod, "init_connector", init)
+    dispose = AsyncMock()
+    monkeypatch.setattr(router_mod, "dispose_connector", dispose)
+    graph = MagicMock()
+    graph.get_document = AsyncMock(side_effect=lambda *_a, **_k: stored[0])
+    container = SimpleNamespace(connectors_map={}, connector_notification_service=MagicMock())
+
+    async def open_it() -> object:
+        return await router_mod._get_streaming_connector(
+            container, "conn-1", PAUSED, MagicMock(), graph, "u1", "org-1", is_admin=False, logger=MagicMock(),
+        )
+
+    monkeypatch.setattr(router_mod, "_tag_instance_name", MagicMock())
+    if status is None:
+        assert await open_it() is connector
+        assert container.connectors_map == {"conn-1": connector}
+        return
+    with pytest.raises(HTTPException) as exc:
+        await open_it()
+    assert exc.value.status_code == status
+    assert container.connectors_map == {}
+    dispose.assert_awaited_once_with(connector)

@@ -237,6 +237,8 @@ export const buildUserQueryMessage = (
 ): Omit<IMessage, 'citations'> => ({
   messageType: 'user_query',
   content: storedQuestion(query, command),
+  // The row keeps the typed words alone: that there were others is kept beside them.
+  ...(carriesThreadText(query) ? { carriedThread: true as const } : {}),
   contentFormat: 'MARKDOWN',
   ...(appliedFilters ? { appliedFilters } : {}),
   modelInfo:
@@ -680,6 +682,11 @@ export const getMessages = async (
     limit?: number;
     populateCitations?: boolean;
     sort?: 1 | -1;
+    /** How many rows there are to page through, if the caller counted them: the window is read from its nearer end. */
+    total?: number;
+    /** Only rows after this place (`seq`), or up to it. A row keeps its place while others write; a count moves. */
+    afterSeq?: number;
+    maxSeq?: number;
     /** A durable answer's label (P2.5a) is never read unless asked for by name: it names sources a reader may not see. */
     withLabels?: boolean;
     /** See `ConversationRepository.listMessages`. */
@@ -690,6 +697,19 @@ export const getMessages = async (
   },
   tx?: Tx | null,
 ): Promise<any[]> => {
+  // The store walks to a window's place, and a conversation opens with its newest page.
+  const { total, ...window } = options;
+  const { skip = 0, limit, sort } = window;
+  const newer =
+    total === undefined || limit === undefined ? -1 : total - skip - limit;
+  if (sort !== -1 && newer >= 0 && newer < skip) {
+    const rows = await getMessages(
+      sessionId,
+      { ...window, skip: newer, sort: -1 },
+      tx,
+    );
+    return rows.reverse();
+  }
   const rows = await getConversationRepository().listMessages(
     String(sessionId),
     {
@@ -698,6 +718,8 @@ export const getMessages = async (
       limit: options.limit,
       withCitations: options.populateCitations,
       order: options.sort === -1 ? 'desc' : 'asc',
+      afterSeq: options.afterSeq,
+      maxSeq: options.maxSeq,
       withLabels: options.withLabels,
       withSenders: options.withSenders,
       neverHandedOver: options.neverHandedOver,
@@ -978,7 +1000,7 @@ export const withViewerSources = async <C extends { messages?: unknown }>(
 
 /**
  * A conversation on its way to `viewer` in a turn's frame or a JSON answer, as a fetch shows it: each answer judged
- * for them (`redactConversationFor`), then the sources other people's messages name.
+ * for them (`redactConversationFor`), then the sources other people's messages name, and the title as it is shown.
  */
 export const conversationForViewer = async <C extends { messages?: unknown }>(
   appConfig: AppConfig,
@@ -1018,12 +1040,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
       ? (conversation.messages as object[])
       : undefined,
   );
-  return Array.isArray(sourced.messages)
-    ? {
-        ...sourced,
-        messages: viewWriters(sourced.messages as object[], viewer.userId),
-      }
-    : sourced;
+  return {
+    ...sourced,
+    ...('title' in sourced && {
+      title: conversationExtensions().views.displayTitle(
+        sourced.title as string | undefined,
+        conversation,
+        viewer.userId,
+      ),
+    }),
+    ...(Array.isArray(sourced.messages) && {
+      messages: viewWriters(sourced.messages as object[], viewer.userId),
+    }),
+  };
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */
@@ -2003,6 +2032,23 @@ export const viewerAccess = (
   };
 };
 
+/** `view`, a session's fields for `userId`, with the title that person is shown for `conversation`. */
+export const withDisplayTitle = <T extends object>(
+  view: T,
+  conversation: object,
+  userId: string,
+): T =>
+  'title' in view
+    ? {
+        ...view,
+        title: conversationExtensions().views.displayTitle(
+          view.title as string | undefined,
+          conversation,
+          userId,
+        ),
+      }
+    : view;
+
 /** With `access` the role comes from the guard's policy, so a write recipient or team member is not reported as `read`. */
 export const addComputedFields = <
   T extends {
@@ -2024,14 +2070,7 @@ export const addComputedFields = <
     userId,
   );
   return {
-    ...cleaned,
-    ...('title' in cleaned && {
-      title: conversationExtensions().views.displayTitle(
-        cleaned.title as string | undefined,
-        conversation,
-        userId,
-      ),
-    }),
+    ...withDisplayTitle(cleaned, conversation, userId),
     ...viewerAccess(conversation, userId),
     ...(access && { accessLevel: access.accessLevel, access }),
   };

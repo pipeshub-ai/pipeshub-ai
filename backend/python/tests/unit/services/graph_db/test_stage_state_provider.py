@@ -351,6 +351,7 @@ def _connector_delete_ready(provider: ArangoHTTPProvider | Neo4jProvider, *, sta
         "role_keys": [], "group_keys": [], "all_node_ids": [],
     })
     provider._get_all_edge_collections = AsyncMock(return_value=["permission"])
+    provider._node_edge_collections = AsyncMock(return_value=[])
     provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
     provider._delete_edges_by_connector_id = AsyncMock(return_value=(0, []))
     provider._delete_isoftype_targets_from_collected = AsyncMock(return_value=(0, []))
@@ -362,6 +363,9 @@ def _connector_delete_ready(provider: ArangoHTTPProvider | Neo4jProvider, *, sta
     provider.begin_transaction = AsyncMock(return_value="txn1")
     provider.commit_transaction = AsyncMock()
     provider.rollback_transaction = AsyncMock()
+    provider._empty_connector = AsyncMock()
+    provider._noted_ids = AsyncMock(return_value=[])
+    provider._drop_notes = AsyncMock()
     if isinstance(provider, Neo4jProvider):
         # Auto-committed batches stash the ids the cleanup needs and drop the stash with the app.
         provider._stash_connector_delete_handles = AsyncMock(side_effect=lambda _c, groups, vrids: (list(groups), vrids))
@@ -402,31 +406,54 @@ class TestAConnectorDeleteTakesItsStageStates:
 
 
 class TestAConnectorsStageStatesGoInBoundedBatches:
-    @pytest.mark.asyncio
-    async def test_arango_repeats_a_counted_batch_until_one_comes_back_short(self) -> None:
-        provider = _arango()
-        provider.http_client.execute_aql = AsyncMock(side_effect=[[5000], [5000], [7]])
+    """What becomes of the states of shared content is checked on the stores (``test_shared_stage_states_real_backends``)."""
 
-        assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (10007, True)
+    @pytest.mark.asyncio
+    async def test_arango_repeats_a_batch_until_one_comes_back_short_counting_the_shared_ones_as_used(self) -> None:
+        provider = _arango()
+        shared = [{"key": "v1:r:embed", "heir": "c2"}]
+        provider.http_client.execute_aql = AsyncMock(side_effect=[
+            [{"removed": 5000, "shared": []}], [{"removed": 4999, "shared": shared}], [], [{"removed": 7, "shared": []}],
+        ])
+
+        assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (10006, True)
 
         calls = provider.http_client.execute_aql.await_args_list
-        assert len(calls) == 3
-        assert all(c.kwargs["txn_id"] == "txn1" for c in calls)
-        assert calls[0].kwargs["bind_vars"] == {"@collection": "stageStates", "connector_id": "c1", "batch": 5000}
-        query = " ".join(calls[0].kwargs["query"].split())
-        assert "LIMIT @batch REMOVE doc IN @@collection COLLECT WITH COUNT INTO removed RETURN removed" in query
+        assert len(calls) == 4 and all(c.kwargs["txn_id"] == "txn1" for c in calls)
+        assert calls[0].kwargs["bind_vars"] == {
+            "@collection": "stageStates", "@records": "records", "connector_id": "c1", "batch": 5000,
+        }
+        assert calls[2].kwargs["bind_vars"] == {"@collection": "stageStates", "shared": shared}
 
     @pytest.mark.asyncio
-    async def test_neo4j_repeats_a_counted_batch_until_one_comes_back_short(self) -> None:
+    async def test_arango_goes_on_without_the_index_name_when_the_index_is_gone(self) -> None:
+        provider = _arango()
+        provider.http_client.get_indexes = AsyncMock(
+            return_value=[{"type": "persistent", "fields": ["virtualRecordId", "orgId"], "name": "by_content"}]
+        )
+        refused = ArangoQueryError("Query failed", 500, f'{{"error":true,"errorNum":{provider._FORCED_HINT_REFUSED},"code":500}}')
+        provider.http_client.execute_aql = AsyncMock(side_effect=[refused, [{"removed": 7, "shared": []}]])
+
+        assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (7, True)
+
+        named, plain = (c.kwargs["query"] for c in provider.http_client.execute_aql.await_args_list)
+        assert 'indexHint: "by_content"' in named and "indexHint" not in plain
+
+    @pytest.mark.asyncio
+    async def test_neo4j_repeats_a_batch_until_one_comes_back_short_counting_the_shared_ones_as_used(self) -> None:
         provider = _neo4j()
-        provider.client.execute_query = AsyncMock(side_effect=[[{"deleted": 5000}], [{"deleted": 0}]])
+        full = [{"ref": f"n{i}", "heir": None} for i in range(4999)] + [{"ref": "s", "heir": "c2"}]
+        provider.client.execute_query = AsyncMock(side_effect=[full, [], [], [{"ref": "last", "heir": None}], []])
 
         assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (5000, True)
 
-        calls = provider.client.execute_query.await_args_list
-        assert len(calls) == 2 and all(c.kwargs["txn_id"] == "txn1" for c in calls)
-        assert calls[0].kwargs["parameters"] == {"connector_id": "c1", "batch": 5000}
-        assert "WITH n LIMIT $batch DETACH DELETE n" in " ".join(calls[0].args[0].split())
+        read, hand_over, delete, *_ = calls = provider.client.execute_query.await_args_list
+        assert len(calls) == 5 and all(c.kwargs["txn_id"] == "txn1" for c in calls)
+        assert read.kwargs["parameters"] == {"connector_id": "c1", "batch": 5000}
+        # By estimates alone the planner may read every record of the org, once per state.
+        assert "USING INDEX SEEK r:Record(virtualRecordId)" in read.args[0]
+        assert hand_over.kwargs["parameters"] == {"shared": [{"ref": "s", "heir": "c2"}]}
+        assert delete.kwargs["parameters"]["refs"] == [f"n{i}" for i in range(4999)]
 
     @pytest.mark.parametrize("provider", _providers(), ids=["arango", "neo4j"])
     @pytest.mark.asyncio

@@ -120,11 +120,11 @@ class Answers:
             tries = CHAT_TRIES if how == "chat" else 1  # a model sometimes leaves the answer out
             for _ in range(tries):
                 seen = self._look(look, name, entry)
+                self._leaks_nothing(name, how, seen)  # every try: one that is asked again is not forgotten
                 if seen.reply.status == 200 and self._shows(how, seen, entry):
                     break
             else:
                 raise AssertionError(f"{name} should find {entry.title} by {how}: {seen.reply.status} {seen.reply.text[:600]}")
-            self._leaks_nothing(name, how, seen)
 
     def finds_nothing(self, name: str, entry: Entry, ways: dict[str, Way] | None = None) -> None:
         """Nor any hint that there is something: a direct link answers exactly as one that never existed."""
@@ -139,6 +139,9 @@ class Answers:
                                          f"{seen.reply.text[:400]}; for a link that never existed: {never.reply.status} {never.reply.text[:400]}")
             else:
                 seen = self._look(look, name, entry)
+                # "Nothing found" is an answer. Any other refusal means that nothing was looked for, so it shows nothing
+                if seen.reply.status not in (200, 404) and "HTTP 404" not in seen.reply.text:
+                    raise AssertionError(f"{name} could not ask by {how}: {seen.reply.status} {seen.reply.text[:600]}")
             self._leaks_nothing(name, how, seen, entry)
 
     def _look(self, look: Way, name: str, entry: Entry) -> Seen:
@@ -161,11 +164,12 @@ class Answers:
         marks = (entry.word, entry.id, entry.code, entry.second_code, self._record(entry))
         return any(mark and mark not in seen.asked and mark.lower() in text for mark in marks)
 
-    def _leaks_nothing(self, name: str, how: str, seen: Seen, *also: Entry) -> None:
+    def _leaks_nothing(self, name: str, how: str, seen: Seen, *also: Folder | Entry) -> None:
         """No word of anything this person may not read, wherever in the answer it stands."""
         text = seen.reply.text.lower()
         for thing in {t.id: t for t in (*also, *self.crm.entries.values(), *self.crm.folders.values())}.values():
-            if name in self.crm.readers(thing.id):
+            # What was asked for by name counts also when the source lists this person: an account that came back waits
+            if name in self.crm.readers(thing.id) and not any(thing.id == asked.id for asked in also):
                 continue
             marks = [thing.word, thing.id] if isinstance(thing, Folder) else [
                 thing.word, thing.id, thing.code, thing.second_code, self._record(thing)]
@@ -173,16 +177,16 @@ class Answers:
                 if mark and mark not in seen.asked and mark.lower() in text:
                     raise AssertionError(f"LEAK: {name} may not read {thing.title}, and {how} showed '{mark}': {seen.reply.text[:1500]}")
 
-    def no_hidden_names(self, name: str) -> None:
-        """Walking through folders, and asking for them by name, names no folder or entry this person may not read."""
+    def no_hidden_names(self, name: str, *also: Folder | Entry) -> None:
+        """Walking through folders, and asking for them by name, names no folder or entry this person may not read.
+        `also` is what this person may not read although the source lists them."""
         person = self.people[name]
         walked = person.browse()
         if walked.status != 200:  # a refusal names nothing, so it shows nothing about what a person may walk through
             raise AssertionError(f"{name} could not browse: {walked.status} {walked.text[:600]}")
-        self._leaks_nothing(name, "browse", Seen(walked, ()))
-        for folder in self.crm.folders.values():
-            if name not in self.crm.readers(folder.id):
-                self._leaks_nothing(name, "search by name", Seen(person.names(folder.title), ()))
+        self._leaks_nothing(name, "browse", Seen(walked, ()), *also)
+        for thing in (*also, *(f for f in self.crm.folders.values() if name not in self.crm.readers(f.id))):
+            self._leaks_nothing(name, "search by name", Seen(person.names(thing.title), ()), *also)
 
     # Waiting for what must appear
 
@@ -222,6 +226,8 @@ class Answers:
                 if chat:
                     replies["chat"] = Reply(200, self.people[name].ask(f"What do you know about {word}?").raw)
                 for where, reply in replies.items():
+                    if reply.status != 200:
+                        raise AssertionError(f"{name} could not {where} {entry.title}: {reply.status} {reply.text[:600]}")
                     shown = [w for w in others if w in reply.text.lower()]
                     if shown:
                         raise AssertionError(f"{where} still shows the old text {shown} of {entry.title} to {name}: {reply.text[:800]}")

@@ -81,8 +81,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 2,  # cleared when indexing is switched off for a record
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
-    ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {e}'"): 1,
-    ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'storage delete failed: {e}'"): 1,
+    ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {_text_of(e)}'"): 1,
+    ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'storage delete failed: {_text_of(e)}'"): 1,
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'{result.failed} shared virtual record(s) were not handed over'"): 1,
     ('connectors/core/base/token_service/token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/token_refresh_service.py', 'attribute', "'superseded'"): 1,
@@ -458,6 +458,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/principal_lifecycle/org_purge.py', 'dict', "'projector'"): 1,  # the org erase's busy answer while the record-index projector quiesces; never a record's
     ('services/principal_lifecycle/org_purge.py', 'dict', "'residual'"): 1,
     ('services/principal_lifecycle/org_purge.py', 'dict', "'sourceFiles'"): 1,  # the org erase's busy answer while uploaded files are deleted; never a record's
+    ('services/principal_lifecycle/org_purge.py', 'dict', "'storage'"): 1,  # the org erase's busy answer while storage still deletes a knowledge base's files; never a record's
     ('services/resource_governor/explain.py', 'dict', 'reason.value'): 1,
     ('services/resource_governor/controller.py', 'dict', "reasons.get(pool, 'static' if tick is None or not tick.active else 'start')"): 1,  # the capacity stats' reason for a pool's limit; never a record's
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools

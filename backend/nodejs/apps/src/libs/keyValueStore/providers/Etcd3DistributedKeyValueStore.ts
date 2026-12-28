@@ -3,6 +3,7 @@ import { DistributedKeyValueStore, WriteGuard } from '../keyValueStore';
 import { ConfigurationManagerStoreConfig } from '../../../modules/configuration_manager/config/config';
 import { KeyAlreadyExistsError, KeyNotFoundError } from '../../errors/etcd.errors';
 import { Logger } from '../../services/logger.service';
+import { classifyError } from '../../utils/error-class';
 import { etcdCredentials } from '../etcd-tls';
 import { Etcd3AuthAdmin, EtcdAuthAdmin, etcdClientUser } from '../etcd-auth';
 
@@ -90,6 +91,34 @@ export class Etcd3DistributedKeyValueStore<T> implements DistributedKeyValueStor
       callback(this.deserializer(Buffer.from(res.value))),
     );
     watcher.on('delete', () => callback(null));
+    watcher.on('error', (ended: unknown) => {
+      void this.watchAgain(key, callback, ended);
+    });
+  }
+
+  /**
+   * etcd ends a watch for good when it comes back from a disconnect and the history it would go on from is compacted
+   * by then. Watched again from now on, and the value is passed on as it stands: it may have changed in between.
+   */
+  private async watchAgain(
+    key: string,
+    callback: (value: T | null) => void,
+    ended: unknown,
+  ): Promise<void> {
+    const logger = Logger.getInstance();
+    logger.warn('kv.etcd.watch_ended', { error_class: classifyError(ended) });
+    try {
+      const meanwhile = { changed: false };
+      await this.watchKey(key, (value) => {
+        meanwhile.changed = true;
+        callback(value);
+      });
+      const now = await this.getKey(key);
+      // A change the new watch reported meanwhile is newer than what was read, or the same.
+      if (!meanwhile.changed) callback(now);
+    } catch (error) {
+      logger.error('kv.etcd.watch_lost', { error_class: classifyError(error) });
+    }
   }
 
   async listKeysInDirectory(directory: string): Promise<string[]> {

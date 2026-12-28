@@ -3500,6 +3500,14 @@ class TestExecuteLocalFsRecordDeletion:
 # ===================================================================
 
 class TestDeleteConnectorInstance:
+    @pytest.fixture(autouse=True)
+    def emptied_before(self, connected_provider) -> None:
+        """The steps before the closing transaction have their own tests (test_connector_delete_steps.py)."""
+        connected_provider._empty_connector = AsyncMock()
+        connected_provider._noted_ids = AsyncMock(return_value=[])
+        connected_provider._drop_notes = AsyncMock()
+        connected_provider._node_edge_collections = AsyncMock(return_value=[])
+
     async def test_connector_not_found(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value=None)
         result = await connected_provider.delete_connector_instance("c1", "org1")

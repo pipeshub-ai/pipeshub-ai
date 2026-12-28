@@ -188,10 +188,15 @@ class PreRunStep(Protocol):
 
 @runtime_checkable
 class NoteAwarePreRunStep(PreRunStep, Protocol):
-    """A pre-run step that leaves out what the conversation's earlier resolved notes already gave (memory v2 B1)."""
+    """A pre-run step that leaves out what the conversation's earlier resolved notes already gave, and what the history
+    its first request starts from already holds (memory v2 B1)."""
 
-    async def run_after_notes(self, input_text: str, noted_refs: Sequence[str]) -> JsonValue:
-        """``noted_refs``: every reference of the session's journaled notes, in journal order."""
+    async def run_after_notes(
+        self, input_text: str, noted_refs: Sequence[str], held: Sequence[Message] | None = None
+    ) -> JsonValue:
+        """``noted_refs``: every reference of the session's journaled notes, in journal order. ``held``: the history
+        the run's first request starts from, its notes unresolved (the run's own input may not be in it yet); None
+        when it could not be rendered."""
         ...
 
 

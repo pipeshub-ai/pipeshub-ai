@@ -15,6 +15,11 @@ from app.connectors.sources.linear.label_groups import (
     group_definitions,
 )
 from app.connectors.sources.linear.label_groups import SOURCE as LINEAR_SOURCE
+from app.connectors.sources.notion.property_attributes import (
+    SOURCE as NOTION_SOURCE,
+)
+from app.connectors.sources.zendesk.custom_fields import SOURCE as ZENDESK_SOURCE
+from tests.unit.connectors.attributes import notion_world, zendesk_world
 from tests.unit.connectors.attributes.conformance import ConformanceCase, World
 from tests.unit.connectors.attributes.fakes import fake_case
 from tests.unit.connectors.sources.atlassian.jira.test_custom_attributes_golden import (
@@ -125,9 +130,23 @@ LINEAR = ConformanceCase(
     connector_id="linear-workspace-1", connector_name="LINEAR",
 )
 
+NOTION = ConformanceCase(
+    name="notion", source=NOTION_SOURCE, definitions=notion_world.DEFINITIONS, records=notion_world.ROWS,
+    attribute_ids=notion_world.ATTRIBUTE_IDS, renamed=notion_world.renamed, twin=notion_world.twin,
+    hidden=notion_world.HIDDEN, connector_id="notion-workspace-1", connector_name="NOTION",
+)
+
+ZENDESK = ConformanceCase(
+    name="zendesk", source=ZENDESK_SOURCE, definitions=zendesk_world.TICKET_FIELDS, records=zendesk_world.TICKETS,
+    attribute_ids=zendesk_world.ATTRIBUTE_IDS, renamed=zendesk_world.renamed, twin=zendesk_world.twin,
+    hidden=zendesk_world.HIDDEN, connector_id="zendesk-account-1", connector_name="ZENDESK",
+)
+
 #: Every adapter in ``app/`` by its class name, plus the test fake that shows the suite passes on two audiences.
 CASES: dict[str, ConformanceCase] = {
     "JiraAttributeSource": JIRA,
     "LinearAttributeSource": LINEAR,
+    "NotionAttributeSource": NOTION,
+    "ZendeskAttributeSource": ZENDESK,
     "FakeTicketsSource": fake_case(),
 }

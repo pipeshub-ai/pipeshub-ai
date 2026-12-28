@@ -71,6 +71,7 @@ def test_nothing_until_an_admin_confirms_and_the_source_sends_again(world: World
     answers.compare(later, people=("dana", "omar", "bob"))
     for note in (*before, later):
         answers.finds_nothing(mia, note, EVERY_WAY)
+    answers.no_hidden_names(mia, acme, *before, later)
 
     waiting = org.admin.call("GET", admin_path)
     listed = {w["email"]: w for w in waiting.json().get("heldEmails", ())}
@@ -88,6 +89,7 @@ def test_nothing_until_an_admin_confirms_and_the_source_sends_again(world: World
     assert org.change("POST", f"{admin_path}/confirm", email)["result"] == "applied"
     for note in (*before, later):  # the confirmation itself hands nothing over
         answers.finds_nothing(mia, note, EVERY_WAY)
+    answers.no_hidden_names(mia, acme, *before, later)
     end, client = time.monotonic() + 120, world.source.client
     while not client.about().get("resendNeeded"):
         assert time.monotonic() < end, "the source was not asked to send anything again"

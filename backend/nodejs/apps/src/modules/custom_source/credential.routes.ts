@@ -41,15 +41,13 @@ const SLUG_MAX = 48;
 const RETRY_AFTER_SECONDS = '5';
 
 interface Account {
-  _id: unknown;
-  orgId: unknown;
-  kind?: string;
-  isDeleted?: boolean;
+  id: string;
+  fullName: string;
 }
 
 interface Client {
   orgId: unknown;
-  tokenIdentityUserId?: unknown;
+  name?: string;
   createdAt?: Date | string;
 }
 
@@ -60,9 +58,9 @@ export interface CredentialDeps {
   authenticateService: RequestHandler;
   removeAccount: (orgId: string, accountId: string) => Promise<void>;
   connectorUrl: () => string;
-  accountEmail: (slug: string, orgId: string) => string;
-  findAccount: (email: string) => Promise<Account | null>;
-  /** The id of the account made, or brought back. */
+  /** The org's live service account of this name. */
+  findAccount: (orgId: string, slug: string) => Promise<Account | null>;
+  /** The id of the account made. */
   createAccount: (
     orgId: string,
     input: { slug: string; fullName: string },
@@ -93,6 +91,12 @@ const slugOf = (connectorId: string): string =>
   `push-${connectorId.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
     .slice(0, SLUG_MAX)
     .replace(/-+$/, '');
+
+/** What marks the account and the clients of a source as made here. */
+const accountName = (connectorId: string): string =>
+  `Push to source ${connectorId}`;
+const clientName = (connectorId: string): string =>
+  `Push credential of ${connectorId}`;
 
 interface Refusal {
   detail?: { reasonCode?: string; message?: string } | string;
@@ -138,51 +142,70 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
   const bound = async (req: Request): Promise<string[]> =>
     (await source<{ clientIds: string[] }>(req, HttpMethod.GET)).clientIds;
 
+  /** The source's own account. One of the same name that was not made for it is not. */
   const accountOf = async (
     connectorId: string,
     orgId: string,
   ): Promise<Account | null> => {
-    const account = await deps.findAccount(
-      deps.accountEmail(slugOf(connectorId), orgId),
-    );
-    return account?.kind === 'service' && String(account.orgId) === orgId
-      ? account
-      : null;
+    const account = await deps.findAccount(orgId, slugOf(connectorId));
+    return account?.fullName === accountName(connectorId) ? account : null;
   };
 
-  /** Makes the account if there is none; `createAccount` refuses a name held by anything else. */
+  /** Makes the account if there is none; a name held by anything else is refused. */
   const ensureAccount = async (
     connectorId: string,
     orgId: string,
   ): Promise<string> => {
-    const live = await accountOf(connectorId, orgId);
-    if (live && live.isDeleted !== true) return String(live._id);
     const slug = slugOf(connectorId);
-    const taken = await deps.findAccount(deps.accountEmail(slug, orgId));
-    if (taken && !live) {
+    const held = await deps.findAccount(orgId, slug);
+    if (!held) {
+      return deps.createAccount(orgId, {
+        slug,
+        fullName: accountName(connectorId),
+      });
+    }
+    if (held.fullName !== accountName(connectorId)) {
       throw new ConflictError(`The name ${slug} is already in use.`);
     }
-    return deps.createAccount(orgId, {
-      slug,
-      fullName: `Push to source ${connectorId}`,
-    });
+    return held.id;
   };
 
-  /** Clients of this source's account that the source does not accept: what a killed process leaves. */
+  const isOfSource = (
+    client: Client | null,
+    orgId: string,
+    connectorId: string,
+  ): client is Client =>
+    client !== null &&
+    String(client.orgId) === orgId &&
+    client.name === clientName(connectorId);
+
+  /** Every client made for the source, whichever account it acts as, a removed one included. */
+  const clientsOf = async (
+    orgId: string,
+    connectorId: string,
+  ): Promise<Array<[string, Client]>> => {
+    const found: Array<[string, Client]> = [];
+    for (const clientId of await deps.listClientIds(orgId)) {
+      const client = await deps.findClient(clientId);
+      if (isOfSource(client, orgId, connectorId)) {
+        found.push([clientId, client]);
+      }
+    }
+    return found;
+  };
+
+  /** Clients of the source that it does not accept: what a killed process leaves. */
   const revokeUnbound = async (
     orgId: string,
-    accountId: string,
+    connectorId: string,
     accepted: string[],
     revokedBy: string,
   ): Promise<void> => {
-    for (const clientId of await deps.listClientIds(orgId)) {
+    for (const [clientId, client] of await clientsOf(orgId, connectorId)) {
       if (accepted.includes(clientId)) continue;
-      const client = await deps.findClient(clientId);
       if (
-        client !== null &&
-        String(client.tokenIdentityUserId) === accountId &&
         Date.now() - new Date(client.createdAt ?? 0).getTime() >
-          UNBOUND_GRACE_MS
+        UNBOUND_GRACE_MS
       ) {
         await deps.revokeClient({ orgId, clientId, revokedBy });
       }
@@ -195,13 +218,8 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
     connectorId: string,
     revokedBy: string | null,
   ): Promise<void> => {
-    const account = await accountOf(connectorId, orgId);
-    if (!account) return;
-    for (const clientId of await deps.listClientIds(orgId)) {
-      const client = await deps.findClient(clientId);
-      if (String(client?.tokenIdentityUserId) === String(account._id)) {
-        await deps.revokeClient({ orgId, clientId, revokedBy });
-      }
+    for (const [clientId] of await clientsOf(orgId, connectorId)) {
+      await deps.revokeClient({ orgId, clientId, revokedBy });
     }
   };
 
@@ -288,9 +306,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
       (async (): Promise<void> => {
         await revokeAll(orgId, connectorId, null);
         const account = await accountOf(connectorId, orgId);
-        if (account && account.isDeleted !== true) {
-          await deps.removeAccount(orgId, String(account._id));
-        }
+        if (account) await deps.removeAccount(orgId, account.id);
         res.status(204).end();
       })().catch(next);
     },
@@ -320,12 +336,12 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
         // First, so nothing is made for a caller or a source it would not be bound to.
         const accepted = await bound(req);
         const accountId = await ensureAccount(connectorId, orgId);
-        await revokeUnbound(orgId, accountId, accepted, userId);
+        await revokeUnbound(orgId, connectorId, accepted, userId);
         const made = await deps.createClient({
           orgId,
           createdBy: userId,
           serviceAccountId: accountId,
-          name: `Push credential of ${connectorId}`,
+          name: clientName(connectorId),
         });
         let replaced: string[];
         try {
@@ -359,14 +375,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
     ...route(async (req, res, { orgId, userId, connectorId }) => {
       const clientId = String(req.params.clientId);
       await source(req, HttpMethod.DELETE, clientId);
-      const account = await accountOf(connectorId, orgId);
-      const client = await deps.findClient(clientId);
-      if (
-        account &&
-        client &&
-        String(client.orgId) === orgId &&
-        String(client.tokenIdentityUserId) === String(account._id)
-      ) {
+      if (isOfSource(await deps.findClient(clientId), orgId, connectorId)) {
         await deps.revokeClient({ orgId, clientId, revokedBy: userId });
       }
       res.status(204).end();

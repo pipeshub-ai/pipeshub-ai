@@ -530,6 +530,26 @@ describe('Storage adapters against a real storage server', function () {
       expect((await fetch(signed.url)).status).to.equal(404)
     })
 
+    it('removes a folder of more files than the store lists at once', async function () {
+      this.timeout(120_000)
+      const folder = revisionRoot('3333333333333333')
+      const paths = Array.from({ length: 1050 }, (_, i) => `${folder}/part-${i}.json`)
+      const kept = `${folder}-kept/part-0.json`
+      const put = (documentPath: string) =>
+        target.adapter.uploadDocumentToStorageService({
+          buffer: Buffer.from('{}'), mimeType: 'application/json', documentPath, isVersioned: false,
+        })
+      for (let i = 0; i < paths.length; i += 50) await Promise.all(paths.slice(i, i + 50).map(put))
+      await put(kept)
+      expect((await target.adapter.listObjects!(`${folder}/`, { limit: 5 })).objects).to.have.length(5)
+
+      await target.adapter.deleteTree!(folder)
+
+      expect((await target.adapter.listObjects!(`${folder}/`, { limit: 5 })).objects).to.deep.equal([])
+      expect(await target.adapter.objectExistsAtPath!(kept)).to.equal(true)
+      await target.adapter.deleteTree!(folder) // a repeat is not an error
+    })
+
     it('refuses a signed PUT URL once it has expired', async () => {
       const signed = await target.adapter.signObjectUrl!(`${revisionRoot('3333333333333333')}/record.json`, {
         method: 'PUT',

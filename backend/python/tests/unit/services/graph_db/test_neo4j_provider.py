@@ -100,8 +100,8 @@ class TestDeleteBlocksForRecords:
         query = neo4j_provider.client.execute_query.call_args.args[0]
         # DETACH so the cross-file CALLS/IMPORTS edges other files point in with
         # go too -- those name a block, never its record.
-        assert "DETACH DELETE block" in query
-        assert "block.recordId IN $record_ids" in query
+        assert "DETACH DELETE n" in query
+        assert "n.recordId IN $record_ids" in query
         assert "LIMIT $limit" in query
         assert neo4j_provider.client.execute_query.call_args.kwargs["parameters"] == {
             "record_ids": ["r1"],
@@ -118,11 +118,11 @@ class TestDeleteBlocksForRecords:
             ]
         )
 
-        removed = await neo4j_provider.delete_blocks_by_connector_id("c1")
+        removed = await neo4j_provider.delete_blocks_by_connector_id("c1", transaction="txn1")
 
         assert removed == BLOCK_DELETE_BATCH_SIZE * 2 + 12
         assert neo4j_provider.client.execute_query.await_count == 3
-        assert "block.connectorId = $connector_id" in (
+        assert "n.connectorId = $connector_id" in (
             neo4j_provider.client.execute_query.call_args_list[0].args[0]
         )
 

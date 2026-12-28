@@ -100,6 +100,7 @@ UNTOUCHED = {
     "retag_push_record": "a record's external revision",
     "set_connector_declaration": "an App's connector declaration",
     "set_directory_link": "AUTHENTICATED_AS edges",
+    "_delete_stage_states_by_connector_id": "StageState nodes",
     "stage_state_compare_and_set": "StageState nodes",
     "stage_state_create": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",

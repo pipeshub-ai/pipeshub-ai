@@ -37,6 +37,7 @@ EXPECTED: dict[tuple[str, str], tuple[str, int]] = {
     ("indexing_main.py", "_expire"): ("R", 1),                                            # compares the stored reason
     ("modules/indexing/connector_off_events.py", "connector_off_updates"): ("W", 1),
     ("modules/indexing/connector_off_events.py", "auto_indexing_turned_off"): ("R", 1),   # a record parked while off is still indexed
+    ("modules/indexing/connector_off_events.py", "_parked_while_off"): ("R", 1),          # a delete that is put back queues it again
     ("services/messaging/kafka/handlers/entity.py", "<module>"): ("R", 1),                # _PARKED_WHILE_OFF: the re-queue filter and its expected value
     ("services/messaging/kafka/handlers/entity.py", "_handle_app_disabled"): ("W", 1),    # reset_indexing_status_for_connector statement
     ("services/messaging/kafka/handlers/record.py", "process_event"): ("W", 2),           # __update_document_status, and the parse-now marker (not a record reason)

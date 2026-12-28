@@ -4725,6 +4725,14 @@ class TestDeleteSingleRecord:
 
 
 class TestDeleteConnectorInstance:
+    @pytest.fixture(autouse=True)
+    def emptied_before(self, connected_provider) -> None:
+        """The steps before the closing transaction have their own tests (test_connector_delete_steps.py)."""
+        connected_provider._empty_connector = AsyncMock()
+        connected_provider._noted_ids = AsyncMock(return_value=[])
+        connected_provider._drop_notes = AsyncMock()
+        connected_provider._node_edge_collections = AsyncMock(return_value=[])
+
     @pytest.mark.asyncio
     async def test_connector_not_found(self, connected_provider):
         with patch.object(
@@ -14061,6 +14069,14 @@ class TestDeleteConnectorInstanceFull:
     def nothing_left_after_a_delete(self, connected_provider) -> None:
         """Success is "none of the collected keys remain"; a test about a leftover says which."""
         connected_provider.get_existing_keys = AsyncMock(return_value=set())
+
+    @pytest.fixture(autouse=True)
+    def emptied_before(self, connected_provider) -> None:
+        """The steps before the closing transaction have their own tests (test_connector_delete_steps.py)."""
+        connected_provider._empty_connector = AsyncMock()
+        connected_provider._noted_ids = AsyncMock(return_value=[])
+        connected_provider._drop_notes = AsyncMock()
+        connected_provider._node_edge_collections = AsyncMock(return_value=[])
 
     @pytest.mark.asyncio
     async def test_connector_not_found(self, connected_provider):

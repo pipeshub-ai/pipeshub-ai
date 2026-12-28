@@ -20,7 +20,7 @@ READS = frozenset("""
     read_deletion_log get_records_changed_since get_connector_record_keys read_resolved_values
     count_version_time_pending get_version_time_pending_page page_records_for_version_time
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
-    kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
+    kh_exact_totals kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
     kh_refresh_plans
@@ -133,6 +133,7 @@ HARMLESS = frozenset("""
 
 STRUCTURAL = frozenset("""
     delete_orphan_nodes delete_org_data_page delete_nodes_if delete_edges_of_nodes delete_dangling_edges
+    delete_access_edges_of_missing_records
     backfill_hierarchy batch_create_edges batch_delete_edges batch_upsert_node_relations batch_upsert_record_groups
     batch_upsert_record_permissions batch_upsert_records create_edges_if_absent create_inherit_permissions_relation_record_group
     create_record_group_relation create_record_groups_relation create_record_relation delete_all_edges_for_node
