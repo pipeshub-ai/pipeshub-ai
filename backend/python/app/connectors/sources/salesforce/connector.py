@@ -100,6 +100,7 @@ from app.connectors.sources.salesforce.sync_notices import (
     SyncProblems,
     fields_left_out,
     fields_needed,
+    object_cut,
     object_unread,
     object_waits,
     stopped_sync_notice,
@@ -2640,24 +2641,42 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self._read_everything = False
             return False
         self._step = (what, self._problems.skipped_records)
+        self._soql_cut = False
         async with self._object_step(what):
             await body()
-            return not self._step_skipped_rows()
+            if self._soql_cut:
+                log_event(self.logger, "salesforce.query.cut", level=logging.WARNING,
+                          step="salesforce_object", sobject=what)
+                self._problems.note(object_cut(what))
+                self._read_everything = False
+            return self._step_left_unread() is None
         return False  # the step failed: _object_step reported it
 
     def _step_skipped_rows(self) -> bool:
         return self._problems.skipped_records != self._step[1]
 
+    def _step_left_unread(self) -> str | None:
+        """Why the running step did not read every row it was asked for in full, or None. Such a step keeps its
+        checkpoint (``_save_step_checkpoint``), settles no owed parents, and its object's keys are not read for
+        coverage: one query stopped short (``_soql_cut``: Salesforce said more rows follow but gave no URL to
+        them), a row could not be written, or rows were stored without the custom field values records now keep."""
+        if self._step_skipped_rows():
+            return "row_skipped"
+        if self._soql_cut:
+            return "query_cut"
+        if self._values_owed(self._step[0]):
+            return "values_unread"
+        return None
+
     async def _save_step_checkpoint(self, key: str, value: dict[str, Any]) -> None:
-        """A record step's checkpoint, kept where it is when the step skipped a row it read:
-        moving past that row would leave it unread until it changes again (and, for a task,
-        its files with it). The next sync reads the row again. So is one whose rows were stored without
-        their custom field values (``_values_owed``): the next sync reads them again with the values."""
-        if self._step_skipped_rows() or self._values_owed(self._step[0]):
+        """A record step's checkpoint, kept where it is while the step left something unread
+        (``_step_left_unread``): moving past it would leave those rows unread until they change again
+        (and, for a task, its files with them). The next sync reads them again."""
+        cause = self._step_left_unread()
+        if cause is not None:
             log_event(
                 self.logger, "salesforce.checkpoint.kept", level=logging.WARNING,
-                sobject=self._step[0], sync_point=key,
-                cause="row_skipped" if self._step_skipped_rows() else "values_unread",
+                sobject=self._step[0], sync_point=key, cause=cause,
             )
             return
         await self.records_sync_point.update_sync_point(key, value)
@@ -2849,6 +2868,15 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             complete=complete, log=self.logger,
         )
 
+    async def _finish_attribute_coverage(self, *, complete: bool, read: Iterable[str]) -> None:
+        """Coverage at the end of a run, also one that raised: a key keeps ``indexed`` only for an object whose step
+        ran to the end, and the others drop to ``building``. Never raises, so the run's own error is the one seen."""
+        try:
+            await self._record_attribute_coverage(complete=complete, read=read)
+        except Exception as e:
+            error_class.log_failure(self.logger, "salesforce.attributes.coverage_failed", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+
     def _values_owed(self, sobject: str) -> bool:
         """Whether ``sobject``'s rows are stored this run without the custom field values records now keep."""
         return (entities.SOURCE_ATTRIBUTES_WRITE and not self._attribute_fields_read
@@ -2933,6 +2961,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             # Every step's checkpoint is this moment less an overlap: a record saved while a
             # step reads carries an earlier stamp than the step's end (sync_window.py).
             run_started_ms = get_epoch_timestamp_in_ms()
+            # Set before the work so the cleanup below sees this run's state, never an earlier run's: once the
+            # attribute fields are loaded a record step may write, so coverage is published however the run ends.
+            coverage_due = False
+            coverage_complete = False
+            attribute_steps_ok: dict[str, bool] = {}
             try:
                 self.logger.info("Starting Salesforce full sync.")
 
@@ -2991,7 +3024,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     point.get("lastSyncTimestamp") for point in (deals_point, cases_point, tasks_point)
                 )
                 await self._load_attribute_fields(api_version)
-                attribute_steps_ok: dict[str, bool] = {}
+                coverage_due = True
                 # Deals, cases and tasks whose record group changed this run: their files move too.
                 self._moved_parents = set()
 
@@ -3293,9 +3326,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         TASKS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                tasks_ok = await self._run_step("Task", TASK_SOQL, _tasks)
-                attribute_steps_ok["Task"] = tasks_ok
-                if tasks_ok:
+                attribute_steps_ok["Task"] = await self._run_step("Task", TASK_SOQL, _tasks)
+                if attribute_steps_ok["Task"]:
                     await self._settle_owed("Task")
 
                 # Step 11: Sync Files
@@ -3357,12 +3389,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 await self._sync_permissions_edges(api_version=api_version)
 
                 # A date filter reads only part of the records, so such a run never completes a values chunk.
-                await self._record_attribute_coverage(complete=bool(
+                coverage_complete = bool(
                     reads_every_record and all(attribute_steps_ok.values()) and self._read_everything
                     and not self._failed_steps
                     and not any((opp_case_created_after_ms, opp_case_created_before_ms,
                                  opp_case_updated_after_ms, opp_case_updated_before_ms))
-                ), read={sobject for sobject, ok in attribute_steps_ok.items() if ok})
+                )
 
                 if self._failed_steps:
                     # Records it wrote have their access; the run still read only part of Salesforce.
@@ -3374,6 +3406,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             # The runner logs a failed run once (sync_run.end).
             finally:
                 self._full_run_parents = None
+                if coverage_due:
+                    await self._finish_attribute_coverage(
+                        complete=coverage_complete,
+                        read={sobject for sobject, ok in attribute_steps_ok.items() if ok},
+                    )
 
     async def get_updated_record_ids(
             self,

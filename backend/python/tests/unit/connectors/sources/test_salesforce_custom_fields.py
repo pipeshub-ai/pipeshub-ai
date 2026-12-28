@@ -534,8 +534,12 @@ class _Org:
         return _Fake(**kw)
 
 
-async def _full_sync(fake: Any, checkpoints: frozenset[str] = frozenset()) -> Any:  # noqa: ANN401
-    """A sync through the partial-sync harness; ``checkpoints``: the record steps that already have one."""
+async def _full_sync(fake: Any, checkpoints: frozenset[str] = frozenset(), *,  # noqa: ANN401
+                     points: dict[str, Any] | None = None, config: Any = None,  # noqa: ANN401
+                     prepare: Any = None) -> Any:  # noqa: ANN401
+    """A sync through the partial-sync harness; ``checkpoints``: the record steps that already have one; ``points``:
+    stored sync points by key; ``config``: the config store, to carry coverage over from an earlier run; ``prepare``:
+    called with the connector before the run."""
     from unittest.mock import AsyncMock, MagicMock
 
     from tests.unit.connectors.sources.test_salesforce_partial_sync import (
@@ -547,15 +551,19 @@ async def _full_sync(fake: Any, checkpoints: frozenset[str] = frozenset()) -> An
     )
 
     connector = _sync_connector(fake, [])
-    if checkpoints:
+    if checkpoints or points:
         async def _point(key: str) -> dict[str, Any]:
+            if points and key in points:
+                return points[key]
             return {"lastSyncTimestamp": NOW_MS - 3_600_000} if key in checkpoints else {}
 
         connector.records_sync_point.read_sync_point = AsyncMock(side_effect=_point)
         connector.data_entities_processor.full_sync_running = MagicMock(return_value=False)
     connector.connector_id = CONN
-    connector.config_service = InMemoryConfigService()
+    connector.config_service = config or InMemoryConfigService()
     connector.data_entities_processor.org_id = ORG
+    if prepare is not None:
+        prepare(connector)
     with contextlib.suppress(IncompleteSyncError):
         await _run(connector)
     return connector
@@ -658,3 +666,123 @@ async def test_a_failed_step_keeps_no_earlier_indexed_for_its_object_s_keys(valu
     states = await _indexed_then(frozenset(), frozenset({"Opportunity", "Task"}))
     assert {k for k, v in states.items() if v == BUILDING} == {k for k in states if k.split("/", 1)[-1].startswith("Case.")}
     assert any(k.split("/", 1)[-1].startswith("Opportunity.") and v == INDEXED for k, v in states.items())
+
+
+# ------------------------------------------------- a run that ends early, a task backfill without values, a cut read
+
+
+def _key_object(key: str) -> str:
+    return key.split("/", 1)[-1].split(".", 1)[0]
+
+
+async def _indexed_store() -> Any:  # noqa: ANN401
+    first = await _full_sync(_Org.make())
+    assert set((await CoverageStore(first.config_service).load(ORG, CONN)).values()) == {INDEXED}
+    return first.config_service
+
+
+async def test_a_run_that_stops_in_the_case_step_drops_the_case_and_task_keys_to_building(values_on) -> None:
+    config = await _indexed_store()
+    with pytest.raises(Exception) as raised:
+        await _full_sync(_Org.make(fail=("Case", 401, "INVALID_SESSION_ID")), config=config)
+    assert not isinstance(raised.value, IncompleteSyncError)
+    states = await CoverageStore(config).load(ORG, CONN)
+    assert {_key_object(k) for k, v in states.items() if v == BUILDING} == {"Case", "Task"}
+    assert {_key_object(k) for k, v in states.items() if v == INDEXED} == {"Opportunity"}
+
+
+async def test_a_run_without_values_that_stops_in_the_permission_step_demotes_every_key(values_on) -> None:
+    config = await _indexed_store()
+
+    async def _raise_permissions(*_a: Any, **_k: Any) -> None:  # noqa: ANN401
+        raise RuntimeError("permission step failed")
+
+    def _failing_permissions(connector: Any) -> None:  # noqa: ANN401
+        connector._sync_permissions_edges = _raise_permissions
+
+    with pytest.raises(RuntimeError, match="permission step failed"):
+        await _full_sync(_UndescribedOrg.make(), config=config, prepare=_failing_permissions)
+    states = await CoverageStore(config).load(ORG, CONN)
+    assert states and set(states.values()) == {BUILDING}
+
+
+async def test_a_coverage_failure_in_the_cleanup_keeps_the_run_s_own_error(values_on, monkeypatch) -> None:
+    from app.connectors.sources.salesforce.connector import SalesforceConnector
+
+    async def _broken(self: Any, **_k: Any) -> None:  # noqa: ANN401
+        raise ValueError("coverage store down")
+
+    monkeypatch.setattr(SalesforceConnector, "_record_attribute_coverage", _broken)
+    with pytest.raises(Exception) as raised:
+        await _full_sync(_Org.make(fail=("Case", 401, "INVALID_SESSION_ID")))
+    assert not isinstance(raised.value, ValueError)
+
+
+@pytest.mark.parametrize("cause", ["values_unread", "query_cut"])
+async def test_a_task_step_that_left_values_or_rows_unread_keeps_its_parents_owed(values_on, cause: str) -> None:
+    from app.connectors.sources.salesforce.connector import OWED_BACKFILL_SYNC_POINT_KEY
+
+    if cause == "values_unread":
+        fake = _UndescribedOrg.make()
+    else:
+        base = _Org.make()
+
+        class _CutTasks(type(base)):
+            def _answer(self, q: str) -> SalesforceResponse:
+                answer = super()._answer(q)
+                if " FROM Task" in q and answer.success:
+                    return SalesforceResponse(success=True, data={"records": [], "done": False, "totalSize": 400})
+                return answer
+
+        fake = _CutTasks()
+    from tests.unit.connectors.sources.test_salesforce_partial_sync import _reading
+
+    def _read_tasks(connector: Any) -> None:  # noqa: ANN401
+        connector._sync_tasks = _reading([], "tasks")
+
+    owed = {OWED_BACKFILL_SYNC_POINT_KEY: {"Task": ["006OLD"], "ContentVersion": []}}
+    connector = await _full_sync(fake, checkpoints=frozenset({"deals", "cases", "tasks"}), points=owed,
+                                 prepare=_read_tasks)
+    settled = [c.args[1] for c in connector.records_sync_point.update_sync_point.await_args_list
+               if c.args[0] == OWED_BACKFILL_SYNC_POINT_KEY]
+    assert not any(point.get("Task") == [] for point in settled)
+    assert "tasks" not in _saved_points(connector)
+
+
+async def test_a_task_step_that_read_its_values_settles_its_parents(values_on) -> None:
+    from app.connectors.sources.salesforce.connector import OWED_BACKFILL_SYNC_POINT_KEY
+
+    owed = {OWED_BACKFILL_SYNC_POINT_KEY: {"Task": ["006OLD"], "ContentVersion": []}}
+    connector = await _full_sync(_Org.make(), checkpoints=frozenset({"deals", "cases", "tasks"}), points=owed)
+    settled = [c.args[1] for c in connector.records_sync_point.update_sync_point.await_args_list
+               if c.args[0] == OWED_BACKFILL_SYNC_POINT_KEY]
+    assert any(point.get("Task") == [] for point in settled)
+
+
+class _CutCasesOrg:
+    @staticmethod
+    def make() -> Any:  # noqa: ANN401
+        base = _Org.make()
+
+        class _Fake(type(base)):
+            def _answer(self, q: str) -> SalesforceResponse:
+                answer = super()._answer(q)
+                if " FROM Case" in q and answer.success:
+                    return SalesforceResponse(success=True, data={"records": [], "done": False, "totalSize": 400})
+                return answer
+
+        return _Fake()
+
+
+async def test_a_full_sync_whose_case_query_was_cut_indexes_no_key(values_on) -> None:
+    connector = await _full_sync(_CutCasesOrg.make())
+    states = await CoverageStore(connector.config_service).load(ORG, CONN)
+    assert states and set(states.values()) == {BUILDING}
+    assert "cases" not in _saved_points(connector)
+
+
+async def test_a_cut_case_read_drops_only_the_case_keys_of_an_indexed_scope(values_on) -> None:
+    config = await _indexed_store()
+    await _full_sync(_CutCasesOrg.make(), checkpoints=frozenset({"deals", "cases", "tasks"}), config=config)
+    states = await CoverageStore(config).load(ORG, CONN)
+    assert {_key_object(k) for k, v in states.items() if v == BUILDING} == {"Case"}
