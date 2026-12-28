@@ -14,6 +14,7 @@ import pytest
 from app.config.constants.arangodb import ProgressStatus
 from app.connectors.sources.custom_source import writer
 from app.connectors.sources.custom_source.model import Content, DeleteTarget
+from tests.integration.graph_db.test_custom_source_lost_event import swept
 from tests.integration.graph_db.test_custom_source_no_content_reindex import (
     Indexing,
     set_up,
@@ -38,7 +39,7 @@ STEPS = ["at once", "content", "access", "titles", "events", "forget"]
 #: The steps a write has nothing to do at, so that nothing can go wrong there.
 NOTHING_TO_DO = {
     "move": {"content"},
-    "new text": {"access", "titles", "events", "forget"},
+    "new text": {"access", "titles", "forget"},
     "delete item": {"content", "access"},
     "delete container": {"content", "access", "events"},
 }
@@ -65,9 +66,12 @@ def _moved() -> Any:  # noqa: ANN401
     return dataclasses.replace(change, content=Content(title="Renamed", body=body("hello")))
 
 
-def _breaks(s: Source, monkeypatch: pytest.MonkeyPatch, step: str, error: type[BaseException]) -> list[str]:  # noqa: F811
-    """``step`` raises ``error`` once; the list says that it did."""
+def _breaks(
+    s: Source, monkeypatch: pytest.MonkeyPatch, step: str, error: type[BaseException],  # noqa: F811
+) -> tuple[list[str], list[dict]]:
+    """``step`` raises ``error`` once: the first list says that it did, the second what the broker did not take then."""
     hit: list[str] = []
+    refused: list[dict] = []
 
     def fail() -> None:
         if not hit:
@@ -95,7 +99,8 @@ def _breaks(s: Source, monkeypatch: pytest.MonkeyPatch, step: str, error: type[B
         topic = TITLES if step == "titles" else RECORDS
 
         def send(to: str, messages: list) -> list[bool]:
-            if to == topic:
+            if to == topic and not hit:
+                refused.extend(message["payload"] for _, message in messages)
                 fail()
             return [True] * len(messages)
 
@@ -103,11 +108,29 @@ def _breaks(s: Source, monkeypatch: pytest.MonkeyPatch, step: str, error: type[B
     provider = s.processor.data_store_provider.graph_provider
     conflict = provider.is_write_conflict
     monkeypatch.setattr(provider, "is_write_conflict", lambda e: isinstance(e, Held) or conflict(e))
-    return hit
+    return hit, refused
 
 
-def _told(sent: list[tuple[str, dict]]) -> set[tuple[str, str]]:
-    return {(event, p.get("virtualRecordId") if event == "syncVectorMembership" else p["recordId"]) for event, p in sent}
+def _told(sent: list[tuple[str, dict]], refused: list[dict] | None = None) -> set[tuple[str, str]]:
+    """What the broker took. It was handed the ``refused`` ones too."""
+    return {
+        (event, p.get("virtualRecordId") if event == "syncVectorMembership" else p["recordId"])
+        for event, p in sent if not any(p is one for one in refused or [])
+    }
+
+
+async def _only_the_sweep_sends_it(s: Source) -> None:  # noqa: F811
+    """New content is not owed on the entry's row: its record waits as not started, for the sweep for stranded records."""
+    key = s.id("item", "doc")
+
+    async def sends(minutes: int) -> list[str]:
+        return [topic for topic, _, _, record in await swept(s, minutes) if record == key]
+
+    assert (await s.record("doc"))["indexingStatus"] == ProgressStatus.NOT_STARTED.value
+    assert await sends(6) == [], "too soon: the event may still be on its way"
+    assert await sends(120) == [RECORDS]
+    await as_indexed(s, "doc", "vrid-doc")
+    assert await sends(24 * 60) == []
 
 
 @pytest.mark.parametrize("what", list(NOTHING_TO_DO))
@@ -132,7 +155,7 @@ async def test_what_a_write_owes_is_told_after_a_refusal_or_a_kill(
         due = {("delete", s.id("container", "old"))}
     with monkeypatch.context() as broken:
         broken.setattr(writer, "_BROKER_PAUSE", 0)
-        hit = _breaks(s, broken, step, error)
+        hit, refused = _breaks(s, broken, step, error)
         broke = step not in NOTHING_TO_DO[what]
         if error is Killed and broke:
             with pytest.raises(Killed):
@@ -143,21 +166,117 @@ async def test_what_a_write_owes_is_told_after_a_refusal_or_a_kill(
             assert outcome.content != "unchanged", "the write was made again and so told nobody"
         assert hit == ([step] if broke else [])
     s.processor.messaging_producer.send_messages.side_effect = lambda _topic, messages: [True] * len(messages)
-    told = _told(s.sent())
+    told = _told(s.sent(), refused)
 
     # The process that starts next knows only what is stored.
     after = writer.Writer(s.processor, s.content, s._drop, s.ask, turns=writer.Turns())
     await after.send_unsent(s.org, s.conn)
     told |= _told(s.sent())
 
-    if what == "new text" and step in ("at once", "content"):
-        # New content is not owed on the entry's row: the record waits as not started, which the stranded-record sweep sends.
+    if what == "new text" and step in ("at once", "content", "events"):
         assert not due & told
-        assert (await s.record("doc"))["indexingStatus"] == ProgressStatus.NOT_STARTED.value
+        await _only_the_sweep_sends_it(s)
     else:
         assert due <= told, f"never told: {due - told}"
     assert await after.send_unsent(s.org, s.conn) == 0, "and nothing is owed any more"
     assert s.sent() == []
+
+
+# A new text drops nothing, and owes no title and nothing on its row: it can only fail at its own event.
+@pytest.mark.parametrize(("what", "step"), [
+    *((what, step) for what in ("move", "delete item") for step in ("nowhere", "waiting", "titles", "events", "forget")),
+    ("new text", "nowhere"), ("new text", "events"),
+])
+async def test_what_a_write_owes_is_told_while_the_saved_lists_cannot_be_dropped(
+    s: Source, monkeypatch: pytest.MonkeyPatch, what: str, step: str,  # noqa: F811
+) -> None:
+    """The server with the saved lists does not answer. The broker does: a push that goes on tells everything itself, and
+    what one that dies after its commit did not tell is told by the next process. The drop goes on by itself."""
+    await _made(s)
+    ids = {name: s.id("item", name) for name in ("doc", "gone")}
+    if what == "move":
+        ask = lambda: s.writer.apply(s.ctx, [_moved()])  # noqa: E731
+        due = {("upsert", ids["doc"]), ("syncVectorMembership", "vrid-doc")}
+    elif what == "new text":
+        ask = lambda: s.writer.apply(s.ctx, [doc("doc", "ann", version=2, text="other")])  # noqa: E731
+        due = {("updateRecord", ids["doc"])}
+    else:
+        ask = lambda: s.writer.delete(s.ctx, [DeleteTarget("item", "gone", 2)])  # noqa: E731
+        due = {("delete", ids["gone"]), ("deleteRecord", ids["gone"])}
+    answers, begun, ended = asyncio.Event(), [], asyncio.Semaphore(0)
+
+    async def hangs(*_args: object) -> None:
+        begun.append(1)
+        await answers.wait()
+        ended.release()
+
+    refused: list[dict] = []
+    with monkeypatch.context() as broken:
+        broken.setattr(writer, "_CACHE_SECONDS", 0.2)
+        broken.setattr(writer, "_DROP_SECONDS", 0.2)
+        broken.setattr(writer, "_BROKER_PAUSE", 0)
+        broken.setattr(s.writer, "_drop", hangs)
+        broken.setattr(s.processor, "_access_changed", hangs)
+        if step == "waiting":
+            waited = writer._After.dropped
+
+            async def dies(after: Any, drop: Any) -> bool:  # noqa: ANN401
+                assert not await waited(after, drop)
+                raise Killed
+
+            broken.setattr(writer._After, "dropped", dies)
+        elif step != "nowhere":
+            _, refused = _breaks(s, broken, step, Killed)
+        if step == "nowhere":
+            [outcome] = await ask()
+            assert outcome.error is None, outcome
+        else:
+            with pytest.raises(Killed):
+                await ask()
+    s.processor.messaging_producer.send_messages.side_effect = lambda _topic, messages: [True] * len(messages)
+    told = _told(s.sent(), refused)
+    assert bool(begun) == (what != "new text")
+    assert ended.locked()
+
+    if step == "nowhere":
+        assert due <= told, f"left for later: {due - told}"
+    after = writer.Writer(s.processor, s.content, s._drop, s.ask, turns=writer.Turns())
+    await after.send_unsent(s.org, s.conn)
+    told |= _told(s.sent())
+    if what == "new text" and step == "events":
+        assert not due & told
+        await _only_the_sweep_sends_it(s)
+    else:
+        assert due <= told, f"never told: {due - told}"
+    assert await after.send_unsent(s.org, s.conn) == 0, "and nothing is owed any more"
+
+    answers.set()
+    async with asyncio.timeout(5):
+        for _ in begun:
+            await ended.acquire()
+
+
+async def test_a_text_that_was_not_announced_waits_for_the_sweep_unless_another_text_comes(
+    s: Source,  # noqa: F811
+) -> None:
+    """The same text again changes nothing and announces nothing, whatever its version."""
+    await set_up(s)
+    producer = s.processor.messaging_producer
+    producer.send_messages.side_effect = TimeoutError("the broker does not answer")
+    await s.writer.apply(s.ctx, [doc("doc", "ann", text="the text")])
+    producer.send_messages.side_effect = lambda _topic, messages: [True] * len(messages)
+    s.sent()
+    key = s.id("item", "doc")
+
+    for version in (1, 2):
+        [again] = await s.writer.apply(s.ctx, [doc("doc", "ann", version=version, text="the text")])
+        assert again.content == "unchanged"
+        assert not {("newRecord", key), ("updateRecord", key)} & _told(s.sent())
+    await _only_the_sweep_sends_it(s)
+
+    [other] = await s.writer.apply(s.ctx, [doc("doc", "ann", version=3, text="another text")])
+    assert other.content == "applied"
+    assert ("updateRecord", key) in _told(s.sent())
 
 
 async def test_a_title_the_broker_did_not_take_is_kept_and_sent_again(
@@ -206,9 +325,10 @@ async def test_new_content_cut_off_after_the_broker_took_it_is_indexed_once_howe
     await set_up(s)
     taken: list[dict] = []
 
-    async def send(_topic: str, messages: list) -> list[bool]:
-        taken.extend(message for _, message in messages)
-        await asyncio.sleep(60)
+    async def send(topic: str, messages: list) -> list[bool]:
+        if topic == RECORDS:  # not for its title, which goes first and would use up the time
+            taken.extend(message for _, message in messages)
+            await asyncio.sleep(60)
         return [True] * len(messages)
 
     s.processor.messaging_producer.send_messages.side_effect = send
