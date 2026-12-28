@@ -31,8 +31,8 @@ class RecordRemover:
         self._connector_id = connector_id
         self._logger = logger
 
-    async def remove_records(self, records: list[Record]) -> None:
-        """Remove records with their attachments.
+    async def remove_records(self, records: list[Record], *, for_good: bool = False) -> None:
+        """Remove records with their attachments; ``for_good`` past the trash, with their stored content.
 
         Attachments hang off their issue or pull request by ATTACHMENT edges and go
         with it. Sub-issues are tickets in their own right: they stay, and lose the
@@ -62,7 +62,7 @@ class RecordRemover:
             await self._processor.on_records_detached_from_parent(survivors)
         result = await self._processor.on_records_deleted_cascade(
             [*(r.id for r in records), *dict.fromkeys(files)], self._connector_id,
-            cascade_children=False, include_trashed_roots=True,
+            cascade_children=False, include_trashed_roots=True, soft_delete=False if for_good else None,
         )
         self._raise_on_failure(result, len(records) + len(files))
 
