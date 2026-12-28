@@ -27,6 +27,11 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
   then raises `FailedTransaction` instead of reporting success. Recover inside a unit only with
   `async with tx.savepoint("name"):` (the error is re-raised after `ROLLBACK TO`). Raw `SAVEPOINT`/`ROLLBACK`/`COMMIT` and
   statements that re-bind `app.*`, `role` or `session_authorization` are refused (runtime `UowUsageError`, and the lint).
+* **A setting is changed only by its plain name and only for the unit:** `SET LOCAL name = ..` or `set_config('name', value, true)`
+  with the name written out. The unit's own (`app.*`, `role`, `session_authorization`, `standard_conforming_strings`) are not changed,
+  also not in `settings=`, and statements that run other SQL (`DO`, `CALL`, ..) are refused. `set_config`, `pg_settings`,
+  `query_to_xml`, `ts_stat` and `ts_rewrite` are looked for in the whole text, on purpose more widely than the server reads a name:
+  `data$set_config` or `'pg_settings'` is refused too. Use another name, or pass the text as a parameter.
 * **The server is asked before COMMIT.** Write units run `SELECT now()` right before COMMIT; an aborted transaction
   (`InFailedSQLTransactionError`) raises `FailedTransaction` and rolls back, whatever path caused it (COPY, cancellation,
   anything the flag misses). A unit whose task was cancelled inside it also fails. `BEGIN`/`COMMIT`/`ROLLBACK`/`END`/

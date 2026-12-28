@@ -47,7 +47,19 @@ The app also does not start an existing install on a Redis that holds none of it
 
 A record that cannot be read is left as it is, logged, and not compared: check the store settings, delete the file, and the next start records them.
 
+While an install moves from etcd to Redis, `install.sh` keeps starting etcd (the `kv-etcd` profile) until the record says `redis`, then says how to remove the container, and keeps its volume. Where it can read no record, and `.env` named neither `kv-etcd` in `COMPOSE_PROFILES` nor `KV_STORE_TYPE=etcd` before the run, it does not start etcd and only warns. If the settings are still in etcd, add `kv-etcd` to `COMPOSE_PROFILES` and run it again, before the first start on Redis. A start of an install that has an organisation records Redis; from then on nothing is copied from etcd, and there is no automatic way to do it afterwards. The settings are still in the etcd volume (`<project>_etcd_data`), which is kept. With `docker compose` alone, leave `kv-etcd` in `COMPOSE_PROFILES` until the record says `redis`.
+
 The record holds kinds only. It does not notice a move to another, empty server of the same kind, it is not kept by an install without a persistent data volume, and an install that changes stores before its first start on a release with the record is not checked.
+
+### When the copy stops on values that differ
+
+The app stops and names the keys. If etcd holds the settings in use, delete those keys in Redis and start again: `install.sh` keeps etcd running for it. If Redis does, start once without etcd. Use `docker compose` for this, not `install.sh`: while the record says `etcd`, `install.sh` adds `kv-etcd` back and starts etcd again. Run from `deployment/docker-compose`, with the project name in `COMPOSE_PROJECT_NAME` in `.env` (`pipeshub-ai` if unset), and add `-f` for every file in `PIPESHUB_COMPOSE_OVERRIDES` and for `docker-compose.ca.yml` if it is there:
+
+1. Remove `kv-etcd` from `COMPOSE_PROFILES` in `.env`. Where the message gives a command that sets `/migrations/etcd_to_redis` to `true` (an earlier copy was not finished), run it.
+2. `docker compose -f docker-compose.yml -p pipeshub-ai --profile kv-etcd stop etcd`
+3. `docker compose -f docker-compose.yml -p pipeshub-ai up -d`, then `docker compose -f docker-compose.yml -p pipeshub-ai logs pipeshub-ai`.
+4. If the start is refused and prints `PIPESHUB_STORES_CHANGE=move-...`, add that line to `.env` and run `up -d` again. The keys Redis lacks are left out.
+5. Once the app is up, remove the `PIPESHUB_STORES_CHANGE` line from `.env`. The record now says `redis`, so `install.sh` no longer starts etcd. Its volume is kept.
 
 ### The copy made without the namespace
 

@@ -341,6 +341,67 @@ Your existing data was written with whatever values the stack ran with. Do not g
    Then put `NEW_MONGO_PW` in `.env` as `MONGO_PASSWORD`, `NEW_ARANGO_PW` as `ARANGO_PASSWORD`, set a new `QDRANT_API_KEY` (`openssl rand -hex 32`), and run `docker compose -f docker-compose.prod-legacy.yml up -d`. Qdrant keeps no copy of its key, so changing `.env` is enough for it.
 4. **Keep `SECRET_KEY`.** Do not change it as part of this step: a new value in `.env` alone makes the saved connector and model credentials unreadable. To change the key on purpose, follow [Rotating SECRET_KEY](../../docs/secret-key-rotation.md), which says which of the two procedures fits your install. Treat it as a secret: keep `.env` readable only by the user that runs Compose.
 
+### Beta compose files: database passwords are required
+
+`beta/docker-compose.build.neo4j.slim.yml` and `beta/docker-compose.build.opensearch.neo4j.yml` no longer fall back to
+built-in values for `MONGO_PASSWORD` and `NEO4J_PASSWORD`: Compose refuses to start until both are set in the `.env` it
+reads. They also publish the app on `127.0.0.1` unless `APP_BIND_ADDRESS` says otherwise. The vector Redis (6379),
+OpenSearch (9200) and OpenSearch Dashboards (5601) ports are published on `127.0.0.1` only; `APP_BIND_ADDRESS` does not
+open them.
+
+**A new stack:** set each password to its own `openssl rand -hex 24`.
+
+**An existing stack:** MongoDB and Neo4j keep the login their volume was created with, so a new value in `.env` alone
+locks the app out.
+
+1. Read the current values from the running containers (`docker ps` lists their names):
+
+   ```bash
+   docker inspect <mongodb container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -E '^MONGO_INITDB_ROOT_(USERNAME|PASSWORD)='
+   docker inspect <neo4j container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^NEO4J_AUTH='
+   ```
+
+   Put them in `.env`: `MONGO_INITDB_ROOT_USERNAME` as `MONGO_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD` as `MONGO_PASSWORD`,
+   and the part of `NEO4J_AUTH` after `neo4j/` as `NEO4J_PASSWORD`. Do not leave out `MONGO_USERNAME`: without it the app
+   signs in as `admin`, which fails if the database was created with another name.
+
+   Compose prefers a variable exported in the shell or job it is started from to the one in `.env`. If you set any of the
+   three there, change it there as well or remove it: `unset MONGO_USERNAME MONGO_PASSWORD NEO4J_PASSWORD`.
+2. Check both logins while the old containers still run. Do not go on until both work:
+
+   ```bash
+   read -r MONGO_USER && read -rs MONGO_PW && export MONGO_USER MONGO_PW   # type the name, then the password, from .env
+   docker exec -e MONGO_USER -e MONGO_PW <mongodb container> mongosh --quiet --nodb \
+     --eval "connect('mongodb://localhost:27017/admin').auth(process.env.MONGO_USER, process.env.MONGO_PW)"   # { ok: 1 }
+
+   docker exec -it <neo4j container> cypher-shell -u neo4j -d system   # asks for the password; :exit leaves
+   ```
+
+3. If people reach the app from other machines, or through a proxy on another machine, set `APP_BIND_ADDRESS=0.0.0.0`
+   (see [Remote access and HTTPS](#remote-access-and-https)).
+4. Start the stack and sign in to the app. A healthy MongoDB container does not show that the app's login is right.
+5. If a password was the old built-in value, replace it: that value is public. Do one database at a time, and finish it
+   before the other:
+
+   1. Make the new password with `openssl rand -hex 24` and save it where you keep this deployment's secrets, next to the
+      current one. Keep both until the last step works.
+   2. Change it in the database. For MongoDB, in the shell of step 2:
+
+      ```bash
+      read -rs NEW_MONGO_PW && export NEW_MONGO_PW   # type the new password you saved
+      docker exec -e MONGO_USER -e MONGO_PW -e NEW_MONGO_PW <mongodb container> mongosh --quiet --nodb \
+        --eval "const a = connect('mongodb://localhost:27017/admin'); a.auth(process.env.MONGO_USER, process.env.MONGO_PW); a.changeUserPassword(process.env.MONGO_USER, process.env.NEW_MONGO_PW)"
+      ```
+
+      For Neo4j, open `cypher-shell` as in step 2 and enter
+      `ALTER CURRENT USER SET PASSWORD FROM '<current>' TO '<new>';`.
+   3. Put the new password in `.env`, and wherever else you export it (step 1). Start the stack again and sign in to the
+      app.
+
+   **If you were interrupted,** do not read the password from the container again: it still shows the one it was started
+   with, even after the database has changed. Try the saved new password with the check of step 2, then the old one. Put
+   the one that works in `.env` as in step 1, and go on from there. The two databases are independent, so check each.
+
 ---
 
 ## MongoDB replica set

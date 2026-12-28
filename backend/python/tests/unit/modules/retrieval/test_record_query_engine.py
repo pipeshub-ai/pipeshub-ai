@@ -18,7 +18,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES
-from app.modules.retrieval.record_query import engine, paging
+from app.modules.retrieval.record_query import engine, paging, policy
 from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.services.graph_db.common.record_query_rows import (
@@ -755,7 +755,7 @@ NOT_CLASSIFIED = {"extractionStatus": "NOT_STARTED"}
     pytest.param({"field": "source_status"}, NOT_CLASSIFIED, False, id="a field classification does not write"),
     pytest.param({"field": "labels"}, {"ticket": {"labels": None}}, True, id="stored before labels were"),
     pytest.param({"field": "labels"}, {"ticket": {"labels": []}}, False, id="no labels"),
-    pytest.param({"field": "labels"}, {"recordType": "FILE", "ticket": None}, False, id="a file has no labels"),
+    pytest.param({"field": "labels"}, {"recordType": "FILE", "ticket": None}, False, id="a file, whose labels we do not keep"),
     pytest.param({"field": "source_status"}, {"ticket": None}, True, id="the ticket is not written yet"),
     pytest.param({"field": "source_status"}, {"ticket": {"sourceStatus": None}}, False, id="no status"),
     pytest.param({"month": "resolved"}, {"ticket": None}, True, id="the ticket is not written yet, by month"),
@@ -828,6 +828,64 @@ async def test_a_query_without_a_grouping_speaks_of_no_groups(readable: set[str]
     assert (result.approximate, result.other_groups, result.other_groups_at_least) == (True, 0, False)
 
 
+async def test_a_zero_over_an_id_that_names_no_one_says_so(readable: set[str]) -> None:
+    rows = [_row(1, assignee="ama")]
+    readable.update(r["_key"] for r in rows)
+    result = await run_record_query(FakeProvider(rows, nodes=RAVI_NODES), CONTEXT,
+                                    q(where=[{"person": {"role": "assignee", "ids": ["gone-1"]}}]))
+    assert result.total == 0
+    assert result.notes == [policy.PERSON_NOT_MEMBER_ZERO.format(person_id="gone-1")]
+
+
+async def test_the_note_over_an_outsider_speaks_of_the_query_not_of_every_record(readable: set[str]) -> None:
+    # A readable record names the outsider, but the other condition leaves nothing: the note must not say that no
+    # record names them.
+    rows = [_row(1, assignee="ext-1")]
+    readable.update(r["_key"] for r in rows)
+    nodes = [*RAVI_NODES, {"id": "ext-1", "name": "Outside", "email": "", "orgId": "org", "collection": "people"}]
+    result = await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT, q(where=[
+        {"person": {"role": "assignee", "ids": ["ext-1"]}}, {"field": "priority", "in": ["LOW"]}]))
+    assert result.total == 0
+    assert result.notes == [policy.PERSON_NOT_MEMBER_ZERO.format(person_id="ext-1")]
+    assert "this query matched nothing" in result.notes[0] and "No record you can open names" not in result.notes[0]
+
+
+async def test_an_outsider_id_and_an_id_that_names_no_one_read_the_same(readable: set[str]) -> None:
+    # A person only records name and an id the org never held give the same line, so the answer tells no one which
+    # ids exist.
+    rows = [_row(1, assignee="ama")]
+    readable.update(r["_key"] for r in rows)
+    nodes = [*RAVI_NODES, {"id": "ext-1", "name": "Outside", "email": "", "orgId": "org", "collection": "people"}]
+
+    async def notes_for(person_id: str) -> list[str]:
+        result = await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT,
+                                        q(where=[{"person": {"ids": [person_id]}}]))
+        assert result.total == 0
+        return [n.replace(person_id, "<id>") for n in result.notes]
+
+    assert await notes_for("ext-1") == await notes_for("never-held")
+    assert await notes_for("ext-1")
+
+
+async def test_a_zero_over_a_member_or_me_has_no_person_note(readable: set[str]) -> None:
+    rows = [_row(1, assignee="ama")]
+    readable.update(r["_key"] for r in rows)
+    nodes = [*RAVI_NODES, {"id": "u", "name": "Me", "email": "me@x.io", "orgId": "org"}]
+    for ids in (["ravi"], ["me"]):
+        result = await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT, q(where=[{"person": {"ids": ids}}]))
+        assert result.total == 0
+        assert not any("search_entities" in n for n in result.notes)
+
+
+async def test_an_answer_that_counts_records_has_no_person_note(readable: set[str]) -> None:
+    rows = [_row(1, assignee="ama"), _row(2, assignee="gone-1")]
+    readable.update(r["_key"] for r in rows)
+    result = await run_record_query(FakeProvider(rows, nodes=RAVI_NODES), CONTEXT, q(where=[{"any_of": [
+        {"person": {"ids": ["gone-1"]}}, {"person": {"ids": ["ama"]}}]}]))
+    assert result.total >= 1
+    assert not any("search_entities" in n for n in result.notes)
+
+
 async def test_only_records_the_user_can_open_are_told_as_without_a_value_or_not_judged(readable: set[str]) -> None:
     rows = [_created(i, MAR_1, labels=["x"], components=None, fixVersions=None) for i in range(6)]
     for row in rows[2:]:
@@ -835,7 +893,8 @@ async def test_only_records_the_user_can_open_are_told_as_without_a_value_or_not
     readable.update(r["_key"] for r in (rows[0], rows[2], rows[3]))
     by_label = await run_record_query(FakeProvider(rows), CONTEXT, q(group_by={"field": "labels"}, limit=0))
     assert (by_label.total, _counts(by_label)) == (3, [("x", 1)])
-    assert [(g.label, g.count) for g in by_label.unassigned] == [("(no labels)", 2)]
+    assert [(g.label, g.count) for g in by_label.unassigned] == [("(no labels kept)", 2)]
     unsure = [{"any_of": [{"field": "component", "in": ["c"]}, {"field": "release", "in": ["1"]}]}]
     result = await run_record_query(FakeProvider(rows), CONTEXT, q(where=unsure, limit=0))
-    assert (result.unknown, result.unjudged) == ({"component": 3, "release": 3}, 3)
+    assert (result.unknown, result.unjudged) == ({"component": 1, "release": 1}, 1)
+    assert result.never_carried == {"component": 2, "release": 2}

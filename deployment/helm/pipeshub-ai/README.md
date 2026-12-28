@@ -20,7 +20,7 @@ your own values file layered on top).
 | Preset | File | Use for | Footprint |
 |--------|------|---------|-----------|
 | Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app (slim image), single-node Mongo replica set, 1× Redis (also the message broker, Redis Streams)/Qdrant/Neo4j, RWO storage. No Kafka or ZooKeeper unless `--set messageBroker.type=kafka` |
-| AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
+| AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION --inbound-cidrs RANGES`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
 | Google GKE | `values-gke.yaml` | GKE Standard, routed by a GKE Gateway. Guide: [docs/deployment/gke.md](../../../docs/deployment/gke.md) | persistent disk per database, MongoDB ×3, Redis primary+replica, Qdrant ×3, Neo4j ×1, Filestore for the app |
 | Azure AKS | `values-aks.yaml` | AKS Standard, routed by the application routing Gateway API. Guide: [docs/deployment/aks.md](../../../docs/deployment/aks.md) | managed disk per database, MongoDB ×3, Redis primary+replica, Qdrant ×3, Neo4j ×1, Azure Files for the app |
 | Cloud HA | `values-cloud.yaml` | Any other cluster that already has RWX storage | 2× app, Bitnami Mongo ×3 data members (no arbiter), Redis master + replica as the message broker. Not for EKS |
@@ -1599,7 +1599,9 @@ encrypted. Two ways, one of which is required where pod-to-pod traffic is not al
   endpoint then serves HTTPS, and the parsing pods call `https://<fullname>-paid-calls:8094` and verify its certificate
   against `ca.crt` (verification is never off). The certificate must name the Service (`<fullname>-paid-calls`,
   `<fullname>-paid-calls.<namespace>.svc`). An HTTPS endpoint is verified against its configured host name, never a
-  pod's address. Rotate by replacing the Secret and restarting the application and parsing pods.
+  pod's address. The application pods mount only `tls.crt` and `tls.key`, the parsing pods only `ca.crt`; a pod does
+  not start while a file it mounts is missing from the Secret, so check that all three are there before you upgrade. Rotate by
+  replacing the Secret and restarting the application and parsing pods.
 - Leave it empty (plain HTTP, as the chart's other internal Services) only on a cluster whose pod network is encrypted: a
   service mesh with mTLS between the parsing and application pods, or an encrypting CNI. NetworkPolicy limits who can
   connect; it does not encrypt.
@@ -1694,6 +1696,8 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | Value | Variable |
 | --- | --- |
 | `config.hideEmail` | `HIDE_EMAIL` |
+| `config.inviteMailsPerHour` | `INVITE_MAILS_PER_HOUR` |
+| `config.indexMaxRemoteImages` | `INDEX_MAX_REMOTE_IMAGES` |
 | `config.janitorOrgPurgeDryRun` | `JANITOR_ORG_PURGE_DRY_RUN` (`false` erases the data of deleted organizations; `true` only logs. Empty follows the setting stored in the app, so clearing the value does not by itself stop an erase) |
 | `config.janitorConversationRecordRedactionDryRun` | `JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN` (`false` empties chat answers that cite a file deleted by an earlier version; `true` makes the whole clean-up of deleted files' text report only. Empty follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no stored switch they are only counted) |
 | `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
@@ -1766,7 +1770,7 @@ tell), so:
 | Value (unset follows `hardened`) | `hardened=false` (compatibility) | `hardened=true` |
 |---|---|---|
 | `networkPolicy.enabled`, `networkPolicy.namespaceDefaultDeny` | no NetworkPolicy, as before ADR-OPS-04 | default-deny plus one allow per component pair |
-| `securityContext.readOnlyRootFilesystem` (app, sandbox broker) | `false` | `true` |
+| `securityContext.readOnlyRootFilesystem` (app, parsing pods, sandbox broker) | `false` | `true` |
 | `storeSecurity.readOnlyRootFilesystem` (Neo4j, Qdrant, ArangoDB, etcd, builtin MongoDB and Redis) | writable root, as before | read-only root; an emptyDir at each path the store writes outside its data volume (values.yaml `storeSecurity`). The `securityContext.readOnlyRootFilesystem` of Neo4j, Qdrant, ArangoDB or etcd wins for that store; builtin MongoDB and Redis follow `storeSecurity` alone. Kafka and ZooKeeper keep their own `securityContext`. The Bitnami subcharts are read-only on both profiles |
 | `config.sandboxMode` | `docker` (app-pod DinD behind the policy proxy) | `broker` (a separate sandbox-broker pod) |
 | `kafka.auth.enabled` | PLAINTEXT listeners, no login in the app | SCRAM-SHA-512 on both listeners (SEC-D-06) |

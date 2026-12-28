@@ -77,6 +77,7 @@ import type { LocalMetrics } from '../application/harness-local-metrics';
 import {
   advertisedNodeCapabilities,
   LIVE_FRAMES_FEATURE,
+  MEMORY_PACKET_ANSWERS_FEATURE,
   MEMORY_PACKET_FEATURE,
   MEMORY_STANDING_FEATURE,
 } from '../domain/node-capabilities';
@@ -137,7 +138,12 @@ export function nodeCapabilitiesOf(
         ? [LIVE_FRAMES_FEATURE]
         : []),
       ...(container.isBound(AGENT_HARNESS_MEMORY_PACKET)
-        ? [MEMORY_PACKET_FEATURE]
+        ? [
+            MEMORY_PACKET_FEATURE,
+            ...(envFlag('HARNESS_MEMORY_PACKET_ANSWERS')
+              ? [MEMORY_PACKET_ANSWERS_FEATURE]
+              : []),
+          ]
         : []),
       ...(envFlag('HARNESS_MEMORY_STANDING') ? [MEMORY_STANDING_FEATURE] : []),
     ],

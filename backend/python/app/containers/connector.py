@@ -561,7 +561,8 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                 else:
                     error_msg = kb_migration_result.get("error", "Unknown error")
                     logger.error(f"KB apps migration failed: {error_msg}")
-                kb_apps_done = bool(kb_migration_result.get("success"))
+                # The steps behind it need the KBs moved; an old hub app left for the next start does not hold them back.
+                kb_apps_done = bool(kb_migration_result.get("success") or kb_migration_result.get("kbs_moved"))
             except Exception as e:
                 logger.error(f"KB apps migration error: {error_text(e)}")
                 kb_apps_done = False

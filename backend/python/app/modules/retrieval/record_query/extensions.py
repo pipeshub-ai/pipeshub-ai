@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
@@ -66,6 +68,9 @@ class Walk:
     # False: the records the roots themselves contain are not members; only what the link hop reaches, and below it.
     root_children: bool = True
     max_nodes: int = MAX_WALK_NODES
+    # The containment relations the walk follows below the roots. A folder synced under a page is the page's child,
+    # not its attachment, so a walk for attachments follows ``ATTACHMENT`` alone.
+    relations: tuple[str, ...] = CONTAINMENT_RELATIONS
 
 
 @dataclass(frozen=True)

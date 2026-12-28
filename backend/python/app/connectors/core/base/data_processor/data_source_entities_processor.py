@@ -11,6 +11,7 @@ from collections.abc import (
     Collection,
     Iterator,
     Mapping,
+    Sequence,
 )
 from dataclasses import dataclass, field
 from enum import Enum
@@ -93,6 +94,7 @@ from app.connectors.core.base.data_store.data_store import (
     TransactionStore,
 )
 from app.connectors.core.base.data_store.graph_data_store import (
+    CONFLICT_RETRIES,
     ends_explicit_transaction,
     ensure_written,
     in_store_transaction,
@@ -100,10 +102,12 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
     is_transient_conflict,
     is_write_conflict,
+    mark_conflict_retries_spent,
     retried_transaction_timeout,
     retries_timeouts,
     retry_on_deadlock,
     take_timeout_retry,
+    wait_out_conflict,
     wait_out_timeout,
     will_retry,
 )
@@ -150,6 +154,7 @@ from app.exceptions.graph_db_exceptions import (
 from app.models import content_state
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import (
+    ATTACHMENT_CARRIER_TYPES,
     AppMetadata,
     AppRole,
     AppUser,
@@ -839,6 +844,24 @@ def _write_outcome(
     return RecordOutcome.UNCHANGED
 
 
+def _moves_that_can_commit_alone(moves: Sequence[tuple[str, Record, list[Permission]]]) -> int:
+    """How many of the first ``moves`` can be committed, any number of them, before the rest is.
+
+    A connector sends a call that failed again as a whole. A move that was committed finds nothing at its old id then, and
+    its record at the new one. Not so when another committed move put its record at that old id (``b`` to ``c``, then ``a``
+    to ``b``): sent again, the first move would put that record over the one now at ``c``, which is deleted. So the moves
+    end before the first one that joins two of them; it and all after it are committed together, last."""
+    left: set[str] = set()
+    taken: set[str] = set()
+    for count, (old_id, record, _) in enumerate(moves):
+        new_id = record.external_record_id
+        if old_id in taken or new_id in left:
+            return count
+        left.add(old_id)
+        taken.add(new_id)
+    return len(moves)
+
+
 def _owned_elsewhere(doc: object, org_id: str | None, connector_id: str | None = None) -> bool:
     """Whether a stored record (document or ``Record``) belongs to another org, or to
     another connector when ``connector_id`` is given. A field it lacks proves nothing.
@@ -1008,21 +1031,7 @@ class SavedIndexing:
 
 
 class DataSourceEntitiesProcessor:
-    ATTACHMENT_CONTAINER_TYPES = [
-        RecordType.MAIL,
-        RecordType.GROUP_MAIL,
-        RecordType.WEBPAGE,
-        RecordType.CONFLUENCE_PAGE,
-        RecordType.CONFLUENCE_BLOGPOST,
-        RecordType.SHAREPOINT_PAGE,
-        RecordType.PROJECT,
-        RecordType.LINK,
-        RecordType.TICKET,
-        RecordType.DEAL,
-        RecordType.CASE,
-        RecordType.TASK,
-        RecordType.MESSAGE,
-    ]
+    ATTACHMENT_CONTAINER_TYPES = list(ATTACHMENT_CARRIER_TYPES)
 
     # A record of these inherits from the groups it is shared into (a channel, a
     # team). Drive and Box share one user's copy, which lends no audience.
@@ -3644,15 +3653,18 @@ class DataSourceEntitiesProcessor:
     @retry_on_deadlock()
     async def remove_record_permissions(self, record: Record, principals: list[str]) -> None:
         """Delete the direct grants into a stored record from the given principals (``<collection>/<key>`` of a user,
-        group or person) and keep every other grant: for a caller that may remove some grants but cannot name every
-        stored one. The access cache is dropped even when the write fails after a delete (see ``_drop_access_after``),
-        and a deadlock runs it again. Raises on failure, so the caller can try again."""
+        group, person or source account) and keep every other grant: for a caller that may remove some grants but cannot
+        name every stored one. The access cache is dropped even when the write fails after a delete (see
+        ``_drop_access_after``), and a deadlock runs it again. Raises on failure, so the caller can try again."""
         if not record.connector_id:
             # Without it the ownership check cannot compare connectors and no access cache would be told.
             raise ValueError("record has no connector_id")
         if not principals or await self.skips_permission_writes(record.connector_id):
             return
-        named = {CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value}
+        named = {
+            CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value,
+            CollectionNames.SOURCE_ACCOUNTS.value,
+        }
         edges = [
             {"from_id": key, "from_collection": collection, "to_id": record.id,
              "to_collection": CollectionNames.RECORDS.value}
@@ -4780,6 +4792,8 @@ class DataSourceEntitiesProcessor:
             # A slice the schema refused is written again one record per transaction up to here, through this
             # loop, so a timeout on one of those records is retried as on any slice.
             one_by_one_until = 0
+            # Conflicts in a row that the record at ``start`` lost alone.
+            lost_alone = 0
             while start < len(records_with_permissions):
                 slice_size = 1 if start < one_by_one_until else size
                 batch_slice = records_with_permissions[start:start + slice_size]
@@ -4799,6 +4813,7 @@ class DataSourceEntitiesProcessor:
                         settled += 1
                         start += 1
                         retried = False
+                        lost_alone = 0
                         continue
                     # A permanent rejection must not hold the other records of the slice
                     # (or, through an unadvanced checkpoint, every later sync) hostage:
@@ -4807,6 +4822,22 @@ class DataSourceEntitiesProcessor:
                     retried = False
                     continue
                 except Exception as e:
+                    if is_write_conflict(e):
+                        if len(batch_slice) > 1:
+                            size = await self._halve_after_conflict(len(batch_slice))
+                            continue
+                        # Nothing left to halve: this record alone waits longer each time, and the slices before it
+                        # are not written again.
+                        if lost_alone == CONFLICT_RETRIES:
+                            mark_conflict_retries_spent(e)
+                            raise
+                        self.logger.warning(
+                            "Write conflict writing one record (attempt %d/%d); writing it again",
+                            lost_alone + 1, CONFLICT_RETRIES + 1,
+                        )
+                        await wait_out_conflict(lost_alone)
+                        lost_alone += 1
+                        continue
                     # The server rolled the slice back whole; the slices before it stay committed.
                     if not is_timeout(self, e, explicit=_SLICE_EXPLICIT) or not take_timeout_retry():
                         raise
@@ -4821,6 +4852,7 @@ class DataSourceEntitiesProcessor:
                     continue
                 start += len(batch_slice)
                 retried = False
+                lost_alone = 0
                 # Before the next slice starts: a re-run finds this slice's records
                 # unchanged and would redo none of it. A slice that rolled back
                 # does not get here.
@@ -5118,7 +5150,20 @@ class DataSourceEntitiesProcessor:
         # membership for a record that changed groups here.
         await self._publish_membership_sync(moved_virtual_record_ids)
 
-    @retry_on_deadlock()
+    async def _halve_after_conflict(self, count: int) -> int:
+        """The records to write per transaction from here on, after one of ``count`` lost an ArangoDB write conflict.
+
+        ArangoDB refuses a transaction that writes a document another writer changed after it began. Over records that
+        indexing is working through, a large batch meets such a change on every attempt, however long it waits between
+        them; a smaller one is open for less time over fewer documents. Neo4j and PostgreSQL make a writer wait for the
+        row instead, and never get here."""
+        size = (count + 1) // 2
+        self.logger.warning("Write conflict writing %d records; writing them again %d at a time", count, size)
+        await wait_out_conflict()
+        return size
+
+    # Not @retry_on_deadlock: a move already committed must not be applied again (its old id may by then name the record
+    # a later move put there), so each slice is retried on its own, in _move_records.
     async def on_records_moved(
         self,
         moves: list[tuple[str, Record, list[Permission]]],
@@ -5151,9 +5196,34 @@ class DataSourceEntitiesProcessor:
         found in the DB (e.g. dotfile that was never stored, or first sync after a
         force-push that cleared history).
         """
-        if not moves:
-            return
+        # With a check the moves are written together or not at all.
+        apart = _moves_that_can_commit_alone(moves) if check is None else 0
+        size = len(moves)
+        start = 0
+        while start < len(moves):
+            # Smaller slices end as one would: each move looks its records up after the moves before it. Past ``apart`` the
+            # rest is one slice, so that no commit leaves moves behind that a connector could not send again.
+            end = start + size if size == len(moves) else min(start + size, apart) if start < apart else len(moves)
+            batch = moves[start:end]
+            if await self._move_records(
+                batch, permissions_fetched=permissions_fetched, check=check, divisible=start < apart and len(batch) > 1,
+            ):
+                start += len(batch)
+            else:
+                size = await self._halve_after_conflict(len(batch))
 
+    @retry_on_deadlock()
+    async def _move_records(
+        self,
+        moves: list[tuple[str, Record, list[Permission]]],
+        *,
+        permissions_fetched: bool,
+        check: Callable[[TransactionStore], Awaitable[None]] | None,
+        divisible: bool,
+    ) -> bool:
+        """One slice of ``on_records_moved``: its transaction, then the blobs and events it owes. False, with nothing
+        written, when a ``divisible`` slice lost an ArangoDB write conflict: the caller writes it again in smaller ones."""
+        moves_written = False
         records_to_reindex: list[Record] = []
         new_records_to_publish: list[Record] = []
         membership_vrids: list[tuple[str, str | None]] = []
@@ -5482,6 +5552,10 @@ class DataSourceEntitiesProcessor:
                             new_record, old_record, restored_from_trash=False, content_changed=True
                         )
 
+                # Past the moves' own writes a failure may leave them stored (the link work runs after the commit), so
+                # from here a conflict runs the slice again whole, as retry_on_deadlock does.
+                moves_written = True
+
             # Compute and attempt the storage move for every record that was
             # actually moved (not new) BEFORE publishing any Kafka event below
             # -- a downstream consumer reindexing off updateRecord must never
@@ -5587,8 +5661,11 @@ class DataSourceEntitiesProcessor:
                 await self._publish_delete_events(
                     {"payloads": duplicate_delete_payloads}
                 )
+            return True
 
         except Exception as e:
+            if divisible and not moves_written and is_write_conflict(e):
+                return False
             self._log_failure(f"on_records_moved failed: {e}", e, exc_info=True)
             raise
 
@@ -8334,10 +8411,12 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id, external_id=external_record_id, raise_on_error=raise_on_error,
             )
 
-    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_record_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
         """``get_record_by_external_id`` for many ids in one read: ``{external id: Record}`` for those that exist."""
         async with self.data_store_provider.transaction() as tx_store:
-            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids))
+            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids), visibility)
 
     async def get_typed_record_by_external_id(
         self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
@@ -8973,8 +9052,13 @@ class DataSourceEntitiesProcessor:
                      If not provided, a new transaction will be created.
 
         Returns:
-            True when every grant of the group is now the user's (or it had none); False when the
-            user is not found in this org or a grant could not be moved, so the group must be kept.
+            True when the group may go: every grant of it whose node exists is now the user's (or it had none).
+            A grant is written only after its node, so one whose node is missing outlived a deletion: it opens
+            nothing and goes with the group (a record in the trash still has its node, and one made again is
+            written with the grants its source lists then). False when the user is not found in this org or a
+            grant could not be moved, so the group must be kept.
+
+        Raises when the grants, or which of their nodes exist, could not be read: nothing is moved then.
         """
         if await self.skips_permission_writes(connector_id):
             return False
@@ -9102,6 +9186,17 @@ class DataSourceEntitiesProcessor:
                 failed_count += 1
                 continue
 
+        # A grant can outlive its node on ArangoDB, which refuses to write one into a node that is gone, and the whole batch with it:
+        # such a grant opens nothing, so it is left out and the others move. The nodes are read in the transaction that writes.
+        targets: dict[str, list[str]] = {}
+        for edge_data in new_permission_edges:
+            targets.setdefault(edge_data["to_collection"], []).append(edge_data["to_id"])
+        there = {collection: await tx_store.get_existing_keys(collection, keys) for collection, keys in targets.items()}
+        new_permission_edges = [e for e in new_permission_edges if e["to_id"] in there[e["to_collection"]]]
+        if gone := migrated_count - len(new_permission_edges):
+            migrated_count -= gone
+            self.logger.info("Permissions into missing nodes were not moved", extra={"group_id": group_id, "skipped_count": gone})
+
         # Batch create all new permission edges
         if new_permission_edges:
             await tx_store.batch_create_edges(
@@ -9129,7 +9224,7 @@ class DataSourceEntitiesProcessor:
 
         This method:
         1. Finds the group by external ID
-        2. Migrates all permissions from group to user
+        2. Migrates all permissions from group to user (one into a node that is gone goes with the group)
         3. Deletes the group
         All in a single transaction.
 

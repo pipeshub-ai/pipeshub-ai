@@ -128,6 +128,23 @@ describe('SetupList', () => {
     expect(window.localStorage.getItem('pipeshub:setup-list:spotlit:u1')).toBe('1');
   });
 
+  it('the spotlight takes the focus as it shows, but not from where the person already is', async () => {
+    window.localStorage.clear();
+    serve({});
+    const { unmount } = renderList();
+    const start = await screen.findByRole('button', { name: 'Let’s start' });
+    await waitFor(() => expect(document.activeElement).toBe(start));
+    unmount();
+
+    const message = document.body.appendChild(document.createElement('textarea'));
+    message.focus();
+    renderList();
+    await screen.findByRole('button', { name: 'Let’s start' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.activeElement).toBe(message);
+    message.remove();
+  });
+
   it("the spotlight's start opens the first step left", async () => {
     window.localStorage.clear();
     serve({ llm: [{}] });

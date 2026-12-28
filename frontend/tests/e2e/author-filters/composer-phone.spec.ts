@@ -3,6 +3,7 @@
  * and the controls a finger uses are at least 44 px.
  */
 import { devices, expect, test } from '@playwright/test';
+import { toHundredths, touchBox } from '../helpers/touch.helper';
 import { ARJUN, ask, closeFilters, pickAuthor, serveComposerWorld } from './support/composer-world';
 import { shoot } from './support/shots';
 
@@ -26,7 +27,7 @@ test.describe('Composer filters on a phone @smoke', () => {
     await page.getByRole('button', { name: 'More options' }).click();
     const row = page.getByTestId('mobile-composer-filters');
     await expect(row).toBeVisible();
-    expect((await row.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    expect((await touchBox(row)).height).toBeGreaterThanOrEqual(44);
     await row.click();
     const panel = page.getByTestId('composer-filters-panel');
     await expect(panel).toBeVisible();
@@ -42,8 +43,8 @@ test.describe('Composer filters on a phone @smoke', () => {
     await expect(chips.getByRole('button', { name: `Author is ${ARJUN.name}` })).toBeVisible();
     const clear = chips.getByRole('button', { name: 'Clear Author filter' });
     const size = await tapSize(clear);
-    expect(size.width).toBeGreaterThanOrEqual(44);
-    expect(size.height).toBeGreaterThanOrEqual(44);
+    expect(toHundredths(size.width)).toBeGreaterThanOrEqual(44);
+    expect(toHundredths(size.height)).toBeGreaterThanOrEqual(44);
     const rowBox = await chips.boundingBox();
     expect(rowBox!.x + rowBox!.width).toBeLessThanOrEqual(375);
     await shoot(page, 'phone-chips');

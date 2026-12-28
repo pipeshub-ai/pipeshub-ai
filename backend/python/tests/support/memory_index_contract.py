@@ -590,6 +590,42 @@ class MemoryIndexContract:
             assert (await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))).outcome is Outcome.COMPLETE
         assert await world.held(PERSON) == world.live(PERSON)
 
+    async def test_r7_a_pass_an_org_reset_overtook_during_its_embed_writes_nothing(self, world: World) -> None:
+        """The reset deleted the org's points so that its space can take the new model: a point of the outgoing model written
+        after it would hold the space. The pass reads the org's generation again after the embed and stops."""
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        world.authority.put(world.org, world.item(PERSON, 1))
+
+        async def reset_meanwhile() -> None:
+            with for_org(world.org, job="test"):
+                await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+
+        world.embedder.before_embed = reset_meanwhile
+        result = await world.run(world.projector().catch_up(world.org, PERSON))
+        assert result.complete is False
+        assert await world.held(PERSON) == {}            # nothing the overtaken pass embedded was written
+        with for_org(world.org, job="test"):
+            await world.projector().reconcile_due(world.org)
+        assert await world.held(PERSON) == world.live(PERSON) == {"item-1": "v1"}    # the next round refills the org
+
+    async def test_r7_negative_control_without_the_check_the_overtaken_pass_writes(self, world: World) -> None:
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        world.authority.put(world.org, world.item(PERSON, 1))
+
+        async def reset_meanwhile() -> None:
+            with for_org(world.org, job="test"):
+                await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+
+        async def never(org_id: str, generation: int) -> bool:
+            return False
+
+        world.index.reset_since = never  # type: ignore[method-assign]
+        world.embedder.before_embed = reset_meanwhile
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        assert await world.held(PERSON) == {"item-1": "v1"}    # the outgoing generation's point landed after the reset
+
     async def test_r3_incremental_catch_ups_never_postpone_the_full_pass(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))
         await world.run(world.projector().catch_up(world.org, PERSON))
@@ -703,11 +739,12 @@ class MemoryIndexContract:
         real_delete = index.delete_partition
         generations: list[int] = []
 
-        async def delete_partition(org_id, partition):  # noqa: ANN202
+        async def delete_partition(org_id, partition, *, model_change=False):  # noqa: ANN202
+            assert model_change  # the reset deletes through the store's model-change delete
             if partition == OTHER:
                 raise RuntimeError("this partition's watermark cannot be deleted")
             generations.append(await index.generation(org_id))  # what a pass starting now reads
-            await real_delete(org_id, partition)
+            await real_delete(org_id, partition, model_change=model_change)
 
         index.delete_partition = delete_partition  # type: ignore[method-assign]
         with for_org(world.org, job="test"), pytest.raises(RuntimeError):

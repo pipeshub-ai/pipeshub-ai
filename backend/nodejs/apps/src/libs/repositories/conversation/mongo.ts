@@ -4,6 +4,7 @@
  * projections, sorts, lean/populate, options, call order). Ids come in as
  * strings and go out as strings; Mongoose casts them the way it always did.
  */
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { ChatSession } from '../../../modules/enterprise_search/schema/chat.session.schema';
@@ -105,6 +106,7 @@ import type {
   ShareRequestDto,
   MessageDto,
   ConversationChangeKind,
+  AnswerQuestionRef,
   PartVersionDto,
   SessionStateDto,
   MessageLabelRow,
@@ -506,7 +508,7 @@ export function buildSessionFilter(
     filter.$and = [
       {
         $or: [
-          { title: { $regex: q.search, $options: 'i' } },
+          lists.titleMatch(q.search),
           ...(q.contentMatchIds && q.contentMatchIds.length > 0
             ? [{ _id: { $in: oids(q.contentMatchIds) } }]
             : []),
@@ -1208,15 +1210,13 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listSessions(q: SessionListQuery): Promise<SessionPage> {
     const filter = buildSessionFilter(q);
-    let selection = ChatSession.find(filter)
-      .sort(withTiebreak(q.sort))
-      .skip(q.skip)
-      .limit(q.limit)
-      .select('-__v');
-    if (q.omitSharedWith)
-      selection = selection.select('-sharedWith -isPinned') as typeof selection;
     const [rows, total] = await Promise.all([
-      selection.lean().exec(),
+      lists.rowsInOrder(
+        filter,
+        withTiebreak(q.sort),
+        q,
+        q.omitSharedWith ? '-__v -sharedWith -isPinned' : '-__v',
+      ),
       ChatSession.countDocuments(asQueryFilter<IChatSessionDocument>(filter)),
     ]);
     return { rows: rows.map(sessionOfDoc), total };
@@ -1232,14 +1232,12 @@ export class MongoConversationRepository implements ConversationRepository {
     limit: number;
   }): Promise<ChatSessionDto[]> {
     const filter = buildAgentSharedWithMeFilter(q);
-    const rows = await ChatSession.find(filter)
-      .sort(withTiebreak(q.sort))
-      .skip(q.skip)
-      .limit(q.limit)
-      .select('-__v')
-      .select('-sharedWith')
-      .lean()
-      .exec();
+    const rows = await lists.rowsInOrder(
+      filter,
+      withTiebreak(q.sort),
+      q,
+      '-__v -sharedWith',
+    );
     return rows.map(sessionOfDoc);
   }
 
@@ -1256,7 +1254,7 @@ export class MongoConversationRepository implements ConversationRepository {
     const userOid = oid(q.userId);
     const titleOrContentMatch = {
       $or: [
-        { title: { $regex: q.escapedSearch, $options: 'i' } },
+        lists.titleMatch(q.escapedSearch),
         ...(q.contentMatchIds.length > 0
           ? [{ _id: { $in: oids(q.contentMatchIds) } }]
           : []),
@@ -1371,7 +1369,7 @@ export class MongoConversationRepository implements ConversationRepository {
       ...notAnEarlierOwners(owner, handed),
       ...NOT_REMOVED,
       messageType: { $ne: 'tool_call' },
-      content: { $regex: escapedSearch, $options: 'i' },
+      ...lists.wordsMatch(escapedSearch),
     };
     const rows = await ChatSessionMessage.aggregate<{
       _id: mongoose.Types.ObjectId;
@@ -3649,6 +3647,50 @@ export class MongoConversationRepository implements ConversationRepository {
     }
   }
 
+  async markAnswerServable(
+    orgId: string,
+    sessionId: string,
+    runId: string,
+    question: AnswerQuestionRef,
+  ): Promise<boolean> {
+    if (!validIds(sessionId, orgId)) return false;
+    const row = await ChatSessionMessage.findOne(
+      {
+        sessionId,
+        orgId: oid(orgId),
+        runId,
+        messageType: 'bot_response',
+        removedAt: null,
+      },
+      { _id: 1, contentRev: 1 },
+    )
+      .read('primary')
+      .lean<{ _id: mongoose.Types.ObjectId; contentRev?: number }>();
+    if (!row) return false;
+    // Only while the text is the one read: a rewrite in between leaves the row unmarked, never marked for other words.
+    return rows.setMessageFields(
+      sessionId,
+      orgId,
+      {
+        _id: row._id,
+        // The same text written again by another run keeps the revision: the run must still be this one.
+        runId,
+        messageType: 'bot_response',
+        contentRev: row.contentRev ?? { $in: [null, 0] },
+      },
+      {
+        memoryServable: {
+          v: 1,
+          contentRev: row.contentRev ?? 0,
+          question: {
+            messageId: question.messageId,
+            contentRev: question.contentRev,
+          },
+        },
+      },
+    );
+  }
+
   /** One attempt of `currentPartVersions`: the rows that held still, and the ids of those that moved during it. */
   private async readPartVersions(
     orgId: string,
@@ -3672,6 +3714,8 @@ export class MongoConversationRepository implements ConversationRepository {
         foreignTurn: 1,
         copied: 1,
         metadata: 1,
+        label: 1,
+        memoryServable: 1,
       },
     )
       .read('primary')
@@ -3682,6 +3726,8 @@ export class MongoConversationRepository implements ConversationRepository {
           contentRev?: number;
           removedAt?: Date;
           content?: string;
+          label?: unknown;
+          memoryServable?: unknown;
           parts?: unknown;
           messageType?: string;
           createdAt?: Date;
@@ -3774,6 +3820,10 @@ export class MongoConversationRepository implements ConversationRepository {
           ...(row.metadata != null ? { metadata: row.metadata } : {}),
           ...(row.parts !== undefined && row.parts !== null
             ? { parts: row.parts }
+            : {}),
+          ...(row.label != null ? { label: row.label } : {}),
+          ...(row.memoryServable != null
+            ? { memoryServable: row.memoryServable }
             : {}),
           removed: row.removedAt != null,
           session,
@@ -4884,7 +4934,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select('title')
       .lean<Array<{ _id: unknown; title?: string }>>();
     for (const session of sessions)
-      found.set(String(session._id), session.title ?? '');
+      found.set(String(session._id), shownTitle(session.title) ?? '');
     return found;
   }
 

@@ -125,6 +125,10 @@ x-sandbox-plane-env: &sandbox-plane-env
   # from Docker's default pools (a busy host has none left).
   SANDBOX_OPEN_EGRESS_SUBNETS: ${SANDBOX_OPEN_EGRESS_SUBNETS:-10.212.0.0/16}
 
+# Every store that another service waits to see healthy has `start_period: 600s`. `docker compose up` fails as soon
+# as such a store is called unhealthy, and one that replays its log after a hard stop, or upgrades its files, can need
+# minutes on a slow disk. The first successful check ends the period, so a normal start is no slower; `retries` still
+# decides when a store that fails later is called unhealthy.
 services:
 
   # ---------------------------------------------------------------------------
@@ -470,6 +474,7 @@ services:
       - MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE=${MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE:-1000}
       - MAX_AUTH_REQUESTS_PER_MINUTE=${MAX_AUTH_REQUESTS_PER_MINUTE:-10}
       - ADDRESS_RATE_LIMIT_PER_MINUTE=${ADDRESS_RATE_LIMIT_PER_MINUTE:-60}
+      - INVITE_MAILS_PER_HOUR=${INVITE_MAILS_PER_HOUR:-}
       - TRUST_PROXY=${TRUST_PROXY:-}
 
       # Security
@@ -648,6 +653,7 @@ services:
       - INDEXING_TABLE_ROW_BATCH_SIZE=${INDEXING_TABLE_ROW_BATCH_SIZE:-50}
       - EXCEL_MAX_TABLE_ROWS_TO_INDEX=${EXCEL_MAX_TABLE_ROWS_TO_INDEX:-20000}
       - EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT=${EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT:-500}
+      - INDEX_MAX_REMOTE_IMAGES=${INDEX_MAX_REMOTE_IMAGES:-}
       # Largest file from a code repository that is read as code or as plain
       # text, in MB (default 5). Larger ones are marked "not supported" with
       # the reason; CSV, JSON and YAML files keep their own parsers' limits.
@@ -1147,7 +1153,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 6
-      start_period: 60s
+      start_period: 600s
 
   # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
   # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
@@ -1269,6 +1275,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -1348,8 +1355,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-      # first init, crash recovery of a large volume and the role setup can take longer than the retries allow
-      start_period: 300s
+      # first init and the role setup take time too (see the note on start_period above the services)
+      start_period: 600s
 
   # Same image, other command. Transaction pooling with the session reset in postgres/pgbouncer.ini.
   pgbouncer:
@@ -1713,7 +1720,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 600s
 
   # Pull-only helper: ensures the sandbox image exists before pipeshub-ai starts.
   # With --build it builds the sandbox image locally from deployment/sandbox/Dockerfile.
@@ -2169,6 +2176,7 @@ services:
       interval: 15s
       timeout: 10s
       retries: 4
+      start_period: 600s
 
   # ---------------------------------------------------------------------------
   # Graph DB — profile: graph-neo4j  (set DATA_STORE=neo4j)
@@ -2231,7 +2239,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 600s
 
   # Neo4j Community has no roles: every login may do everything. What can be kept apart is the login: a migrator user that is
   # not the app's, so a move to PostgreSQL can end every connection the app holds (dbms.killConnections) and still sign in.
@@ -2413,6 +2421,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 600s
 
   # ---------------------------------------------------------------------------
   # Message broker — profile: broker-kafka  (set MESSAGE_BROKER=kafka)
@@ -2448,6 +2457,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -2551,7 +2561,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 40s
+      start_period: 600s
     deploy:
       resources:
         limits:

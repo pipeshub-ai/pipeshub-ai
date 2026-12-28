@@ -16,6 +16,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1763,7 +1764,10 @@ class TestThisRepository(unittest.TestCase):
         locks, _ = sc.load_locks(REAL_REPO)
         runtime = {(e.key, e.version) for e in locks["runtime"].entries}
         # WP-106: main's opik 2.2.119 caps litellm below 1.106 and main moved torch to 2.13.0 (#4868, #4889).
+        # litellm 1.105.x declares filelock<4.0 and filelock is only fixed from 4.3.0: the one [tool.uv] override (below)
+        # keeps both.
         self.assertIn(("litellm", "1.105.7"), runtime)
+        self.assertIn(("filelock", "4.3.0"), runtime)
         self.assertIn(("torch", "2.13.0+cpu"), runtime)
         # R15-SC-4: round 14's direct pin (WP-66's tokenizer) is the version the lock installs.
         self.assertIn(("tiktoken", "0.14.0"), runtime)
@@ -1772,6 +1776,16 @@ class TestThisRepository(unittest.TestCase):
         self.assertGreaterEqual(tuple(map(int, versions["oauthlib"].split("."))), (4, 0, 1))
         self.assertGreaterEqual(tuple(map(int, versions["pyasn1"].split("."))), (0, 6, 5))
         self.assertFalse([k for k, _ in runtime if k.startswith("nvidia-")], "no CUDA libraries in the lock")
+
+    def test_sec_sc_07_filelock_is_the_only_override(self) -> None:
+        # An override drops a dependency's own requirement on that package, so the list stays this one documented
+        # entry: litellm 1.104 to 1.105.x declare filelock<4.0, every filelock advisory is fixed only in 4.3.0, and
+        # litellm's FileLock(path, timeout=..., mode=...) and Timeout calls work unchanged on 4.x. integration-tests
+        # installs the backend and uv applies only the root project's overrides, so it carries the same one.
+        for rel in ("backend/python/pyproject.toml", "integration-tests/pyproject.toml"):
+            with self.subTest(rel):
+                manifest = tomllib.loads((REAL_REPO / rel).read_text(encoding="utf-8"))
+                self.assertEqual(manifest["tool"]["uv"].get("override-dependencies"), ["filelock>=4.3.0"])
 
 
 if __name__ == "__main__":

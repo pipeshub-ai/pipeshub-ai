@@ -17,7 +17,9 @@ import { createSamlRouter } from '../../../../../src/ee/modules/auth/routes/saml
 import { SamlController } from '../../../../../src/ee/modules/auth/controller/saml.controller';
 import { SamlDesktopHandoffService } from '../../../../../src/ee/modules/auth/services/samlDesktopHandoff.service';
 import { ConfigurationManagerServiceCommand } from '../../../../../src/libs/commands/configuration_manager/cm.service.command';
-import { UnauthorizedError } from '../../../../../src/libs/errors/http.errors';
+import { ServiceUnavailableError, UnauthorizedError } from '../../../../../src/libs/errors/http.errors';
+import { setActivityRepository } from '../../../../../src/libs/repositories/activity';
+import { sessionEndNow, setSessionClockSource } from '../../../../../src/libs/utils/session-clock';
 import { InProcessCacheService } from '../../../../../src/libs/services/redis.service';
 import type { ICacheService } from '../../../../../src/libs/services/cache/cacheService.interface';
 import { setUserRepository } from '../../../../../src/libs/repositories/user';
@@ -163,7 +165,7 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
   });
 
   /** Runs the post-passport handler with an assertion for `email`, as org A's IdP verified it. */
-  async function callback(email: string) {
+  async function callback(email: string, meanwhile?: () => Promise<void>) {
     const router: any = createSamlRouter(container);
     const layer = router.stack.find(
       (l: any) =>
@@ -174,8 +176,15 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
       cookie: sinon.stub().returnsThis(),
       redirect: sinon.stub().returnsThis(),
     };
+    const next = sinon.stub();
+    // the first layer takes the start of the session, before the assertion is checked
+    const context: { signInStart?: number } = {};
+    const raised = await new Promise<unknown>((resolve) => layer.route.stack[0].handle(context, res, resolve));
+    if (raised !== undefined) return { redirect: undefined, raised, token: null, refresh: null };
+    await meanwhile?.();
     await handler(
       {
+        ...context,
         user: {
           email,
           orgId: ORG_A,
@@ -187,7 +196,7 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
         headers: {},
       },
       res,
-      sinon.stub(),
+      next,
     );
     // Tokens are never set as cookies; the only cookie is the one-time handoff code.
     for (const call of res.cookie.getCalls()) {
@@ -197,14 +206,16 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
       { accessToken: string; refreshToken: string } | undefined;
     return {
       redirect: res.redirect.firstCall?.args[0] as string | undefined,
+      raised: next.firstCall?.args[0] as unknown,
       token: issued
         ? (jwt.verify(issued.accessToken, JWT_SECRET) as {
             orgId: string;
             userId: string;
+            sst: number;
           })
         : null,
       refresh: issued
-        ? (jwt.decode(issued.refreshToken) as { userId: string; sid?: string })
+        ? (jwt.decode(issued.refreshToken) as { userId: string; sid?: string; sst: number })
         : null,
     };
   }
@@ -237,6 +248,63 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
     expect(token?.userId).to.equal('64c0000000000000000000a1');
     expect(refresh?.userId).to.equal('64c0000000000000000000a1');
     expect(refresh?.sid).to.be.a('string');
+  });
+
+  it('gives both tokens of one sign-in the same session start, however long the steps between them take', async () => {
+    users.push({
+      ...victimInOrgB,
+      _id: '64c0000000000000000000a1',
+      orgId: ORG_A,
+      role: 'member',
+      hasLoggedIn: false,
+    });
+    container.rebind<any>('IamService').toConstantValue({
+      updateUser: () => new Promise((resolve) => setTimeout(resolve, 30)),
+    });
+    const { token, refresh } = await callback('victim@orgb.com');
+    expect(token?.sst).to.be.a('number');
+    expect(refresh?.sst).to.equal(token?.sst);
+  });
+
+  it('asks to start again when the account was signed out before the token is issued', async () => {
+    users.push({ ...victimInOrgB, _id: '64c0000000000000000000a1', orgId: ORG_A, role: 'member' });
+    let ending: { activityType: string; createdAt: Date } | null = null;
+    setActivityRepository({ latestSessionEnding: async () => ending, record: async () => undefined } as never);
+    try {
+      const { redirect, token } = await callback('victim@orgb.com', async () => {
+        ending = { activityType: 'LOGOUT', createdAt: new Date(sessionEndNow()) };
+      });
+      expect(token).to.equal(null);
+      expect(redirect).to.include('saml_error=unknown');
+    } finally {
+      setActivityRepository();
+    }
+  });
+
+  it('asks to start again, not 503, when the account cannot start a new session for a while: the assertion is used up', async () => {
+    users.push({ ...victimInOrgB, _id: '64c0000000000000000000a1', orgId: ORG_A, role: 'member' });
+    const ahead = { activityType: 'LOGOUT', createdAt: new Date(Date.now() + 3_600_000) };
+    setActivityRepository({ latestSessionEnding: async () => ahead, record: async () => undefined } as never);
+    try {
+      const { redirect, raised, token } = await callback('victim@orgb.com');
+      expect([raised, token]).to.deep.equal([undefined, null]);
+      expect(redirect).to.include('saml_error=unknown');
+    } finally {
+      setActivityRepository();
+    }
+  }).timeout(6000);
+
+  it('answers 503, not a SAML refusal, when a session cannot start now, and keeps the sign-in session', async () => {
+    users.push({ ...victimInOrgB, _id: '64c0000000000000000000a1', orgId: ORG_A, role: 'member' });
+    setSessionClockSource(async () => { throw new Error('no store'); });
+    try {
+      const { redirect, raised, token } = await callback('victim@orgb.com');
+      expect(raised).to.be.instanceOf(ServiceUnavailableError);
+      expect([redirect, token]).to.deep.equal([undefined, null]);
+      expect(sessionService.completeAuthentication.called).to.equal(false);
+    } finally {
+      setSessionClockSource(async () => Date.now());
+    }
   });
 
   it('matches the member regardless of the email case the IdP sends', async () => {

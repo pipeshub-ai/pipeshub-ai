@@ -656,6 +656,16 @@ def _reset_narrow_access_memo() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_reply_ends() -> Iterator[None]:
+    """The transports remember, per process, which model endpoints say why a reply ended. What one test's fake server
+    taught must not make another test's reply, which says nothing about its end, read as cut off."""
+    reply_end = sys.modules.get("harness_core.models.transports.reply_end")
+    if reply_end is not None:
+        reply_end.REPLY_ENDS.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_log_once() -> Iterator[None]:
     """``log_once`` remembers, per process, when each key last logged. A line throttled in one
     test must not be silenced, or its flag left unset, in another."""

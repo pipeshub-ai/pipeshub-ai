@@ -156,6 +156,12 @@ class FakeConfigurationService:
             return False
         return await self.set_config(key, value)
 
+    async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        """``ConfigurationService.compare_and_set_config``: None expects the key absent."""
+        if self._nodes.get(key) != expected:
+            return False
+        return await self.set_config(key, new)
+
     async def delete_config(self, key: str) -> bool:
         return self._nodes.pop(key, None) is not None
 

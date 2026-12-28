@@ -7,6 +7,7 @@ variant being a bound flag or a second literal.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 import msgspec
@@ -55,6 +56,7 @@ from app.services.graph_db.postgres.base import (
 )
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS, _remove_records
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
+from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.records import _rec, _uniq, _vis
 from app.services.graph_db.postgres.trash import _sweep_edges
 from app.services.graph_db.vector_membership_queries import PAGE_RECORD_FIELDS
@@ -194,8 +196,19 @@ _LINKED_DATED_SQL = """/* pipeshub:graph.get_linked_records_dated */ SELECT DIST
 
 
 class LookupsMixin(PgBase):
-    async def _lrows(self, sql: str, *args: Any, transaction: str | None = None, write: bool = False) -> list:  # noqa: ANN401
-        return await self._q(lambda tx: tx.fetch(sql, *args), transaction, write=write)
+    async def _lrows(self, sql: str, *args: Any, transaction: str | None = None, write: bool = False, by_key: bool = False, tx: Tx | None = None) -> list:  # noqa: ANN401
+        """``by_key``: a read whose parts each ask for their index's order, under kg.reader.seeks, so that no plan of it depends on statistics.
+        ``tx``: the open unit to read in."""
+        async def read(tx: Tx) -> list:
+            async with seeks(tx) if by_key else nullcontext():
+                return await tx.fetch(sql, *args)
+        if tx is not None:
+            return await read(tx)
+        if not by_key:
+            return await self._q(read, transaction, write=write)
+        if transaction:
+            return await self._txn(transaction).run(read)
+        return await self._db.run(read, idempotent=True, jobs=current_or_system().kind == "system")      # idempotent: as in _keyed_rows
 
     async def _at_addresses(self, sql: str, args: tuple, plain: str, plain_args: tuple, transaction: str | None, *, keyed: bool = False) -> list:
         """The rows of ``sql`` (over graph.records_by_weburl; it answers ``capped`` on its first row); when an address filled the function's
@@ -329,66 +342,85 @@ class LookupsMixin(PgBase):
                                     visibility: RecordVisibility = RecordVisibility.LIVE, status_field: str = "indexingStatus") -> list[Record]:
         """Records by status (None or empty: any), keyset-paged by ``after_key``; a read that fails raises GraphQueryError.
 
-        The records are limited in id order (the ``nodes_record_connector_id`` index) before their type is read, so a page costs
-        what it returns, not what the connector holds."""
+        The ids are limited in id order before the records are read with their types (``_listed_records``). One with no type is not a record: when
+        a page held any, the next page fills the answer.
+
+        Every statement reads one snapshot, so an empty answer means that at one moment nothing matched: the vector store's maintenance takes it for
+        an idle connector. In a caller's transaction, which sees each commit as it comes, it means only that what matched at first has stopped since."""
         if offset:
             raise ValueError("get_records_by_status pages by after_key; an offset re-reads every earlier page")
         attr = record_status_field(status_field)      # a known field name, bound as a parameter
         if any(x is None for x in status_filters or []):
             raise ValueError("status_filters holds a None: pass None or [] for any status")
-        org = current_org_id()
-        if record_group_id and len(record_group_id) <= 200 and len(after_key or "") <= 200 and (limit is None or limit > 0):
-            try:
-                found = await self._records_of_group(org, org_id, connector_id, status_filters, limit, record_group_id, is_placeholder, after_key,
-                                                     exclude_statuses, attr, _vis_code(visibility), transaction)
+        rules = (current_org_id(), org_id, connector_id, list(dict.fromkeys(status_filters or [])), record_group_id, is_placeholder, exclude_statuses, attr,
+                 _vis_code(visibility))
+
+        async def listing(tx: Tx) -> list[Record]:
+            if record_group_id and len(record_group_id) <= 200 and len(after_key or "") <= 200 and (limit is None or limit > 0):
+                found = await self._records_of_group(tx, rules, limit, record_group_id, after_key)
                 if found is not None:
                     return found
-            except Exception as e:
-                raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
-        try:
-            rows = await self._lrows("""/* pipeshub:graph.get_records_by_status */ SELECT r.doc AS rec, ty.doc AS typ FROM (
-                  SELECT n.org_id, n.id, n.doc FROM graph.nodes n
-                  JOIN LATERAL (SELECT 1 FROM graph.edges e WHERE e.org_id = n.org_id AND e.coll = 'isOfType' AND e.from_coll = 'records' AND e.from_id = n.id
-                    AND EXISTS (SELECT 1 FROM graph.nodes t WHERE t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id) LIMIT 1) typed ON true
+            out: list[Record] = []
+            after, page = after_key, max(limit, 100) if limit and limit > 0 else limit
+            while True:
+                rows = await self._lrows("""/* pipeshub:graph.get_records_by_status */ SELECT n.id FROM graph.nodes n
                   WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'orgId' = $2 AND n.doc->>'connectorId' = $3
-                    AND (coalesce(cardinality($4::text[]), 0) = 0 OR n.doc->>$10::text = ANY($4::text[])) AND ($11::int = 0 OR (coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb) = ($11::int = 1))
+                    AND (coalesce(cardinality($4::text[]), 0) = 0 OR n.doc->>$8::text = ANY($4::text[])) AND ($9::int = 0 OR (coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb) = ($9::int = 1))
+                    AND ($5::text IS NULL OR n.doc->>'recordGroupId' = $5)
+                    AND ($6::boolean IS NULL OR (coalesce(n.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $6)
+                    AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[])) AND ($10::text IS NULL OR n.id > $10)
+                  ORDER BY n.id LIMIT $11::int""", *rules, after, page, tx=tx)
+                out += await self._listed_records(tx, rules, [r["id"] for r in rows])
+                if page is None or len(rows) < page or len(out) >= limit:
+                    return out[:limit]
+                after = rows[-1]["id"]
+        try:
+            if transaction:
+                return await self._txn(transaction).run(listing)
+            return await self._db.run(listing, isolation="repeatable_read", idempotent=True, jobs=current_or_system().kind == "system")      # idempotent: as in _keyed_rows
+        except Exception as e:
+            raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
+
+    async def _listed_records(self, tx: Tx, rules: tuple, ids: list[str]) -> list[Record]:
+        """These records with their types, in the order of ``ids``. A record and its type are written together, so one statement reads both, and the
+        listing's rules again: in a caller's transaction, a record saved since its id was read is listed as saved, or not at all when it no longer
+        matches.
+
+        The record and its type edge are each a range of one id in the primary key's order, read under kg.reader.seeks: as an equality the edges'
+        index by target answers too, and with no statistics, or ones that do not know the org, the planner took it once the primary key was a level
+        deeper and read every type edge of the org for each record. A statement of its own: under those settings the page of ids would walk the
+        whole org by key instead of sorting the few records it wants."""
+        rows = await self._lrows("""/* pipeshub:graph.listed_records */ SELECT n.doc AS rec, ty.doc AS typ FROM unnest($10::text[]) WITH ORDINALITY AS x(id, place)
+                CROSS JOIN LATERAL (SELECT n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id >= x.id AND n.id <= x.id
+                  ORDER BY n.coll, n.id OFFSET 0) n
+                CROSS JOIN LATERAL (SELECT t.doc FROM graph.edges e
+                    CROSS JOIN LATERAL (SELECT t.doc FROM graph.nodes t WHERE t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id OFFSET 0) t
+                  WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_id >= x.id AND e.from_id <= x.id AND e.from_coll = 'records' ORDER BY e.from_id LIMIT 1) ty
+                WHERE n.doc->>'orgId' = $2 AND n.doc->>'connectorId' = $3
+                    AND (coalesce(cardinality($4::text[]), 0) = 0 OR n.doc->>$8::text = ANY($4::text[])) AND ($9::int = 0 OR (coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb) = ($9::int = 1))
                     AND ($5::text IS NULL OR n.doc->>'recordGroupId' = $5)
                     AND ($6::boolean IS NULL OR (coalesce(n.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $6)
                     AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[]))
-                    AND ($8::text IS NULL OR n.id > $8)
-                  ORDER BY n.id LIMIT $9::int) r
-                JOIN LATERAL (SELECT t.doc FROM graph.edges e JOIN graph.nodes t ON t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id
-                  WHERE e.org_id = r.org_id AND e.coll = 'isOfType' AND e.from_coll = 'records' AND e.from_id = r.id LIMIT 1) ty ON true
-                ORDER BY r.id""", org, org_id, connector_id, list(dict.fromkeys(status_filters or [])), record_group_id, is_placeholder,
-                                    exclude_statuses, after_key, limit, attr, _vis_code(visibility), transaction=transaction)
-        except Exception as e:
-            raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
+                ORDER BY x.place""", *rules, ids, tx=tx, by_key=True) if ids else []
         return [_typed(r["rec"], r["typ"]) for r in rows]
 
-    async def _records_of_group(self, org: str, org_id: str, connector_id: str, status_filters: list[str] | None, limit: int | None, group_id: str,
-                                is_placeholder: bool | None, after_key: str | None, exclude_statuses: list[str] | None, attr: str, vis: int,
-                                transaction: str | None) -> list[Record] | None:
+    async def _records_of_group(self, tx: Tx, rules: tuple, limit: int | None, group_id: str, after_key: str | None) -> list[Record] | None:
         """``get_records_by_status`` of one record group: the group's records in id order, a page at a time (graph.records_page_by_group of
         graph_0044), each kept or not by the same rules, until ``limit`` are kept or the group ends. None when a page ends at an id
         the function refuses as a cursor (over 200 characters): the caller then runs its plain statement."""
         out: list[Record] = []
         after, page = after_key or "", 1000 if limit is None else min(1000, max(limit, 100))
         while True:
-            rows = await self._lrows("""/* pipeshub:graph.get_records_by_status_in_group */ SELECT p.node_id AS id, p.doc AS rec, ty.doc AS typ,
-                  ty.doc IS NOT NULL AND p.doc->>'orgId' = $4 AND p.doc->>'connectorId' = $5
-                    AND (coalesce(cardinality($6::text[]), 0) = 0 OR p.doc->>$10::text = ANY($6::text[])) AND ($11::int = 0 OR (coalesce(p.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb) = ($11::int = 1))
-                    AND ($7::boolean IS NULL OR (coalesce(p.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $7)
-                    AND ($8::text[] IS NULL OR NOT coalesce(p.doc->>'indexingStatus', '') = ANY($8::text[])) AS keep
-                FROM graph.records_page_by_group($1, $2, $3) p
-                LEFT JOIN LATERAL (SELECT t.doc FROM graph.edges e JOIN graph.nodes t ON t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id
-                  WHERE e.org_id = $9 AND e.coll = 'isOfType' AND e.from_coll = 'records' AND e.from_id = p.node_id LIMIT 1) ty ON true
-                ORDER BY p.node_id""", group_id, after, page, org_id, connector_id, list(dict.fromkeys(status_filters or [])), is_placeholder,
-                                     exclude_statuses, org, attr, vis, transaction=transaction)
-            for r in rows:
-                if r["keep"]:
-                    out.append(_typed(r["rec"], r["typ"]))
-                    if limit is not None and len(out) == limit:
-                        return out
+            rows = await self._lrows("""/* pipeshub:graph.get_records_by_status_in_group */ SELECT n.id, $1::text IS NOT NULL AND n.doc->>'orgId' = $2 AND n.doc->>'connectorId' = $3
+                    AND (coalesce(cardinality($4::text[]), 0) = 0 OR n.doc->>$8::text = ANY($4::text[])) AND ($9::int = 0 OR (coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb) = ($9::int = 1))
+                    AND ($5::text IS NULL OR n.doc->>'recordGroupId' = $5)
+                    AND ($6::boolean IS NULL OR (coalesce(n.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $6)
+                    AND ($7::text[] IS NULL OR NOT coalesce(n.doc->>'indexingStatus', '') = ANY($7::text[])) AS keep
+                FROM (SELECT p.node_id AS id, p.doc FROM graph.records_page_by_group($10, $11, $12) p) n
+                ORDER BY n.id""", *rules, group_id, after, page, tx=tx)
+            out += await self._listed_records(tx, rules, [r["id"] for r in rows if r["keep"]])
+            if limit is not None and len(out) >= limit:
+                return out[:limit]
             if len(rows) < page:
                 return out
             after = rows[-1]["id"]
@@ -884,14 +916,15 @@ class LookupsMixin(PgBase):
         """Seeks the group's belongsTo edges and stops at ``limit``, where ``get_records_by_record_group`` builds the whole group first. Raises
         on a failed read."""
         # The edges drive (the lateral's OFFSET 0 keeps it a per-edge lookup): read from the org's records instead, the plan walks every record of
-        # the org until five of them happen to be in this group.
+        # the org until five of them happen to be in this group. The group is a range of one id in its index's order and a record one of the
+        # primary key's: with no statistics each was read by another index of the org, every record of it for each edge, past the statement's limit.
         sql = """/* pipeshub:graph.sample_record_ids_in_group */ SELECT b.from_id AS id FROM graph.edges b
-            CROSS JOIN LATERAL (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = b.from_id
+            CROSS JOIN LATERAL (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id >= b.from_id AND r.id <= b.from_id
               AND r.doc->>'connectorId' = $3 AND (r.doc->>'orgId' = $4 OR r.doc->>'orgId' IS NULL) AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
-              AND r.doc->>'recordType' = $5 OFFSET 0) r
-            WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_id = $2 AND b.to_coll = 'recordGroups' AND b.from_coll = 'records'
-            LIMIT $6"""
-        rows = await self._lrows(sql, current_org_id(), record_group_id, connector_id, org_id, record_type, limit)
+              AND r.doc->>'recordType' = $5 ORDER BY r.coll, r.id OFFSET 0) r
+            WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_id >= $2 AND b.to_id <= $2 AND b.to_coll = 'recordGroups' AND b.from_coll = 'records'
+            ORDER BY b.to_id LIMIT $6"""
+        rows = await self._lrows(sql, current_org_id(), record_group_id, connector_id, org_id, record_type, limit, by_key=True)
         return [r["id"] for r in rows]
 
     async def link_record_to_group(self, record_id: str, record_group_id: str | None, *, inherit: bool | None, leaving_group_id: str | None = None,

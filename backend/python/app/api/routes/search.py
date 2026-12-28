@@ -90,6 +90,7 @@ from app.modules.retrieval.title_hits import (
     NameMatches,
     UnindexedMatch,
     find_unindexed_matches,
+    is_in_name,
     is_named,
 )
 from app.services.graph_db.common.utils import shown_api_records
@@ -696,7 +697,7 @@ async def _unindexed_matches(
             filters=filter_groups,
         )
         return await asyncio.wait_for(
-            find_unindexed_matches(store, graph_provider, context, query),
+            find_unindexed_matches(store, graph_provider, context, query, by_part=True),
             timeout=ENTITY_SEARCH_DEADLINE_SECONDS + 2.0,
         )
     except Exception as exc:
@@ -814,7 +815,7 @@ def _with_named_records(
 
     The content search ranks text, and a file's text seldom repeats its name. ``named`` is an answer of the same
     search, so its records passed the same access check, filters and limits. One text can belong to several records,
-    and the search cites one of them: only a record that has the typed name itself leads."""
+    and the search cites one of them: only a record that has the typed name itself, or as a part of its own, leads."""
     # ``cut_by``: the typed text the cut keeps first; empty after a rerank, whose order the cut follows.
     cut_by = typed if cut_by is None else cut_by
     partial = _partial_flags(results, named)
@@ -827,7 +828,8 @@ def _with_named_records(
         named.get("searchResults") or [], key=lambda h: (-(h.get("score") or 0), h.get("distanceFromMatch") or 0),
     ):
         metadata = hit.get("metadata") or {}
-        if is_named(metadata.get("recordName"), metadata.get("mimeType"), typed):
+        name = (metadata.get("recordName"), metadata.get("mimeType"))
+        if is_named(*name, typed) or is_in_name(*name, typed):
             best.setdefault(_virtual_id(hit), hit)
     leading = [best[vid] for vid in virtual_ids if vid in best][:limit]
     if not leading:
@@ -954,7 +956,7 @@ async def search(
                     )
 
                 async def search_names() -> tuple[list[UnindexedMatch] | None, dict[str, Any] | None]:
-                    """The unindexed records found by name, and the passages of the indexed ones named as the query."""
+                    """The unindexed records found by name, and the passages of the indexed ones the query names."""
                     matches = await _unindexed_matches(request, graph_provider, filter_groups, body.query, logger)
                     if not isinstance(matches, NameMatches) or not matches.exact:
                         return matches, None

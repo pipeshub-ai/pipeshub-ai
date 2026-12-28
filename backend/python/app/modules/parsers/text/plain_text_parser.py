@@ -116,6 +116,12 @@ def plain_text_to_blocks(text: str, data_format: DataFormat = DataFormat.TXT) ->
     )
 
 
+def holds_plain_lines(container: BlocksContainer, data_format: DataFormat) -> bool:
+    """Whether *container* is what ``plain_text_to_blocks`` makes: no reader of a richer format leaves blocks like it."""
+    return bool(container.blocks) and not container.block_groups and all(
+        b.type == BlockType.TEXT and b.sub_type is None and b.format == data_format for b in container.blocks)
+
+
 class PlainTextParser:
     """The parsing service's parser for .log and .cfg: capped, decoded and split into lines."""
 

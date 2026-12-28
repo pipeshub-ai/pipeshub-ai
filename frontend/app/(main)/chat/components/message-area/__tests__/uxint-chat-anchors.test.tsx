@@ -307,9 +307,9 @@ describe('UXINT-5: waiting states', () => {
         ],
       });
       const earlier = screen.getByTestId('earlier-replies');
-      expect(chips(earlier)).toEqual(['Citation 1: Doc 1']);
+      expect(chips(earlier)).toEqual(['Citation 1: Doc 1 1']);
       expect(earlier.querySelector('a[href^="/record/"]')).toBeNull();
-      expect(chips(document.body)).toEqual(['Citation 1: Doc 1', 'Citation 2: Doc 2']);
+      expect(chips(document.body)).toEqual(['Citation 1: Doc 1 1', 'Citation 2: Doc 2 2']);
     });
 
     it('a withheld one says why, above the failure', () => {
@@ -342,7 +342,7 @@ describe('UXINT-5: waiting states', () => {
           { type: 'text', content: 'B is two [source](ref4) so far.', runId: RUN },
         ],
       });
-      expect(chips(screen.getByTestId('earlier-replies'))).toEqual(['Citation 1: Doc A']);
+      expect(chips(screen.getByTestId('earlier-replies'))).toEqual(['Citation 1: Doc A 1']);
     });
 
     it('with no sources known, no marker is left in the words, nor the next answer’s source put on them', () => {

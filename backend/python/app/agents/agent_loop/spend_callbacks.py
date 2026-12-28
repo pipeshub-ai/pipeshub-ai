@@ -80,10 +80,17 @@ def _usage_metadata(usage: TokenUsage) -> dict[str, Any]:
         "output_tokens": usage.output_tokens,
         "total_tokens": usage.input_tokens + usage.output_tokens,
     }
-    input_details = {
-        k: v for k, v in (("cache_read", usage.cache_read_tokens), ("cache_creation", usage.cache_write_tokens)) if v
-    }
-    if input_details:
+    # Cache counts that are facts (``cache_known``) pass through, zeros included: a reported 0 is a miss, while
+    # counts the provider did not report stay out, so they read as unknown rather than as a miss.
+    if usage.cache_known:
+        input_details = {"cache_read": usage.cache_read_tokens, "cache_creation": usage.cache_write_tokens}
+        hour = min(usage.cache_write_1h_tokens, usage.cache_write_tokens)
+        # The TTL split only when the provider reported writes kept for an hour, so the hour is priced at its own
+        # rate. Without it the split stays out, and a callback may still read every write as the model's configured
+        # TTL, as it does for a LangChain call.
+        if hour:
+            input_details["ephemeral_5m_input_tokens"] = usage.cache_write_tokens - hour
+            input_details["ephemeral_1h_input_tokens"] = hour
         metadata["input_token_details"] = input_details
     if usage.reasoning_tokens:
         metadata["output_token_details"] = {"reasoning": usage.reasoning_tokens}

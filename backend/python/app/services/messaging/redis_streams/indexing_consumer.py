@@ -1264,9 +1264,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             except Exception as e:
                 self.logger.warning("Task errored during shutdown: %s", error_text(e))
 
+        # Expected on a planned stop: release() cancels the task and its entry is redelivered. Without a running
+        # loop release() cannot do that and says nothing, so this line is the only sign.
+        loop = self.worker_loop
+        level = logging.INFO if loop is not None and loop.is_running() else logging.WARNING
         for _ in not_done:
-            self.logger.warning("Task timed out during shutdown")
-        self._record_tasks.release(self.worker_loop, not_done, self.logger)
+            self.logger.log(level, "Task timed out during shutdown")
+        self._record_tasks.release(loop, not_done, self.logger)
 
     def _get_active_task_count(self) -> int:
         with self._futures_lock:
@@ -1321,7 +1325,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
         A connector counts as waiting in two cases. Its next buffered record
         could be dispatched now (``can_dispatch`` is the dispatch phase's own
-        check): one whose head is waiting out a retry backoff cannot take a
+        check): one with only records waiting out a retry backoff cannot take a
         slot, so it must not shrink anyone else's share. Or it has a
         dispatched record that has not reached the gate yet (``started`` but
         not ``admitted``, counted by ``SlotShare.plan``): that record holds
@@ -3471,6 +3475,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             key,
             (stream_name, message_id, fields, parsed, time.monotonic()),
             not_before=not_before,
+            order_key=concurrency.work_key(parsed.payload, "") or None,
         )
         if result == EnqueueResult.ACCEPTED:
             self._held_entries.add((stream_name, message_id))
