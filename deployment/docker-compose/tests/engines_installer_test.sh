@@ -1784,6 +1784,17 @@ contains "and still gives the readiness, with the guide line" "$(doctor_lines)" 
 contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
 mv "$STATE/checkout-allowlist.json" "$checkout_list"
 pin_goose 1.0.0
+# engine-build.sh reads every entry up to its own, so an entry it cannot read stops the build although the pins are the same.
+cp "$checkout_list" "$STATE/checkout-allowlist.json"
+for bad in 'false' '{"version": "1.0.0"}'; do
+  python3 -c 'import json, sys
+data = json.load(open(sys.argv[1])); data["engines"].insert(0, json.loads(sys.argv[2])); json.dump(data, open(sys.argv[3], "w"))' \
+    "$STATE/checkout-allowlist.json" "$bad" "$checkout_list"
+  run_install --doctor
+  eq "a checkout allowlist with the entry $bad: the doctor exits 0" "$RC" "0"
+  lacks "and gives no build command" "$OUT" "engine-build.sh acp-goose"
+done
+mv "$STATE/checkout-allowlist.json" "$checkout_list"
 app_cenv="$STATE/cenv.$(awk '$1 == "pipeshub-ai" {print $2}' "$STATE/running" | tail -1)"
 cp "$app_cenv" "$STATE/app-cenv.saved"
 { grep -v '^HARNESS_ENGINE_IMAGE_REGISTRY=' "$STATE/app-cenv.saved"; echo "HARNESS_ENGINE_IMAGE_REGISTRY=registry.example/pxh/"; } >"$app_cenv"

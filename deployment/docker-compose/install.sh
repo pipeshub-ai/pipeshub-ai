@@ -3748,10 +3748,12 @@ try:
     ready_engines = ", ".join(clean(kind) for kind in setup["readyEngines"])
 except (ValueError, KeyError, TypeError):
     sys.exit(5)
-# An allowlist of another shape (engines null, not a list, entries that are not objects) reads as no list at all.
+# An allowlist of another shape (engines null or not a list, an entry that is no object or names no kind) reads as no list
+# at all: engine-build.sh reads every entry up to its own, and stops at such a one.
 def engines_of(data):
     engines = data.get("engines") if isinstance(data, dict) else None
-    return [e for e in engines if isinstance(e, dict)] if isinstance(engines, list) else None
+    whole = isinstance(engines, list) and all(isinstance(e, dict) and "kind" in e for e in engines)
+    return engines if whole else None
 def pins_of(engines):
     pins = {}
     for entry in engines:
