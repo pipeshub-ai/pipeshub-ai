@@ -633,8 +633,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
-        # Files whose sharing list someone read this run: their stored grants are that list, not to be settled by asking.
-        self._sharing_read: set[str] = set()
+        # Files whose sharing list someone read this run, with the shared drive they were in (None in a My Drive): their
+        # stored grants are that list, not to be settled by asking.
+        self._sharing_read_in: dict[str, str | None] = {}
+        # Those, and the files whose holders were asked, with the shared drive they were in then.
+        self._asked_in: dict[str, str | None] = {}
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
@@ -966,7 +969,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._run_started_at = get_epoch_timestamp_in_ms()
         self._refreshed_folders = set()
         self._holders_checked = set()
-        self._sharing_read = set()
+        self._sharing_read_in = {}
+        self._asked_in = {}
         self._holder_sources = {}
         self._listed_to_end = set()
         self._asked_files = {}

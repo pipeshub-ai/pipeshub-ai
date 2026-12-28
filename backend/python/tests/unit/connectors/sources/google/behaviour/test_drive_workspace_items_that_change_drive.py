@@ -15,9 +15,10 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     ws,
 )
 
+from app.ee.permission_sync import google_drive_workspace
 from app.models.entities import User
 
-TEAM, DAVE = "team@example.com", "dave@example.com"
+TEAM, DAVE, ZOE = "team@example.com", "dave@example.com", "zoe@example.com"
 
 
 async def _full_sync(ws: Workspace) -> None:  # noqa: F811
@@ -138,18 +139,32 @@ async def test_a_group_of_the_old_drive_goes_and_a_member_who_opens_it_keeps_it(
     assert "GROUP" not in {kind for _, kind, _ in ws.grants("f")} and CAROL in _people(ws, "f")
 
 
-async def test_an_answer_that_fails_leaves_the_item_where_it_was_until_it_is_read_again(drives: Workspace) -> None:
+@THEN
+async def test_an_answer_that_fails_does_not_hold_the_item_and_is_asked_again(drives: Workspace, then: str) -> None:
     ws = drives  # noqa: F811
-    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL), reader(PARTNER)])
     await ws.sync()
-    before = ws.records.records["f"].external_record_group_id
     _to(ws, "f", "sd-2", "sd-2", perms=[])
     ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
     await _full_sync(ws)
-    assert ws.incomplete and ws.records.records["f"].external_record_group_id == before
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and CAROL in _people(ws, "f")
+    ws.http.clear_faults()
+    await _run(ws, then)
+    assert not {CAROL, PARTNER} & _people(ws, "f")
+
+
+async def test_a_check_still_owed_goes_when_the_sharing_is_read(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(PARTNER)])
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+    await _full_sync(ws)
+    ws.world.drives["sd-2"]["members"][ALICE] = "organizer"
+    await _full_sync(ws)
     ws.http.clear_faults()
     await ws.sync()
-    assert ws.records.records["f"].external_record_group_id == "sd-2" and CAROL not in _people(ws, "f")
+    assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
 
 
 async def test_a_file_that_stays_is_not_asked_about(drives: Workspace) -> None:
@@ -179,22 +194,33 @@ async def test_who_could_not_be_asked_has_it_again_once_its_sharing_is_read(driv
     assert PARTNER in _people(ws, "f") and not ws.incomplete
 
 
-async def test_a_lasting_failure_is_asked_again_each_run_and_who_cannot_open_it_goes_at_once(drives: Workspace) -> None:
+@pytest.mark.parametrize("answer", ["no", "yes"])
+async def test_a_lasting_failure_is_asked_again_each_run_and_who_cannot_open_it_goes_at_once(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
     ws = drives  # noqa: F811
+    monkeypatch.setattr(google_drive_workspace, "HOLDER_CHECKS", 1)  # one after the other
+    ws.world.add_user(ZOE)
+    ws.records.active_users.append(User(id="u-zoe", email=ZOE, is_active=True))
     ws.world.add_user(DAVE)
     ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
-    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL), reader(DAVE)])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL), reader(DAVE), reader(ZOE)])
     await ws.sync()
-    _to(ws, "f", "sd-2", "sd-2", perms=[])
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(DAVE)] if answer == "yes" else [])
     ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
     for _ in range(3):
         ws.http.requests.clear()
         await _full_sync(ws)
+        ws.connector = None  # as after a restart
         assert [r for r in ws.http.requests if r.identity == DAVE and r.path.endswith("/files/f")]
-        assert CAROL not in _people(ws, "f") and DAVE in _people(ws, "f")
+        assert not {CAROL, ZOE} & _people(ws, "f") and DAVE in _people(ws, "f")
+        assert ws.records.records["f"].external_record_group_id == "sd-2"
     ws.http.clear_faults()
     await ws.sync()
-    assert DAVE not in _people(ws, "f") and ws.records.records["f"].external_record_group_id == "sd-2"
+    assert (DAVE in _people(ws, "f")) == (answer == "yes")
+    ws.http.requests.clear()
+    await ws.sync()
+    assert not [r for r in ws.http.requests if r.identity == DAVE and r.path.endswith("/files/f")]  # answered
 
 
 async def test_each_stored_person_is_asked_once_for_each_item(drives: Workspace) -> None:
@@ -235,7 +261,7 @@ async def test_a_move_in_the_run_that_read_the_item_before_is_asked_about_again(
         there = request.query.get("driveId") == "sd-2" if to == "another shared drive" else (
             request.identity == BOB and not request.query.get("driveId"))
         if there and not moved:
-            moved.append("f" in (ws.connector._sharing_read if ws.connector else ()))
+            moved.append("f" in (ws.connector._sharing_read_in if ws.connector else ()))
             _to(ws, "f", *(("sd-2", "sd-2") if to == "another shared drive" else ("private", None)), perms=[])
             ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
         return ws.world._files_list(request)
@@ -246,3 +272,48 @@ async def test_a_move_in_the_run_that_read_the_item_before_is_asked_about_again(
     for _ in range(3):
         assert CAROL not in _people(ws, "f") and ws.records.records["f"].external_record_group_id != "sd-1"
         await ws.sync()
+
+
+@pytest.mark.parametrize("role", ["reader", "writer"])  # a writer can read the sharing, a reader cannot
+async def test_an_item_stored_in_no_drive_is_asked_about_where_it_moves_to_within_a_run(drives: Workspace, role: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)  # its owner, who is not synced
+    ws.world.folder("dave", "Dave's", parent="root-dave", owner=DAVE)
+    share = {"type": "user", "role": role, "emailAddress": ALICE}
+    ws.world.add_item("f", "f.txt", parent="dave", owner=DAVE, perms=[share, reader(CAROL)])
+    await ws.sync()
+    assert CAROL in _people(ws, "f") and ws.records.records["f"].external_record_group_id is None
+    moved = []
+
+    def as_it_moves(request: ApiRequest) -> object:
+        if request.query.get("driveId") == "sd-2" and not moved:
+            moved.append(True)
+            _to(ws, "f", "sd-2", "sd-2", perms=[])
+        return ws.world._files_list(request)
+
+    ws.http.route("GET", "/drive/v3/files", as_it_moves)
+    for run in (_full_sync, Workspace.sync, _full_sync):
+        await run(ws)
+        assert moved and CAROL not in _people(ws, "f")
+
+
+async def test_a_check_owed_after_the_sharing_was_read_elsewhere_in_the_run_is_still_made(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"][ALICE] = "organizer"
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[reader(CAROL)])
+    await ws.sync()
+    moved = []
+
+    def as_it_moves(request: ApiRequest) -> object:
+        if request.query.get("driveId") == "sd-2" and not moved:
+            moved.append(True)
+            _to(ws, "f", "sd-2", "sd-2", perms=[])
+            ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+        return ws.world._files_list(request)
+
+    ws.http.route("GET", "/drive/v3/files", as_it_moves)
+    await _full_sync(ws)
+    assert moved and CAROL in _people(ws, "f") and ws.records.records["f"].external_record_group_id == "sd-2"
+    ws.http.clear_faults()
+    await ws.sync()
+    assert CAROL not in _people(ws, "f")
