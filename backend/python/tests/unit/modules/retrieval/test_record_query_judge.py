@@ -252,6 +252,41 @@ async def test_no_call_is_sent_when_the_wait_ends_during_the_model_lookup(cancel
     assert not model.calls and not usage
 
 
+async def test_no_call_is_sent_when_the_caller_is_cancelled_in_the_step_the_lookup_finishes() -> None:
+    looking, found = asyncio.Event(), asyncio.get_running_loop().create_future()
+    model = _Model(_reply())
+
+    async def llm() -> _Model:
+        looking.set()
+        return await found
+
+    caller = asyncio.ensure_future(judge.judge(llm, CONDITIONS, _cands(1)))
+    await looking.wait()
+    found.set_result(model)  # the lookup is ready to resume, and has not yet, when the cancel is requested
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert not await until(lambda: bool(model.calls), timeout=0.1)
+    assert not judge._LATE_CALLS
+
+
+async def test_a_call_that_never_answers_is_cancelled_at_the_ceiling_and_released(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not every provider client times out (Ollama's does not): the ceiling is what frees the task and its connection."""
+    monkeypatch.setattr(judge, "LATE_CALL_CEILING_SECONDS", 0.2)
+    ended, usage, never = _Ended(), [], asyncio.Event()
+    outcome = await judge.judge(
+        _getter(_GatedChat(responses=[_reply()], release=never)), CONDITIONS, _cands(1),
+        deadline_seconds=0.05, on_llm_usage=usage.append, callbacks=[ended],
+    )
+    assert outcome.error == "TimeoutError" and len(judge._LATE_CALLS) == 1
+    (late,) = judge._LATE_CALLS
+    assert await until(lambda: not judge._LATE_CALLS)
+    assert late.done() and isinstance(late.exception(), TimeoutError)
+    assert not usage and "end" not in ended.seen
+
+
 async def test_the_call_is_labelled_as_the_judge_under_the_identity_the_turn_bound() -> None:
     model = _Model(_reply())
     usage: list[Any] = []

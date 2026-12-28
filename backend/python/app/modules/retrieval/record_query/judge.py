@@ -31,7 +31,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from app.agent_loop_lib.core.usage_source import llm_usage_source
 from app.core.org_context import spawn_in_request
 from app.modules.agents.privacy.ledger import CallKind, model_call_scope, note_shown
-from app.utils.aimodels import coerce_message_content_to_text
+from app.utils.aimodels import DEFAULT_LLM_TIMEOUT_S, coerce_message_content_to_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -44,6 +44,8 @@ JUDGE_ENABLED = True
 JUDGE_DEADLINE_SECONDS = 5.0
 # Judge calls past their deadline, still running so their usage is recorded: a strong reference until they end.
 _LATE_CALLS: set[asyncio.Task] = set()
+# The most a call may take from when it is sent: not every provider client has a timeout of its own (Ollama's has none).
+LATE_CALL_CEILING_SECONDS = DEFAULT_LLM_TIMEOUT_S
 MAX_JUDGED = 10
 PASSAGES_PER_CANDIDATE = 3
 # About 300 tokens a candidate, so ten stay near 3,000 input tokens.
@@ -236,19 +238,17 @@ async def judge(
     a missing model, a timeout or an error is an outcome that did not run."""
     candidates = _budget(conditions, candidates[:MAX_JUDGED])
     started = time.monotonic()
-    gave_up = False
 
-    async def ask() -> BaseMessage | None:
-        model = await llm()
-        # The wait ended during the lookup: nothing was sent yet, so nothing is billed, and nothing is sent now.
-        if model is None or gave_up:
-            return None
+    async def call(model: BaseChatModel) -> BaseMessage | None:
         # The tool's result names only the candidates the judge keeps, so the label learns every one it read here.
         note_shown(records=[c.record_id for c in candidates])
         with llm_usage_source(USAGE_SOURCE), model_call_scope("record_judge", CallKind.INSIDE_TOOL):
-            reply = await model.ainvoke(
-                [SystemMessage(content=SYSTEM), HumanMessage(content=build_prompt(conditions, candidates))],
-                config={"callbacks": callbacks} if callbacks else None,
+            reply = await asyncio.wait_for(
+                model.ainvoke(
+                    [SystemMessage(content=SYSTEM), HumanMessage(content=build_prompt(conditions, candidates))],
+                    config={"callbacks": callbacks} if callbacks else None,
+                ),
+                LATE_CALL_CEILING_SECONDS,
             )
         return reply if isinstance(reply, BaseMessage) else None
 
@@ -264,14 +264,25 @@ async def judge(
         if not task.cancelled() and task.exception() is None and task.result() is not None:
             report_usage(task.result())
 
-    # The deadline stops the wait, never a call already sent: a cancelled call reports no usage, though the provider
-    # bills it. A reply after the turn ended is not counted in the turn's totals, which are read at its end.
-    task = spawn_in_request(ask(), name="record_query_judge")
-    # Added before the wait's own callback, so a reply is reported once, before the wait resumes, whoever stops waiting.
-    task.add_done_callback(call_ended)
+    async def ask() -> BaseMessage | None:
+        # The lookup runs in the waiter's own task, so a deadline or a cancel stops it before anything is sent.
+        model = await llm()
+        if model is None:
+            return None
+        # The deadline stops the wait, never a call already sent: a cancelled call reports no usage, though the provider
+        # bills it. A reply after the turn ended is not counted in the turn's totals, which are read at its end.
+        task = spawn_in_request(call(model), name="record_query_judge")
+        # Added before the wait's own callback, so a reply is reported once, before the wait resumes, whoever stops waiting.
+        task.add_done_callback(call_ended)
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if not task.done():  # past the deadline, or the caller was cancelled: kept until it ends
+                _LATE_CALLS.add(task)
+
     try:
         # The model lookup is inside the deadline too.
-        reply = await asyncio.wait_for(asyncio.shield(task), deadline_seconds or JUDGE_DEADLINE_SECONDS)
+        reply = await asyncio.wait_for(ask(), deadline_seconds or JUDGE_DEADLINE_SECONDS)
     except Exception as exc:  # a timeout too: the possible matches stand, unjudged
         outcome = JudgeOutcome(error=type(exc).__name__)
     else:
@@ -280,10 +291,6 @@ async def judge(
         else:
             verdicts, malformed = parse_reply(coerce_message_content_to_text(reply.content), candidates)
             outcome = JudgeOutcome(ran=True, verdicts=verdicts, malformed=malformed)
-    finally:
-        if not task.done():  # past the deadline, or the caller was cancelled: kept until it ends
-            gave_up = True
-            _LATE_CALLS.add(task)
     ms = int((time.monotonic() - started) * 1000)
     if outcome.ran:
         counts = Counter(j.verdict.value for j in outcome.verdicts.values())
