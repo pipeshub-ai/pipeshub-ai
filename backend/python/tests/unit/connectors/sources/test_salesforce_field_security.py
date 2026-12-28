@@ -470,6 +470,20 @@ class TestWhoseRightsCount:
         assert "Leaking pump" not in text
         assert "Case 00001027" in text
 
+    async def test_a_deal_does_not_name_a_case_where_a_reader_of_deals_may_read_no_cases(self, world: _World) -> None:
+        for sobject, record in (("Opportunity", DEAL), ("Case", CASE)):
+            world.org.rows[sobject][record].update(AccountId="001000000000001AAA", Account={"Name": "Acme"})
+        await world.sync()
+        assert "Leaking pump" in await world.text(DEAL)
+        world.trash.settle()
+
+        world.org.sets["support"].reads.discard("Case")
+        await world.sync()
+
+        assert world.read_again(DEAL)
+        assert "Leaking pump" not in await world.text(DEAL)
+        assert world.trash.row(CASE)["recordName"] == "Leaking pump", "whoever reads cases sees it"
+
     async def test_without_a_licence_key_the_one_reader_gets_what_their_sign_in_sees(self, world: _World) -> None:
         world.trash.processor.skips_permission_writes = AsyncMock(return_value=True)
         world.org.hide("Opportunity.Amount")
@@ -791,6 +805,14 @@ def _changed(*names: str, comment: str | None = None) -> dict[str, Any]:
     }
 
 
+def _logged_call() -> dict[str, Any]:
+    return {
+        "id": "0D5000000000009", "type": "CallLogPost", "actor": {"name": "Ana"}, "createdDate": "2024-05-02T10:00:00.000Z",
+        "body": {"text": "Call Bo. He is cross"}, "header": {"messageSegments": [{"type": "EntityLink", "text": "Call Bo"}]},
+        "capabilities": {"enhancedLink": {"title": "Call Bo", "description": "He is cross"}},
+    }
+
+
 class TestWhatADiscussionSays:
     async def test_a_change_of_a_hidden_field_stays_out_with_its_comments(self, world: _World) -> None:
         world.org.feed[DEAL] = [_changed("Amount", comment="That much?"), _changed("Stage", "Amount"), _changed("Next Step")]
@@ -845,10 +867,7 @@ class TestWhatADiscussionSays:
         ("Task.Subject", "Call Bo", "He is cross"), ("Task.Description", "He is cross", "Call Bo"),
     ])
     async def test_a_logged_call_says_what_its_task_says(self, world: _World, hidden: str, out: str, still: str) -> None:
-        call = {"id": "0D5000000000009", "type": "CallLogPost", "actor": {"name": "Ana"}, "createdDate": "2024-05-02T10:00:00.000Z",
-                "body": {"text": "Call Bo. He is cross"}, "header": {"messageSegments": [{"type": "EntityLink", "text": "Call Bo"}]},
-                "capabilities": {"enhancedLink": {"title": "Call Bo", "description": "He is cross"}}}
-        world.org.feed[DEAL] = [call]
+        world.org.feed[DEAL] = [_logged_call()]
         await world.sync()
         world.trash.settle()
 
@@ -866,6 +885,33 @@ class TestWhatADiscussionSays:
         text = await world.text(DEAL)
         assert "Call Bo" not in text
         assert "cross" not in text
+
+    @pytest.mark.parametrize("record", [DEAL, CASE])
+    async def test_calls_and_tasks_stay_out_where_a_reader_has_no_access_to_activities(self, world: _World, record: str) -> None:
+        """They open the deal or case and no task, so they are not among the readers of tasks."""
+        world.org.feed[record] = [_logged_call()]
+        await world.sync()
+        assert "Call Bo" in await world.text(record)
+        world.trash.settle()
+
+        world.org.sets["support"].activities = False
+        await world.sync()
+
+        assert world.read_again(record)
+        text = await world.text(record)
+        assert "Call Bo" not in text
+        assert "cross" not in text
+        assert "lawsuit" not in text, "the name of a task of the deal"
+        assert world.trash.row(TASK)["recordName"] == "Call about the lawsuit", "whoever reads tasks sees it"
+
+    async def test_somebody_who_opens_no_deals_does_not_count_for_what_a_deal_says_of_its_tasks(self, world: _World) -> None:
+        world.org.sets["warehouse"] = _Set(reads=("Product2",), shows=EVERY_FIELD - {"Task.Subject"})
+        world.org.held[GUS] = ["warehouse"]
+
+        await world.sync()
+
+        assert "lawsuit" not in world.trash.row(TASK)["recordName"]
+        assert "Call about the lawsuit" in await world.text(DEAL)
 
     async def test_a_deal_does_not_name_its_tasks_by_a_hidden_subject(self, world: _World) -> None:
         await world.sync()

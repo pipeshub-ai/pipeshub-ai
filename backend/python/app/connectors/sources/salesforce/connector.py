@@ -2821,9 +2821,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             hidden.update(map(str.lower, fields - listed))
             hidden |= await security.hidden(lender, hideable, on=sobject, plain=listed - hideable)
         for other, said in _SAID_OF_OTHERS.get(sobject, {}).items():
-            _, hidden_there = await self._unless_refused(self._field_rights(api_version, other)) or (said, said)
             asked |= said
-            hidden |= hidden_there & said
+            described = await self._unless_refused(self._describe(api_version, other, required=True))
+            if described is None:
+                hidden |= said
+                continue
+            # Whoever opens ``sobject`` reads this text, also who may not read ``other``. Asked for all fields of ``other``,
+            # as its own step does: one list serves both.
+            hidden |= said & await security.hidden(other, fields_with_rights(other, described), on=sobject, plain=said)
         if security.unread:
             self._problems.note(FIELD_RIGHTS_UNREAD)
         return frozenset(asked), frozenset(hidden)

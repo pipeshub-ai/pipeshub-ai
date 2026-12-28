@@ -76,6 +76,8 @@ class FieldSecurity:
         self._reading: dict[str, set[str]] = {}
         # By the kind of record that shows the fields, and the object they are of: what was asked, and the answer.
         self._hidden: dict[tuple[str, str], tuple[tuple[frozenset[str], frozenset[str]], frozenset[str]]] = {}
+        # Per object, the fields asked about and the sets that show each: the same for every kind of record.
+        self._showing: dict[str, tuple[frozenset[str], dict[str, set[str]]]] = {}
         self.unread = False
 
     async def hidden(
@@ -112,14 +114,22 @@ class FieldSecurity:
             return frozenset(field.lower() for field in fields | plain)
         if not fields:
             return frozenset()
-        showing: dict[str, set[str]] = defaultdict(set)
-        names = ", ".join(f"'{field}'" for field in sorted(fields))
-        async for page in self._rows(_SHOWING_SOQL.format(sobject=sobject, fields=names)):
-            for row in page:
-                showing[str(row.get("Field")).lower()].add(row.get("ParentId"))
+        showing = await self._sets_showing(sobject, fields)
         return frozenset(
             field for field in map(str.lower, fields) if any(not held & showing[field] for held in readers)
         )
+
+    async def _sets_showing(self, sobject: str, fields: frozenset[str]) -> dict[str, set[str]]:
+        """The permission sets that show each of ``fields``, by its name in lower case."""
+        known = self._showing.get(sobject)
+        if known is None or known[0] != fields:
+            showing: dict[str, set[str]] = defaultdict(set)
+            names = ", ".join(f"'{field}'" for field in sorted(fields))
+            async for page in self._rows(_SHOWING_SOQL.format(sobject=sobject, fields=names)):
+                for row in page:
+                    showing[str(row.get("Field")).lower()].add(row.get("ParentId"))
+            known = self._showing[sobject] = (fields, showing)
+        return known[1]
 
     async def _read_people(self) -> None:
         held: dict[str, set[str]] = {}
