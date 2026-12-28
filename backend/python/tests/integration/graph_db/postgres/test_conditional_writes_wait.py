@@ -2,10 +2,11 @@
 
 Two writers read one state; the first writes and has not committed yet when the second starts. The second waits for the row and must then be
 refused: its expectation no longer holds. A condition planned as an anti-join is not read again after such a wait, so each of these methods locks
-the row in a statement of its own first. Every case here waits for real (``_until_waiting``), so none depends on timing."""
+the row in a statement of its own first. Every case here waits for real (``_commit_once_waited_for``), so none depends on timing."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -18,7 +19,7 @@ from app.services.graph_db.push_claim import PushClaim, PushExpect, PushSet
 from .pg_support import new_org
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
@@ -57,18 +58,30 @@ CASES: dict[str, Case] = {
 }
 
 
-async def _open(p: PostgresGraphProvider) -> tuple[str, int]:
-    """An open transaction and the server process that holds what it writes."""
+@contextlib.asynccontextmanager
+async def _holding(p: PostgresGraphProvider) -> AsyncIterator[tuple[str, int]]:
+    """An open transaction and the server process that holds what it writes. A case that fails before its commit rolls it back: left open it keeps its
+    connection, and closing the database at the end of the test waits for that one."""
     transaction = await p.begin_transaction([], [])
-    return transaction, await p.run_in_transaction(transaction, lambda tx: tx.fetchval("SELECT pg_backend_pid()"))
+    try:
+        yield transaction, await p.run_in_transaction(transaction, lambda tx: tx.fetchval("SELECT pg_backend_pid()"))
+    finally:
+        await p.rollback_transaction(transaction)      # nothing left to do after a commit
 
 
-async def _until_waiting(p: PostgresGraphProvider, holder: int, task: asyncio.Task) -> None:
-    """``task`` has asked for the row ``holder`` keeps. A task that ended instead never met it: the case would prove nothing."""
-    async with asyncio.timeout(20):
-        while not await p._q(lambda tx: tx.fetchval("SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", holder), None):
-            assert not task.done(), f"the second writer did not wait: {task}"
-            await asyncio.sleep(0.01)
+async def _commit_once_waited_for(p: PostgresGraphProvider, transaction: str, holder: int, second: asyncio.Task) -> Any:  # noqa: ANN401
+    """Commits what ``holder`` wrote once ``second`` has asked for the row it keeps; the answer of ``second``. A task that ended instead never met it: the case
+    would prove nothing."""
+    try:
+        async with asyncio.timeout(20):
+            while not await p._q(lambda tx: tx.fetchval("SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", holder), None):
+                assert not second.done(), f"the second writer did not wait: {second}"
+                await asyncio.sleep(0.01)
+        await p.commit_transaction(transaction)
+        return await second
+    finally:
+        second.cancel()
+        await asyncio.wait([second])
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
@@ -77,13 +90,10 @@ async def test_a_writer_that_waited_is_refused_when_its_expectation_no_longer_ho
     with org_ctx(org):
         await p.batch_upsert_nodes([{"_key": "kb1", "orgId": org, "type": "KB"}], "apps")
         await p.batch_upsert_nodes([{"_key": "n1", "orgId": org, **case.stored}], case.collection)
-        transaction, holder = await _open(p)
-        await p.run_in_transaction(transaction, lambda tx: tx.execute(
-            "UPDATE graph.nodes SET doc = doc || $4::jsonb WHERE org_id = $1 AND coll = $2 AND id = $3", org, case.collection, "n1", json.dumps(case.first)))
-        second = asyncio.create_task(case.second(p, org))
-        await _until_waiting(p, holder, second)
-        await p.commit_transaction(transaction)
-        answer = await second
+        async with _holding(p) as (transaction, holder):
+            await p.run_in_transaction(transaction, lambda tx: tx.execute(
+                "UPDATE graph.nodes SET doc = doc || $4::jsonb WHERE org_id = $1 AND coll = $2 AND id = $3", org, case.collection, "n1", json.dumps(case.first)))
+            answer = await _commit_once_waited_for(p, transaction, holder, asyncio.create_task(case.second(p, org)))
         assert not answer or answer is PushClaim.LOST, f"{name} answered {answer!r}: it applied to a row it had not compared"
         left = await p.get_document("n1", case.collection)
         assert left is not None and "late" not in {*left, *map(str, left.values())}, left
@@ -98,12 +108,10 @@ async def test_a_build_asked_for_while_the_running_one_is_closed_stays_owed(pg_p
     with org_ctx(org):
         await store.mark_requested(org, "conn-1", group, 1)
         start = await store.begin(org, "conn-1", group, "lease-1")
-        transaction, holder = await _open(p)
-        await p.upsert_sync_point(sync_point_key_for(group), {"edgeBuildPending": True, "edgeBuildRequestedAt": 2, "edgeBuildRequestId": "request-2"},
-                                  "syncPoints", transaction=transaction)
-        closing = asyncio.create_task(store.settle_built(org, group, lease_token="lease-1", start=start, started_at_ms=1, advance_watermark=True, full=False))
-        await _until_waiting(p, holder, closing)
-        await p.commit_transaction(transaction)
-        assert await closing is True
+        async with _holding(p) as (transaction, holder):
+            await p.upsert_sync_point(sync_point_key_for(group), {"edgeBuildPending": True, "edgeBuildRequestedAt": 2, "edgeBuildRequestId": "request-2"},
+                                      "syncPoints", transaction=transaction)
+            closing = asyncio.create_task(store.settle_built(org, group, lease_token="lease-1", start=start, started_at_ms=1, advance_watermark=True, full=False))
+            assert await _commit_once_waited_for(p, transaction, holder, closing) is True
         state = await store.read(org, group)
         assert (state.pending, state.request_id, state.lease_token) == (True, "request-2", None)
