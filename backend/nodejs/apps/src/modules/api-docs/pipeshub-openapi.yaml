@@ -76170,7 +76170,7 @@ paths:
       description: |-
         Every file goes up by signed link, whatever its size: ask here, `PUT` the file to `url` with `headers` and no PipesHub token, call `/uploads/complete`, then push the item with the `contentRef`. Asking again for the same file gives the same `uploadId` with a fresh link. `unchanged` means the item already holds this file: there is nothing to upload, and the result has the `contentRef` to push with. So in both cases: upload if there is a `url`, then push with the `contentRef`.
 
-        The file name must end in a type that can be indexed (`x-ingest-file-types`), otherwise `type_not_allowed`. Of a mail file (`eml`, `msg`) the headers and the body are read; its attachments are listed by name, type and size, not read, so send each one you want found as an item of its own. Storage may refuse a file that does not match its `sha256`; if it does not, the item fails at indexing: `/status` shows `FAILED` and `/problems` lists `hash_mismatch`.
+        The file name must end in a type that can be indexed (`x-ingest-file-types`), otherwise `type_not_allowed`. Of a mail file (`eml`, `msg`) the headers and the body are read; its attachments are listed by name, type and size, not read, so send each one you want found as an item of its own. `/uploads/complete` compares the file with its `sha256` and answers `not_uploaded` if they differ.
       operationId: createIngestUploads
       security:
       - ingestCredential:
