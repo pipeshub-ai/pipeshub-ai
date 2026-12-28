@@ -15,6 +15,7 @@ import logging
 import uuid
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -24,6 +25,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     ids_by_turn_filters,
     ids_within_scope,
 )
+from app.agents.actions.util.attachments import resolve_attachments
 from app.api.routes.agent import (
     InvalidRequestError,
     _assert_service_account_knowledge,
@@ -38,9 +40,16 @@ from app.config.constants.arangodb import (
 from app.connectors.sources.custom_source import graph_writes as gw
 from app.connectors.sources.custom_source.model import AccessWrite
 from app.core.org_context import for_org
-from app.models.entities import RecordType, TicketRecord
+from app.models.entities import (
+    ArtifactRecord,
+    FileRecord,
+    RecordType,
+    TicketRecord,
+)
 from app.modules.agents.knowledge_scope import service_account_knowledge
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.record_content import RecordTooLargeError
+from app.services.record_content.resolver import RecordContentResolver
 from app.utils.connector_instances import fetch_user_connector_instances
 from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
 from tests.integration.graph_db.test_custom_source_doors import Doored
@@ -382,6 +391,65 @@ async def check_a_service_agent_names_no_record_outside_its_sources_by_address_o
             await graph.delete_nodes_and_edges([jira], APPS)
 
 
+async def check_a_service_agents_attachments_come_from_its_sources(graph: IGraphDBProvider) -> None:
+    """Which records a send tool may read at all. Reading the bytes is stubbed: reaching it is the answer."""
+    async with _custom_source_world(graph) as w:
+        s = w.source
+        plain = next(i for i, name in w.names.items() if name == "plain")
+        mine = s.id("item", "mine")
+        upload, artifact = f"upload-{s.conn}", f"artifact-{s.conn}"
+        files = [
+            FileRecord(
+                id=upload, org_id=s.org, record_name="up.txt", record_type=RecordType.FILE, external_record_id=upload,
+                version=0, origin=OriginTypes.UPLOAD, connector_name=Connectors.KNOWLEDGE_BASE,
+                connector_id=f"attachments_{s.org}", is_file=True, mime_type="text/plain",
+            ),
+            ArtifactRecord(
+                id=artifact, org_id=s.org, record_name="chart.png", record_type=RecordType.ARTIFACT,
+                external_record_id=artifact, version=1, origin=OriginTypes.UPLOAD,
+                connector_name=Connectors.KNOWLEDGE_BASE, connector_id=f"knowledge_base_{s.org}", mime_type="image/png",
+            ),
+        ]
+        reached: list[str] = []
+
+        async def read(_self: object, *, ref: str, **_kwargs: object) -> None:
+            reached.append(ref)
+            raise RecordTooLargeError(ref)
+
+        async def sent(state: dict, *refs: str) -> tuple[list[str], list[tuple[str, str, str]]]:
+            reached.clear()
+            state |= {"config_service": SimpleNamespace(), "attachments": [{"recordId": upload}]}
+            bundle = await resolve_attachments(state, list(refs))
+            return sorted(reached), sorted(
+                (f.ref, f.error_type, f.error) for f in bundle.failures if f.error_type != "RecordTooLargeError"
+            )
+
+        def missing(ref: str) -> tuple[str, str, str]:
+            return ref, "RecordNotFoundError", f"Record not found: {ref}"
+
+        try:
+            await graph.batch_upsert_records(files)
+            agent = await w.state("ann", [w.built_in], bound=False)
+            with patch.object(RecordContentResolver, "resolve", read):
+                assert await sent(agent, mine, upload, artifact, plain) == (
+                    sorted([upload, artifact, plain]), [missing(mine)],
+                )
+                ordinary = await w.state("ann", [w.built_in], bound=False, service_agent=False)
+                assert await sent(ordinary, mine) == ([mine], [])
+                bound = await w.state("bob", [s.conn, w.built_in], bound=True)
+                assert await sent(bound, s.id("item", "shared"), plain) == (
+                    sorted([s.id("item", "shared"), plain]), [],
+                )
+                with patch.object(graph, "get_record_by_id", AsyncMock(side_effect=RuntimeError("down"))):
+                    nothing, failures = await sent(agent, plain)
+                    assert (nothing, [f[1] for f in failures]) == ([], ["RecordContentError"])
+            # A missing record reads the same, unstubbed.
+            _, failures = await sent(agent, f"no-such-{s.conn}")
+            assert failures == [missing(f"no-such-{s.conn}")]
+        finally:
+            await graph.delete_nodes_and_edges([upload, artifact], CollectionNames.RECORDS.value)
+
+
 @pytest.fixture(params=["neo4j", "arango"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[IGraphDBProvider]:
     try:
@@ -411,3 +479,7 @@ async def test_a_service_agent_names_no_record_beside_a_hit_outside_its_sources(
 
 async def test_a_service_agent_names_no_record_outside_its_sources_by_address_or_key(graph: IGraphDBProvider) -> None:
     await check_a_service_agent_names_no_record_outside_its_sources_by_address_or_key(graph)
+
+
+async def test_a_service_agents_attachments_come_from_its_sources(graph: IGraphDBProvider) -> None:
+    await check_a_service_agents_attachments_come_from_its_sources(graph)
