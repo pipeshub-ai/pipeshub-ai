@@ -43,11 +43,13 @@ CASES = [
     ("/* pipeshub:kg.seek_on */ SELECT set_config('enable_sort', 'off', true)", None, False, False, None, "kg.seek_on", False),
     ("SET LOCAL enable_sort TO DEFAULT", None, False, False, None, "untagged", False),
     ("SELECT pg_advisory_xact_lock($1)", None, False, False, None, "untagged", False),
-    ("SELECT 'savepoint', offset_ FROM graph.nodes /* set_config */ WHERE setting = $1", None, False, True, None, "untagged", False),
+    ("SELECT 'savepoint', offset_ FROM graph.nodes /* advisory */ WHERE setting = $1", None, False, True, None, "untagged", False),
 ]
 # what may leave something in the transaction, so no other unit goes on in it (app.core.db.lane)
 LEAVES = {"SELECT set_config('app.org_id', $1, true)", "SELECT set_config('role', 'x', true)", "SAVEPOINT s", "SET LOCAL enable_sort TO DEFAULT",
-          "/* pipeshub:kg.seek_on */ SELECT set_config('enable_sort', 'off', true)", "SELECT pg_advisory_xact_lock($1)"}
+          "/* pipeshub:kg.seek_on */ SELECT set_config('enable_sort', 'off', true)", "SELECT pg_advisory_xact_lock($1)",
+          "/* pipeshub:p.t */ SELECT set_config('statement_timeout', '10s', true)", "SET LOCAL statement_timeout = 9000", "SELECT set_config($1, $2, true)",
+          "SELECT set_config('jit', 'off', true), set_config('statement_timeout', $1, true)"}
 
 
 @pytest.fixture(autouse=True)
