@@ -149,6 +149,17 @@ A record with `parent_external_record_id` inherits from its parent record, so at
 | An item moved and its external id changed (path-keyed sources) | `on_records_moved([(old_external_id, new_record, permissions)], permissions_fetched=True)` when the list is complete; without `permissions_fetched` the grants are added to, not replaced. |
 | An item was deleted | `delete_record_by_external_id(connector_id, external_id)`: its attachments go with it, its other children are re-pointed at what it hung under. |
 | A container was deleted | `on_record_group_deleted`: the group's whole subtree goes. |
+| A deleted item came back under the same external id | `on_new_records` with its grants, as for a new item. It has the same key and starts with the access you send now. |
+
+**A record made again.** Before the processor creates records, it calls the store's `delete_access_edges_of_missing_records` in the transaction that creates them, then writes them and their access.
+
+- **Which keys:** those the slice read as not stored, in one call. A record that is deleted after that read gets a call of its own before it is written.
+- **What goes:** the grants into the record, and its `inheritPermissions` and `belongsTo` edges.
+- **What stays:** every edge of a record that is stored, also in the trash or as a placeholder, and the link of a child to a parent that is made again.
+- **When it fails:** the error is raised and the transaction is undone, so no record is stored without its clean start.
+- **Limit:** a record deleted while a sync is updating it, or a grant written while its record is deleted, is put right by the next full sync.
+
+A store that can keep an edge without its node must implement it. A `TransactionStore` stand-in in a test needs it too, if records are written through the real processor.
 
 In a full sync, the first write of an existing record replaces its grants. At the end, what the run did not write is cleaned up according to `full_sync_coverage()`: with the default, it loses its links; with a date window (`window_start_ms`), unseen records created before the window, unseen windowed groups created before it, and the records in those groups keep hierarchy and inheritance but lose their direct grants (so a `RESTRICTED` one is hidden until re-read), and every other unseen node, including record groups of other types, user groups and roles, loses its links; with `complete=False` (part of the source skipped after an error), nothing is cleaned up; with `lists_everything=False` (a source that never lists all of itself, such as a feed), nothing is unlinked, but if `complete` is true the groups whose members the run read get exactly those members. Use `complete=False` only for an error skip, never for a window or a feed (`01-high-level-design.md`). To keep particular stored nodes through the cleanup without rewriting them, use the processor's `note_kept_records`, `note_kept_user_groups`, `note_kept_user_group` (one group, by external id) and `note_kept_record_group`.
 
