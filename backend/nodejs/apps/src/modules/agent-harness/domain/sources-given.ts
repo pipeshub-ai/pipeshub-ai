@@ -5,6 +5,7 @@ import {
   readAsAgent,
   withoutReadAsAgent,
 } from './sources-read';
+import { parseTurnLabel } from './turn-labels';
 
 /**
  * The sources of the earlier answers an answer's run was given as the chat's history (`sourcesGiven` on its row). An
@@ -394,6 +395,31 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     complete: given.complete === true,
   };
 }
+
+/**
+ * The records an answer's label names and its lists don't: one from before the lists, or after such a one, says them
+ * there alone. A list says more of a record it names (whether it was used, and whom it was read as), and a live item
+ * leaves the lists of the answers after it cut (`readCut`).
+ */
+export const namedByLabelAlone = (row: object): string[] => {
+  const { label, sourcesRead, sourcesGiven } = row as {
+    label?: unknown;
+    sourcesRead?: unknown;
+    sourcesGiven?: unknown;
+  };
+  const given = parseSourcesGiven(sourcesGiven);
+  const listed = new Set([
+    ...(parseSourcesRead(sourcesRead)?.recordIds ?? []),
+    ...(given?.recordIds ?? []),
+    ...(given?.read ?? []),
+  ]);
+  return (parseTurnLabel(label ?? undefined)?.sources ?? []).flatMap(
+    (source) =>
+      source.kind === 'live' || listed.has(source.recordId)
+        ? []
+        : [source.recordId],
+  );
+};
 
 /**
  * Every record an answer's words may rest on: what its own run read and what the earlier answers it was given used, in

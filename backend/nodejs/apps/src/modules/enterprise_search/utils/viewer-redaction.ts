@@ -60,6 +60,7 @@ import {
 import {
   joinSourcesGiven,
   listsAllGiven,
+  namedByLabelAlone,
   parseSourcesGiven,
   sourcesGivenToOthers,
   withPicksClosed,
@@ -4633,6 +4634,14 @@ export const sourcesGivenBy = async (
         // Another person's answer is read by what its run read too, cited or not.
         part.recordIds.push(...ids);
         if (!whole) part.complete = false;
+      }
+    }
+    for (const recordId of namedByLabelAlone(m)) {
+      if (!mine) part.recordIds.push(recordId);
+      else {
+        part.read.push(recordId);
+        // A label doesn't say whom the run read as.
+        if (opts.agentChat === true) part.mayLack.push(recordId);
       }
     }
     // It counts what the answer was given among what it names, so it says nothing on a row that lost that list.
