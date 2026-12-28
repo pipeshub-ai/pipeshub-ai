@@ -5907,8 +5907,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     )
 
                 if feed_failed - kept_failed:
-                    # Kept now: a feed read again does not list a folder's contents again once the folder is stored,
-                    # so an item of it that failed would be lost if this feed is held or stops.
+                    # Kept now: a feed read again lists the contents of a folder that is stored only where it checks
+                    # their sharing, so an item of it that failed could be lost if this feed is held or stops.
                     kept_failed = set(feed_failed)
                     carried, _ = await self._failed_ids_to_carry(user, feed_failed | set(feed_retry), relisted=False)
                     await self.drive_delta_sync_point.update_sync_point(sync_point_key, {FEED_FAILED_ITEMS: carried})

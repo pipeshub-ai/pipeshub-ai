@@ -852,21 +852,32 @@ async def test_a_shared_drive_page_quota_error_is_retried(ws: Workspace, backoff
     assert backoff_sleeps
 
 
-def reaches(ws: Workspace, email: str, external_id: str) -> bool:
-    """Whether a user grant on the item, or on what it inherits from (its parents up to the top, then the top's
-    record group, as a shared drive's members), names the person."""
+def _held_by(ws: Workspace, holders: set[str], external_id: str) -> bool:
     record = ws.records.records.get(external_id)
     while record is not None:
-        if email in ws.records.perm_emails(record.external_record_id):
+        if holders & {p.email or p.external_id for p in ws.records.permissions.get(record.external_record_id, [])}:
             return True
         if not record.inherit_permissions:
             return False
         parent = ws.records.records.get(record.parent_external_record_id or "")
         if parent is None:
             members = ws.records.record_group_permissions.get(record.external_record_group_id or "", [])
-            return any(getattr(p, "email", None) == email for p in members)
+            return bool(holders & {p.email or p.external_id for p in members})
         record = parent
     return False
+
+
+def reaches(ws: Workspace, email: str, external_id: str) -> bool:
+    """Whether a user grant on the item, or on what it inherits from (its parents up to the top, then the top's
+    record group, as a shared drive's members), names the person."""
+    return _held_by(ws, {email}, external_id)
+
+
+def opens(ws: Workspace, email: str, external_id: str) -> bool:
+    """``reaches``, also where the grant names a stored group that holds the person. A share with a link or a whole
+    company is not counted."""
+    groups = {g for g, (_, members) in ws.records.user_groups.items() if email in {m.email for m in members}}
+    return _held_by(ws, {email, *groups}, external_id)
 
 
 async def test_a_file_shared_out_of_a_drive_the_user_is_not_a_member_of_is_synced_for_them(ws: Workspace) -> None:
@@ -4035,12 +4046,14 @@ async def test_who_was_still_in_a_group_is_asked_when_the_limits_go_during_the_q
     monkeypatch.setattr(drive_permissions, "HOLDER_QUESTIONS_A_RUN", 1)
     leave_group(ws, "team@example.com", BOB)
     await ws.sync()
-    assert ws.sync_points.value("shared_drive_holder_round_sd-1")["sure_of"] == [CAROL]
+    assert ws.sync_points.value("shared_drive_holder_round_sd-1")["sure_of"] == [CAROL, PARTNER], "still in the group"
+    assert not any(opens(ws, PARTNER, item) for item in ("f1", "f2"))
     ws.world.drives["sd-1"]["restrictions"] = {}
     leave_group(ws, "team@example.com", CAROL)
     for _ in range(5):
         await ws.sync()
     assert not any({BOB, CAROL} & ws.records.perm_emails(item) for item in ("f1", "f2"))
+    assert not any(opens(ws, PARTNER, item) for item in ("f1", "f2"))
 
 
 @pytest.mark.parametrize("start", ["stays", "is deleted"])
@@ -4306,7 +4319,12 @@ async def test_a_group_share_a_non_member_joins_goes_when_only_a_reader_reads_th
 
     assert drive_listings(ws, before) > 0
     assert "kept@example.com" not in f1_people(ws), "Carol, not a member, would reach it through the group"
-    assert CAROL not in f1_people(ws) and BOB in f1_people(ws)
+    # Bob, who read it, has it from the drive. Dana is in no group and nobody's guest.
+    assert opens(ws, BOB, "f1") and not any(opens(ws, email, "f1") for email in (CAROL, PARTNER))
+
+    leave_group(ws, "eng@example.com", BOB)
+    await ws.sync()
+    assert not any(opens(ws, email, "f1") for email in (BOB, CAROL, PARTNER))
 
 
 DEE = "dee@example.com"

@@ -66,7 +66,8 @@ def drives(ws: Workspace) -> Workspace:  # noqa: F811
     return ws
 
 
-def _to(ws: Workspace, item: str, parent: str, drive_id: str | None, *, perms: list | None = None) -> None:  # noqa: F811
+def _to(ws: Workspace, item: str, parent: str, drive_id: str | None, *, perms: list | None = None, reported: bool = True) -> None:  # noqa: F811
+    """``reported`` False: its old drive does not report it yet."""
     w, before = ws.world, ws.world.files[item].meta.get("driveId")
 
     def change() -> None:
@@ -76,7 +77,7 @@ def _to(ws: Workspace, item: str, parent: str, drive_id: str | None, *, perms: l
         w._bump(item, parents=[parent], driveId=drive_id, **({} if drive_id else {"owners": [{"emailAddress": BOB}]}))
 
     w._mutate(item, change)
-    if before:  # its old drive reports it as well
+    if before and reported:  # its old drive reports it as well
         w.log.append(type(w.log[-1])(len(w.log) + 1, item, before, set(w.users)))
 
 
@@ -292,7 +293,9 @@ async def test_where_settling_fails_who_cannot_open_a_moved_item_goes_as_from_on
         monkeypatch.setattr(ws.records, "replace_record_grants", AsyncMock(side_effect=RuntimeError("database unavailable")))
     with pytest.raises(Exception):  # noqa: B017
         await connector._settle_moved_item(record)
-    assert CAROL not in _people(ws, "f") and DAVE not in _people(ws, "f") and bool(_groups(ws, "f")) == own
+    # Dave says that he opens it only where the write fails, and keeps it when the group goes.
+    assert CAROL not in _people(ws, "f") and (DAVE in _people(ws, "f")) == (undecided == "the write fails")
+    assert bool(_groups(ws, "f")) == own
 
 
 @pytest.mark.parametrize("grant", ["is written", "cannot be written"])
@@ -336,7 +339,8 @@ async def test_who_has_a_moved_item_from_a_group_that_stays_gets_no_grant_of_the
 
 
 @THEN
-async def test_who_opens_a_moved_item_through_a_second_group_loses_it_on_leaving_that_group(drives: Workspace, then: str) -> None:
+async def test_who_meets_a_moved_item_through_a_second_group_holds_a_read_grant_as_well(drives: Workspace, then: str) -> None:
+    """Nobody can list its sharing in the new drive, so Carol, who is told of it, gets a grant of her own beside the group's."""
     ws = drives  # noqa: F811
     by_group = [{"type": "group", "role": "reader", "emailAddress": group} for group in (TEAM, ENG)]
     ws.world.add_group(TEAM, [CAROL, BOB])
@@ -345,10 +349,17 @@ async def test_who_opens_a_moved_item_through_a_second_group_loses_it_on_leaving
     await ws.sync()
     _to(ws, "f", "sd-2", "sd-2", perms=by_group[1:])
     await _run(ws, then)
-    assert CAROL not in {who for who, kind, _ in ws.grants("f") if kind == "USER"}, "she has it from the group alone"
+    assert ws.world.can_open("f", CAROL) and ENG in _groups(ws, "f")
+    assert {(who, role) for who, kind, role in ws.grants("f") if kind == "USER" and who == CAROL} == {(CAROL, "READ")}
     ws.world.groups[ENG]["members"].clear()
     await _run(ws, then)
     assert ENG not in _groups(ws, "f") or CAROL not in {m.email for m in ws.records.user_groups[ENG][1]}
+    # Kept until Drive reports the item to her again.
+    assert CAROL in _people(ws, "f")
+    ws.world._mutate("f", lambda: ws.world._bump("f"))
+    ws.world.log[-1].affected.add(CAROL)
+    await ws.sync()
+    assert not ws.world.can_open("f", CAROL) and CAROL not in _people(ws, "f")
 
 
 async def test_an_item_that_stayed_keeps_its_group_while_an_answer_is_missing(drives: Workspace) -> None:
@@ -450,12 +461,14 @@ async def test_a_move_whose_first_question_alone_has_no_answer_is_followed(drive
 
 
 @THEN
-@pytest.mark.parametrize("answer", NOT_TOLD)
-@pytest.mark.parametrize("kind", ["a group", "their own share"])
+@pytest.mark.parametrize(("kind", "answer", "reported"), [
+    *((kind, answer, False) for kind in ("a group", "their own share") for answer in NOT_TOLD), ("their own share", "refused", True),
+])
 async def test_a_move_told_only_to_somebody_who_is_not_shown_the_item_by_id_is_followed(
-    drives: Workspace, kind: str, answer: str, then: str,
+    drives: Workspace, kind: str, answer: str, reported: bool, then: str,
 ) -> None:
-    """Alice alone belongs to the new drive. Drive names the item there, and does not show it to her by its id."""
+    """Alice alone belongs to the new drive. Drive names the item there, and does not show it to her by its id. Once its old
+    drive reports it too, nobody asked is shown it, and it may go."""
     ws = drives  # noqa: F811
     ws.world.drives["sd-1"]["members"][BOB] = "organizer"
     ws.world.drives["sd-2"]["members"].pop(BOB)
@@ -464,11 +477,12 @@ async def test_a_move_told_only_to_somebody_who_is_not_shown_the_item_by_id_is_f
         {"type": "group", "role": "reader", "emailAddress": TEAM} if kind == "a group" else reader(CAROL)])
     await ws.sync()
     assert (_groups(ws, "f") if kind == "a group" else CAROL in _people(ws, "f")) and ws.records.records["f"].inherit_permissions
-    _to(ws, "f", "sd-2", "sd-2", perms=[])
+    _to(ws, "f", "sd-2", "sd-2", perms=[], reported=reported)
     ws.http.fail("GET", "/drive/v3/files/f(/permissions)?", *NOT_TOLD[answer], when=lambda r: r.identity == ALICE)
     await _run(ws, then)
-    assert not _groups(ws, "f") and not {ALICE, CAROL} & _people(ws, "f")
-    assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+    if "f" in ws.records.records or not reported:
+        assert not _groups(ws, "f") and not {ALICE, CAROL} & _people(ws, "f")
+        assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
     ws.http.clear_faults()
     await ws.sync()
     assert ws.records.records["f"].inherit_permissions and not _groups(ws, "f"), "read again, and filed"
@@ -511,7 +525,7 @@ async def test_a_moved_item_leaves_its_old_place_when_no_list_of_it_can_be_read(
     ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
     await ws.sync()
     assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
-    _to(ws, "f", "sd-2", "sd-2")
+    _to(ws, "f", "sd-2", "sd-2", reported=False)
     ws.http.fail("GET", "/drive/v3/files/f", 404, "notFound", when=lambda r: r.identity == ALICE)
     if unread == "the manager's list":
         ws.http.fail("GET", "/drive/v3/files/f(/permissions)?", 500, "backendError", when=lambda r: r.identity == DAVE)
@@ -526,6 +540,25 @@ async def test_a_moved_item_leaves_its_old_place_when_no_list_of_it_can_be_read(
         monkeypatch.setattr(type(ws.connector), "_fetch_permissions", slow)
     await ws.sync()
     assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+
+
+async def test_a_moved_item_nobody_asked_is_shown_goes_and_is_back_once_the_new_drive_answers(drives: Workspace) -> None:
+    """Its old drive reports it at once. Bob belongs to that drive alone, Dave manages the new one and is not asked."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.drives["sd-1"]["members"][BOB] = "organizer"
+    ws.world.drives["sd-2"]["members"] = {ALICE: "reader", DAVE: "organizer"}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2")
+    ws.http.fail("GET", "/drive/v3/files/f", 404, "notFound", when=lambda r: r.identity == ALICE)
+    ws.http.fail("GET", "/drive/v3/files/f(/permissions)?", 500, "backendError", when=lambda r: r.identity == DAVE)
+    await ws.sync()
+    assert "f" not in ws.records.records and ws.incomplete
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and BOB not in _people(ws, "f")
 
 
 async def _met(ws: Workspace, reader_email: str, row: dict) -> bool:  # noqa: F811
@@ -646,6 +679,7 @@ async def test_the_others_are_asked_when_the_question_about_the_reader_has_no_an
     ws.world.add_user(DAVE)
     ws.world.folder("dave", "Dave's", parent="root-dave", owner=DAVE)
     ws.world.add_item("f", "f.txt", parent="dave", owner=DAVE, perms=[reader(CAROL)])
+    ws.world.files["f"].perm_access = "sharers"
     await ws.sync()
     assert CAROL in _people(ws, "f")
     ws.world.files["f"].perms[:] = []

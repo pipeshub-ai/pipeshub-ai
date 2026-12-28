@@ -148,16 +148,21 @@ async def test_more_unread_files_than_a_run_reads_again_are_read_in_turn(
     assert drive.stored("box") == [True] and not any(drive.stored(*files))
 
     drive.http.clear_faults()
-    listed = len(drive.http.calls("GET", "/drive/v3/files"))
     drive.world.delete("f6")
-    counts = []
+    counts, listed_again = [], []
     for _ in range(5):
+        before = len(drive.http.calls("GET", "/drive/v3/files"))
         await drive.harness.sync()
         counts.append(sum(drive.stored(*files)))
+        queries = [r.query.get("q", "") for r in drive.http.calls("GET", "/drive/v3/files")[before:]]
+        listed_again.append(any("'box' in parents" in q and "mimeType" not in q for q in queries))
     assert counts[-1] == 6 and not drive.stored("f6")[0], f"all but the deleted one, in turn: {counts}"
+    if drive.owner == ALICE:
+        # The held feed of a Workspace user's My Drive is read again, and the changed folder's contents with it, each by its id.
+        assert (counts, listed_again) == ([6] * 5, [True, *[False] * 4])
+        return
     assert all(b - a <= 2 for a, b in zip([0, *counts], counts, strict=False)), f"at most two a run: {counts}"
-    again = [r for r in drive.http.calls("GET", "/drive/v3/files")[listed:] if "'box' in parents" in r.query.get("q", "")]
-    assert all("mimeType" in r.query["q"] for r in again), "the folder's contents are not listed again"
+    assert not any(listed_again), "the folder's contents are not listed again"
 
 
 @pytest.mark.parametrize("reason", ["insufficientFilePermissions", "someNewReason"])
@@ -241,7 +246,9 @@ async def test_the_waiting_files_get_fewer_while_one_keeps_failing(
     drive.http.fail("GET", "/drive/v3/files/f0", 503, "backendError")
     for _ in range(12):
         await drive.harness.sync()
-    assert drive.stored(*files) == [False, *[True] * 6]
+    # So many other changes failed that a Workspace shared drive was listed in full, which names f0 where it is.
+    relisted = drive.owner is None and isinstance(drive.harness, Workspace)
+    assert drive.stored(*files) == [relisted, *[True] * 6]
     waiting = {
         str(i).split(":")[0]
         for point in drive.harness.sync_points.sync_points.values()
