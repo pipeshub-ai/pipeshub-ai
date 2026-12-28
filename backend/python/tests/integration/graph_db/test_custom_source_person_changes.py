@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
+from app.config.custom_source_stores import CustomSourcesNotSupported
 from app.connectors.sources.custom_source.push_addresses import AddressAnswer
 from app.services.messaging.kafka.handlers import entity
 from tests.integration.graph_db.test_custom_source_doors import d  # noqa: F401
@@ -175,7 +176,7 @@ def removed(d: Doored, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitab
         monkeypatch.setattr(d.provider, "close_push_doors", closing)
         try:
             answer = await events.process_event("userDeleted", {"orgId": d.org, "userId": d.uid("ann"), "email": ANN})
-        except TimeoutError as e:
+        except (TimeoutError, CustomSourcesNotSupported) as e:
             answer = str(e)
         return answer, list(order)
 

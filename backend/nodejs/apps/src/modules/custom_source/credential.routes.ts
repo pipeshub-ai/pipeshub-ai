@@ -28,6 +28,7 @@ import {
 import { ValidationMiddleware } from '../../libs/middlewares/validation.middleware';
 import { HttpMethod } from '../../libs/enums/http-methods.enum';
 import { executeConnectorCommand } from '../tokens_manager/utils/connector.utils';
+import { passes, refuseWhereNotOffered } from './feature';
 
 export const CREDENTIALS_PATH = '/:connectorId/ingest-admin/credentials';
 
@@ -244,7 +245,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
   ): RequestHandler[] => [
     (req: Request, res: Response, next: NextFunction): void => {
       res.setHeader('Cache-Control', 'no-store');
-      void (makes ? deps.enabled() : Promise.resolve(true)).then((on) => {
+      void (makes ? passes(deps.enabled) : Promise.resolve(true)).then((on) => {
         if (on && CONNECTOR_ID.test(req.params.connectorId ?? '')) {
           next();
           return;
@@ -254,6 +255,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
     },
     (req, res, next) => deps.authenticate(req, res, next),
     signedIn,
+    ...(makes ? [refuseWhereNotOffered] : []),
     // Takes no body; a `connectorId` of another shape never gets here.
     ValidationMiddleware.validate(sourceParams),
     (req: AuthenticatedUserRequest, res, next) => {

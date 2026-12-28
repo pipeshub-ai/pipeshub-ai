@@ -16,6 +16,7 @@ import { AuthenticatedUserRequest } from '../../libs/middlewares/types';
 import { ValidationMiddleware } from '../../libs/middlewares/validation.middleware';
 import { abortOnClientClose } from '../../libs/utils/release-on-close';
 import { enterBody } from './body';
+import { passes, refuseWhereNotOffered } from './feature';
 import { INGEST_LIMITS } from './limits';
 import { PLACE_WAIT_MS, Places, PlacesBusy, READING_CAPS } from './places';
 import { relay } from './relay';
@@ -67,7 +68,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
     (changes: boolean): RequestHandler =>
     (req, res, next) => {
       res.setHeader('Cache-Control', 'no-store');
-      const on = changes ? deps.enabled() : Promise.resolve(true);
+      const on = changes ? passes(deps.enabled) : Promise.resolve(true);
       void on.then((open) => {
         if (open && CONNECTOR_ID.test(req.params.connectorId ?? '')) {
           next();
@@ -150,6 +151,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
       offered(CHANGES.has(`${method} ${sub}`)),
       (req, res, next) => deps.authenticate(req, res, next),
       signedIn,
+      ...(CHANGES.has(`${method} ${sub}`) ? [refuseWhereNotOffered] : []),
       ...(sub === '/explain' ? [limitExplain] : []),
       ValidationMiddleware.validate(sourceParams),
       (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {

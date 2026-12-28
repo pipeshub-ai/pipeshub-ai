@@ -19,6 +19,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.config.custom_source_stores import CustomSourcesNotSupported
 from app.connectors.sources.custom_source import old_text
 from app.connectors.sources.custom_source.model import lower_address
 from app.connectors.sources.custom_source.push_addresses import (
@@ -136,6 +137,8 @@ class Doors:
         self._ledger = ingest_rows_for(store.graph_provider)
 
     async def _write(self, work: Callable[[GraphTransactionStore], Awaitable[Any]]) -> Any:  # noqa: ANN401
+        if not self._store.graph_provider.takes_custom_sources():
+            raise CustomSourcesNotSupported
         return await self._store.execute_in_transaction(work, explicit=True)
 
     async def _write_access(
@@ -482,7 +485,9 @@ class Doors:
         """One step of the pass over an organization: how many it looked at, and where to go on (None: done)."""
         phase, _, last = (after or f"{_PHASES[0]}:").partition(":")
         full = PERSONS
-        if after is None and not await has_source(self._store, org_id):
+        if not self._store.graph_provider.takes_custom_sources() or (
+            after is None and not await has_source(self._store, org_id)
+        ):
             return 0, None
         if phase == "persons":
             persons = await self._rows.page_unsettled(org_id, last, PERSONS)

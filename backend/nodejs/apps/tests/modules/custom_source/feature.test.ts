@@ -6,7 +6,11 @@ import * as encryptorModule from '../../../src/libs/encryptor/encryptor';
 import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
 import { savePlatformSettings } from '../../../src/modules/configuration_manager/utils/util';
-import { isCustomSourcesEnabled } from '../../../src/modules/custom_source/feature';
+import {
+  customSourcesOffered,
+  isCustomSourcesEnabled,
+} from '../../../src/modules/custom_source/feature';
+import { onGraphStore } from '../../helpers/graph-store';
 
 class Store {
   value: string | null = null;
@@ -20,6 +24,7 @@ class Store {
 }
 
 describe('the custom sources flag', () => {
+  onGraphStore('neo4j');
   let store: Store;
   const save = (changes: Parameters<typeof savePlatformSettings>[1]) =>
     savePlatformSettings(store as never, changes);
@@ -51,5 +56,29 @@ describe('the custom sources flag', () => {
     await save({ responseLanguage: 'Hindi' });
     await save({ featureFlags: { ENABLE_MCP: false } });
     expect(await isCustomSourcesEnabled()).to.equal(true);
+  });
+
+  const OFF = [undefined, '', 'arangodb', 'ArangoDB', 'arango', 'mongodb', 'neo4j2', 'neo4j '];
+  it('counts as off on a graph store custom sources are not offered on, whatever is stored', async () => {
+    await save({ featureFlags: { ENABLE_CUSTOM_SOURCES: true } });
+    for (const name of OFF) {
+      if (name === undefined) delete process.env.DATA_STORE;
+      else process.env.DATA_STORE = name;
+      expect(await isCustomSourcesEnabled(), String(name)).to.equal(false);
+    }
+    for (const name of ['neo4j', 'NEO4J', 'postgres']) {
+      process.env.DATA_STORE = name;
+      expect(await isCustomSourcesEnabled(), name).to.equal(true);
+    }
+  });
+
+  it('no other variable offers them', () => {
+    const others = Object.fromEntries(
+      ['ENABLE_CUSTOM_SOURCES', 'CUSTOM_SOURCES_ENABLED', 'DOC_STORE', 'VECTOR_DB_TYPE', 'KV_STORE_TYPE', 'NODE_ENV'].map(
+        (name) => [name, name.endsWith('STORE') ? 'postgres' : 'true'],
+      ),
+    );
+    expect(customSourcesOffered({ ...others, KV_STORE_TYPE: 'redis', DATA_STORE: 'arangodb' })).to.equal(false);
+    expect(customSourcesOffered({ ...others, KV_STORE_TYPE: 'redis' })).to.equal(false);
   });
 });

@@ -1,5 +1,11 @@
 # Custom sources: watching, pausing, switching off and purging
 
+## Graph stores
+
+Custom sources need Neo4j or PostgreSQL as the graph store; ArangoDB is not supported yet. `DATA_STORE` must be set to `neo4j` or
+`postgres` for the API and the Python services alike: without it they count as running on ArangoDB, and every push, new source and
+new credential is answered `not_supported_yet`.
+
 ## What is measured
 
 With `PIPESHUB_METRICS_ENABLED=true`, port 9091 serves the series `pipeshub_custom_source_*`: requests and their time by route,

@@ -26,7 +26,7 @@ READS = frozenset("""
     kh_refresh_plans
     count_org_nodes
     sample_record_ids_in_group
-    can_open_push_doors
+    can_open_push_doors takes_custom_sources
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     count_connector_records_by_status count_records_indexed_since
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use

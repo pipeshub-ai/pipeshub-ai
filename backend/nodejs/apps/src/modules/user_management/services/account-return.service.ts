@@ -5,7 +5,10 @@
  */
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
-import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import {
+  ConflictError,
+  ServiceUnavailableError,
+} from '../../../libs/errors/http.errors';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
 import type { AccountToClose } from '../../../libs/repositories/user/push-hold';
@@ -15,6 +18,9 @@ import { executeConnectorCommand } from '../../tokens_manager/utils/connector.ut
 
 export const RETURN_NOT_READY =
   "The account couldn't be turned back on right now, so nothing was changed. Try again in a moment.";
+
+export const RETURN_NOT_SUPPORTED =
+  'Custom sources are not supported on ArangoDB yet. Delete the custom source, then turn the account back on.';
 
 /** The route's own limit on one request. */
 export const CLOSE_BATCH = 500;
@@ -35,6 +41,11 @@ async function closeInGraph(
       { userIds: userIds.slice(i, i + CLOSE_BATCH) },
       { timeoutMs: 30_000 },
     );
+    // The only 409 of that route: the organisation has a custom source on a store they are not offered on.
+    if (response.statusCode === 409)
+      throw new ConflictError(RETURN_NOT_SUPPORTED, {
+        reasonCode: 'not_supported_yet',
+      });
     if (response.statusCode !== 200)
       throw new Error(
         `the connectors service answered ${String(response.statusCode)}`,
@@ -106,6 +117,7 @@ export async function closeBeforeReturn(
         error: error instanceof Error ? error.message : String(error),
       },
     );
+    if (error instanceof ConflictError) throw error;
     throw new ServiceUnavailableError(RETURN_NOT_READY, { retryAfter: '5' });
   }
 }

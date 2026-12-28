@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import jwt from 'jsonwebtoken';
 import { addUpstreams } from '../../../../src/libs/http/upstream-call';
-import { ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
+import { ConflictError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 import { setOrgRepository, type OrgRepository } from '../../../../src/libs/repositories/org';
 import { setUserRepository, type UserRepository } from '../../../../src/libs/repositories/user';
 import { CLOSE_BATCH, closeAfterReturn, closeBeforeReturn } from '../../../../src/modules/user_management/services/account-return.service';
@@ -110,6 +110,21 @@ describe('closeBeforeReturn', () => {
     expect(await failure(closeBeforeReturn(config(), 'org-1', ['u1']))).to.be.instanceOf(ServiceUnavailableError);
     expect(noted).to.deep.equal([]);
   }).timeout(60_000);
+
+  it('says why, and notes nothing, where custom sources are not offered and the organisation has one', async () => {
+    answer = 409;
+    const error = (await failure(closeBeforeReturn(config(), 'org-1', ['u1']))) as ConflictError;
+    expect(error).to.be.instanceOf(ConflictError);
+    expect(error.statusCode).to.equal(409);
+    expect(error.message).to.equal('Custom sources are not supported on ArangoDB yet. Delete the custom source, then turn the account back on.');
+    expect(noted).to.deep.equal([]);
+    // What brought somebody back without the step is tried again, and is not noted either.
+    setUserRepository({
+      backWithoutClose: async () => due,
+      noteClosedAfterReturn: async () => { throw new Error('noted'); },
+    } as unknown as UserRepository);
+    expect(await failure(closeAfterReturn(config(), 'org-1'))).to.be.instanceOf(ConflictError);
+  }).timeout(20_000);
 
   it('answers 503 when an account was removed again meanwhile', async () => {
     noteAnswer = false;
