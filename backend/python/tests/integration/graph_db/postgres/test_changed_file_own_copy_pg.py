@@ -19,6 +19,7 @@ from tests.integration.graph_db.test_changed_file_own_copy_real_backends import 
     test_a_forced_run_sent_as_a_new_record,
     test_a_holder_read_that_keeps_timing_out_ends_the_file_failed_on_its_old_text,
     test_a_holder_without_a_checksum_keeps_the_copy_from_being_rebuilt,
+    test_a_new_record_run_asks_for_the_holders_itself,
     test_a_release_holds_the_copy_until_the_waiting_files_have_it,
     test_a_resumed_run_whose_marker_names_the_shared_copy,
     test_a_saved_change_leaves_the_other_files_copy,
