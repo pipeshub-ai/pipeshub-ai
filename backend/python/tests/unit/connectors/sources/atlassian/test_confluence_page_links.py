@@ -354,21 +354,9 @@ class TestTheSyncSetsAPagesLinks:
         assert record.external_revision_id == "1:c1"
         saved = c.data_entities_processor.on_new_records.call_args[0][0]
         assert [r for r, _ in saved] == [record]
-        # The page's source time does not move, so only a listing of this window again reaches it: no checkpoint.
-        assert not listing.complete
-        assert _checkpoints(c) == []
-
-    async def test_a_changed_page_whose_body_cannot_be_read_keeps_the_window_for_its_links(self) -> None:
-        c = _mk_connector()
-        ds = _ds_with_bodies({})
-        ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
-        [record] = _sync_with(c, ds, [_sync_page_data_with_attachments([])], {"100001": _stored("0:c1")})
-
-        listing = await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
-
-        assert record.external_revision_id == "1:c1" + LINKS_UNREAD_SUFFIX
-        assert not listing.complete
-        assert _checkpoints(c) == []
+        # The checkpoint moves: one unreadable body does not hold the space's window. The page is read again by id.
+        assert listing.complete and _checkpoints(c)
+        assert c._links_reads[("S1", RecordType.CONFLUENCE_PAGE)] == ({"100001"}, set())
 
     async def test_an_unchanged_page_never_read_whose_body_cannot_be_read_keeps_its_revision(self) -> None:
         c = _mk_connector()
@@ -404,6 +392,98 @@ def _reindexed(c: Any, data: dict[str, Any]) -> MagicMock:  # noqa: ANN401
     c._comments_indexed = AsyncMock(return_value=True)
     c._fetch_page_permissions = AsyncMock(return_value=[])
     return ds
+
+
+def _owed_store(c: Any, before: dict[str, list[str]]) -> dict[str, Any]:  # noqa: ANN401
+    """The links-owed sync points, keyed by record type, read from ``before`` and written back into the result."""
+    written: dict[str, Any] = {}
+
+    async def read(key: str) -> dict[str, Any] | None:
+        for kind, ids in before.items():
+            if "links_owed" in key and kind in key:
+                return {"ids": json.dumps(ids)}
+        return None
+
+    async def update(key: str, data: dict[str, Any]) -> None:
+        if "links_owed" in key:
+            written[key] = json.loads(data["ids"])
+
+    c.pages_sync_point.read_sync_point = AsyncMock(side_effect=read)
+    c.pages_sync_point.update_sync_point = AsyncMock(side_effect=update)
+    return written
+
+
+class TestLinksOwedAreReadAgain:
+    async def test_a_page_whose_body_could_not_be_read_is_kept_for_the_next_sync(self) -> None:
+        c = _mk_connector()
+        ds = _ds_with_bodies({})
+        ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
+        _sync_with(c, ds, [_sync_page_data_with_attachments([])], {})
+        written = _owed_store(c, {})
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+
+        await c._retry_links_owed("S1")
+
+        assert list(written.values()) == [["100001"]]
+
+    async def test_the_next_sync_reads_an_owed_page_by_id_and_forgets_it_once_read(self) -> None:
+        c = _mk_connector()
+        ds = _ds_with_bodies({"100001": _doc(_para(_text(f"see {ISSUE_URL}")))})
+        [record] = _sync_with(c, ds, [_sync_page_data_with_attachments([])], {"100001": _stored("1:c1" + LINKS_UNREAD_SUFFIX)})
+        written = _owed_store(c, {"CONFLUENCE_PAGE/": ["100001"]})
+
+        await c._retry_links_owed("S1")
+
+        assert ds.get_pages_v1.await_args.kwargs["within_ids"] == ["100001"]
+        assert _named(record.related_external_records) == {("url", ISSUE_URL)}
+        assert list(written.values()) == [[]]
+
+    async def test_a_page_whose_body_still_cannot_be_read_stays_owed(self) -> None:
+        c = _mk_connector()
+        ds = _ds_with_bodies({})
+        ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
+        _sync_with(c, ds, [_sync_page_data_with_attachments([])], {"100001": _stored("1:c1" + LINKS_UNREAD_SUFFIX)})
+        _owed_store(c, {"CONFLUENCE_PAGE/": ["100001"]})
+
+        await c._retry_links_owed("S1")
+
+        ds.get_pages_v1.assert_awaited_once()
+        # Unchanged, so nothing is written: the stored list still holds the page.
+        assert c.pages_sync_point.update_sync_point.await_count == 0
+
+    async def test_a_page_gone_or_left_out_is_forgotten(self) -> None:
+        c = _mk_connector()
+        ds = _ds_with_bodies({})
+        _sync_with(c, ds, [], {})
+        written = _owed_store(c, {"CONFLUENCE_PAGE/": ["100001"]})
+
+        await c._retry_links_owed("S1")
+
+        assert list(written.values()) == [[]]
+
+    async def test_a_page_read_in_this_sync_is_not_read_again(self) -> None:
+        c = _mk_connector()
+        ds = _ds_with_bodies({})
+        _sync_with(c, ds, [], {})
+        c._note_links_read("S1", RecordType.CONFLUENCE_PAGE, "100001", read=True)
+        written = _owed_store(c, {"CONFLUENCE_PAGE/": ["100001"]})
+
+        await c._retry_links_owed("S1")
+
+        ds.get_pages_v1.assert_not_awaited()
+        assert list(written.values()) == [[]]
+
+    async def test_the_list_is_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.connectors.sources.atlassian.confluence_cloud.connector.LINKS_OWED_MAX", 2)
+        c = _mk_connector()
+        _sync_with(c, _ds_with_bodies({}), [], {})
+        for item_id in ("3", "1", "2"):
+            c._note_links_read("S1", RecordType.CONFLUENCE_PAGE, item_id, read=False)
+        written = _owed_store(c, {})
+
+        await c._retry_links_owed("S1")
+
+        assert list(written.values()) == [["1", "2"]]
 
 
 class TestAReindexReadsThePagesLinks:
