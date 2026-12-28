@@ -13,6 +13,7 @@ linear, only sees URLs up to a bounded size. A pass whose trigger substring is
 absent is skipped, so an ordinary line costs a few substring checks.
 """
 
+import functools
 import json
 import os
 import re
@@ -118,8 +119,9 @@ _AUTH_SCHEME = re.compile(
 # `name: value`, `name=value`, `"name": "value"` and `'name': 'value'`. Only
 # the name and separator are matched here; the value is matched separately,
 # and only after the name has been found to be a credential, so a value
-# that holds a further pair (`Error: password=x`) is still scanned.
-_PAIR_HEAD = re.compile(r"(?<![A-Za-z0-9_.\-])([A-Za-z][A-Za-z0-9_.\-]{0,127})['\"]?[ \t]*[:=][ \t]*")
+# that holds a further pair (`Error: password=x`) is still scanned. The name is
+# possessive: no shorter one can be followed by a quote, a blank or a separator.
+_PAIR_HEAD = re.compile(r"(?<![A-Za-z0-9_.\-])([A-Za-z][A-Za-z0-9_.\-]{0,127}+)['\"]?[ \t]*[:=][ \t]*")
 # The repeats of an alternation are possessive (`*+`, `++`): re otherwise keeps one backtrack point per character
 # matched, so a long value grew memory with its length and ran 3-5x slower per character once that outgrew the CPU
 # cache. Nothing after them can fail, so they match exactly what the greedy forms did.
@@ -162,6 +164,9 @@ _QUOTED = re.compile(r"(b?)(['\"])")
 # any past this much URL text in one line, loses its whole query instead.
 _MAX_URL_LENGTH = 1024
 _URL_BUDGET = 4096
+
+# The same few field names come in every line.
+_is_credential_key = functools.lru_cache(maxsize=1024)(is_credential_name)
 
 
 def _redact_private_keys(text: str) -> str:
@@ -226,7 +231,7 @@ def _redact_pairs_in(text: str, *, literals_only: bool = False) -> str:
     comment = False
     url_end = 0
     for head in _PAIR_HEAD.finditer(text):
-        if head.start() < pos or not is_credential_name(head.group(1)):
+        if head.start() < pos or not _is_credential_key(head.group(1)):
             continue
         in_code = False
         if literals_only:

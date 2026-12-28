@@ -540,7 +540,7 @@ _event(
 
 _event(
     "knowledge_graph.root_facts.looked_up",
-    "Root browses judged from kg's rows, by where the rows' facts came from (hit: all kept for the epoch; partial; miss), facts read but not kept (full: past the cap), "
+    "Look-ups of the facts a root browse is judged from (those of its groups, then the rest), by where they came from (hit: all kept for the epoch; partial; miss), facts read but not kept (full: past the cap), "
     "and kept facts a fresh read disagreed with (differ: PG_KG_ROOT_FACTS_VALIDATE)",
     "result",
     "count",

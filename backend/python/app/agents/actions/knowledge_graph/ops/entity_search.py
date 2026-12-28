@@ -37,7 +37,11 @@ from app.agents.agent_loop.protocol.run_usage import (
     llm_usage_reporter,
 )
 from app.modules.agents.chat_extension import get_chat_extension
-from app.modules.agents.privacy.ledger import note_unnamed, remember_named
+from app.modules.agents.privacy.ledger import (
+    note_unnamed,
+    remember_counted,
+    remember_named,
+)
 from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
@@ -173,9 +177,10 @@ async def execute_search_by_entities(
         linking, scope, match_all=match_all, notes=notes, shortener=shortener,
         record_query=knowledge_graph_policy_in(state).record_query, say_how_many=say_how_many,
     )
-    # The preamble says how many records each name is in: the answer is made from every one it counts.
+    counted = {key for name in scope.per_name for key in name.record_ids}
     if say_how_many:
-        remember_named(state, {key for name in scope.per_name for key in name.record_ids})
+        remember_counted(state, counted)
+    remember_named(state, _told_beyond_counts(linking, scope, counted, say_how_many=say_how_many))
     if not scope.virtual_record_ids or any(names_look_alikes(result) for result in linking.results):
         note_unnamed(state)
     _log(linking, scope, started)
@@ -204,13 +209,26 @@ async def execute_search_by_entities(
     return result
 
 
+def _told_beyond_counts(linking: Linking, scope: RecordScope, counted: set[str], *, say_how_many: bool) -> set[str]:
+    """Those of ``counted`` the preamble says more of than how many they are: a record its names are spelled from, and
+    one of each count, which holds for no record once the last of them is gone. A learned alias says two names are one
+    thing because some record wrote both, and the graph does not say which: any of them. Without ``say_how_many`` the
+    names are told all the same, and of the counts only that they are more than one search covers (``scope.note``)."""
+    if any(c.source is CandidateSource.ALIAS for result in linking.results for c in result.accepted):
+        return counted
+    counts = [*(name.record_ids for name in scope.per_name), scope.record_ids] if say_how_many or scope.note else []
+    return (counted & linking.spelled_from) | {ids[0] for ids in counts if ids}
+
+
 def _name_accepted(state: ChatState, linking: Linking) -> None:
     """Name a record each accepted name was found in, where the passages show none: the reply spells it in full."""
+    read = sources_read_of_state(state) or {}
+    shown = set(read.get("recordIds") or ()) - set(read.get("counted") or ())
     for candidate in (c for result in linking.results for c in result.accepted):
         ids = [str(row["_key"]) for row in candidate.records if row.get("_key")]
         if not ids:
             note_unnamed(state)
-        elif not set(ids) & set((sources_read_of_state(state) or {}).get("recordIds") or []):
+        elif not shown.intersection(ids):
             remember_named(state, ids[:1])
 
 

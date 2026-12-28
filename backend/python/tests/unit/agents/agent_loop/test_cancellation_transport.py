@@ -156,7 +156,7 @@ class TestStreamCancellationDuringProviderStall:
         async for _ in stream:
             pass
 
-        assert inner.aclose_called is True
+        assert (inner.stall.cancels, inner.stall.closed, inner.aclose_called) == (1, True, True)
 
     @pytest.mark.parametrize("cancels", [1, 3])
     async def test_cancelling_the_consumer_closes_the_provider_read(self, cancels: int) -> None:
@@ -182,6 +182,31 @@ class TestStreamCancellationDuringProviderStall:
 
         assert (inner.stall.cancels, inner.stall.closed, inner.aclose_called) == (1, True, True)
         assert await pending_since(before) == []
+
+
+    async def test_a_disconnect_right_after_the_stop_does_not_cut_the_close_short(self) -> None:
+        """Stop and disconnect at once are two reasons to end one read: it still gets one cancel."""
+        token = CancellationToken()
+        inner = _FakeTransport([TextDeltaEvent(delta="partial")], stall=True)
+        transport = CancellationAwareTransport(inner, token)
+
+        async def consume() -> None:
+            async for _ in transport.stream([UserMessage(content="hi")]):
+                pass
+
+        consumer = asyncio.create_task(consume())
+        await inner.stall.started.wait()
+        token.cancel()
+        for _ in range(10):
+            if inner.stall.cancels:
+                break
+            await asyncio.sleep(0)
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+        await inner.stall.settle()
+
+        assert (inner.stall.cancels, inner.stall.closed) == (1, True)
 
 
 class TestStreamWithoutCancellation:
@@ -223,10 +248,71 @@ class TestStreamWithoutCancellation:
         with pytest.raises(StopAsyncIteration):
             await anext(stream)
 
-    async def test_cancel_before_next_iteration_skips_provider_read(self) -> None:
-        """cancel() between yields must not start another __anext__()."""
+    async def test_the_provider_puts_its_connection_away_undisturbed_after_the_last_event(self) -> None:
+        """A cancel there would close a connection the next call could use."""
+        complete = StreamCompleteEvent(
+            response=ModelResponse(message=AssistantMessage(content=[TextPart(text="done")])),
+        )
+        put_away: list[bool] = []
+
+        class _Pooled(_FakeTransport):
+            async def stream(self, *args: Any, **kwargs: Any) -> "AsyncIterator[StreamEvent]":  # noqa: ANN401
+                yield complete
+                await asyncio.sleep(0.01)
+                put_away.append(True)
+
+        transport = CancellationAwareTransport(_Pooled(), CancellationToken())
+
+        assert [event async for event in transport.stream([UserMessage(content="hi")])] == [complete]
+        assert put_away == [True]
+
+    @pytest.mark.parametrize("stopped", [False, True])
+    async def test_a_failure_after_the_last_event_or_the_stop_is_none(self, stopped: bool) -> None:
         token = CancellationToken()
-        inner = _FakeTransport([TextDeltaEvent(delta="a")], stall=True)
+        last = TextDeltaEvent(delta="so far") if stopped else StreamCompleteEvent(
+            response=ModelResponse(message=AssistantMessage(content=[TextPart(text="done")])),
+        )
+
+        class _Breaking(_FakeTransport):
+            async def stream(self, *args: Any, **kwargs: Any) -> "AsyncIterator[StreamEvent]":  # noqa: ANN401
+                yield last
+                if stopped:
+                    token.cancel()
+                raise ConnectionError("gone")
+
+        events = [event async for event in CancellationAwareTransport(_Breaking(), token).stream([UserMessage(content="hi")])]
+
+        assert [type(event) for event in events][-1] is StreamCompleteEvent
+        assert sum(isinstance(event, StreamCompleteEvent) for event in events) == 1
+        assert events[-1].response.stop_reason == (StopReason.CANCELLED if stopped else StopReason.END_TURN)
+
+    async def test_a_failure_before_the_last_event_is_raised_after_the_text(self) -> None:
+        class _Breaking(_FakeTransport):
+            async def stream(self, *args: Any, **kwargs: Any) -> "AsyncIterator[StreamEvent]":  # noqa: ANN401
+                yield TextDeltaEvent(delta="so far")
+                raise ConnectionError("gone")
+
+        got: list[StreamEvent] = []
+        with pytest.raises(ConnectionError, match="gone"):
+            async for event in CancellationAwareTransport(_Breaking(), CancellationToken()).stream([UserMessage(content="hi")]):
+                got.append(event)  # noqa: PERF401 - a comprehension would lose what came before the failure
+        assert got == [TextDeltaEvent(delta="so far")]
+
+    async def test_a_call_after_the_stop_never_reaches_the_provider(self) -> None:
+        token = CancellationToken()
+        token.cancel()
+        inner = _FakeTransport([TextDeltaEvent(delta="a")])
+
+        events = [event async for event in CancellationAwareTransport(inner, token).stream([UserMessage(content="hi")])]
+
+        assert [event.response.stop_reason for event in events if isinstance(event, StreamCompleteEvent)] == [StopReason.CANCELLED]
+        assert len(events) == 1
+        assert inner.aclose_called is False
+
+    async def test_cancel_before_next_iteration_ends_the_stream(self) -> None:
+        """cancel() between yields: nothing after it is passed on, not even what already arrived."""
+        token = CancellationToken()
+        inner = _FakeTransport([TextDeltaEvent(delta="a"), TextDeltaEvent(delta="b")], stall=True)
         transport = CancellationAwareTransport(inner, token)
 
         stream = transport.stream([UserMessage(content="hi")])

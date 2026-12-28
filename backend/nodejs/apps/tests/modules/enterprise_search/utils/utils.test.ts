@@ -81,6 +81,7 @@ import { AGUI_PROTOCOL, LEGACY_PROTOCOL } from '../../../../src/modules/enterpri
 import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/constants/constants'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { MongoTx } from '../../../../src/libs/repositories/mongo'
+import { THREAD_OPENING } from '../../../../src/libs/utils/thread-text'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -4248,13 +4249,24 @@ describe('chatSessions helpers', () => {
     expect(replaceStub.firstCall.args[1]!.sessionId).to.equal(sessionId)
   })
 
+  /** The write an edit makes before the text goes: most questions have nothing to mark. */
+  const markOfThreads = () => sinon.stub(ChatSessionMessage, 'updateOne').resolves({ matchedCount: 0, modifiedCount: 0 } as any)
+
   it('updateUserQueryContent rewrites only the text of a live user_query row, with a fresh change stamp', async () => {
     const messageId = new mongoose.Types.ObjectId()
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 7 } as any)
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({ _id: messageId } as any)
+    const markStub = markOfThreads()
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     await inOrg(orgId, () => updateUserQueryContent(messageId, 'Edited question', sessionId, orgId))
+    // First: the same live row, only while its text still says it came with its thread's, is marked so, and nothing else.
+    expect(markStub.calledOnceWithExactly(
+      { _id: String(messageId), orgId: String(orgId), sessionId: String(sessionId), messageType: 'user_query', removedAt: { $exists: false }, content: { $regex: `^${THREAD_OPENING}` } } as any,
+      { $set: { carriedThread: true } },
+      { session: undefined },
+    )).to.equal(true)
+    expect(markStub.calledBefore(updateStub)).to.equal(true)
     expect(updateStub.firstCall.args[0]).to.deep.equal({
       _id: String(messageId),
       orgId: String(orgId),
@@ -4287,15 +4299,18 @@ describe('chatSessions helpers', () => {
   it('updateUserQueryContent leaves the files alone unless the edit replaced them', async () => {
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
+    const markStub = markOfThreads()
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId))
     expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 }, $inc: { contentRev: 1 } })
+    expect(markStub.args.map(([, update]) => update)).to.deep.equal([{ $set: { carriedThread: true } }])
   })
 
   it('updateUserQueryContent replaces the files, and clears them for an empty list', async () => {
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
+    const markStub = markOfThreads()
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     const stored = { attachments: [{ recordId: 'rec-1' }, { recordId: 'rec-2' }], filesPutBy: [{ recordId: 'rec-2', userId: 'ann' }] }
@@ -4307,6 +4322,7 @@ describe('chatSessions helpers', () => {
     const filesPutBy = [{ recordId: 'rec-2', userId: 'ann' }, { recordId: 'rec-3', userId: 'eve' }]
     expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments, filesPutBy }, $inc: { contentRev: 1 } })
     expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [], filesPutBy: [] }, $inc: { contentRev: 1 } })
+    expect(markStub.args.map(([, update]) => update)).to.deep.equal([{ $set: { carriedThread: true } }, { $set: { carriedThread: true } }])
   })
 
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {
@@ -4314,8 +4330,12 @@ describe('chatSessions helpers', () => {
     sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves(null as any)
     // After its tries the edit asks whether the question is there at all: it is not, so the answer is "missing".
     sinon.stub(ChatSessionMessage, 'findOne').resolves(null as any)
+    const markStub = markOfThreads()
     const orgId = new mongoose.Types.ObjectId().toString()
     expect(await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId().toString(), 'Edited question', new mongoose.Types.ObjectId().toString(), orgId))).to.equal(null)
+    // Another kind of row is never marked either.
+    for (const [filter] of markStub.args) expect(filter).to.deep.include({ orgId, messageType: 'user_query', removedAt: { $exists: false } })
+    expect(markStub.callCount).to.equal(1)
   })
 
   it('appendMessages is a no-op when given an empty list', async () => {

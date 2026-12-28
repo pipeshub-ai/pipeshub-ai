@@ -6,7 +6,7 @@ test_kb_delete_real_backends.Deleting. Needs a migrated database: PG_CORE_URL (a
 Without a caller's transaction the store deletes in batches, each its own transaction, the app in the last one
 (``_finish_connector``, which also checks nothing of the KB is left). It answers ``success: False`` for a KB that is gone
 when a rival delete finished it first, or when the last unit committed and its reply was lost (``partial``). The KB service
-and an admin connector delete then still publish the vector cleanup, built without the lost answer.
+and a connector's delete then still publish the vector cleanup, built without the lost answer.
 """
 from __future__ import annotations
 
@@ -24,8 +24,6 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.services import event_service as es_module
-from app.connectors.services.event_service import EventService
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from tests.integration.graph_db.project_files_sharing_support import (
@@ -37,6 +35,7 @@ from tests.integration.graph_db.project_files_sharing_support import (
     check_who_is_not_let_in_reaches_no_file,
 )
 from tests.integration.graph_db.test_kb_delete_real_backends import (
+    ConnectorDelete,
     Deleting,
     gone_cleanup,
     one_after_the_other,
@@ -142,30 +141,18 @@ async def test_a_delete_whose_last_unit_committed_but_lost_its_reply_succeeds(en
     assert vector_cleanup(deleting.events, env.kb_id) == gone_cleanup(env, "KB"), deleting.events
 
 
-async def test_an_admin_connector_delete_whose_last_unit_lost_its_reply_cleans_its_vectors(env, deleting, monkeypatch) -> None:
-    sent: list[dict] = []
-    container = MagicMock()
-    container.config_service.return_value = deleting.config
+async def test_a_connector_delete_whose_last_unit_lost_its_reply_cleans_its_vectors(env, deleting, monkeypatch) -> None:
+    delete = ConnectorDelete(env, deleting, monkeypatch)
+    await env.graph.update_node(env.kb_id, APPS, {"status": APP_STATUS_DELETING})
+    lose_last_reply(env, monkeypatch)
 
-    async def send_message(topic: str, message: dict, **_kw: object) -> bool:
-        sent.append(message)
-        return True
+    await delete.by_event()
 
-    container.messaging_producer.send_message = send_message
-    logger = MagicMock()
-    service = EventService(logger, container, env.graph)
-    monkeypatch.setattr(service, "_await_remote_sync_stop", AsyncMock(return_value=True))
-    freed = AsyncMock()
-    monkeypatch.setattr(es_module, "free_lane_of_deleted_connector", freed)
-    with monkeypatch.context() as m:
-        lose_last_reply(env, m)
-        handled = await service._handle_delete("kb", {"orgId": env.org_id, "connectorId": env.kb_id})
-
-    assert handled is True and await kb_doc(env) is None and await records_left(env) == set()
-    assert vector_cleanup(sent, env.kb_id) == gone_cleanup(env, "KB")
-    freed.assert_awaited_once()
+    assert await kb_doc(env) is None and await records_left(env) == set()
+    assert vector_cleanup(delete.sent, env.kb_id) == gone_cleanup(env, "KB")
+    delete.freed.assert_awaited_once()
     # A tagged app: the real read returns the stored membership flags, so no untagged ERROR.
-    assert not [c for c in logger.error.call_args_list if "membership arrays" in c.args[0]], logger.error.call_args_list
+    assert not [c for c in delete.logger.error.call_args_list if "membership arrays" in c.args[0]], delete.logger.error.call_args_list
 
 
 async def test_a_delete_that_stopped_part_way_with_the_kb_still_there_is_500(env, deleting, monkeypatch) -> None:

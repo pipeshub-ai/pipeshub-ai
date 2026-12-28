@@ -293,6 +293,11 @@ export interface ReaderRow {
   answersCard?: unknown;
   /** The agents the row is kept to the users of (`agentUsersOnlyOf`). */
   agentUsersOnly?: unknown;
+  /**
+   * An answer to a question asked in a thread (`own`), or one given after such a question in the chat (`after`);
+   * `unread`: the read that says so failed. No store holds it: `VisibilityDeps.labels` sets it on what it read.
+   */
+  threadText?: 'own' | 'after' | 'unread';
   /** What the earlier answers its run was given used (`sources-given.ts`). */
   sourcesGiven?: unknown;
 }
@@ -1678,6 +1683,7 @@ class Judge {
                 provenance: stored.provenance,
                 labelHistory: stored.labelHistory,
                 sourcesRead: stored.sourcesRead,
+                threadText: stored.threadText,
                 consent: stored.consent,
                 consentTo: stored.consentTo,
                 ...(stored.requestedBy !== undefined && {
@@ -1698,7 +1704,12 @@ class Judge {
                     sessionId: stored.sessionId,
                   }),
               }
-            : { ...given, provenance: undefined, labelHistory: undefined },
+            : {
+                ...given,
+                provenance: undefined,
+                labelHistory: undefined,
+                threadText: 'unread',
+              },
         );
       }
     }
@@ -2057,6 +2068,10 @@ class Judge {
         this.askerOf(row) === this.reader.userId
       )
         continue;
+      if (row.threadText !== undefined) {
+        this.legacyText.set(id, 'parent');
+        continue;
+      }
       wanted.set(id, row);
     }
     if (wanted.size === 0) return;
@@ -2521,6 +2536,17 @@ class Judge {
         : 'parent';
     }
     const { label, state, short } = versionAt(row, ver, own);
+    // An answer given from a thread, or after one, stays with who asked, whatever its label says and whoever's model
+    // reads it. A share of it is asked about apart (`covered`).
+    if (!isAsker && own && row.threadText !== undefined) {
+      if (row.threadText !== 'unread') return 'label_incomplete';
+      // Its label was not read either: said where the label is not what decides.
+      if (
+        state === 'legacy' ||
+        (this.opts.perRecordOthers === true && this.opts.forModel !== true)
+      )
+        return 'unchecked';
+    }
     // With group chats off, another person's answer reads as before group chats: by the per-record view (the records
     // it cited and read), never by what its label says it used or built on. What a turn's model is given keeps the label.
     if (
@@ -4045,6 +4071,7 @@ const rowDigest = (row: ReaderRow, asker: string | undefined): string =>
     row.consent ?? null,
     row.consentTo ?? null,
     asker ?? null,
+    ...(row.threadText === undefined ? [] : [row.threadText]),
     // Its steps are in the hash above.
     row.sourcesRead ?? null,
   ]);
@@ -4076,6 +4103,7 @@ const withStoredLabel = (
         ...(stored.agentUsersOnly !== undefined && {
           agentUsersOnly: stored.agentUsersOnly,
         }),
+        threadText: stored.threadText,
         ...(isCopy(stored) && { sharedFrom: stored.sharedFrom }),
         // The stored text's own, like its label; both named, so none stored is known to be none.
         sourcesRead: stored.sourcesRead,
@@ -4087,6 +4115,7 @@ const withStoredLabel = (
         labelHistory: undefined,
         consent: undefined,
         consentTo: undefined,
+        threadText: 'unread',
       };
 
 /**
@@ -4105,7 +4134,7 @@ const storedLabelsOf = async (
       ...new Set(rows.map((r) => idOf(r._id) as string)),
     ]);
   } catch {
-    stored = new Map();
+    return rows.map((row) => withStoredLabel(row, undefined));
   }
   return rows.map((row) =>
     withStoredLabel(row, stored.get(idOf(row._id) as string)),
@@ -6526,7 +6555,7 @@ const NOT_THEIRS = {
   // What it was made from is not all known, and never will be: trying again changes nothing.
   // `ANSWER_UNNAMED`'s reason, spelled out: its file may still be loading when this map is made.
   sources_not_known:
-    "Only the person who asked can see this answer, because its sources aren't known.",
+    "Not everyone in this chat can see this answer, because its sources aren't known.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
     "You can't see this answer. It was made with the access of the person who asked.",

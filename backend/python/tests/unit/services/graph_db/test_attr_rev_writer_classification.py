@@ -61,6 +61,7 @@ NO_RECORD_PROPERTY: dict[str, str] = {
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "create_sync_point_if_absent": "SyncPoint nodes",
+    "_delete_stage_states_by_connector_id": "StageState nodes; the Record is only read",
     "delete_node_if_match": "a lock set and removed in the statement that deletes the node",
     "ensure_app_membership": "membership relationships",
     "heal_taxonomy_alias_nodes": "taxonomy alias nodes",

@@ -16,6 +16,7 @@ const authState = {
 
 const onMissedMock = vi.fn();
 const onStartMock = vi.fn();
+const onForceLogoutMock = vi.fn();
 
 vi.mock('@/config', async () => ({
   useAuthStore: (fn: (s: typeof authState) => unknown) => fn(authState),
@@ -25,6 +26,7 @@ vi.mock('@/config', async () => ({
       .defaultNotificationExtension,
     onMissedNotifications: (...args: unknown[]) => onMissedMock(...args),
     onUnreadAtStart: (...args: unknown[]) => onStartMock(...args),
+    onForceLogout: (...args: unknown[]) => onForceLogoutMock(...args),
   },
 }));
 
@@ -271,7 +273,7 @@ describe('useNotificationSocket', () => {
   });
 
   describe('the server ends the session', () => {
-    it('signs out and stops the socket on force_logout session_ended', () => {
+    it('hands on why, signs out and stops the socket on force_logout session_ended', () => {
       renderHook(() => {
         useNotificationSocket();
       });
@@ -279,10 +281,29 @@ describe('useNotificationSocket', () => {
       const onForceLogout = sock.on.mock.calls.find(([event]) => event === 'force_logout')?.[1] as (p: unknown) => void;
 
       disconnectMock.mockClear();
-      onForceLogout({ reason: 'session_ended' });
+      onForceLogout({ reason: 'session_ended', message: 'This account is disabled' });
 
       expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
+      expect(onForceLogoutMock).toHaveBeenCalledWith('This account is disabled');
+      expect(onForceLogoutMock.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(logoutAndRedirect).mock.invocationCallOrder[0]!,
+      );
       expect(disconnectMock).toHaveBeenCalled();
+    });
+
+    it('signs out also when handing on the reason fails', () => {
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      const sock = connectMock.mock.results[0].value as { on: ReturnType<typeof vi.fn> };
+      const onForceLogout = sock.on.mock.calls.find(([event]) => event === 'force_logout')?.[1] as (p: unknown) => void;
+      onForceLogoutMock.mockImplementationOnce(() => {
+        throw new Error('storage is blocked');
+      });
+
+      expect(() => onForceLogout({ reason: 'session_ended' })).toThrow('storage is blocked');
+
+      expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
     });
   });
 

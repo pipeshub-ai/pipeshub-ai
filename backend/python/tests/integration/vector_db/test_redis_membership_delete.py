@@ -29,6 +29,7 @@ from app.services.vector_db.redis.utils import escape_tag_value
 
 from tests.integration.vector_db.helpers import make_collection_config, make_dense
 from tests.integration.vector_db.conftest import make_collection
+from tests.support.redis_schema import after_the_first_search, searches_seen
 
 # loop_scope matches the module-scoped provider fixture in conftest; without
 # it every test gets a fresh loop and the shared client raises "Event loop is
@@ -154,7 +155,8 @@ class TestRedisMembershipDelete:
             query = f"@{CONNECTOR_IDS_FIELD}:{{{escape_tag_value(DYING)}}}"
             with pytest.raises(RuntimeError, match="MAXSEARCHRESULTS"):
                 await redis_service._delete_filtered_paged(
-                    col, idx, query, [(CONNECTOR_IDS_FIELD, 1)]
+                    col, idx, query, FilterExpression(must=[FieldCondition(key=CONNECTOR_IDS_FIELD, value=DYING)]),
+                    [(CONNECTOR_IDS_FIELD, 1)],
                 )
         finally:
             await redis_service.delete_collection(col)
@@ -178,4 +180,76 @@ class TestRedisMembershipDelete:
                     ),
                 )
         finally:
+            await redis_service.delete_collection(col)
+
+
+class TestPointsThatChangeUnderADelete:
+    """The delete reads a page of points and then takes them: what another writer changes in between counts."""
+
+    ALONE = FilterExpression(must=[
+        FieldCondition(key="metadata.orgId", value="org1"),
+        FieldCondition(key=CONNECTOR_IDS_FIELD, value=DYING),
+        FieldCondition(key=CONNECTOR_IDS_FIELD, values_count_lte=1),
+    ])
+
+    async def test_points_another_connector_takes_over_meanwhile_stay(self, redis_service) -> None:
+        col, taken = make_collection("redis_takeover"), [f"pt-{i}" for i in range(20)]
+        await redis_service.create_collection(col, make_collection_config())
+        try:
+            await redis_service.upsert_points(col, [_point(i, [DYING]) for i in range(120)])
+
+            async def take_over() -> None:
+                await redis_service.update_payload_by_ids(col, taken, {CONNECTOR_IDS_FIELD: [DYING, SURVIVOR]}, org_id="org1")
+
+            with after_the_first_search(redis_service, take_over) as searches:
+                await redis_service.delete_points(col, self.ALONE)
+
+            assert searches
+            assert await redis_service.existing_point_ids(col, [f"pt-{i}" for i in range(120)]) == set(taken)
+        finally:
+            await redis_service.delete_collection(col)
+
+    async def test_points_rewritten_while_the_delete_runs_are_deleted_too(self, redis_service) -> None:
+        """With search-workers on (as deployment/docker-compose/beta sets them) a point rewritten during the query comes back without its
+        key. On the last page of a walk (here the only one, as in a connector purge's slices) the delete passed over it and reported
+        success. Repeated until the server gave such a row."""
+        col, n = make_collection("redis_rewritten"), 400
+        await redis_service.create_collection(col, make_collection_config())
+        client, done, hollow = redis_service.client, asyncio.Event(), []
+        workers = (await client.config_get("search-workers"))["search-workers"]
+
+        async def rewrite(offset: int) -> None:
+            # Only another field: every point keeps matching. A write to one that is gone makes a hash the filter does not match.
+            while not done.is_set():
+                for start in range(offset, n, 200):
+                    pipeline = client.pipeline(transaction=False)
+                    for i in range(start, start + 100):
+                        pipeline.hset(f"{col}:pt-{i}", RECORD_GROUP_IDS_FIELD, f"grp-{start}")
+                    await pipeline.execute()
+
+        def has_none(reply: object) -> bool:
+            values = reply.values() if isinstance(reply, dict) else reply if isinstance(reply, (list, tuple)) else ()
+            return reply is None or any(map(has_none, values))
+
+        await client.config_set("search-workers", 4)
+        writers = [asyncio.create_task(rewrite(offset)) for offset in (0, 100)]
+        try:
+            for _ in range(1000):
+                hollow.clear()
+                await redis_service.upsert_points(col, [_point(i, [DYING]) for i in range(n)])
+                with searches_seen(redis_service, lambda reply: has_none(reply) and hollow.append(1)):
+                    try:
+                        await redis_service.delete_points(col, self.ALONE)
+                    except RuntimeError as e:
+                        # On a busy machine the writers are faster every time. That delete says so, and its caller tries it again.
+                        assert "they kept changing" in str(e)
+                        continue
+                assert await _count(redis_service, col, DYING) == 0
+                if hollow:
+                    break
+            assert hollow, "no row came back without its fields: the case was not tested"
+        finally:
+            done.set()
+            await asyncio.gather(*writers)
+            await client.config_set("search-workers", workers)
             await redis_service.delete_collection(col)

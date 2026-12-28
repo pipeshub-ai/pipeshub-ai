@@ -473,9 +473,8 @@ def _wait_from_env(name: str, default: float) -> float:
 
 # How long a request waits for a user's registration lock: well inside the gateway's timeout, with a repository lock's wait still to come.
 REGISTRATION_LOCK_WAIT_SECONDS = _wait_from_env("PIPESHUB_LOCAL_REPO_REGISTRATION_LOCK_WAIT_SECONDS", 10)
-# The background pass that finishes a deletion is retried, so it gives up sooner. The deletion event does not wait at all: it runs inside a message
-# consumer's loop, where waiting for one user's registration would hold up every other connector's events.
-EVENT_LOCK_WAIT_SECONDS = 5.0
+# How long the clean-up of a deleted connector waits for it: it runs in the background, and the storage-release loop comes back to it.
+EVENT_LOCK_WAIT_SECONDS = 60.0
 
 _T = TypeVar("_T")
 
@@ -570,13 +569,29 @@ async def remove_under_registration_lock(repo: Repo, fn: Callable[..., _T], *arg
     """Run ``fn``, a removal of ``repo``'s folder, while no registration of its user is under way. Every removal a request or an event makes goes
     through here.
 
+    The repository's own lock is only tried while the user's is held, and waited for (``LOCK_WAIT_SECONDS``) with the user's released, so a long
+    commit of this repository does not hold up the user's other ones.
+
     With no folder there is nothing to remove: no lock is taken (no file is made for a key that was never there) and ``fn`` is not called, so a
     registration that makes the folder just after is left alone."""
     if not _is_gone(repo.dir):
         seconds = REGISTRATION_LOCK_WAIT_SECONDS if wait is None else wait
+
+        def attempt() -> tuple[_T] | None:
+            with repo.lock_if_free() as free:
+                return (fn(*args),) if free else None
+
+        deadline = None
         try:
-            async with registration_lock(repo.dir.parent, seconds, make_folder=False):
-                return await finish_in_thread(fn, *args)
+            while True:
+                async with registration_lock(repo.dir.parent, seconds, make_folder=False):
+                    done = await finish_in_thread(attempt)
+                if done is not None:
+                    return done[0]
+                deadline = _monotonic() + LOCK_WAIT_SECONDS if deadline is None else deadline
+                if _monotonic() >= deadline:
+                    raise StoreError("repository_busy")
+                await asyncio.sleep(0.05)
         except _NoOrgFolder:
             pass  # purged since the look, or while this waited
     await finish_in_thread(repo.forget_removed)
@@ -667,27 +682,43 @@ class _RepoLock:
 
     def __enter__(self) -> _RepoLock:
         self.thread.acquire()
+        return self._entered(LOCK_WAIT_SECONDS)
+
+    def enter_if_free(self) -> bool:
+        """Take it as ``with`` does, but only if nobody holds it now; True when it was taken."""
+        if not self.thread.acquire(blocking=False):
+            return False
+        try:
+            self._entered(0)
+        except StoreError as exc:
+            if exc.reason != "repository_busy":
+                raise
+            return False
+        return True
+
+    def _entered(self, wait: float) -> _RepoLock:
+        """The rest of taking it, once this thread holds the thread lock, which is let go when it fails."""
         try:
             state = _flock_state.setdefault(self.key, [0, None])
             if state[0] == 0:
-                state[1] = self._take()
+                state[1] = self._take(wait)
             state[0] += 1
         except BaseException:
             self.thread.release()
             raise
         return self
 
-    def _take(self) -> int | None:
+    def _take(self, wait: float) -> int | None:
         if not self.directory.is_dir():
             return None  # nothing to protect yet: the first write makes the directory under the thread lock
         fd = os.open(self.directory / ".repo.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        deadline = _monotonic() + LOCK_WAIT_SECONDS
+        deadline = _monotonic() + wait
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return fd
             except BlockingIOError:
-                if _monotonic() > deadline:
+                if _monotonic() >= deadline:
                     os.close(fd)
                     raise StoreError("repository_busy") from None
                 time.sleep(0.02)
@@ -1451,6 +1482,17 @@ class Repo:
                 return False
             return self.destroy()
 
+    @contextlib.contextmanager
+    def lock_if_free(self) -> Iterator[bool]:
+        """The repository lock for the block when nobody holds it now; False, and no lock, when somebody does."""
+        if not self._lock.enter_if_free():
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            self._lock.release()
+
     def remove_unclaimed(self) -> bool:
         """Remove what stands under the key unless a connector claims it, deciding under the repository lock (the same removal ``destroy`` does).
 
@@ -1611,6 +1653,8 @@ class Repo:
                         run.on_published.append((epoch, on_published))
                     return
             run.done.wait()
+            if isinstance(run.error, FileNotFoundError) and not self.exists():
+                return  # the repository was removed: every further worker would end the same way, and its calls go with it (``_settle``)
 
     def _still(self, incarnation: str) -> bool:
         """Whether ``incarnation`` still stands under the key: False once removed or replaced, True when that cannot be read (the worker's own

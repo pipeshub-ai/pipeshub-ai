@@ -221,7 +221,7 @@ async def test_a_folder_that_cannot_be_followed_is_not_taken_for_gone(repo):
     assert failed.value.reason == "remove_failed" and repo.dir.is_symlink()
 
 
-async def test_the_deletion_cleanup_gives_up_soon_and_leaves_the_files(repo, monkeypatch):
+async def test_the_deletion_cleanup_gives_up_after_its_own_wait_and_leaves_the_files(repo, monkeypatch):
     repo.save_meta(name="x", connectorId="c1")
     monkeypatch.setattr(store, "EVENT_LOCK_WAIT_SECONDS", 0.2)
     monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 120)
@@ -232,14 +232,38 @@ async def test_the_deletion_cleanup_gives_up_soon_and_leaves_the_files(repo, mon
     assert await cleanup.remove_mirror(config, logging.getLogger("t"), "org1", "u1", "c1") is True and not repo.dir.exists()
 
 
-async def test_the_deletion_event_does_not_wait_for_a_registration_and_is_told_it_is_busy(repo):
+async def test_a_removal_that_waits_for_its_repository_leaves_the_users_lock_free(repo):
+    """A commit of one repository holds its lock: the removal of it waits, and another repository of the user is registered meanwhile."""
     repo.save_meta(name="x", connectorId="c1")
-    config = SimpleNamespace(get_config=AsyncMock(return_value={"sync": {store.REPO_KEY: KEY}}))
-    ask = lambda: cleanup.remove_mirror(config, logging.getLogger("t"), "org1", "u1", "c1", wait=0, raise_busy=True)  # noqa: E731
-    with _held(_lock_file(repo)), pytest.raises(cleanup.MirrorBusy):
-        await asyncio.wait_for(ask(), 2)
-    assert repo.exists()
-    assert await ask() is True and not repo.dir.exists()
+    committing, committed = threading.Event(), threading.Event()
+
+    def commit() -> None:
+        with repo._lock:
+            committing.set()
+            committed.wait(20)
+
+    writer = threading.Thread(target=commit)
+    writer.start()
+    try:
+        assert await asyncio.to_thread(committing.wait, 10)
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1"))
+        for _ in range(5):
+            async with store.registration_lock(repo.dir.parent, 5):
+                pass
+            await asyncio.sleep(0.02)
+        assert not removal.done() and repo.exists()
+    finally:
+        committed.set()
+        await asyncio.to_thread(writer.join)
+    assert await asyncio.wait_for(removal, 20) is True and not repo.dir.exists()
+
+
+async def test_a_removal_gives_up_on_a_repository_that_stays_busy(repo, monkeypatch):
+    repo.save_meta(name="x", connectorId="c1")
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.2)
+    with _held(repo.dir / ".repo.lock"), pytest.raises(store.StoreError) as failed:
+        await asyncio.wait_for(store.remove_under_registration_lock(repo, repo.destroy, "c1"), 20)
+    assert failed.value.reason == "repository_busy" and repo.exists() and _free(_lock_file(repo))
 
 
 async def test_taking_and_leaving_the_lock_leaves_no_descriptor_open(repo, tmp_path):
@@ -379,12 +403,12 @@ def test_a_usable_or_unset_wait_is_taken_without_a_warning(monkeypatch, caplog, 
 
 
 @pytest.mark.timeout(120)
-def test_the_store_imports_with_a_bad_wait_and_the_cleanup_keeps_its_own_short_one():
+def test_the_store_imports_with_a_bad_wait_and_the_cleanup_keeps_its_own():
     code = "from app.connectors.sources.local_repo import store as s; print(s.REGISTRATION_LOCK_WAIT_SECONDS, s.LOCK_WAIT_SECONDS, s.EVENT_LOCK_WAIT_SECONDS)"
     env = {**os.environ, "PIPESHUB_LOCAL_REPO_REGISTRATION_LOCK_WAIT_SECONDS": "30", "PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS": "ten",
            "PYTHONPATH": os.pathsep.join(sys.path)}
     done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=110, check=False)
     assert done.returncode == 0, done.stderr[-2000:]
-    assert done.stdout.splitlines()[-1].split() == ["30.0", "60", "5.0"]
+    assert done.stdout.splitlines()[-1].split() == ["30.0", "60", "60.0"]
     (warning,) = [line for line in (done.stdout + done.stderr).splitlines() if "is not a number of seconds of 0 or more" in line]
     assert "PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS" in warning and "ten" not in warning.split("local repo:")[1]

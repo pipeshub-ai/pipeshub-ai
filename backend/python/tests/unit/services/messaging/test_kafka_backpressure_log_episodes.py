@@ -200,6 +200,35 @@ class TestOneLinePairPerEpisode:
         assert _count(caplog_info, logging.INFO, CLEARED) == 2
 
 
+class TestTheLinesNameTheConsumerGroup:
+    """The consumers of one process share a logger, so only the group tells whose partitions are paused."""
+
+    async def test_saturated_pools_and_the_clear(
+        self, consumer: IndexingKafkaConsumer, clock: _Clock, caplog_info: pytest.LogCaptureFixture
+    ) -> None:
+        await _episode(consumer, clock, 0)
+        _settle(consumer, clock)
+
+        lines = [r.getMessage() for r in caplog_info.records if r.getMessage().startswith((ENGAGED, CLEARED))]
+        assert len(lines) == 2
+        assert all(line.endswith("; consumer group g") for line in lines)
+
+    @pytest.mark.parametrize("reason", ["fair-scheduling buffer full", "tasks waiting for indexing admission"])
+    def test_a_full_buffer_and_too_many_waiters(
+        self, consumer: IndexingKafkaConsumer, clock: _Clock, caplog_info: pytest.LogCaptureFixture, reason: str
+    ) -> None:
+        if reason.startswith("fair"):
+            consumer._IndexingKafkaConsumer__buffer_has_room = lambda: False
+        else:
+            tiers = consumer._dispatch_budget().tiers
+            full = concurrency.DispatchBudget(total_ceiling=1, total_waiters=1, tiers=tiers)
+            consumer._dispatch_budget = lambda: full
+        _turn(consumer)
+
+        line = next(r.getMessage() for r in caplog_info.records if r.getMessage().startswith("Backpressure engaged"))
+        assert reason in line and line.endswith("; consumer group g")
+
+
 class TestSettleTime:
     async def test_a_flip_long_after_the_last_one_is_still_the_same_episode(
         self, consumer: IndexingKafkaConsumer, clock: _Clock, caplog_info: pytest.LogCaptureFixture

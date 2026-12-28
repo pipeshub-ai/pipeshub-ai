@@ -71,8 +71,10 @@ async def the_group_goes_and_its_person_keeps_what_is_there(graph: Any, drop: Ca
                 holds = {u: w.replaced in await held_by(graph, u, w) for u in (user, other)}
                 assert holds == {user: listed == user, other: listed == other}
     finally:
-        with for_org(w.org, job=JOB):
-            await graph.delete_edges_from(group, G, P)
-            await graph.delete_nodes([group], G)
-            await graph.delete_nodes([w.shared, w.replaced], "files")
-        await gw.remove(graph, w)
+        try:
+            with for_org(w.org, job=JOB):
+                await graph.delete_edges_from(group, G, P)
+                await graph.delete_nodes([group], G)
+                await graph.delete_nodes([w.shared, w.replaced], "files")
+        finally:
+            await gw.remove(graph, w)

@@ -34,6 +34,7 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { copiedWithChat } from '../../../libs/repositories/conversation/chat-files';
 import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
@@ -137,7 +138,7 @@ export const ANSWER_UNNAMED = {
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
 const ANSWER_UNNAMED_TEXT =
-  "Only the person who asked can see this answer, because its sources aren't known.";
+  "Not everyone in this chat can see this answer, because its sources aren't known.";
 /** On the reader's own card in a turn that holds such an answer of someone else's: they are not who that text names. */
 const OWN_STEP_UNNAMED_TEXT =
   "This step is hidden because the sources of an answer in the same turn aren't known.";
@@ -4504,6 +4505,7 @@ export const sourcesGivenBy = async (
         | 'olderText'
         | 'tooMany'
         | 'asAgents'
+        | 'counted'
         | 'unopened'
         | 'memories'
         | 'memoriesNamed'
@@ -4516,6 +4518,7 @@ export const sourcesGivenBy = async (
         | 'olderText'
         | 'tooMany'
         | 'asAgents'
+        | 'counted'
         | 'memories'
         | 'memoriesNamed'
       > = {
@@ -4562,6 +4565,13 @@ export const sourcesGivenBy = async (
           .filter((id) => !unopened.has(id)),
       );
     }
+    // What its sources, its question or a file named: no record its run only counted (`SourcesRead.counted`).
+    const named = new Set([
+      ...part.recordIds,
+      ...part.read,
+      ...part.picked,
+      ...broughtByAny,
+    ]);
     if (mine)
       part.recordIds.push(
         ...readUnshown(m, brought, opts.agentChat === true),
@@ -4602,6 +4612,7 @@ export const sourcesGivenBy = async (
         (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
       );
       const whole = read.complete && ids.length === read.recordIds.length;
+      part.counted = (read.counted ?? []).filter((id) => !named.has(id));
       if (mine) {
         part.read.push(...ids);
         // It may have been read as the agent itself: not known to be the asker's.
@@ -5534,6 +5545,38 @@ const savedHit = (h: unknown): unknown => {
 const recordEntries = (s: ViewerSearch): Array<[string, string]> =>
   s.records instanceof Map ? [...s.records] : Object.entries(s.records ?? {});
 
+/** What a saved search found, by record. A list's hits are bare ids: there the records say it. */
+const foundRecords = (s: ViewerSearch): Array<string | undefined> => [
+  ...(s.citationIds ?? []).filter(isHit).map(hitRecord),
+  ...recordEntries(s).map(([k]) => keyToRecordId(k)),
+];
+
+/**
+ * Whether a token limited to some knowledge may read the whole of a saved search, its text included (the rule of
+ * `redactSearchesFor`: it found something, all within reach). True with no limit. Throws when the check could not
+ * answer.
+ */
+export const readsWholeSearch = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  search: ViewerSearch,
+): Promise<boolean> => {
+  if (knowledgeLimitOf(viewer.userId) === undefined) return true;
+  const found = foundRecords(plain(search));
+  if (found.length === 0) return false;
+  const readable = await readableRecordIds(
+    appConfig,
+    viewer,
+    found as string[],
+  );
+  if (readable.failed === true) {
+    throw new ServiceUnavailableError(
+      'Could not check what this token can read. Try again.',
+    );
+  }
+  return found.every((id) => readable.ids.has(id ?? ''));
+};
+
 /**
  * Saved searches, for the person looking at them. A hit on a record the viewer
  * cannot read becomes a placeholder and its `records` entry is dropped. On a
@@ -5556,19 +5599,12 @@ export const redactSearchesFor = async <S extends ViewerSearch>(
   const readable = await readableRecordIds(
     appConfig,
     viewer,
-    all.flatMap((s) => [
-      ...(s.citationIds ?? []).filter(isHit).map(hitRecord),
-      ...recordEntries(s).map(([k]) => keyToRecordId(k)),
-    ]) as string[],
+    all.flatMap(foundRecords) as string[],
   );
   const verdict = readable.failed === true ? ANSWER_UNCONFIRMED : ANSWER_LOST;
   const limited = knowledgeLimitOf(viewer.userId) !== undefined;
   const outsideLimit = (o: ViewerSearch): boolean => {
-    // A list's hits are bare ids: there the records say what was found.
-    const found = [
-      ...(o.citationIds ?? []).filter(isHit).map(hitRecord),
-      ...recordEntries(o).map(([k]) => keyToRecordId(k)),
-    ];
+    const found = foundRecords(o);
     return (
       found.length === 0 || !found.every((id) => readable.ids.has(id ?? ''))
     );

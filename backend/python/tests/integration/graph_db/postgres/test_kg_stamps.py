@@ -25,7 +25,7 @@ from app.services.graph_db.postgres.kg.writers import KgWriter
 from tests.support import plan_gate
 
 from .kg_fresh import fresh_with_stamps
-from .pg_support import new_org
+from .pg_support import new_org, statements
 from .test_kg_derivation import ctx, edge, prov
 from .test_kg_projection import add_edge, delete_edge, delete_node, update_node
 from .test_kg_projection_races import OPS, world2
@@ -516,6 +516,29 @@ async def test_a_restamp_page_counts_a_write_for_every_connector_it_rewrites(pg_
     with ctx(org):
         await pg_db.run(page, write=True)
     assert locks.written(org, "app1") > before                                # the parent of the page's child is app1's row
+
+
+@pytest.mark.parametrize("leads_out", ["a child in another connector", "a member that is a parent and of no connector"])
+async def test_a_restamp_page_reads_the_members_of_its_groups_only_once_something_leads_out_of_the_connector(pg_db, monkeypatch, leads_out: str) -> None:
+    """A group of a million members costs a page of the whole-connector restamp every one of them, only to find the ones of other connectors: no page reads them where no edge
+    crosses connectors, and every page does from the first one that may."""
+    p, org = prov(pg_db), new_org()
+    await world2(p, org)
+    await drain_org(pg_db, org)
+
+    async def reads() -> bool:
+        with statements(monkeypatch) as seen, ctx(org):
+            await pg_db.run(lambda tx: stamp_app(tx, org, "app2", None, 100, locked={"app1", "app2"}), write=True)
+        return seen["kg.graph_members"] + seen["kg.graph_kids"] > 0
+    assert not await reads()
+    if leads_out.startswith("a child"):
+        await add_edge(p, org, ("records", "f2"), ("records", "x1"), "nodeRelations", relationshipType="PARENT_CHILD")
+    else:
+        with ctx(org):
+            await p.batch_upsert_nodes([{"_key": "nobody's", "orgId": org, "recordName": "N"}], "records")
+        await add_edge(p, org, ("records", "nobody's"), ("records", "x1"), "nodeRelations", relationshipType="PARENT_CHILD")
+    await drain_org(pg_db, org)
+    assert await reads()
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables

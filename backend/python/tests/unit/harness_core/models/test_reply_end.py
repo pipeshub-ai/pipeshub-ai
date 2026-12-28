@@ -155,7 +155,7 @@ async def test_a_stream_that_closed_halfway_is_not_a_whole_reply(wire: Callable[
     with pytest.raises(TransportError) as raised:
         await _streamed(wire(whole=False), shown)
 
-    assert shown == list(_WORDS)
+    assert "".join(shown) == "".join(_WORDS)  # pieces that came together may be joined
     assert (raised.value.code, raised.value.partial_output, raised.value.retryable) == ("answer_cut_off", True, False)
 
 
