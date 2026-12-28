@@ -311,7 +311,7 @@ async def test_serialization_conflict_is_retried_and_both_commit(make) -> None:
     async def txn(tx, name: str) -> None:
         attempts[name] += 1
         if attempts[name] == 1:  # the server reports a conflict on the first attempt
-            await tx.execute("DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$")
+            await tx._run("execute", "DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$", internal=True)      # not a statement a unit takes
         await tx.execute("INSERT INTO kx.docs (org_id, id, title) VALUES ('aaaaaaaaaaaaaaaaaaaaaaaa', $1, 'ser')", f"ser-{name}")
 
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
