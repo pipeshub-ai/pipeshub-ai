@@ -559,6 +559,16 @@ async def test_a_text_is_read_when_a_skill_is_saved_and_only_once(monkeypatch: p
     assert read == [True], "in another thread"
 
 
+@pytest.mark.parametrize(("call", "whole"), [
+    ("schedule_find", False), ("schedule_update", False), ("schedule_delete", False), ("schedule_create", True),
+])
+async def test_the_request_of_a_schedule_is_not_known(call: str, whole: bool) -> None:
+    state = _state("rec-1", calls=(call,))
+    assert await _whole(state) is whole
+    label = (await RequestSkillProvenance(state)()).label
+    assert label is not None and [s["recordId"] for s in label["sources"]] == ["rec-1"]
+
+
 async def test_a_skill_shown_while_a_save_reads_the_others_counts_for_the_next_save(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two calls of one turn: the words that are saved were written before the other call answered."""
     graph, state = FakeGraphProvider(), _state()
