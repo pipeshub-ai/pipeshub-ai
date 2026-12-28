@@ -408,6 +408,15 @@ describe('the reader check: who may see an answer', () => {
           }
       })
 
+    it('a check of one version goes by what is stored of the answer, not by the row it is given', async () => {
+      const plain = answer('From the thread.', {}, {})
+      for (const threadText of ['own', 'after', undefined] as const) {
+        const w = world([{ ...plain, threadText }])
+        expect(await fullOK(reader(CAROL), plain, String(plain.labelVer), { deps: w.deps, session }), String(threadText)).to.equal(threadText === undefined)
+        expect(await fullOK(reader(DANA), plain, String(plain.labelVer), { deps: w.deps, session })).to.equal(true)
+      }
+    })
+
     it('an answer given from a thread that who asked shared is shown to whom they shared it with', async () => {
       const made = answer('From the thread.', { threadText: 'own' }, {})
       const shared = { ...made, consent: { by: DANA, at: T1, ver: made.labelVer, scope: 'everyone' } }

@@ -1683,6 +1683,7 @@ class Judge {
                 provenance: stored.provenance,
                 labelHistory: stored.labelHistory,
                 sourcesRead: stored.sourcesRead,
+                threadText: stored.threadText,
                 consent: stored.consent,
                 consentTo: stored.consentTo,
                 ...(stored.requestedBy !== undefined && {
@@ -1703,7 +1704,12 @@ class Judge {
                     sessionId: stored.sessionId,
                   }),
               }
-            : { ...given, provenance: undefined, labelHistory: undefined },
+            : {
+                ...given,
+                provenance: undefined,
+                labelHistory: undefined,
+                threadText: 'unread',
+              },
         );
       }
     }
