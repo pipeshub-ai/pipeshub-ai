@@ -210,7 +210,7 @@ def test_every_graph_db_case_is_selected_by_a_ci_job(cases: dict[str, Any]) -> N
     missing = [n for n in result["unselected"] if not any(_covers(e, n) for e in NOT_SELECTED)]
     assert not missing, (
         f"{len(missing)} cases run in no CI job. Add the file to a job (PostgreSQL cases: the list in pg-runtime.yml, "
-        "step 'PostgreSQL deletion log, claim write and record query suites'), or to NOT_SELECTED with the reason:\n"
+        "step 'PostgreSQL deletion log, claim write, attrRev write cost, record index and projection feed suites'), or to NOT_SELECTED with the reason:\n"
         + "\n".join(missing[:60])
     )
     stale = [e for e in NOT_SELECTED if not any(_covers(e, n) for n in result["unselected"])]
