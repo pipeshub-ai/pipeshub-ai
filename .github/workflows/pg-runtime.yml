@@ -105,6 +105,11 @@ on:
       - 'backend/python/app/modules/indexing/connector_off_events.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
+      # What the custom source suites on PostgreSQL import from the unit tests.
+      - 'backend/python/tests/unit/connectors/sources/custom_source/test_attributes.py'
+      - 'backend/python/tests/unit/connectors/sources/custom_source/upload_fakes.py'
+      - 'backend/python/tests/unit/services/messaging/test_record_handler.py'
+      - 'backend/python/tests/unit/services/vector_db/test_collection_registry.py'
       - 'backend/python/app/models/entities.py'
       - 'backend/python/app/exceptions/graph_db_exceptions.py'
       - 'backend/python/app/utils/time_conversion.py'
@@ -514,7 +519,7 @@ jobs:
 
       # The custom source suites' PostgreSQL cases; their Neo4j and ArangoDB cases run in backend-matrix's graph jobs.
       - name: PostgreSQL custom source suites
-        if: ${{ matrix.shard == 4 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
         working-directory: backend/python
         env:
           PCC_GATE: '1'          # a missing database fails the case instead of skipping it
