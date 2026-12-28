@@ -2350,7 +2350,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                 metadata, "", manager, drive_id, is_shared_drive=True, drive_data_source=source,
                 bypass_folder_filter=True, raise_on_failure=True,
             )
-            if update is not None:
+            if update is not None and update.is_new:  # it comes back from our trash
+                await self._store_new_records([(update.record, update.new_permissions)])
+            elif update is not None:
                 await self._handle_record_updates(update)
         except HttpError as e:
             if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
