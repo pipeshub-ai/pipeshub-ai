@@ -812,10 +812,14 @@ class LocalStorageAdapter implements StorageServiceInterface {
       if ((error as { code?: string }).code === 'ENOENT') return null;
       throw readFailure('Failed to read an uploaded file', error);
     }
-    const stats = await handle.stat();
-    if (stats.isFile()) return { handle, size: stats.size };
-    await handle.close();
-    return null;
+    let handedOver = false;
+    try {
+      const stats = await handle.stat();
+      handedOver = stats.isFile();
+      return handedOver ? { handle, size: stats.size } : null;
+    } finally {
+      if (!handedOver) await handle.close();
+    }
   }
 
   async statUpload(storageKey: string): Promise<number | null> {

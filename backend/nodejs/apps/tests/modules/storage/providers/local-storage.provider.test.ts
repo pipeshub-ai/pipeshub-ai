@@ -49,6 +49,20 @@ describe('LocalStorageAdapter', () => {
     })
   })
 
+  describe('statUpload', () => {
+    it('closes the file when its size cannot be read', async () => {
+      const close = sinon.stub().resolves()
+      sinon.stub(fs, 'open').resolves({ stat: sinon.stub().rejects(new Error('stat failed')), close } as any)
+      const adapter = createAdapter()
+      sinon.stub(adapter as any, 'uploadPath').resolves('/mount/org/a/upload')
+
+      const outcome = await adapter.statUpload('org/a/upload').catch((error: Error) => error.message)
+
+      expect(outcome).to.equal('stat failed')
+      expect(close.calledOnce).to.equal(true)
+    })
+  })
+
   // -------------------------------------------------------------------------
   // constructor
   // -------------------------------------------------------------------------
