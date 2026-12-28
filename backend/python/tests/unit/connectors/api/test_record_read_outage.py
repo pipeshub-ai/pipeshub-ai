@@ -211,12 +211,12 @@ class TestTheOpenDetailsCall:
 
     async def test_a_failed_connector_read_is_503(self) -> None:
         with pytest.raises(HTTPException) as exc:
-            await router_mod._refuse_connector_state_for_open(_neo4j(failing={"app"}), self._DOC)
+            await router_mod._refuse_connector_state_for_open(_neo4j(failing={"app"}), self._DOC, "org-1")
         _assert_outage(exc.value)
 
     async def test_a_deleted_connector_stays_404(self) -> None:
         with pytest.raises(HTTPException) as exc:
-            await router_mod._refuse_connector_state_for_open(_neo4j(failing=set(), app_exists=False), self._DOC)
+            await router_mod._refuse_connector_state_for_open(_neo4j(failing=set(), app_exists=False), self._DOC, "org-1")
         assert exc.value.status_code == 404
 
 
