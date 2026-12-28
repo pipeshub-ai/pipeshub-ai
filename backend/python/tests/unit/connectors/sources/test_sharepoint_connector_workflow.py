@@ -116,12 +116,13 @@ def _without_checkpoints(results) -> list:
 
 
 def _readable_scope(web_url="https://contoso.sharepoint.com/sites/test") -> ListPermissionScope:
-    """A list whose permissions were read and that has no uniquely permissioned items."""
+    """A list whose permissions were read: it shows the pages of these tests, and none has permissions of its own."""
     return ListPermissionScope(
         web_url=web_url,
         list_url=f"{web_url}/_api/web/lists(guid'list-1')",
         has_unique_role_assignments=False,
         unique_items={},
+        inheriting_items={"p1", "page-1", "page-2", "page-3", "page-idx", "page-inc", "sp-1"},
     )
 
 
@@ -678,6 +679,7 @@ class TestDriveProcessing:
         existing.quick_xor_hash = "old-hash"
         existing.version = 1
         existing.record_status = ProgressStatus.NOT_STARTED.value
+        existing.is_placeholder = False
         tx.get_record_by_external_id = AsyncMock(return_value=existing)
         dep.get_record_by_external_id = AsyncMock(return_value=existing)
         dep.get_file_record_by_id = AsyncMock(return_value=existing)
@@ -939,7 +941,8 @@ class TestHandleRecordUpdates:
             new_permissions=[MagicMock()],
         )
         await connector._handle_record_updates(update)
-        dep.on_record_metadata_update.assert_called_once()
+        # One write of the record: a metadata update of its own would hide an edit whose index request then fails.
+        dep.on_record_metadata_update.assert_not_called()
         dep.on_record_content_update.assert_called_once()
         dep.on_updated_record_permissions.assert_called_once()
 
@@ -1195,7 +1198,8 @@ class TestSharePointPermissions:
         )
 
         def assignment(member, role_name) -> dict:
-            return {"Member": member, "RoleDefinitionBindings": {"results": [{"Name": role_name}]}}
+            level = {"Name": role_name, "BasePermissions": {"High": "176", "Low": "138612833"}}
+            return {"Member": member, "RoleDefinitionBindings": {"results": [level]}}
 
         rest_urls = []
 

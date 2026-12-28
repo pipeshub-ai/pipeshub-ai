@@ -174,6 +174,7 @@ def _make_existing_record(
     rec.record_status = record_status
     rec.external_record_group_id = external_record_group_id
     rec.quick_xor_hash = quick_xor_hash
+    rec.is_placeholder = False
     return rec
 
 
@@ -2714,11 +2715,13 @@ class TestRunSync:
 
         with patch(f"{MODULE}.load_connector_filters", new_callable=AsyncMock) as mock_filters:
             mock_filters.return_value = (FilterCollection(), FilterCollection())
-            with pytest.raises(SharePointSyncIncomplete, match="neither its name nor its web address"):
-                await c.run_sync()
+            await c.run_sync()
+        coverage = c.full_sync_coverage()
+        assert (coverage.complete, coverage.read_failed) == (True, True), "nothing else waits for it, and the run is no success"
         c.data_entities_processor.on_new_record_groups.assert_not_called()
         c.notify.assert_awaited_once()
-        assert site.id in c.notify.await_args.kwargs["message"]
+        message = c.notify.await_args.kwargs["message"]
+        assert site.id in message and "neither its name nor its web address" in message
 
     @pytest.mark.asyncio
     async def test_critical_error_raises(self):

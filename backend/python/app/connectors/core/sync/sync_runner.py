@@ -1940,7 +1940,8 @@ async def run_sync_task(
                     "Full sync could not reset the connector's sync points; nothing it did not see is unlinked, and a full sync is owed"
                 )
             # Also when no full sync is owed for it: on a retry that skipped the same part again, or when every bucket was refused.
-            source_read_in_part = not _full_sync_coverage(connector, seen).complete
+            coverage = _full_sync_coverage(connector, seen)
+            source_read_in_part = not coverage.complete or coverage.read_failed is True
         elif seen is None:
             # A quick sync too: one that could not read part of the source must not be shown as up to date.
             coverage = _full_sync_coverage(connector)

@@ -23,7 +23,6 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     COMPOSITE_SITE_ID_COMMA_COUNT,
     COMPOSITE_SITE_ID_PARTS_COUNT,
     NOT_REINDEXED,
-    PERMISSION_MODEL_SYNC_POINT_KEY,
     PERMISSION_MODEL_VERSION,
     CountryToRegionMapper,
     MicrosoftRegion,
@@ -614,29 +613,6 @@ class TestSharePointMisc:
             await c.run_incremental_sync()
         c._sync_users.assert_awaited_once()
         c.notify.assert_not_called()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("gated", [False, True])
-    async def test_only_a_licensed_pass_marks_every_item_read_under_the_permission_model(self, gated: bool) -> None:
-        c = _make_connector_cov()
-        _stub_run_sync_parts(c)
-        c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": 0})
-        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
-        c._reinitialize_credential_if_needed = AsyncMock()
-        c._get_all_sites = AsyncMock(return_value=[])
-        with patch(
-            "app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
-            new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
-        ):
-            await c.run_incremental_sync()
-        versions = [
-            call.kwargs["sync_point_data"]["version"]
-            for call in c.drive_delta_sync_point.update_sync_point.await_args_list
-            if call.args and call.args[0] == PERMISSION_MODEL_SYNC_POINT_KEY
-        ]
-        # A gated pass reads no item's access: it keeps its delta links and leaves every item to the next licensed run.
-        assert c._rewrite_all_items is not gated
-        assert versions == ([] if gated else [PERMISSION_MODEL_VERSION])
 
     @pytest.mark.asyncio
     async def test_handle_webhook(self):
@@ -1750,14 +1726,15 @@ class TestRunIncrementalSync:
         connector._get_all_sites = AsyncMock(return_value=[mock_site])
         connector._sync_site_content = AsyncMock(side_effect=Exception("site sync fail"))
 
-        # A site that could not be synced makes the run fail, after it notified the user.
+        # Our own code failed on the site, which makes the run fail, after it notified the user. What is stored of it is kept.
         with patch(
             "app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
             new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
         ), pytest.raises(SharePointSyncIncomplete, match="site sync fail"):
             await connector.run_incremental_sync()
         connector.notify.assert_awaited_once()
-        assert connector.full_sync_coverage().complete is False
+        coverage = connector.full_sync_coverage()
+        assert (coverage.complete, coverage.read_failed) == (True, True)
 
     @pytest.mark.asyncio
     async def test_incremental_sync_outer_error(self):

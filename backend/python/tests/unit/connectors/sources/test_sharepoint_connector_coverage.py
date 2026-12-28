@@ -76,7 +76,8 @@ def _rest_pages(*bodies) -> Callable[..., AsyncIterator[dict]]:
 
 
 def _role_assignment(member, role_name="Read") -> dict:
-    return {"Member": member, "RoleDefinitionBindings": {"results": [{"Name": role_name, "RoleTypeKind": 2}]}}
+    level = {"Name": role_name, "RoleTypeKind": 2, "BasePermissions": {"High": "176", "Low": "138612833"}}
+    return {"Member": member, "RoleDefinitionBindings": {"results": [level]}}
 
 
 class TestSharePointSiteUrlConstruction:
@@ -1753,6 +1754,7 @@ class TestSharePointProcessSitePages:
             list_url="https://contoso.sharepoint.com/sites/a/_api/web/lists/getbytitle('Site%20Pages')",
             has_unique_role_assignments=False,
             unique_items={},
+            inheriting_items={"page-1", "page-2"},
         ))
         collected = []
         async for item in c._process_site_pages("site-1", "Site A"):

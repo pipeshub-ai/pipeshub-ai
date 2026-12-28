@@ -482,6 +482,7 @@ async def _dropbox_suspended(c: MagicMock) -> None:
 
 
 async def _sharepoint(c: MagicMock) -> None:
+    c._lifts_limit, c._removal_unfinished = False, set()
     await SharePointConnector._keep_stored_record_group(c, "drive")
 
 

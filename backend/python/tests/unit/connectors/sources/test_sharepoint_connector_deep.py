@@ -26,7 +26,6 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
-    PERMISSION_MODEL_SYNC_POINT_KEY,
     PERMISSION_MODEL_VERSION,
     CountryToRegionMapper,
     SharePointConnector,
@@ -775,10 +774,10 @@ class TestRunIncrementalSync:
         assert c._sync_site_content.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_a_rewrite_that_withheld_grants_stays_pending_when_deleted_users_are_read_meanwhile(self) -> None:
+    async def test_a_run_that_withheld_grants_leaves_no_mark_when_deleted_users_are_read_meanwhile(self) -> None:
+        """Nor for a site it reads after that: an earlier one was written without them."""
         c, *_ = _make_connector()
         _stub_run_sync_parts(c)
-        c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": 0})
         c._reinitialize_credential_if_needed = AsyncMock()
         c.source_accounts.config_service.get_config = AsyncMock(return_value={"seeded": True, "deletedChecked": False})
         c._get_all_sites = AsyncMock(return_value=[_make_sync_site("site-1", "Site 1", "site1")])
@@ -792,17 +791,16 @@ class TestRunIncrementalSync:
             new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
         ):
             await c.run_incremental_sync()
-        versions = [call.kwargs["sync_point_data"] for call in c.drive_delta_sync_point.update_sync_point.await_args_list
-                    if call.args == (PERMISSION_MODEL_SYNC_POINT_KEY,)]
-        assert versions == [{"version": 0}]
+        assert c.source_accounts.deleted_pending is False
+        assert c._read_with("site-1", ["model:3"]) == (None, False)
+        assert "list of deleted accounts" in c._health.summary()
 
     @pytest.mark.asyncio
-    async def test_a_rewrite_reads_the_saved_marker_before_it_decides_nothing_was_withheld(self) -> None:
+    async def test_a_run_reads_the_saved_marker_before_it_decides_nothing_was_withheld(self) -> None:
         """A user listing that admits and withdraws nobody never reads the saved state; the deleted accounts may still be unread
-        there, and the items then withhold grants. The rewrite must not be recorded as done."""
+        there, and the items then withhold grants. No library must be marked as read."""
         c, *_ = _make_connector()
         _stub_run_sync_parts(c)
-        c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": 0})
         c._reinitialize_credential_if_needed = AsyncMock()
         c.source_accounts.config_service.get_config = AsyncMock(return_value={"seeded": True, "deletedChecked": False})
         c._get_all_sites = AsyncMock(return_value=[_make_sync_site("site-1", "Site 1", "site1")])
@@ -812,9 +810,8 @@ class TestRunIncrementalSync:
             new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
         ):
             await c.run_incremental_sync()
-        versions = [call.kwargs["sync_point_data"] for call in c.drive_delta_sync_point.update_sync_point.await_args_list
-                    if call.args == (PERMISSION_MODEL_SYNC_POINT_KEY,)]
-        assert versions == [{"version": 0}]
+        assert c._read_with("site-1", ["model:3"]) == (None, False)
+        assert "list of deleted accounts" in c._health.summary()
 
     @pytest.mark.asyncio
     async def test_critical_error_raises(self):

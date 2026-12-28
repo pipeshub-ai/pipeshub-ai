@@ -114,6 +114,13 @@ class MicrosoftCloudStub:
     def calls(self, method: str, path: str) -> list[httpx.Request]:
         return [r for r in self.requests if r.method == method.upper() and self.path_of(r) == path]
 
+    def shown(self, path: str) -> dict[str, Any]:
+        """What this address shows now, looked up without a request; {} when it refuses, or answers by what it is asked."""
+        response = next((r for method, p, r in self._routes if (method, p) == ("GET", path)), None)
+        while isinstance(response, list):
+            response = response[0]
+        return response if isinstance(response, dict) else {}
+
     def token_requests(self) -> list[dict[str, str]]:
         """The form fields of every sign-in request, parsed rather than searched as text."""
         return [
@@ -298,6 +305,8 @@ class FakeRecordsDb:
 
     def __init__(self, org_id: str = "org-1") -> None:
         self.org_id = org_id
+        # The licence gate's limit on the connector, as stored on its app.
+        self.access_limit: str | None = None
         self.records: dict[str, Any] = {}
         self.unreadable_file_records: set[str] = set()
         self.record_permissions: dict[str, list[Any]] = {}
@@ -468,9 +477,12 @@ class FakeRecordsDb:
 
     async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
         """Whether the stored node has an inherit edge, read from the edge store as the processor
-        does; without one, from the flag the node was saved with."""
+        does; without one, from the flag the node was saved with. A stand-in always has one: the store
+        hangs it in the record group of what was written under it."""
         if not stored_id:
             return False
+        if any(record.id == stored_id and record.is_placeholder for record in self.records.values()):
+            return True
         if self.edge_store is not None:
             return bool(await self.edge_store.get_edges_from_node(f"{collection}/{stored_id}", "inheritPermissions"))
         stored = (
@@ -615,6 +627,9 @@ class FakeRecordsDb:
     def full_sync_running(self, connector_id: str) -> bool:
         return False
 
+    async def get_access_limit(self, connector_id: str) -> str | None:
+        return self.access_limit
+
     def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
         self.kept_records.extend(record_ids)
 
@@ -640,6 +655,13 @@ class FakeRecordsDb:
         for group, members in groups:
             self.user_group_writes.append((group, list(members)))
             self.user_groups[group.source_user_group_id] = [m.email for m in members]
+
+    async def get_user_group_by_external_id(
+        self, connector_id: str, external_id: str, *, raise_on_error: bool = False,
+    ) -> object | None:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(source_user_group_id=external_id) if external_id in self.user_groups else None
 
     async def on_user_group_deleted(self, external_group_id: str, connector_id: str) -> bool:
         # Like the real processor: a delete that fails raises.

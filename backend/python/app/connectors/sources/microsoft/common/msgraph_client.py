@@ -407,7 +407,8 @@ class MSGraphClient:
 
                 if hasattr(result, 'odata_next_link') and result.odata_next_link:
                     async with self.rate_limiter:
-                        result = await self.client.users.with_url(result.odata_next_link).get()
+                        # Paging carries no request headers on, so every page is asked for with them.
+                        result = await self.client.users.with_url(result.odata_next_link).get(request_configuration)
                     complete = complete and bool(result)    # a next page with no data
                 else:
                     break

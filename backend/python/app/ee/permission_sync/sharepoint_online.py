@@ -11,10 +11,13 @@ licence key a company-wide connector reads none of this (the processor's licence
 """
 
 import asyncio
+import contextlib
 import re
+import urllib.parse
 import uuid
+from collections.abc import Callable
 from http import HTTPStatus
-from typing import Optional
+from typing import Any, Optional
 
 from kiota_abstractions.base_request_configuration import RequestConfiguration
 from msgraph.generated.drives.item.drive_item_request_builder import (
@@ -45,6 +48,7 @@ from app.connectors.sources.microsoft.common.outlook_constants import (
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
     GUID_PATTERN,
     SHAREPOINT_ITEMS_PAGE_SIZE,
+    Gone,
     ListPermissionScope,
     drive_item_unique_id,
 )
@@ -68,16 +72,15 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
-from app.utils.error_class import error_text
+from app.utils.error_class import classify_error, error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 SP_PRINCIPAL_USER = 1
 SP_PRINCIPAL_SECURITY_GROUP = 4
 SP_PRINCIPAL_SHAREPOINT_GROUP = 8
-# RoleTypeKind 1 is Limited Access: SharePoint grants it so a principal can reach a
-# uniquely shared child, and it opens nothing at the level it is assigned on.
-SP_LIMITED_ACCESS_ROLE_KIND = 1
-SP_LIMITED_ACCESS_ROLE_NAMES = frozenset({"Limited Access", "Web-Only Limited Access"})
+# View Items in a permission level's BasePermissions.Low. Limited Access, which SharePoint grants so a principal can
+# reach a uniquely shared child, lacks it: it opens nothing at the level it is assigned on.
+SP_VIEW_ITEMS = 1
 
 TENANT_CLAIM_PATTERN = re.compile(r'\|tenant\|([0-9a-fA-F-]{36})')
 DIRECTORY_ROLE_ODATA_TYPE = "#microsoft.graph.directoryRole"
@@ -93,8 +96,7 @@ def is_org_wide_claim(login_name: str) -> bool:
 def role_bindings_to_permission_type(bindings: list[dict]) -> PermissionType | None:
     """The role a SharePoint role assignment grants, or None when it grants only Limited Access."""
     granting = [
-        b for b in bindings
-        if b.get('RoleTypeKind') != SP_LIMITED_ACCESS_ROLE_KIND and b.get('Name') not in SP_LIMITED_ACCESS_ROLE_NAMES
+        b for b in bindings if _shows_items(b)
     ]
     if not granting:
         return None
@@ -104,6 +106,15 @@ def role_bindings_to_permission_type(bindings: list[dict]) -> PermissionType | N
     if any(name in ('Edit', 'Contribute') for name in names):
         return PermissionType.WRITE
     return PermissionType.READ
+
+
+def _shows_items(binding: dict) -> bool:
+    """Whether a permission level shows files and pages, told by what it allows: its name is in the site's language, and
+    an admin can add levels. Raises when the level does not say, so the caller keeps what is stored."""
+    try:
+        return bool(int(binding['BasePermissions']['Low']) & SP_VIEW_ITEMS)
+    except (KeyError, TypeError, ValueError) as e:
+        raise GrantsUnknown("a SharePoint permission level came without what it allows") from e
 
 
 def unique_file_grants(role_grants: list[Permission], graph_permissions: list[Permission]) -> list[Permission]:
@@ -431,6 +442,31 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         )
         return permissions
 
+    async def _store_new_group(self, group_id: str, site_id: str | None = None, title: str | None = None) -> None:
+        """Store a group made since this run read the groups, as SharePoint makes one for each sharing link; with ``site_id``
+        a SharePoint group, else an Entra one. Otherwise the store drops the grant that names it, and delta does not name
+        the file again. One whose people cannot be read is stored with nobody in it, and the next run, which reads it
+        with the others, fills it."""
+        group, people = AppUserGroup(
+            source_user_group_id=f"{site_id}-{group_id}" if site_id else group_id,
+            app_name=self.connector_name, connector_id=self.connector_id, name=title or group_id,
+        ), []
+        try:
+            if site_id:
+                users_url = f"{self.site_cache[site_id].site_url.rstrip('/')}/_api/web/sitegroups/GetById({group_id})/users"
+                principals = [p async for body in self._sharepoint_rest_pages(users_url, follow_next=True) for p in body.get('results', [])]
+                people = await self._site_group_member_users(site_id, group_id, principals)
+            else:
+                async with self.rate_limiter:
+                    found = await self.client.groups.by_group_id(group_id).get()
+                group, people = await self._group_with_members(found)
+        except Exception as e:
+            if classify_error(e) != "not_found":
+                self._health.skipped(f"members of new group {group.name}", sanitize_azure_error(e), cause=e, part="")
+            elif not site_id:
+                return  # no such Entra group: SharePoint keeps the claims of deleted ones, which grant nobody
+        await self.data_entities_processor.on_new_user_groups([(group, people)])
+
     async def _m365_owner_permissions(self, group_id: str, role: PermissionType) -> list[Permission]:
         await self.source_accounts.ensure_loaded()
         if group_id not in self._m365_group_owners:
@@ -471,6 +507,12 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             return await self._tenant_claim_permissions(login_name, role)
 
         if principal_type == SP_PRINCIPAL_SHAREPOINT_GROUP:
+            listed, group_id = self._listed_site_groups.get(site_id), str(principal.get('Id'))
+            if listed is not None and group_id not in listed:
+                # Remembered with the listed ones: a run that no longer finds it empties it.
+                await ContainerTracker(self.drive_delta_sync_point, f"sharepoint-known-site-groups/{site_id}").remember({*listed, group_id})
+                await self._store_new_group(group_id, site_id, principal.get('Title'))
+                listed[group_id] = False
             return self._site_group_permissions(site_id, principal.get('Id'), role)
 
         if principal_type == SP_PRINCIPAL_USER:
@@ -544,26 +586,46 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         self._directory_role_members[role_id] = users
         return users
 
-    async def _read_list_permission_scope(self, web_url: str, list_url: str) -> ListPermissionScope | None:
-        """A list's unique-permission flag and its uniquely permissioned items, or None when they can't be read."""
+    async def _read_list_permission_scope(self, web_url: str, list_url: str, *, pages: bool = False, items: bool = True) -> ListPermissionScope | None:
+        """A list's unique-permission flag and its uniquely permissioned ``items``, or None when they can't be read. In a
+        page library (``pages``) an item below a uniquely permissioned folder counts as one, with the folder's Id."""
         try:
-            list_body: dict = {}
-            async for body in self._sharepoint_rest_pages(f"{list_url}?$select=Id,HasUniqueRoleAssignments"):
-                list_body = body
+            unique = self._unique_lists.get(list_url)
+            if unique is None:
+                async for body in self._sharepoint_rest_pages(f"{list_url}?$select=Id,HasUniqueRoleAssignments"):
+                    unique = self._unique_lists[list_url] = body.get('HasUniqueRoleAssignments') is True
+            if not items:
+                return ListPermissionScope(web_url, list_url, unique, None)
 
             unique_items: dict[str, int] = {}
-            items_url = f"{list_url}/items?$select=Id,UniqueId,HasUniqueRoleAssignments&$top={SHAREPOINT_ITEMS_PAGE_SIZE}"
+            inheriting: set[str] = set()
+            places: dict[str, str] = {}
+            fields = "Id,UniqueId,HasUniqueRoleAssignments" + (",FileRef" if pages else "")
+            items_url = f"{list_url}/items?$select={fields}&$top={SHAREPOINT_ITEMS_PAGE_SIZE}"
             async for body in self._sharepoint_rest_pages(items_url, follow_next=True):
                 for item in body.get('results', []):
                     unique_id = item.get('UniqueId')
                     if item.get('HasUniqueRoleAssignments') is True and isinstance(unique_id, str):
                         unique_items[unique_id.lower()] = item.get('Id')
+                    elif item.get('HasUniqueRoleAssignments') is False and isinstance(unique_id, str):
+                        inheriting.add(unique_id.lower())
+                    if pages:
+                        places[item['UniqueId'].lower()] = item['FileRef'].lower()
+
+            holders = {places[unique_id]: item_id for unique_id, item_id in unique_items.items()} if pages else {}
+            for unique_id, address in places.items():
+                place = address
+                while place and place not in holders:
+                    place = place.rpartition('/')[0]
+                if place:
+                    unique_items[unique_id] = holders[place]
 
             return ListPermissionScope(
                 web_url=web_url,
                 list_url=list_url,
-                has_unique_role_assignments=list_body.get('HasUniqueRoleAssignments') is True,
+                has_unique_role_assignments=unique,
                 unique_items=unique_items,
+                inheriting_items=inheriting - unique_items.keys() if pages else inheriting,
             )
         except Exception as e:
             self.logger.warning(
@@ -587,7 +649,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             return None
 
     async def _get_library_scope(self, drive_id: str, drive: object = None) -> ListPermissionScope | None:
-        """The unique permissions of a document library, read once per sync run."""
+        """The unique permissions of a document library, read once per sync run; its items when one is asked for."""
         if drive_id in self._library_scopes:
             return self._library_scopes[drive_id]
 
@@ -600,14 +662,14 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         scope = None
         if isinstance(list_id, str) and list_id and isinstance(web_url, str) and web_url:
             web_url = web_url.rstrip('/')
-            scope = await self._read_list_permission_scope(web_url, f"{web_url}/_api/web/lists(guid'{list_id}')")
+            scope = await self._read_list_permission_scope(web_url, f"{web_url}/_api/web/lists(guid'{list_id}')", items=False)
         else:
             self.logger.warning(
                 f"No SharePoint list id for drive {drive_id}; new items are saved without inheritance "
                 f"and stored items keep their access for this run"
             )
-        self._library_scopes[drive_id] = scope
-        return scope
+        # What was stored meanwhile, its items with it, stays.
+        return self._library_scopes.setdefault(drive_id, scope)
 
     async def _get_site_pages_scope(self, site_id: str, web_url: str | None = None) -> ListPermissionScope | None:
         """The unique permissions of a site's Site Pages library, read once per sync run."""
@@ -623,7 +685,10 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         scope = None
         if isinstance(web_url, str) and web_url:
             web_url = web_url.rstrip('/')
-            scope = await self._read_list_permission_scope(web_url, f"{web_url}/_api/web/lists/getbytitle('Site%20Pages')")
+            # By its address: its title is in the site's language. OData wants an apostrophe in the address doubled.
+            path = urllib.parse.unquote(urllib.parse.urlsplit(web_url).path).replace("'", "''")
+            address = urllib.parse.quote(f"{path}/SitePages", safe="/'")
+            scope = await self._read_list_permission_scope(web_url, f"{web_url}/_api/web/GetList('{address}')", pages=True)
         else:
             self.logger.warning(
                 f"No web URL for site {site_id}; new pages are saved without inheritance "
@@ -679,19 +744,48 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             f"{scope.list_url}/roleassignments?$expand=Member,RoleDefinitionBindings", site_id
         )
 
+    async def _scope_tells(self, scope: ListPermissionScope, unique_id: str | None, read: Callable[[], Any]) -> bool:
+        """Whether ``scope`` tells of this item. One that the list did not show does not inherit for that: it is gone since it was
+        named, which Graph's ``read`` tells, or was made since the list was read. So it is asked for on its own, as in OneDrive."""
+        if unique_id is None or unique_id in scope.unique_items or unique_id in scope.inheriting_items:
+            return True
+        gone, there = await self._graph_probe(read)
+        if gone:
+            raise Gone(unique_id)
+        try:
+            own = item_id = None
+            async for body in self._sharepoint_rest_pages(
+                f"{scope.list_url}/GetItemByUniqueId(guid'{unique_id}')?$select=Id,HasUniqueRoleAssignments"
+            ):
+                own, item_id = body.get('HasUniqueRoleAssignments'), body.get('Id')
+            if own is True:
+                scope.unique_items[unique_id] = item_id
+            return isinstance(own, bool)  # an answer without the flag tells nothing
+        except Exception as e:
+            if classify_error(e) in ("bad_request", "not_found"):
+                return there is not None  # SharePoint never lists it: taken as inheriting
+            self._note_unreadable(e)
+            return False
+
     async def _drive_item_has_unique_permissions(self, item: DriveItem, drive_id: str) -> bool | None:
-        """None when the library's unique permissions can't be read."""
+        """None when it can't be told."""
         scope = await self._get_library_scope(drive_id)
+        if scope is not None and scope.unique_items is None:
+            unread, scope = scope, await self._read_list_permission_scope(scope.web_url, scope.list_url)
+            if self._library_scopes.get(drive_id) is unread:  # else a newer read is asked for (_process_drive_delta), or stored
+                self._library_scopes[drive_id] = scope
         if scope is None:
             return None
         unique_id = drive_item_unique_id(item)
+        if not await self._scope_tells(scope, unique_id, lambda: self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item.id).get()):
+            return None
         return unique_id is not None and unique_id in scope.unique_items
 
     async def _unique_drive_item_role_grants(self, item: DriveItem, drive_id: str, site_id: str) -> list[Permission] | None:
         """Role assignments of a drive item that broke inheritance, or None when they can't be read."""
         scope = await self._get_library_scope(drive_id)
         unique_id = drive_item_unique_id(item)
-        list_item_id = scope.unique_items.get(unique_id) if scope is not None and unique_id else None
+        list_item_id = scope.unique_items.get(unique_id) if scope is not None and scope.unique_items and unique_id else None
         if scope is None or list_item_id is None:
             return None
         return await self._get_role_assignment_grants(
@@ -702,20 +796,25 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
     async def _get_page_access(
         self, site_id: str, page_id: str, pages_scope: ListPermissionScope | None
     ) -> tuple[bool, list[Permission]] | None:
-        """``(inherit_permissions, grants)`` for a page; None when its permissions can't be told."""
+        """``(inherit_permissions, grants)`` for a page; None when its permissions can't be told. It has its own, else
+        those of the nearest folder with its own, else the page library's, else the site's, which it inherits."""
         if await self._copies_no_source_access():
             return True, []
         if pages_scope is None or not isinstance(page_id, str):
             return None
-        item_id = pages_scope.unique_items.get(page_id.lower())
-        if item_id is None:
-            return True, []
-        grants = await self._get_role_assignment_grants(
-            f"{pages_scope.list_url}/items({item_id})/roleassignments?$expand=Member,RoleDefinitionBindings", site_id
-        )
-        if grants is None:
+        pages = self.client.sites.by_site_id(self._construct_site_url(site_id)).pages
+        if not await self._scope_tells(pages_scope, page_id.lower(), lambda: pages.by_base_site_page_id(page_id).get()):
             return None
-        return False, grants
+        item_id = pages_scope.unique_items.get(page_id.lower())
+        if item_id is None and not pages_scope.has_unique_role_assignments:
+            return True, []
+        holder = pages_scope.list_url if item_id is None else f"{pages_scope.list_url}/items({item_id})"
+        if holder not in self._page_library_grants:
+            self._page_library_grants[holder] = await self._get_role_assignment_grants(
+                f"{holder}/roleassignments?$expand=Member,RoleDefinitionBindings", site_id
+            )
+        grants = self._page_library_grants[holder]
+        return None if grants is None else (False, grants)
 
     async def _drive_item_access(self, item: DriveItem, drive_id: str, site_id: str) -> tuple[bool, list[Permission]] | None:
         """``(inherit_permissions, grants)`` for a drive item, or None when they can't be read."""
@@ -730,7 +829,14 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         graph_permissions = await self._get_item_permissions(site_id, drive_id, item.id)
         if role_grants is None or graph_permissions is None:
             return None
-        return False, unique_file_grants(role_grants, graph_permissions)
+        grants = unique_file_grants(role_grants, graph_permissions)
+        for group_id in {g.external_id or '' for g in grants if g.entity_type == EntityType.GROUP}:
+            # Not in a reindex, which lists no groups: it does not know the blocked accounts.
+            if self._listed_site_groups and group_id not in self._entra_groups_stored and GUID_PATTERN.fullmatch(group_id):
+                if not await self.data_entities_processor.get_user_group_by_external_id(self.connector_id, group_id, raise_on_error=True):
+                    await self._store_new_group(group_id)
+                self._entra_groups_stored.add(group_id)
+        return False, grants
 
     # User and group sync methods
     # TODO: rn sharepoint group doesnt direcctly support incremental sync need to add the logic to remove members from group if removed
@@ -774,7 +880,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                 if getattr(e, 'response_status_code', None) == HTTPStatus.NOT_FOUND:
                     self._group_grace.read(group_id)  # deleted: the group-change delta removes it
                     continue
-                self._health.skipped(f"members of Entra group {group_id}", e)
+                self._health.skipped(f"members of Entra group {group_id}", e, part="")
                 await self._group_grace.refused(group_id, e)
         await self._write_groups_then_mark_read(refreshed, [g.source_user_group_id for g, _ in refreshed])
 
@@ -791,6 +897,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         self._org_wide_site_groups = {}
         self._unreadable_site_groups = {}
         self._site_groups_read = set()
+        self._listed_site_groups = {}
         if sites is None:
             sites = await self._get_all_sites()
         sharepoint_groups_with_members: list[tuple[AppUserGroup, list[AppUser]]] = []
@@ -799,7 +906,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                 sharepoint_groups_with_members.extend(await self._site_groups_with_members(site))
             except Exception as site_error:
                 self._health.skipped(f"SharePoint groups of site {site_display_name(site)}",
-                                     sanitize_azure_error(site_error), cause=site_error)
+                                     sanitize_azure_error(site_error), cause=site_error, part=site.id, access=True)
         if sharepoint_groups_with_members:
             await self.data_entities_processor.on_new_user_groups(sharepoint_groups_with_members)
         self.logger.info(f"Completed SharePoint group synchronization - processed {len(sharepoint_groups_with_members)} groups")
@@ -811,14 +918,17 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         site_web_url = (site.web_url or '').rstrip('/')
         if not site_web_url:
             return []
-        groups: list[dict] = []
-        async for body in self._sharepoint_rest_pages(f"{site_web_url}/_api/web/sitegroups", follow_next=True):
-            groups.extend(body.get('results', []))
 
+        async def listing() -> list[dict]:
+            return [group async for body in self._sharepoint_rest_pages(f"{site_web_url}/_api/web/sitegroups", follow_next=True)
+                    for group in body.get('results', [])]
+
+        groups = await listing()
         tracker = ContainerTracker(self.drive_delta_sync_point, f"sharepoint-known-site-groups/{site_id}")
         known = await tracker.known()
         listed = {str(group.get('Id')) for group in groups}
         out: list[tuple[AppUserGroup, list[AppUser]]] = []
+        unread: dict[str, tuple[str, Exception]] = {}
         for group in groups:
             group_id = group.get('Id')
             title = group.get('Title', 'N/A')
@@ -840,11 +950,20 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                     principals.extend(body.get('results', []))
                 members = await self._site_group_member_users(site_id, str(group_id), principals)
             except Exception as member_error:
-                self._health.skipped(f"members of SharePoint group {title} on site {site_id}",
-                                     sanitize_azure_error(member_error), cause=member_error)
-                self._unreadable_site_groups.setdefault(site_id, set()).add(str(group_id))
+                unread[str(group_id)] = title, member_error
                 continue
             out.append((user_group, members))
+        if unread:
+            # One that is not listed any more is gone, as with the sharing link it was made for. The answer for its people
+            # is no proof: a site whose address changed gives it for every group, and then for this list, too.
+            with contextlib.suppress(Exception):
+                for gone in unread.keys() - {str(group.get('Id')) for group in await listing()}:
+                    del unread[gone]
+                    listed.remove(gone)
+        for group_id, (title, member_error) in unread.items():
+            self._health.skipped(f"members of SharePoint group {title} on site {site_id}",
+                                 sanitize_azure_error(member_error), cause=member_error, part=site_id, access=True)
+            self._unreadable_site_groups.setdefault(site_id, set()).add(group_id)
         # The site no longer has these groups: nobody is in them any more.
         out.extend(
             (AppUserGroup(source_user_group_id=f"{site_id}-{gone}", app_name=self.connector_name,
@@ -853,6 +972,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         )
         await tracker.remember(listed)
         self._site_groups_read.add(site_id)
+        self._listed_site_groups[site_id] = {group_id: group_id in known for group_id in listed}
         return out
 
     async def _claim_group_members(self, group_id: str, *, is_owner: bool = False) -> list[dict]:
@@ -867,7 +987,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             users = await self._fetch_graph_group_members(group_id, is_owner=is_owner)
         except Exception as e:
             if await self._group_grace.refused(key, e):
-                self._health.skipped(f"members of Entra group {key}", e)
+                self._health.skipped(f"members of Entra group {key}", e, part="")
                 return []
             raise
         self._group_grace.read(key)
@@ -1035,8 +1155,9 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         complete = True
         for group, result in zip(groups, results):
             if isinstance(result, Exception):
-                self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", result)
-                if await self._group_grace.refused(group.id, result):
+                closed = await self._group_grace.refused(group.id, result)
+                self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", result, part="" if closed else None)
+                if closed:
                     group_with_members.append((self._app_user_group(group), []))  # read again by _reread_closed_groups
                 else:
                     complete = False
@@ -1102,8 +1223,9 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                     refreshed.append(await self._group_with_members(group))
                     read.append(group.id)
                 except Exception as e:
-                    self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", e)
-                    if await self._group_grace.refused(group.id, e):
+                    closed = await self._group_grace.refused(group.id, e)
+                    self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", e, part="" if closed else None)
+                    if closed:
                         # Past the grace the page moves on: a group refused for good (hidden membership) would
                         # otherwise hold every later change. _reread_closed_groups reads it again each sync.
                         refreshed.append((self._app_user_group(group), []))
