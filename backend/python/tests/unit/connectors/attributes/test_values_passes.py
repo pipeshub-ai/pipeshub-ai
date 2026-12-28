@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import threading
 from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
@@ -23,6 +24,7 @@ from app.connectors.core.attributes import values_passes as vps
 from app.connectors.core.attributes.kit import AttributeKit
 from app.modules.attributes import coverage as cov
 from app.modules.attributes.catalog_store import (
+    NO_GENERATION,
     CatalogScopeMoved,
     GenerationalCatalogStore,
 )
@@ -36,6 +38,7 @@ from app.modules.attributes.values_pass import (
 )
 from tests.support.catalog_seal_cases import SCOPE as V1_SCOPE
 from tests.support.catalog_seal_cases import frozen_defs, v1_build
+from tests.support.deferred_cancels import cancel_and_wait, deferred_cancels
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import assert_text_free, failure_line, logged_line
 from tests.unit.connectors.attributes.fakes import FakeTicketsSource
@@ -647,51 +650,59 @@ async def test_an_unconfirmed_scope_is_restricted_with_every_key_and_chunk_kept(
     found = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
     opened = sum(1 for d in found.definitions if not d.fails_closed)
     assert opened
-    assert await kit.restrict_stored(config, ORG) == opened  # type: ignore[arg-type]
+    started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    assert await kit.restrict_stored(config, ORG, only_over=started) == opened  # type: ignore[arg-type]
     stored = await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)  # type: ignore[arg-type]
     assert {d.key: d.values_chunk for d in stored} == _placed(found)
     assert all(d.fails_closed for d in stored)
-    assert await kit.restrict_stored(config, ORG) == 0  # type: ignore[arg-type]
+    now = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    assert await kit.restrict_stored(config, ORG, only_over=now) == 0  # type: ignore[arg-type]
     again = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
     assert sum(1 for d in again.definitions if not d.fails_closed) == opened, "a pass that finishes opens them again"
 
 
-# A run cancelled by a lease takeover restricts in its finally, while the run that took over may save the scope. The
-# restricted copy of what the departing run read must never replace what the successor published.
+# A run that lost its lease restricts in its finally, and the run that took over may have saved the scope before that
+# restriction read it, or while it saves. Only the generation the departing run started over may be restricted.
 
-async def _successor_saved_during_restrict(config: InMemoryConfigService, kit: AttributeKit, *, at: str) -> int:
-    await kit.register(config, ORG, _site(3))  # type: ignore[arg-type]
-    successor = _site(3, start=7_000)
-    real = getattr(GenerationalCatalogStore, at)
+def _successor(config: InMemoryConfigService, scope: str = CONNECTOR) -> Any:  # noqa: ANN401
+    return AttributeKit(FakeTicketsSource(), scope, "FAKE").register(config, ORG, _site(3, start=7_000))  # type: ignore[arg-type]
+
+
+async def _successor_saves_during_the_restrict_save(config: InMemoryConfigService, kit: AttributeKit,
+                                                    started: str, scope: str = CONNECTOR) -> int:
+    real = GenerationalCatalogStore._write_pages
     fired = False
 
-    async def then_successor_saves(store: GenerationalCatalogStore, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    async def then_successor_saves(store: GenerationalCatalogStore, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         nonlocal fired
         if not fired:
             fired = True
-            if at == "load_scope_generation":
-                result = await real(store, *args, **kwargs)
-                await _kit().register(config, ORG, successor)  # type: ignore[arg-type]
-                return result
-            await _kit().register(config, ORG, successor)  # type: ignore[arg-type]
-        return await real(store, *args, **kwargs)
+            await _successor(config, scope)
+        await real(store, *args, **kwargs)
 
-    with patch.object(GenerationalCatalogStore, at, then_successor_saves):
-        return await kit.restrict_stored(config, ORG)  # type: ignore[arg-type]
+    with patch.object(GenerationalCatalogStore, "_write_pages", then_successor_saves):
+        return await kit.restrict_stored(config, ORG, only_over=started)  # type: ignore[arg-type]
+
+
+async def _successors_scope(config: InMemoryConfigService, scope: str = CONNECTOR) -> None:
+    stored = await GenerationalCatalogStore(config).load_scopes(ORG, [scope])  # type: ignore[arg-type]
+    assert sorted(d.key for d in stored) == [f"{scope}/{n}" for n in range(7_000, 7_003)]
+    assert all(not d.fails_closed for d in stored), "the successor's definitions keep the visibility it saved"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("at", ["load_scope_generation", "_write_pages"])
-async def test_a_restrict_never_replaces_a_scope_a_successor_saved_after_its_read(
-        at: str, caplog: pytest.LogCaptureFixture) -> None:
-    # At the read: the successor saves before the restrict's save starts. At the pages: after the save read the
-    # pointer, so only the compare-and-set of the swap can see it.
+@pytest.mark.parametrize("when", ["before_the_read", "during_the_save"])
+async def test_a_restrict_never_replaces_a_scope_a_successor_saved(when: str, caplog: pytest.LogCaptureFixture) -> None:
     config, kit = InMemoryConfigService(), _kit()
+    await kit.register(config, ORG, _site(3))  # type: ignore[arg-type]
+    started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
     with caplog.at_level(logging.INFO, logger="app.connectors.core.attributes.kit"):
-        assert await _successor_saved_during_restrict(config, kit, at=at) == 0
-    stored = await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)  # type: ignore[arg-type]
-    assert sorted(d.key for d in stored) == [f"{CONNECTOR}/{n}" for n in range(7_000, 7_003)]
-    assert all(not d.fails_closed for d in stored), "the successor's definitions keep the visibility it saved"
+        if when == "before_the_read":
+            await _successor(config)
+            assert await kit.restrict_stored(config, ORG, only_over=started) == 0  # type: ignore[arg-type]
+        else:
+            assert await _successor_saves_during_the_restrict_save(config, kit, started) == 0
+    await _successors_scope(config)
     logged_line(caplog.records, logging.INFO, "attributes.adapter.restrict_superseded")
 
 
@@ -703,43 +714,26 @@ async def test_a_scope_only_v1_holds_is_restricted_where_readers_read_it() -> No
     await v1_build(config).save_scope(ORG, V1_SCOPE, frozen_defs("a", "b"))
     store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
     assert all(not d.fails_closed for d in await store.load_scopes(ORG, [V1_SCOPE]))
-    assert await kit.restrict_stored(config, ORG) == 2  # type: ignore[arg-type]
+    started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    assert started == NO_GENERATION
+    assert await kit.restrict_stored(config, ORG, only_over=started) == 2  # type: ignore[arg-type]
     for read in (await store.load_scopes(ORG, [V1_SCOPE]), (await store.load_by_scope(ORG)).definitions()):
         assert sorted(d.key for d in read) == [f"{V1_SCOPE}/a", f"{V1_SCOPE}/b"]
         assert all(d.fails_closed for d in read)
 
 
 @pytest.mark.asyncio
-async def test_a_v1_restrict_never_replaces_a_first_v2_save_made_meanwhile() -> None:
+@pytest.mark.parametrize("when", ["before_the_read", "during_the_save"])
+async def test_a_v1_restrict_never_replaces_a_first_v2_save(when: str) -> None:
     config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), V1_SCOPE, "JIRA")
     await v1_build(config).save_scope(ORG, V1_SCOPE, frozen_defs("a", "b"))
-    real = GenerationalCatalogStore._write_pages
-    fired = False
-
-    async def then_successor_saves(store: GenerationalCatalogStore, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
-        nonlocal fired
-        if not fired:
-            fired = True
-            await AttributeKit(FakeTicketsSource(), V1_SCOPE, "JIRA").register(config, ORG, _site(2, start=7_000))  # type: ignore[arg-type]
-        await real(store, *args, **kwargs)
-
-    with patch.object(GenerationalCatalogStore, "_write_pages", then_successor_saves):
-        assert await kit.restrict_stored(config, ORG) == 0  # type: ignore[arg-type]
-    stored = await GenerationalCatalogStore(config).load_scope(ORG, V1_SCOPE)  # type: ignore[arg-type]
-    assert sorted(d.key for d in stored) == [f"{V1_SCOPE}/{n}" for n in range(7_000, 7_002)]
-    assert all(not d.fails_closed for d in stored)
-
-
-@pytest.mark.asyncio
-async def test_a_restrict_on_a_stalled_store_gives_up_after_its_bound(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A stopping run waits for it before its lease is released.
-    monkeypatch.setattr(kit_module, "RESTRICT_STORED_S", 0.05)
-
-    async def stalls(*_: object, **__: object) -> None:
-        await asyncio.Event().wait()
-
-    with patch.object(GenerationalCatalogStore, "load_scope_generation", stalls), pytest.raises(TimeoutError):
-        await _kit().restrict_stored(InMemoryConfigService(), ORG)  # type: ignore[arg-type]
+    started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    if when == "before_the_read":
+        await _successor(config, V1_SCOPE)
+        assert await kit.restrict_stored(config, ORG, only_over=started) == 0  # type: ignore[arg-type]
+    else:
+        assert await _successor_saves_during_the_restrict_save(config, kit, started, V1_SCOPE) == 0
+    await _successors_scope(config, V1_SCOPE)
 
 
 @pytest.mark.asyncio
@@ -748,13 +742,36 @@ async def test_a_save_over_a_generation_the_scope_moved_past_is_refused() -> Non
     store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
     await _kit().register(config, ORG, _site(2))  # type: ignore[arg-type]
     read, generation = await store.load_scope_generation(ORG, CONNECTOR)
-    assert generation is not None
     await _kit().register(config, ORG, _site(2, start=7_000))  # type: ignore[arg-type]
     with pytest.raises(CatalogScopeMoved):
         await store.save_scope(ORG, CONNECTOR, read, only_over=generation)
     current, now = await store.load_scope_generation(ORG, CONNECTOR)
-    await store.save_scope(ORG, CONNECTOR, current[:1], only_over=now)
+    assert await store.save_scope(ORG, CONNECTOR, current[:1], only_over=now) == await store.generation(ORG, CONNECTOR)
     assert [d.key for d in await store.load_scope(ORG, CONNECTOR)] == [current[0].key]
+
+
+# A store call can run in a worker thread that a cancel does not stop: a stopping run drains it, never abandons it.
+
+@pytest.mark.asyncio
+async def test_a_cleanup_write_in_a_worker_thread_is_drained_through_repeated_cancels() -> None:
+    entered, release, wrote = threading.Event(), threading.Event(), threading.Event()
+
+    def write() -> str:
+        entered.set()
+        release.wait(5)
+        wrote.set()
+        return "written"
+
+    with deferred_cancels() as deferred:
+        run = asyncio.ensure_future(kit_module.finish_despite_cancel(asyncio.to_thread(write)))
+        assert await asyncio.to_thread(entered.wait, 5)
+        for _ in range(3):
+            await cancel_and_wait(run, deferred)
+            assert not run.done() and not wrote.is_set()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(run, timeout=5)
+    assert wrote.is_set(), "the run ended only after its write did"
 
 
 @pytest.mark.asyncio

@@ -30,6 +30,7 @@ from app.modules.attributes.definition import (
 from app.modules.attributes.values_pass import chunk_is_current
 from app.services.graph_db import attr_rev
 from app.sources.client.graphql.response import GraphQLResponse
+from tests.support.deferred_cancels import cancel_and_wait, deferred_cancels
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import failure_line
 from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import (
@@ -161,6 +162,7 @@ async def _sync(connector: Any, *, teams: tuple[str, ...] = ("team-1",)) -> list
     """The label and issue steps of a run."""
     connector._label_groups_reread, connector._label_values_missing = False, False
     connector._teams_listed_whole, connector._listing_run, connector._read_everything = set(), None, True
+    await connector._read_label_scope_generation()
     await connector._load_label_groups(sorted(teams))
     _, failed = await connector._sync_issues_for_teams([(_team_rg(t), []) for t in teams])
     await connector._record_label_group_coverage(set(teams))
@@ -951,7 +953,7 @@ async def test_a_label_read_that_fails_serves_no_group_under_its_old_visibility(
         kit = connector._label_group_kit()
         connector._label_group_kit = MagicMock(return_value=MagicMock(
             definitions=kit.definitions, register=AsyncMock(side_effect=ConnectionError("store down")),
-            restrict_stored=kit.restrict_stored))
+            scope_generation=kit.scope_generation, restrict_stored=kit.restrict_stored))
     await _sync(connector)
     assert connector._group_of_label is None
     assert _unconfirmed(await _definitions(connector), before)
@@ -975,6 +977,7 @@ async def test_a_re_read_that_fails_keeps_what_this_run_registered() -> None:
     linear = _Linear(_workspace(), a=["s3"])
     connector, _ = _world(linear)
     await connector._load_label_groups(["team-1"])
+    await connector._read_label_scope_generation()  # a restriction would land: only the re-read rule stops it
     before = await _definitions(connector)
     linear.labels = [*_workspace(), _label("s3", "S3", parent="g-sev")]
     linear.failing = True
@@ -1018,7 +1021,7 @@ async def test_a_restrict_that_fails_is_logged_and_the_run_keeps_its_own_error(c
     connector.logger = logging.getLogger("test.linear.restrict")
     _stops_before_the_labels(connector, RuntimeError("users down"))
     connector._label_group_kit = MagicMock(return_value=MagicMock(
-        restrict_stored=AsyncMock(side_effect=ConnectionError("store down"))))
+        scope_generation=AsyncMock(return_value=""), restrict_stored=AsyncMock(side_effect=ConnectionError("store down"))))
     with caplog.at_level(logging.DEBUG, logger="test.linear.restrict"), pytest.raises(RuntimeError, match="users down"):
         await connector.run_sync()
     failure_line(caplog.records, "linear.label_groups.restrict_failed", "unavailable", logging.WARNING, "store down")
@@ -1038,7 +1041,7 @@ async def test_a_run_cancelled_inside_the_label_pass_restricts_every_stored_grou
         kit = connector._label_group_kit()
         connector._label_group_kit = MagicMock(return_value=MagicMock(
             definitions=kit.definitions, register=AsyncMock(side_effect=asyncio.CancelledError()),
-            restrict_stored=kit.restrict_stored))
+            scope_generation=kit.scope_generation, restrict_stored=kit.restrict_stored))
 
     async def cancelled_inside_the_pass() -> None:
         await connector._load_label_groups(["team-1"])
@@ -1084,13 +1087,14 @@ async def test_repeated_cancels_during_the_finally_restrict_wait_for_it() -> Non
         restricted.set()
         return opened
 
-    connector._label_group_kit = MagicMock(return_value=MagicMock(restrict_stored=gated))
+    connector._label_group_kit = MagicMock(return_value=MagicMock(scope_generation=kit.scope_generation,
+                                                                  restrict_stored=gated))
     _stops_before_the_labels(connector, asyncio.CancelledError())
     run = asyncio.ensure_future(connector.run_sync())
     await asyncio.wait_for(entered.wait(), timeout=5)
-    for _ in range(3):
-        run.cancel()
-        await asyncio.sleep(0.01)
+    with deferred_cancels() as deferred:
+        for _ in range(3):
+            await cancel_and_wait(run, deferred)
     # The runner releases the lease once run_sync ends: until the restriction ended, the run must not have.
     assert not run.done()
     release.set()

@@ -64,23 +64,22 @@ MAX_DEFINITIONS_PER_CONNECTOR = 10_000
 MAX_FETCHED_FIELDS = CHUNK_SIZE
 FIRST_CHUNK = 1
 _EMPTY = ("", [])
-#: Seconds ``restrict_stored`` may take: a departing run waits for it before its lease is released, so a stalled
-#: store must not hold the lease for ever.
-RESTRICT_STORED_S = 60.0
 
 _T = TypeVar("_T")
 
 
 async def finish_despite_cancel(work: Awaitable[_T]) -> _T:
     """``work``'s result, awaited to its end however often the caller is cancelled meanwhile; a cancel is raised after.
-    For a stopping run's last catalog write: it must end inside the run's lock and lease, never beside a successor."""
+    For a stopping run's last catalog write: a store call may run in a worker thread that a cancel does not stop, so it
+    is drained, never abandoned, and ends inside the run's lock and lease. Its bound is the store client's own timeout."""
     task = asyncio.ensure_future(work)
-    cancelled = False
+    cancelled = 0
     while not task.done():
         try:
             await asyncio.wait({task})
         except asyncio.CancelledError:
-            cancelled = True
+            cancelled += 1
+            log_event(logger, "attributes.cleanup.cancel_deferred", level=logging.DEBUG, cancels=cancelled)
     if cancelled:
         if not task.cancelled():
             task.exception()  # retrieved: the cancel is what the caller sees
@@ -328,27 +327,34 @@ class AttributeKit:
                   restricted=found.restricted, fetched=len(found.fetched), deprecated_removed=removed)
         return found
 
-    async def restrict_stored(self, config: ConfigurationService, org_id: str) -> int:
+    async def scope_generation(self, config: ConfigurationService, org_id: str) -> str:
+        """The generation the stored scope names now: read when a run starts, while its lease is current, and passed to
+        ``restrict_stored``. A read the store did not serve raises."""
+        return await GenerationalCatalogStore(config).generation(org_id, self.connector_id)
+
+    async def restrict_stored(self, config: ConfigurationService, org_id: str, *, only_over: str) -> int:
         """After a definitions pass that did not finish: the stored scope saved again with every definition RESTRICTED,
         so no reader is shown a value under a visibility this run could not confirm (the source may have made the field
         staff-only or removed it since). Chunks are kept as stored; the next pass that finishes gives each field the
-        visibility the source shows. Saved only over the generation it read: a run that stops after it lost its lease
-        must not replace the definitions a successor saved meanwhile with a restricted copy of the older ones, so a scope
-        saved since is left as it is (0 returned). A scope only v1 holds is restricted too: readers fall back to it, and
-        its restricted copy is the scope's first generation. Returns how many definitions were open; a read or save that
-        fails, or that takes longer than ``RESTRICT_STORED_S``, raises."""
-        async with asyncio.timeout(RESTRICT_STORED_S):
-            return await self._restrict_stored(config, org_id)
+        visibility the source shows. A scope only v1 holds is restricted too: readers fall back to it, and its
+        restricted copy is the scope's first generation.
 
-    async def _restrict_stored(self, config: ConfigurationService, org_id: str) -> int:
+        ``only_over`` is the generation the run read when it started (``scope_generation``), or the one its own last
+        save returned. The scope is restricted only while it still names that generation, checked again in the swap's
+        compare-and-set: a scope saved since by anyone else, a run that took the connector over included, is left as it
+        is (0 returned). Returns how many definitions were open; a read or save that fails raises."""
         store = GenerationalCatalogStore(config)
         stored, generation = await store.load_scope_generation(org_id, self.connector_id)
         opened = sum(1 for d in stored if d.visibility is not Visibility.RESTRICTED)
+        if generation != only_over:
+            log_event(logger, "attributes.adapter.restrict_superseded", level=logging.INFO,
+                      connector_id=self.connector_id, definitions=len(stored))
+            return 0
         if opened:
             try:
                 await store.save_scope(org_id, self.connector_id, tuple(
                     d if d.visibility is Visibility.RESTRICTED else dataclasses.replace(d, visibility=Visibility.RESTRICTED)
-                    for d in stored), only_over=generation)
+                    for d in stored), only_over=only_over)
             except CatalogScopeMoved:
                 log_event(logger, "attributes.adapter.restrict_superseded", level=logging.INFO,
                           connector_id=self.connector_id, definitions=len(stored))

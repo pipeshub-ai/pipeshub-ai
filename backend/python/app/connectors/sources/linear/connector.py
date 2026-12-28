@@ -607,6 +607,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         self._label_groups_reread = False
         # Whether this run's label read finished registering the groups or restricting the stored ones.
         self._label_groups_settled = False
+        # The catalog generation this run started over, or its own last save: it restricts only that one.
+        self._label_scope_generation: str | None = None
         # Issues built with no known values, until they are stored; and whether this run had any
         self._issues_without_values: set[str] = set()
         self._label_values_missing = False
@@ -927,7 +929,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         """
         self._user_listing = None
         self._label_groups_settled = False
+        self._label_scope_generation = None
         try:
+            await self._read_label_scope_generation()
             # Needs no client: a run that cannot start still removes a link it should not keep.
             await self.drop_authenticator_link_if_listed()
 
@@ -1109,7 +1113,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if not self._label_groups_settled:
                 # Stopped before the labels were read and registered: Linear may have moved a group to one team since,
                 # and the values stored issues hold for it would keep reaching their readers under the old visibility.
-                # Awaited to its end even through a second cancel: it must finish before the lease is released.
+                # Drained even through a second cancel: its store write must end before the lease is released.
                 await finish_despite_cancel(self._restrict_unconfirmed_label_groups())
         note_token_accepted(self)
 
@@ -2064,16 +2068,33 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if not self._label_groups_reread:
             await self._restrict_unconfirmed_label_groups()
 
+    async def _read_label_scope_generation(self) -> None:
+        try:
+            self._label_scope_generation = await self._label_group_kit().scope_generation(
+                self.config_service, self.data_entities_processor.org_id)
+        except Exception as e:
+            # Not a reason to stop the sync: only an unfinished label read needs it, and then restricts nothing.
+            error_class.log_failure(self.logger, "linear.label_groups.generation_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+
     async def _restrict_unconfirmed_label_groups(self) -> None:
         """Every stored label group restricted, after a run that did not confirm what Linear shows its readers now."""
-        try:
-            await self._label_group_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id)
-            # Only once the save returned: a cancel before then leaves it to run_sync's finally.
+        if self._label_scope_generation is None:
+            # Restricting over whatever is stored now could close the scope a run that took over has just confirmed.
+            log_event(self.logger, "linear.label_groups.restrict_skipped", level=logging.WARNING,
+                      connector_id=self.connector_id)
             self._label_groups_settled = True
+            return
+        try:
+            await self._label_group_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id,
+                                                          only_over=self._label_scope_generation)
         except Exception as e:
             # Issues still sync; the next run restricts again or registers what Linear shows.
             error_class.log_failure(self.logger, "linear.label_groups.restrict_failed", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)
+        # Reached by a save that returned or failed, never by a cancel: that leaves it to run_sync's finally. A failed
+        # one is not repeated in this run; the next run restricts again.
+        self._label_groups_settled = True
 
     async def _narrow_restricted_groups(self, definitions: Iterable[AttributeDefinition]) -> None:
         """Close the stored definition of a group that is restricted now, on its own: the save of the new definitions waits
@@ -2085,7 +2106,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         narrowed = [replace(d, visibility=restricted[d.key]) if d.key in restricted and not d.fails_closed else d
                     for d in stored]
         if narrowed != list(stored):
-            await catalog.save_scope(org_id, self.connector_id, narrowed)
+            # This run's own save: a restriction later in the run is made over it.
+            self._label_scope_generation = await catalog.save_scope(org_id, self.connector_id, narrowed)
 
     async def _label_groups_retired(self, writes: bool) -> bool:
         """Close the groups while values are not written, or when an earlier sync should have and could not. False when they

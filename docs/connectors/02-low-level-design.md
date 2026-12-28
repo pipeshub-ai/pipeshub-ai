@@ -246,11 +246,14 @@ RESTRICTED, since a source can make a field staff-only without changing any reco
 longer confirmed. Do the same when a run never starts the pass (it stops on an earlier stage), and run the pass in every
 sync rather than only when the record stage runs: a skipped pass leaves a field the source hid since open to every reader
 of the records that hold its values. A stop cancels the run, and `CancelledError` passes every `except Exception`, so
-mark the pass settled only after `register` or `restrict_stored` returned, and restrict from the run's `finally` while
-it is not, through `finish_despite_cancel` (`kit.py`): a second cancel must not end the run, and release its lease,
-while the restriction still runs. `restrict_stored` is bounded by `RESTRICT_STORED_S`, restricts a scope only v1 holds
-too, and saves only over the generation it read: a run that lost its lease leaves a scope its successor saved since as
-it is. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
+mark the pass settled only once `register` or `restrict_stored` came back, and restrict from the run's `finally` while
+it is not. Read the scope's generation when the run starts (`AttributeKit.scope_generation`) and pass it as
+`restrict_stored(only_over=...)`, or the generation the run's own later save returned: the scope is restricted only while
+it still names that generation, checked again in the swap's compare-and-set, so a run that lost its lease leaves a scope
+another run saved since as it is. With no generation read, do not restrict. Await the restriction in the `finally` through
+`finish_despite_cancel` (`kit.py`): a store call may run in a worker thread a cancel does not stop, so it is drained,
+bounded by the store client's own timeout, before the run ends and its lease is released. A scope only v1 holds is
+restricted too, since readers fall back to it. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
 that returns to the scope, loses `indexed` in the coverage write `register` makes before it saves the scope. Zendesk's
 adapter (`zendesk/custom_fields.py`) uses all of these.
 

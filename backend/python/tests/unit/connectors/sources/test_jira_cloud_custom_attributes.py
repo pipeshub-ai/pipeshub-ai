@@ -13,6 +13,7 @@ import pytest
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.definition import AttributeDefinition, Visibility
 from tests.support.config_double import bridge_cas
+from tests.support.deferred_cancels import cancel_and_wait, deferred_cancels
 from tests.support.log_capture import failure_line
 from tests.unit.connectors.sources.test_jira_cloud_connector import (
     _make_connector,
@@ -171,6 +172,7 @@ async def test_a_field_list_that_is_not_a_list_of_objects_keeps_the_stored_field
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
     before = await _stored(connector)
+    await connector._read_attribute_scope_generation()  # the next run starts
     assert await _labels(connector)
 
     connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, payload))
@@ -204,6 +206,7 @@ async def test_a_field_list_read_that_fails_serves_no_field_under_its_old_visibi
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
     before = await _stored(connector)
+    await connector._read_attribute_scope_generation()  # the next run starts
     assert any(d.visibility is not Visibility.RESTRICTED for d in before)
 
     connector.data_source.get_fields = AsyncMock(return_value={
@@ -278,7 +281,7 @@ async def test_a_restrict_that_fails_is_logged_and_the_run_keeps_its_own_error(c
     connector.logger = logging.getLogger("test.jira.restrict")
     _stops_before_the_field_list(connector, RuntimeError("users down"))
     connector._attribute_kit = MagicMock(return_value=MagicMock(
-        restrict_stored=AsyncMock(side_effect=ConnectionError("store down"))))
+        scope_generation=AsyncMock(return_value=""), restrict_stored=AsyncMock(side_effect=ConnectionError("store down"))))
 
     with caplog.at_level(logging.DEBUG, logger="test.jira.restrict"), pytest.raises(RuntimeError, match="users down"):
         await connector.run_sync()
@@ -299,7 +302,8 @@ async def test_a_run_cancelled_inside_the_field_list_pass_restricts_every_stored
     else:
         kit = connector._attribute_kit()
         connector._attribute_kit = MagicMock(return_value=MagicMock(
-            register=AsyncMock(side_effect=asyncio.CancelledError()), restrict_stored=kit.restrict_stored))
+            register=AsyncMock(side_effect=asyncio.CancelledError()), scope_generation=kit.scope_generation,
+            restrict_stored=kit.restrict_stored))
 
     async def cancelled_inside_the_pass() -> None:
         await connector._load_attribute_fields()
@@ -327,14 +331,15 @@ async def test_repeated_cancels_during_the_finally_restrict_wait_for_it_and_skip
         restricted.set()
         return opened
 
-    connector._attribute_kit = MagicMock(return_value=MagicMock(restrict_stored=gated))
+    connector._attribute_kit = MagicMock(return_value=MagicMock(scope_generation=kit.scope_generation,
+                                                                restrict_stored=gated))
     _stops_before_the_field_list(connector, asyncio.CancelledError())
     connector._stop_values_passes = AsyncMock()
     run = asyncio.ensure_future(connector.run_sync())
     await asyncio.wait_for(entered.wait(), timeout=5)
-    for _ in range(3):
-        run.cancel()
-        await asyncio.sleep(0.01)
+    with deferred_cancels() as deferred:
+        for _ in range(3):
+            await cancel_and_wait(run, deferred)
     # The runner releases the lease once run_sync ends: until the restriction ended, the run must not have.
     assert not run.done()
     connector._stop_values_passes.assert_not_awaited()
