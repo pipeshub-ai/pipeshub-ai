@@ -138,6 +138,8 @@ describe.each(Object.keys(KINDS))('%s streams', (kind) => {
       const late: string[] = [];
       await KINDS[kind]((e) => { if (over) late.push(e.message); });
       await first;
+      // How many steps a stream takes depends on the Node version: in the late rounds it can end before the sign-in.
+      for (let i = 0; !over && i <= steps; i += 1) await Promise.resolve();
       expect(over, 'the sign-in happened').toBe(true);
       expect(late, `${steps} steps after`).toEqual([]);
       if (steps === 0) expect(sent, 'the second is not sent in the next session').toHaveLength(1);
