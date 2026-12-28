@@ -41,6 +41,10 @@ DISCARD_KEY=false
 PIPESHUB_INBOUND_CIDRS="${PIPESHUB_INBOUND_CIDRS:-}"
 PIPESHUB_ALLOW_PUBLIC_ACCESS="${PIPESHUB_ALLOW_PUBLIC_ACCESS:-}"
 ACTION=deploy
+# The AWS Load Balancer Controller chart (its app version is the same number) and the SHA-256 of the IAM policy
+# published at that tag. Move both together: a policy that does not match is refused.
+LBC_CHART_VERSION="${LBC_CHART_VERSION:-3.6.3}"
+LBC_POLICY_SHA256="${LBC_POLICY_SHA256:-16f232c9d9f79366fe949c4550ad517a202380058a9e48d45a4e215044a20a6a}"
 
 usage() {
   cat <<'EOF'
@@ -320,6 +324,8 @@ ensure_addons() { # cluster config
   done
   eksctl create addon --config-file "$1"
 }
+
+sha256_of() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1; }
 
 ensure_iam_policy() { # name, document file -> prints ARN
   local arn="arn:aws:iam::${ACCOUNT_ID}:policy/$1" old
@@ -1390,10 +1396,10 @@ else
   step "AWS Load Balancer Controller"
   helm repo add eks https://aws.github.io/eks-charts >/dev/null 2>&1 || true
   helm repo update eks >/dev/null
-  LBC_VERSION="$(helm show chart eks/aws-load-balancer-controller | sed -n 's/^appVersion: *//p' | tr -d '"')"
-  [[ -n "$LBC_VERSION" ]] || die "could not read the controller version from the eks chart repo"
   curl -fsSL -o "${STATE_DIR}/lbc-iam-policy.json" \
-    "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/${LBC_VERSION}/docs/install/iam_policy.json"
+    "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v${LBC_CHART_VERSION}/docs/install/iam_policy.json"
+  [[ "$(sha256_of "${STATE_DIR}/lbc-iam-policy.json")" == "$LBC_POLICY_SHA256" ]] \
+    || die "the IAM policy of AWS Load Balancer Controller ${LBC_CHART_VERSION} does not match its pinned SHA-256 (LBC_POLICY_SHA256). The policy and the controller were not changed"
   LBC_POLICY_ARN="$(ensure_iam_policy "PipesHub-${CLUSTER}-LBController" "${STATE_DIR}/lbc-iam-policy.json")"
   eksctl create iamserviceaccount \
     --cluster "$CLUSTER" --region "$REGION" \
@@ -1403,6 +1409,7 @@ else
     --override-existing-serviceaccounts --approve
   VPC_ID="$(aws eks describe-cluster --name "$CLUSTER" --query cluster.resourcesVpcConfig.vpcId --output text)"
   helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller \
+    --version "$LBC_CHART_VERSION" \
     -n kube-system \
     --set clusterName="$CLUSTER" \
     --set region="$REGION" \
@@ -1414,7 +1421,7 @@ else
   # certificate, and the API server then rejects every Ingress update.
   kubectl rollout restart deployment/aws-load-balancer-controller -n kube-system >/dev/null
   kubectl rollout status deployment/aws-load-balancer-controller -n kube-system --timeout 5m >/dev/null
-  note "controller ${LBC_VERSION} ready"
+  note "controller ${LBC_CHART_VERSION} ready"
 fi
 
 step "TLS certificate for ${DOMAIN}"
