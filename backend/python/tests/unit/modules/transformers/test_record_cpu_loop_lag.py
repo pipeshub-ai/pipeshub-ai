@@ -96,15 +96,17 @@ async def test_a_burst_of_large_records_is_chunked_two_at_a_time_off_the_loop(mo
 @pytest.mark.usefixtures("frozen_heap")
 async def test_the_loop_waits_less_than_with_a_thread_per_record(monkeypatch) -> None:
     # The suite's heap is frozen as the service freezes its start-up heap: a gen-2 walk of it is not chunking.
-    two_threads = vectorstore._RECORD_CPU
+    two_threads = vectorstore._RECORD_CPU, vectorstore._SMALL_RECORD_CPU
     two, spread = [], []
     with concurrent.futures.ThreadPoolExecutor(max_workers=_RECORDS) as per_record:
         # Alternated, and the best of each kept: one pause of a shared runner decides neither side.
         for _ in range(2):
-            monkeypatch.setattr(vectorstore, "_RECORD_CPU", two_threads)
+            monkeypatch.setattr(vectorstore, "_RECORD_CPU", two_threads[0])
+            monkeypatch.setattr(vectorstore, "_SMALL_RECORD_CPU", two_threads[1])
             two.append(await _index_burst(_store()))
             # The control: the same burst with a thread per record, as the loop's default executor ran it.
             monkeypatch.setattr(vectorstore, "_RECORD_CPU", per_record)
+            monkeypatch.setattr(vectorstore, "_SMALL_RECORD_CPU", per_record)
             spread.append(await _index_burst(_store()))
     assert min(two) < min(spread), f"the loop stalled {two}s, {spread}s with a thread per record"
 
@@ -228,3 +230,26 @@ async def test_a_small_record_does_not_wait_behind_two_large_ones(sentences: int
         free.set()
         await asyncio.gather(*held)
         await indexed
+
+
+@pytest.mark.parametrize(("data", "small"), [
+    ([None, "a" * 20_000], True),
+    (["a" * 50_001], False),
+    (["a"] * 2_000, False),
+    ([{"row_natural_language_text": "a" * 200, "row_number": 1}] * 50, True),
+    ([{"row_natural_language_text": "a" * 2_000, "row_number": 1}] * 50, False),
+], ids=["short", "long", "many", "short-rows", "long-rows"])
+def test_a_step_is_small_by_the_text_it_reads(data: list, small: bool) -> None:
+    assert (vectorstore._record_cpu(data) is vectorstore._SMALL_RECORD_CPU) is small
+
+
+@pytest.mark.asyncio
+async def test_a_step_waiting_on_the_embedding_server_leaves_a_thread_for_other_small_records() -> None:
+    free = threading.Event()
+    loop = asyncio.get_running_loop()
+    held = loop.run_in_executor(vectorstore._SMALL_RECORD_CPU, free.wait, 20)
+    try:
+        assert await asyncio.wait_for(loop.run_in_executor(vectorstore._SMALL_RECORD_CPU, lambda: "ran"), 10) == "ran"
+    finally:
+        free.set()
+        await held

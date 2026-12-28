@@ -40,7 +40,6 @@ from collections.abc import (
 )
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from itertools import chain, repeat
 from typing import TYPE_CHECKING, Any, ClassVar, Final, List, Optional, Tuple
 
 import numpy as np
@@ -651,10 +650,10 @@ _TEXT_PROCESSING_TIMEOUT_S = 300  # 5 min for sentence-splitting a full record
 # loop waiting seconds for the GIL. The GIL runs one of them at a time anyway, so two threads take as
 # long in total and leave the loop its turn.
 _RECORD_CPU = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="record-cpu")
-# Two large files hold both for as long as they take to cut (about 3 s per MB), so a small record has a thread that takes
-# nothing else: each of its steps is a fraction of a second.
-_SMALL_RECORD_CPU = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="record-cpu-small")
-_SMALL_RECORD_CHARS = 30_000
+# Two large files hold both for as long as they take to cut (about 3 s per MB), so small records have two that take
+# nothing else: each of their steps is a fraction of a second. Two, as a step can wait on the embedding server's token count.
+_SMALL_RECORD_CPU = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="record-cpu-small")
+_SMALL_RECORD_CHARS = 50_000
 _CHARS_PER_ITEM = 40  # what a block or document costs beside its text, so that many short ones are not a small record
 # BM25 sparse vectors (Qdrant, pgvector), one call per embedding batch, are pure-Python too: bounded the same way,
 # but on threads of their own, so a batch of a record already embedding never queues behind the chunking of records
@@ -673,13 +672,13 @@ _REMOTE_EMBEDDING_BATCH_TIMEOUT_S = 120  # 2 min per embedding batch via hosted 
 _EMBEDDING_BATCH_MAX_ATTEMPTS = 3
 
 
-def _record_cpu(texts: Iterable[object]) -> concurrent.futures.Executor:
-    """The threads for one step of a record's CPU work, by the text that step reads."""
+def _record_cpu(data: Iterable[object]) -> concurrent.futures.Executor:
+    """The threads for one step of a record's CPU work, by the text or block data that step reads."""
     chars = 0
-    for text in texts:
-        if text is not None and not isinstance(text, str):
-            return _RECORD_CPU
-        chars += len(text or "") + _CHARS_PER_ITEM
+    for item in data:
+        # A table row's data is a dict that holds its text.
+        for text in item.values() if isinstance(item, dict) else (item,):
+            chars += (len(text) if isinstance(text, str) else 0) + _CHARS_PER_ITEM
         if chars > _SMALL_RECORD_CHARS:
             return _RECORD_CPU
     return _SMALL_RECORD_CPU
@@ -5289,8 +5288,8 @@ class VectorStore(Transformer):
             full = getattr(record, "block_containers", None)
             full = full if isinstance(full, BlocksContainer) else block_containers
             await to_thread_in(
-                # It reads every block of the record for its place, not its text.
-                _record_cpu(chain((getattr(d, "page_content", None) for d in documents_to_embed), repeat("", len(full.blocks)))),
+                # It reads every block of the record, also those a partial update leaves alone.
+                _record_cpu(b.data for b in full.blocks),
                 _add_index_context, documents_to_embed, _own_record_name(record), full, self.model_window,
             )
 
