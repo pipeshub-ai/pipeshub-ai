@@ -18,20 +18,31 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.agents.actions.knowledge_graph.ops.index_pending import pending_records
-from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    ids_by_turn_filters,
+    ids_within_scope,
+)
 from app.api.routes.agent import (
     InvalidRequestError,
     _assert_service_account_knowledge,
     _resolve_turn_filters,
 )
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+    RecordRelations,
+)
 from app.connectors.sources.custom_source import graph_writes as gw
 from app.connectors.sources.custom_source.model import AccessWrite
 from app.core.org_context import for_org
+from app.models.entities import RecordType, TicketRecord
 from app.modules.agents.knowledge_scope import service_account_knowledge
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.connector_instances import fetch_user_connector_instances
+from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
 from tests.integration.graph_db.test_custom_source_doors import Doored
 from tests.integration.graph_db.test_custom_source_graph_writes import World
 from tests.integration.graph_db.test_custom_source_writer import STORED, box, doc
@@ -236,7 +247,17 @@ async def _custom_source_world(graph: IGraphDBProvider) -> AsyncIterator[SimpleN
                 # As the agent route, for every service agent.
                 return filters | {"kb": filters.get("kb") or ["NO_KB_SELECTED"], "strictScope": True}
 
-            yield SimpleNamespace(source=s, built_in=built_in, names=names, turn=turn)
+            async def state(reader: str, sources: list[str], *, bound: bool, service_agent: bool = True) -> dict:
+                """The tool state of cat's turn with that agent."""
+                filters = await turn(reader, sources, bound=bound)
+                return {
+                    "org_id": s.org, "user_id": s.people["cat"][1], "knowledge_user_id": s.people[reader][1],
+                    "graph_provider": graph, "logger": logger, "filters": filters, "apps": filters.get("apps") or [],
+                    "agent_knowledge": [{"connectorId": c} for c in filters.get("apps") or []], "has_knowledge": True,
+                    "service_agent": service_agent,
+                }
+
+            yield SimpleNamespace(source=s, built_in=built_in, names=names, turn=turn, state=state)
         finally:
             await s.clean()
 
@@ -285,6 +306,82 @@ async def check_a_record_outside_the_agents_sources_is_not_named_as_being_indexe
         assert [r["recordId"] for r in await pending_records(state, [mine, plain])] == [plain]
 
 
+async def check_a_service_agent_names_no_record_beside_a_hit_outside_its_sources(graph: IGraphDBProvider) -> None:
+    """A table that links by foreign key to an item of a custom source: the link is named only where the item is inside
+    the agent's sources."""
+    async with _custom_source_world(graph) as w:
+        s = w.source
+        plain = next(i for i, name in w.names.items() if name == "plain")
+        mine, shared = s.id("item", "mine"), s.id("item", "shared")
+        await graph.batch_create_edges([{
+            "from_id": node, "from_collection": CollectionNames.RECORDS.value, "to_id": plain,
+            "to_collection": CollectionNames.RECORDS.value, "relationshipType": RecordRelations.FOREIGN_KEY.value,
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        } for node in (mine, shared)], CollectionNames.NODE_RELATIONS.value)
+
+        async def linked(reader: str, sources: list[str], **kwargs: bool) -> set[str]:
+            state = await w.state(reader, sources, **kwargs)
+            record = await _enrich_sql_table_with_fk_relations(
+                {"id": plain}, graph, s.people[reader][1], s.org,
+                admit_ids=lambda ids: ids_by_turn_filters(state, graph, s.org, ids),
+            )
+            entries = [e for key, value in record.items() if key.endswith("_relations") for e in value]
+            return {w.names[e.get("record_id") if isinstance(e, dict) else e] for e in entries}
+
+        assert await linked("ann", [w.built_in], bound=False) == set()
+        assert await linked("ann", [w.built_in], bound=False, service_agent=False) == {"mine"}
+        assert await linked("bob", [s.conn, w.built_in], bound=True) == {"shared"}
+
+
+async def check_a_service_agent_names_no_record_outside_its_sources_by_address_or_key(graph: IGraphDBProvider) -> None:
+    """cat asks an agent that has only the built-in source for records its creator reads elsewhere."""
+    async with _custom_source_world(graph) as w:
+        s = w.source
+        ann = s.people["ann"]
+        address, key = f"https://pushed.example.com/{s.conn}", "PA-7"
+        mine = s.id("item", "mine")
+        await graph.batch_update_nodes(
+            [{"_key": mine, "id": mine, "webUrl": address, "recordName": "Plan of mine"}], CollectionNames.RECORDS.value,
+        )
+        jira, ticket = f"jira-{s.conn}", f"ticket-{s.conn}"
+        await graph.batch_upsert_nodes([{
+            "_key": jira, "id": jira, "orgId": s.org, "name": "Other Jira", "type": "Jira", "appGroup": "Atlassian",
+            "scope": "team", "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }], APPS)
+        for from_id, from_collection in ((s.org, CollectionNames.ORGS.value), (ann[0], USERS)):
+            await graph.batch_create_edges(
+                [{"from_id": from_id, "from_collection": from_collection, "to_id": jira, "to_collection": APPS,
+                  "syncState": "COMPLETED", "lastSyncUpdate": 1, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}],
+                CollectionNames.ORG_APP_RELATION.value if from_id == s.org else CollectionNames.USER_APP_RELATION.value,
+            )
+        record = TicketRecord(
+            id=ticket, org_id=s.org, record_name="Ticket of mine", record_type=RecordType.TICKET,
+            external_record_id=f"x-{ticket}", version=0, origin=OriginTypes.CONNECTOR, connector_name=Connectors.JIRA,
+            connector_id=jira, weburl=f"https://acme.atlassian.net/browse/{key}",
+        )
+
+        async def work(tx: object) -> None:
+            await gw.put_item(tx, record, container_id=None, parent_id=None)
+            await gw.replace_access(
+                tx, gw.Node(s.org, jira, "item", ticket), AccessWrite("none", "any"), holders=[s.user("ann")],
+                above_id=None)
+
+        try:
+            await s.write(work)
+            for asked, missing, name in ((address, address + "-none", "Plan of mine"), (key, "PA-999", "Ticket of mine")):
+                agent = KnowledgeGraph(await w.state("ann", [w.built_in], bound=False))
+                found, answer = await agent.navigate(node_id=asked)
+                nothing, no_answer = await agent.navigate(node_id=missing)
+                assert (found, answer.replace(asked, "?")) == (nothing, no_answer.replace(missing, "?"))
+                assert name not in answer
+                ordinary = KnowledgeGraph(await w.state("ann", [w.built_in], bound=False, service_agent=False))
+                _, hint = await ordinary.navigate(node_id=asked)
+                assert name in hint and "A copy the user can open elsewhere" in hint
+        finally:
+            await graph.delete_nodes_and_edges([ticket], CollectionNames.RECORDS.value)
+            await graph.delete_nodes_and_edges([jira], APPS)
+
+
 @pytest.fixture(params=["neo4j", "arango"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[IGraphDBProvider]:
     try:
@@ -306,3 +403,11 @@ async def test_an_unbound_agent_searches_no_custom_source(graph: IGraphDBProvide
 
 async def test_a_record_outside_the_agents_sources_is_not_named_as_being_indexed(graph: IGraphDBProvider) -> None:
     await check_a_record_outside_the_agents_sources_is_not_named_as_being_indexed(graph)
+
+
+async def test_a_service_agent_names_no_record_beside_a_hit_outside_its_sources(graph: IGraphDBProvider) -> None:
+    await check_a_service_agent_names_no_record_beside_a_hit_outside_its_sources(graph)
+
+
+async def test_a_service_agent_names_no_record_outside_its_sources_by_address_or_key(graph: IGraphDBProvider) -> None:
+    await check_a_service_agent_names_no_record_outside_its_sources_by_address_or_key(graph)
