@@ -356,13 +356,13 @@ async def test_a_text_that_comes_back_is_read_again(
 
 async def test_a_finished_item_gives_a_waiting_one_nothing(read: Pushed) -> None:
     """Both hold the same virtual record; one was given another text since."""
-    ids = [read.id("doc"), read.id("twin")]
+    ids, shared = [read.id("doc"), read.id("twin")], f"v-shared-{read.world.conn}"
     await read.provider.batch_update_nodes(
-        [{"_key": i, "id": i, "virtualRecordId": "v-shared", "contentRev": "same"} for i in ids], C.RECORDS.value)
+        [{"_key": i, "id": i, "virtualRecordId": shared, "contentRev": "same"} for i in ids], C.RECORDS.value)
     await read.item(2, "second text", container="box", access=access(2, "ann"))
     assert await DuplicateReconciler(
         graph_provider=read.provider, sink=None, sync_vector_membership=AsyncMock(), logger=logger,
-    ).reconcile(read.id("twin"), "v-shared")
+    ).reconcile(read.id("twin"), shared)
     assert await told(read) == set()
     # The page limit asks whether the index is of the bytes it read: nothing says so here.
     record = await read.record()
