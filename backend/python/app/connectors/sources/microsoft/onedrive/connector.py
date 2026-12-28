@@ -1366,7 +1366,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
                 failed.append((record, e))
         # One file that always times out must not hold its drive for good; the store is at fault when none gets through.
-        if len(failed) == len(records) > 1 and all(retry_later(e) for _, e in failed):
+        if len(failed) == len(records) > 1 and all(self._may_pass(e) for _, e in failed):
             raise DrivePageIncompleteError("new items could not be saved: the store times out") from failed[0][1]
         for record, e in failed:
             log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")

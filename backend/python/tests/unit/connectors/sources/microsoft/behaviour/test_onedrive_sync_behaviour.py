@@ -75,6 +75,7 @@ from app.connectors.sources.microsoft.onedrive import (
     connector as onedrive_connector_module,
 )
 from app.connectors.sources.microsoft.onedrive.connector import (
+    DrivePageIncompleteError,
     KNOWN_DRIVES_KEY,
     MAX_PAGE_ATTEMPTS,
     OneDriveConnector,
@@ -889,6 +890,18 @@ class TestDriveDeltaSync:
 
         await connector.run_sync()
         assert sorted(db.records) == ["f1", "f2", "f3"]
+
+    async def test_a_store_that_times_out_its_own_way_on_every_file_holds_the_page(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        """Only the store knows its driver's timeout, as ``_may_pass`` asks it; the general classes call it a bug."""
+        connector = await ready_connector(db, checkpoints)
+        slow = RuntimeError("the transaction has been terminated")
+        monkeypatch.setattr(connector, "_may_pass", lambda e: e is slow)
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", AsyncMock(side_effect=slow))
+        files = [(SimpleNamespace(external_record_group_id="d", external_record_id=f, id=f), []) for f in ("f1", "f2")]
+
+        with pytest.raises(DrivePageIncompleteError):
+            await connector._save_new_records(files, hold_page_on_failure=False)
+        await connector._save_new_records(files[:1], hold_page_on_failure=False)  # one file alone may be the cause
 
     async def test_a_new_file_the_schema_refuses_makes_the_run_partial(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
         """The save of its batch returns normally and only its report names the file."""

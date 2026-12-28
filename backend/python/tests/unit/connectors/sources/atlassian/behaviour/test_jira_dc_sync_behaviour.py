@@ -59,6 +59,7 @@ from app.services.graph_db.common.record_visibility import is_live_record
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.jira.jira import JiraRESTClientViaToken
 from app.sources.external.jira.jira import JiraDataSource
+from tests.support.log_capture import logged_line
 
 CONNECTOR_ID = "jira-dc-1"
 BASE = "https://jira.example.com"
@@ -756,7 +757,7 @@ class TestAccessControlSafety:
         warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING
                     and ("application role" in r.getMessage() or "stored access" in r.getMessage())]
         assert len(warnings) == 1, warnings
-        assert "keep their stored groups" in warnings[0]
+        logged_line(caplog.records, logging.WARNING, "application role", "keep their stored groups")
         [notice] = [n for n in notes.sent if "application roles" in n["title"]]
         assert "finish only in part" in notice["message"]
         assert "even a group since taken off the project" in notice["message"]
@@ -924,6 +925,11 @@ class TestAccessControlSafety:
         kept = await connector._with_stored_groups(project, read)
 
         assert {p.email for p in kept} == {"alice@example.com", "bob@example.com"}
+
+        # Bob's stored grant is kept as his own, never under Alice's id, which would move it to her.
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.USER, email="bob@example.com", type=PermissionType.READ)]
+        assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", None)]
 
     @pytest.mark.parametrize("unread", ["user list", "handover"])
     async def test_forbidden_application_roles_with_something_else_unread_change_no_grant(

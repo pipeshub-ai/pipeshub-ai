@@ -201,9 +201,9 @@ def redact_url(url: str) -> str:
     return urlunparse((parsed.scheme, hostinfo, parsed.path or "", "", "", ""))
 
 
-# What ends an address inside a path, raw or percent-encoded. A quote inside a name (`o'brien`) does not.
+# What ends an address inside a path, raw or percent-encoded. A quote inside a name (`o'brien`) or before the @ does not.
 _PATH_TOKEN_END = re.compile(
-    r"""([/"(),;:]|%2[289CF]|%3[AB]|(?<![A-Za-z0-9])(?:'|%27)|(?:'|%27)(?![A-Za-z0-9]))""", re.IGNORECASE
+    r"""([/"(),;:]|%2[289CF]|%3[AB]|(?<![A-Za-z0-9])(?:'|%27)|(?:'|%27)(?![A-Za-z0-9@]|%(?:25)*40))""", re.IGNORECASE
 )
 _AT_SIGN = re.compile(r"@|%(?:25)*40")  # raw, or percent-encoded once or more
 _ENCODED_DOT = re.compile(r"%(?:25)*2E", re.IGNORECASE)

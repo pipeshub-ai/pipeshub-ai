@@ -1492,10 +1492,12 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                       if self._own_key and u.source_user_id == self._own_key} - {""}
         # The stand-in grant is written for the creator's address, who may be someone else than the connected account.
         creator = {(self.creator_email or "").lower()} - {""} - own_emails
+        creator_id = self._own_key if not own_emails else next(
+            (u.source_user_id for u in self._stored_app_users if (u.email or "").lower() in creator), None)
         permissions, unread = await with_stored_groups(
             self.data_entities_processor, self.connector_id, group, permissions,
-            fallback=self._refused_role_grants.get(group.short_name), own_id=self._own_key,
-            own_emails=[own_emails, creator],
+            fallback=self._refused_role_grants.get(group.short_name),
+            own_accounts=[(self._own_key, own_emails), (creator_id, creator)],
             keep_org_grant=group.short_name in self._projects_open_to_any_user,
         )
         if unread:

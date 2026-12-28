@@ -1976,8 +1976,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         own_emails = {(u.email or "").lower() for u in self._stored_app_users if own_id and u.source_user_id == own_id}
         permissions, unread = await with_stored_groups(
             self.data_entities_processor, self.connector_id, group, permissions,
-            fallback=self._refused_role_grants.get(group.short_name), own_id=own_id,
-            own_emails=[(own_emails | {(self._authenticated_jira_email or "").lower()}) - {""}],
+            fallback=self._refused_role_grants.get(group.short_name),
+            own_accounts=[(own_id, (own_emails | {(self._authenticated_jira_email or "").lower()}) - {""})],
         )
         if unread:
             self.kept_unread_access = True
