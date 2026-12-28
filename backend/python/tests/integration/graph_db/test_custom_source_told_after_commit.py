@@ -115,14 +115,14 @@ async def test_what_a_write_owes_is_told_after_a_refusal_or_a_kill(
         broken.setattr(writer, "_BROKER_PAUSE", 0)
         hit = _breaks(s, broken, step, error)
         if error is Killed:
-            try:
+            with pytest.raises(Killed):
                 await ask(s.writer)
-            except Killed:
-                assert hit == [step]
+            assert hit == [step]
         else:
             [outcome] = await ask(s.writer)
             assert outcome.error is None, outcome
             assert outcome.content != "unchanged", "the write was made again and so told nobody"
+            assert hit == [step]
     s.processor.messaging_producer.send_messages.side_effect = lambda _topic, messages: [True] * len(messages)
     told = _told(s.sent())
 

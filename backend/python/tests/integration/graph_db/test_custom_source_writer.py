@@ -884,12 +884,12 @@ async def test_an_access_write_that_raises_rolls_back_the_claim(
     async def owed(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         raise AccessLimitOwed("lapsed")
 
-    monkeypatch.setattr(writer.graph_writes, "replace_access", owed)
     push = doc("doc", "ann", version=2)
-    assert answers(await s.writer.apply(s.ctx, [push]))[0][3] == "not_processed"
-    assert (await s.row("item", "doc")).version == 1
-    assert await s.who("doc") == {"ann", "bob"}
-    monkeypatch.undo()
+    with monkeypatch.context() as broken:
+        broken.setattr(writer.graph_writes, "replace_access", owed)
+        assert answers(await s.writer.apply(s.ctx, [push]))[0][3] == "not_processed"
+        assert (await s.row("item", "doc")).version == 1
+        assert await s.who("doc") == {"ann", "bob"}
     assert answers(await s.writer.apply(s.ctx, [push])) == [("unchanged", "applied", None, None)]
     assert await s.who("doc") == {"ann"}
 

@@ -45,6 +45,7 @@ from tests.integration.graph_db.stale_record_writes_contract import (
     test_two_changes_made_from_the_same_read_are_both_kept,  # noqa: F401
     world,
 )
+from tests.support.eventually import until
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -138,7 +139,12 @@ async def test_two_batch_updates_of_the_same_records_in_opposite_order_both_comm
             asyncio.create_task(graph.batch_update_nodes([{"id": i, "orgId": org_id} for i in order], "records"))
             for order in (ids, ids[::-1])
         ]
-        await asyncio.sleep(1)
+        watcher = await asyncpg.connect(os.environ["PG_ADMIN_URL"])  # inside a transaction the view does not change
+        try:
+            assert await until(lambda: watcher.fetchval("""SELECT count(*) >= 2 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'""")), "the updates never both waited"
+        finally:
+            await watcher.close()
         assert not any(update.done() for update in updates)
         await held.rollback()
         await asyncio.wait_for(asyncio.gather(*updates), timeout=60)

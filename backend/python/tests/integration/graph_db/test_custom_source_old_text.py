@@ -84,6 +84,7 @@ class Pushed:
 
     async def item(self, version: int, text: str | None = None, *, id: str = "doc", **more: Any) -> None:  # noqa: A002, ANN401
         content = {} if text is None else {"content": {"text": text}}
+        self.world.made[C.RECORDS.value].add(self.id(id))  # also when the request fails halfway
         await self.send("/items", items=[{"id": id, "version": version, "title": id, **content, **more}])
 
     async def record(self, external_id: str = "doc") -> dict:
@@ -436,8 +437,10 @@ async def test_a_run_that_ends_during_the_save_is_seen_by_it(p: Pushed) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(GraphTransactionStore, "get_record_by_key", then_the_run_ends)
         await p.item(2, "second text", id="slow", container="box", access=access(2, "ann", inherit="container"))
-        await asyncio.gather(*ends, return_exceptions=True)
+        failed = await asyncio.gather(*ends, return_exceptions=True)
     assert ends
+    for error in failed:  # the run may lose the rows to the push, and nothing else
+        assert error is None or p.provider.is_write_conflict(error), error
     await _box_opens(p)
     assert "bob" in await p.world.readers(key)
     assert await p.sees("slow") == set()
