@@ -1046,15 +1046,6 @@ class _ClaimedRun:
                 return stopped
             # Refused for good (a 4xx validation): another attempt would repeat the run's work to be refused again.
             self.log.error("run.commit_rejected", refusal=type(refused).__name__, reason=str(refused)[:200])
-            try:
-                # A stop that landed after the last cancel check made Node refuse the Complete: it ends cancelled, not failed.
-                await self._sync()
-                if self.run.cancel_requested:
-                    # The answer the refused Complete carried is the stopped reply's, as a mid-call stop keeps its text.
-                    return await self._terminate(Cancelled(), "cancelled", "stopped", answer=self._refused_answer)
-            except Exception as exc:
-                # The re-sync or the cancel failed: fall back to the Fail(commit_rejected) below.
-                self.log.warning("run.late_stop_check_failed", errorType=type(exc).__name__)
             return await self._fail_safely(COMMIT_REJECTED, str(refused))
         except Exception as exc:
             self.log.error("run.kernel_error", exc=exc, errorType=type(exc).__name__)
@@ -4818,7 +4809,8 @@ class _ClaimedRun:
             await self._sync()
             if self.run.cancel_requested:
                 self.log.info("run.cancel", reason="cancel_requested", during="commit")
-                return await self._terminate(Cancelled(), "cancelled", "stopped")
+                # The answer a refused Complete carried is the stopped reply's, as a mid-call stop keeps its text.
+                return await self._terminate(Cancelled(), "cancelled", "stopped", answer=self._refused_answer)
         return None
 
     async def _fail_safely(self, error_type: str, message: str) -> Disposition:
