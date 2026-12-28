@@ -3712,12 +3712,15 @@ engines_check_broker_after_launch() {
 # app could not be asked, 4 no readiness CLI in this image (a release before it), 5 an answer it cannot read.
 # A fix is shown as a server command only when this installer takes it; any other points to the admin guide. The one
 # exception is the second argument, engine-build.sh's path from a checkout ("-" without one), for the ACP images this
-# installer never builds, tagged under the third, HARNESS_ENGINE_IMAGE_REGISTRY (blank: none), as the worker runs them;
-# the fourth is the checkout's allowlist ("-" without one), whose pins must be the app image's for that build to help.
+# installer never builds, tagged under the HARNESS_ENGINE_IMAGE_REGISTRY the running app has, as the worker runs them; the
+# third is the one .env names, told apart when it differs (the app takes it only once restarted); the fourth is the
+# checkout's allowlist ("-" without one), whose pins must be the app image's for that build to help.
 ENGINES_DOCTOR_PY='
 import json, os, shlex, subprocess, sys
 print("pxh-doctor\t1", flush=True)
-allowlist, builder, registry, checkout, cli = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+allowlist, builder, env_registry, checkout, cli = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+# Read as harness_engines/release.py reads it: this runs in the app container, so it is what the worker asks for.
+registry = os.environ.get("HARNESS_ENGINE_IMAGE_REGISTRY", "").strip().rstrip("/")
 if not os.path.isfile(cli[1]):
     sys.exit(4)
 GUIDE = "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/docs/agent-harness-v2/guides/admin-guide.md"
@@ -3838,6 +3841,8 @@ def build_how():
                 return "see " + ACP_GUIDE
             command += " --tag " + shlex.quote(registry + "/" + run_images[kind])
         commands.append(command)
+    if env_registry != registry:
+        return "; ".join(commands) + " (the names the app runs now: .env names another HARNESS_ENGINE_IMAGE_REGISTRY, which ./install.sh applies)"
     return "; ".join(commands)
 if not any(check.get("engines") for check in checks.values()):
     emit("fail", "Engine profile", "allows no coding engine", "see " + GUIDE)

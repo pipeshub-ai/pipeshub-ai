@@ -298,7 +298,10 @@ if [[ "$1" == compose ]]; then
         shift; pargs=()
         for a in "$@"; do if [[ "$a" == /app/* ]]; then pargs+=("${APP_IMAGE_FS}${a}"); else pargs+=("$a"); fi; done
         cd "${APP_IMAGE_FS}${wd}" || exit 126
-        PATH="$STATE/node-bin:$PATH" exec "$HOST_PYTHON" "${pargs[@]}"
+        # The container's environment is the one it was started with, not the caller's.
+        cid="$(awk -v s="$svc" '$1 == s {print $2}' "$STATE/running" | tail -1)"
+        creg="$(sed -n 's/^HARNESS_ENGINE_IMAGE_REGISTRY=//p' "$STATE/cenv.$cid" 2>/dev/null)"
+        PATH="$STATE/node-bin:$PATH" HARNESS_ENGINE_IMAGE_REGISTRY="$creg" exec "$HOST_PYTHON" "${pargs[@]}"
       fi
       exit 0 ;;
     up)
@@ -1781,11 +1784,25 @@ contains "and still gives the readiness, with the guide line" "$(doctor_lines)" 
 contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
 mv "$STATE/checkout-allowlist.json" "$checkout_list"
 pin_goose 1.0.0
+app_cenv="$STATE/cenv.$(awk '$1 == "pipeshub-ai" {print $2}' "$STATE/running" | tail -1)"
+cp "$app_cenv" "$STATE/app-cenv.saved"
+{ grep -v '^HARNESS_ENGINE_IMAGE_REGISTRY=' "$STATE/app-cenv.saved"; echo "HARNESS_ENGINE_IMAGE_REGISTRY=registry.example/pxh/"; } >"$app_cenv"
 RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="registry.example/pxh/")
 run_install --doctor
-RUN_ENV=()
 contains "with a registry, the build is tagged with the name the worker runs" "$(doctor_lines)" \
 "$BUILD_GOOSE --tag registry.example/pxh/pxh-goose-tools:1.0.0-ph1"
+lacks "and no note while .env names the same one" "$OUT" ".env names another HARNESS_ENGINE_IMAGE_REGISTRY"
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="mirror.example/other")
+run_install --doctor
+contains ".env changed since the app started: the tag is the running worker's" "$(doctor_lines)" \
+"$BUILD_GOOSE --tag registry.example/pxh/pxh-goose-tools:1.0.0-ph1 (the names the app runs now: .env names another HARNESS_ENGINE_IMAGE_REGISTRY, which ./install.sh applies)"
+lacks "and not .env's" "$OUT" "mirror.example/other/pxh-goose-tools"
+mv "$STATE/app-cenv.saved" "$app_cenv"
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="registry.example/pxh")
+run_install --doctor
+RUN_ENV=()
+contains "a registry only in .env: the untagged build the app runs now, and the note" "$(doctor_lines)" \
+"$BUILD_GOOSE (the names the app runs now: .env names another HARNESS_ENGINE_IMAGE_REGISTRY, which ./install.sh applies)"
 new_install doctor-acp-curl curl
 readiness_acp 1 >"$STATE/doctor.json"
 run_install --doctor
