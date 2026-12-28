@@ -290,9 +290,10 @@ async def test_a_group_that_lost_a_file_nobody_can_list_loses_it(shared: Sim) ->
 
 
 @pytest.mark.parametrize("stored", ["no list yet", "a list"])
+@pytest.mark.parametrize("reindex", ["whose write was refused", "that no sync has met"])
 @pytest.mark.parametrize("first", ["the re-index", "the sync"])
 async def test_two_processes_that_change_the_owed_checks_lose_neither(
-    sim: Sim, monkeypatch: pytest.MonkeyPatch, first: str, stored: str,
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, first: str, stored: str, reindex: str,
 ) -> None:
     """One writes the list between the other's read and its write. Each has a connector of its own, so no lock is shared."""
     mine, other = sim.connector, copy.copy(sim.connector)
@@ -301,7 +302,12 @@ async def test_two_processes_that_change_the_owed_checks_lose_neither(
         await mine._park_holder_recheck("before", None)
 
     async def by_reindex(connector: GoogleDriveTeamConnector) -> None:
-        await connector._change_owed_checks(owed={"f:"}, unless_synced=False)
+        if reindex == "whose write was refused":
+            await connector._change_owed_checks(owed={"f:"}, unless_synced=False)
+            return
+        async with unless_synced_since(sim.provider, sim.connector_id) as stamp:  # locks the app too, before the list
+            await connector._park_holder_recheck("f", None)
+        assert not stamp.tripped
 
     async def by_sync(connector: GoogleDriveTeamConnector) -> None:
         await connector._park_holder_recheck("g", None, changed_drive=True)
