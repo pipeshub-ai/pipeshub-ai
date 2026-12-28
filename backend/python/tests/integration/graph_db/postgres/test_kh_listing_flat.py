@@ -763,6 +763,21 @@ async def test_a_page_with_a_total_asks_a_filters_own_index_whatever_leads_the_o
         assert (seen["kg.listing_probe"], seen["kg.listing_narrow"]) == ((0, 1) if total else (1, 0)), seen
 
 
+@pytest.mark.parametrize("sort_field", ["updatedAt", "name"])
+async def test_a_status_and_an_author_below_a_folder_are_both_kept(pg_db, sort_field: str) -> None:
+    p, org = prov(pg_db), new_org()
+    await seed_folder(p, pg_db, org, 6, readable_kids=[f"c{i:04d}" for i in range(6)])
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": f"c{i:04d}", "indexingStatus": "COMPLETED" if i % 2 else "FAILED"} for i in range(6)], "records")
+        await p.batch_create_edges([{**edge(f"c{i:04d}", "records", "u1", "users"), "edgeType": "AUTHORED_BY"} for i in range(4)], "entityRelations")
+    await flip(pg_db, org)
+    kids = [f"c{i:04d}" for i in range(6)]
+    for filters, want in (({"author_ids": ["u1"]}, kids[:4]), ({"indexing_status": ["COMPLETED"]}, kids[1::2]), ({"author_ids": ["u1"], "indexing_status": ["COMPLETED"]}, ["c0001", "c0003"])):
+        with ctx(org):
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=["fold", *kids], filters=filters), start_id="fold", start_type="folder", limit=50, sort_field=sort_field, sort_dir="DESC")
+        assert (sorted(r["id"] for r in page["rows"]), page["total"]) == (want, len(want)), filters
+
+
 async def test_a_common_status_has_the_same_total_on_every_page_and_in_every_order(pg_db, monkeypatch) -> None:
     """The capped total of a status that many records have is counted by the index of the status whatever the page's order: exact up to COUNT_CAP, the cap when there are more, and a lower bound
     once the count is out of time."""

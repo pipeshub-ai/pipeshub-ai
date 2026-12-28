@@ -324,6 +324,7 @@ describe('Knowledge Base Controller', () => {
       await getKnowledgeHubNodes(createMockAppConfig())(createMockRequest(), res, next)
 
       expect(execStub.calledOnce).to.be.true
+      expect(execStub.firstCall.args[4]?.signal?.aborted).to.be.true
       expect(next.called).to.be.false
       expect(res.status.called).to.be.false
     })

@@ -599,8 +599,8 @@ class KhBrowseMixin(PgBase):
                     rows = await self._kq_page(sql, tuple(c.values), transaction)
                 if side:
                     sql = kgl.browse_lit_sql(where, *by, by_sk=gset.by_sk, left=asked, stale=c.add(sorted(gset.stale or ())), most=c.add(UNDECIDED_MAX + 1))
-                    lit, rest = (await self._kq_page(kgl.as_sets(sql, c.values), tuple(c.values), transaction))[0]
-                    rows, more = [*rows, {"kind": 3, "folder": False, "n": lit}], len(rest) > UNDECIDED_MAX
+                    met, lit, rest = (await self._kq_page(kgl.as_sets(sql, c.values), tuple(c.values), transaction))[0]
+                    rows, more = [*rows, {"kind": 3, "folder": False, "n": lit}], len(rest) > UNDECIDED_MAX or bool(cap and met > cap)      # (records past the cap were not looked at)
                     left = [*left, *await self._kq(lambda tx: tx.fetch(kgl.BROWSE_UP, walk[2], rest[:UNDECIDED_MAX]), transaction)]
                 counts, capped = capped_counts(rows, cap)
                 if cap and len(left) > COUNT_SCAN and not CAP_TOTALS.get():      # the page's rows do not wait for the check of so many either: at least what the classes admit

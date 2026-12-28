@@ -848,7 +848,7 @@ CONTAINER = " AND (r.kind = 2 OR r.folder)"
 
 
 def browse_lit_sql(where: str, plain: str, own: str, granted: str, unvouched: str, app: str, links: str | None, *, by_sk: bool, left: str, stale: str, most: str) -> str:
-    """The records among the children of the start that the classes admit, for a sidebar's total (:func:`arrows_sql` over every one of them): ``n``, how many have a child the classes admit, and
+    """The records among the children of the start that the classes admit, for a sidebar's total (:func:`arrows_sql` over every one of them): ``met``, how many were looked at (``$3`` of each scope at most), ``n``, how many of those have a child the classes admit, and
     ``rest``, the keys (``most`` at most) of those the classes leave open: with a child they do not decide (by its stamp, its connector, its class, a waiting change: ``stale``), or a linked
     one and none they admit. Any other opens on nothing. ``left``: as :func:`browse_count_sql`. Not for a connector with a group that hides its children. A record's children by one index."""
     def some(cond: str) -> str:
@@ -859,7 +859,7 @@ def browse_lit_sql(where: str, plain: str, own: str, granted: str, unvouched: st
            f"WHEN {some(f'{waits} OR k.app_sk <> {app}::bigint OR k.class_id = ANY({unvouched}::bigint[])')} "
            "OR EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = $1 AND l.parent_sk = c.sk AND l.kind = 1) THEN 2 ELSE 0 END")
     records = where.replace(WITH_CHILDREN_STAMPED, "r.leaf IS NOT TRUE") + " AND r.kind = 3 AND NOT r.folder"
-    return ("/* pipeshub:kg.browse_lit */ SELECT count(*) FILTER (WHERE q.how = 1) AS n, "
+    return ("/* pipeshub:kg.browse_lit */ SELECT count(*) AS met, count(*) FILTER (WHERE q.how = 1) AS n, "
             f"coalesce((array_agg(q.sk) FILTER (WHERE q.how = 2))[1:{most}::int], '{{}}') AS rest "
             f"FROM ({_admitted_children(f'c.sk, {how} AS how', records, plain, own, granted, unvouched, app, links, by_sk=by_sk, left=left)}) q")
 

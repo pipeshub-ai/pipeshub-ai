@@ -639,7 +639,7 @@ def _drop_all(engine: Engine, names: list[str] | frozenset[str], why: str, hint:
 
 def _analyze(engine: Engine, modules: list) -> None:
     """ANALYZE what the ``ANALYZE_AFTER`` of the revisions just applied names, after their commit: a revision that gives a table a trigger keeps its writers waiting
-    to the end of the upgrade's transaction, and so for as long as the samples of a large table are read in it. A failure is logged: autovacuum analyzes later."""
+    to the end of the upgrade's transaction, and so for as long as the samples of a large table are read in it. A failure is logged: autovacuum never analyzes a partitioned table itself."""
     for what in (w for m in modules for w in getattr(m, "ANALYZE_AFTER", ())):
         t0 = time.monotonic()
         try:
@@ -648,7 +648,7 @@ def _analyze(engine: Engine, modules: list) -> None:
                 c.exec_driver_sql(f"ANALYZE {what}")
             log(f"{what}: analyzed in {time.monotonic() - t0:.1f}s")
         except Exception as exc:
-            log(f"WARNING {what} was not analyzed: {str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__}; run it by hand, or leave it to autovacuum")
+            log(f"WARNING {what} was not analyzed: {str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__}; run ANALYZE on it by hand: autovacuum does not analyze a partitioned table, and queries are planned on its old statistics until then")
 
 
 OUTCOME_WAIT_S = 60.0

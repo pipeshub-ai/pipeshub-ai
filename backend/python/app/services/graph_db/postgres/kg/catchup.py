@@ -70,7 +70,7 @@ STATES = """/* pipeshub:kg.catchup_states */ SELECT s.app_sk, s.code_epoch, s.ve
     AND k.coll = 1 WHERE s.org_id = $1 AND k.id = ANY($2::text[]) ORDER BY s.app_sk"""
 OTHERS = """/* pipeshub:kg.catchup_others */ SELECT EXISTS (SELECT 1 FROM kg.restamp_queue WHERE org_id = $1 AND reason = $2 AND claimed_by <> $3
     AND heartbeat_ms >= floor(extract(epoch FROM clock_timestamp()) * 1000) - $4)"""
-HELD = "/* pipeshub:kg.catchup_held */ SELECT id FROM kg.restamp_queue WHERE org_id = $1 AND id = ANY($2::bigint[]) AND claimed_by = $3"
+HELD = "/* pipeshub:kg.catchup_held */ SELECT id, heartbeat_ms FROM kg.restamp_queue WHERE org_id = $1 AND id = ANY($2::bigint[]) AND claimed_by = $3 ORDER BY id"
 JOBS = "/* pipeshub:kg.catchup_jobs */ SELECT id FROM kg.restamp_queue WHERE org_id = $1 AND app_sk = $2 ORDER BY id"
 MARKED = "/* pipeshub:kg.catchup_marked */ SELECT sk, coll, id, kind FROM kg.records WHERE org_id = $1 AND fence_job = $2 ORDER BY sk LIMIT $3"
 # Principals kg keeps a key of and the graph no node.
@@ -165,7 +165,8 @@ class _Fence:
 
         async def go(tx: Tx) -> None:
             for r in await tx.fetch(HELD, self._org, list(self._jobs), self._worker):
-                await KgWriter(tx).queue_done(r["id"])
+                if await KgWriter(tx).queue_touch(r["id"], r["heartbeat_ms"], self._worker, 1, None):      # it locks the row: a worker that took it over since keeps it
+                    await KgWriter(tx).queue_done(r["id"])
         try:
             with bind(_ctx(self._org)):
                 await self._db.run(go, write=True)

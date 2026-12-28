@@ -1638,6 +1638,8 @@ async def test_the_sidebar_of_a_wide_project_lists_and_counts_what_it_does_held_
     import app.core.db.uow as uow
     from app.services.graph_db.postgres.kg.drainer import drain_org
     p, org, sparse = prov(pg_db), new_org(), case == "sparse"
+    for part in (kh_browse, kh_listing):      # a slow statement must not end the count early
+        monkeypatch.setattr(part, "BUDGET_S", 60)
     file, folder = {"connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}, {"mimeType": "application/vnd.folder"}
     kid = {**{f"t{i:02d}": f"t{i:02d}-kid" for i in range(20)}, "t50": "shut", "t51": "by-link", "t52": "stub", "t53": "blind", "t54": "alien", "t55": "pending", "t56": "t56-kid", "t57": "t57-kid",
            "t58": "t58-kid"}
@@ -1711,6 +1713,11 @@ async def test_the_sidebar_of_a_wide_project_lists_and_counts_what_it_does_held_
         m.setattr(kh_browse, "UNDECIDED_MAX", 2)      # more of them than are asked about: the total is what is known
         page = (await pages("name", "ASC"))[0]
         assert (page[3], page[1] < len(want)) == ((None, False) if sparse else (True, True)), page
+        m.setattr(kh_browse, "UNDECIDED_MAX", 200)
+        for most in range(1, len(want)):      # the records looked at may all open on nothing: a total below the cap is still no whole one
+            m.setattr(kh_browse, "COUNT_CAP", most)
+            page = (await pages("name", "ASC"))[0]
+            assert page[3] or page[1] == len(want), (most, page)
 
     only = await _class_of(org, "t58-kid")
     assert only not in {await _class_of(org, k) for k in ("t58", "t00-kid")}

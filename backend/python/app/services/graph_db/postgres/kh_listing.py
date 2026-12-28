@@ -898,6 +898,8 @@ class KhListingMixin(PgBase):
             # record the viewer cannot read. A record must be in the scope of every people facet sent: the facets are intersected in the read, and the bound
             # on a view too wide applies to that intersection.
             scope = authored if scope is None else sorted(set(scope) & set(authored))
+            if ids is not None:      # the status was taken off the filters for these records, which only a read below the start holds to
+                scope, ids = sorted(set(scope) & set(await self._kh_records(org, ids, transaction))), None
             named, status, by_status = None, None, False      # a scope is read by its keys: the search and the status are conditions of that read, not window marks (``bare`` carries no keys)
         if under is not None and scope is not None:      # few enough to ask all of them their way up: the page is of the ones below the start, as if they had been read down from it
             at: list[tuple[int, int | None]] = [(sk, None) for sk in scope]
