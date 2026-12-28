@@ -307,6 +307,7 @@ async def test_every_drive_reindex_handler_lets_a_refusal_through(monkeypatch: p
     loop.logger, loop.connector_id, loop.drive_data_source = MagicMock(), "c", MagicMock()
     loop.data_entities_processor = MagicMock(org_id="o", skips_permission_writes=AsyncMock(return_value=False))
     loop._check_and_fetch_updated_record, loop._listing_cut = refused, False
+    loop._sync_notes = drive_module._ItemNotes()
     with pytest.raises(ReindexSuperseded):
         await loop.reindex_records([MagicMock()])
 
