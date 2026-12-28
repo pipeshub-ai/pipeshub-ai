@@ -55,13 +55,9 @@ ALLOWED: dict[str, str] = {
     "migrate_group_permissions_to_user": SYNC_ONLY,
     "withdraw_app_user_access": GRANT,
     "reap_external_app_users": GRANT,
-    "delete_principal_permission_from_record": GRANT,
-    "drop_withdrawn_grants": GRANT,
     "on_user_group_member_removed": GRANT,
-    "delete_group_permission_from_record": GRANT,
-    "delete_permission_from_record": GRANT,
-    "remove_user_grants_from_records": GRANT,
-    "remove_grants_from_records": GRANT,
+    "remove_user_grants_from_records": SYNC_ONLY,
+    "remove_grants_from_records": SYNC_ONLY,
     "remove_principal_grant": GRANT,
     "remove_grants_on_records_owned_by": GRANT,
     "withdraw_team_app_edge": GRANT,
@@ -72,7 +68,6 @@ ALLOWED: dict[str, str] = {
     "remove_user_access_to_record": GRANT,
     "unlink_shared_records_except": GRANT,
     "unlink_authenticator": GRANT,
-    "stop_inheriting_permissions": INHERITED_EDGE,
     "delete_edges_between_collections": INHERITED_EDGE,
     "_detach_live_children": SYNC_ONLY,
     "on_records_attached_to_parent": SYNC_ONLY,
@@ -168,7 +163,9 @@ def test_every_plain_write_of_the_processor_is_listed_with_its_reason() -> None:
 
 def test_the_saves_a_reindex_reaches_are_not_listed() -> None:
     guarded = {"batch_upsert_records", "add_permission_to_record", "on_records_detached_from_parent", "on_external_app_users",
-               "on_records_deleted_cascade", "delete_records_and_relations", "replace_record_grants"}
+               "on_records_deleted_cascade", "delete_records_and_relations", "replace_record_grants",
+               "delete_permission_from_record", "delete_group_permission_from_record", "delete_principal_permission_from_record",
+               "drop_withdrawn_grants", "stop_inheriting_permissions"}
     assert not guarded & ALLOWED.keys()
     assert not guarded & _plain_writers()
 
@@ -307,7 +304,8 @@ async def test_every_drive_reindex_handler_lets_a_refusal_through(monkeypatch: p
     refused = AsyncMock(side_effect=ReindexSuperseded("a sync ran"))
 
     loop = GoogleDriveTeamConnector.__new__(GoogleDriveTeamConnector)
-    loop.logger, loop.drive_data_source, loop.data_entities_processor = MagicMock(), MagicMock(), MagicMock(org_id="o")
+    loop.logger, loop.connector_id, loop.drive_data_source = MagicMock(), "c", MagicMock()
+    loop.data_entities_processor = MagicMock(org_id="o", skips_permission_writes=AsyncMock(return_value=False))
     loop._check_and_fetch_updated_record, loop._listing_cut = refused, False
     with pytest.raises(ReindexSuperseded):
         await loop.reindex_records([MagicMock()])

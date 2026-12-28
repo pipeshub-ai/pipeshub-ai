@@ -663,7 +663,7 @@ class FakeEntitiesProcessor:
         records_with_permissions: list[tuple[Any, list[Any]]],
         *,
         replace_permissions: bool = False,
-    ) -> None:
+    ) -> list[Any]:
         del replace_permissions
         for record, _ in records_with_permissions:
             self._check_write(record.external_record_id)
@@ -676,6 +676,7 @@ class FakeEntitiesProcessor:
             self._upsert_permissions(record.external_record_id, permissions)
             self._ensure_parent(record)
             self._note_written(record)
+        return [record for record, _ in records_with_permissions]
 
     def _upsert_permissions(self, external_id: str, permissions: list[Any]) -> None:
         existing = self.permissions.setdefault(external_id, [])
