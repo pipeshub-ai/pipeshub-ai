@@ -9,9 +9,13 @@ import anyio
 import pytest
 
 from app.connectors.services import connector_delete_request
-from app.connectors.services.connector_delete_request import request_connector_delete
+from app.connectors.services.connector_delete_request import (
+    ConnectorBusyError,
+    request_connector_delete,
+)
 from app.connectors.services.storage_release import list_pending_storage_releases
 from app.services.graph_db.conditions import Cond, holds
+from app.utils.store_deadline import store_timeout
 from tests.support.in_memory_config import InMemoryConfigService
 
 log = logging.getLogger("test")
@@ -307,3 +311,58 @@ async def test_the_mark_is_cleared_when_the_requests_task_group_is_cancelled_whi
     # The group has ended, so nothing of the request runs any more: the clean-up was awaited, not left behind.
     assert graph.node is not None and graph.node["status"] is None
     assert not went_on
+
+
+class _TimedOutError(Exception):
+    """What a store's client raises once the server ended the statement at its limit and rolled it back."""
+
+    log_error_class = "timeout"
+
+
+@pytest.mark.parametrize("held_for", ["the mark", "the clearing of the mark"])
+async def test_a_connector_held_by_another_write_keeps_nobody_waiting(held_for: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_delete_request, "REQUEST_WAIT_SECONDS", 0.2)
+    graph, producer, settings = _Graph("IDLE"), _Producer(), InMemoryConfigService()
+    limits: list[float | None] = []
+
+    async def held(*_: object) -> None:
+        limits.append(store_timeout(None))
+        await asyncio.sleep(limits[-1] or 0)
+        raise _TimedOutError
+
+    recheck = None
+    if held_for == "the mark":
+        graph.update_nodes_if = held  # type: ignore[method-assign]
+    else:
+        graph.update_node_fields_if_match = held  # type: ignore[method-assign]
+        monkeypatch.setattr(connector_delete_request, "_CLEAR_RETRY_SECONDS", (0, 0))
+
+        async def recheck() -> None:
+            raise RuntimeError("an agent uses it now")
+
+    asked = _request(graph, producer, "IDLE", settings, recheck)
+    if held_for == "the mark":
+        with pytest.raises(ConnectorBusyError):
+            await asked
+        assert len(limits) == 1  # it does not wait for the same lock again to clear a mark that was rolled back
+        assert graph.node == {"_key": "c1", "type": "RSS", "status": "IDLE"}
+        assert producer.sent == [] and await list_pending_storage_releases(settings) == []
+    else:
+        await asked
+    assert all(limit is not None and limit <= 0.2 for limit in limits)
+    assert store_timeout(None) is None
+
+
+async def test_a_mark_nobody_answered_is_still_cleared() -> None:
+    """This side gave up, so the store may have written it: that is not a connector that is only busy."""
+    graph = _Graph("IDLE")
+    write = graph.update_nodes_if
+
+    async def written_unanswered(*args: Any) -> None:  # noqa: ANN401
+        await write(*args)
+        raise TimeoutError
+
+    graph.update_nodes_if = written_unanswered  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        await _request(graph, _Producer(), "IDLE")
+    assert graph.node is not None and graph.node["status"] is None

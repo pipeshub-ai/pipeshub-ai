@@ -595,6 +595,7 @@ class ArangoHTTPClient:
                 "exclusive": exclusive or []
             }
         }
+        lock_timeout_seconds = store_timeout(lock_timeout_seconds)
         if lock_timeout_seconds is not None:
             payload["lockTimeout"] = lock_timeout_seconds
 

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-__all__ = ["statement_limit", "store_deadline", "store_timeout"]
+__all__ = ["limit_statements_from_here", "statement_limit", "store_deadline", "store_timeout"]
 
 _AT: ContextVar[float | None] = ContextVar("store_deadline", default=None)
 _EACH: ContextVar[float | None] = ContextVar("store_statement_limit", default=None)
@@ -46,6 +46,11 @@ def statement_limit(seconds: float) -> Iterator[None]:
         yield
     finally:
         _EACH.reset(token)
+
+
+def limit_statements_from_here(seconds: float) -> None:
+    """``statement_limit`` for the rest of this request, set by a route's dependency: the request's context ends with it."""
+    _EACH.set(seconds)
 
 
 def store_timeout(own: float | None) -> float | None:

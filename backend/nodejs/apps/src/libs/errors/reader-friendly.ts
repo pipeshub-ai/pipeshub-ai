@@ -111,6 +111,9 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // (_CAP_CHECK_FAILED) — the 503 when a personal connector is not added
   // because the per-source limit could not be checked.
   "We couldn't check the limit on personal connectors just now, so this one was not added. Please try again in a moment.",
+  // backend/python/app/connectors/api/router.py (CONNECTOR_BUSY) — the 503 when
+  // another write held a connector for as long as its delete may wait.
+  'This connector is busy right now, so it was not removed. Please try again in a moment.',
   // backend/nodejs/apps/src/modules/mail/types/mail-event.types.ts
   // (SMTP_PROBLEM_MESSAGES) — the 502 from the mail route when the SMTP server
   // rejected the sign-in or could not be reached.

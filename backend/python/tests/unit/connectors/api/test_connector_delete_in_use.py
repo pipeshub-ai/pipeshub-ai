@@ -3,15 +3,19 @@ person deleting can open, and a check that cannot be made refuses the delete."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 
 from app.agents.versions import AgentVersionStore
 from app.connectors.api import router
+from app.utils.store_deadline import store_timeout
 from tests.support.agent_routes import (
     AGENTS,
     PERMISSION,
@@ -390,3 +394,35 @@ async def test_each_owner_is_asked_once(graph) -> None:
     agents = [{"id": str(n), "name": "A", "createdBy": "k-alice"} for n in range(5)]
     assert await agents_that_can_use(graph, "personal", agents, "org-1") == []
     assert len(graph.calls_to("check_access")) == 1
+
+
+async def test_a_busy_connector_is_answered_try_again(graph: InMemoryGraph, monkeypatch: pytest.MonkeyPatch) -> None:
+    request = _make_request(user_id="u-bob", org_id="org-1", is_admin=False)
+    request.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(return_value=dict(graph.nodes["apps"]["team"]))
+    monkeypatch.setattr(router, "check_beta_connector_access", AsyncMock())
+    monkeypatch.setattr(router, "removal_audience", AsyncMock(return_value=[]))
+    monkeypatch.setattr(router, "request_connector_delete", AsyncMock(side_effect=router.ConnectorBusyError("held")))
+    with pytest.raises(HTTPException) as refused:
+        await router.delete_connector_instance("team", request, graph)
+    assert refused.value.status_code == 503 and refused.value.detail == router.CONNECTOR_BUSY
+    gateway = Path(__file__).parents[5] / "nodejs/apps/src/libs/errors/reader-friendly.ts"
+    assert f"'{router.CONNECTOR_BUSY}'," in gateway.read_text(encoding="utf-8")  # else the person reads a general sentence
+    assert refused.value.headers == {"Retry-After": "30"}
+
+
+async def test_every_statement_of_a_delete_request_has_a_limit() -> None:
+    """Set by the route's first dependency, so it holds for the ones after it and the route itself."""
+    app, seen = FastAPI(), []
+    [route] = [r for r in router.router.routes if getattr(r, "endpoint", None) is router.delete_connector_instance]
+
+    @app.delete("/", dependencies=[route.dependencies[0]])
+    async def read() -> None:
+        seen.append(store_timeout(None))
+
+    async def ask() -> int:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+            return (await client.delete("/")).status_code
+
+    assert await asyncio.create_task(ask()) == 200  # a task of its own, as the server gives each request
+    assert seen == [router.REQUEST_WAIT_SECONDS]
+    assert store_timeout(None) is None

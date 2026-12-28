@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.arango import arango_http_provider as module
+from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.grant_locks import retried_work, work
 from app.services.graph_db.conditions import EQ, Cond
+from app.utils.store_deadline import store_deadline
 from tests.support.log_capture import logged_line
 
 HELD = Exception('Query failed (status=409): {"errorNum":1200,"errorMessage":"AQL: timeout waiting to lock key"}')
@@ -423,3 +426,25 @@ async def test_a_cancelled_move_of_a_knowledge_base_gives_its_locks_back(provide
     move = provider.migrate_legacy_kb_to_app(kb_record_group={"_key": "kb1"}, org_id="o", resolved_creator_key=None)
     await _cancelled(asyncio.create_task(move), holding)
     provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+
+
+async def test_a_held_connector_is_waited_for_no_longer_than_the_caller_has(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=HELD)
+    provider.http_client.begin_transaction = AsyncMock(return_value="t")
+    began = time.monotonic()
+    with store_deadline(began + 0.05), pytest.raises(Exception, match="1200"):
+        await provider.update_nodes_if("apps", {"kb": {"status": "DELETING"}}, [Cond("status", EQ, "IDLE")])
+    assert time.monotonic() - began < 5
+
+
+async def test_a_transaction_waits_for_its_collections_no_longer_than_the_caller_has() -> None:
+    client = ArangoHTTPClient(base_url="http://localhost:8529", username="root", password="x", database="db", logger=MagicMock())
+    response = MagicMock(status=201, json=AsyncMock(return_value={"result": {"id": "t"}}))
+    session = MagicMock()
+    session.post.return_value.__aenter__ = AsyncMock(return_value=response)
+    client._get_session = AsyncMock(return_value=session)
+    await client.begin_transaction([], ["apps"])
+    assert "lockTimeout" not in session.post.call_args.kwargs["json"]
+    with store_deadline(time.monotonic() + 7):
+        await client.begin_transaction([], ["apps"])
+    assert 6 < session.post.call_args.kwargs["json"]["lockTimeout"] <= 7
