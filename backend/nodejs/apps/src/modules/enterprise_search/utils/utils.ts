@@ -237,6 +237,8 @@ export const buildUserQueryMessage = (
 ): Omit<IMessage, 'citations'> => ({
   messageType: 'user_query',
   content: storedQuestion(query, command),
+  // The row keeps the typed words alone: that there were others is kept beside them.
+  ...(carriesThreadText(query) ? { carriedThread: true as const } : {}),
   contentFormat: 'MARKDOWN',
   ...(appliedFilters ? { appliedFilters } : {}),
   modelInfo:
@@ -998,7 +1000,7 @@ export const withViewerSources = async <C extends { messages?: unknown }>(
 
 /**
  * A conversation on its way to `viewer` in a turn's frame or a JSON answer, as a fetch shows it: each answer judged
- * for them (`redactConversationFor`), then the sources other people's messages name.
+ * for them (`redactConversationFor`), then the sources other people's messages name, and the title as it is shown.
  */
 export const conversationForViewer = async <C extends { messages?: unknown }>(
   appConfig: AppConfig,
@@ -1038,12 +1040,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
       ? (conversation.messages as object[])
       : undefined,
   );
-  return Array.isArray(sourced.messages)
-    ? {
-        ...sourced,
-        messages: viewWriters(sourced.messages as object[], viewer.userId),
-      }
-    : sourced;
+  return {
+    ...sourced,
+    ...('title' in sourced && {
+      title: conversationExtensions().views.displayTitle(
+        sourced.title as string | undefined,
+        conversation,
+        viewer.userId,
+      ),
+    }),
+    ...(Array.isArray(sourced.messages) && {
+      messages: viewWriters(sourced.messages as object[], viewer.userId),
+    }),
+  };
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */
@@ -2023,6 +2032,23 @@ export const viewerAccess = (
   };
 };
 
+/** `view`, a session's fields for `userId`, with the title that person is shown for `conversation`. */
+export const withDisplayTitle = <T extends object>(
+  view: T,
+  conversation: object,
+  userId: string,
+): T =>
+  'title' in view
+    ? {
+        ...view,
+        title: conversationExtensions().views.displayTitle(
+          view.title as string | undefined,
+          conversation,
+          userId,
+        ),
+      }
+    : view;
+
 /** With `access` the role comes from the guard's policy, so a write recipient or team member is not reported as `read`. */
 export const addComputedFields = <
   T extends {
@@ -2044,14 +2070,7 @@ export const addComputedFields = <
     userId,
   );
   return {
-    ...cleaned,
-    ...('title' in cleaned && {
-      title: conversationExtensions().views.displayTitle(
-        cleaned.title as string | undefined,
-        conversation,
-        userId,
-      ),
-    }),
+    ...withDisplayTitle(cleaned, conversation, userId),
     ...viewerAccess(conversation, userId),
     ...(access && { accessLevel: access.accessLevel, access }),
   };
