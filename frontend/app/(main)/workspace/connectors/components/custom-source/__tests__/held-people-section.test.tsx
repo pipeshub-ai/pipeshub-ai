@@ -87,6 +87,26 @@ describe('HeldPeopleSection', () => {
     expect(screen.queryByText('c@example.com')).toBeNull();
   });
 
+  it('keeps the pages read when the list is left and opened again', async () => {
+    const page = (email: string, nextCursor: string | null) => ({
+      data: { heldEmails: [{ email, released: false, seen: 'a' }], nextCursor, hasMore: nextCursor !== null },
+    });
+    http.get.mockImplementation(async (url: string, options?: { params?: { cursor?: string } }) => {
+      const cursor = options?.params?.cursor ?? new URL(url, 'http://x').searchParams.get('cursor');
+      return cursor ? page('b@example.com', null) : page('a@example.com', 'c1');
+    });
+    const left = renderWithCache(<HeldPeopleSection sourceId="src-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await screen.findByText('b@example.com');
+    left.unmount();
+    http.get.mockClear();
+
+    renderWithCache(<HeldPeopleSection sourceId="src-1" />, left.cache);
+
+    await waitFor(() => expect(http.get).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('b@example.com')).toBeTruthy();
+  });
+
   it('says when nobody waits', async () => {
     http.get.mockResolvedValue({ data: { heldEmails: [], nextCursor: null, hasMore: false } });
     renderWithCache(<HeldPeopleSection sourceId="src-1" />);
