@@ -168,6 +168,54 @@ class TestDropboxForATeam(RestoredItemContract):
         await sync()
         assert source.trash.where(source.item) == LIVE
 
+    async def test_what_a_listing_from_the_start_no_longer_shows_goes_also_when_the_listing_was_repeated(
+        self, source: _Dropbox,
+    ) -> None:
+        """Dropbox reported the other file's delete only to the cursor that was dropped. The file it cannot answer for
+        holds the cursor, not that check, and comes back once Dropbox answers."""
+        shared, lookups = "7777", source.connector.data_source.files_get_metadata
+        other = source.file()
+        other.id, other.name, other.path_lower, other.path_display = "id:other", "other.txt", "/other.txt", "/other.txt"
+        source.changes = [[source.file(), other]]
+
+        async def sync() -> None:
+            await source.connector._sync_namespace(MEMBER, ANN, shared, frozenset())
+
+        await sync()
+        source.delete()
+        lookups.side_effect = lambda path, **_: (
+            _ok(other) if path == "id:other" else DropboxResponse(success=False, error=NOT_FOUND)
+        )
+        await sync()
+        assert source.trash.where(source.item) == TRASH
+        assert source.trash.where("id:other") == LIVE
+
+        # A listing from the start that fails at once.
+        source.connector._fresh_folders = {shared}
+        source.connector.data_source.files_list_folder.side_effect = lambda **_: (
+            DropboxResponse(success=False, error="InternalServerError('r', 503, 'x')")
+        )
+        await sync()
+        assert source.trash.where("id:other") == LIVE
+
+        # The next run repeats it: plan.txt is there again without a clear answer, other.txt is gone.
+        source.connector._fresh_folders = set()
+        source.changes = [[source.file()], [], []]
+        source.connector.data_source.files_list_folder.side_effect = lambda **_: source._since(0)
+        lookups.side_effect = lambda path, **_: DropboxResponse(
+            success=False, error=NOT_FOUND if path == "id:other" else "RateLimitError('r', None, 10)",
+        )
+        await sync()
+        assert source.trash.where("id:other") == TRASH
+        assert source.trash.where(source.item) == TRASH
+
+        lookups.side_effect = lambda path, **_: (
+            _ok(source.file()) if path == "id:plan" else DropboxResponse(success=False, error=NOT_FOUND)
+        )
+        await sync()
+        assert source.trash.where(source.item) == LIVE
+        assert source.trash.where("id:other") == TRASH
+
     async def test_the_next_member_who_lists_a_shared_folder_brings_it_back(self, source: _Dropbox) -> None:
         """The first lost the folder between the listing and the question, so Dropbox did not find the id for them."""
         shared, ben = "7777", "dbmid:ben"

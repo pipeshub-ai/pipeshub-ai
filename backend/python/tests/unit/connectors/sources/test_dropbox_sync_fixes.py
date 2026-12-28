@@ -1099,6 +1099,7 @@ class TestAFileInTheTrashThatDropboxCannotAnswerFor:
         async def lookup(path: str, **kwargs: object) -> DropboxResponse:
             return fail("InternalServerError(None, 503, 'x')") if path == "id:a1" else await found(path, **kwargs)
 
+        world.answer = world.conn.data_source.files_get_metadata
         world.conn.data_source.files_get_metadata = AsyncMock(side_effect=lookup)
         return world
 
@@ -1110,8 +1111,15 @@ class TestAFileInTheTrashThatDropboxCannotAnswerFor:
 
         assert done is True
         assert {"record:id:orphan", "recordGroup:sf:left", "record:id:left"} <= removed
-        assert world.records["id:a1"].is_deleted is True
+        assert world.records["id:a1"].is_deleted is True, "still in the trash: neither written nor deleted"
+        assert "record:id:a1" not in world.deleted
         world.conn.data_entities_processor.reap_external_app_users.assert_awaited_once_with("dbx-1")
+
+        world.conn.data_source.files_get_metadata = world.answer
+        await world.sync(full=False)
+        written = [record.external_record_id for call in world.conn.data_entities_processor.on_new_records.await_args_list
+                   for record, _ in call.args[0]]
+        assert written == ["id:a1"], "Dropbox answers on the next run, and the file is written as new"
 
     @pytest.mark.asyncio
     async def test_the_cursor_waits_and_it_is_reported(self, world: _DropboxTeam) -> None:
