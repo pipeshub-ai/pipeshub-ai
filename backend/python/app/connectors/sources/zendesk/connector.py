@@ -409,6 +409,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # This run's custom field definitions (`_load_ticket_fields`); none until they are read.
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
+        # Whether this run's field walk registered the fields or restricted the stored ones.
+        self._ticket_fields_settled = False
         self._ticket_values_unwritten = False
         # Tickets still set aside (pendingTicketIds) when the last ticket run ended: their values were never read.
         self._ticket_ids_pending = False
@@ -488,8 +490,15 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     async def run_sync(self) -> None:
         self._skipped_this_sync = []
         self._read_everything = True
+        self._ticket_fields_settled = False
         try:
-            await self._run_sync()
+            try:
+                await self._run_sync()
+            finally:
+                if not self._ticket_fields_settled:
+                    # Stopped before the field walk: Zendesk may have hidden a field since, and the values stored
+                    # tickets hold for it would keep reaching their readers under the old visibility.
+                    await self._restrict_unconfirmed_ticket_fields()
         except ZendeskAuthError as e:
             # A non-admin account's sign-in still works, so it does not count towards turning sync off.
             if isinstance(e, ZendeskNotAdminError) or not await switched_off_after_rejection(self, e):
@@ -655,15 +664,24 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
         org_count, orgs_complete = await self._sync_organizations(users_complete=users_complete)
 
+        # Outside the gate below: the field list needs no user, group or organization, and a field Zendesk hid since
+        # moves no ticket, so a run that skips the tickets must still confirm or restrict what stored values show.
+        ticket_error: Exception | None = None
+        try:
+            await self._load_ticket_fields()
+        except ZendeskAuthError as e:
+            ticket_error = e
+            log_skipped_part(self.logger, e, "Zendesk: ticket fields failed; continuing with Help Center sync")
         # Without those AppUserGroups (organizations' too) the grant is dropped, and the
         # advanced sync point would stop any later run repairing it.
-        ticket_error: Exception | None = None
-        if users_complete and memberships_complete and orgs_complete:
+        if ticket_error is not None:
+            ticket_count = 0
+            self._skip("tickets")
+        elif users_complete and memberships_complete and orgs_complete:
             try:
                 self._refresh_ticket_grants, users_checkpoint = (
                     await self._users_revoked_since_last_sync()
                 )
-                await self._load_ticket_fields()
                 model_outdated = (
                     not self._rebuild_ticket_edges and await self._ticket_grants_outdated()
                 )
@@ -942,6 +960,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
         self._ticket_values_unwritten = False
+        self._ticket_fields_settled = True
         try:
             datasource = await self._get_fresh_datasource()
             fields, complete = await self._fetch_paginated_list_checked(
@@ -1686,8 +1705,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
         on_new_records only adds permission edges, so a ticket moved to another group
         or reassigned to another requester would keep the old grants and stay readable
-        by people Zendesk no longer lets see it. After a full sync the edges are gone
-        already, and adding is correct.
+        by people Zendesk no longer lets see it.
         """
         for record, permissions in records_with_permissions:
             if self._replaces_ticket_grants(record, replace_all=replace_all):
@@ -1696,9 +1714,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
 
     def _replaces_ticket_grants(self, record: Record, *, replace_all: bool) -> bool:
-        """Whether this ticket's stored grants are swapped for the ones just computed, not added to."""
-        if self._rebuild_ticket_edges:
-            return False
+        """Whether this ticket's stored grants are swapped for the ones just computed, not added to.
+
+        A rebuild too: a missing sync point does not mean a full sync is running (a first run stopped before its first
+        checkpoint, or a full sync stopped early, leaves stored tickets behind), and outside one an add keeps the grants
+        of readers Zendesk no longer lets see the ticket."""
         return replace_all or record.version > 0 or self._refresh_ticket_grants
 
     def _is_deleted_ticket(self, ticket_data: dict[str, Any]) -> bool:
@@ -3245,10 +3265,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 and existing_record.external_record_group_id
                 != file_record.external_record_group_id
             )
+            if existing_record is not None and refresh_permissions:
+                # Replaced in the upsert that re-links it: added, its former readers would keep it (a rebuild need
+                # not be a full sync).
+                file_record.rewrite_permissions = True
+                existing_records.append(file_record)
             if existing_record is None or rebuild_edges or moved:
                 records_with_permissions.append((file_record, permissions))
-            if existing_record is not None and refresh_permissions and not rebuild_edges:
-                existing_records.append(file_record)
             child_records.append(ChildRecord(
                 child_type=ChildType.RECORD,
                 child_id=record_id,

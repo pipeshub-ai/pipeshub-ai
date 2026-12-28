@@ -233,7 +233,9 @@ nobody. `register` reads the stored scope for that, so pass it only a complete d
 a cut list would deprecate every field past the cut. When a pass does not finish (a cut walk, a malformed answer, a
 failed save or an auth failure), call `restrict_stored`: it keeps every stored key and chunk but makes each definition
 RESTRICTED, since a source can make a field staff-only without changing any record, and the stored visibility is no
-longer confirmed. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
+longer confirmed. Do the same when a run never starts the pass (it stops on an earlier stage), and run the pass in every
+sync rather than only when the record stage runs: a skipped pass leaves a field the source hid since open to every reader
+of the records that hold its values. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
 that returns to the scope, loses `indexed` in the coverage write `register` makes before it saves the scope. Zendesk's
 adapter (`zendesk/custom_fields.py`) uses all of these.
 

@@ -1780,15 +1780,18 @@ class TestStaleGrantReplacement:
 
         mock_data_entities_processor.on_updated_record_permissions.assert_not_awaited()
 
-    async def test_skipped_after_full_sync_wipe(self, zendesk_connector, mock_data_entities_processor) -> None:
-        """Edges are already gone, so adding is correct and replacing is wasted work."""
+    async def test_replaced_in_a_rebuild_too(self, zendesk_connector, mock_data_entities_processor) -> None:
+        """A run with no sync point need not be a full sync: a first run cut short before its first checkpoint, or a
+        full sync stopped early, leaves stored tickets whose old grants an add would keep."""
         zendesk_connector._rebuild_ticket_edges = True
+        perms = [object()]
 
         await zendesk_connector._replace_changed_record_permissions(
-            [(self._record(version=3), [])]
+            [(self._record(version=3), perms)]
         )
 
-        mock_data_entities_processor.on_updated_record_permissions.assert_not_awaited()
+        mock_data_entities_processor.on_updated_record_permissions.assert_awaited_once()
+        assert mock_data_entities_processor.on_updated_record_permissions.await_args.args[1] is perms
 
     async def test_existing_attachment_follows_its_moved_ticket(
         self, zendesk_connector, mock_data_entities_processor, mock_tx_store
@@ -3403,6 +3406,23 @@ class TestAttachmentChildRecords:
         )
         assert file_record.id == "rec-att"
         assert permissions == [PARENT_GRANT]
+
+    async def test_a_rebuild_replaces_grants_of_existing_attachment_in_its_upsert(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """A run with no sync point need not be a full sync, so the resent attachment's old grants are replaced in
+        the upsert that re-links it, not added to."""
+        self._existing(mock_tx_store)
+        zendesk_connector._rebuild_ticket_edges = True
+
+        await zendesk_connector._build_attachment_child_records(
+            self._comment(), self._parent(), [PARENT_GRANT], refresh_permissions=True
+        )
+
+        (record, permissions), = mock_data_entities_processor.on_new_records.await_args.args[0]
+        assert record.id == "rec-att" and record.rewrite_permissions
+        assert permissions == [PARENT_GRANT]
+        mock_data_entities_processor.on_updated_record_permissions.assert_awaited_once()
 
     async def test_streaming_leaves_existing_attachment_grants_alone(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor

@@ -13,7 +13,7 @@ import ast
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -376,6 +376,71 @@ async def _ticket_record(connector: Any, ticket: dict[str, Any]) -> Any:  # noqa
     return record
 
 
+class TestDiscoveryEveryRun:
+    """The field list does not depend on users, groups or organizations, so a run whose ticket stage is skipped still
+    confirms each field's visibility; a run that stops before the walk restricts every stored field."""
+
+    @staticmethod
+    def _stub(connector: Any, *, memberships_complete: bool = True) -> None:  # noqa: ANN401
+        connector._ensure_admin_account = AsyncMock()
+        connector.records_sync_point.read_sync_point = AsyncMock(return_value={"lastEndTime": 1767312000})
+        connector._fetch_users = AsyncMock(return_value=([], {}, True))
+        connector._fetch_custom_role_ticket_access = AsyncMock(return_value=({}, True))
+        connector._fetch_custom_status_labels = AsyncMock(return_value={})
+        connector._fetch_groups = AsyncMock(return_value=([], [], memberships_complete))
+        connector._sync_ticket_access_groups = AsyncMock()
+        connector._sync_organizations = AsyncMock(return_value=(0, True))
+        connector._users_revoked_since_last_sync = AsyncMock(return_value=(False, None))
+        connector._ticket_grants_outdated = AsyncMock(return_value=False)
+        connector._ticket_field_coverage_owed = AsyncMock(return_value=False)
+        connector._record_ticket_field_coverage = AsyncMock()
+        connector._sync_tickets = AsyncMock(return_value=0)
+        connector._sync_help_center_articles = AsyncMock(return_value=0)
+        connector.notify = AsyncMock()
+
+    @staticmethod
+    async def _seeded(connector: Any) -> tuple[Any, Any]:  # noqa: ANN401
+        _wire(connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await connector._load_ticket_fields()
+        config = connector.config_service
+        before = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        assert any(d.visibility is Visibility.RECORD for d in before)
+        return config, before
+
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    async def test_a_field_hidden_since_is_hidden_when_the_ticket_stage_is_skipped(
+            self, _f: Any, zendesk_connector) -> None:  # noqa: ANN401
+        config, _ = await self._seeded(zendesk_connector)
+        hidden = [{**f, "visible_in_portal": False} for f in zendesk_world.TICKET_FIELDS]
+        datasource = _wire(zendesk_connector, [_fields_page(hidden, None)])
+        zendesk_connector.config_service = config
+        self._stub(zendesk_connector, memberships_complete=False)
+
+        await zendesk_connector.run_sync()
+
+        zendesk_connector._sync_tickets.assert_not_awaited()
+        datasource.list_ticket_fields.assert_awaited_once()
+        after = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        assert after and all(d.visibility is not Visibility.RECORD for d in after)
+
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    async def test_a_run_that_stops_before_the_walk_restricts_every_stored_field(
+            self, _f: Any, zendesk_connector) -> None:  # noqa: ANN401
+        config, before = await self._seeded(zendesk_connector)
+        datasource = _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        zendesk_connector.config_service = config
+        self._stub(zendesk_connector)
+        zendesk_connector._fetch_users = AsyncMock(side_effect=RuntimeError("users down"))
+
+        with pytest.raises(RuntimeError):
+            await zendesk_connector.run_sync()
+
+        datasource.list_ticket_fields.assert_not_awaited()
+        assert _unconfirmed(await GenerationalCatalogStore(config).load_scope(ORG, CONN), before)
+
+
 class TestValues:
     async def test_values_are_read_off_the_export_page_with_no_request_per_ticket(
             self, zendesk_connector, values_on) -> None:
@@ -441,13 +506,17 @@ class TestClaims:
         assert sorted(failed) == ["501", "502", "503", "504"]
         assert zendesk_connector._ticket_values_unwritten
 
+    @pytest.mark.parametrize("rebuild", [False, True])
     @pytest.mark.parametrize("claims", [True, False])
     async def test_a_stored_ticket_takes_its_new_grants_in_the_upsert_that_writes_its_fields(
             self, zendesk_connector, mock_data_entities_processor, mock_tx_store, values_on,
-            monkeypatch: pytest.MonkeyPatch, claims: bool) -> None:
+            monkeypatch: pytest.MonkeyPatch, claims: bool, rebuild: bool) -> None:
         # Added to the old grants, a ticket moved to another requester or group would stand readable by its former
         # readers with this read's fields (on the record, or through its claims) until the replacement after it.
+        # A rebuild is no exception: a run with no sync point need not be a full sync (one cut short before its
+        # first checkpoint, or a full sync stopped early, leaves stored tickets with their old grants behind it).
         monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", claims)
+        zendesk_connector._rebuild_ticket_edges = rebuild
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=MagicMock(
             id="rec-1", version=1, source_updated_at=0, source_attributes=None))
         sent: list[Any] = []
