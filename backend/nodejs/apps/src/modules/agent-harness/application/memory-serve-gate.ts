@@ -32,7 +32,8 @@ import {
   type ServeSubject,
   type SharedScopeMembership,
 } from '../domain/memory-scopes';
-import { answerDrewOnNothing, answerMark } from '../domain/memory-answers';
+import { answerMark, answerRestsOnOwnWords } from '../domain/memory-answers';
+import { contentKeyOf, type PartRow } from '../domain/memory-parts';
 import type { LabelledTurn, TurnLabel } from '../domain/turn-labels';
 import type {
   MemorySettings,
@@ -55,6 +56,8 @@ export interface HolderRef {
 export interface EvidencePart {
   authorId: string;
   holders: readonly HolderRef[];
+  /** The content the holders must still carry, recomputed from their text now (an answer's `passage:` references). */
+  content?: Pick<PartRow, 'contentKey' | 'speaker' | 'saidAt'>;
 }
 
 /** What the gate needs to know about one memory item. */
@@ -381,6 +384,13 @@ export class MemoryServeGate {
         const version = currentHolder(versions, holder);
         return (
           version !== null &&
+          (ref.content === undefined ||
+            contentKeyOf({
+              authorId: ref.authorId,
+              speaker: ref.content.speaker,
+              saidAt: ref.content.saidAt,
+              text: version.content,
+            }) === ref.content.contentKey) &&
           place.audience !== undefined &&
           audienceContains(
             place.audience,
@@ -397,17 +407,21 @@ export class MemoryServeGate {
 
 /**
  * Why an answer may not be served, before the rules every item keeps; null when nothing here stops it. Only on a call
- * that serves answers, only of a label that drew on nothing, and only when every holder is a current version marked at
- * its run's end for these words, whose question is among the item's references (so an edited or removed question
- * withdraws its answer).
+ * that serves answers, only of a label that rests on the person's own words, only when every reference is the reader's
+ * own words (its passages and its question; the reference loop then checks each holder is current and readable), and
+ * only when every holder is a current version marked at its run's end for these words, whose question is among the
+ * item's references (so an edited or removed question withdraws its answer).
  */
 function answerRefusal(
   subject: GateSubject,
   versions: ReadonlyMap<string, PartVersionDto>,
   item: ServeItem,
 ): WithheldReason | null {
-  if (subject.answers !== true || !answerDrewOnNothing(item.label))
+  if (subject.answers !== true || !answerRestsOnOwnWords(item.label))
     return 'answer';
+  for (const ref of item.references)
+    if (typeof ref === 'string' || ref.authorId !== subject.actorId)
+      return 'reference';
   const questions = new Set(
     item.references.flatMap((ref) =>
       typeof ref === 'string'

@@ -2,9 +2,10 @@
  * Memory v2, answer passages: when an assistant's answer may be served back to its person as what the assistant said.
  * Pure. The serve gate and the packet read these; the run's end writes the mark (`AnswerMemoryMarker`).
  *
- * An answer is served only when its label is complete, first-party and names no record and no memory, and its row
- * carries a mark made at its run's end, pinned to the row's content revision and to the question it answers. A row
- * with no mark (written before the switch, by an older Node, a fork's copy, a rewrite since) is never served.
+ * An answer is served only when its label is complete, first-party, names no record and rests on nothing but the
+ * person's own words (`passage:` references, each re-checked at serve), and its row carries a mark made at its run's
+ * end, pinned to the row's content revision and to the question it answers. A row with no mark (written before the
+ * switch, by an older Node, a fork's copy, a rewrite since) is never served.
  */
 import type { AudienceDescriptor } from '../../../libs/repositories/conversation';
 import type { TurnLabel } from './turn-labels';
@@ -38,11 +39,12 @@ export function answerMark(value: unknown): AnswerMark | null {
 }
 
 /**
- * The label of an answer that drew on nothing a later reader could be denied: complete, first-party, no record, no
- * memory. A record would have to join the label of the run it is served into, and a memory it was given would outlive
- * its erasure in its words; v1 serves neither.
+ * The label of an answer that rests on the person's own words alone: complete, first-party, no record, and every memory
+ * it names a `passage:` reference (their words, or an answer served under this same rule, whose set it carries flat).
+ * A kept memory carries a label of its own that can name records, so one keeps the answer unserved. A label past
+ * `MAX_LABEL_MEMORIES` is already incomplete. The references themselves are re-checked at every serve (the gate).
  */
-export const answerDrewOnNothing = (
+export const answerRestsOnOwnWords = (
   label: TurnLabel | null | undefined,
 ): boolean =>
   label !== null &&
@@ -50,7 +52,13 @@ export const answerDrewOnNothing = (
   label.complete &&
   label.integrity === 'first_party' &&
   label.sources.length === 0 &&
-  (label.memories ?? []).length === 0;
+  (label.memories ?? []).every((ref) => passageContentKey(ref) !== null);
+
+/** The content key a `passage:<contentKey>:<start>-<end>` reference names (`packet.py` `_REF`); null for any other. */
+export function passageContentKey(ref: string): string | null {
+  const found = /^passage:([A-Za-z0-9][A-Za-z0-9_.:-]*):(\d+)-(\d+)$/.exec(ref);
+  return found?.[1] ?? null;
+}
 
 /** Someone besides its owner can read the conversation: an answer there may restate their words. */
 export const audienceShared = (audience: AudienceDescriptor): boolean =>

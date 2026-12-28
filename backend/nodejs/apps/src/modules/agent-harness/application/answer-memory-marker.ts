@@ -3,10 +3,10 @@
  * person as what the assistant said (`domain/memory-answers.ts`). Only while the deployment serves answers
  * (`HARNESS_MEMORY_PACKET_ANSWERS`). An answer is marked only when nothing reached it that its label cannot name:
  *
- * - its label drew on nothing (`answerDrewOnNothing`);
+ * - its label rests on the person's own words alone (`answerRestsOnOwnWords`): what memory reached the run is named
+ *   there as `passage:` references, which the gate re-checks at every serve;
  * - the session's journal says no read went unnamed and the question brought nothing (`unnamedReads(..., true)`);
  * - no message of the conversation came with what its Slack thread says (`threadTextReached`), nor did the run's own;
- * - no memory reached any run of the conversation (an earlier packet note stays in its history);
  * - the conversation is its person's alone, so the answer cannot restate another member's words.
  *
  * The mark pins the answer's content revision and the question's, read now and only while the question still holds the
@@ -18,7 +18,10 @@ import type {
   ConversationRepository,
 } from '../../../libs/repositories/conversation';
 import { carriesThreadText } from '../../../libs/utils/thread-text';
-import { answerDrewOnNothing, audienceShared } from '../domain/memory-answers';
+import {
+  answerRestsOnOwnWords,
+  audienceShared,
+} from '../domain/memory-answers';
 import { storedQuestion } from '../domain/commands';
 import type { HarnessRun } from '../domain/execution';
 import type { TurnLabel } from '../domain/turn-labels';
@@ -30,10 +33,7 @@ import {
 } from './harness-log';
 
 export interface AnswerMemoryMarkerDeps {
-  executions: Pick<
-    ExecutionService,
-    'unnamedReads' | 'sessionMemoryReached' | 'get'
-  >;
+  executions: Pick<ExecutionService, 'unnamedReads' | 'get'>;
   conversations: {
     currentPartVersions: ConversationRepository['currentPartVersions'];
     threadTextReached: ConversationRepository['threadTextReached'];
@@ -73,7 +73,8 @@ export class AnswerMemoryMarker {
   /** Whether the run's answer was marked. */
   async mark(run: HarnessRun, label: TurnLabel): Promise<boolean> {
     const { orgId, sessionId, runId } = run;
-    if (run.status !== 'completed' || !answerDrewOnNothing(label)) return false;
+    if (run.status !== 'completed' || !answerRestsOnOwnWords(label))
+      return false;
     if (
       (await this.deps.executions.unnamedReads(
         orgId,
@@ -82,8 +83,6 @@ export class AnswerMemoryMarker {
         true,
       )) !== false
     )
-      return false;
-    if (await this.deps.executions.sessionMemoryReached(orgId, sessionId))
       return false;
     // An earlier turn, or a message the run took in: the answer may repeat words whose sources nobody names.
     if (await this.deps.conversations.threadTextReached(orgId, sessionId))

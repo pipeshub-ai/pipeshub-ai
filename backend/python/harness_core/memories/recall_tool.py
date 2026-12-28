@@ -306,7 +306,11 @@ class RecallMemoriesTool(Tool):
                 # shortcut: the passage's words go in the journaled tool result, unlike the packet's note (ADR-MEM-06
                 # Deviations, E13). Its reference is noted here, so a redaction can find every journal holding a copy;
                 # HARNESS_MEMORY_PACKET stays off by default until tool results are references or redacted by them.
-                self._labels.append({"skill": f"{MEMORY_LABEL_PREFIX}{passage.candidate.ref}", "label": dict(OWN_WORDS_LABEL)})
+                # An answer brings the passages it rested on, flat: erasing any of them withdraws this run's answer too.
+                for ref in (passage.candidate.ref, *passage.rests_on):
+                    entry = {"skill": f"{MEMORY_LABEL_PREFIX}{ref}", "label": dict(OWN_WORDS_LABEL)}
+                    if entry not in self._labels:
+                        self._labels.append(entry)
             # Part of the search failed: the passages stand, but the model must not read them as all there is.
             if found is not None and not found.complete:
                 sections.append(PASSAGES_UNAVAILABLE)

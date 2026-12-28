@@ -2627,28 +2627,6 @@ export class ExecutionService {
     return false;
   }
 
-  /**
-   * Whether memory reached any run of the conversation (`memoryHolders`: kept memories, the pre-run packet, recall):
-   * its turns can carry what it gave them, whatever a later run's own label says. Read in full, payloads resolved;
-   * rejects when the journal cannot be read.
-   */
-  async sessionMemoryReached(
-    orgId: string,
-    sessionId: string,
-  ): Promise<boolean> {
-    for (let after = 0; ;) {
-      const from = after;
-      const page = await this.journals.readResolved(() =>
-        this.journal.readStream(orgId, sessionId, from, MAX_JOURNAL_PAGE),
-      );
-      const runs = new Set(page.flatMap(({ runId }) => runId ?? []));
-      if ([...runs].some((runId) => memoryHolders(page, runId).length > 0))
-        return true;
-      if (page.length < MAX_JOURNAL_PAGE) return false;
-      after = page[page.length - 1]?.seq ?? after;
-    }
-  }
-
   /** A stream's whole journal, paged. */
   private async streamEvents(
     orgId: string,

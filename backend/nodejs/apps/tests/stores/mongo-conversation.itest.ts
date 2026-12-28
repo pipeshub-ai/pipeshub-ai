@@ -38,6 +38,7 @@ import { describeMemoryServeGateContract } from './contract/memory-serve-gate.co
 import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
+import { describeAnswerOwnWordsContract } from './contract/memory-answers-own-words.contract';
 import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
 import { MongoMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/mongo';
 import { MongoOutboxRepository } from '../../src/libs/repositories/outbox/mongo';
@@ -290,6 +291,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     },
   };
   describeMemoryPartsContract(partsFixture);
+  describeAnswerOwnWordsContract(partsFixture);
   describePartRegistryContract(partsFixture);
 
   it('an edit says who wrote the new text on a row whose stored metadata is null', async () => {
