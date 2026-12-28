@@ -188,6 +188,8 @@ export interface StoredMessage {
   partAuthorId?: string;
   /** What a copied answer tells of an action it ran (`metadata.ranAction`). */
   ranAction?: unknown;
+  /** What its run was given, as the copy keeps it. */
+  sourcesGiven?: unknown;
 }
 
 export interface ForkBackend<Tx> {
@@ -569,6 +571,29 @@ export function describeSessionForkContract<Tx>(
         [FOREIGN_TURN_STUB, undefined],
       ]);
       expect(JSON.stringify(copies)).to.not.match(/SECRET-TOOL|create_issue|run-/);
+    });
+
+    it("each answer copied after another person's message that is stored with what a thread says does not say that all it was given is known", async () => {
+      const [orgId, ownerId, bob] = [world.backend.newId(), world.backend.newId(), world.backend.newId()];
+      const lines = 'Slack thread context:\nCarol: at noon\n\nCurrent slack message/query: when?';
+      const extra = { sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], complete: true, memories: false } };
+      const turn = (senderId: string | null, name: string, question = `${name}?`, answer: Record<string, unknown> = extra) => [
+        { messageType: 'user_query', senderId, content: question },
+        { messageType: 'bot_response', senderId, content: name, extra: answer },
+      ];
+      const copyFor = async (actorId: string, messages: SeedMessage[]) => {
+        const sessionId = await world.backend.seed({ orgId, ownerId, shares: [[bob, 'write']], title: 'Threads', messages });
+        const { sessionId: copy } = await world.service().fork({ orgId, sessionId, actorId, authorization: 'Bearer b', requestKey: 'k-thread' });
+        return (await world.backend.messages(copy)).filter((m) => m.messageType === 'bot_response' && !m.foreignTurn).map((m) => [m.content, m.sourcesGiven]);
+      };
+      const known = extra.sourcesGiven;
+      const notAll = { recordIds: [], readCut: true, complete: true };
+      expect(await copyFor(bob, [...turn(bob, 'before'), ...turn(null, 'asked', lines), ...turn(bob, 'next'), ...turn(bob, 'last')])).to.deep.equal([['before', known], ['next', notAll], ['last', notAll]]);
+      const added = { ...extra, parts: [{ type: 'text', content: 'so far' }, { type: 'user_input', content: lines }, { type: 'text', content: 'added' }] };
+      expect(await copyFor(bob, [...turn(null, 'added', 'added?', added), ...turn(bob, 'next')])).to.deep.equal([['next', notAll]]);
+      // One's own question keeps the words in one's own copy, and with a typed one there is nothing to lose.
+      expect(await copyFor(bob, [...turn(bob, 'asked', lines), ...turn(bob, 'next')])).to.deep.equal([['asked', known], ['next', known]]);
+      expect(await copyFor(bob, [...turn(null, 'asked'), ...turn(bob, 'next')])).to.deep.equal([['next', known]]);
     });
 
     it('FK-4: a non-owner\'s citations are checked with their credential; readable ones copied as new documents', async () => {

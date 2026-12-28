@@ -327,6 +327,19 @@ export function withUnnamedWords(given: SourcesGiven): SourcesGiven {
   return memories === false ? rest : joined;
 }
 
+/**
+ * A copied answer after a question whose words of others the copy leaves out: it may repeat them, and in the copy nothing
+ * before it tells of them any more. One with no list is not known in a copy already.
+ */
+export function givenUnnamedWords<T extends { sourcesGiven?: unknown }>(
+  answer: T,
+): T {
+  const given = parseSourcesGiven(answer.sourcesGiven);
+  return given === undefined
+    ? answer
+    : { ...answer, sourcesGiven: withUnnamedWords(given) };
+}
+
 /** The records of `given` its asker could open when the turn started, those the answers used first. */
 export function openedByAsker(given: SourcesGiven): string[] {
   const lack = new Set(given.mayLack ?? []);

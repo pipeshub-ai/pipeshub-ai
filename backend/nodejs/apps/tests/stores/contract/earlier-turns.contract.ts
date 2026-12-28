@@ -1510,6 +1510,86 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             expect(own['the words of the thread']).to.deep.equal([]);
           });
 
+      type Turns = (name: string) => NewMessage[];
+      /**
+       * A chat of `ann`'s stored by an earlier release and `cem`'s since: his turn, hers (`between`) and two more of his,
+       * each answer with `lists`. The answers he and a third person read there, in his copy of it and in a copy of that.
+       */
+      const copiedOn = async (kind: 'chat' | 'agent', lists: object, between: (hers: Turns, his: Turns) => NewMessage[]) => {
+        const org = fx.newId(), ann = fx.newId(), cem = fx.newId(), eve = fx.newId();
+        const his: Turns = (name) => plainTurn(name, { ...lists, requestedBy: cem }, { authorUserId: cem });
+        const hers: Turns = (name) => plainTurn(name, { ...known, requestedBy: ann }, { authorUserId: ann });
+        const chat = await inOrg(org, async (): Promise<ToldChat> => {
+          const { _id } = await repo.openSession(
+            { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(kind === 'agent' ? ofAgent : { sessionType: 'chat' }) } as never,
+            his('early')[0]!,
+          );
+          await repo.appendMessages(_id, org, [his('early')[1]!, ...between(hers, his), ...his('after'), ...his('second')]);
+          expect(await repo.transferOwners(org, [_id], ann, cem)).to.deep.equal([_id]);
+          return { chatId: _id, lastAnswer: '', ...(kind === 'agent' && { agentKey: AGENT }) };
+        }, cem);
+        const readIn = async (of: ToldChat) => {
+          await inOrg(org, () => repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, of.chatId, { isShared: true, sharedWith: [{ userId: eve, accessLevel: 'read' }], orgId: org }), cem);
+          const [own, third] = [await pageShownTo(org, cem, of), await pageShownTo(org, eve, of)].map((rows) =>
+            ['early', 'after', 'second', 'later', 'last'].filter((name) => answersOf(rows, name).length > 0));
+          return { own, third };
+        };
+        const copyOf = async (of: ToldChat, next: string): Promise<ToldChat> => {
+          const rows = await inOrg(org, () => repo.listMessages(of.chatId, { orgId: org }), cem);
+          const copy = await copied(org, cem, { ...of, lastAnswer: rows.at(-1)!.dto._id });
+          await answered(org, cem, copy, `${next} answered`, { query: `${next} asked` });
+          return copy;
+        };
+        const inChat = await readIn(chat);
+        const copy = await copyOf(chat, 'later');
+        return { inChat, inCopy: await readIn(copy), inCopyOfCopy: await readIn(await copyOf(copy, 'last')) };
+      };
+      const HIS = ['early', 'after', 'second'];
+      const label = { v: 1, complete: true, sources: [] };
+
+      for (const kind of ['chat', 'agent'] as const) {
+        const where = `${kind === 'agent' ? "an agent's chat" : 'a plain chat'} stored by an earlier release that is someone else's since, copied by them`;
+        for (const [first, content] of [["a thread's question", asked], ['a typed one', 'threaded asked']] as const)
+          for (const [says, lists] of [['its lists', known], ['its lists and its label', { ...known, label }], ['its label alone', { label }], ['nothing', {}]] as const)
+            it(`${where}, after ${first}: their own answers, known by ${says}, as they and a third person read them`, async () => {
+              const third = content === asked ? ['early'] : HIS;
+              // An answer that does not list what it was given is not known in a copy, whatever came before it.
+              const inCopy = 'sourcesGiven' in lists ? third : [];
+              expect(await copiedOn(kind, lists, (hers) => [{ ...hers('threaded')[0]!, content }, hers('threaded')[1]!])).to.deep.equal({
+                inChat: { own: HIS, third },
+                inCopy: { own: [...HIS, 'later'], third: inCopy },
+                inCopyOfCopy: { own: [...HIS, 'later', 'last'], third: inCopy },
+              });
+            });
+
+        for (const [first, content] of [["a thread's question", asked], ['a typed one', 'threaded asked']] as const) {
+          it(`${where}, after ${first} whose turn failed: their own answers as they and a third person read them`, async () => {
+            const third = content === asked ? ['early'] : HIS;
+            expect(await copiedOn(kind, known, (hers) => [{ ...hers('threaded')[0]!, content }, { ...hers('threaded')[1]!, messageType: 'error', content: 'It failed.' }])).to.deep.equal({
+              inChat: { own: HIS, third },
+              inCopy: { own: [...HIS, 'later'], third },
+              inCopyOfCopy: { own: [...HIS, 'later', 'last'], third },
+            });
+          });
+
+          it(`${where}, more than a batch of rows after ${first}: their own answers as they and a third person read them`, async () => {
+            const between = (hers: Turns, his: Turns) => [
+              { ...hers('threaded')[0]!, content },
+              hers('threaded')[1]!,
+              ...Array.from({ length: FORK_COPY_BATCH_SIZE / 2 }, (_, i) => his(`filling ${String(i)}`)).flat(),
+            ];
+            // The newest page holds no row from before them.
+            const own = ['after', 'second'];
+            const third = content === asked ? [] : own;
+            expect(await copiedOn(kind, known, between)).to.deep.equal({
+              inChat: { own, third },
+              inCopy: { own: [...own, 'later'], third },
+              inCopyOfCopy: { own: [...own, 'later', 'last'], third },
+            });
+          });
+        }
+      }
+
       for (const [form, content] of [['others write in', asked], ['its person is alone in', alone]] as const)
         for (const kind of ['chat', 'agent'] as const) {
           it(`stored by an earlier release, of a thread ${form}, ${kind === 'agent' ? "an agent's chat" : 'a plain chat'}, and someone else's since: the frames of their own turn hold nothing of the thread`, async () => {

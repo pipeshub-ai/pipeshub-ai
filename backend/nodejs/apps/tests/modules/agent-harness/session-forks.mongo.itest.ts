@@ -214,6 +214,7 @@ function mongoForkBackend(): MongoForkBackend {
         (message): StoredMessage => ({
           ...(message['createdAt'] instanceof Date ? { saidAt: message['createdAt'].getTime() } : {}),
           ...partAuthorOf(message['metadata']),
+          sourcesGiven: message['sourcesGiven'],
           ranAction: (message['metadata'] as Record<string, unknown> | undefined)?.['ranAction'],
           messageType: String(message['messageType']),
           content: String(message['content']),

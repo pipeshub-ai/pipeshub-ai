@@ -44,6 +44,8 @@ export interface InMemoryMessage {
   content: string;
   /** What the answer's run replied before `content` (`ForkSourceMessage.earlier`). */
   earlier?: ForkSourceMessage['earlier'];
+  /** It is stored with what a thread says (`ForkSourceMessage.holdsThread`). */
+  holdsThread?: ForkSourceMessage['holdsThread'];
   /** A copied answer's transcript. */
   parts?: object[];
   /** Ids into `citations`. */
@@ -148,6 +150,7 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
             }),
             fields: message.fields,
             ...(message.earlier !== undefined && { earlier: message.earlier }),
+            ...(message.holdsThread && { holdsThread: true as const }),
             label: message.label ?? null,
             ...(message.stored !== undefined && { stored: message.stored }),
             ...(message.copied === true ? { copied: true } : {}),
