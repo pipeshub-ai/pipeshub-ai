@@ -404,9 +404,30 @@ def _record_opened(storage: Path, port: str, release: str | None = None, **env: 
         release = (storage / MARKER).read_text().strip() if (storage / MARKER).exists() else "1.20.2"
     home = storage.parent / f"probe-{release}"
     work = home / "qdrant" if home.exists() else _qdrant_dir(home.mkdir() or home, release)
+    path = f"{_noted_flock(storage)}:{env.pop('PATH', os.environ['PATH'])}"
     return subprocess.run(["sh", str(GUARD), "--record-opened"], cwd=work, capture_output=True, text=True, check=False,
-                          timeout=20, env={"PATH": os.environ["PATH"], "QDRANT__STORAGE__STORAGE_PATH": str(storage),
+                          timeout=20, env={"PATH": path, "QDRANT__STORAGE__STORAGE_PATH": str(storage),
                                            "QDRANT__SERVICE__HTTP_PORT": port, **env})
+
+
+def _noted_flock(storage: Path) -> Path:
+    """A directory whose flock runs the real one and, for a background scan's try for the drain lock (``flock -n 7``),
+    appends its status to drain-scan-tries beside the storage (``_scan_tries``): 0 when the scan took the lock, 1 when it
+    found it held and started none."""
+    bin_dir = storage.parent / "noted-flock"
+    if not bin_dir.exists():
+        bin_dir.mkdir()
+        tries = storage.parent / "drain-scan-tries"
+        wrapper = bin_dir / "flock"
+        wrapper.write_text(f'#!/bin/sh\n{shutil.which("flock")} "$@"; rc=$?\n'
+                           f'if [ "$*" = "-n 7" ]; then echo "$rc" >>"{tries}"; fi\nexit "$rc"\n')
+        wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    return bin_dir
+
+
+def _scan_tries(storage: Path) -> list[str]:
+    tries = storage.parent / "drain-scan-tries"
+    return tries.read_text().split() if tries.exists() else []
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="the recorder reaches /readyz through bash's /dev/tcp")
@@ -878,37 +899,48 @@ def test_a_probe_whose_drain_is_recorded_is_ready_without_scanning(tmp_path: Pat
     assert out.returncode == 0, out.stderr
 
 
-def _settled(storage: Path, seconds: float = 15) -> bool:
-    """Whether the background drain scan a probe started has finished (it holds the drain lock while it runs)."""
+def _lock_free(storage: Path) -> bool:
+    """Whether nothing holds the drain lock. Taking it to find out would make a scan that tries for it at that moment find it
+    held and start none, so look only once ``_scan_took_lock`` has seen the scan take it."""
     import fcntl
 
+    with open(storage / DRAIN_LOCK, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def _scan_tries_seen(storage: Path, count: int, seconds: float = 15) -> list[str]:
+    """The background scans' tries for the drain lock, once there are ``count`` of them (a scan starts after the probe has
+    answered, so a single look could come before it). The wait only guards a hang."""
     deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        with open(storage / DRAIN_LOCK, "a") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return True
-            except BlockingIOError:
-                pass
+    while len(_scan_tries(storage)) < count and time.monotonic() < deadline:
         time.sleep(0.05)
-    return False
+    return _scan_tries(storage)
+
+
+def _scan_took_lock(storage: Path, scans: int = 1, seconds: float = 15) -> bool:
+    """Whether the first ``scans`` background scans all took the drain lock."""
+    return _scan_tries_seen(storage, scans, seconds)[:scans] == ["0"] * scans
+
+
+def _settled(storage: Path, scans: int = 1, seconds: float = 15) -> bool:
+    """Whether the ``scans``-th background drain scan has run and finished (it holds the drain lock while it runs)."""
+    if not _scan_took_lock(storage, scans, seconds):
+        return False
+    deadline = time.monotonic() + seconds
+    while not _lock_free(storage):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _scan_running(storage: Path, seconds: float = 15) -> bool:
-    """Whether a background drain scan holds the drain lock, waiting for it to take it (it starts after the probe has
-    answered, so a single look could come before it). The wait only guards a hang."""
-    import fcntl
-
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        with open(storage / DRAIN_LOCK, "a") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            fcntl.flock(f, fcntl.LOCK_UN)
-        time.sleep(0.05)
-    return False
+    """Whether a background drain scan took the drain lock and still holds it."""
+    return _scan_took_lock(storage, seconds=seconds) and not _lock_free(storage)
 
 
 def _drain_recorded(storage: Path, release: str = "1.16.3", seconds: float = 15) -> bool:
@@ -940,10 +972,10 @@ def test_an_opened_record_an_older_probe_wrote_is_no_proof_of_the_drain(tmp_path
     _segment(storage, "records", {"000001.sst": "x"})
     ready = _Readyz(200)
     try:
-        for _ in range(2):
+        for scans in (1, 2):
             out = _record_opened(storage, ready.port)
             assert out.returncode != 0
-            assert _settled(storage)
+            assert _settled(storage, scans)
     finally:
         ready.close()
     assert _recorded(storage, DRAINED) is None
@@ -983,11 +1015,12 @@ def test_a_probe_starts_no_second_scan_while_one_runs(tmp_path: Path) -> None:
     _segment(storage, "records", {"MANIFEST-000001": "m", "000003.log": ""})
     (storage / MARKER).write_text("1.16.3\n")
     ready = _Readyz(200)
-    holder = _holder(storage / DRAIN_LOCK, 2)  # a scan already running
+    holder = _holder(storage / DRAIN_LOCK, 60)  # a scan already running, until the test ends it
     try:
         assert _record_opened(storage, ready.port).returncode != 0
-        time.sleep(0.5)
-        assert _recorded(storage, DRAINED) is None  # this probe's scan did not run beside the other
+        assert _scan_tries_seen(storage, 1) == ["1"]  # this probe's scan found the other's lock and did not run
+        assert _recorded(storage, DRAINED) is None
+        holder.kill()
         holder.wait(timeout=20)
         _record_opened(storage, ready.port)
         assert _drain_recorded(storage)
