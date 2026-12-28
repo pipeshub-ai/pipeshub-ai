@@ -26,6 +26,7 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     ReindexSuperseded,
 )
+from app.connectors.sources.google.drive.team.connector import _ItemNotes
 from app.ee.permission_sync import google_drive_workspace
 from app.models.entities import Record, User
 from app.models.permission import EntityType
@@ -1064,8 +1065,6 @@ async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check_of_a_move(
         _to(ws, "f", "sd-2", "sd-2")
         with pytest.raises(ReindexSuperseded):
             await connector.reindex_records([record])
-        assert _owed(ws) == ["f:"], "a plain check: nothing says that the grants stored are of another drive"
-        return
     elif refused in ("an inherited edge", "a group from above"):
         monkeypatch.setattr(ws.records, "get_record_by_external_id", AsyncMock(side_effect=[record, RuntimeError("no answer")]))
         monkeypatch.setattr(connector, "_load_audience_groups", AsyncMock())
@@ -1116,3 +1115,32 @@ async def test_a_plain_check_is_settled_by_a_list_read_after_it_came_to_be_owed(
     monkeypatch.setattr(type(connector), "_recheck_parked_holders", owed_late)
     await ws.sync()
     assert asked.await_count == (owed != "before the run") and not _owed(ws)
+
+
+@pytest.mark.parametrize(("later", "owes"), [("none", True), ("one that stored its list", False), ("one that did not meet it", True)])
+async def test_a_refused_reindex_tells_two_syncs_with_equal_notes_apart(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, later: str, owes: bool,
+) -> None:
+    """A check is owed for a file whose holders it asked, unless another sync has stored the file's list since."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    connector = ws.connector
+
+    def notes_of_a_sync() -> _ItemNotes:
+        notes = _ItemNotes(access_written=True, sharing_read={"f"})
+        notes.holders_asked["f"] = notes  # it asked, too, before the list was read
+        return notes
+
+    before = notes_of_a_sync()
+    after = {"none": before, "one that stored its list": notes_of_a_sync()}.get(later) or _ItemNotes(access_written=True)
+
+    async def refused(*_: object) -> None:
+        connector._notes.holders_asked["f"] = before
+        connector._sync_notes = after
+        raise ReindexSuperseded("a sync ran")
+
+    monkeypatch.setattr(connector, "_check_and_fetch_updated_record", refused)
+    with pytest.raises(ReindexSuperseded):
+        await connector.reindex_records([ws.records.records["f"]])
+    assert _owed(ws) == (["f:"] if owes else [])

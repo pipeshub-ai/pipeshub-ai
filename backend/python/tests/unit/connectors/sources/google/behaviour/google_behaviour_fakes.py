@@ -924,19 +924,6 @@ class FakeSyncPointStore:
         self.sync_points[key] = {**self.sync_points.get(key, {}), **data}
         self.writes.append((key, dict(data)))
 
-    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
-        stored = self.sync_points.get(key)
-        if stored is None or any(stored.get(field) != value for field, value in expected.items()):
-            return False
-        await self.update_sync_point(key, data)
-        return True
-
-    async def create_sync_point_if_absent(self, key: str, data: dict[str, Any]) -> bool:
-        if key in self.sync_points:
-            return False
-        await self.update_sync_point(key, data)
-        return True
-
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
 

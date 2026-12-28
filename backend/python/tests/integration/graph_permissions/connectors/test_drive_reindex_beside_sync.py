@@ -23,6 +23,7 @@ from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamCo
 from app.ee.permission_sync.google_drive_workspace import (
     HOLDER_RECHECK_SYNC_POINT_KEY,
 )
+from app.models.entities import Record
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .test_foreign_drive_simulated_sync import (
@@ -64,6 +65,12 @@ async def sim(graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch) -
 
 async def _who(sim: Sim) -> set[str]:
     return {p for p in (*sim.people, *sim.guests) if await sim.opens(p, "f")}
+
+
+async def _stored(sim: Sim, item: str = "f") -> Record:
+    """The item's record with its type, as the event service hands it to a re-index."""
+    stored = await sim.provider.get_records_by_status(sim.org, sim.connector_id, None, limit=100)
+    return next(r for r in stored if r.external_record_id == item)
 
 
 async def _owed(sim: Sim) -> list[str]:
@@ -111,7 +118,7 @@ async def _reindex(
             raise ConnectionError("no answer")
         return found
 
-    record = await sim.record("f")
+    record = await _stored(sim)
     with monkeypatch.context() as patched:
         patched.setattr(GoogleDriveTeamConnector, "_file_state_for", state)
         async with unless_synced_since(sim.provider, sim.connector_id) as stamp:
@@ -194,7 +201,7 @@ async def test_who_cannot_open_it_any_more_loses_it_though_no_feed_reports_it(
             await _mark(sim, status=AppStatus.SYNCING.value)
         elif beside == "new users linked a moment ago":
             await _mark(sim, **{ConnectorStateKeys.USER_LINK_STARTED_AT: get_epoch_timestamp_in_ms()})
-        record = await sim.record("f")
+        record = await _stored(sim)
         with monkeypatch.context() as patched:
             patched.setattr(GoogleDriveTeamConnector, "_file_state_for", state)
             async with unless_synced_since(sim.provider, sim.connector_id) as stamp:
@@ -221,7 +228,7 @@ async def shared(graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch
 async def _refused_reindex(sim: Sim) -> None:
     """A re-index of f that a running sync refuses."""
     await _mark(sim, status=AppStatus.SYNCING.value)
-    record = await sim.record("f")
+    record = await _stored(sim)
     async with unless_synced_since(sim.provider, sim.connector_id) as stamp:
         with contextlib.suppress(ReindexSuperseded):
             await sim.connector.reindex_records([record])
@@ -229,9 +236,10 @@ async def _refused_reindex(sim: Sim) -> None:
     await _mark(sim, status=AppStatus.IDLE.value)
 
 
+@pytest.mark.parametrize("owed", [False, True], ids=["as left by the re-index", "control: a check is owed"])
 @pytest.mark.parametrize("share", ["a group", "anyone"])
 async def test_a_share_of_many_outlasts_one_person_who_cannot_open_it(
-    shared: Sim, monkeypatch: pytest.MonkeyPatch, share: str,
+    shared: Sim, monkeypatch: pytest.MonkeyPatch, share: str, owed: bool,
 ) -> None:
     """f's list can be read. A re-index that would write a new name is refused; in the next sync, after it has listed the
     groups, Google answers "not found" for Carol alone: she has left the group, or cannot open it for a reason of her own."""
@@ -249,11 +257,16 @@ async def test_a_share_of_many_outlasts_one_person_who_cannot_open_it(
     async def carol_goes_first(self: GoogleDriveTeamConnector) -> None:
         world.groups[TEAM]["members"].remove(CAROL)
         sim.http.fail("GET", "/drive/v3/files/f", 404, "notFound", when=lambda r: r.identity == CAROL)
+        if owed:
+            await self._change_owed_checks(owed={"f:"})
         await recheck(self)
 
     with monkeypatch.context() as patched:
         patched.setattr(GoogleDriveTeamConnector, "_recheck_parked_holders", carol_goes_first)
         await sim.sync()
+    if owed:  # the question this share must not be put to: its one "not found" is taken for everyone
+        assert ALICE not in await _who(sim)
+        return
     assert {ALICE, BOB} <= await _who(sim), "the others keep what the share gives them"
     sim.http.clear_faults()
     await sim.sync()
@@ -294,17 +307,17 @@ async def test_two_processes_that_change_the_owed_checks_lose_neither(
         await connector._park_holder_recheck("g", None, changed_drive=True)
 
     start, between = (by_reindex, by_sync) if first == "the re-index" else (by_sync, by_reindex)
-    read, reads = mine.drive_delta_sync_point.read_sync_point, []
+    read, outside, second = sim.provider.get_sync_point, contextvars.copy_context(), []
 
-    async def overtaken(key: str) -> dict:
-        found = await read(key)
-        reads.append(key)
-        if len(reads) == 1:
-            await between(other)
+    async def overtaken(key: str, *args: object, **kwargs: object) -> dict | None:
+        found = await read(key, *args, **kwargs)
+        if not second and key.endswith(HOLDER_RECHECK_SYNC_POINT_KEY):
+            second.append(asyncio.create_task(between(other), context=outside))
+            await asyncio.wait(second, timeout=2)  # done, or waiting for the first one's transaction
         return found
 
     with monkeypatch.context() as patched:
-        patched.setattr(mine.drive_delta_sync_point, "read_sync_point", overtaken)
-        await start(mine)
-    assert len(reads) == 2
+        patched.setattr(sim.provider, "get_sync_point", overtaken)
+        await asyncio.wait_for(start(mine), 60)
+        await asyncio.wait_for(second[0], 60)
     assert await _owed(sim) == [*(["before:"] if stored == "a list" else []), "f:", "g::moved"]
