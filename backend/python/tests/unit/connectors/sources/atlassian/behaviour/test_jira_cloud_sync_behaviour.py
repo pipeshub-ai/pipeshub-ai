@@ -10,7 +10,6 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from datetime import datetime
-from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -21,6 +20,7 @@ from atlassian_behaviour_fakes import (
     AtlassianApiStub,
     FakeCheckpointStore,
     FakeConfigService,
+    StoredGrantLists,
     json_response,
     run_full_sync,
 )
@@ -63,7 +63,7 @@ from app.models.entities import (
     RecordType,
     TicketRecord,
 )
-from app.models.permission import EntityType
+from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.jira.jira import JiraRESTClientViaToken
 from app.sources.external.jira.jira import JiraDataSource
 from tests.support.log_capture import assert_not_logged, logged_line
@@ -431,35 +431,17 @@ class TestRateLimits:
         assert saved_members(site_db, "grp-dev") == ["ana@acme.com"]
 
 
-class SiteDb(CloudRecordsDb):
+class SiteDb(StoredGrantLists, CloudRecordsDb):
     """Adds the role writes and the PipesHub user a full Jira Cloud sync needs."""
 
     def __init__(self) -> None:
         super().__init__()
         self.active_users = [type("U", (), {"email": "ana@acme.com"})()]
         self.app_roles: dict[str, list[Any]] = {}
-        self.fail_stored_grant_lists = False
 
     async def on_new_app_roles(self, roles: list[tuple[Any, list[Any]]]) -> None:
         for role, members in roles:
             self.app_roles[role.source_role_id] = list(members)
-
-    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> SimpleNamespace:
-        return SimpleNamespace(id=external_id)
-
-    async def get_groups_with_permission_to_node(
-        self, node_id: str, collection: str, *, raise_on_error: bool = False
-    ) -> list[SimpleNamespace]:
-        if self.fail_stored_grant_lists:
-            raise RuntimeError("database unavailable")
-        return [SimpleNamespace(source_user_group_id=p.external_id) for p in self.record_group_permissions[node_id]
-                if p.entity_type == EntityType.GROUP]
-
-    async def get_users_with_permission_to_node(
-        self, node_id: str, collection: str, *, raise_on_error: bool = False
-    ) -> list[SimpleNamespace]:
-        return [SimpleNamespace(email=p.email) for p in self.record_group_permissions[node_id]
-                if p.entity_type == EntityType.USER]
 
     async def withdraw_team_app_edge(self, connector_id: str) -> None:
         self.team_gate_open = False
@@ -556,6 +538,43 @@ class TestAccessControlSafety:
         await connector.run_sync()
 
         assert acl(site_db) == before
+
+    @pytest.mark.parametrize("path", ["project/ENG/permissionscheme", "permissionscheme/1/permission"])
+    @pytest.mark.parametrize("roles_refused", [False, True])
+    async def test_a_refused_scheme_keeps_the_stored_access_until_it_is_read_again(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, path, roles_refused
+    ) -> None:
+        stub_site(api)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        # Ana holds a grant of her own too: with the scheme refused, nothing says it is gone.
+        site_db.record_group_permissions["10000"].append(
+            Permission(entity_type=EntityType.USER, external_id="acc-ana", email="ana@acme.com", type=PermissionType.READ))
+        before = acl(site_db)
+        api.on("GET", f"{JIRA}/{path}", json_response({"errorMessages": ["no"]}, status=403))
+        if roles_refused:
+            api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == 1 + roles_refused, "the run ends partial, not succeeded"
+        finally:
+            reset_run_stats(token)
+        assert acl(site_db) == before, "a refusal doesn't say who left the project"
+        await drain_notifications(connector)
+        [notice] = [n for n in connector._notification_service.sent if "permissions for project ENG" in n["title"]]
+        assert "keeps the access it last read, even for someone since removed" in notice["message"]
+
+        checkpoints.sync_points.clear()
+        await run_full_sync(connector, site_db)
+        assert acl(site_db) == before, "kept through a full sync's unlink"
+
+        stub_site(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "ops", "value": "grp-ops"}}]})
+        await connector.run_sync()
+        assert acl(site_db) == [("EntityType.GROUP", "grp-ops", None)], "the real access, removals included"
 
     async def test_a_forbidden_scheme_with_no_jira_account_email_keeps_the_project_acl(self, api, site_db, checkpoints, search) -> None:
         stub_site(api)
@@ -1910,6 +1929,26 @@ class TestUnreadApplicationRoles:
             {"groupId": "grp-sw", "name": "jira-software-users"}]}]))
         await connector.run_sync()
         assert "acc-bo" in {u.source_user_id for u in site_db.app_users}, "linked once his product access is read"
+
+    @pytest.mark.parametrize("names_a_role", [True, False])
+    async def test_a_run_that_could_not_read_the_roles_a_project_names_ends_partial(
+        self, api, site_db, checkpoints, search, names_a_role
+    ) -> None:
+        self._stub_application_role(api)
+        if not names_a_role:
+            api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+                {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "qa", "value": "grp-qa"}}]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        before = acl(site_db)
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["busy"]}, status=503))
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == int(names_a_role)
+        finally:
+            reset_run_stats(token)
+        assert acl(site_db) == before
 
     async def test_an_unread_application_role_list_still_updates_projects_that_do_not_use_one(
         self, api, site_db, checkpoints, search
