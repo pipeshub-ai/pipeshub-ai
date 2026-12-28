@@ -888,6 +888,89 @@ class TestDriveDeltaSync:
         assert feed.seen[-2:] == ["P2", "D1"] and "f3" in db.records
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
 
+    async def _expired_delta_link(self, cloud, tenant, db, checkpoints) -> tuple[TokenFeed, OneDriveConnector]:
+        """A drive with one.pdf, two.pdf and three.pdf whose saved delta link Graph now refuses with 410. Since then
+        two.pdf was deleted, one.pdf renamed and four.pdf added."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page(
+            [drive_item("f1", "one.pdf"), drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")],
+            delta_link=delta_link("u-ana", "D1"),
+        )
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        feed.by_token["D1"] = graph_error(410, "resyncRequired")
+        feed.by_token[None] = page(
+            [drive_item("f1", "renamed.pdf", etag="v2"), drive_item("f3", "three.pdf"), drive_item("f4", "four.pdf")],
+            delta_link=delta_link("u-ana", "D2"),
+        )
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(404, "itemNotFound"))
+        feed.seen.clear()
+        bind_run_stats(SyncRunStats())
+        return feed, connector
+
+    async def test_an_expired_delta_link_starts_the_drive_again_and_loses_nothing(self, cloud, tenant, db, checkpoints) -> None:
+        feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        record_id = db.records["f1"].id
+        await connector.run_sync()
+
+        assert feed.seen == ["D1", None] and unread_parts() == 0
+        assert sorted(db.records) == ["f1", "f3", "f4"], "the deletion no delta reports any more is applied"
+        assert db.records["f1"].record_name == "renamed.pdf" and db.records["f1"].id == record_id, "updated, not added twice"
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+        feed.by_token["D2"] = page([], delta_link=delta_link("u-ana", "D3"))
+        await connector.run_sync()
+        assert feed.seen == ["D1", None, "D2"], "one fresh start is enough"
+
+    async def test_a_refused_fresh_start_is_tried_once_a_run(self, cloud, tenant, db, checkpoints) -> None:
+        feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        fresh = feed.by_token[None]
+        feed.by_token[None] = graph_error(410, "resyncRequired")
+        await connector.run_sync()
+
+        assert feed.seen == ["D1", None] and unread_parts() == 1
+        assert sorted(db.records) == ["f1", "f2", "f3"]
+
+        feed.by_token[None] = fresh
+        await connector.run_sync()
+        assert sorted(db.records) == ["f1", "f3", "f4"]
+
+    async def test_a_fresh_start_that_stopped_still_removes_what_is_gone(self, cloud, tenant, db, checkpoints) -> None:
+        feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], next_link=delta_link("u-ana", "P2"))
+        feed.by_token["P2"] = graph_error(503, "serviceNotAvailable")
+        await connector.run_sync()
+        assert "f2" in db.records and drive_checkpoint(checkpoints)["nextLink"] == delta_link("u-ana", "P2")
+
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f1", drive_item("f1", "one.pdf"))
+        feed.by_token["P2"] = page([drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        await connector.run_sync()
+
+        assert sorted(db.records) == ["f1", "f3"], "f1 was listed before the stop and is still there"
+        assert drive_checkpoint(checkpoints)["fullListing"] is None
+
+    async def test_an_expired_page_of_a_first_sync_starts_the_drive_again(self, cloud, tenant, db, checkpoints) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], next_link=delta_link("u-ana", "P2"))
+        feed.by_token["P2"] = graph_error(503, "serviceNotAvailable")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        feed.by_token["P2"] = graph_error(410, "resyncRequired")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf"), drive_item("f2", "two.pdf")], delta_link=delta_link("u-ana", "D1"))
+        await connector.run_sync()
+
+        assert sorted(db.records) == ["f1", "f2"]
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+
+    @pytest.mark.parametrize("answer", ["still there", "no answer"])
+    async def test_a_fresh_start_keeps_an_unlisted_file_graph_does_not_say_is_gone(self, cloud, tenant, db, checkpoints, answer) -> None:
+        _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2",
+                 drive_item("f2", "two.pdf") if answer == "still there" else graph_error(403, "accessDenied"))
+        await connector.run_sync()
+
+        assert "f2" in db.records
+
     async def test_a_changed_file_whose_reindex_could_not_be_asked_for_is_asked_for_again(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
         """The metadata write comes first; it must not store the new hash, or the page read again would see no new content."""
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
