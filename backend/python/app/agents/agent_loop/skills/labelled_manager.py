@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agents.agent_loop.skills.provenance import (
-    UNKNOWN_LABEL,
     content_label,
     is_source_free,
 )
@@ -113,12 +112,12 @@ class LabelledSkillManager:
         await self._note(skill)
         return skill
 
-    async def _note_since(self, name: str, before: Skill) -> None:
-        """After a file of ``before`` is read: the skill can be edited in between, or deleted and made again under its
-        name. When it was, the file can be of a version neither read saw: not known."""
+    async def _unchanged(self, name: str, before: Skill) -> None:
+        """After a file of ``before`` is read: refuses it when the skill was edited, or made again under its name, in
+        between. The file can then be of a version neither read saw, whose sources nothing would name."""
         after = await self.activate_skill(name)
         if (after.metadata.created_at, after.metadata.version) != (before.metadata.created_at, before.metadata.version):
-            await self._note(after.model_copy(update={"metadata": after.metadata.model_copy(update={"label": dict(UNKNOWN_LABEL)})}))
+            raise RegistryError(skill_files_refusal_text(name, None))
 
     async def load_resource(self, name: str, path: str) -> str | bytes:
         before = await self.activate_skill(name)
@@ -126,7 +125,7 @@ class LabelledSkillManager:
             content = await self._manager.load_resource(name, path)
         except SkillResourcesUnavailable as exc:
             raise _unreadable(name, exc) from exc
-        await self._note_since(name, before)
+        await self._unchanged(name, before)
         return content
 
     async def get_resources(self, name: str) -> dict[str, str | bytes]:
@@ -135,7 +134,7 @@ class LabelledSkillManager:
             contents = await self._manager.get_resources(name)
         except SkillResourcesUnavailable as exc:
             raise _unreadable(name, exc) from exc
-        await self._note_since(name, before)
+        await self._unchanged(name, before)
         return contents
 
 

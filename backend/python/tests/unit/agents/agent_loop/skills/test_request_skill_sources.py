@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import SkillCandidate, SkillStatus
-from app.agent_loop_lib.modules.providers.skills.bundle import SkillBundleResolver
+from app.agent_loop_lib.modules.providers.skills.bundle import (
+    SkillBundleResolver,
+    StagingSkillMaterializer,
+)
 from app.agent_loop_lib.modules.providers.skills.loader import (
     parse_skill_md,
     render_shared_skill_md,
@@ -20,6 +25,10 @@ from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
 from app.agent_loop_lib.modules.providers.skills.validator import (
     MAX_BODY_LENGTH,
     MAX_RESOURCE_FILE_BYTES,
+)
+from app.agent_loop_lib.tools.builtin.data.skills import (
+    LoadSkillResourceTool,
+    LoadSkillTool,
 )
 from app.agents.agent_loop.artifact_provenance import answer_sources_read
 from app.agents.agent_loop.section_order import (
@@ -446,111 +455,90 @@ async def test_what_the_learning_after_a_run_is_shown_counts_for_its_candidates(
     assert [s["recordId"] for s in queued.label["sources"]] == ["rec-1"]
 
 
-class _Edited(_Manager):
-    """A run saves the skill again right after the first read of it, whichever that is."""
+class _Changed:
+    """A person's manager; the skill changes once, while a file of it is read."""
 
-    def __init__(self, store: GraphSkillStore, graph: FakeGraphProvider) -> None:
-        super().__init__(store)
-        self._edit: GraphSkillStore | None = _run_store(graph, _state("rec-2"))
+    def __init__(self, manager: LedgerSkillManager, graph: FakeGraphProvider, how: str) -> None:
+        self._manager, self._graph, self._how = manager, graph, how
 
-    async def _edited(self) -> None:
-        if (store := self._edit) is not None:
-            self._edit = None
-            await store.update_skill(NAME, BY_HAND.replace("kind", "brief"), {"a.md": "after"})
+    def __getattr__(self, item: str) -> Any:  # noqa: ANN401
+        return getattr(self._manager, item)
 
-    async def activate_skill(self, name: str, _session_id: str | None = None) -> Any:  # noqa: ANN401
-        skill = await super().activate_skill(name)
-        await self._edited()
-        return skill
-
-    async def load_resource(self, name: str, path: str) -> str:
-        content = await self._store.get_resource(name, path)
-        await self._edited()
-        assert isinstance(content, str)
-        return content
-
-    async def get_resources(self, name: str) -> dict[str, str | bytes]:
-        contents = await self._store.get_resources(name)
-        await self._edited()
-        return contents
-
-
-@pytest.mark.parametrize("read", ["one", "all"])
-async def test_a_file_never_comes_without_the_sources_of_its_version(read: str) -> None:
-    state, graph = _state(), FakeGraphProvider()
-    store = GraphSkillStore(graph, ORG, "u1")
-    await store.create_skill(NAME, BY_HAND, resources={"a.md": "before"})
-    manager = RequestSkillManager(_Edited(store, graph), state, HELD)
-    given = await manager.load_resource(NAME, "a.md") if read == "one" else (await manager.get_resources(NAME))["a.md"]
-    assert given == "before" or answer_sources_read(state)["recordIds"] == ["rec-2"]
-
-
-class _MadeAgain(_Files):
-    """The skill is deleted and made again under its name right after its file is read."""
-
-    def __init__(self, store: GraphSkillStore, graph: FakeGraphProvider) -> None:
-        super().__init__(store)
-        self._graph = graph
-
-    async def _again(self) -> None:
-        await self._store.delete_skill(NAME)
-        await _run_store(self._graph, _state("rec-2")).create_skill(NAME, BY_A_RUN)
-
-    async def load_resource(self, name: str, path: str) -> str:
-        text = await super().load_resource(name, path)
-        await self._again()
-        return text
-
-    async def get_resources(self, name: str) -> dict[str, str]:
-        await self._again()
-        return {"a.md": "text"}
-
-
-@pytest.mark.parametrize("read", ["one", "all"])
-async def test_a_file_of_a_skill_made_again_names_the_sources_of_both(read: str) -> None:
-    state, graph = _state(), FakeGraphProvider()
-    await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
-    manager = RequestSkillManager(_MadeAgain(GraphSkillStore(graph, ORG, "u1"), graph), state, HELD)
-    _ = await (manager.load_resource(NAME, "a.md") if read == "one" else manager.get_resources(NAME))
-    assert sorted(answer_sources_read(state)["recordIds"]) == ["rec-1", "rec-2"]
-
-
-class _TwiceInOneRead(_Manager):
-    """While a file is read, a run saves the skill with sources, and then a person makes it again under its name."""
-
-    def __init__(self, store: GraphSkillStore, graph: FakeGraphProvider) -> None:
-        super().__init__(store)
-        self._graph = graph
-
-    async def _changes(self) -> str | bytes | None:
-        await _run_store(self._graph, _state("rec-2")).update_skill(NAME, BY_HAND.replace("kind", "brief"), {"a.md": "after"})
-        content = await self._store.get_resource(NAME, "a.md")
-        await self._store.delete_skill(NAME)
-        await self._store.create_skill(NAME, BY_HAND)
+    async def _made_again(self, record: str, file: str) -> None:
+        by_hand = GraphSkillStore(self._graph, ORG, "u1")
+        await by_hand.delete_skill(NAME)
+        await _run_store(self._graph, _state(record)).create_skill(NAME, BY_A_RUN, resources={"a.md": file})
         # Never made in the millisecond of the first.
         self._graph._col("agentSkills")[f"{ORG}_{NAME}"]["createdAtTimestamp"] += 1000
+
+    async def _while(self, read: Any) -> Any:  # noqa: ANN401
+        how, self._how = self._how, ""
+        edited = _run_store(self._graph, _state("rec-2"))
+        if how in ("edited before", "twice"):
+            await edited.update_skill(NAME, BY_A_RUN.replace("kind", "brief"), {"a.md": "after"})
+        content = await read()
+        if how == "edited after":
+            await edited.update_skill(NAME, BY_A_RUN.replace("kind", "brief"), {"a.md": "after"})
+        elif how == "made again":
+            await self._made_again("rec-2", "after")
+        elif how == "twice":
+            await self._made_again("rec-1", "last")
+        elif how == "deleted":
+            await GraphSkillStore(self._graph, ORG, "u1").delete_skill(NAME)
         return content
 
-    async def load_resource(self, _name: str, _path: str) -> str | bytes | None:
-        return await self._changes()
+    async def load_resource(self, name: str, path: str) -> Any:  # noqa: ANN401
+        return await self._while(lambda: self._manager.load_resource(name, path))
 
-    async def get_resources(self, _name: str) -> dict[str, str | bytes | None]:
-        return {"a.md": await self._changes()}
+    async def get_resources(self, name: str) -> Any:  # noqa: ANN401
+        return await self._while(lambda: self._manager.get_resources(name))
 
 
-@pytest.mark.parametrize("read", ["one", "all"])
+@pytest.mark.parametrize("read", ["one", "all", "the skill"])
 @pytest.mark.parametrize("durable", [False, True])
-async def test_a_file_of_a_version_no_read_saw_is_not_known(read: str, durable: bool) -> None:
+@pytest.mark.parametrize(("how", "file", "named"), [
+    ("edited before", "after", ["rec-2", "rec-3"]), ("edited after", "after", ["rec-2", "rec-3"]),
+    ("made again", "after", ["rec-2", "rec-3"]), ("twice", "last", ["rec-1", "rec-3"]), ("deleted", None, ["rec-3"]),
+])
+async def test_a_file_of_a_skill_that_changed_meanwhile_is_refused_and_can_be_read_again(
+    how: str, file: str | None, named: list[str], read: str, durable: bool, caplog: pytest.LogCaptureFixture,
+) -> None:
     state, graph = {**_state(), SKILL_LABELS_STATE: []}, FakeGraphProvider()
-    store = GraphSkillStore(graph, ORG, "u1")
-    await store.create_skill(NAME, BY_HAND, resources={"a.md": "before"})
-    manager = (LabelledSkillManager if durable else RequestSkillManager)(_TwiceInOneRead(store, graph), state, HELD)
-    given = await manager.load_resource(NAME, "a.md") if read == "one" else (await manager.get_resources(NAME))["a.md"]
-    assert given == "after"
+    await _run_store(graph, _state("rec-3")).create_skill(NAME, BY_A_RUN, resources={"a.md": "before"})
+    changed = _Changed(await _manager_of(graph, _state()), graph, how)
+    held = _Records(dict.fromkeys(("rec-1", "rec-2", "rec-3"), "records"))
+    manager: Any = (LabelledSkillManager if durable else RequestSkillManager)(changed, state, held)
+    staged: dict[str, bytes] = {}
+
+    async def given() -> tuple[str | None, str | None]:
+        """The error and the file's text."""
+        if read == "all":
+            try:
+                return None, (await manager.get_resources(NAME))["a.md"]
+            except RegistryError as exc:
+                return str(exc), None
+        if read == "one":
+            data = (await LoadSkillResourceTool(manager).execute(NAME, "a.md")).data
+            return data.get("error"), data.get("content")
+        data = (await LoadSkillTool(manager, materializer=StagingSkillMaterializer(staged)).execute(NAME)).data
+        assert ("body" in data) is ("error" not in data)
+        return data.get("error"), staged[f"skills/{NAME}/a.md"].decode() if staged else None
+
+    with caplog.at_level(logging.DEBUG):
+        refused, text = await given()
+    assert refused is not None and text is None
+    assert not any(content in refused + caplog.text for content in ("before", "after", "last", "Be kind", "Be brief"))
+    assert ("can't be read right now; try again shortly" in refused) is (how != "deleted")
+
+    error, text = await given()
+    assert (error is not None, text) == (file is None, file)
     if durable:
-        assert [entry["label"]["complete"] for entry in state[SKILL_LABELS_STATE]] == [False]
+        labels = [entry["label"] for entry in state[SKILL_LABELS_STATE]]
+        assert sorted({s["recordId"] for label in labels for s in label["sources"]}) == named
+        assert all(label["complete"] for label in labels)
     else:
-        assert answer_sources_read(state)["complete"] is False
+        sources = answer_sources_read(state)
+        assert (sorted(sources["recordIds"]), sources["complete"]) == (named, True)
 
 
 @pytest.mark.parametrize("durable", [False, True])
