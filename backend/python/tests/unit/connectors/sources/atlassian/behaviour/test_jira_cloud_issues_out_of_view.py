@@ -8,12 +8,17 @@ not see everything, and the store keeps what a sync deletes in the trash (``test
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import itertools
 import json
 import re
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from atlassian_behaviour_fakes import AtlassianApiStub, json_response
+from atlassian_cloud_fakes import drain_notifications
 from test_jira_cloud_sync_behaviour import (  # noqa: F401 - api, fresh_notification_memory: fixtures, used by name
     AUDIT,
     CONNECTOR_ID,
@@ -55,8 +60,8 @@ class Jira:
         self.issues: dict[str, dict[str, Any]] = {}
         self.hidden: set[str] = set()
         self.unsearchable: set[str] = set()       # archived, or just created: the search leaves them out
-        self.listed: list[str] = []               # the project of each id listing asked for
-        self.listing_answer: httpx.Response | None = None
+        self.looked_up: list[list[str]] = []      # the ids of each look-up of stored issues
+        self.listing_answer: httpx.Response | None = None      # to all of them
         self.named: list[list[str]] = []          # the ids of each search for issues by id
         self.named_answer: httpx.Response | None = None
         self.levels_answer = json_response({"errorMessages": ["Security level for project does not exist."]}, status=404)
@@ -93,11 +98,6 @@ class Jira:
         key = re.search(r'project = "(\w+)"', jql)[1]
         found = [i for n, i in self.issues.items()
                  if n not in self.hidden | self.unsearchable and i["fields"]["project"]["key"] == key]
-        if body["fields"] == ["id"]:
-            self.listed.append(key)
-            if self.listing_answer is not None:
-                return self.listing_answer
-            return json_response({"issues": [{"id": i["id"]} for i in found], "isLast": True})
         if named := re.search(r"(?<!parent )\bid in \(([\d, ]+)\)", jql):
             self.named.append(named[1].split(", "))
             if self.named_answer is not None:
@@ -121,7 +121,12 @@ class Jira:
             {"objectItem": {"typeName": "ISSUE_DELETE", "name": gone["key"]}, "created": MOVED}]})
 
     def _bulk(self, request: httpx.Request) -> httpx.Response:
-        asked = json.loads(request.content)["issueIdsOrKeys"]
+        body = json.loads(request.content)
+        asked = body["issueIdsOrKeys"]
+        if body["fields"] == ["project"]:
+            self.looked_up.append(asked)
+            if self.listing_answer is not None:
+                return self.listing_answer
         return json_response({"issueErrors": [], "issues": [
             self.issues[i] for i in asked if i in self.issues and i not in self.hidden]})
 
@@ -469,6 +474,18 @@ class TestWhatHangsBelowAnIssueThatLeft:
 
         assert self.placed(jira, 2) == (None, {ENG[1]})
 
+    async def test_below_an_epic_removed_here_that_jira_still_has_it_stays(self, jira: Jira) -> None:
+        jira.add(1, kind=EPIC)
+        jira.add(2, parent=1, kind=STORY)
+        await jira.sync()
+        await jira.trash.processor.on_records_deleted_cascade(
+            [jira.trash.row("1")["_key"]], CONNECTOR_ID, cascade_children=False)
+
+        await jira.sync()
+
+        assert self.placed(jira, 2) == ("1", {"1"})
+        assert jira.named == []
+
     async def test_a_sub_task_the_account_still_sees_is_filed_under_its_project_too(self, jira: Jira) -> None:
         """A sub-task otherwise stays below its story, whatever is known of that."""
         jira.add(1)
@@ -490,14 +507,13 @@ class TestWhatHangsBelowAnIssueThatLeft:
         jira.add(2, parent=1, kind=STORY)
         await jira.sync()
         jira.issues["2"]["fields"]["updated"] = MOVED
-        listing = jira._search
 
         def hidden_by_the_time_ids_are_compared(request: httpx.Request) -> httpx.Response:
-            if json.loads(request.content)["fields"] == ["id"]:
+            if json.loads(request.content)["fields"] == ["project"]:
                 jira.hidden.add("1")
-            return listing(request)
+            return jira._bulk(request)
 
-        jira.stub.on("POST", SEARCH, hidden_by_the_time_ids_are_compared)
+        jira.stub.on("POST", f"{JIRA}/issue/bulkfetch", hidden_by_the_time_ids_are_compared)
         await jira.sync()
 
         assert jira.where(1, 2) == [TRASH, LIVE]
@@ -579,7 +595,7 @@ class TestNothingIsRemovedOnAnAnswerThatMayPass:
         assert jira.where(1, 2) == [LIVE, LIVE]
 
     @pytest.mark.parametrize("status", [400, 429, 500, 503])
-    async def test_when_the_listing_or_the_look_up_of_an_issue_fails(
+    async def test_when_the_look_up_of_all_or_of_the_missing_one_fails(
         self, jira: Jira, status: int, clock: dict[str, int],
     ) -> None:
         jira.add(1)
@@ -594,32 +610,35 @@ class TestNothingIsRemovedOnAnAnswerThatMayPass:
         assert jira.where(1, 2) == [LIVE, LIVE]
 
         jira.listing_answer = None
-        jira.stub.on("POST", f"{JIRA}/issue/bulkfetch", failure).on("GET", f"{JIRA}/issue/2", failure)
+        jira.hidden.add("2")
+        jira.stub.on("GET", f"{JIRA}/issue/2", failure)
         clock["ms"] += HOUR_MS
         await jira.sync()
         assert jira.where(1, 2) == [LIVE, LIVE]
 
-        jira.stub.on("POST", f"{JIRA}/issue/bulkfetch", jira._bulk)
+        jira.hidden.clear()
         clock["ms"] += HOUR_MS
         await jira.sync()
         assert jira.where(1, 2) == [LIVE, TRASH], "the next sync that can ask finds it"
 
 
 class TestALargeSite:
-    """An OAuth app has a quota of points an hour, so a site larger than ``ISSUE_IDS_LISTED_PER_HOUR`` is compared in parts."""
+    """An OAuth app has a quota of points an hour, so a site larger than ``OWN_READS_PER_HOUR`` is compared in parts."""
 
     @pytest.fixture(autouse=True)
     def _five_ids_an_hour(self, monkeypatch: pytest.MonkeyPatch, jira: Jira) -> None:
-        monkeypatch.setattr(jira_cloud, "ISSUE_IDS_LISTED_PER_HOUR", 5)
+        monkeypatch.setitem(jira_cloud.OWN_READS_PER_HOUR, "compared", 5)
 
     @staticmethod
     async def _hourly(jira: Jira, clock: dict[str, int], syncs: int) -> list[list[str]]:
         """The projects each of so many hourly syncs compared."""
+        names = {project_id: key for key, project_id in jira.synced}
         compared = []
         for _ in range(syncs):
-            jira.listed.clear()
+            jira.looked_up.clear()
             await jira.sync()
-            compared.append(list(jira.listed))
+            stored = [jira.trash.row(i) for ids in jira.looked_up for i in ids if jira.where(i) == [LIVE]]
+            compared.append(list(dict.fromkeys(names[row["externalGroupId"]] for row in stored)))
             clock["ms"] += HOUR_MS
         return compared
 
@@ -631,19 +650,25 @@ class TestALargeSite:
         compared = await self._hourly(jira, clock, 6)
 
         assert compared[:2] == [["P0", "P1"], ["P2", "P3"]], "those compared longest ago come first"
-        assert sum(len(c) * 3 for c in compared) <= 6 * 5 + 3, "and no more than the hourly number on average"
+        assert max(len(c) * 3 for c in compared) < 5 + 3, "and no more than the hourly number and one page"
         jira.move(12, HR)      # in P3
         await self._hourly(jira, clock, 3)
         assert jira.where(12) == [TRASH]
 
-    async def test_one_project_larger_than_the_hourly_number_waits_until_it_is_paid_for(
-        self, jira: Jira, clock: dict[str, int],
-    ) -> None:
-        jira.synced = [ENG]
-        for num in range(1, 13):
+    async def test_the_number_holds_for_all_syncs_of_the_hour(self, jira: Jira, clock: dict[str, int]) -> None:
+        for num in range(1, 7):
             jira.add(num)
+        await self._hourly(jira, clock, 1)
+        clock["ms"] -= clock["ms"] % HOUR_MS
+        jira.looked_up.clear()
 
-        assert await self._hourly(jira, clock, 5) == [["ENG"], [], ["ENG"], [], ["ENG"]]
+        for _ in range(4):
+            await jira.sync()
+            clock["ms"] += HOUR_MS // 4
+        assert len(jira.looked_up) == 1
+
+        await jira.sync()
+        assert len(jira.looked_up) == 2
 
     async def test_a_refusal_for_too_many_requests_ends_the_pass_and_the_next_goes_on(
         self, jira: Jira, clock: dict[str, int],
@@ -658,3 +683,246 @@ class TestALargeSite:
 
         assert set(first) == {"ENG"}, "no other project is asked for into the refusal"
         assert second == ["OPS", "ENG"]
+
+    async def test_nor_are_the_issues_removed_earlier(self, jira: Jira, clock: dict[str, int]) -> None:
+        jira.add(1)
+        jira.add(2)
+        await self._hourly(jira, clock, 1)
+        jira.hidden.add("2")
+        await self._hourly(jira, clock, 1)
+        assert jira.where(1, 2) == [LIVE, TRASH]
+
+        jira.listing_answer = json_response({"errorMessages": ["Rate limit exceeded."]}, status=429)
+        await self._hourly(jira, clock, 1)
+
+        assert {issue_id for ids in jira.looked_up for issue_id in ids} == {"1"}
+
+
+class TestAProjectOfManyPages:
+    """Our store gives its issues in the order they were first written, four at a time, and five may be asked about in an hour."""
+
+    @pytest.fixture(autouse=True)
+    def _pages(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setitem(jira_cloud.OWN_READS_PER_HOUR, "compared", 5)
+        monkeypatch.setattr(jira_cloud, "RECORD_SCAN_PAGE_SIZE", 4)
+        monkeypatch.setattr(jira_cloud, "uuid4", map("{:08}".format, itertools.count()).__next__)
+
+    @pytest.fixture
+    def jira(self, jira: Jira) -> Jira:
+        jira.synced = [ENG]
+        return jira
+
+    async def test_the_next_sync_goes_on_where_this_one_stopped(self, jira: Jira, clock: dict[str, int]) -> None:
+        for num in range(1, 11):
+            jira.add(num)
+        jira.connector, _ = await ready_connector(jira.trash.processor, jira.trash.provider)
+
+        for _ in range(4):
+            await jira.sync()
+            clock["ms"] += HOUR_MS
+
+        assert jira.looked_up == [["1", "2", "3", "4"], ["5", "6", "7", "8"], ["9", "10"]] * 2, "a round takes two syncs"
+
+    async def test_no_issue_waits_longer_than_it_takes_to_ask_about_all(self, jira: Jira, clock: dict[str, int]) -> None:
+        """Ten small projects use up every hour's five issues, and the large one between them needs three pages."""
+        small = [(f"P{n}", f"3000{n}") for n in range(10)]
+        jira.synced = [*small[:5], ENG, *small[5:]]
+        for num in range(1, 13):
+            jira.add(num)
+        for num in range(13, 43):
+            jira.add(num, small[num % 10])
+        asked_at: dict[str, list[int]] = {}
+        for hour in range(40):
+            jira.looked_up.clear()
+            await jira.sync()
+            for issue_id in {i for ids in jira.looked_up for i in ids}:
+                asked_at.setdefault(issue_id, []).append(hour)
+            clock["ms"] += HOUR_MS
+
+        assert len(asked_at) == 42
+        waits = [later - before for hours in asked_at.values() for before, later in itertools.pairwise(hours)]
+        assert max(waits) <= 9, "42 issues, five in an hour"
+
+    @pytest.mark.parametrize("stopped", [False, True], ids=["Jira takes no more", "the sync is stopped"])
+    async def test_a_page_without_an_answer_is_asked_about_again(self, jira: Jira, clock: dict[str, int], stopped: bool) -> None:
+        def stop(_request: httpx.Request) -> httpx.Response:
+            raise asyncio.CancelledError
+
+        for num in range(1, 7):
+            jira.add(num)
+        await jira.sync()
+        clock["ms"] += 2 * HOUR_MS
+        jira.hidden = {"2", "6"}
+        jira.stub.on("POST", f"{JIRA}/issue/bulkfetch", [jira._bulk, stop if stopped else json_response({}, status=429)])
+
+        with pytest.raises(asyncio.CancelledError) if stopped else contextlib.nullcontext():
+            await jira.sync()
+        assert jira.where(2, 6) == [TRASH, LIVE]
+
+        jira.stub.on("POST", f"{JIRA}/issue/bulkfetch", jira._bulk)
+        jira.looked_up.clear()
+        clock["ms"] += 2 * HOUR_MS
+        await jira.sync()
+        assert jira.where(2, 6) == [TRASH, TRASH]
+        assert jira.looked_up[0] == ["5", "6"]
+
+    async def test_what_jira_always_fails_on_holds_up_nothing_else(
+        self, jira: Jira, clock: dict[str, int], monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A request that names issue 2, and one for the parent an earlier version removed."""
+        monkeypatch.setattr(jira_cloud, "PLACEHOLDER_SWEEP_BATCH", 2)
+        jira.add(1, kind=EPIC)
+        for num in range(2, 11):
+            jira.add(num, **({"parent": 1, "kind": STORY} if num == 5 else {}))
+        await jira.sync()
+        await jira.trash.processor.on_records_deleted_cascade(
+            [jira.trash.row("1")["_key"]], CONNECTOR_ID, cascade_children=False)
+        jira.stub.on("GET", f"{JIRA}/issue/1", json_response({}, status=500))
+
+        def fails_on_2(request: httpx.Request) -> httpx.Response:
+            named = json.loads(request.content)["issueIdsOrKeys"]
+            return json_response({}, status=500) if "2" in named else jira._bulk(request)
+
+        jira.stub.on("POST", f"{JIRA}/issue/bulkfetch", fails_on_2)
+        jira.hidden = {"2", "3", "6", "10"}
+        for _ in range(3):
+            clock["ms"] += HOUR_MS
+            await jira.sync()
+
+        assert jira.where(2, 3, 6, 10) == [LIVE, TRASH, TRASH, TRASH], "3 was in one request with 2"
+        assert jira.where(4, 5, 7, 8, 9) == [LIVE] * 5
+        assert jira.trash.row("5")["externalParentId"] == "1", "nothing is known of its parent"
+        await drain_notifications(jira.connector)
+        notices = jira.connector._notification_service.sent
+        assert "was not complete" in notices[-1]["message"]
+
+        jira.stub.on("POST", f"{JIRA}/issue/bulkfetch", jira._bulk)
+        told = len(notices)
+        for _ in range(2):
+            clock["ms"] += HOUR_MS
+            await jira.sync()
+        await drain_notifications(jira.connector)
+        assert jira.where(2) == [TRASH]
+        assert len(jira.connector._notification_service.sent) == told
+
+    @pytest.mark.parametrize(("status", "requests"), [(500, 3), (401, 1), (403, 1), (429, 1), (503, 1)])
+    async def test_when_jira_answers_none_the_pass_ends_and_keeps_its_place(
+        self, jira: Jira, clock: dict[str, int], monkeypatch: pytest.MonkeyPatch, status: int, requests: int,
+    ) -> None:
+        monkeypatch.setattr(jira_cloud, "PLACEHOLDER_SWEEP_BATCH", 4)
+        jira.synced = [ENG, OPS]
+        for num in range(1, 9):
+            jira.add(num, ENG if num < 7 else OPS)
+        await jira.sync()
+        clock["ms"] += HOUR_MS
+        jira.hidden = {"1", "7"}
+        jira.looked_up.clear()
+        jira.listing_answer = json_response({"errorMessages": ["no"]}, status=status)
+
+        await jira.sync()
+
+        assert jira.where(1, 7) == [LIVE, LIVE]
+        asked = [tuple(ids) for ids in jira.looked_up]
+        assert len(set(asked)) <= requests + 2, "the pages behind are not asked for as well"
+        assert len({i for ids in asked for i in ids}) <= 4
+        await drain_notifications(jira.connector)
+        assert "was not complete" in jira.connector._notification_service.sent[-1]["message"]
+
+        jira.listing_answer = None
+        jira.looked_up.clear()
+        for _ in range(3):
+            clock["ms"] += HOUR_MS
+            await jira.sync()
+        assert jira.where(1, 7) == [TRASH, TRASH]
+
+    async def test_what_hangs_below_it_on_a_page_not_asked_about_yet_stays_closed(self, jira: Jira, clock: dict[str, int]) -> None:
+        """Jira had not copied the level to the sub-task when it was read, so only its story restricts it."""
+        jira.add(1)
+        for num in range(2, 9):
+            jira.add(num)
+        jira.add(9, parent=1)
+        jira.put_in_level(1, account_is_in=True)
+        await jira.sync()
+        assert jira.trash.inherits_from("9") == {"1"}
+        clock["ms"] += 3 * HOUR_MS
+        await jira.sync()      # ends the round
+        clock["ms"] += 3 * HOUR_MS
+
+        jira.put_in_level(1, 9, account_is_in=False)
+        await jira.sync()
+
+        assert jira.where(1, 9) == [TRASH, LIVE]
+        assert jira.trash.inherits_from("9") == {"1"}, "not opened to the project"
+        clock["ms"] += 3 * HOUR_MS
+        await jira.sync()
+        assert jira.where(9) == [TRASH]
+
+
+async def test_of_many_removed_earlier_all_that_are_shown_again_come_back_at_once(
+    jira: Jira, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(jira_cloud, "PLACEHOLDER_SWEEP_BATCH", 2)
+    for num in range(1, 9):
+        jira.add(num)
+    await jira.sync()
+    jira.hidden = {str(num) for num in range(1, 9)}
+    await jira.sync()
+    assert jira.where(*range(1, 9)) == [TRASH] * 8
+
+    jira.hidden = {"4"}
+    for _ in range(2):
+        await jira.sync()
+
+    assert jira.where(*range(1, 9)) == [LIVE] * 3 + [TRASH] + [LIVE] * 4
+
+
+class TestAProjectLargerThanTheHoursQuota:
+    """An OAuth app has so many points an hour: one for each request, and one for each issue returned. When they are used
+    up Jira refuses it everything until the next hour. All numbers 1:200, and a sync every half an hour."""
+
+    @pytest.fixture
+    def refused(self, monkeypatch: pytest.MonkeyPatch, clock: dict[str, int]) -> list[str]:
+        monkeypatch.setitem(jira_cloud.OWN_READS_PER_HOUR, "compared", 100)
+        monkeypatch.setattr(jira_cloud, "RECORD_SCAN_PAGE_SIZE", 5)
+        used: Counter[int] = Counter()
+        refused: list[str] = []
+        answer = AtlassianApiStub.__call__
+
+        def within_the_quota(stub: AtlassianApiStub, request: httpx.Request) -> httpx.Response:
+            hour = clock["ms"] // HOUR_MS
+            if used[hour] >= 325:
+                refused.append(request.url.path)
+                return json_response({"errorMessages": ["Rate limit exceeded."]}, status=429)
+            response = answer(stub, request)
+            body = response.json() if response.content else {}
+            used[hour] += 1 + len(body.get("issues") or [] if isinstance(body, dict) else body)
+            return response
+
+        monkeypatch.setattr(AtlassianApiStub, "__call__", within_the_quota)
+        return refused
+
+    async def test_every_change_comes_with_the_next_sync_and_what_left_goes(
+        self, jira: Jira, clock: dict[str, int], refused: list[str],
+    ) -> None:
+        for num in range(1, 501):
+            jira.add(num)
+        for num in range(501, 508):
+            jira.add(num, OPS)
+        clock["ms"] -= clock["ms"] % HOUR_MS
+        for _ in range(2):
+            await jira.sync()      # the first one alone needs more than an hour's points
+            clock["ms"] += HOUR_MS
+        assert set(jira.where(*range(1, 508))) == {LIVE}
+        refused.clear()
+
+        jira.hidden = {"250", "507"}
+        for hour in range(6):      # 507 issues, a hundred in an hour
+            edited = jira.issues[str(501 + hour)]["fields"]
+            edited.update(summary=f"edited in hour {hour}", updated=MOVED)
+            for _ in range(2):
+                await jira.sync()
+                clock["ms"] += HOUR_MS // 2
+            assert edited["summary"] in jira.trash.row(str(501 + hour))["recordName"]
+
+        assert jira.where(250, 507) == [TRASH, TRASH]
+        assert refused == []

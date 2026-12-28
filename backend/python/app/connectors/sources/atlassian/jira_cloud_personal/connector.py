@@ -508,7 +508,8 @@ class JiraCloudPersonalConnector(JiraConnector):
         # Placeholders too: no later sync of this project would ever clear them, and one left
         # behind would keep the project for good.
         stored = await self._stored_issues(project_id, with_placeholders=True)
-        removed = await self._remove_unlisted_issues(project_key, stored, set())
+        removed: list[str] = []
+        await self._remove_missing_issues(project_key, stored, removed)
         self.logger.info(
             "Project %s is no longer visible to this account in Jira: removed %d of its %d stored issue(s)",
             project_key, len(removed), len(stored),

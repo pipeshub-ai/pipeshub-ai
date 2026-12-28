@@ -77,7 +77,7 @@ class DatedJira(Jira):
         body = json.loads(request.content)
         if body["fields"] != ["updated"]:
             answer = super()._search(request)
-            if answer.status_code != 200 or body["fields"] == ["id"]:
+            if answer.status_code != 200:
                 return answer
             return json_response({"isLast": not self.breaks_off,
                                   "issues": [i for i in answer.json()["issues"] if self._within(i, body["jql"])]})
@@ -309,7 +309,7 @@ async def test_a_read_of_the_edits_that_breaks_off_goes_on_from_there(jira: Date
 
 
 async def test_no_more_edits_are_read_within_an_hour_than_the_limit(jira: DatedJira, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(jira_cloud, "ISSUE_IDS_LISTED_PER_HOUR", 4)
+    monkeypatch.setitem(jira_cloud.OWN_READS_PER_HOUR, "late", 4)
     for num in range(1, 7):
         jira.add(num)
     jira.add(10, OPS)
@@ -330,7 +330,7 @@ async def test_no_more_edits_are_read_within_an_hour_than_the_limit(jira: DatedJ
 
 
 async def test_a_bulk_edit_larger_than_the_limit_does_not_hold_it_up(jira: DatedJira, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(jira_cloud, "ISSUE_IDS_LISTED_PER_HOUR", 2)
+    monkeypatch.setitem(jira_cloud.OWN_READS_PER_HOUR, "late", 2)
     for num in range(1, 8):
         jira.add(num)
     await jira.sync()
@@ -569,6 +569,19 @@ class TestAFilterSetLater:
 
         assert self.above(jira, 3) == ["2", "1", ENG[1]]
         assert jira.trash.row("1")["isPlaceholder"]
+
+    async def test_a_stub_keeps_its_place_when_the_epic_above_it_goes(self, jira: DatedJira) -> None:
+        self.add(jira, 1, new=True, kind=EPIC)
+        self.add(jira, 2, new=False, parent=1, kind=STORY)
+        self.add(jira, 3, new=True, parent=2)
+        await self.full_sync(jira, CREATED_LATER)
+        assert self.above(jira, 3) == ["2", "1", ENG[1]]
+
+        jira.hidden.add("1")
+        await jira.sync()
+
+        assert jira.where(1) == [TRASH]
+        assert self.above(jira, 3) == ["2", ENG[1]]
 
     async def test_a_story_the_filter_leaves_out_too_does_not_stay_with_its_sister(self, jira: DatedJira) -> None:
         self.add(jira, 1, new=False, kind=EPIC)

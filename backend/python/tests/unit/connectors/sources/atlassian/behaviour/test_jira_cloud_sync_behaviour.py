@@ -114,10 +114,6 @@ class IssueSearch:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         key = body["jql"].split('project = "')[1].split('"')[0]
-        if body.get("fields") == ID_FIELDS:
-            # As Jira does: the ids of all the project's issues, whatever page of changes is queued.
-            return json_response({"issues": [{"id": i} for i, found in self.issues_by_id.items()
-                                             if found["fields"]["project"]["key"] == key], "isLast": True})
         self.bodies.append(body)
         self.tokens.append(bearer(request))
         if "id in (" in body["jql"]:
@@ -866,25 +862,23 @@ class TestDeletedIssuesOnAFreePlan:
         assert note["title"].endswith("is missing the audit log permission")
 
 
-ID_FIELDS = ["id"]
 ATTACHMENT = {"id": "900", "filename": "log.txt", "mimeType": "text/plain", "size": 12, "created": "2024-05-02T15:00:00.000+0000"}
 
 
 class IssueSearchWithIdListing(IssueSearch):
-    """The issue search, plus the id-only listing answered by page token from ``id_pages``."""
+    """The issue search, plus the look-up of stored issues: Jira still has those whose ids are in ``id_pages``, in ENG."""
 
     def __init__(self) -> None:
         super().__init__()
         self.id_pages: dict[str | None, Any] = {}
-        self.id_bodies: list[dict[str, Any]] = []
+        self.looked_up: list[list[str]] = []
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        if body.get("fields") != ID_FIELDS:
-            return super().__call__(request)
-        self.id_bodies.append(body)
-        answer = self.id_pages.get(body.get("nextPageToken"), {"issues": []})
-        return answer if isinstance(answer, httpx.Response) else json_response(answer)
+    def look_up(self, request: httpx.Request) -> httpx.Response:
+        asked = json.loads(request.content)["issueIdsOrKeys"]
+        self.looked_up.append(asked)
+        listed = self.id_pages[None]
+        return listed if isinstance(listed, httpx.Response) else json_response({"issueErrors": [], "issues": [
+            {**found, "fields": {"project": {"id": "10000", "key": "ENG"}}} for found in listed["issues"] if found["id"] in asked]})
 
 
 def ids(*nums: int) -> list[dict[str, str]]:
@@ -909,7 +903,7 @@ class SiteDbWithIssueKeys(SiteDb):
 @pytest.fixture
 def listing(api: AtlassianApiStub) -> IssueSearchWithIdListing:
     handler = IssueSearchWithIdListing()
-    api.on("POST", SEARCH, handler)
+    api.on("POST", SEARCH, handler).on("POST", f"{JIRA}/issue/bulkfetch", handler.look_up)
     return handler
 
 
@@ -961,6 +955,7 @@ class TestDeletedIssuesFoundByComparingIds:
         connector = await synced_three_issues(api, site_db, checkpoints, listing)
         stub = site_db.records["1"].model_copy(update={"id": "stub-9", "external_record_id": "9", "is_placeholder": True})
         site_db.records["9"] = stub
+        listing.looked_up.clear()
         listing.id_pages[None] = {"issues": ids(1), "isLast": True}
         gone(api, 2)
         api.on("GET", f"{JIRA}/issue/3", {"id": "3", "key": "OPS-3"})
@@ -969,12 +964,9 @@ class TestDeletedIssuesFoundByComparingIds:
 
         assert set(tickets(site_db)) == {"1", "3", "9"}
         assert "attachment_900" not in site_db.records, "the attachment goes with its issue"
-        assert issue_reads(api, 3) == 1 and "3" in tickets(site_db), "an issue Jira still has (moved, or not yet searchable) stays"
-        assert issue_reads(api, 1) == 0 and issue_reads(api, 9) == 0, "listed issues and placeholders are not checked"
-        assert len(listing.id_bodies) == 2, "one listing per sync"
-        body = listing.id_bodies[-1]
-        assert body["jql"] == 'project = "ENG" ORDER BY id ASC'
-        assert body["maxResults"] == 5000 and "expand" not in body
+        assert issue_reads(api, 3) == 1 and "3" in tickets(site_db), "one the answer left out and Jira still has stays"
+        assert issue_reads(api, 1) == 0 and issue_reads(api, 9) == 0, "the others and placeholders are not asked for alone"
+        assert [sorted(asked) for asked in listing.looked_up] == [["1", "2", "3"], ["2"]], "one request for all, and one for what went"
 
     async def test_the_first_sync_after_a_full_resync_still_removes_deleted_issues(
         self, api, site_db, checkpoints, listing, fresh_notification_memory
@@ -991,28 +983,26 @@ class TestDeletedIssuesFoundByComparingIds:
         assert set(tickets(site_db)) == {"1", "3"}
         assert checkpoints.values_for("issues_audit_deletions") is None
 
-    @pytest.mark.parametrize("broken_listing", [
-        pytest.param({None: {"issues": ids(1), "nextPageToken": "T2"}, "T2": json_response({"errorMessages": ["boom"]}, status=500)}, id="a-later-page-fails"),
-        pytest.param({None: {"issues": ids(1), "nextPageToken": "T2"}, "T2": {"issues": ids(1), "nextPageToken": "T3"}}, id="the-pages-repeat"),
-        pytest.param({None: {"issues": ids(1), "isLast": False}}, id="more-pages-but-no-token"),
-        pytest.param({None: {"issues": [{"key": "ENG-1"}], "isLast": True}}, id="an-issue-without-an-id"),
-        pytest.param({None: json_response({"errorMessages": ["no"]}, status=400)}, id="the-first-page-fails"),
+    @pytest.mark.parametrize("no_answer", [
+        pytest.param(json_response({"errorMessages": ["boom"]}, status=500), id="it-fails"),
+        pytest.param(json_response({"errorMessages": ["no"]}, status=400), id="it-is-refused"),
+        pytest.param(json_response({"issueErrors": []}), id="no-list-of-issues"),
+        pytest.param(httpx.Response(200, content=b"<html>proxy error</html>"), id="not-json"),
     ])
-    async def test_an_unfinished_listing_removes_nothing_and_a_later_full_one_does(
-        self, api, site_db, checkpoints, listing, fresh_notification_memory, broken_listing
+    async def test_without_an_answer_for_all_nothing_is_removed_and_a_later_one_does(
+        self, api, site_db, checkpoints, listing, fresh_notification_memory, no_answer
     ) -> None:
         api.on("GET", AUDIT, json_response(FREE_PLAN_REFUSAL, status=403))
         connector = await synced_three_issues(api, site_db, checkpoints, listing)
         gone(api, 2, 3)
-        listing.id_pages = dict(broken_listing)
+        listing.id_pages[None] = no_answer
 
         await connector.run_sync()
 
         assert set(tickets(site_db)) == {"1", "2", "3"}
         assert issue_reads(api, 2) == issue_reads(api, 3) == 0
 
-        listing.id_pages = {None: {"issues": ids(1), "nextPageToken": "T2"}, "T2": {"issues": ids(3), "isLast": True}}
-        api.on("GET", f"{JIRA}/issue/3", {"id": "3", "key": "ENG-3"})
+        listing.id_pages[None] = {"issues": ids(1, 3), "isLast": True}
         await connector.run_sync()
 
         assert set(tickets(site_db)) == {"1", "3"}
@@ -4048,7 +4038,7 @@ class TestWorkStatusFields:
 
         assert len(tickets(site_db)) == 5
         assert len(api.calls("GET", f"{JIRA}/field")) == 2, "one read per run, none per issue or page"
-        assert not [r for r in api.requests if r.url.path.startswith(f"{JIRA}/issue/")], "no issue is read on its own"
+        assert not [r for r in api.requests if r.url.path.startswith(f"{JIRA}/issue/") and r.method == "GET"], "no issue is read on its own"
 
     async def test_a_sprint_or_estimate_change_is_saved_on_the_next_sync(self, api, db, checkpoints, search) -> None:
         api.on("GET", f"{JIRA}/field", json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)))
