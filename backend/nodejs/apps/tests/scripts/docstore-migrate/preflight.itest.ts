@@ -75,6 +75,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       await col('usedAddresses').insertOne({ ...row, addressHash: hashUsedAddress(String(ORG_A), 'Ada@acme.example'), accountId: ADMIN_A });
       await col('users').updateOne({ _id: ADMIN_A as any }, { $set: { pushAddress: 'Ada@acme.example' } });
       expect(await counted()).to.equal('');
+      await col('users').updateOne({ _id: ADMIN_A as any }, { $set: { email: 'ÀDA@acme.example', pushAddress: 'àda@acme.example' } });
+      await col('usedAddresses').updateOne({ accountId: ADMIN_A }, { $set: { addressHash: hashUsedAddress(String(ORG_A), 'àda@acme.example') } });
+      expect(await counted()).to.equal('');
       const erased = await col('usedAddresses').insertOne({ ...row, addressHash: hashUsedAddress(String(ORG_A), 'erased@acme.example'), accountId: new ObjectId() });
       expect(await counted()).to.match(/^1 account changes.*up to an hour, or restart the application/);
       await col('usedAddresses').deleteOne({ _id: erased.insertedId });

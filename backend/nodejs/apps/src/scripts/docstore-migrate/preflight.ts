@@ -53,13 +53,23 @@ export async function openAccountChanges(apiDb: Db): Promise<number> {
     .toArray();
   if (orgs.length === 0) return 0;
   const ids = orgs.map((o) => o._id);
-  const moved = await apiDb.collection('users').countDocuments({
-    orgId: { $in: ids },
-    kind: { $ne: 'service' },
-    pushAddress: { $type: 'string' },
-    email: { $type: 'string' },
-    $expr: { $ne: [{ $toLower: '$pushAddress' }, { $toLower: '$email' }] },
-  });
+  // `$toLower` knows ASCII letters only, so what it finds is compared once more as the pass writes it
+  const differ = apiDb.collection('users').find<{
+    email: string;
+    pushAddress: string;
+  }>(
+    {
+      orgId: { $in: ids },
+      kind: { $ne: 'service' },
+      pushAddress: { $type: 'string' },
+      email: { $type: 'string' },
+      $expr: { $ne: [{ $toLower: '$pushAddress' }, { $toLower: '$email' }] },
+    },
+    { projection: { _id: 0, email: 1, pushAddress: 1 } },
+  );
+  let moved = 0;
+  for await (const u of differ)
+    if (u.pushAddress.toLowerCase() !== u.email.toLowerCase()) moved += 1;
   const left = await rowsNotNoted(
     apiDb.collection('usedAddresses'),
     'users',
