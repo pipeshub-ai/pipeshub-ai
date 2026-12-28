@@ -195,16 +195,28 @@ class AttributeKit:
     async def register(self, config: ConfigurationService, org_id: str, fields: Iterable[Mapping[str, Any]],
                        **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
-        it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved. A read or
-        a write that fails raises: read as empty, the scope would place every key again."""
+        it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
+        coverage write fails, those keys keep the chunk they were saved with and are placed again next run. A catalog read or save
+        that fails raises: read as empty, the scope would place every key again."""
         store = GenerationalCatalogStore(config)
-        found = self.definitions(fields, stored_chunks=await store.stored_chunks(org_id, self.connector_id), **bounds)
+        held = await store.stored_chunks(org_id, self.connector_id)
+        found = self.definitions(fields, stored_chunks=held, **bounds)
         placed = {d.key for d in found.definitions if d.values_chunk > FIRST_CHUNK and d.key not in found.carried}
         if placed:
             # Before the placement is saved: once saved, the next pass reads these keys as carried and would keep an
             # ``indexed`` they earned in another chunk, should this sync stop before it records coverage.
-            await CoverageStore(config).update(org_id, self.connector_id, lambda current: {
-                key: BUILDING if key in placed and state == INDEXED else state for key, state in current.items()})
+            try:
+                await CoverageStore(config).update(org_id, self.connector_id, lambda current: {
+                    key: BUILDING if key in placed and state == INDEXED else state for key, state in current.items()})
+            except Exception as e:
+                # The definitions are still saved, so discovery never waits on the coverage store. These keys keep
+                # the chunk they were saved with (none for a new key: never chunk 1, whose list request is full), so
+                # nothing reads them under a placement their coverage was not demoted for; the next run retries.
+                error_class.log_failure(logger, "attributes.adapter.placement_deferred", e, level=logging.WARNING,
+                                        include_error_text=False, connector_id=self.connector_id, keys=len(placed))
+                found = replace(found, definitions=tuple(
+                    replace(d, values_chunk=max(held.get(d.key, 0), 0)) if d.key in placed else d
+                    for d in found.definitions))
         await store.save_scope(org_id, self.connector_id, found.definitions)
         log_event(logger, "attributes.adapter.registered", level=logging.DEBUG, connector_id=self.connector_id,
                   definitions=len(found.definitions), left_out=found.left_out, refused=found.refused,

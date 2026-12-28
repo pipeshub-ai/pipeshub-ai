@@ -468,6 +468,27 @@ async def test_an_issue_changed_since_the_sync_read_it_waits_for_the_next_sync()
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
+async def test_an_issue_changed_past_the_syncs_window_writes_no_value() -> None:
+    # The sync read it inside its modified-before bound; it changed after. Nothing read past that version is written.
+    _, _, budget, fetch = await _values_page([10001], _bulk(200, [_issue("10001")]), held={"10001": READ_AT - 60_000})
+    reads, _ = await fetch(None)
+    assert reads == [] and budget.unread == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("failure", [httpx.ConnectError("reset"), RuntimeError("bad answer")])
+async def test_a_reask_that_fails_keeps_the_first_answers_reads(failure: Exception) -> None:
+    connector, _, budget, fetch = await _values_page(
+        [10001, 10002], _bulk(200, [_issue("10001")], errors=[{"id": "10002", "errorMessage": "retry"}]), failure)
+    reads, _ = await fetch(None)
+    assert [r.record_id for r in reads] == ["rec-10001"]
+    assert connector.data_source.bulk_fetch_issues.await_count == 2
+    assert budget.unread == 1, "the chunk stays unfinished"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
 async def test_a_values_page_counts_a_call_that_raised_as_attempted() -> None:
     _, _, budget, fetch = await _values_page([10001], httpx.ConnectError("reset"))
     with pytest.raises(httpx.ConnectError):

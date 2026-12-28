@@ -13,6 +13,7 @@ import json
 import logging
 from dataclasses import replace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -201,7 +202,7 @@ async def test_each_later_chunk_is_read_with_its_own_keys_and_written_to_every_r
     found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
                                       complete=True, log=LOG)
-    assert out.finished == [2, 3] and out.unfinished is None
+    assert out.finished == [2, 3] and out.unfinished == []
     assert out.api_calls == 4, "two pages a chunk, one call a page"
     assert {c[2] for c in calls if c[0] == 2} == {tuple(sorted(_keys_of(found, 2)))}
     assert {c[2] for c in calls if c[0] == 3} == {tuple(sorted(_keys_of(found, 3)))}
@@ -244,7 +245,7 @@ async def test_an_outage_mid_pass_is_logged_once_and_never_read_as_no_values(cap
     found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
     out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(fail_on=(3, 100)), complete=True, log=LOG)
-    assert out.finished == [2] and out.unfinished == 3
+    assert out.finished == [2] and out.unfinished == [3]
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.INDEXED}, "the chunk that finished is promoted"
     assert {state[k] for k in _keys_of(found, 3)} == {cov.BUILDING}, "the chunk the outage cut short is not"
@@ -276,7 +277,7 @@ async def test_a_spent_points_budget_leaves_the_chunk_unfinished(caplog: pytest.
     # The first page costs 101 points; the second could cost 101 more, past 150, so it is never asked for.
     out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
                                       complete=True, log=LOG, max_points=150)
-    assert (out.finished, out.unfinished, out.api_calls, out.points, out.promoted) == ([], 2, 1, 101, 0)
+    assert (out.finished, out.unfinished, out.api_calls, out.points, out.promoted) == ([], [2], 1, 101, 0)
     assert len(calls) == 1
     line = logged_line(caplog.records, logging.WARNING, "values_pass.budget_spent")
     assert (line.api_calls, line.points) == (1, 101)
@@ -297,7 +298,7 @@ async def test_a_refused_call_stops_the_passes_unfinished_and_promotes_nothing(
     found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(calls=calls, stop_on=(2, 100, "quota", False)), complete=True, log=LOG)
-    assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], 2, "quota", 0)
+    assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], [2], "quota", 0)
     assert [c[:2] for c in calls] == [(2, 0), (2, 100)], "never retried, and chunk 3 is not started"
     line = logged_line(caplog.records, logging.WARNING, "values_pass.stopped")
     assert (line.connector_id, line.chunk, line.signal) == (CONNECTOR, 2, "quota")
@@ -311,7 +312,7 @@ async def test_a_quota_running_low_writes_the_page_in_hand_then_stops_before_the
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(calls=calls, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
-    assert (out.finished, out.unfinished, out.stopped, out.api_calls) == ([], 2, "quota_low", 1)
+    assert (out.finished, out.unfinished, out.stopped, out.api_calls) == ([], [2], "quota_low", 1)
     assert len(calls) == 1
     assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
     assert VALUES_AS_OF not in graph.nodes["r100"]
@@ -326,7 +327,7 @@ async def test_a_quota_running_low_on_a_chunks_last_page_leaves_it_unfinished() 
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(records=100, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
-    assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], 2, "quota_low", 0)
+    assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], [2], "quota_low", 0)
     assert json.loads(graph.nodes["r99"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
@@ -338,7 +339,7 @@ async def test_a_page_that_could_not_read_some_records_writes_the_rest_and_leave
     found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(unread_on=(2, 0)), complete=True, log=LOG)
-    assert (out.finished, out.unfinished) == ([3], 2), "a later chunk still runs"
+    assert (out.finished, out.unfinished) == ([3], [2]), "a later chunk still runs"
     assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "3": 9}, "the page's reads are written"
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
@@ -358,9 +359,11 @@ async def test_a_budget_refusal_a_fetcher_caught_on_a_chunks_last_page_leaves_it
             return [ChunkRead("r0", {d.key: 1 for d in defs}, 9)], None
         return fetch
 
-    out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions, fetcher, complete=True,
+    graph = _world()
+    out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions, fetcher, complete=True,
                                       log=LOG)
-    assert (out.finished, out.unfinished, out.promoted) == ([], 2, 0)
+    assert (out.finished, out.unfinished, out.promoted) == ([], [2], 0)
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}, "the page's reads are written"
 
 
 @pytest.mark.asyncio
@@ -454,6 +457,57 @@ async def test_a_sync_stopped_after_the_placement_is_saved_never_lets_a_moved_ke
     await kit.record_coverage(config, ORG, again.definitions, again.fetched.values(),  # type: ignore[arg-type]
                               complete=True, log=LOG, carried=again.carried)
     assert (await cov.CoverageStore(config).load(ORG, CONNECTOR))[last] == cov.BUILDING  # type: ignore[arg-type]
+
+
+def test_a_budget_refused_once_refuses_every_later_call() -> None:
+    # A fetcher may catch the refusal to return the reads in hand; the next page must still not be asked for.
+    budget = vps.PassBudget(10)
+    budget.charge(9)
+    with pytest.raises(vps.PassBudgetSpent):
+        budget.before_call(5)
+    with pytest.raises(vps.PassBudgetSpent):
+        budget.before_call(1)
+
+
+@pytest.mark.asyncio
+async def test_every_unfinished_chunk_is_kept_and_logged(caplog: pytest.LogCaptureFixture) -> None:
+    config, kit = _Config(), _kit()
+    found = await _baseline(config, kit, _site(CHUNK_SIZE * 3 + 3))
+    with caplog.at_level(logging.DEBUG):
+        out = await vps.run_values_passes(_store(_world()), config, ORG, CONNECTOR, found.definitions,
+                                          _fetcher(unread_on=(2, 0), fail_on=(3, 0)), complete=True, log=LOG)
+    assert (out.finished, out.unfinished, out.promoted) == ([], [2, 3], 0)
+    assert logged_line(caplog.records, logging.INFO, "values_pass.run.end").unfinished == "2,3"
+
+
+@pytest.mark.asyncio
+async def test_a_coverage_store_down_still_saves_the_definitions_without_the_new_placement() -> None:
+    config, kit = InMemoryConfigService(), _kit()
+    fields = _site(CHUNK_SIZE)
+    await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    added = [*fields, *(_field(n) for n in range(5_000, 5_003))]
+    with patch.object(cov.CoverageStore, "update", down):
+        found = await kit.register(config, ORG, added)  # type: ignore[arg-type]
+    assert len(found.definitions) == CHUNK_SIZE + 3, "discovery never waits on the coverage store"
+    saved = await GenerationalCatalogStore(config).stored_chunks(ORG, CONNECTOR)  # type: ignore[arg-type]
+    assert len(saved) == CHUNK_SIZE, "the new keys are saved without a later-chunk placement"
+    assert set(saved.values()) == {1}
+    again = await kit.register(config, ORG, added)  # type: ignore[arg-type]
+    assert {d.values_chunk for d in again.definitions} == {1, 2}, "the next run places them"
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_coverage_store_saves_the_new_placement() -> None:
+    config, kit = InMemoryConfigService(), _kit()
+    fields = _site(CHUNK_SIZE)
+    await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    await kit.register(config, ORG, [*fields, *(_field(n) for n in range(5_000, 5_003))])  # type: ignore[arg-type]
+    saved = await GenerationalCatalogStore(config).stored_chunks(ORG, CONNECTOR)  # type: ignore[arg-type]
+    assert sorted(set(saved.values())) == [1, 2] and len(saved) == CHUNK_SIZE + 3
 
 
 def test_one_sites_syncs_share_its_points_for_the_hour(monkeypatch: pytest.MonkeyPatch) -> None:

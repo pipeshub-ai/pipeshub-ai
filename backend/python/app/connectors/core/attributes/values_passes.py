@@ -122,6 +122,9 @@ class PassBudget:
     def before_call(self, most: int) -> None:
         if self._stop is not None:
             raise PassStopped(self._stop)
+        if self._spent_out:
+            # Refused once, refused for every later page too, even when the fetcher caught it to return its reads.
+            raise PassBudgetSpent
         over = (self._ledger.would_pass(most, self.points) if self._ledger is not None
                 else self.spent + most > self.points)
         if over:
@@ -167,11 +170,11 @@ PageFetcher = Callable[[int, Sequence[AttributeDefinition], PassBudget], FetchPa
 
 @dataclass
 class PassesOutcome:
-    """What one run of the passes did. ``unfinished``: the chunk that failed, was stopped or ran out of budget, if any;
-    ``stopped``: why the source stopped it."""
+    """What one run of the passes did. ``unfinished``: every chunk that failed, was stopped, ran out of budget or left
+    records unread, in order; ``stopped``: why the source stopped one."""
 
     finished: list[int] = field(default_factory=list)
-    unfinished: int | None = None
+    unfinished: list[int] = field(default_factory=list)
     stopped: str | None = None
     api_calls: int = 0
     api_attempts: int = 0
@@ -224,17 +227,18 @@ async def run_values_passes(
         except PassBudgetSpent:
             log_event(logger, "values_pass.budget_spent", level=logging.WARNING, connector_id=connector_id,
                       chunk=chunk, api_calls=budget.calls, points=budget.spent)
-            outcome.unfinished = chunk
+            outcome.unfinished.append(chunk)
             break
         except PassStopped as e:
             log_event(logger, "values_pass.stopped", level=logging.WARNING, connector_id=connector_id, chunk=chunk,
                       signal=e.signal, api_calls=budget.calls, points=budget.spent)
-            outcome.unfinished, outcome.stopped = chunk, e.signal
+            outcome.unfinished.append(chunk)
+            outcome.stopped = e.signal
             break
         except Exception as e:
             error_class.log_failure(log, "values_pass.failed", e, include_error_text=False, connector_id=connector_id,
                                     chunk=chunk, api_calls=budget.calls, api_attempts=budget.attempts)
-            outcome.unfinished = chunk
+            outcome.unfinished.append(chunk)
             break
         finally:
             outcome.api_calls, outcome.api_attempts, outcome.points = budget.calls, budget.attempts, budget.spent
@@ -242,14 +246,14 @@ async def run_values_passes(
             # Every page was written, but some records could not be read: the chunk's keys stay building.
             log_event(logger, "values_pass.unread", level=logging.WARNING, connector_id=connector_id, chunk=chunk,
                       records=budget.unread - unread_before)
-            outcome.unfinished = outcome.unfinished or chunk
+            outcome.unfinished.append(chunk)
             continue
         outcome.finished.append(chunk)
     if complete and outcome.finished:
         read = {d.key for chunk in outcome.finished for d in chunks[chunk]}
         await _promote(config, org_id, connector_id, read, outcome, log)
     log_event(logger, "values_pass.run.end", connector_id=connector_id, finished=len(outcome.finished),
-              unfinished=outcome.unfinished, api_calls=outcome.api_calls, api_attempts=outcome.api_attempts,
+              unfinished=",".join(map(str, outcome.unfinished)), api_calls=outcome.api_calls, api_attempts=outcome.api_attempts,
               points=outcome.points,
               promoted=outcome.promoted,
               ms=int((time.monotonic() - started) * 1000))

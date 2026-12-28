@@ -5100,6 +5100,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     again, unanswered = await ask(sorted(unanswered, key=int))
                 except PassBudgetSpent:
                     break
+                except PassStopped as e:
+                    # Raised before the stop reached the budget (a refused call): set it, so no page follows.
+                    budget.stop(e.signal)
+                    break
+                except Exception as e:
+                    # The first answer's reads are still written; the ids asked again stay unread.
+                    error_class.log_failure(self.logger, "values_pass.reask_failed", e, level=logging.WARNING,
+                                            include_error_text=False, connector_id=self.connector_id,
+                                            issues=len(unanswered))
+                    break
                 read.update(again)
             stored = await self.data_entities_processor.get_records_by_external_ids(
                 self.connector_id, list(read), RecordVisibility.LIVE)
