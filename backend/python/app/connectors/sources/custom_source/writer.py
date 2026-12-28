@@ -428,6 +428,11 @@ class _TreeChanged(Exception):
     """Something was added under an entry being deleted before its source was held: run the group again."""
 
 
+class _TextReplaced(Exception):
+    """The text sent was the stored one when it was compared, so it was not stored again; another push replaced it before
+    the row was locked: store it, and run the group again."""
+
+
 class _GuardRefused(Exception):
     def __init__(self, error: Exception) -> None:
         super().__init__()
@@ -893,7 +898,7 @@ class Writer:
 
     def _again(self, error: Exception) -> bool:
         provider = self._provider
-        return isinstance(error, (people.PeopleChanged, _TreeChanged)) or provider.is_write_conflict(error) \
+        return isinstance(error, (people.PeopleChanged, _TreeChanged, _TextReplaced)) or provider.is_write_conflict(error) \
             or provider.is_transient_error(error, explicit=True)
 
     async def _store_content(self, ctx: IngestContext, group: list[_Work], uploads: dict[str, Stored | Problem]) -> None:
@@ -1390,7 +1395,7 @@ class Writer:
         if written is not None and written.kind != "none":
             upload = state.uploads.get(row.id)
             if upload is None:
-                raise RuntimeError("the body to write was not stored")
+                raise _TextReplaced
             await self._content.keep(tx, org, row.connector_id, upload.upload_id, upload.document_id)
         record = self._record(row, content, stored, written, upload)
         if written is None and stored:
