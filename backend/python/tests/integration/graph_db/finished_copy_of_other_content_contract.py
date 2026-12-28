@@ -1285,6 +1285,8 @@ async def test_a_run_does_not_write_over_a_copy_that_a_file_is_attaching_to(
     async def stored_now() -> tuple[Any, ...]:
         """The row of the first file without what the start of a run writes, who has access to it, its copy, and the points."""
         row = {k: v for k, v in (await world.stored("first")).items() if k not in STARTED}
+        if row.pop("_rev", None):  # ArangoDB: new with each write; and there a field that was cleared stays as a null
+            row = {k: v for k, v in row.items() if v is not None}
         flt = await world.vectors.filter_collection(must={"orgId": world.org})
         points = (await world.vectors.scroll(collection_name=world.collection, scroll_filter=flt, limit=100)).points
         access = [
