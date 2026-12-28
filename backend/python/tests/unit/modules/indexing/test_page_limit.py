@@ -796,3 +796,14 @@ async def test_a_file_over_the_limit_does_not_keep_the_index_of_a_text_pushed_be
     host = SimpleNamespace(stored_copy_is_of=AsyncMock(return_value=None))
     doc = page_limit.LongDocument("r", snapshot, "org-1", b"%PDF", "rev", None, host=host)
     assert await page_limit._keep_eligible(doc) is kept
+
+
+@pytest.mark.asyncio
+async def test_a_pushed_file_whose_checksum_is_not_an_md5_is_compared_and_indexed() -> None:
+    """The bytes are plain text, so the checksum has a prefix; the stored copy was made under another name ending."""
+    record = searchable(connectorName=Connectors.CUSTOM_SOURCE.value, indexingStatus="QUEUED", contentRev=None, externalRevisionId="r1", indexedRevisionId="r1")
+    world = World(record, named=f"push-{'0' * 32}")
+    world.count(Unavailable())
+    world.inspected(20)
+    await world.run()
+    assert world.indexed and not world.refused

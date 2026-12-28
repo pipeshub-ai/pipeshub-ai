@@ -129,6 +129,7 @@ def _container(config: object) -> MagicMock:
 
 @pytest.fixture(autouse=True)
 def _node_says_yes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_STORE", "neo4j")     # where custom sources are offered
     """Node confirming every OAuth token, so that only the scope stands between the token and a route."""
     monkeypatch.setattr(auth_module, "fetch_caller_role", AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID, "admin")))
 

@@ -7,15 +7,15 @@ step by step, deletes, restores and syncs. Three things are compared:
 * whoever gains access, at every step, also halfway through a long list, must be somebody who may read it;
 * after a last full sync, everything with the made-up system itself.
 
-A pull request runs CUSTOM_SOURCE_RANDOM_RUNS=2000 runs in all (the default); the full gate is 20000. A failure prints
-its seed; CUSTOM_SOURCE_RANDOM_SEED=<seed> CUSTOM_SOURCE_RANDOM_RUNS=1 repeats exactly that run.
+A pull request plays the same 2000 runs each time (the defaults of CUSTOM_SOURCE_RANDOM_SEED and CUSTOM_SOURCE_RANDOM_RUNS), so
+that a red run is about the change it tests. ``harness-properties-nightly.yml`` plays 20000 from a fresh seed each night. A failure
+prints its seed; CUSTOM_SOURCE_RANDOM_SEED=<seed> CUSTOM_SOURCE_RANDOM_RUNS=1 repeats exactly that run.
 """
 
 from __future__ import annotations
 
 import os
 import random
-import secrets
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -38,7 +38,7 @@ from tests.unit.connectors.sources.custom_source.reference_model import (
 
 SHARDS = 20
 RUNS = int(os.environ.get("CUSTOM_SOURCE_RANDOM_RUNS", "2000"))
-SEED = os.environ.get("CUSTOM_SOURCE_RANDOM_SEED")
+SEED = int(os.environ.get("CUSTOM_SOURCE_RANDOM_SEED", "1000000"))
 STEPS = 40
 # What is "long" and "large" here. With the real limits no run would ever start a job by itself.
 LONG_LISTS, LARGE_MOVES = (0, 1, 1, 2, 1_000), (0, 0, 0, 1, 10_000)
@@ -179,16 +179,19 @@ class Outside:
 
 
 class Run:
-    def __init__(self, seed: int, remove_first: bool = True) -> None:
+    def __init__(self, seed: int, remove_first: bool = True, jobs: bool = True) -> None:
         self.rng = random.Random(seed)
         self.limits = {
             "MAX_INLINE_GRANTS": self.rng.choice(LONG_LISTS),
             "MAX_MOVE_IN_ONE_TRANSACTION": self.rng.choice(LARGE_MOVES),
         }
+        if not jobs:  # nothing here is long or large enough for one
+            self.limits = {name: getattr(rules, name) for name in self.limits}
         self.outside = Outside(self.rng)
         org_grants = self.rng.random() < 0.7
         self.product = MemoryWriter(org_grants_allowed=org_grants)
         self.product.remove_first = remove_first
+        self.product.jobs_run = jobs
         self.model = Source(org_grants)
         self.model.accounts = self.product.accounts
         self.model.released = self.product.released
@@ -225,6 +228,7 @@ class Run:
             if node.place_known and key[0] != "group":
                 here = self.product.place(key)
                 assert here == (node.container, node.parent), f"{key} is in {here}, not where it was sent"
+        assert self.product.jobs_run or not self.product.jobs, f"half done: {self.product.jobs}"
         if not self.product.jobs:
             theirs, ours = self.product.all_readers(), self.model.all_readers()
             wrong = {key: (sorted(theirs[key]), sorted(ours[key])) for key in ours if theirs[key] != ours[key]}
@@ -300,6 +304,10 @@ class Run:
 
     def send(self, message: object) -> str | None:
         """Give one message to both, compare, and return the refusal's code."""
+        if isinstance(message, Push) and not self.product.jobs_run:
+            if message.remove_only:  # sent by no request, only by the pass of a sync that takes away first
+                return None
+            message = replace(message, listed=False)  # a file needs a job
         self.steps.append(f"send {message}")
         if isinstance(message, Push):
             given = self._push(message)
@@ -335,7 +343,12 @@ class Run:
             self.one_write(stored, key, given)
             slowly = given.writes is not None and given.writes.needs_job
             assert not slowly or long_way, "nothing here needs a job"
+            under = self.model.below(key) if message[3] else ()  # without cascade only the entry itself goes
             wanted = self.model.delete(*message, slowly=slowly)
+            for gone in under if not self.product.jobs_run and wanted == "applied" else ():
+                node, row = self.model.nodes[gone], self.product.rows[gone]
+                assert row.state == "deleted" and row.delete_version >= node.delete_version, f"{gone} is still there"
+                node.delete_version = row.delete_version  # past what the entry itself had seen
             code = given.error.code if given.error else None
             if wanted == "has_children" or code == "has_children":
                 assert code == wanted
@@ -349,8 +362,12 @@ class Run:
         self.last = given
         return code
 
-    def waits(self, key: tuple[str, str], given: model.Decision, new: frozenset[Grant], combine: str = "any") -> bool:
-        """Letting somebody new in waits for the removals: it is refused as a whole, and can be retried."""
+    def waits(
+        self, key: tuple[str, str], given: model.Decision, new: frozenset[Grant], combine: str = "any",
+        place: tuple[str | None, str | None] | None = None,
+    ) -> bool:
+        """Letting somebody new in waits for the removals: it is refused as a whole, and can be retried. `place`: where
+        the entry will be, if that is not where it is."""
         held = given.error is not None and given.error.code == "access_applying"
         node = self.model.nodes.get(key)
         if node and node.state == "live":
@@ -358,6 +375,9 @@ class Run:
             combine = "all" if "all" in (combine, node.linked_combine, self.product.rows[key].combine) else combine
         if held and self.model.deleting_below(key):
             return True
+        if given.error is not None and given.error.code == "entity_deleting" and not (node and node.state == "deleting"):
+            container, parent = place if place else (node.container, node.parent)
+            return self.model.deleting_above(key, container, parent)
         return held and bool(self.product.removing()) and self.model.may_wait(
             key, new, combine, self.product.uses_all()
         )
@@ -405,7 +425,9 @@ class Run:
             fresh |= {("group", "whoever is in the file")}  # a new group with a file waits, even with an empty one
         if p.listed and old and key in self.product.rows and self.product.rows[key].access_state == "unresolved":
             fresh |= {("user", "whoever is in the file")}  # nor is it known what the file still has to give back
-        if self.waits(key, given, fresh, combine) or (busy and given.error and given.error.code == "access_applying"):
+        here = (old.container, old.parent) if old else (None, None)
+        place = (here[0] if p.container is UNSET else p.container, here[1] if p.parent is UNSET else p.parent)
+        if self.waits(key, given, fresh, combine, place) or (busy and given.error and given.error.code == "access_applying"):
             return given
         if busy and p.remove_only and given.error is None and self.product.state(*key) == "live":
             node = self.model.nodes[key]
@@ -863,10 +885,14 @@ def test_a_job_cut_by_a_delete_above_does_not_hold_back_the_next_removal() -> No
     play(187185242923062)
 
 
+@pytest.mark.parametrize("seed", [256853112171200, 192353891010174])
+def test_nobody_gets_in_through_a_container_that_is_being_deleted(seed: int) -> None:
+    """The histories: a container below it is taken up again by an item in it, and a new item turns up below it."""
+    play(seed)
+
+
 def seeds(shard: int) -> list[int]:
-    if SEED is not None:
-        return list(range(int(SEED) + shard, int(SEED) + RUNS, SHARDS))
-    return [secrets.randbits(48) for _ in range(shard, RUNS, SHARDS)]
+    return list(range(SEED + shard, SEED + RUNS, SHARDS))
 
 
 @pytest.mark.timeout(600)
@@ -874,6 +900,14 @@ def seeds(shard: int) -> list[int]:
 def test_random_pushes_never_open_or_lose_anything(shard: int) -> None:
     for seed in seeds(shard):
         play(seed)
+
+
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("shard", range(SHARDS))
+def test_random_pushes_with_no_jobs_never_open_or_lose_anything(shard: int) -> None:
+    """The writer as it is now: a delete takes everything below in one transaction, and what needs a job is refused."""
+    for seed in seeds(shard):
+        play(seed, jobs=False)
 
 
 @pytest.mark.timeout(120)

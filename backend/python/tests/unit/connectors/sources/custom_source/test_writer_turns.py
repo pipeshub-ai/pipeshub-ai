@@ -166,7 +166,7 @@ def test_a_group_holds_25_entries_or_5000_grants() -> None:
 def _storing(refused: Exception) -> tuple[writer.Writer, list]:
     """A writer whose storage takes no body, and one item with text beside one without."""
     @asynccontextmanager
-    async def transaction():  # noqa: ANN202
+    async def transaction(*, explicit: bool | None = None):  # noqa: ANN202
         yield MagicMock()
 
     made = writer.Writer.__new__(writer.Writer)

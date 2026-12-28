@@ -71,7 +71,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Row]]:
 async def upload_step(row: Row) -> None:
     """Every step of an upload, and the text of a push, goes through ``_in_tx``."""
     @contextlib.asynccontextmanager
-    async def transaction() -> AsyncIterator[None]:
+    async def transaction(*, explicit: bool | None = None) -> AsyncIterator[None]:
         yield None
 
     content = Content.__new__(Content)

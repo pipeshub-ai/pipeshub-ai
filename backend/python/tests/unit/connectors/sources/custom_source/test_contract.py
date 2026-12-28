@@ -569,6 +569,7 @@ def test_visible_text_in_any_language_is_taken() -> None:
     ([_named("a", aliases=["zone"]), _named("b", displayLabel="Zone")], "properties.1.displayLabel"),
     ([_named("a", displayLabel="b"), _named("b")], "properties.0.displayLabel"),
     ([_named("a", displayLabel="Status")], "properties.0.displayLabel"),
+    ([_named("start", displayLabel="Start")], "properties.0.displayLabel"),
     ([_named("a", aliases=["item TYPE"])], "properties.0.aliases"),
 ])
 def test_a_label_or_alias_cannot_read_as_another_attribute(properties: list, field: str) -> None:

@@ -205,7 +205,8 @@ async def test_a_file_on_a_storage_no_longer_in_use_is_tried_a_few_times_then_le
     assert (last.failed, last.deleted, last.skipped) == (0, 0, 1)
     assert world.states() == [] and not state.attempts
     [line] = [r.getMessage() for r in caplog.records if "files_left" in r.getMessage()]
-    assert "source=s1 count=1 reason=storage_changed" in line
+    assert "source=s1 count=1 reason=storage_changed uploads=" in line
+    assert line.rsplit("=", 1)[1] not in ("", "invalid"), line
     world.now += 61 * MINUTE
     assert (await sweep(world, state=state))[0].processed == 0
 

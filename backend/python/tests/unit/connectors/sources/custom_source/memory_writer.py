@@ -83,6 +83,7 @@ class MemoryWriter:
         self.accounts: dict[str, str] = {}
         self.released: set[str] = set()
         self.remove_first = True
+        self.jobs_run = True  # False: as the writer is now, which refuses whatever needs a job and saves nothing of it
         self.now = NOW
 
     # -- requests ----------------------------------------------------------------------------------------------------
@@ -102,7 +103,15 @@ class MemoryWriter:
         return decision
 
     def delete(self, entity: str, id_: str, version: int, cascade: bool = False) -> Decision:
-        return self._delete(DeleteTarget(entity, id_, version, cascade))
+        target, key = DeleteTarget(entity, id_, version, cascade), (entity, id_)
+        if not self.jobs_run:
+            first = rules.decide_delete(self._claim(key), target, self.now, self.facts(Change(*key)))
+            while first.writes and first.writes.remove == "cascade" and (under := self.below(key)):
+                child = min(k for k in under if not self.children(k))  # the deepest first, all in the one transaction
+                row = self.rows[child]
+                above = max(version, row.version or 0, (row.delete_version or 0) + 1)
+                assert self._delete(DeleteTarget(*child, above)).error is None
+        return self._delete(target)
 
     def _delete(self, target: DeleteTarget) -> Decision:
         key = (target.entity, target.external_id)
@@ -162,6 +171,7 @@ class MemoryWriter:
             removals_left=len(self.removing()),
             source_uses_all=self.uses_all(),
             deleting_below=self.remove_first and self.deleting_below(key),
+            deleting_above=self.remove_first and self._under_a_delete(entity, container, parent),
             undefined_groups=frozenset(
                 g.id for g in named if g.type == "group" and self.state("group", g.id) in (None, "undefined")
             ),
@@ -218,6 +228,7 @@ class MemoryWriter:
         writes = decision.writes
         if writes is None:
             return
+        assert self.jobs_run or not writes.needs_job, f"{key} needs a job, and there are none"
         container, parent = self.place(key)
         self.rows[key] = writes.row
         links = self.links.setdefault(key, Links())
@@ -318,6 +329,12 @@ class MemoryWriter:
         """An unfinished delete under this entry; for a group, which may be named anywhere, one in the whole source."""
         roots = [root for root, row in self.rows.items() if row.state == "deleting"]
         return bool(roots) if key[0] == "group" else any(key in self._above(root) for root in roots)
+
+    def _under_a_delete(self, entity: str, container: str | None, parent: str | None) -> bool:
+        """Whether this place lies under an unfinished delete."""
+        over = {("container", container)} if entity == "item" and container else set()
+        over |= {(entity, parent)} if parent else set()
+        return any(self.state(*k) == "deleting" for k in over.union(*map(self._above, over)))
 
     def _above(self, key: Key) -> set[Key]:
         found: set[Key] = set()

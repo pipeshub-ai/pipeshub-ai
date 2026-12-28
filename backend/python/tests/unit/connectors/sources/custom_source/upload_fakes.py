@@ -122,7 +122,7 @@ class Graph:
         self.edges: list[tuple[str, str, str]] = []
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[Tx]:
+    async def transaction(self, *, explicit: bool | None = None) -> AsyncIterator[Tx]:
         before = copy.copy(self.rows.uploads), copy.copy(self.rows.ledger)
         try:
             yield Tx(self)

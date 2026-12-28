@@ -326,10 +326,17 @@ def test_only_a_total_its_page_marks_as_a_lower_bound_is_held_to_the_rows() -> N
 
 def test_a_person_beside_one_with_a_closed_door_reads_the_same_source_and_the_closed_one_only_what_is_elsewhere() -> None:
     """The reference on the worlds of closed doors: without it a listing that is empty for everybody would pass."""
-    reference, read = OracleLayer(), 0
+    reference, silent = OracleLayer(), []
     for world in DOOR_WORLDS:
+        read = 0
         for viewer in (p.id for p in world.principals if p.kind == "user" and p.door):
             seen, closed = (set(kh_layer.visible(reference, world, v)) for v in (viewer, f"{viewer}-closed"))
             assert closed == {"elsewhere-folder", "elsewhere-file"} <= seen, (viewer, seen, closed)
             read += len(seen - closed)
-    assert len(DOOR_WORLDS) >= 10 and read > 100, (len(DOOR_WORLDS), read)
+        if not read:
+            silent.append(world)
+    # In every world somebody with an open door reads something their closed twin does not, except where the source itself is
+    # closed to all (access_limit NONE). One person alone may read nothing more: the access may be the other one's.
+    assert len(DOOR_WORLDS) >= 10
+    assert silent == [w for w in DOOR_WORLDS if any(n.access_limit == "NONE" for n in w.nodes)]
+    assert len(silent) == 1

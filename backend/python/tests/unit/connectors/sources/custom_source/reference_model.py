@@ -174,6 +174,23 @@ class Source:
             seen |= over
         return key[0] == "group" and bool(going)
 
+    def deleting_above(self, key: Key, container: str | None, parent: str | None) -> bool:
+        """What is about to go takes in nobody new, wherever under it the entry is or would be."""
+        todo = [(key[0], parent)] if parent and key[0] != "group" else []
+        todo += [("container", container)] if key[0] == "item" and container else []
+        seen: set[Key] = set()
+        while todo:
+            at = todo.pop()
+            node = self.nodes.get(at)
+            if node is None or at in seen:
+                continue
+            seen.add(at)
+            if node.state == "deleting":
+                return True
+            todo += [(at[0], node.parent)] if node.parent else []
+            todo += [("container", node.container)] if at[0] == "item" and node.container else []
+        return False
+
     def place_error(self, key: Key, container: str | None, parent: str | None) -> str | None:
         entity = key[0]
         if entity == "item" and container is not None and not self.live("container", container):

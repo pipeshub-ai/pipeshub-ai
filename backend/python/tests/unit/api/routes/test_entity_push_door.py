@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.api.middlewares.auth import AUTH_POLICY_ATTR
 from app.api.routes.entity import router
 from app.config.constants.service import TokenScopes
+from app.config.custom_source_stores import CustomSourcesNotSupported
 from app.services.cache import invalidation_hooks as hooks
 
 if TYPE_CHECKING:
@@ -84,3 +85,13 @@ def test_only_its_own_service_token_reaches_it() -> None:
     (route,) = [r for r in router.routes if getattr(r, "path", "") == PATH]
     (policy,) = [p for d in route.dependant.dependencies if (p := getattr(d.call, AUTH_POLICY_ATTR, None)) is not None]
     assert (policy.kind, policy.service_scopes) == ("service", frozenset({TokenScopes.PUSH_DOOR_CLOSE.value}))
+
+
+def test_409_with_the_reason_where_custom_sources_are_not_offered_and_the_saved_verdicts_go(world: SimpleNamespace) -> None:
+    world.graph.close_push_doors.side_effect = CustomSourcesNotSupported
+    resp = world.http.post(PATH, json={"userIds": ["u1"]})
+    assert (resp.status_code, resp.json()) == (409, {"detail": "Custom sources are not supported on ArangoDB yet."})
+    assert world.order == [("bump", ["state:epoch:pe:org-1:u1"])]
+    # The verdicts that could not be dropped come first: that can be tried again.
+    world.epochs.bump.side_effect = ConnectionError("redis")
+    assert world.http.post(PATH, json={"userIds": ["u1"]}).status_code == 503
