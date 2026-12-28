@@ -134,7 +134,10 @@ from app.connectors.core.base.connector.connector_service import (
     dispose_connector,
     init_connector,
 )
-from app.connectors.core.base.connector.instance_lock import connector_init_lock
+from app.connectors.core.base.connector.instance_lock import (
+    connector_init_lock,
+    eviction_count,
+)
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     PERSONAL_CAP_CHECK_FAILED,
@@ -3183,7 +3186,7 @@ async def _stage_states_of(graph_provider: IGraphDBProvider, record: object) -> 
     return [s.model_dump(mode="json", by_alias=True) for s in summaries]
 
 
-async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc: dict[str, Any] | None) -> None:
+async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc: dict[str, Any] | None, org_id: str) -> None:
     """The details call of a content open: the stream route's connector refusals, loaded or not.
 
     Only connector-sourced records are checked. Artifacts and storage-backed records are served
@@ -3196,8 +3199,7 @@ async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc
     ):
         return
     connector_instance = await get_document_or_503(graph_provider, doc.get("connectorId"), CollectionNames.APPS.value)
-    # As the stream, so the two agree; a record the access check passed is of the caller's organization.
-    _refuse_file_read(connector_instance, doc.get("orgId") or (connector_instance or {}).get("orgId"))
+    _refuse_file_read(connector_instance, org_id)  # as the stream, so the two agree
 
 
 # Required and nullable in GetRecordByIdResponseSchema. Neo4j stores no null property, so a
@@ -3244,7 +3246,7 @@ async def get_record_by_id(
         # A connected app's limit holds for a published record too: it names what the app may see.
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
         if x_record_content_open == "1":
-            await _refuse_connector_state_for_open(graph_provider, doc)
+            await _refuse_connector_state_for_open(graph_provider, doc, org_id)
         if doc:
             # Admitted (a grant or a publication) and inside the connection's limit: a record opened while its version time is
             # still owed is read first by its connector's next run.
@@ -10034,11 +10036,16 @@ async def save_connector_instance_filters(
         ) from e
 
 
+def _org_of(connector_instance: dict[str, Any]) -> str | None:
+    """The organization a stored connector belongs to."""
+    return connector_instance.get("orgId")
+
+
 def _refuse_file_read(connector_instance: dict[str, Any] | None, org_id: str, *, loaded: bool = False) -> None:
     """Refuse the file of a connector that is gone or another organization's (404), or being deleted (409); of one not
     in memory, also one that is switched off."""
     refuse_connector_state(connector_instance, loaded=loaded)
-    if connector_instance.get("orgId") not in (None, "", org_id):
+    if _org_of(connector_instance) not in (None, "", org_id):
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
     _check_connector_not_deleting(connector_instance)
 
@@ -10073,7 +10080,7 @@ async def _get_streaming_connector(
         "Connector %s not in memory — lazy-initializing for streaming",
         connector_id,
     )
-    # The caller has checked that the reader may open this file; loading it is for them and changes nothing.
+    # The caller has checked that the reader may open this file.
     connector_obj = await _ensure_connector_initialized(
         container=container,
         connector_id=connector_id,
@@ -10084,7 +10091,7 @@ async def _get_streaming_connector(
         org_id=org_id,
         is_admin=is_admin,
         logger=logger,
-        record_state=False,
+        for_file_read=True,
     )
     if not connector_obj:
         raise HTTPException(
@@ -10209,7 +10216,7 @@ async def _ensure_connector_initialized(
     *,
     is_admin: bool,
     logger: logging.Logger,
-    record_state: bool = True,
+    for_file_read: bool = False,
 ) -> BaseConnector | None:
     """Return the live connector for ``connector_id``, building it at most once.
 
@@ -10220,9 +10227,7 @@ async def _ensure_connector_initialized(
     re-check.
     """
     if hasattr(container, "connectors_map") and connector_id in container.connectors_map:
-        cached = container.connectors_map.get(connector_id)
-        if not (record_state and _state_unrecorded(cached)):
-            return cached
+        return container.connectors_map.get(connector_id)
 
     async with connector_init_lock(connector_id):
         return await _build_and_store_connector(
@@ -10235,13 +10240,21 @@ async def _ensure_connector_initialized(
             org_id=org_id,
             is_admin=is_admin,
             logger=logger,
-            record_state=record_state,
+            for_file_read=for_file_read,
         )
 
 
-def _state_unrecorded(connector: object) -> bool:
-    """Whether it was loaded to serve a file, which records nothing."""
-    return getattr(connector, "state_unrecorded", False) is True
+async def _refuse_stale_load(
+    graph_provider: IGraphDBProvider, connector_id: str, org_id: str, evictions_before: int
+) -> None:
+    """Refuse a connector loaded to serve a file that was switched off, deleted or given another sign-in meanwhile: the
+    eviction of that change found nothing to drop."""
+    _refuse_file_read(await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value), org_id)
+    if eviction_count(connector_id) != evictions_before:
+        raise HTTPException(
+            status_code=HttpStatusCode.CONFLICT.value,
+            detail="This connector's settings changed while the file was being opened. Try again.",
+        )
 
 
 def _raise_setup_failure(
@@ -10278,7 +10291,7 @@ async def _build_and_store_connector(
     *,
     is_admin: bool,
     logger: logging.Logger,
-    record_state: bool = True,
+    for_file_read: bool = False,
 ) -> BaseConnector | None:
     """
     Ensure connector is initialized in container. If not, initialize it.
@@ -10296,8 +10309,8 @@ async def _build_and_store_connector(
         org_id: Organization ID
         is_admin: Whether user is admin
         logger: Logger instance
-        record_state: False when a file is read: the connector is loaded to serve it and nothing about it is written,
-            since the reader needs no right to change it. Turning the connector on builds it again and records its state.
+        for_file_read: The connector is loaded to serve a file, so it must still be on, and with the settings it was
+            loaded with, when it is kept. (Turning it on loads it while it is off.)
 
     Returns:
         BaseConnector instance if successful, None if Gmail/Drive (they use event-based init)
@@ -10312,14 +10325,12 @@ async def _build_and_store_connector(
     )
 
     if connector_exists:
-        if not (record_state and _state_unrecorded(container.connectors_map.get(connector_id))):
-            logger.info(f"Connector {connector_id} already initialized and stored in container")
-            return container.connectors_map.get(connector_id)
-        # Loaded to serve a file: this caller records its state, so it is tested and recorded as a first build is.
-        await evict_cached_connector(container, connector_id, logger)
+        logger.info(f"Connector {connector_id} already initialized and stored in container")
+        return container.connectors_map.get(connector_id)
 
     # Initialize connector
     logger.info(f"Initializing connector {connector_id} before use")
+    evictions_before = eviction_count(connector_id)
     try:
         # Create data_store manually using already-resolved graph_provider to avoid coroutine reuse
         connector_type = connector_type.replace(" ", "").lower()
@@ -10334,7 +10345,7 @@ async def _build_and_store_connector(
         scope = connector_doc.get(ConnectorRequestKeys.SCOPE, ConnectorScope.PERSONAL.value)
         created_by = connector_doc.get("createdBy", "")
         caller_org_id = org_id
-        org_id = connector_doc.get("orgId") or org_id
+        org_id = _org_of(connector_doc) or org_id
         connector_instance_name = connector_doc.get("name")
         config_service = resolve_config_service(container, org_id)
         data_store_provider = build_graph_data_store(logger, graph_provider, org_id)
@@ -10422,6 +10433,8 @@ async def _build_and_store_connector(
             # The connection test found something for the admin before any sync has run.
             updates[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(connector.last_action_items)
         try:
+            if for_file_read:
+                await _refuse_stale_load(graph_provider, connector_id, caller_org_id, evictions_before)
             recorded = await connector_registry.update_connector_instance(
                 connector_id=connector_id,
                 updates=updates,
@@ -10446,6 +10459,13 @@ async def _build_and_store_connector(
                 detail=action_failed("connect to this connector"),
             )
         await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
+        if for_file_read:
+            try:
+                await _refuse_stale_load(graph_provider, connector_id, caller_org_id, evictions_before)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    await dispose_connector(connector)
+                raise
 
         if not hasattr(container, 'connectors_map'):
             container.connectors_map = {}

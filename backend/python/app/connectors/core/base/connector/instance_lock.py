@@ -27,3 +27,17 @@ def connector_init_lock(connector_id: str) -> asyncio.Lock:
     if lock is None:
         lock = _init_locks.setdefault(connector_id, asyncio.Lock())
     return lock
+
+
+_evictions: dict[str, int] = {}
+
+
+def note_eviction(connector_id: str) -> None:
+    """Record that ``connector_id`` was dropped from memory, also when only a build of it was running."""
+    _evictions[connector_id] = eviction_count(connector_id) + 1
+
+
+def eviction_count(connector_id: str) -> int:
+    """How often ``connector_id`` was dropped in this process. A build that sees it move read settings that may since have
+    been replaced: the eviction found nothing to drop, so keeping the result would undo it."""
+    return _evictions.get(connector_id, 0)

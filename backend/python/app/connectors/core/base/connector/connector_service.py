@@ -339,8 +339,6 @@ class BaseConnector(ABC):
         self._rate_budget_loaded = False
         self._thread_pool_lease: ThreadPoolLease | None = None
         self.instance_name: Optional[str] = None
-        # Loaded to serve a file, which records nothing: a caller that records its state builds it again.
-        self.state_unrecorded: bool = False
 
     @property
     def connector_metadata(self) -> dict[str, Any]:

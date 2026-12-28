@@ -1,7 +1,8 @@
 """An original file is opened while its connector is not in memory.
 
 The record gate is the only check of the reader: whoever may read the file gets it, with or without a right to change the
-connector, and the load writes nothing about the connector. Nobody else causes a load. Driven through the stream route.
+connector, whose state the load records in the connector's own name. Nobody else causes a load, and a connector that changed
+while it loaded is not kept. Driven through the stream route.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.api import router as router_module
 from app.connectors.core.base.connector import instance_lock
+from app.connectors.services.event_service import evict_cached_connector
 from app.edition_services import get_connector_registry_cls
 from app.models.entities import RecordType
 from tests.support.record_access import InMemoryRecordAccess
@@ -126,7 +128,7 @@ async def _ask(graph: MagicMock, user_id: str, registry: MagicMock, loaded: dict
     (CREATOR, "member"), ("admin-1", "admin"), ("reader-1", "member"),
 ], ids=["creator", "admin with the file shared", "permitted reader"])
 @pytest.mark.parametrize("kind", list(KINDS))
-async def test_whoever_may_read_the_file_opens_it_and_nothing_is_written(kind: str, user_id: str, role: str) -> None:
+async def test_whoever_may_read_the_file_opens_it_and_the_state_is_the_connectors_own(kind: str, user_id: str, role: str) -> None:
     graph, registry, loaded, connector = _graph(kind, user_id), _registry(), {}, _connector()
 
     with _outside(AsyncMock(return_value=connector)):
@@ -135,9 +137,9 @@ async def test_whoever_may_read_the_file_opens_it_and_nothing_is_written(kind: s
     assert status == 200
     connector.stream_record.assert_awaited_once()
     assert loaded == {CONNECTOR: connector}
-    registry.update_connector_instance.assert_not_awaited()
-    graph.update_node.assert_not_called()
-    graph.update_node_fields_if.assert_not_called()
+    registry.update_connector_instance.assert_awaited_once()
+    written = registry.update_connector_instance.await_args.kwargs
+    assert (written["user_id"], written["is_admin"]) == (CREATOR, True), "not judged by the reader's rights"
 
 
 @pytest.mark.parametrize("kind", ["collection", "team connector"])
@@ -152,7 +154,6 @@ async def test_a_reader_who_may_not_change_the_connector_still_opens_the_file(ki
         status = await _ask(graph, "reader-1", registry, {})
 
     assert status == 200
-    graph.update_node.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("user_id", "role"), [("other-1", "member"), ("admin-1", "admin"), (CREATOR, "member")],
@@ -212,30 +213,6 @@ async def test_a_connector_that_does_not_load_is_tried_once_and_says_so(failing:
     assert loaded == {}
 
 
-async def test_a_caller_that_records_state_loads_it_again_after_a_read() -> None:
-    """Turning the connector on records its state; one loaded only to serve a file has recorded nothing."""
-    graph, registry, loaded = _graph("team connector", CREATOR), _registry(), {}
-    first, second = _connector(), _connector()
-    create = AsyncMock(side_effect=[first, second])
-
-    async def turn_on() -> object:
-        return await router_module._ensure_connector_initialized(
-            _container(loaded), CONNECTOR, "Drive", registry, graph, CREATOR, ORG,
-            is_admin=True, logger=logging.getLogger("test"))
-
-    with _outside(create):
-        assert await _ask(graph, CREATOR, registry, loaded) == 200
-        assert await turn_on() is second
-        assert await turn_on() is second
-        assert await _ask(graph, CREATOR, registry, loaded) == 200
-
-    assert create.await_count == 2
-    first.cleanup.assert_awaited_once()
-    registry.update_connector_instance.assert_awaited_once()
-    assert registry.update_connector_instance.await_args.kwargs["updates"]["isAuthenticated"] is True
-    second.stream_record.assert_awaited_once()
-
-
 REVOKED = {"isAuthenticated": False, "credentialsRevokedAt": 9}
 
 
@@ -246,7 +223,7 @@ REVOKED = {"isAuthenticated": False, "credentialsRevokedAt": 9}
     ({"status": "DELETING"}, 409, False),
 ], ids=["sign-in revoked, not yet switched off", "switched off by a revoked sign-in", "switched off", "being deleted"])
 @pytest.mark.parametrize("kind", list(KINDS))
-async def test_a_read_of_a_connector_that_is_not_healthy_writes_nothing(kind: str, state: dict, status: int, loads: bool) -> None:
+async def test_a_read_of_a_connector_that_is_not_healthy_loads_it_only_while_it_is_on(kind: str, state: dict, status: int, loads: bool) -> None:
     graph, registry, loaded = _graph(kind, "reader-1", state=state), _registry(), {}
     create = AsyncMock(return_value=_connector())
 
@@ -255,9 +232,7 @@ async def test_a_read_of_a_connector_that_is_not_healthy_writes_nothing(kind: st
 
     assert create.await_count == int(loads)
     assert bool(loaded) == loads
-    registry.update_connector_instance.assert_not_awaited()
-    graph.update_node.assert_not_called()
-    graph.update_node_fields_if.assert_not_called()
+    assert registry.update_connector_instance.await_count == int(loads)
 
 
 @pytest.mark.parametrize("read_first", [False, True], ids=["not in memory", "loaded by a read"])
@@ -268,7 +243,6 @@ async def test_switching_on_after_a_revoked_sign_in_clears_its_mark_and_records_
     with _outside(create):
         if read_first:
             assert await _ask(graph, CREATOR, registry, loaded) == 200
-            registry.update_connector_instance.assert_not_awaited()
         await router_module._ensure_connector_initialized(
             _container(loaded), CONNECTOR, "Drive", registry, graph, CREATOR, ORG,
             is_admin=True, logger=logging.getLogger("test"))
@@ -301,13 +275,14 @@ async def test_what_happens_to_it_while_it_loads_is_seen_before_it_is_kept(kind:
     state, loaded = {"isActive": True}, {}
     names = ["reader-1", "reader-2"][:readers]
     graph = _graph(kind, *names, state=state)
-    connector = _changing_while_it_loads(state, change)
+    connector, registry = _changing_while_it_loads(state, change), _registry()
 
     with _outside(AsyncMock(return_value=connector)):
-        answers = await asyncio.gather(*(_ask(graph, name, _registry(), loaded) for name in names))
+        answers = await asyncio.gather(*(_ask(graph, name, registry, loaded) for name in names))
 
     assert answers == [status] * readers
     assert loaded == {}
+    registry.update_connector_instance.assert_not_awaited()
     connector.cleanup.assert_awaited()
     connector.stream_record.assert_not_awaited()
 
@@ -345,7 +320,6 @@ async def test_the_assistants_read_follows_the_same_rule(user_id: str, status: i
             answer = refusal.status_code
 
     assert (answer, create.await_count, bool(loaded)) == (status, int(status == 200), status == 200)
-    registry.update_connector_instance.assert_not_awaited()
 
 
 async def _turn_on(graph: MagicMock, registry: MagicMock, loaded: dict) -> object:
@@ -377,7 +351,7 @@ async def test_a_read_that_waits_for_a_switch_on_uses_what_that_built() -> None:
     registry.update_connector_instance.assert_awaited_once()
 
 
-async def test_a_switch_on_that_waits_for_a_read_still_records() -> None:
+async def test_a_switch_on_that_waits_for_a_read_uses_what_that_built() -> None:
     graph, registry, loaded = _graph("team connector", "reader-1"), _registry(), {}
     made: list[MagicMock] = []
 
@@ -392,22 +366,40 @@ async def test_a_switch_on_that_waits_for_a_read_still_records() -> None:
     with _outside(AsyncMock(side_effect=make)):
         status, kept = await asyncio.gather(_ask(graph, "reader-1", registry, loaded), turn_on_later())
 
-    assert (status, len(made)) == (200, 2)
+    assert (status, len(made)) == (200, 1)
     assert kept is made[-1]
     assert loaded[CONNECTOR] is made[-1]
     registry.update_connector_instance.assert_awaited_once()
 
 
-async def test_a_switch_on_whose_write_fails_does_not_leave_the_connector_a_read_loaded() -> None:
-    graph, registry, loaded = _graph("team connector", CREATOR), _registry(), {}
-    registry.update_connector_instance = AsyncMock(return_value=None)
+@pytest.mark.parametrize("recorded", [False, True], ids=["before its state is written", "while its state is written"])
+@pytest.mark.parametrize("reading", [True, False], ids=["loaded for a file", "being turned on"])
+async def test_a_sign_in_replaced_while_it_loads_is_not_undone_by_keeping_the_old_one(reading: bool, recorded: bool) -> None:
+    """Saving new sign-in details drops the connector from memory, which finds nothing while one is still loading. Turning it on
+    is not refused for it: the late event of an earlier switch-off drops it too."""
+    graph, registry, loaded, connector = _graph("team connector", "reader-1"), _registry(), {}, _connector()
 
-    with _outside(AsyncMock(side_effect=lambda **_k: _connector())):
-        assert await _ask(graph, CREATOR, registry, loaded) == 200
-        with pytest.raises(HTTPException) as refused:
-            await _turn_on(graph, registry, loaded)
+    async def replaced(*_a: object, **_k: object) -> bool:
+        await evict_cached_connector(_container(loaded), CONNECTOR, logging.getLogger("test"))
+        return True
 
-    assert (refused.value.status_code, loaded) == (500, {})
+    if recorded:
+        registry.update_connector_instance = AsyncMock(side_effect=replaced)
+    else:
+        connector.test_connection_and_access = replaced
+
+    with _outside(AsyncMock(return_value=connector)):
+        if not reading:
+            assert await _turn_on(graph, registry, loaded) is connector
+            return
+        assert await _ask(graph, "reader-1", registry, loaded) == 409
+        assert loaded == {}
+        connector.cleanup.assert_awaited()
+        connector.stream_record.assert_not_awaited()
+
+        registry.update_connector_instance = AsyncMock(return_value={"_key": CONNECTOR})
+        connector.test_connection_and_access = AsyncMock(return_value=True)
+        assert await _ask(graph, "reader-1", registry, loaded) == 200, "the next open loads it with the new sign-in"
 
 
 @pytest.mark.parametrize(("state", "status", "loaded_already"), [
