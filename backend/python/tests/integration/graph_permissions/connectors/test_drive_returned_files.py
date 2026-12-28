@@ -881,13 +881,23 @@ async def test_what_returns_to_the_selected_folder_of_my_drive_is_back_with_the_
     await _leaves_the_selected_folder_and_returns(my_drive, what)
 
 
-@pytest.mark.parametrize("moved", ["the folder", "the folder above it", "nothing"])
-async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_file(
-    sim: Sim, monkeypatch: pytest.MonkeyPatch, moved: str,
-) -> None:
-    """Bob, who has a share on it, is not told where it is, and nobody else can be asked in that run. Stored in no folder,
-    it does not seem to leave one when the drive's feed names its new place."""
-    world, items = sim.world, ("dir", "inside")
+async def _stored(sim: Sim, *files: str) -> str:
+    """Where these are stored, who is asked about the drive and what is still to be filed, for a failed assertion's message."""
+    async def place(f: str) -> str:
+        r = await sim.record(f)
+        inherits = await sim.processor.inheritance_when_unreadable(CollectionNames.RECORDS.value, r.id, written_back=False)
+        return f"{f}: in {r.parent_external_record_id}, drive {r.external_record_group_id}, inherits {inherits}, trash {in_connector_trash(r)}"
+
+    c = sim.connector
+    return "; ".join([*[await place(f) for f in files], f"members {c._drive_member_emails.get(OWN)}",
+                      f"to be filed {c._places_owed}", f"failed reads {c._sync_ledger.item_failures}"])
+
+
+async def _a_folder_filed_nowhere(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`dir`, with `inside`, is stored in no folder. Bob, who has a share on it, is not told where it is, and nobody else can
+    be asked in that run. Its change is on an earlier page of his feed than that of `mid`, the folder above it: once Bob is
+    refused `mid`, that is stored as open to nobody, and an item can stay there."""
+    world = sim.world
     world.limited_folders_keep_members_out = True
     sim.config["filters"] = {"sync": {"values": {"folder_ids": {"operator": "in", "type": "list", "value": ["selected"]}}}}
     own(sim, {ALICE: "organizer", BOB: "reader"}, files=0)
@@ -897,32 +907,45 @@ async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_fi
     world.add_item("inside", "inside.txt", parent="dir")
     world.add_item("beside", "beside.txt", parent="selected")
     await sim.sync()
-    assert (await sim.record("dir")).parent_external_record_id == "mid" and await sim.opens(ALICE, "inside")
+    assert (await sim.record("dir")).parent_external_record_id == "mid" and await sim.opens(ALICE, "inside"), (
+        f"start: {await _stored(sim, 'mid', 'dir')}")
 
-    in_batches = sim.connector._process_users_in_batches
+    in_batches, page_size = sim.connector._process_users_in_batches, world.change_page_size
 
     async def bob_first(users: list) -> None:
         await in_batches(sorted(users, key=lambda u: u.email != BOB))
 
     monkeypatch.setattr(sim.connector, "_process_users_in_batches", bob_first)
-    world._mutate("mid", lambda: world._bump("mid", inheritedPermissionsDisabled=True))
     world.rename("dir", "renamed")
+    world._mutate("mid", lambda: world._bump("mid", inheritedPermissionsDisabled=True))
+    world.change_page_size = 1
     for path in ("/drive/v3/files/dir", "/drive/v3/changes"):
         sim.http.fail("GET", path, 503, "backendError", when=lambda req: world._caller(req) in (ADMIN, ALICE))
     await sim.sync()
-    assert (await sim.record("dir")).parent_external_record_id is None
+    assert (await sim.record("dir")).parent_external_record_id is None, f"start: {await _stored(sim, 'mid', 'dir')}"
     sim.http.clear_faults()
+    world.change_page_size = page_size
+
+
+@pytest.mark.parametrize("moved", ["the folder", "the folder above it", "nothing"])
+async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_file(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, moved: str,
+) -> None:
+    """Stored in no folder, it does not seem to leave one when the drive's feed names its new place."""
+    await _a_folder_filed_nowhere(sim, monkeypatch)
+    items = ("dir", "inside")
     if moved != "nothing":
-        world.move("dir" if moved == "the folder" else "mid", "elsewhere")
+        sim.world.move("dir" if moved == "the folder" else "mid", "elsewhere")
     for step in ("sync", "sync", "full_resync"):
         await run(sim, step)
         records = [await sim.record(f) for f in items]
+        found = f"after {step}: {await _stored(sim, 'mid', *items)}"
         if moved == "nothing":
-            assert [r.parent_external_record_id for r in records] == ["mid", "dir"], step
-            assert await sim.wrong(["dir", "inside"]) == [], step
+            assert [r.parent_external_record_id for r in records] == ["mid", "dir"], found
+            assert await sim.wrong(["dir", "inside"]) == [], found
         else:
-            assert all(in_connector_trash(r) for r in records), step
-            assert not any([await sim.opens(p, f) for p in PEOPLE for f in items]), step
+            assert all(in_connector_trash(r) for r in records), found
+            assert not any([await sim.opens(p, f) for p in PEOPLE for f in items]), found
         assert not in_connector_trash(await sim.record("beside")) and await sim.opens(ALICE, "beside"), step
         assert await sim.wrong(["beside"]) == [], step
 
