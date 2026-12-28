@@ -320,7 +320,7 @@ from app.services.graph_db.common.utils import (
     run_org_from_app_edge,
     shown_api_record,
 )
-from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
+from app.services.graph_db.conditions import EQ, IS_NULL, IS_TRUE, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging import record_titles
@@ -377,7 +377,7 @@ from app.utils.filename_utils import upload_extension
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
-from app.utils.logging_fields import log_once
+from app.utils.logging_fields import log_event, log_once
 from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
     CREDENTIAL_REENTRY_MESSAGE,
@@ -2940,7 +2940,7 @@ CONVERTIBLE_UPLOAD_EXTENSIONS = frozenset(
 _CONVERT_CHUNK_BYTES = 16 * 1024 * 1024
 
 CONVERT_BUFFER_PATH = "/api/v1/record/buffer/convert"
-# The largest file converted for a preview; the request itself is refused a little above it, before it is stored.
+# The largest file converted for a preview, uploaded or a record's; an upload's request itself is refused a little above it, before it is stored.
 CONVERT_MAX_UPLOAD_BYTES = env_int("CONVERT_MAX_UPLOAD_MB", 200) * 1024 * 1024
 
 # Seconds to allow a single LibreOffice conversion before giving up. Env-configurable
@@ -2949,6 +2949,14 @@ try:
     CONVERT_PDF_TIMEOUT_SECONDS = float(os.getenv("CONVERT_PDF_TIMEOUT_SECONDS", "60"))
 except ValueError:
     CONVERT_PDF_TIMEOUT_SECONDS = 60.0
+
+
+def _refuse_over_conversion_limit(size: int) -> None:
+    if size > CONVERT_MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
+            detail=f"The file is larger than {CONVERT_MAX_UPLOAD_BYTES // (1024 * 1024)} MB, the most that is converted.",
+        )
 
 
 @router.post(CONVERT_BUFFER_PATH, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
@@ -2984,11 +2992,7 @@ async def get_record_stream(request: Request, file: UploadFile = File(...)) -> S
                 with open(ppt_path, "wb") as f:
                     while chunk := await file.read(_CONVERT_CHUNK_BYTES):
                         size += len(chunk)
-                        if size > CONVERT_MAX_UPLOAD_BYTES:
-                            raise HTTPException(
-                                status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
-                                detail=f"The file is larger than {CONVERT_MAX_UPLOAD_BYTES // (1024 * 1024)} MB, the most that is converted.",
-                            )
+                        _refuse_over_conversion_limit(size)
                         await asyncio.to_thread(f.write, chunk)
 
                 # A per-request profile stops concurrent conversions from colliding on
@@ -3078,9 +3082,21 @@ async def convert_buffer_to_pdf_stream(
 
         # Write buffer content to temporary file
         with open(temp_file_path, "wb") as f:
+            size = 0
+
+            async def write(chunk: bytes) -> None:
+                nonlocal size
+                size += len(chunk)
+                _refuse_over_conversion_limit(size)
+                await asyncio.to_thread(f.write, chunk)
+
             if isinstance(buffer, StreamingResponse):
-                async for chunk in buffer.body_iterator:
-                    await asyncio.to_thread(f.write, chunk)
+                try:
+                    async for chunk in buffer.body_iterator:
+                        await write(chunk)
+                except HTTPException:
+                    await _discard(buffer)  # the rest of a file over the limit is not downloaded
+                    raise
             elif isinstance(buffer, Response):
                 body_content = buffer.body
                 if not body_content:
@@ -3096,15 +3112,15 @@ async def convert_buffer_to_pdf_stream(
                         status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                         detail=action_failed("open this file")
                     )
-                await asyncio.to_thread(f.write, body_content)
+                await write(body_content)
             elif hasattr(buffer, 'read'):
                 while True:
                     chunk = await asyncio.to_thread(buffer.read, 8192)
                     if not chunk:
                         break
-                    await asyncio.to_thread(f.write, chunk)
+                    await write(chunk)
             elif isinstance(buffer, bytes):
-                await asyncio.to_thread(f.write, buffer)
+                await write(buffer)
             else:
                 logger.error("record_preview_conversion.bad_buffer record_id=%s buffer_type=%s", record_id, type(buffer).__name__)
                 raise HTTPException(
@@ -8937,6 +8953,36 @@ async def get_oauth_authorization_url(
         ) from e
 
 
+# Each try is lost only to another write of the connector in between.
+_SIGN_OUT_ATTEMPTS = 5
+
+
+async def _sign_out_failed_sign_in(
+    connector_registry: ConnectorRegistry, config_service: ConfigurationService, connector_id: str,
+    stored_sign_in: dict[str, Any],
+    *, user_id: str, org_id: str, is_admin: bool,
+) -> None:
+    """Mark the connector signed out after its sign-in failed, unless another sign-in took its place. A sign-in saves its
+    credentials, then marks the connector: the connector is read before the credentials are, and written only as it was
+    read, so one that finishes at any point in between stays signed in."""
+    for _ in range(_SIGN_OUT_ATTEMPTS):
+        instance = await connector_registry.get_connector_instance(
+            connector_id=connector_id, user_id=user_id, org_id=org_id, is_admin=is_admin,
+        )
+        if not instance:
+            return
+        config = await config_service.get_config(_get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True)
+        if not isinstance(config, dict) or (config.get("oauth") or {}) != stored_sign_in:
+            return
+        seen = instance.get("updatedAtTimestamp")
+        if await connector_registry.update_connector_instance(
+            connector_id=connector_id, updates={"isAuthenticated": False}, user_id=user_id, org_id=org_id, is_admin=is_admin,
+            conditions=(Cond("updatedAtTimestamp", IS_NULL) if seen is None else Cond("updatedAtTimestamp", EQ, seen),),
+        ):
+            return
+    log_event(logger, "connector.oauth_sign_out_not_recorded", level=logging.WARNING, connector_id=connector_id, reason="connector_kept_changing")
+
+
 @router.get("/api/v1/connectors/oauth/callback", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
 async def handle_oauth_callback(
     request: Request,
@@ -9246,19 +9292,13 @@ async def handle_oauth_callback(
             and not isinstance(e, (OAuthStateError, OAuthStoreUnavailableError))
         ):
             try:
-                updates = {
-                    "isAuthenticated": False,
-                    "updatedAtTimestamp": get_epoch_timestamp_in_ms()
-                }
-                await connector_registry.update_connector_instance(
-                    connector_id=authorized_connector_id,
-                    updates=updates,
-                    user_id=user_id,
-                    org_id=org_id,
-                    is_admin=is_admin
+                await _sign_out_failed_sign_in(
+                    connector_registry, config_service, authorized_connector_id, oauth_provider.stored_sign_in,
+                    user_id=user_id, org_id=org_id, is_admin=is_admin,
                 )
-            except Exception:
-                pass
+            except Exception as sign_out_failed:
+                log_failure(logger, "connector.oauth_sign_out_not_recorded", sign_out_failed, include_error_text=False,
+                            connector_id=authorized_connector_id)
 
         error_message = extract_oauth_error_message(e)
         return {

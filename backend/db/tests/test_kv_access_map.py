@@ -155,7 +155,7 @@ _DEAD = "named in config_node_constants, read by no code"
 _LIST = "listed in encrypted_store.py as stored unencrypted, not read there"
 # Reachable from a service's entry module but never read by it at run time, with why.
 _COMMON_NOT_READ = {
-    "/services/connectors/*": _CONN, "/services/oauth/*": _CONN, "/services/oauth-code-claims/*": _CONN,
+    "/services/connectors/*": _CONN, "/services/oauth/*": _CONN,
     "/services/oauths/*": _TOOLS, "/services/toolset*": _TOOLS,
     "/services/api-toolsets*": _TOOLS, "/services/mcp*": _TOOLS, "/services/agents/*": _QUERY, "/services/webSearch": _QUERY,
     "/services/agent-tool-confirmations*": "admin confirmations of service account agents' tools (agent_tool_confirmation.py): query's "
@@ -181,6 +181,8 @@ _COMMON_NOT_READ = {
     "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
                            "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
                            "watch (licence_lift.py::watch_licence)",
+    "/services/extentAb/*": "an evaluation run's arm per person and chat run id (chat_modes/extent.py::read_arm): read only by query's Private chat "
+                            "turns, and only with PIPESHUB_PRIVATE_EXTENT_AB=1; reachable here through shared chat-mode modules",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {

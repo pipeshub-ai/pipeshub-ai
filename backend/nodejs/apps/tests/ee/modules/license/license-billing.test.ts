@@ -1123,6 +1123,33 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(answer.json.reasonCode).to.equal('payment_failed');
     });
 
+    it('answers with the page to finish a charge on, and never with one that is not https', async () => {
+      await installed(signed());
+      replies['GET /v1/subscription'] = subscriptionAnswer(signed());
+      const unpaid = (paymentUrl: string) =>
+        refusal(402, 'PAYMENT_FAILED', { paymentUrl });
+      const more = { seats: 30, paidSeats: 25 };
+      const paymentUrl = 'https://invoice.stripe.com/i/acct_1/live_abc';
+      replies['POST /v1/subscription/seats'] = unpaid(paymentUrl);
+      const answer = await route('subscription/seats', more);
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.deep.equal({ paymentUrl });
+
+      // Nor a link to the billing service's own origin without https, which its other links may be.
+      const base =
+        process.env.PIPESHUB_BILLING_URL ?? 'https://pay.pipeshub.com';
+      for (const unsafe of [
+        'javascript:alert(1)',
+        `blob:${base}/x`,
+        'http://invoice.stripe.com/i/1',
+      ]) {
+        replies['POST /v1/subscription/seats'] = unpaid(unsafe);
+        const refused = await route('subscription/seats', more);
+        expect(refused.status, unsafe).to.equal(402);
+        expect(JSON.stringify(refused.json)).to.not.include(unsafe);
+      }
+    });
+
     it('answers the billing portal link, and refuses one that is not https', async () => {
       await installed(signed());
       replies['POST /v1/subscription/portal'] = {

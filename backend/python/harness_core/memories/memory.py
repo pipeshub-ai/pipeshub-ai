@@ -60,6 +60,9 @@ class InMemoryMemorySource:
             raise MemoryUnavailable("memory store unavailable")
         return list(self._recalled)
 
+    async def known(self) -> Sequence[RecalledMemory]:
+        return await self.recall()
+
     async def search(self, query: str) -> Sequence[RecalledMemory]:
         if self.down:
             raise MemoryUnavailable("memory store unavailable")

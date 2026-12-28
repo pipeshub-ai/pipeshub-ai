@@ -427,6 +427,11 @@ def _field(name: str) -> str:
     return "id" if name == "_key" else name
 
 
+def _expected(expected: dict) -> dict:
+    """What a conditional write compares, by its stored field names."""
+    return {_field(name): value for name, value in expected.items()}
+
+
 def _match(filters: dict | None, in_filters: dict | None, first: int, n: str = "n") -> tuple[str, list]:
     """Equality and membership predicates on ``{n}.doc`` as SQL using parameters ``$first``... and their values."""
     sql, args = "", []

@@ -92,6 +92,7 @@ class Harness:
         graph.update_node = AsyncMock(return_value=True)
         graph.write_attempt_start = attempt_start_via(graph)
         graph.update_node_fields_if = conditional_write_via(graph)
+        graph.update_node_fields_if_match = conditional_write_via(graph)
         self.access = InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1")
         if access:
             self.access.grant("rec-1", user="user-1")

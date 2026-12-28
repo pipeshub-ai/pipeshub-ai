@@ -10,14 +10,55 @@ export function sqlTag(text: string): string | undefined {
   return TAG_RE.exec(text)?.[1];
 }
 
+// What the server reads as one piece, left to right: comments, strings (E'..' with its backslashes, also where it goes on after a line
+// break), dollar-quoted text and quoted names.
+const E_BODY = String.raw`'(?:[^'\\]|\\[\s\S]|'')*'`;
+const NEXT_LINE = String.raw`[ \t\f\v]*(?:--[^\n\r]*)?[\n\r](?:[ \t\n\r\f\v]|--[^\n\r]*[\n\r])*`;
+const NOT_IN_NAME = String.raw`(?<![\w$\u0080-\uffff])`;
+const PIECES = new RegExp(
+  [
+    String.raw`/\*[\s\S]*?\*/|--[^\n\r]*`,
+    String.raw`${NOT_IN_NAME}(\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$)[\s\S]*?\1`,
+    `${NOT_IN_NAME}[eE]${E_BODY}(?:${NEXT_LINE}${E_BODY})*`,
+    `'(?:[^']|'')*'|"(?:[^"]|"")*"`,
+  ].join('|'),
+  'g',
+);
+
 /** Blank out comments and quoted text so keywords inside them do not match. */
 export function stripSql(text: string): string {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/(\$[A-Za-z_]*\$)[\s\S]*?\1/g, "''")
-    .replace(/'(?:[^']|'')*'/g, "''")
-    .replace(/"(?:[^"]|"")*"/g, '""');
+  return text.replace(PIECES, (piece) => {
+    // comments nest on the server, not here: such a text is refused, as no statement starts like this
+    if (piece.startsWith('/*')) return piece.includes('/*', 2) ? ';/*' : ' ';
+    if (piece.startsWith('--')) return ' ';
+    return piece.startsWith('"') ? ' "" ' : "''"; // SET"x" is SET "x"
+  });
+}
+
+// The statements a unit runs. Anything else (DO, ALTER, CREATE FUNCTION, CALL, LOAD ..) can change a setting without naming it.
+const ALLOWED =
+  /^(?:(?:select|show|insert|update|delete|merge|with|values|explain|analyze|lock|set|create\s+(?:(?:global|local)\s+)?temp(?:orary)?\s+table)\b|\()/i;
+const SET = /^set\s+local\s+([a-z_]\w*(?:\.\w+)*)\s*(?:=|to\b)/i;
+const SET_CONFIG =
+  /\bset_config\b(?:\s*\(\s*'([\w.]+)'\s*,(\s*(?:\$\d+(?:::\w+)?|'[^']*')\s*,\s*true\s*\))?)?/gi;
+// The unit's own settings, and the one that changes how the server reads a string.
+const OWN_SETTING =
+  /^(?:app\..*|role|session_authorization|standard_conforming_strings)$/i;
+// A name spelled in escapes, the view whose UPDATE is a SET, and the functions that run a text as SQL. Refused wherever they stand.
+const HIDES_A_SETTING =
+  /\bu&"|\b(?:pg_settings|query_to_xml\w*|ts_stat|ts_rewrite)\b/i;
+const OWN_BINDINGS =
+  'the org, user, request and role bindings belong to the unit prologue';
+const PLAIN_NAME = 'a setting is changed only by its plain name';
+const HIDDEN_NAME =
+  'pg_settings, query_to_xml, ts_stat, ts_rewrite and U&".." may not stand in a statement of a unit';
+const LASTS =
+  "a setting lasts only as long as the unit: set_config('name', value, true)";
+
+/** Why a unit may not change the setting; undefined is a name that is not written in plain letters. */
+function settingProblem(name: string | undefined): string | undefined {
+  if (name === undefined) return PLAIN_NAME;
+  return OWN_SETTING.test(name) ? OWN_BINDINGS : undefined;
 }
 
 const STATEMENT_RULES: Array<[RegExp, string]> = [
@@ -40,10 +81,7 @@ const STATEMENT_RULES: Array<[RegExp, string]> = [
 ];
 
 const ANYWHERE_RULES: Array<[RegExp, string]> = [
-  [
-    /\bSET\s+LOCAL\s+(app\.|role\b|session_authorization\b)/i,
-    'the org, user, request and role bindings belong to the unit prologue',
-  ],
+  [/\bSET\s+LOCAL\s+(app\.|role\b|session_authorization\b)/i, OWN_BINDINGS],
   [/\bWITH\s+HOLD\b/i, 'WITH HOLD cursors are banned'],
   [
     /\bset_config\s*\([^)]*,\s*false\s*\)/i,
@@ -65,6 +103,13 @@ export function lintSql(text: string): string[] {
   for (const stmt of stripped.split(';')) {
     for (const [re, msg] of STATEMENT_RULES)
       if (re.test(stmt)) problems.push(msg);
+    const start = stmt.trim();
+    if (start && !ALLOWED.test(start))
+      problems.push('a unit does not run this kind of statement');
+    if (/^set\s+local\b/i.test(start)) {
+      const problem = settingProblem(SET.exec(start)?.[1]);
+      if (problem) problems.push(problem);
+    }
     if (
       /\bCREATE\s+(GLOBAL\s+|LOCAL\s+)?TEMP(ORARY)?\s+TABLE\b/i.test(stmt) &&
       !/\bON\s+COMMIT\s+DROP\b/i.test(stmt)
@@ -74,15 +119,12 @@ export function lintSql(text: string): string[] {
   }
   for (const [re, msg] of ANYWHERE_RULES)
     if (re.test(stripped)) problems.push(msg);
-  // string literals are blanked in `stripped`, and the setting name is one
-  if (
-    /\bset_config\s*\(\s*'(app\.[^']*|role|session_authorization)'/i.test(
-      text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' '),
-    )
-  )
-    problems.push(
-      'the org, user, request and role bindings belong to the unit prologue',
-    );
+  // on the whole text, comments and strings included: a setting is changed by its plain name or not at all
+  if (HIDES_A_SETTING.test(text)) problems.push(HIDDEN_NAME);
+  for (const m of text.matchAll(SET_CONFIG)) {
+    const problem = settingProblem(m[1]) ?? (m[2] ? undefined : LASTS);
+    if (problem) problems.push(problem);
+  }
   return [...new Set(problems)];
 }
 

@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -2107,3 +2108,28 @@ def test_a_baseline_from_fewer_repeats_than_planned_is_invalid() -> None:
     assert bc.baseline_from_results(three, expected_repeats=3)["baseline_valid"] is True
     mixed = bc.baseline_from_results([run(0.1), run(0.2), run(0.4)])
     assert mixed["baseline_valid"] is False and len(mixed["groups"]) == 3  # different rates are not repeats
+
+
+@pytest.mark.parametrize(("fake_embeddings", "configured", "embedders"), [
+    (False, [], [("default", {"model": "BAAI/bge-large-en-v1.5"})]),
+    (False, [{"provider": "default"}], []),
+    (True, [], [("openAICompatible", {"endpoint": "http://fake", "apiKey": "fake", "model": "fake-embedding"})]),
+])
+def test_the_run_has_a_chosen_embedding_model(
+    monkeypatch: pytest.MonkeyPatch, *, fake_embeddings: bool, configured: list[dict],
+    embedders: list[tuple[str, dict]],
+) -> None:
+    """The product takes no file until an embedding model is chosen: with none, every upload answered 424."""
+    from helper import ai_models_setup as ams
+
+    posted: list[tuple[str, str, dict]] = []
+
+    def post(_client: object, *, candidate: Any, model_type: str, **_: object) -> str:  # noqa: ANN401
+        posted.append((model_type, candidate.provider, candidate.configuration))
+        return model_type
+
+    monkeypatch.setattr(ams, "_post_provider_model", post)
+    monkeypatch.setattr(ams, "list_configured_embedding_models", lambda _client: configured)
+    seeded = bc.register_fake_ai(object(), "http://fake", fake_embeddings)
+    assert [(p, c) for kind, p, c in posted if kind == "embedding"] == embedders
+    assert seeded == (["llm", "embedding"] if fake_embeddings else ["llm"])

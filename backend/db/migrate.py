@@ -681,7 +681,8 @@ def _has_revisions(conn: psycopg.Connection) -> bool:
 def _report(conn: psycopg.Connection, retiring: frozenset[str] = frozenset()) -> None:
     """The epochs and the catalog and surface checks. On an installed database they run inside the upgrade's transaction (see
     env.py): a violation raises before COMMIT, so nothing the run applied stays. On an empty one they run after the revisions.
-    ``retiring``: indexes a revision retires; they are dropped after the commit, so until then their lines are not unexpected."""
+    ``retiring``: indexes a revision retires; they are dropped after the commit, so until then their lines are not unexpected. Nor is one that is
+    invalid: that is how a concurrent drop that was stopped leaves it, and this run drops it."""
     for branch, epoch, min_code in conn.execute("SELECT branch, epoch, min_code_epoch FROM kernel.schema_epoch ORDER BY 1"):
         log(f"epoch {branch}={epoch} min_code={min_code}")
     rows: list[tuple[str, str]] = []
@@ -690,7 +691,7 @@ def _report(conn: psycopg.Connection, retiring: frozenset[str] = frozenset()) ->
         # the catalog views are big expressions run once: compiling them (JIT, on by default from PostgreSQL 12 where it is built in) costs
         # seconds to tens of seconds and saves nothing
         conn.execute("SET jit = off")
-        rows = [tuple(r) for r in conn.execute("SELECT * FROM kernel.rls_violations")]
+        rows = [tuple(r) for r in conn.execute("SELECT * FROM kernel.rls_violations") if not (r[0] == "23 invalid index" and r[1] in retiring)]
         for rule, obj in conn.execute("SELECT * FROM kernel.rls_warnings"):
             log(f"WARNING {rule}: {obj}")
         conn.execute("RESET search_path")

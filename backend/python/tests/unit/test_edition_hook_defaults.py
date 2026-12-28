@@ -171,17 +171,20 @@ def test_domain_packs_default_to_none_and_none_loads() -> None:
     assert load_packs().packs() == []
 
 
-RECORD_QUERY_EXTENSIONS = ("app.modules.retrieval.record_query.inside:INSIDE",)
+RECORD_QUERY_EXTENSIONS = (
+    "app.modules.retrieval.record_query.inside:INSIDE",
+    "app.modules.retrieval.record_query.attached:ATTACHED_TO",
+)
 
 
 @pytest.mark.skipif(_is_set("record_query_extensions", RECORD_QUERY_EXTENSIONS),
                     reason="record_query_extensions is not the default")
-def test_record_query_extensions_default_to_inside() -> None:
+def test_record_query_extensions_default_to_inside_and_attached_to() -> None:
     from app.modules.retrieval.record_query.extensions import registry
 
     registry.cache_clear()
     try:
-        assert set(registry().conditions) == {"inside"}
+        assert set(registry().conditions) == {"inside", "attached_to"}
         assert registry().aggregates == {}
     finally:
         registry.cache_clear()

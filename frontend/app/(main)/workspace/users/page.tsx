@@ -1238,13 +1238,16 @@ function UsersPageContent() {
             width: '100%',
           }}
         >
-          <EntityPagination
-            page={page}
-            limit={limit}
-            totalCount={effectiveTotalCount}
-            onPageChange={setPage}
-            onLimitChange={setLimit}
-          />
+          {/* No "Showing 1-5 of 5 items" under a list that could not be read. */}
+          {!(error && !isLoading) && (
+            <EntityPagination
+              page={page}
+              limit={limit}
+              totalCount={effectiveTotalCount}
+              onPageChange={setPage}
+              onLimitChange={setLimit}
+            />
+          )}
 
           {/* Bulk action bar — overlays pagination when items selected */}
           <EntityBulkActionBar

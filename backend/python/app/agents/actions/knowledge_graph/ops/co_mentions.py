@@ -362,10 +362,10 @@ async def _fill_readable(
         readable.complete = False
     untyped: list[str] = []
     for entity_id in entity_ids[:SEARCH_SCOPE_MAX_ENTITIES]:
-        page = await _add_page(graph, context, entity_id, types.get(entity_id) or NAMED_ENTITY_TYPE, None, readable, seen)
+        page = await _add_page(graph, context, entity_id, types.get(entity_id) or NAMED_ENTITY_TYPE, 0, readable, seen)
         if page is None:
             return
-        if entity_id not in types and not page.records and page.next_cursor is None and not page.capped:
+        if entity_id not in types and not page.records and page.next_offset is None and not page.capped:
             untyped.append(entity_id)
     if not untyped:
         return
@@ -380,7 +380,7 @@ async def _fill_readable(
             # It may be an id the deadline stopped before its readable record was found, so
             # the records listed may not be all of them. Said for every such id alike.
             readable.complete = False
-        elif await _add_page(graph, context, entity_id, typed[0], str(typed[1]), readable, seen) is None:
+        elif await _add_page(graph, context, entity_id, typed[0], typed[1], readable, seen) is None:
             return
 
 
@@ -389,7 +389,7 @@ async def _add_page(
     context: EntityAccessContext,
     entity_id: str,
     entity_type: str,
-    cursor: str | None,
+    offset: int,
     readable: _Readable,
     seen: set[str],
 ) -> EntityRecordPage | None:
@@ -400,10 +400,10 @@ async def _add_page(
         return None
     readable.types[entity_id] = entity_type
     page = await list_accessible_entity_records(
-        graph, context, entity_id=entity_id, entity_type=entity_type, cursor=cursor,
+        graph, context, entity_id=entity_id, entity_type=entity_type, offset=offset,
         limit=remaining, max_scan=SEARCH_SCOPE_MAX_SCAN,
     )
-    if page.next_cursor is not None or page.capped:
+    if page.next_offset is not None or page.capped:
         readable.complete = False
     if page.records and page.records[0].get("_key"):
         readable.first_record.setdefault(entity_id, str(page.records[0]["_key"]))

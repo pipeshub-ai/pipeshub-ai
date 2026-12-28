@@ -324,24 +324,27 @@ class GraphDBTransformer(Transformer):
                     await provider.create_organization_if_absent(
                         org_id, {"id": entity.key, "name": entity.name, "normalizedName": entity.normalized},
                     )
-            await provider.delete_record_entity_relations(
-                record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
+            # One replace, run again when another writer holds the record: a conflict only logged here would leave the
+            # old links until the record's content changes.
+            await self.graph_data_store.execute_idempotent_in_transaction(
+                lambda tx_store: tx_store.replace_record_entity_relations(
+                    record_id, [CollectionNames.ORGS.value], EntityOrigin.EXTRACTED.value, [
+                        {
+                            "_from": f"{CollectionNames.RECORDS.value}/{record_id}",
+                            "_to": f"{CollectionNames.ORGS.value}/{entity.key}",
+                            "edgeType": EntityRelations.MENTIONS.value,
+                            "origin": EntityOrigin.EXTRACTED.value,
+                            "source": "extraction",
+                            "extractedName": entity.extracted_name,
+                            "createdAtTimestamp": now,
+                            "updatedAtTimestamp": now,
+                        }
+                        for entity in entities
+                    ],
+                ),
             )
             if not entities:
                 return []
-            await provider.batch_create_entity_relations([
-                {
-                    "_from": f"{CollectionNames.RECORDS.value}/{record_id}",
-                    "_to": f"{CollectionNames.ORGS.value}/{entity.key}",
-                    "edgeType": EntityRelations.MENTIONS.value,
-                    "origin": EntityOrigin.EXTRACTED.value,
-                    "source": "extraction",
-                    "extractedName": entity.extracted_name,
-                    "createdAtTimestamp": now,
-                    "updatedAtTimestamp": now,
-                }
-                for entity in entities
-            ])
             searchable = await searchable_organizations(provider, org_id, [e.key for e in entities])
         except Exception as exc:
             self.logger.warning(
@@ -670,8 +673,10 @@ class GraphDBTransformer(Transformer):
         await self.graph_data_store.execute_idempotent_in_transaction(
             self._clear_classification_edges, record_id,
         )
-        await self.graph_data_store.graph_provider.delete_record_entity_relations(
-            record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
+        await self.graph_data_store.execute_idempotent_in_transaction(
+            lambda tx_store: tx_store.delete_record_entity_relations(
+                record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
+            ),
         )
 
     async def _clear_classification_edges(self, tx_store: TransactionStore, record_id: str) -> None:

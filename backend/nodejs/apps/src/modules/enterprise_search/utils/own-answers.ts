@@ -11,6 +11,7 @@ import type { SenderHistoryCheck } from '../../agent-harness/application/sender-
 import { historySender } from '../../agent-harness/domain/session-audience';
 import {
   withSourcesLeft,
+  withUnnamedWords,
   type SourcesGiven,
 } from '../../agent-harness/domain/sources-given';
 import {
@@ -19,6 +20,7 @@ import {
 } from '../services/conversation/privacy/visibility';
 import type { IMessage } from '../types/conversation.interfaces';
 import { answersOnlyTurns } from './earlier-turns';
+import { carriesThreadText } from '../../../libs/utils/thread-text';
 import { searchedScopeOf } from './ai-chat-payload';
 import { storedScopeOf } from './stored-scope';
 import { formatPreviousConversations, getMessages } from './utils';
@@ -137,12 +139,20 @@ export const senderHistoryCheck =
         (isBranch || (row.senderId == null && row.copied === true)));
     const through = Math.max(0, ...stored.map((row) => row.seq));
     const rows = beforeTurnOf(stored, leaving);
+    // The question asked again can repeat what a thread said, whose sources nobody names.
+    const named = (given: SourcesGiven): SourcesGiven =>
+      rows.length < stored.length &&
+      carriesThreadText(stored[rows.length]?.content)
+        ? withUnnamedWords(given)
+        : given;
     // A turn asked again keeps the sources its stored question picked.
     const filters =
       rows.length < stored.length ? stored[rows.length]?.appliedFilters : asked;
     if (!stored.some(isAnswer))
       return {
-        given: await picksGiven(filters, { recordIds: [], complete: true }),
+        given: named(
+          await picksGiven(filters, { recordIds: [], complete: true }),
+        ),
         shownRuns: [],
         through,
       };
@@ -266,11 +276,16 @@ export const senderHistoryCheck =
     if (!cut.textOnly) {
       const given = await givenBy(rows);
       return {
-        given: await picksGiven(
-          filters,
-          rows.length === stored.length
-            ? given
-            : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
+        given: named(
+          await picksGiven(
+            filters,
+            rows.length === stored.length
+              ? given
+              : withSourcesLeft(
+                  given,
+                  await givenBy(stored.slice(rows.length)),
+                ),
+          ),
         ),
         ...checked,
         through,
@@ -301,7 +316,7 @@ export const senderHistoryCheck =
           .digest('hex')
           .slice(0, 32),
       },
-      given: await picksGiven(filters, givenBy(rows.filter(isGiven))),
+      given: named(await picksGiven(filters, givenBy(rows.filter(isGiven)))),
       ...checked,
       through,
     };

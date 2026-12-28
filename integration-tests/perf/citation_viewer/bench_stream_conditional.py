@@ -40,6 +40,17 @@ HISTORY = _IT / "perf" / "history" / "citation-viewer.jsonl"
 WAIT_FOR_RECORD_S = 180
 
 
+def read_tag(client, url: str, wait_s: float) -> str:
+    """The validator of the record at ``url``, asked for as the viewer does: a plain read is answered without one."""
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        r = client.request("GET", url, headers={"X-Record-Content-Open": "1"})
+        if r.status_code == 200 and r.headers.get("ETag"):
+            return r.headers["ETag"]
+        time.sleep(3)
+    raise SystemExit("the stream route never answered 200 with an ETag: the validator is missing")
+
+
 def _time_reads(client, url: str, headers: dict[str, str], clients: int, per_client: int, expect: int) -> list[float]:
     def one(_: int) -> list[float]:
         out = []
@@ -82,16 +93,7 @@ def main() -> int:
         if not record_id:
             raise SystemExit(f"upload returned no record: {json.dumps(up)[:300]}")
         url = f"{STREAM}/{record_id}"
-        deadline = time.monotonic() + WAIT_FOR_RECORD_S
-        etag = None
-        while time.monotonic() < deadline:
-            r = client.request("GET", url)
-            if r.status_code == 200 and r.headers.get("ETag"):
-                etag = r.headers["ETag"]
-                break
-            time.sleep(3)
-        if not etag:
-            raise SystemExit("the stream route never answered 200 with an ETag: the validator is missing")
+        etag = read_tag(client, url, WAIT_FOR_RECORD_S)
 
         result: dict = {
             "benchmark": "citation-viewer",

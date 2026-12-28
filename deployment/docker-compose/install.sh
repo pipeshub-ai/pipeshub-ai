@@ -87,11 +87,26 @@ _ENV_REF_DEFAULT='^\{([A-Za-z_][A-Za-z0-9_]*)(:?)-([A-Za-z0-9_.:/@%+=,-]*)\}(.*)
 # readings differ on is left to that code.
 _ENV_OWN_KEYS=" MONGO_APP_PASSWORD MONGO_APP_USERNAME ARANGO_APP_PASSWORD ARANGO_APP_USERNAME ARANGO_FENCER_PASSWORD NEO4J_MIGRATOR_PASSWORD PIPESHUB_LOCAL_LLM_URL LOCAL_LLM_API_KEY LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODELS_DIR "
 
+# The one rule against a file reaching what reads it: a line with one of these names is never assigned in this shell.
+# These are every variable the loading code uses, and those of bash's own that change how it reads or what it runs.
+# Compose reads the file itself, and a later line can still use the value (_ENV_KEPT). installer_day2_test.sh takes the
+# names from the code and fails when one is missing.
+_ENV_LOADER_NAMES=" _ea_filter _ea_project _ed_c _ed_out _ed_s _ee_colon _ee_default _ee_has _ee_kv _ee_name _ee_out _ee_s _ee_value \
+_ENV_CONTROL _ENV_FILE_VALUES _ENV_KEPT _ENV_LOADER_NAMES _ENV_NUMBERS _ENV_OWN_KEYS _ENV_PLAIN_BAD _ENV_REF \
+_ENV_REF_BRACED _ENV_REF_DEFAULT _ENV_SEEN _ENV_SHELL_NAMES _ENV_SWITCHES _ENV_TILDE _ENV_UNQUOTED _env_value \
+_ENV_WIDE_BLANKS _le_at _le_blank _le_body _le_export _le_file _le_head _le_key _le_line _le_mode _le_more _le_n \
+_le_quote _le_rest _le_tail _le_why _name BASH_ENV BASH_REMATCH ENV IFS LC_ALL POSIXLY_CORRECT "
+# Settings used as numbers, and bash's integers, which run what an assigned expression holds: a[$(command)] is one. A
+# line that is not a whole number is not assigned either.
+_ENV_NUMBERS=" ENGINES_DOCTOR_WAIT_SECS HEALTH_WAIT_SECS QDRANT_STEP_READY_SECS SANDBOX_BROKER_WAIT_SECS HISTCMD \
+MAILCHECK OPTIND RANDOM SECONDS SRANDOM "
+_ENV_KEPT=()
+
 # Sets $_env_value with $name, ${name} and ${name:-default} filled in. A name is taken only if an earlier line set it
 # (_ENV_SEEN), or it is HOME or USER: anything else may be the shell's own, or differ from one run to the next. Fails
 # for that, and for any other use of $.
 _env_expand() { # args: text
-  local _ee_s="$1" _ee_out="" _ee_name _ee_value _ee_colon _ee_default _ee_has
+  local _ee_s="$1" _ee_out="" _ee_name _ee_value _ee_colon _ee_default _ee_has _ee_kv
   while [[ "$_ee_s" == *\$* ]]; do
     _ee_out+="${_ee_s%%\$*}"; _ee_s="${_ee_s#*\$}"; _ee_has=false; _ee_colon=""; _ee_default=""
     if [[ "$_ee_s" =~ $_ENV_REF_BRACED || "$_ee_s" =~ $_ENV_REF ]]; then
@@ -104,7 +119,12 @@ _env_expand() { # args: text
     [[ "$_ENV_SHELL_NAMES" != *" $_ee_name "* && "$_ee_name" != BASH* ]] || return 1
     [[ "$_ENV_SEEN" == *" $_ee_name "* || "$_ee_name" == HOME || "$_ee_name" == USER ]] || return 1
     # printenv, not ${!name}: this shell's own variables are not Compose's to see.
-    if _ee_value="$(printenv "$_ee_name")"; then
+    # A name this shell is never given has its value in _ENV_KEPT.
+    _ee_value=""; _ee_kv=""
+    for _ee_kv in ${_ENV_KEPT[@]+"${_ENV_KEPT[@]}"}; do
+      [[ "${_ee_kv%%=*}" != "$_ee_name" ]] || _ee_value="=${_ee_kv#*=}"
+    done
+    if [[ -n "$_ee_value" ]] && _ee_value="${_ee_value#=}" || _ee_value="$(printenv "$_ee_name")"; then
       [[ -n "$_ee_value" || -z "$_ee_colon" ]] || _ee_value="$_ee_default"
     else
       $_ee_has || return 1
@@ -140,13 +160,58 @@ _env_advice() { # args: file key
   printf '  Write what it shows as %s='\''value'\''. If it has a '\'' in it, write %s="value" with \\$ for $, \\" for " and \\\\ for \\. A value with both a '\'' and a backtick cannot be written so that both read it alike: change it in the service first.\n' "$2" "$2"
 }
 
+# What the installer runs as a command, evals, decides by or puts in arithmetic. A file it loads may name one (a later line can use the value,
+# and Compose reads the file), but never sets it. installer_day2_test.sh checks this list against the script.
+_ENV_SWITCHES="BANNER_IN_CLONE CHECK_EVERY CONTAINER_HEALTHY CRASH_LOOP_THRESHOLD DESIRED_PORT DETECTED_ARANGO DETECTED_ETCD \
+DETECTED_KAFKA DETECTED_NEO4J DETECTED_POSTGRES DO_CUSTOMIZE ELAPSED ENGINES_CHECK_BROKER_AFTER_LAUNCH \
+ENGINES_ENV_CHANGED ENGINES_ONLY ENGINES_REQUESTED ENV_EXISTS ETCD_CAN_GO ETCD_COPY_PENDING \
+FLAG_ADD_CLAUDE_CODE FLAG_ALLOW_HTTP FLAG_BUILD FLAG_DELETE_POSTGRES FLAG_DISABLE_ENGINES FLAG_DOCTOR \
+FLAG_ENABLE_ENGINES FLAG_INSTALL_GVISOR FLAG_JSON FLAG_LOGS FLAG_NO_PULL FLAG_PRINT_ENV_ONLY FLAG_RECONFIGURE \
+FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR FLAG_STATUS FLAG_STOP FLAG_SUPPORT_BUNDLE \
+FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_GB FREE_KB GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
+INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
+MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
+REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
+_APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
+_KEEP_VERSION _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
+_bind_kept _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
+_engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
+_engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
+_has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _llm_mem_mb _mem_bytes \
+_mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count bytes \
+count cp cpus derived distinct do_backup docker_ok elapsed floor_mb found free from from_minor guessed have hex \
+hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need ok poll rc \
+reply rerank restarts rocksdb skip st started status target target_minor text timeout total wait waited x y"
+
 # Exports the file's values. A line that cannot be taken stops the run, naming the line and the key and never the value;
 # "lenient" (for stopping and removing, which only need Compose to read the project) leaves such a line to Compose, and
 # "append" reads a file whose lines follow the last one's.
+# The values the files gave to the installer's switches, for a later line of an appended file to use.
+_ENV_FILE_VALUES=()
+
 load_env_file() { # args: file [lenient|append]
-  local LC_ALL=C
-  [[ "${2:-}" == append ]] || _ENV_SEEN=" "
-  _env_read "$@"
+  local LC_ALL=C _name
+  [[ "${2:-}" == append ]] || { _ENV_SEEN=" "; _ENV_KEPT=(); }
+  # The installer's switches are what they were before the file; what the file says of them is for its references and
+  # for Compose. Kept in the positional parameters, which no line of the file can reach.
+  set -- "$1" "${2:-}"
+  for _name in $_ENV_SWITCHES; do
+    if [[ -n "${!_name+x}" ]]; then set -- "$@" "$_name=${!_name}"; else set -- "$@" "$_name"; fi
+  done
+  [[ "$2" != append ]] || for _name in ${_ENV_FILE_VALUES[@]+"${_ENV_FILE_VALUES[@]}"}; do export "${_name?}"; done
+  if _env_read "$1" "$2"; then set -- read "$@"; else set -- refused "$@"; fi
+  _ENV_FILE_VALUES=()
+  for _name in $_ENV_SWITCHES; do
+    [[ "$_ENV_SEEN" != *" $_name "* ]] || _ENV_FILE_VALUES+=("$_name=${!_name-}")
+  done
+  for _name in "${@:4}"; do
+    case "$_name" in *=*) printf -v "${_name%%=*}" '%s' "${_name#*=}" ;; *) unset "$_name" ;; esac
+  done
+  # Compose prefers an exported value to --env-file's, and the installer's own is not what the file says.
+  for _name in $_ENV_SWITCHES; do
+    [[ "$_ENV_SEEN" != *" $_name "* ]] || export -n "${_name?}"
+  done
+  [[ "$1" == read ]] || die_env
 }
 
 _env_read() { # args: file [lenient|append]
@@ -229,13 +294,21 @@ _env_read() { # args: file [lenient|append]
       { printf '✗ %s line %s: %s%s. The installer of an earlier release and Docker Compose would not read it alike.\n' \
           "$_le_file" "$_le_at" "${_le_key:+$_le_key }" "$_le_why"
         _env_advice "$_le_file" "$_le_key"; } >&2
-      [[ "$_le_mode" == lenient ]] || die_env
+      [[ "$_le_mode" == lenient ]] || return 1
       continue
     fi
     # bash does not let these be set.
     case "$_le_key" in UID|EUID|PPID|SHELLOPTS|BASHOPTS|BASH_VERSINFO) continue ;; esac
-    export "$_le_key=$_env_value"
     _ENV_SEEN+="$_le_key "
+    if [[ "$_ENV_LOADER_NAMES" == *" $_le_key "* ]]; then _ENV_KEPT+=("$_le_key=$_env_value"); continue; fi
+    if [[ "$_ENV_NUMBERS" == *" $_le_key "* ]]; then
+      _ENV_KEPT+=("$_le_key=$_env_value")
+      if [[ -n "$_env_value" && ! "$_env_value" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+        printf '! %s line %s: %s is not a whole number, so the installer uses its default.\n' "$_le_file" "$_le_at" "$_le_key" >&2
+        continue
+      fi
+    fi
+    export "$_le_key=$_env_value"
   done 9<"$_le_file"
 }
 die_env() { printf 'Nothing was changed.\n' >&2; exit 1; }
@@ -247,6 +320,11 @@ if [[ -n "${PIPESHUB_CHECK_ENV:-}" ]]; then
 fi
 
 INSTALLER_VERSION="1.0.0"
+# Set by etcd_copy_state. Assigned here so a value from the caller's environment never counts.
+ETCD_COPY_PENDING=false
+ETCD_CAN_GO=false
+ENGINES_ONLY=false
+_bind_kept=false
 # The operator's security-profile request (ADR-OPS-07), read before an .env is sourced over it.
 PIPESHUB_HARDENED_REQUESTED="${PIPESHUB_HARDENED-}"
 
@@ -265,7 +343,7 @@ if [[ $EUID -ne 0 ]] && \
     _keep=""
     for _v in PIPESHUB_DEPLOY_TYPE PIPESHUB_GRAPH_DB PIPESHUB_BROKER PIPESHUB_KV_STORE PIPESHUB_VERSION PIPESHUB_IMAGE_SOURCE \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
-              PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES PIPESHUB_WEB_FETCH_VIA_PROXY HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
+              PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES PIPESHUB_DATA_DIR PIPESHUB_WEB_FETCH_VIA_PROXY HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
               COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
               PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
@@ -2110,7 +2188,11 @@ derive_compose_profiles() {
       arangodb) p+=("graph-arango") ;;
       neo4j)    p+=("graph-neo4j") ;;
     esac
-    [[ "${KV_STORE_TYPE:-}"  == "etcd"  ]] && p+=("kv-etcd")
+    # As the app reads it: any case, blank is redis, and a name it does not know is etcd.
+    case "${KV_STORE_TYPE:-redis}" in
+      [Rr][Ee][Dd][Ii][Ss]|[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]) [[ "${ETCD_COPY_PENDING:-false}" != true ]] || p+=("kv-etcd") ;;
+      *) p+=("kv-etcd") ;;
+    esac
     [[ "${MESSAGE_BROKER:-}" == "kafka" ]] && p+=("broker-kafka")
   fi
   # Code execution: the sandbox image and the Docker API proxy. Eval skips it
@@ -2127,7 +2209,116 @@ derive_compose_profiles() {
   # Guard the empty-array case: on bash 3.2 under `set -u`, "${p[*]}" on an empty
   # array is an unbound-variable error.
   if (( ${#p[@]} == 0 )); then echo ""; return; fi
-  (IFS=','; echo "${p[*]}")
+  # Joined without touching IFS: each name gets a trailing comma, and the last one is dropped.
+  local joined
+  printf -v joined '%s,' "${p[@]}"
+  echo "${joined%,}"
+}
+
+# The key-value store a store record names, or nothing where the app would not take the record (store-record.ts): no
+# final newline, no format line first, a newer format, or a value that names no store. Its names are the app's; the last
+# line of a key counts.
+record_kv_store() { # args: file
+  [[ -s "$1" && -z "$(tail -c 1 "$1")" ]] || return 0
+  awk '
+    function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+    NR == 1 { if ($0 !~ /^format=[0-9]+[[:space:]]*$/ || substr($0, 8) + 0 > 1) bad = 1; next }
+    { at = index($0, "="); if (at > 1) value[trim(substr($0, 1, at - 1))] = trim(substr($0, at + 1)) }
+    END {
+      names["documents"] = " mongo postgres "
+      names["graph"] = " arangodb neo4j postgres "
+      names["vectors"] = " qdrant opensearch redis pgvector "
+      names["key-value"] = " redis postgres etcd "
+      for (kind in names)
+        if (kind in value && (value[kind] ~ /[[:space:]]/ || index(names[kind], " " value[kind] " ") == 0 || value[kind] == "")) bad = 1
+      if (!bad && "key-value" in value) print value["key-value"]
+    }' "$1"
+}
+
+# A .env value as the containers get it, references in it resolved; empty where no line sets it. env_unquoted gives the
+# text of the line.
+env_resolved() { # args: name
+  ([[ -f "$ENV_FILE" ]] || exit 0
+   load_env_file "$ENV_FILE" lenient >/dev/null 2>&1
+   [[ "$_ENV_SEEN" != *" $1 "* ]] || printf '%s' "${!1-}")
+}
+
+# The key-value store this install last ran on, from its store record; nothing when no record can be read. The app
+# writes the record to the data volume once an etcd install's settings are in Redis.
+recorded_kv_store() {
+  local id file volume="${PROJECT_NAME}_pipeshub_data" image reader="" pin repo tag dir
+  file="$(mktemp)" || return 0
+  # This runs in a subshell of its own ($(...)), so the trap ends with it.
+  trap 'rm -f "${file:?}"; [[ -z "$reader" ]] || docker rm -v "$reader" >/dev/null 2>&1; builtin exit 130' INT TERM HUP
+  # The folder the app keeps it in, as Compose would hand it over. One that is not a plain absolute path is not read,
+  # and the default folder is never read in place of another.
+  dir="$(env_resolved PIPESHUB_DATA_DIR)"; dir="${dir:-${PIPESHUB_DATA_DIR:-/data/pipeshub}}"; dir="${dir%/}"
+  if [[ "$dir" =~ ^(/[A-Za-z0-9._-]+)+$ && "$dir/" != */../* ]]; then
+    id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+      --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || id=""
+    # From the app's container, running or not. Without one, through a container made from the image .env names and never
+    # started, so nothing from an image whose signature is not checked yet runs; none is made under --print-env-only.
+    if [[ -z "$id" ]] || ! docker cp "${id}:${dir}/stores.record" "$file" >/dev/null 2>&1; then
+      : >"$file"
+      pin="$_PRE_APP_PIN"; repo="$_PRE_IMAGE"; tag="$_PRE_TAG"
+      # The text of the line is kept elsewhere; docker needs what it refers to.
+      [[ "$pin" != *'$'* ]] || pin="$(env_resolved PIPESHUB_APP_PINNED)"
+      [[ "$repo" != *'$'* ]] || repo="$(env_resolved PIPESHUB_IMAGE)"
+      [[ "$tag" != *'$'* ]] || tag="$(env_resolved IMAGE_TAG)"
+      image="${pin:-${repo:-pipeshubai/pipeshub-ai}:${tag:-latest}}"
+      # The volume is the app's /data/pipeshub: a folder outside it has no record there.
+      if ! ${FLAG_PRINT_ENV_ONLY:-false} && [[ "$dir/" == /data/pipeshub/* ]] && volume_exists "$volume"; then
+        # nocopy: Docker would fill an empty volume from the image, read-only or not. Named, so that one a stopped run left
+        # behind, which would hold the volume, is removed by the next read.
+        reader="${PROJECT_NAME}-store-record-reader"
+        docker rm -v "$reader" >/dev/null 2>&1 || true
+        if docker create --name "$reader" --pull=never --network none -v "${volume}:/data:ro,nocopy" "$image" >/dev/null 2>&1; then
+          docker cp "${reader}:/data${dir#/data/pipeshub}/stores.record" "$file" >/dev/null 2>&1 || : >"$file"
+          docker rm -v "$reader" >/dev/null 2>&1 || true
+        fi
+      fi
+    fi
+  fi
+  record_kv_store "$file"
+  rm -f "${file:?}"
+}
+
+# An install that kept its settings in etcd and now says Redis needs etcd until the app has copied them: without it
+# the new app finds no etcd and starts on an empty Redis. Decided by the store record, and without one by the etcd
+# volume and what .env said before this run. Sets ETCD_COPY_PENDING, and ETCD_CAN_GO when the copy is recorded and
+# this .env still asked for etcd.
+etcd_copy_state() {
+  local recorded used=false
+  ETCD_COPY_PENDING=false; ETCD_CAN_GO=false
+  [[ "${KV_STORE_TYPE:-redis}" == [Rr][Ee][Dd][Ii][Ss] && "${PIPESHUB_COMPOSE_OVERRIDES:-}" != *docker-compose.postgres-only.yml* ]] || return 0
+  volume_exists "${PROJECT_NAME}_etcd_data" || return 0
+  [[ ",${_PRE_PROFILES:-}," != *,kv-etcd,* ]] || used=true
+  case "${_PRE_KV:-redis}" in [Rr][Ee][Dd][Ii][Ss]|[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]) ;; *) used=true ;; esac
+  recorded="$(recorded_kv_store)"
+  case "$recorded" in
+    etcd) ETCD_COPY_PENDING=true ;;
+    redis) if [[ "$used" == true ]]; then ETCD_CAN_GO=true; fi ;;
+    postgres) ;;
+    *) # No record, or a value this installer does not know.
+      if [[ "$used" == true ]]; then ETCD_COPY_PENDING=true
+      else
+        warn "There is an etcd volume (${PROJECT_NAME}_etcd_data) and nothing says whether its settings were copied to Redis, so etcd is not started."
+        warn "If this install's settings are still in etcd: add kv-etcd to COMPOSE_PROFILES in ${ENV_FILE} and run this again. Do it before PipesHub's first start on Redis: such a start records Redis (where there is an organisation), and from then on nothing is copied from etcd and there is no automatic way to do it. The settings are then only in that volume."
+      fi ;;
+  esac
+  if [[ "$ETCD_COPY_PENDING" == true ]]; then
+    if ${ENGINES_ONLY:-false}; then
+      info "Your settings are still in etcd, which this run does not start: run ./install.sh, which keeps it, with TLS, until PipesHub has copied them to Redis."
+    else
+      info "Your settings are still in etcd: it is started, with TLS, until PipesHub has copied them to Redis. Its volume is kept."
+    fi
+  fi
+}
+
+say_etcd_can_go() {
+  info "PipesHub runs on Redis and no longer needs etcd; the next run does not start it. Before you remove its container, sign in and check that your settings (AI models, connectors) are there."
+  info "To remove it (the volume ${PROJECT_NAME}_etcd_data is kept either way):"
+  info "  docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} --profile kv-etcd rm -sf etcd"
 }
 
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
@@ -5303,8 +5494,10 @@ if $FLAG_ROTATE_SIGNING_SECRETS && ! $ENV_EXISTS; then
   die ".env not found. Signing-secret rotation requires an existing install."
 fi
 # What the install runs before this run touches .env: a start that changes no version keeps these images.
-_PRE_TAG=""; _PRE_IMAGE=""; _PRE_APP_PIN=""; _PRE_SANDBOX_PIN=""
+_PRE_TAG=""; _PRE_IMAGE=""; _PRE_APP_PIN=""; _PRE_SANDBOX_PIN=""; _PRE_KV=""; _PRE_PROFILES=""
 if $ENV_EXISTS; then
+  _PRE_KV="$(env_resolved KV_STORE_TYPE)"
+  _PRE_PROFILES="$(env_resolved COMPOSE_PROFILES)"
   _PRE_TAG="$(env_unquoted IMAGE_TAG)"
   _PRE_IMAGE="$(env_unquoted PIPESHUB_IMAGE)"
   _PRE_APP_PIN="$(env_unquoted PIPESHUB_APP_PINNED)"
@@ -5371,6 +5564,8 @@ fi
 if $ENGINES_ONLY && ! $FLAG_ADD_CLAUDE_CODE; then
   PROJECT_NAME="$(resolve_project_name)"
   repair_graph_store
+  etcd_copy_state
+  [[ "$ETCD_CAN_GO" != true ]] || say_etcd_can_go
 fi
 
 if $FLAG_ENABLE_ENGINES; then
@@ -5569,6 +5764,10 @@ if ! ${SKIP_WIZARD:-false}; then
   saved_choice() {
     if $INSTALL_SEPARATE; then printf '%s' "${2:-}"; else env_unquoted "$1" "${2:-}"; fi
   }
+  # The same for a setting that names a store: by what the line resolves to, since another name would be an empty store.
+  saved_store() { # args: key
+    $INSTALL_SEPARATE || env_resolved "$1"
+  }
 
   DETECTED_ARANGO=false; DETECTED_NEO4J=false; DETECTED_ETCD=false; DETECTED_KAFKA=false; DETECTED_POSTGRES=false
 
@@ -5627,7 +5826,7 @@ if ! ${SKIP_WIZARD:-false}; then
 
   # An install that names no graph store has been running Neo4j, the default of every release so far: it keeps it,
   # whatever a new install gets.
-  if ${ENV_EXISTS:-false} && ! ${INSTALL_SEPARATE:-false} && [[ -z "$(saved_choice DATA_STORE)" ]]; then DEFAULT_GRAPH="neo4j"; fi
+  if ${ENV_EXISTS:-false} && ! ${INSTALL_SEPARATE:-false} && [[ -z "$(saved_store DATA_STORE)" ]]; then DEFAULT_GRAPH="neo4j"; fi
 
   # Volume detection overrides graph/kv defaults
   if $DETECTED_ARANGO && ! $DETECTED_NEO4J; then
@@ -5642,9 +5841,9 @@ if ! ${SKIP_WIZARD:-false}; then
     DEFAULT_KV="etcd"; info "Defaulting KV store to etcd to reuse existing data volume."
   fi
   # The stores the install already names win over a volume left from an earlier choice: another store would start empty.
-  case "$(saved_choice DATA_STORE)" in arangodb) DEFAULT_GRAPH="arango" ;; neo4j) DEFAULT_GRAPH="neo4j" ;; esac
-  case "$(saved_choice MESSAGE_BROKER)" in redis) DEFAULT_BROKER="redis" ;; kafka) DEFAULT_BROKER="kafka" ;; esac
-  case "$(saved_choice KV_STORE_TYPE)" in redis) DEFAULT_KV="redis" ;; etcd) DEFAULT_KV="etcd" ;; esac
+  case "$(saved_store DATA_STORE)" in arangodb) DEFAULT_GRAPH="arango" ;; neo4j) DEFAULT_GRAPH="neo4j" ;; esac
+  case "$(saved_store MESSAGE_BROKER)" in redis) DEFAULT_BROKER="redis" ;; kafka) DEFAULT_BROKER="kafka" ;; esac
+  case "$(saved_store KV_STORE_TYPE)" in [Rr][Ee][Dd][Ii][Ss]) DEFAULT_KV="redis" ;; [Ee][Tt][Cc][Dd]) DEFAULT_KV="etcd" ;; esac
 
   if [[ "$DEPLOY_TYPE" == "eval" && "$DEFAULT_GRAPH" != "neo4j" ]]; then
     warn "Eval requires Neo4j (search ACLs live in the graph). Using neo4j instead of $DEFAULT_GRAPH."
@@ -5821,6 +6020,9 @@ if ! ${SKIP_WIZARD:-false}; then
   if [[ "$SANDBOX_MODE" == broker ]]; then PROFILES+=("sandbox-broker"); fi
   # --reconfigure rebuilds the profiles from the choices above: the opt-in ones must survive it (the saved override needs them).
   while IFS= read -r _opt; do [[ -n "$_opt" ]] && PROFILES+=("$_opt"); done < <(opt_in_profiles)
+  # Written with KV_STORE_TYPE: a stop before the check further down must not leave a .env that starts on an empty Redis.
+  KV_STORE_TYPE="$KV_STORE" etcd_copy_state >/dev/null
+  [[ "$ETCD_COPY_PENDING" != true ]] || PROFILES+=("kv-etcd")
   COMPOSE_PROFILES="$(IFS=','; echo "${PROFILES[*]}")"
 
   # Without an .env a data volume of this project is another directory's install, or one whose .env was lost.
@@ -6662,6 +6864,7 @@ apply_ai_mode "$_ai_mode_env_existed"
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
 # check can never pass. Derive the correct set, fix it in memory, and persist it.
+etcd_copy_state
 _EXPECTED_PROFILES="$(derive_compose_profiles)"
 if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "COMPOSE_PROFILES in .env ('${COMPOSE_PROFILES:-}') does not match the configured services"
@@ -6786,7 +6989,9 @@ fi
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
   persist_requested_image_source
-  _ca_image="${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}"
+  # The image the printed command starts: the digest .env pins, else the tag.
+  _ca_image="$(env_resolved PIPESHUB_APP_PINNED)"
+  _ca_image="${_ca_image:-${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}}"
   _ca_bundle_step=""
   if [[ -f "$CA_COMPOSE_FILE" ]] && ! ca_bundle_is_current "$CA_DIR"; then
     if docker image inspect "$_ca_image" >/dev/null 2>&1; then
@@ -6794,7 +6999,7 @@ if $FLAG_PRINT_ENV_ONLY; then
     else
       # This mode starts nothing, so it does not pull either; the bundle is
       # built by the printed command once the image is on this host.
-      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 ${_ca_image} -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || rm -f ${CA_DIR}/ca-bundle.pem.tmp"
+      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 $(printf '%q' "$_ca_image") -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || { rm -f ${CA_DIR}/ca-bundle.pem.tmp; false; }"
     fi
   fi
   _build_flag=""
@@ -6928,6 +7133,22 @@ snapshot_restarts() {
   done
 }
 
+# How many of a container's restarts happened since the snapshot. args: id restart-count started-at. The id may be
+# longer than the snapshot's: `docker compose ps` prints it whole, `docker ps` shortened.
+restarts_this_run() {
+  local base_count base_running base_started
+  # A container this run created or recreated is not in the snapshot, so all of its restarts are this run's.
+  read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
+    | awk -v i="$1" 'index(i, $1)==1 && !n++{print $2, $3, $4}') || true
+  if [[ -n "${base_started:-}" && "$3" == "$base_started" ]]; then
+    echo 0  # not started during this run, so none of its restarts are this run's
+  elif [[ "${base_running:-}" == true ]]; then
+    echo $(( ${2:-0} - ${base_count:-0} ))
+  else
+    echo "${2:-0}"
+  fi
+}
+
 # Restarts accumulated since the snapshot. An id absent from the baseline is a
 # container this run created or recreated, so all of its restarts are ours.
 # Cheap -- one inspect per container, no probing -- so the healthy path can call
@@ -6971,6 +7192,9 @@ MONGO_BACKUP_DIR="${SCRIPT_DIR}/backups"
 # entry at its end; Redis then refuses to start ("Bad file format reading the append only file"), and all Compose
 # reports is that redis is unhealthy.
 REDIS_AOF_HEAL_TRIED=false
+# What a repair of the log did, for the report of a start that still fails: the copy made before the cut, and its size.
+_REDIS_AOF_BACKUP=""
+_REDIS_AOF_CUT=""
 REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest
 
 # True when no running container mounts the volume; otherwise says why the log is being left alone.
@@ -7056,12 +7280,14 @@ repair_redis_aof() {
   # Checked again: the prompt can wait for minutes, and a container started meanwhile would be appending while --fix
   # cuts. shortcut: one can still start between this check and --fix; Docker has no volume lock to close that.
   redis_volume_unused "$volume" || return 1
+  _REDIS_AOF_BACKUP="$backup"
   # --fix asks before it truncates; the answer was given above.
   if ! printf 'y\n' | docker run --rm -i --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
       --fix "$REDIS_AOF_MANIFEST" >/dev/null 2>&1; then
     warn "redis-check-aof --fix failed. The original log is in ${backup}."
     return 1
   fi
+  _REDIS_AOF_CUT="$cut"
   success "Cut the last ${cut} bytes of ${file}. The original log is in ${backup}."
   return 0
 }
@@ -8052,6 +8278,59 @@ no_build_when_images_cached() {
   [[ -z "$unchecked" ]] || warn "Cannot check that${unchecked} was built from this checkout: Compose rebuilds it on every up (pull_policy: build), and only the migration image records its source. Compose builds it, which needs the internet; on an air-gapped host, set its pull_policy to missing in your override so the loaded image is used (air-gapped-install.md)."
   [[ -n "$missing$other$unread$unchecked" ]] || _UP_ARGS=(--no-build)
 }
+# `docker compose` for this install, to be pasted into a shell.
+compose_shown() { printf 'docker compose %s -p %s --env-file %q' "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$ENV_FILE"; }
+say_database_wait() {
+  info "A database with a lot to read back can take up to 10 minutes on a slow disk; Compose shows it as Waiting. To follow it: $(compose_shown) logs -f"
+}
+# After a failed start: which stores are why. One that is running and has not restarted may only need longer, and a
+# second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
+report_unready_stores() {
+  local stores="arango etcd kafka-1 mongodb neo4j postgres qdrant redis zookeeper"
+  local svc cid state health restarts code started how compose
+  compose="$(compose_shown)"
+  for svc in $stores; do
+    # A Docker that does not answer must not end the script here: the caller still has to say what to do.
+    cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -a -q "$svc" 2>/dev/null | sed -n 1p)" || cid=""
+    [[ -n "$cid" ]] || continue
+    state=""; health=""; restarts=""; code=""; started=""
+    read -r state health restarts code started <<<"$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.ExitCode}} {{.State.StartedAt}}' "$cid" 2>/dev/null)" || true
+    [[ -n "$state" ]] || continue
+    # A paused container keeps the health it had, so it is asked about first.
+    if [[ "$state" == paused ]]; then
+      warn "${svc} is paused. Resume it, then run the same command again: ${compose} unpause ${svc}"
+      continue
+    fi
+    [[ "$health" != healthy ]] || continue
+    how=""
+    restarts="$(restarts_this_run "$cid" "$restarts" "$started")"
+    if [[ "$state" == restarting ]] || (( restarts > 0 )); then
+      how="restarted ${restarts} times"
+      [[ "$state" == running ]] || how="${how}, last exit code ${code}"
+    elif [[ "$state" == exited || "$state" == dead ]]; then
+      how="exit code ${code}"
+    fi
+    if [[ -n "$how" ]]; then
+      error "${svc} keeps stopping (${how}): it is failing, not only slow. Fix what its log shows, then run again:"
+      error "  ${compose} logs ${svc}"
+    elif [[ "$state" == created ]]; then
+      warn "${svc} was created but never started: something it waits for was not ready, or Docker could not start it"
+      warn "(the messages above say which). Fix that, then run the same command again."
+    elif [[ "$state" == running && "$health" != none ]]; then
+      warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need longer."
+      [[ "$svc" == redis && -n "${_REDIS_AOF_BACKUP:-}" ]] || warn "Nothing was deleted: its data is where it was."
+      warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again."
+      warn "Its progress (look there for errors too): ${compose} logs -f ${svc}"
+    fi
+  done
+  # The one thing a start here changes in a store's data, and only when asked to: said again, after everything else.
+  if [[ -n "${_REDIS_AOF_CUT:-}" ]]; then
+    warn "This run repaired Redis's append-only log: the last ${_REDIS_AOF_CUT} bytes of it were cut."
+    warn "The log as it was is in ${_REDIS_AOF_BACKUP:-}"
+  elif [[ -n "${_REDIS_AOF_BACKUP:-}" ]]; then
+    warn "This run tried to repair Redis's append-only log, and that failed. The log as it was is in ${_REDIS_AOF_BACKUP}"
+  fi
+}
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
 # Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
@@ -8541,6 +8820,7 @@ if $_USE_BUILD; then
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   preflight_gvisor_engines
   upgrade_qdrant_storage
+  say_database_wait
   prepare_mongo_for_launch
   persist_requested_image_source
   prepare_sandbox_plane
@@ -8550,6 +8830,7 @@ if $_USE_BUILD; then
   remove_withdrawn_containers before-start
   if ! compose_up_with_mongo_heal "up --build" --build; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
+    report_unready_stores
     die "Fix the error above and re-run install.sh."
   fi
 else
@@ -8618,7 +8899,7 @@ else
     pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1
   fi
   # After the signature check, so the bundle is never cut from an image that failed it.
-  ensure_ca_bundle "$_APP_IMAGE"
+  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
@@ -8626,6 +8907,7 @@ else
   # While the app still runs, which says what it is on; a storage upgrade stops it.
   record_previous_image
   upgrade_qdrant_storage
+  say_database_wait
   prepare_mongo_for_launch
   persist_requested_image_source
   prepare_sandbox_plane
@@ -8638,6 +8920,7 @@ else
   if ! compose_up_with_mongo_heal "up"; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     update_helper --remove-if-off
+    report_unready_stores
     die "Fix the error above and re-run install.sh."
   fi
 fi
@@ -8699,18 +8982,11 @@ check_host_reachable() {
 # OOM), 139 = segfault. Output is one indented line per offending container.
 CRASH_LOOP_THRESHOLD=4
 crash_looping_containers() {
-  local id name count started base_count base_running base_started exit_code
+  local id name count started exit_code
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
     read -r count started < <(docker inspect "$id" --format '{{.RestartCount}} {{.State.StartedAt}}' 2>/dev/null \
       || echo 0 -)
-    # A container this run created or recreated has a new id, so all of its restarts are this run's.
-    read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
-      | awk -v i="$id" '$1==i && !n++{print $2, $3, $4}') || true
-    if [[ -n "${base_started:-}" && "$started" == "$base_started" ]]; then
-      continue  # not started during this run, so none of its restarts are this run's
-    elif [[ "${base_running:-}" == true ]]; then
-      count=$(( ${count:-0} - ${base_count:-0} ))
-    fi
+    count="$(restarts_this_run "$id" "${count:-0}" "$started")"
     if [[ "${count:-0}" -ge "$CRASH_LOOP_THRESHOLD" ]]; then
       name="$(docker inspect "$id" --format '{{.Name}}' 2>/dev/null | sed 's#^/##')"
       exit_code="$(docker inspect "$id" --format '{{.State.ExitCode}}' 2>/dev/null || echo '?')"
@@ -8778,6 +9054,12 @@ if ! $CONTAINER_HEALTHY && app_is_healthy; then CONTAINER_HEALTHY=true; fi
 
 # Erase the spinner line so the result prints cleanly.
 $_is_tty && printf "\r\033[K"
+
+# Said whether or not this start is healthy: the next run no longer has the profile to say it from. The copy is made as
+# the app starts, so the record can name Redis by now.
+if [[ "${ETCD_CAN_GO:-false}" == true ]] || { [[ "${ETCD_COPY_PENDING:-false}" == true && "$(recorded_kv_store)" == redis ]]; }; then
+  say_etcd_can_go
+fi
 
 if $CONTAINER_HEALTHY; then
   success "PipesHub services are healthy (ready in $(( SECONDS - START_TS ))s)."

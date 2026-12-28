@@ -721,6 +721,7 @@ function KnowledgeBasePageContent() {
   const shownAllRecordsRef = useRef('');
   const shownTableRef = useRef('');
   const [allRecordsRefused, setAllRecordsRefused] = useState(false);
+  const [collectionRefused, setCollectionRefused] = useState(false);
   // A busy answer (503) is retried by itself, a few times, after the seconds the server asked for.
   const allRecordsBusyTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const allRecordsBusyTries = useRef(0);
@@ -1251,7 +1252,9 @@ function KnowledgeBasePageContent() {
           console.error('Failed to fetch table data:', error);
           // A view refused as too large (422) stays refused: it is said in place of the rows.
           if (status !== 422 && shownTableRef.current === listing && useKnowledgeBaseStore.getState().tableData) return;
-          setTableDataError('Failed to load items. Please try again.');
+          setCollectionRefused(status === 422);
+          const fallback = 'Failed to load items. Please try again.';
+          setTableDataError(status === 422 ? getUserFacingErrorMessage(error, fallback) : fallback);
           setTableData(null);
         }
       } finally {
@@ -1386,6 +1389,7 @@ function KnowledgeBasePageContent() {
       if (!refused && shownTableRef.current === view && useKnowledgeBaseStore.getState().tableData) return;
       // The error stands in the rows' place from here on: a later failure must not bring them back.
       shownTableRef.current = '';
+      setCollectionRefused(false);
       setTableDataError(
         getUserFacingErrorMessage(
           error,
@@ -3576,6 +3580,9 @@ function KnowledgeBasePageContent() {
   const reindexShown = useLingeringValue(reindexScopePending);
   const previewShown = useLingeringValue(previewFile);
 
+  // Refused as too large, so nothing is known of the open node: search it, but offer nothing that acts on it.
+  const nodeUnread = !isAllRecordsMode && !!nodeId && collectionRefused && !tableData;
+
   return (
     <Flex style={{ height: '100%', width: '100%' }} onDragOver={handleFileDrag} onDrop={handleFileDrag}>
       {/* Main Content */}
@@ -3589,10 +3596,11 @@ function KnowledgeBasePageContent() {
         }}
       >
         {/* KB Header - mode-aware; shown in collections mode when browsing a node,
-            listing all collections, or when filters/search are active (even with 0 results) */}
+            listing all collections, or when filters/search are active (even with 0 results). A view refused
+            as too large keeps it: its message says to search. */}
         {(isAllRecordsMode
           ? (allRecordsBreadcrumbs && allRecordsBreadcrumbs.length > 0)
-          : ((nodeId && tableData?.breadcrumbs) ||
+          : ((nodeId && (tableData?.breadcrumbs || collectionRefused)) ||
             (!nodeId &&
               hasCollections &&
               ((tableData?.items?.length ?? 0) > 0 || hasActiveFilters || hasSearchQuery || isSearchOpen)))) && (
@@ -3609,10 +3617,10 @@ function KnowledgeBasePageContent() {
               onIndexingStatusClick={handleCollectionIndexingStatusClick}
               isSearchActive={isSearchOpen && !!(isAllRecordsMode ? allRecordsSearchQuery : searchQuery)?.trim()}
               // Collections mode only props
-              onCreateFolder={isAllRecordsMode || !canAddFolderHere ? undefined : handleCreateFolder}
-              onUpload={isAllRecordsMode || !selectedKbId ? undefined : handleUpload}
+              onCreateFolder={isAllRecordsMode || !canAddFolderHere || nodeUnread ? undefined : handleCreateFolder}
+              onUpload={isAllRecordsMode || !selectedKbId || nodeUnread ? undefined : handleUpload}
               onShare={shareAdapter && isSelectedKbOwner ? handleShare : undefined}
-              onPublish={canPublishSelectedKb ? () => setIsPublicationsOpen(true) : undefined}
+              onPublish={canPublishSelectedKb && !nodeUnread ? () => setIsPublicationsOpen(true) : undefined}
               // Locked only when nothing it offers is allowed: no create here, and no upload (which needs an open collection).
               createPermissionDenied={!isAllRecordsMode && !canCreateHere && (!selectedKbId || !canEditCollection)}
               folderPermissionDenied={!isAllRecordsMode && !canCreateHere}
@@ -3681,7 +3689,8 @@ function KnowledgeBasePageContent() {
               ? allRecordsTableError
               : (tableDataError ?? (showCollectionsListError ? t('kb.collectionsLoadFailed', { action: t('action.tryAgain') }) : null))
           }
-          errorRetryable={!(isAllRecordsMode && allRecordsRefused)}
+          // The refusal counts only with its own error: the list of collections can fail for another reason once the refused view is left.
+          errorRetryable={!(isAllRecordsMode ? allRecordsRefused : collectionRefused && tableDataError !== null)}
           preparing={!!(isAllRecordsMode ? allRecordsTableData : tableData)?.preparing}
           pagination={isAllRecordsMode ? allRecordsTableData?.pagination : tableData?.pagination}
           permissions={isAllRecordsMode ? allRecordsTableData?.permissions : tableData?.permissions}

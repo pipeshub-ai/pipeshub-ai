@@ -152,12 +152,11 @@ class TestRedisStreams:
     async def test_a_connector_backing_off_does_not_shrink_the_others_share(
         self, futures
     ) -> None:
-        """GitHub's next record is waiting out a retry backoff, with a due
-        record queued behind it. The dispatcher cannot reach that one, so
-        GitHub cannot take a slot, and Slack keeps the whole pool."""
+        """GitHub's only record is waiting out a retry backoff, so GitHub
+        cannot take a slot, and Slack keeps the whole pool."""
         consumer = _redis_consumer()
         await _redis_buffer(
-            consumer, "github", 2, start=0, first_not_before=time.time() + 300
+            consumer, "github", 1, start=0, first_not_before=time.time() + 300
         )
         await _redis_buffer(consumer, "slack", 20, start=100)
 

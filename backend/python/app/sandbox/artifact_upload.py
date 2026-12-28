@@ -10,13 +10,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from app.config.constants.arangodb import SUPPORTED_CODE_FILE_EXTENSIONS, Connectors
 from app.models.entities import ArtifactType
 from app.sandbox.models import ArtifactOutput, ExecutionResult
 from app.sandbox.roots import sandbox_roots
 from app.utils.conversation_tasks import _rows_to_csv_bytes, register_task
+
+if TYPE_CHECKING:
+    from app.modules.agents.context.told_files import ToldFiles
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +232,7 @@ async def upload_bytes_artifact(
     connector_name: Connectors = Connectors.CODING_SANDBOX,
     source_tool: str | None = None,
     run_id: str | None = None,
+    told: ToldFiles | None = None,
 ) -> dict[str, Any] | None:
     """Upload an in-memory artifact (already produced bytes) to blob storage.
 
@@ -270,6 +274,7 @@ async def upload_bytes_artifact(
                 conversation_id=conversation_id,
                 source_tool=source_tool,
                 connector_name=connector_name,
+                told=told,
             )
         except Exception:
             logger.exception("Failed to register artifact %s via registry", file_name)

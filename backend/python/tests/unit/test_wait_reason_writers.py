@@ -78,6 +78,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 2,  # cleared when indexing is switched off for a record
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {e}'"): 1,
@@ -258,7 +259,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Only OWNER can update permissions'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Query execution failed'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/arango/arango_http_provider.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'You do not have access to this record group'"): 1,
@@ -316,7 +317,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'No users or teams provided'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Only OWNER can update permissions'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete records'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete this record'"): 1,  # the 403 answer of a refused delete, never a record's
@@ -373,7 +374,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/postgres/sync_state.py', 'text', '/* pipeshub:graph.reset_indexing_status_for_connector */ UPD'): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/postgres/trash.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/postgres/trash.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', "'You do not have access to this record group'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "action_failed('check access to this record group')"): 1,

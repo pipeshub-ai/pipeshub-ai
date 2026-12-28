@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../libs/utils/quoted-selection';
 import {
   getConversationRepository,
   type HarnessSessionRow,
@@ -123,7 +124,7 @@ export class PgHarnessChatSessionRepository implements ChatSessionRepository<Tx>
         ? { takenOver: true }
         : {}),
       ...(owner && typeof row.session.title === 'string'
-        ? { title: row.session.title }
+        ? { title: shownTitle(row.session.title) }
         : {}),
     };
   }

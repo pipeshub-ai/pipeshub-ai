@@ -330,7 +330,8 @@
   "ban-drop-function": 1
  },
  "retrieval/0005_term_frequencies.py": {
-  "ban-drop-function": 1
+  "ban-drop-function": 1,
+  "formatted-sql": 7
  },
  "retrieval/0005_term_frequencies.sql": {
   "prefer-bigint-over-int": 3,

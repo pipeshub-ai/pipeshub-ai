@@ -40,7 +40,7 @@ export function createInviteMailLimiter(
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
-    let over = false;
+    let refusal: string | undefined;
     let bucketEnds = 0;
     const counted: [key: string, by: number][] = [];
     const add = async (key: string, by: number): Promise<number> => {
@@ -62,8 +62,10 @@ export function createInviteMailLimiter(
       const keyOf = (name: string): string =>
         `rl:invite:${name}:${String(hour)}`;
       const sent = await add(keyOf(`by:${String(user?.userId)}`), count);
-      over = sent > inviteMailsPerHour();
-      if (!over) {
+      const limit = inviteMailsPerHour();
+      if (sent > limit) {
+        refusal = `Nobody was invited: one person can send ${String(limit)} invitations an hour, and this would go over it. Invite fewer people, or try again later.`;
+      } else {
         // Every address of a long list too: one could be hidden among many others.
         const addresses = new Set(
           to.map((address) => address.trim().toLowerCase()),
@@ -77,14 +79,20 @@ export function createInviteMailLimiter(
             return add(keyOf(`to:${digest}`), 1);
           }),
         );
-        over = counts.some((n) => n > INVITE_MAILS_PER_ADDRESS_PER_HOUR);
+        if (counts.some((n) => n > INVITE_MAILS_PER_ADDRESS_PER_HOUR)) {
+          // It does not name the address: that would tell the sender whom other people have been inviting.
+          refusal =
+            addresses.size > 1
+              ? `Nobody was invited: an address in this list has already had ${String(INVITE_MAILS_PER_ADDRESS_PER_HOUR)} invitations this hour, the most one address can get. Try again later, or invite people in smaller lists.`
+              : `The invitation was not sent: this address has already had ${String(INVITE_MAILS_PER_ADDRESS_PER_HOUR)} invitations this hour, the most one address can get. Try again later.`;
+        }
       }
     } catch (error) {
       logger.error('The limit on invitation mail could not be checked', {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    if (over) {
+    if (refusal !== undefined) {
       // Nothing was sent: what this request counted is given back.
       await Promise.all(
         counted.map(([key, by]) =>
@@ -100,11 +108,7 @@ export function createInviteMailLimiter(
         'Retry-After',
         String(Math.max(0, Math.ceil((bucketEnds - Date.now()) / 1000))),
       );
-      next(
-        new TooManyRequestsError(
-          'Too many invitations in the last hour. Try again later.',
-        ),
-      );
+      next(new TooManyRequestsError(refusal));
       return;
     }
     next();

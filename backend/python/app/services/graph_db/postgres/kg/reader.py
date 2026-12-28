@@ -131,6 +131,8 @@ SEEK_ON = ("/* pipeshub:kg.seek_on */ WITH s AS MATERIALIZED (SELECT current_set
            "current_setting('enable_bitmapscan') AS c, current_setting('enable_seqscan') AS d, current_setting('jit') AS e) "
            "SELECT s.a, s.b, s.c, s.d, s.e, set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true), "
            "set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true) FROM s")
+# The same with the incremental sort left on, for a page in the order of a key whose index holds only the first columns: the rows that tie on those are sorted among themselves.
+SEEK_ON_TIES = SEEK_ON.replace("kg.seek_on", "kg.seek_on_ties").replace("set_config('enable_incremental_sort', 'off', true)", "set_config('enable_incremental_sort', 'on', true)")
 SEEK_SET = ("/* pipeshub:kg.seek_set */ SELECT set_config('enable_sort', $1, true), set_config('enable_incremental_sort', $2, true), set_config('enable_bitmapscan', $3, true), "
             "set_config('enable_seqscan', $4, true), set_config('jit', $5, true)")
 # The same, and the statement keeps one plan per server connection (plan_cache_mode): with every arm a seek, the plan holds for any key, and a large statement on the
@@ -151,14 +153,14 @@ SEEKS_FIRST_BACK = ("/* pipeshub:kg.seek_first_back */ SET LOCAL enable_sort TO 
 
 
 @asynccontextmanager
-async def seeks(tx: Tx, *, generic_plan: bool = False) -> AsyncIterator[None]:
-    """The settings go back when the unit reads something else (``Tx.owed``): a unit that ends after its seeks sends nothing more."""
+async def seeks(tx: Tx, *, generic_plan: bool = False, ties: bool = False) -> AsyncIterator[None]:
+    """The settings go back when the unit reads something else (``Tx.owed``): a unit that ends after its seeks sends nothing more. ``ties``: SEEK_ON_TIES."""
     if generic_plan and getattr(tx, "settings", None) is SEEKS_FIRST:
         tx.settings = None
         yield
         tx.owed = (SEEKS_FIRST_BACK, ())
         return
-    if not generic_plan and getattr(tx, "seeks_held", False):      # the unit's savepoint (read.in_savepoint) already runs under these settings
+    if not generic_plan and not ties and getattr(tx, "seeks_held", False):      # the unit's savepoint (read.in_savepoint) already runs under these settings
         yield
         return
     if generic_plan:
@@ -166,7 +168,7 @@ async def seeks(tx: Tx, *, generic_plan: bool = False) -> AsyncIterator[None]:
         yield
         tx.owed = (SEEK_SET_GENERIC, was)
         return
-    was = tuple(await tx.fetchrow(SEEK_ON))[:5]
+    was = tuple(await tx.fetchrow(SEEK_ON_TIES if ties else SEEK_ON))[:5]
     yield
     tx.owed = (SEEK_SET, was)
 
