@@ -1153,6 +1153,9 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   compaction and sliding window (never journaled) run after it, so a turn they summarise or evict still counts as held
   and the packet withholds it. `recall_memories` reads the request after the shaper and gives it back; the packet's
   filter moves to the first request if measurement shows this.
+  (6) A resumed attempt has shaped no request yet, so a `recall_memories` call it dispatches before its first request
+  leaves out no echo (one repeated passage, nothing lost). A run that carries the person's `/compact` counts nothing as
+  held at pre-run, since the compaction runs between pre-run and the first request.
 
 - **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
   events of memory to hold references. No tool-result note exists in the kernel (it would be a new fold version), and

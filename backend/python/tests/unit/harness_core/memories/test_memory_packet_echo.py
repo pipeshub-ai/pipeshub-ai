@@ -26,7 +26,7 @@ from harness_core.memories.packet import (
     packet_note,
 )
 from harness_core.memories.passage_recall import PassageRecall
-from harness_core.memories.recall_tool import RecallMemoriesTool
+from harness_core.memories.recall_tool import REPEATED_NOTE, RecallMemoriesTool
 from harness_core.testing.durable_ports import PassThroughTurnShaper
 from harness_core.testing.run_spec import minimal_run_spec
 from tests.support.log_capture import logged_line
@@ -272,17 +272,19 @@ def _recall(gate: recall.Gate, index: recall.Index, held: list[Message]) -> Reca
 async def test_pe15_recall_leaves_out_what_the_current_request_holds_and_gives_back_a_turn_compacted_mid_run() -> None:
     held: list[Message] = []
     shaper = PacketContextShaper(PassThroughTurnShaper(), None, log=LOG, held=held)
-    gate, index = recall.Gate([VENUE, DATE]), recall.Index([VENUE, DATE])
+    # One tool across both requests, as a run holds it: its query cache and shown passages carry over.
+    tool = _recall(recall.Gate([VENUE, DATE]), recall.Index([VENUE, DATE]), held)
     state: Any = None  # the pass-through shaper reads no run state
     first = _call([UserMessage(content=VENUE.text), _said("noted"), UserMessage(content="offsite?")])
     await shaper.shape(first, 1, state)
-    text = str((await _recall(gate, index, held).execute(query="offsite")).data)
+    text = str((await tool.execute(query="offsite")).data)
     assert DATE.text in text and VENUE.text not in text
-    # The request after a compaction: the turn is a summary now, so its words are memory again.
+    # The request after a compaction: the turn is a summary now, so its words are memory again. The same query is not
+    # "searched already" (the first answer left out what the request held); DATE was given by the first call.
     summary = UserMessage(content=f"summary: {VENUE.text}", injected=True)
     await shaper.shape(_call([summary, UserMessage(content="offsite?")]), 2, state)
-    text = str((await _recall(gate, index, held).execute(query="offsite")).data)
-    assert VENUE.text in text and DATE.text in text
+    text = str((await tool.execute(query="offsite")).data)
+    assert VENUE.text in text and DATE.text not in text
 
 
 async def test_pe16_recall_with_no_request_seen_leaves_nothing_out() -> None:
@@ -295,3 +297,23 @@ def _call(messages: list[Message]) -> ModelCall:
 
     return ModelCall(messages, None, None, {}, len(messages) - 1)
 
+
+
+async def test_pe17_recall_a_query_nothing_was_held_from_is_still_answered_once() -> None:
+    tool = _recall(recall.Gate([VENUE]), recall.Index([VENUE]), [UserMessage(content="unrelated")])
+    assert VENUE.text in str((await tool.execute(query="offsite")).data)
+    assert str((await tool.execute(query="offsite")).data) == REPEATED_NOTE
+
+
+async def test_pe18_driver_with_a_pending_compact_nothing_is_counted_as_held() -> None:
+    world = World(extension_writers=WRITERS)
+    world.tools.add("lookup", _lookup, tags=[("category", "read")])  # type: ignore[arg-type]
+    world.admit("run-1", text=VENUE.text, max_turns=12)
+    _, port = scripted(looked_up(300, "q0"), looked_up(300, "q1"), answered(text="first answer"))
+    assert (await world.run(world.kernel(port, context=compiler()), "run-1")).status == "completed"
+    # The person's /compact runs after pre-run: run-1's turn is summarised before the first request sees it.
+    world.journal.admit("run-2", org_id=ORG, session_id=SESSION, spec=_spec(), input_text="and the date?",
+                        compact=CompactAsk())
+    slot = await _packet_run(world, "run-2", [VENUE, DATE], context=compiler(strategy=Summaries()))
+    assert world.events("context.compacted", run_id="run-2"), "run-1's turn was compacted"
+    assert _refs(slot) == (DATE.candidate.ref, VENUE.candidate.ref)

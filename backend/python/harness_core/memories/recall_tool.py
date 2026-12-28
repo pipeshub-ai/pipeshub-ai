@@ -236,7 +236,8 @@ class RecallMemoriesTool(Tool):
             return ToolOutput(success=True, data=REPEATED_NOTE)
         notes, found = await asyncio.gather(self._notes(words), self._passages_for(words, period))
         complete, data = self._answer(notes, found, dated=period is not None)
-        if complete:
+        # An answer that left out what the request held is not the query's for good: a compaction can free those words.
+        if complete and not (found is not None and found.echoed):
             self._answered.add(asked)
         return ToolOutput(success=True, data=data)
 

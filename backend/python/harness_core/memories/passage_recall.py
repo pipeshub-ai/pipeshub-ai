@@ -87,6 +87,8 @@ class RecalledPassages:
     # The index vouched for the whole search: only then may the same query be answered as searched already. False
     # for "off" (nothing was searched) and for results the index could not vouch for (lagging, a leg down).
     complete: bool = False
+    # Passages left out because the request held their words: the answer depends on the request, not only the query.
+    echoed: int = 0
 
 
 class PassageRecall:
@@ -167,7 +169,8 @@ class PassageRecall:
         # Words the request holds were given too: a search that found only those found nothing new.
         given_only = not fresh or (bool(echoed) and not allowed)
         return RecalledPassages(outcome, packet, found.outside, all_given=bool(found.candidates) and given_only,
-                                complete=outcome != "incomplete" and found.outcome != "incomplete" and found.complete)
+                                complete=outcome != "incomplete" and found.outcome != "incomplete" and found.complete,
+                                echoed=len(echoed))
 
     async def _reranked(self, query: str, passages: list[Passage]) -> list[Passage]:
         if self._ranker is None or len(passages) < 2:

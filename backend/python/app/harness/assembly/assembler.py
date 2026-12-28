@@ -2027,6 +2027,8 @@ class _RunPacket:
     # serve a passage whose words they hold.
     # shortcut: stays empty with the context compiler on (no host seam sees the compiled request), so recall leaves out
     # no echo there; give the compiler a request observer if recall echoes are seen with it on.
+    # shortcut: a resumed attempt has shaped no request yet, so a recall it dispatches before its first request leaves
+    # out no echo (one repeated passage, no loss); a kernel request observer fills it once that seam exists.
     held: list[Message] = dataclasses.field(default_factory=list["Message"])
     # What ``recall_memories`` searches: ``search``, or both speakers where Node's gate serves answers.
     tool_search: IndexPacketSearch | None = None

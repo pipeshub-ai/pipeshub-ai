@@ -2435,6 +2435,10 @@ class _ClaimedRun:
         # turn the step treated as held; recall and the next run give it back. Render per request if that is seen.
         # shortcut: in-request shaping after this can summarise or evict a turn counted as held; `recall_memories` gives
         # it back; move the packet's filter to the first request if measurement shows it.
+        if self.claim.compact is not None and USER_COMPACT_SLOT not in self.run.slots:
+            # The person's /compact runs after pre-run and before the first request: what this history holds is not
+            # what that request will, so nothing is counted as held.
+            return None
         try:
             messages, _ = await self._shaped_history(resolve=False)
         except Exception as exc:
