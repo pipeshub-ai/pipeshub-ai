@@ -134,7 +134,7 @@ async def test_a_code_record_moved_to_another_repo_is_found_in_the_new_repo_only
 
 async def test_a_write_of_other_records_or_without_the_scope_fields_does_no_code_file_work(pg_provider, monkeypatch) -> None:
     """The scope copy costs nothing where it cannot change anything: an upsert of other record types runs the writer's own statement alone,
-    a patch that sets neither field runs exactly the original statement (code records too), and a code record written with the scope it had
+    a patch that sets neither field runs exactly the original statement (code records too), after the lock when it has several records, and a code record written with the scope it had
     rewrites no code file."""
     from app.core.db import uow
     org, connector = new_org(), "conn-code"
@@ -156,7 +156,7 @@ async def test_a_write_of_other_records_or_without_the_scope_fields_does_no_code
         ran.clear()
         await pg_provider.batch_update_nodes([{"id": r, "updatedAtTimestamp": 1} for r in world["records"]], "records")
         await pg_provider.update_node(world["records"][0], "records", {"updatedAtTimestamp": 2})
-        assert ran == ["/* pipeshub:graph.batch_update_nodes ", "/* pipeshub:graph.update_node "], ran
+        assert ran == ["/* pipeshub:graph.batch_update_nodes_lock ", "/* pipeshub:graph.batch_update_nodes ", "/* pipeshub:graph.update_node "], ran
     before = await _code_file_versions(org)
     with ctx(org):
         doc = await pg_provider.get_document(world["records"][0], "records")
