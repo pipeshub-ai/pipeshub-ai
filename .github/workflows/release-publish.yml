@@ -147,6 +147,7 @@ jobs:
           SIGNING: ${{ vars.RELEASE_SIGNING }}
           ENVIRONMENT_JSON: ${{ runner.temp }}/release-signing.json
           PUBLISH_ENVIRONMENT_JSON: ${{ runner.temp }}/dockerhub-publish.json
+          PUBLISH_REFS_JSON: ${{ runner.temp }}/dockerhub-publish-refs.json
           # This job is in no environment, so it sees the token only if it is stored outside them.
           HUB_TOKEN_OUTSIDE: ${{ secrets.DOCKERHUB_TOKEN != '' }}
           TAG_RULESETS_JSON: ${{ runner.temp }}/tag-rulesets.json
@@ -155,6 +156,7 @@ jobs:
           # Unreadable or absent leaves a file the check refuses.
           gh api "repos/$GITHUB_REPOSITORY/environments/release-signing" > "$ENVIRONMENT_JSON" || true
           gh api "repos/$GITHUB_REPOSITORY/environments/dockerhub-publish" > "$PUBLISH_ENVIRONMENT_JSON" || true
+          gh api "repos/$GITHUB_REPOSITORY/environments/dockerhub-publish/deployment-branch-policies?per_page=100" > "$PUBLISH_REFS_JSON" || true
           # A public repository's rulesets are readable with this token, all but who may bypass them.
           : > "$TAG_RULESETS_JSON"
           ids="$(gh api "repos/$GITHUB_REPOSITORY/rulesets?includes_parents=true&per_page=100" \

@@ -30,7 +30,15 @@ import release_artifacts as release  # noqa: E402
 COMPOSE_DIR = ROOT / "deployment" / "docker-compose"
 D1, D2, D3 = ("sha256:" + c * 64 for c in "123")
 REVIEWED = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "Team"}]}]}
-GUARDED = {**REVIEWED, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+
+
+def refs(*named: tuple[str, str], total: int | None = None) -> dict[str, Any]:
+    """The refs an environment accepts, as GitHub lists them."""
+    return {"total_count": len(named) if total is None else total,
+            "branch_policies": [{"type": kind, "name": name} for kind, name in named]}
+
+
+RELEASE_REFS = refs(("tag", "v*"), ("branch", "main"), ("branch", "release/*"))
 RULED = [{"target": "tag", "enforcement": "active",
           "conditions": {"ref_name": {"include": ["refs/tags/v*", "refs/tags/v*/**/*"], "exclude": []}},
           "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}]}]
@@ -186,13 +194,14 @@ class Preflight(Sandbox):
 
     def signing_step(self, tree: Path, rulesets: list[dict[str, Any]] | None = RULED, environment: bool = True,
                      ref_type: str = "tag", signing: str = "keyless",
-                     repository: str = "o/r", publishing: Any = GUARDED,
+                     repository: str = "o/r", publishing: Any = REVIEWED, accepts: Any = RELEASE_REFS,
                      token_outside: str = "false") -> subprocess.CompletedProcess[str]:
         found = json.dumps(REVIEWED if environment else {"message": "Not Found"})
         listed = "\n".join(str(n) for n in range(len(rulesets or [])))
         for n, ruleset in enumerate(rulesets or []):
             (self.dir / f"ruleset-{n}.json").write_text(json.dumps(ruleset))
         self.stub("gh", f"""case "$2" in
+  */environments/dockerhub-publish/deployment-branch-policies*) echo '{json.dumps(accepts)}' ;;
   */environments/dockerhub-publish) echo '{json.dumps(publishing)}' ;;
   */environments/*) echo '{found}'; exit {0 if environment else 1} ;;
   *'/rulesets?'*) {f"printf '%s\\n' {listed.replace(chr(10), ' ')}" if rulesets else ('true' if rulesets == [] else 'exit 1')} ;;
@@ -202,11 +211,16 @@ esac""")
                          VERSION="1.4.0", PROMOTE="true", REF_TYPE=ref_type, REF_NAME="v1.4.0", SIGNING=signing,
                          GITHUB_REPOSITORY=repository, ENVIRONMENT_JSON=str(self.dir / "environment.json"),
                          TAG_RULESETS_JSON=str(self.dir / "rulesets.json"),
-                         PUBLISH_ENVIRONMENT_JSON=str(self.dir / "publishing.json"), HUB_TOKEN_OUTSIDE=token_outside)
+                         PUBLISH_ENVIRONMENT_JSON=str(self.dir / "publishing.json"),
+                         PUBLISH_REFS_JSON=str(self.dir / "publishing-refs.json"), HUB_TOKEN_OUTSIDE=token_outside)
 
     def test_no_run_gets_the_push_token_without_a_reviewer(self) -> None:
         tree = self.tagged_tree("1.4.0", "1.4.0")
-        refused = [({"publishing": p}, "dockerhub-publish") for p in ({"message": "Not Found"}, REVIEWED, {**GUARDED, "protection_rules": []})]
+        tags = ("tag", "v*")
+        refused = [({"publishing": p}, "dockerhub-publish") for p in ({"message": "Not Found"}, {"protection_rules": []})]
+        refused += [({"accepts": a}, "dockerhub-publish") for a in (
+            {"message": "Not Found"}, refs(), refs(("branch", "main")), refs(tags, ("branch", "*")), refs(tags, ("tag", "*")),
+            refs(tags, ("branch", "v*")), refs(tags, total=2))]
         for kw, words in (*refused, ({"token_outside": "true"}, "DOCKERHUB_TOKEN"), ({"token_outside": ""}, "DOCKERHUB_TOKEN")):
             for ref_type in ("tag", "branch"):
                 with self.subTest(kw=kw, ref_type=ref_type):

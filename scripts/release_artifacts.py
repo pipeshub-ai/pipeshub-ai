@@ -83,14 +83,24 @@ def chart_version_problems(version: str, repo: Path = REPO) -> list[str]:
             "(deployment/docker-compose/RELEASE.md)."]
 
 
-def publishing_problems(environment: object, token_outside: bool) -> list[str]:
+def limited_to_releases(refs: object) -> bool:
+    """Whether the refs an environment accepts are v* tags, with at most main and release/ branches beside them."""
+    policies = refs.get("branch_policies") if isinstance(refs, dict) else None
+    if not isinstance(policies, list) or refs.get("total_count") != len(policies):
+        return False
+    named = {(p.get("type"), str(p.get("name"))) for p in policies if isinstance(p, dict)}
+    return ("tag", "v*") in named and all(
+        name.startswith("v") if kind == "tag" else kind == "branch" and (name == "main" or name.startswith("release/"))
+        for kind, name in named)
+
+
+def publishing_problems(environment: object, refs: object, token_outside: bool) -> list[str]:
     """Why this run may not have the Docker Hub push token; empty when each job that uses it waits for a reviewer."""
     problems = []
-    limited = isinstance(environment, dict) and environment.get("deployment_branch_policy")
-    if not (limited and has_required_reviewer(environment)):
+    if not (has_required_reviewer(environment) and limited_to_releases(refs)):
         problems.append("The environment 'dockerhub-publish' does not exist, cannot be read, has no required reviewer, "
-                        "or is open to every branch and tag. Create it with a maintainer as required reviewer, limited "
-                        "to main, the release branches and v* tags (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+                        "or accepts other refs than releases use. Create it with a maintainer as required reviewer, "
+                        "limited to the tags v* and the branches main and release/* (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
     if token_outside:
         problems.append("DOCKERHUB_TOKEN is set as a repository or organization secret. Keep it only in "
                         "the environments 'dockerhub-publish' and 'release-signing' and delete that copy "
@@ -151,7 +161,8 @@ def _preflight_command() -> int:
                          env.get("SIGNING", ""), environment, _json_values(env.get("TAG_RULESETS_JSON", "")),
                          env.get("GITHUB_REPOSITORY", ""))
     publishing = (_json_values(env.get("PUBLISH_ENVIRONMENT_JSON", "")) or [None])[0]
-    problems += publishing_problems(publishing, env.get("HUB_TOKEN_OUTSIDE") != "false")
+    refs = (_json_values(env.get("PUBLISH_REFS_JSON", "")) or [None])[0]
+    problems += publishing_problems(publishing, refs, env.get("HUB_TOKEN_OUTSIDE") != "false")
     if env.get("REF_TYPE") == "tag":
         problems += chart_version_problems(env["VERSION"])
     for problem in problems:

@@ -64,7 +64,8 @@ its check passes on the release commit.
   2. Create the `release-signing` environment with a maintainer as required reviewer, then set the repository variable
      `RELEASE_SIGNING=keyless` (the preflight refuses `key` here).
      Create the `dockerhub-publish` environment too, with a maintainer as required reviewer and its deployments limited
-     to `main`, the release branches and `v*` tags. Put `DOCKERHUB_TOKEN` in both environments and delete the
+     to the tags `v*` and the branches `main` and `release/*`. Put `DOCKERHUB_TOKEN` in both environments. Once no
+     release run is unfinished (a re-run uses the workflow of its own tag, which may still need it), delete the
      repository's copy; `DOCKERHUB_USERNAME` stays a repository secret. Every run of `release-publish.yml`, a rehearsal
      included, stops before it builds until this is done.
   3. Push the release tag. Approve the builds, then the `sign` jobs, then `promote`. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
