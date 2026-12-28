@@ -3056,6 +3056,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         external_record_id = self._delta_external_id(item, drive_id)
 
         if getattr(item, 'deleted', None) is not None:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_record_id, raise_on_error=True
+            )
+            if stored is not None and stored.external_record_group_id not in (None, drive_id):
+                # An item keeps its id when it moves to another library, and the library it left names it as deleted.
+                return None
             return RecordUpdate(record=None, external_record_id=external_record_id, is_new=False, is_updated=False,
                                 is_deleted=True, metadata_changed=False, content_changed=False,
                                 permissions_changed=False)
@@ -3084,7 +3090,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # folder was recognised in delta hang under a placeholder of the root's bare id.
             if existing_record.external_revision_id != getattr(item, 'e_tag', None) or (
                 existing_record.parent_external_record_id != self._parent_external_id(item, drive_id)
-            ):
+            ) or existing_record.external_record_group_id not in (None, drive_id):
                 metadata_changed = True
                 is_updated = True
             if getattr(item, 'file', None) and getattr(item.file, 'hashes', None):
