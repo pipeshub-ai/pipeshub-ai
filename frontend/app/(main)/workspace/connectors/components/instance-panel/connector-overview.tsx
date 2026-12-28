@@ -487,7 +487,7 @@ export function ConnectorOverview({
             />
           </Grid>
         ) : null}
-        {indexingShown?.waitingInLine && !onHold ? (
+        {indexingShown?.waitingInLine && !indexingShown.onHold ? (
           <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.indexing.inLineHelp`)}</Text>
         ) : null}
 

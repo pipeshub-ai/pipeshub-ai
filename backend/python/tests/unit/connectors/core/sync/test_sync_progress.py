@@ -353,6 +353,21 @@ async def test_the_view_says_at_once_when_indexing_is_on_hold(monkeypatch: pytes
     assert (await build_progress_view(gp, "o1", "c-hold"))["indexing"]["onHold"] is False, "not read from the cached counts"
 
 
+async def test_a_hold_that_cannot_be_asked_about_does_not_fail_the_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    gp = _graph_provider({"id": "c-hold-error", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 3})
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
+    monkeypatch.setattr(
+        "app.connectors.core.sync.progress_view.work_held", AsyncMock(side_effect=RuntimeError("plug-in broke"))
+    )
+
+    indexing = (await build_progress_view(gp, "o1", "c-hold-error"))["indexing"]
+
+    assert indexing["onHold"] is False
+    assert indexing["waiting"] == 3
+
+
 def test_queued_work_with_nothing_moving_is_waiting_in_line() -> None:
     assert _indexing_summary({"QUEUED": 10}, 0)["waitingInLine"] is True
     assert _indexing_summary({"QUEUED": 10, "IN_PROGRESS": 1}, 0)["waitingInLine"] is False

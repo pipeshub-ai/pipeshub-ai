@@ -5167,7 +5167,7 @@
           "leftWithEta": "Wird durchsuchbar gemacht · verbleibend: {{n, number}} · {{eta}}",
           "inLine": "Warten auf Indizierung: {{n, number}}. Derzeit wird keines davon indiziert.",
           "inLineHelp": "Die Indizierung wird mit anderen Konnektoren geteilt. Diese Elemente warten möglicherweise, bis andere Aufgaben erledigt sind.",
-          "onHold": "{{n, number}} warten. Die Indexierung ist gerade pausiert und läuft später von selbst weiter."
+          "onHold": "{{n, number}} warten. Die Indizierung ist gerade pausiert und läuft später von selbst weiter."
         },
         "eta": {
           "underMinute": "weniger als eine Minute",
@@ -5222,7 +5222,7 @@
           "byType": "Nach Typ",
           "showDetails": "Details anzeigen",
           "hideDetails": "Details ausblenden",
-          "onHold": "Warten: Indexierung pausiert"
+          "onHold": "Warten: Indizierung pausiert"
         },
         "actions": {
           "syncNow": "Jetzt synchronisieren",

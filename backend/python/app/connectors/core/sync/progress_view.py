@@ -17,6 +17,7 @@ so both levels carry it.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +29,8 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+logger = logging.getLogger(__name__)
 
 # No record written, checkpoint saved or phase entered for this long, and not
 # waiting on a rate limit: the run is shown as making no progress.
@@ -132,6 +135,15 @@ def _indexing_summary(
     }
 
 
+async def _on_hold(org_id: str, connector_id: str) -> bool:
+    """A plug-in that cannot say leaves the rest of the progress answer standing."""
+    try:
+        return await work_held(org_id, connector_id, models=True)
+    except Exception:
+        logger.warning("Could not ask whether indexing is on hold for connector %s", connector_id, exc_info=True)
+        return False
+
+
 async def build_progress_view(
     graph_provider: IGraphDBProvider,
     org_id: str,
@@ -167,7 +179,7 @@ async def build_progress_view(
         "awaitingFirstSync": bool(doc.get(ConnectorStateKeys.AWAITING_FIRST_SYNC)),
         "readyAt": doc.get(ConnectorStateKeys.READY_AT),
         # Not cached with the counts: whoever lifts a hold looks here at once.
-        "indexing": {**indexing, "onHold": await work_held(org_id, connector_id, models=True)},
+        "indexing": {**indexing, "onHold": await _on_hold(org_id, connector_id)},
         # Only asked when there is no history: on an upgraded install, content synced
         # before history was kept must not read as "not synced yet".
         "hasSearchableContent": True if runs else await _cached(
