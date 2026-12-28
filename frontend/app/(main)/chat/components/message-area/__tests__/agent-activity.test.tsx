@@ -66,6 +66,30 @@ describe('getVisibleRootParts — the sign-in part', () => {
   });
 });
 
+describe('ToolCallCard — the documents a step reads', () => {
+  const read = (over: Partial<MessagePart>): MessagePart =>
+    ({ type: 'tool_call', toolCallId: 'f1', toolName: 'fetch_full_record', displayName: 'Read the full record', ...over }) as MessagePart;
+  const row = () => screen.queryByTestId('step-outcome')?.textContent;
+
+  it('names them on the closed row while it reads, and once it has', () => {
+    const argsSummary = 'Fetching 2 documents\n- Report.pdf\n- Plan';
+    const { unmount } = renderCard(read({ status: 'running', argsSummary }));
+    expect(row()).toBe('Fetching 2 documents: Report.pdf, Plan');
+    unmount();
+    renderCard(read({ status: 'completed', argsSummary, resultSummary: 'Retrieved 2 documents\n- Report.pdf\n- Plan' }));
+    expect(row()).toBe('Retrieved 2 documents: Report.pdf, Plan');
+  });
+
+  it('keeps every other step to its first line, and quiet while it runs', () => {
+    const search = { toolName: 'knowledgegraph__search', argsSummary: 'Searching', resultSummary: 'Retrieved 5 blocks from 2 records\n- A\n- B' };
+    const { unmount } = renderCard(read({ ...search, status: 'completed' }));
+    expect(row()).toBe('Retrieved 5 blocks from 2 records');
+    unmount();
+    renderCard(read({ ...search, status: 'running' }));
+    expect(row()).toBeUndefined();
+  });
+});
+
 describe('AgentActivityTimeline — narration text', () => {
   it('renders a root-level narration text part', () => {
     renderTimeline([{ type: 'text', content: 'Let me check the test file first.' }]);
