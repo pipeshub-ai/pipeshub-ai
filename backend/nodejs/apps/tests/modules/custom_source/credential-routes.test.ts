@@ -85,7 +85,10 @@ class World {
       res.writeHead(status, body ? { 'content-type': 'application/json' } : {});
       res.end(body ? JSON.stringify(body) : undefined);
     };
-    if (refusal) {
+    if (refusal && refusal[1] === '') {
+      // An answer with no code, as a proxy in between gives one.
+      res.writeHead(refusal[0], { 'retry-after': '7' }).end('busy');
+    } else if (refusal) {
       answer(refusal[0], { detail: { reasonCode: refusal[1], message: 'no' } });
     } else if (req.method === 'GET') {
       answer(200, { clientIds: this.bound });
@@ -338,6 +341,17 @@ describe('custom source push credentials', function () {
     expect((await send('DELETE', `/${first}`)).status).to.equal(503);
     expect([...world.clients.keys()]).to.deep.equal([first]);
   });
+
+  for (const status of [503, 504]) {
+    it(`keeps a ${status} without a code, and its Retry-After`, async () => {
+      world.refuse.GET = [status, ''];
+
+      const answer = await send('GET');
+
+      expect(answer.status).to.equal(status);
+      expect(answer.headers.get('retry-after')).to.equal('7');
+    });
+  }
 
   it('makes nothing when the connectors service says there is no such source', async () => {
     world.refuse.GET = [404, 'not_found'];
