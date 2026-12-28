@@ -434,22 +434,25 @@ class TestRunProjects:
             _record("node-live", "proj-live", RecordType.PROJECT),
             _record("node-trashed", "proj-trashed", RecordType.PROJECT),
             _record("node-purged", "proj-purged", RecordType.PROJECT),
+            _record("node-moved", "proj-moved", RecordType.PROJECT),
             _record("node-elsewhere", "proj-elsewhere", RecordType.PROJECT, team="team-9"),
         ]
 
         def respond(operation, variables) -> GraphQLResponse:
             assert operation == "projectIds"
             return _page("projects", [
-                {"id": "proj-live", "trashed": False},
-                {"id": "proj-trashed", "trashed": True},
+                {"id": "proj-live", "trashed": False, "teams": {"nodes": [{"id": "team-9"}, {"id": "team-1"}]}},
+                {"id": "proj-trashed", "trashed": True, "teams": {"nodes": [{"id": "team-1"}]}},
+                # In a sub-team of the synced one now, which Linear's filter returns too
+                {"id": "proj-moved", "trashed": False, "teams": {"nodes": [{"id": "team-1-sub"}]}},
             ])
 
         env = _make(respond, stored={RecordType.PROJECT: stored})
 
         removed, listed, kept = await env.reconciler.run_projects({"team-1"})
 
-        assert removed == 2
-        assert _removed(env) == ["proj-trashed", "proj-purged"]
+        assert removed == 3
+        assert _removed(env) == ["proj-trashed", "proj-purged", "proj-moved"]
         # What Linear still has, and the stored records that stay, go back to the caller
         # so it can spot projects whose links or milestones changed.
         assert list(listed) == ["proj-live"]
@@ -476,9 +479,9 @@ class TestRunProjects:
             return _ok({"project": {field: {"nodes": [{"id": f"{field}-2"}],
                                             "pageInfo": {"hasNextPage": False, "endCursor": None}}}})
 
-        env = _make(respond, stored={RecordType.PROJECT: [_record("node-1", "proj-1", RecordType.PROJECT)]})
+        env = _make(respond, stored={RecordType.PROJECT: [_record("node-1", "proj-1", RecordType.PROJECT, team="teams-2")]})
 
-        _, listed, _ = await env.reconciler.run_projects({"team-1"})
+        _, listed, _ = await env.reconciler.run_projects({"teams-2"})
 
         for field in more:
             assert [n["id"] for n in listed["proj-1"][field]["nodes"]] == [f"{field}-1", f"{field}-2"]
@@ -564,7 +567,7 @@ class TestRunBookkeeping:
 
         assert counts == {"issues": 1, "attachments": 0, "documents": 0}
         # Two listing pages, one confirmation, one page each of attachments and documents.
-        assert env.sync_point.store[SYNC_POINT_KEY] == {"last_run": NOW, "calls": 5}
+        assert env.sync_point.store[SYNC_POINT_KEY] == {"last_run": NOW, "calls": 5, "looked": NOW}
 
     @pytest.mark.asyncio
     async def test_call_count_starts_again_on_every_pass(self) -> None:
@@ -989,3 +992,100 @@ class TestNotHeld:
         listed.clear()
         await env.reconciler.run({"team-1"})
         assert env.reconciler.unheld_issues == []
+
+
+# ---------------------------------------------------------------------------
+# Issues stored where Linear no longer has them
+# ---------------------------------------------------------------------------
+
+
+class TestWhereAnIssueIsNow:
+    @staticmethod
+    def _env(*issues: tuple[dict, SimpleNamespace], others: tuple = ()) -> SimpleNamespace:
+        listed = [node for node, _ in issues]
+        return _make(lambda op, v: _page("issues", listed) if op == "issueIds" else _nothing_to_list(op, v),
+                     stored={RecordType.TICKET: [*(record for _, record in issues), *others]})
+
+    @pytest.mark.asyncio
+    async def test_the_team_decides_not_that_the_listing_names_it(self) -> None:
+        """Linear's team filter also returns the issues of sub-teams."""
+        env = self._env(
+            ({"id": "here", "team": {"id": "team-1"}}, _record("n1", "here")),
+            ({"id": "in a sub-team outside", "team": {"id": "sub-9"}}, _record("n2", "in a sub-team outside")),
+            ({"id": "in another synced team", "team": {"id": "team-2"}}, _record("n3", "in another synced team")),
+            ({"id": "no answer", "team": None}, _record("n4", "no answer")))
+
+        counts = await env.reconciler.run({"team-1", "team-2"})
+
+        assert counts["issues"] == 1 and _removed(env) == ["in a sub-team outside"]
+        assert env.reconciler.misplaced == ["in another synced team"]
+        assert env.linear.asked("issueIds") == [
+            {"filter": {"team": {"id": {"in": ["team-1", "team-2"]}}}, "includeArchived": True, "first": 250}]
+
+    @pytest.mark.asyncio
+    async def test_one_under_a_parent_in_the_trash_is_read_again(self) -> None:
+        env = self._env(
+            ({"id": "child", "team": {"id": "team-1"}}, _record("n1", "child", parent="gone")),
+            ({"id": "other", "team": {"id": "team-1"}}, _record("n2", "other", parent="deleted by a person")),
+            others=(_record("n3", "gone", deleted_by=DeleteSource.CONNECTOR),
+                    _record("n4", "deleted by a person", deleted_by=DeleteSource.USER)))
+
+        await env.reconciler.run({"team-1"})
+
+        assert env.reconciler.misplaced == ["child"]
+
+    @pytest.mark.asyncio
+    async def test_one_past_the_end_is_named_wherever_it_is_now(self) -> None:
+        env = self._env(
+            ({"id": "in time", "team": {"id": "team-1"}, "updatedAt": 1}, _record("n1", "in time")),
+            ({"id": "late", "team": {"id": "team-1"}, "updatedAt": 9}, _record("n2", "late")),
+            ({"id": "late and moved", "team": {"id": "team-2"}, "updatedAt": 9}, _record("n3", "late and moved")))
+
+        await env.reconciler.run({"team-1", "team-2"}, lambda node: node["updatedAt"] > 5)
+
+        assert list(env.reconciler.past_the_end) == ["late", "late and moved"]
+        assert env.reconciler.misplaced == [] and _removed(env) == []
+
+
+class TestMovedOutBetweenTwoPasses:
+    @staticmethod
+    def _env(changed: list[dict], stored: list, *, looked: int | None = None) -> SimpleNamespace:
+        env = _make(lambda op, v: _page("issues", changed), sync_state={
+            "last_run": NOW - 7_200_000, "calls": 900, **({"looked": looked} if looked else {})})
+        env.processor.get_records_by_external_ids = AsyncMock(
+            side_effect=lambda _, ids: {r.external_record_id: r for r in stored if r.external_record_id in ids})
+        return env
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("looked", "since"), [(None, "2023-11-14T20:12:20.000Z"), (NOW - 60_000, "2023-11-14T22:11:20.000Z")])
+    async def test_it_goes_and_only_what_changed_is_listed(self, looked: int | None, since: str) -> None:
+        stored = [_record("n1", "moved out"), _record("n2", "stub", is_placeholder=True),
+                  _record("n3", "gone before", deleted_by=DeleteSource.CONNECTOR), _record("n4", "edited here")]
+        env = self._env([{"id": "moved out", "team": {"id": "team-9"}}, {"id": "stub", "team": {"id": "team-9"}},
+                         {"id": "gone before", "team": {"id": "team-9"}}, {"id": "never here", "team": {"id": "team-9"}},
+                         {"id": "edited here", "team": {"id": "team-1"}}, {"id": "no answer", "team": None}], stored, looked=looked)
+
+        assert await env.reconciler.remove_moved_out({"team-1"}) == 1
+
+        assert _removed(env) == ["moved out"]
+        assert env.linear.asked("issueIds") == [{"filter": {"updatedAt": {"gt": since}}, "includeArchived": True, "first": 250}]
+        assert env.sync_point.store[SYNC_POINT_KEY] == {"last_run": NOW - 7_200_000, "calls": 900, "looked": NOW}
+
+    @pytest.mark.asyncio
+    async def test_it_looks_back_to_the_start_of_the_last_pass(self) -> None:
+        """What moved while the pass ran, after its page was listed, is found by nothing else for a day."""
+        env = _make(_nothing_to_list, stored={RecordType.TICKET: [_record("n1", "here")]})
+        env.clock.side_effect = [NOW, *[NOW + 3_600_000] * 9]
+        await env.reconciler.run({"team-1"})
+        state = env.sync_point.store[SYNC_POINT_KEY]
+        assert (state["looked"], state["last_run"]) == (NOW, NOW + 3_600_000)
+
+        await env.reconciler.remove_moved_out({"team-1"})
+        assert env.linear.asked("issueIds")[-1]["filter"] == {"updatedAt": {"gt": "2023-11-14T22:12:20.000Z"}}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_look_is_made_again_from_the_same_point(self) -> None:
+        env = _make(lambda op, v: _failed(), sync_state={"last_run": NOW - 7_200_000, "calls": 900})
+        with pytest.raises(LinearTransientError):
+            await env.reconciler.remove_moved_out({"team-1"})
+        assert "looked" not in env.sync_point.store[SYNC_POINT_KEY]

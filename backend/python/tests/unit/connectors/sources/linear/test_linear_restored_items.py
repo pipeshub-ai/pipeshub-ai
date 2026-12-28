@@ -456,7 +456,8 @@ async def test_in_a_large_workspace_it_is_back_within_a_day(world: LinearWorld, 
     world.ws.restore(issue)
 
     await world.sync()
-    assert world.trash.where(issue.id) == TRASH and world.calls("issueIds") <= 1, "only the look for changed issues"
+    assert world.trash.where(issue.id) == TRASH
+    assert world.calls("issueIds") == 2, "whether the team changed, and what changed anywhere"
 
     world.ws.tick(DAY)
     await world.sync()

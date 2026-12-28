@@ -985,17 +985,19 @@ class TestReconcile:
         await connector._reconcile({"team-1"}, forced=forced)
 
         connector._reconciler.due.assert_awaited_once_with(forced=forced)
-        connector._reconciler.run.assert_awaited_once_with({"team-1"})
+        connector._reconciler.run.assert_awaited_once_with({"team-1"}, connector._past_the_end)
 
     @pytest.mark.asyncio
-    async def test_skipped_when_not_due(self) -> None:
+    async def test_between_two_passes_only_what_moved_out_is_looked_for(self) -> None:
         connector = _make_connector()
         connector._reconciler.due = AsyncMock(return_value=False)
         connector._reconciler.run = AsyncMock()
+        connector._reconciler.remove_moved_out = AsyncMock()
 
         await connector._reconcile({"team-1"}, forced=False)
 
         connector._reconciler.run.assert_not_awaited()
+        connector._reconciler.remove_moved_out.assert_awaited_once_with({"team-1"})
 
 
 # ---------------------------------------------------------------------------

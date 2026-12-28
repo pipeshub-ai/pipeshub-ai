@@ -96,6 +96,9 @@ class LinearGraphQLOperations:
                     id
                     identifier
                     trashed
+                    createdAt
+                    updatedAt
+                    team { id }
                 }
                 relations(first: 50) {
                     nodes {
@@ -206,6 +209,9 @@ class LinearGraphQLOperations:
                     id
                     identifier
                     trashed
+                    createdAt
+                    updatedAt
+                    team { id }
                 }
                 relations(first: 20) {
                     nodes {
@@ -1255,7 +1261,7 @@ class LinearGraphQLOperations:
                     cycles(first: $first, after: $after, filter: $filter) {
                         nodes {
                             id number name startsAt endsAt completedAt createdAt updatedAt
-                            isActive isFuture isPast
+                            isActive isFuture isPast team { id }
                         }
                         pageInfo {
                             hasNextPage

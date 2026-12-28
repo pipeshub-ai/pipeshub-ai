@@ -15,10 +15,12 @@ fake models comes from Linear's documentation:
 * trashing an issue, project or document and restoring it leave its ``updatedAt`` alone, and so does
   deleting a comment or a project update, which no listing names again (all seen on a live
   workspace);
-* a team filter on issues also matches the issues of the team's sub-teams, and moving
-  an issue to another team moves its sub-issues with it (both seen on a live workspace);
-* a team's cycles are listed by a team filter, archived ones left out, and an issue
-  names its cycle (id, name, number; a cycle may have no name);
+* a team filter on issues and projects also matches those of the team's sub-teams, and
+  moving an issue to another team moves its sub-issues with it and the ``updatedAt`` of
+  each (all seen on a live workspace);
+* a team's cycles are listed by a team filter (taken to match sub-teams as well),
+  archived ones left out, and an issue names its cycle (id, name, number; a cycle may
+  have no name);
 * a revoked or unknown API key gets Linear's AUTHENTICATION_ERROR.
 
 To keep the fake from covering for the connector, an answer keeps only fields the query
@@ -479,7 +481,7 @@ class LinearWorkspace:
                 and (include_archived or not p.archived_at)]
 
     def _project_facts(self, project: Project) -> dict[str, Any]:
-        teams = [{"id": t.id, "key": t.key} for t in project.teams]
+        teams = [t for team in project.teams for t in self._team_and_above(team)]
         return {"id": project.id, "updatedAt": project.updated_at, "createdAt": project.created_at,
                 "accessibleTeams": teams, "teams": teams}
 
@@ -497,7 +499,7 @@ class LinearWorkspace:
 
     def _root_cycles(self, args: dict[str, Any]) -> dict[str, Any]:
         cycles = [c for c in self.cycles if self.can_see_team(self.sync_user, c.team) and not c.archived_at
-                  and _matches({"id": c.id, "team": {"id": c.team.id, "key": c.team.key}}, args.get("filter"))]
+                  and _matches({"id": c.id, "team": self._team_and_above(c.team)}, args.get("filter"))]
         cycles.sort(key=lambda c: c.created_at, reverse=True)
         return _page([self._cycle(c) for c in cycles], args)
 
@@ -531,12 +533,17 @@ class LinearWorkspace:
         return {"id": issue.id, "identifier": issue.identifier, "team": {"id": issue.team.id, "key": issue.team.key},
                 "archivedAt": _iso(issue.archived_at) if issue.archived_at else None}
 
-    def _issue_facts(self, issue: Issue) -> dict[str, Any]:
-        teams, team = [], issue.team
-        while team is not None:  # a team filter also matches the team's sub-teams' issues
+    @staticmethod
+    def _team_and_above(team: Team | None) -> tuple[dict[str, Any], ...]:
+        """The teams whose filter matches what is in *team*: a filter also matches what is in the sub-teams."""
+        teams = []
+        while team is not None:
             teams.append({"id": team.id, "key": team.key})
             team = team.parent
-        return {"id": issue.id, "team": tuple(teams),
+        return tuple(teams)
+
+    def _issue_facts(self, issue: Issue) -> dict[str, Any]:
+        return {"id": issue.id, "team": self._team_and_above(issue.team),
                 "updatedAt": issue.updated_at, "createdAt": issue.created_at,
                 "archivedAt": issue.archived_at, "trashed": issue.trashed,
                 "parent": {"id": issue.parent.id if issue.parent else None}}
@@ -589,7 +596,7 @@ class LinearWorkspace:
                 "completedAt": _iso(cycle.completed_at) if cycle.completed_at else None,
                 "createdAt": _iso(cycle.created_at), "updatedAt": _iso(cycle.updated_at),
                 "isActive": not past and cycle.starts_at <= self.now, "isFuture": cycle.starts_at > self.now,
-                "isPast": past}
+                "isPast": past, "team": {"id": cycle.team.id}}
 
     def _comment(self, on: Issue | Project, comment: Comment) -> dict[str, Any]:
         page = f"issue/{on.identifier}" if isinstance(on, Issue) else f"project/{on.id[:12]}"
@@ -619,7 +626,9 @@ class LinearWorkspace:
             "labelIds": [x.id for x in issue.labels],
             "labels": {"nodes": [self._label(x) for x in issue.labels]},
             "parent": {"id": issue.parent.id, "identifier": issue.parent.identifier,
-                       "trashed": issue.parent.trashed or None} if issue.parent else None,
+                       "trashed": issue.parent.trashed or None, "createdAt": _iso(issue.parent.created_at),
+                       "updatedAt": _iso(issue.parent.updated_at), "team": {"id": issue.parent.team.id}}
+            if issue.parent else None,
             "children": {"nodes": [{"id": c.id, "identifier": c.identifier} for c in children]},
             "relations": {"nodes": []},
             "comments": {"nodes": [self._comment(issue, c) for c in issue.comments]},

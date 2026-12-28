@@ -20,11 +20,15 @@ The other way round, an item restored from Linear's trash keeps every date it ha
 "changed since" listing names it either. The same listings show it: Linear has it, and
 PipesHub holds no record of it but one this connector put in the trash.
 
+They also show where each issue is now. No "changed since" listing of a synced team names one
+that moved to a sub-team outside the sync, and one stored in the wrong place keeps its readers.
+
 It also finds the issues and projects a comment or project update was deleted from (``changed_discussions``).
 """
 
 import math
 from collections.abc import Callable, Iterable
+from datetime import datetime, timezone
 from logging import Logger
 from typing import Any
 
@@ -35,6 +39,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.sync_point.sync_point import SyncPoint
 from app.connectors.sources.linear import discussion
 from app.connectors.sources.linear.api_gateway import LinearGateway, LinearNotFound
+from app.connectors.sources.linear.listing_checkpoint import OVERLAP_MS
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.models.entities import Record, RecordType
 from app.services.graph_db.common.record_visibility import in_connector_trash
@@ -78,6 +83,9 @@ class SourceReconciler:
         self.unheld_issues: list[dict[str, Any]] = []
         self.unheld_projects: list[dict[str, Any]] = []
         self.incomplete: dict[str, Record] = {}
+        # Stored issues to read again, as they stand elsewhere in Linear, and those past the end of the date filter
+        self.misplaced: list[str] = []
+        self.past_the_end: dict[str, Record] = {}
         self._read_for_children: dict[str, int] = {}
 
     # ------------------------------------------------------------------ teams
@@ -187,6 +195,10 @@ class SourceReconciler:
             for field, operation in (("teams", "projectTeams"), ("externalLinks", "projectExternalLinks"),
                                      ("projectMilestones", "projectMilestones")):
                 await self._gateway.complete(node, field, operation, ["project", field], page_size=PROJECT_PAGE)
+        # Linear's team filter also returns the projects of sub-teams, which may be outside the sync.
+        teams = {project_id: {t.get("id") for t in node["teams"]["nodes"]} for project_id, node in listed.items()}
+        listed = {project_id: node for project_id, node in listed.items()
+                  if not teams[project_id] or teams[project_id] & set(scope)}
         held = self._held(records)
         self.unheld_projects = [node for project_id, node in listed.items() if project_id not in held]
         removed = 0
@@ -199,17 +211,40 @@ class SourceReconciler:
                 removed += 1
         return removed, listed, kept
 
-    async def run(self, team_ids: Iterable[str]) -> dict[str, int]:
-        """One pass over issues, attachments and documents of the synced teams.
-        Returns counts of removals; see ``unheld_issues`` and ``incomplete`` for the rest."""
+    async def remove_moved_out(self, team_ids: Iterable[str]) -> int:
+        """Between two passes of a large workspace. An issue that moved to a team outside the sync is named by no
+        listing of the synced teams, and would keep the readers of its old team until the next pass. This lists what
+        changed anywhere since the last look; a move changes the issue."""
         scope = sorted(set(team_ids))
+        state = await self._sync_point.read_sync_point(SYNC_POINT_KEY) or {}
+        since, started = (state.get("looked") or state.get("last_run") or 0) - OVERLAP_MS, self._now()
+        after = datetime.fromtimestamp(max(0, since) / 1000, tz=timezone.utc).isoformat(timespec="milliseconds")
+        changed = await self._ids("issueIds", "issues", {
+            "filter": {"updatedAt": {"gt": after.replace("+00:00", "Z")}}, "includeArchived": True})
+        outside = [n["id"] for n in changed if (n.get("team") or {}).get("id") not in (None, *scope)]
+        stored = await self._processor.get_records_by_external_ids(self._connector_id, outside) if outside else {}
+        moved = self._live_in(list(stored.values()), scope)
+        for record in moved:
+            await self._remover.remove_record(record)
+        await self._sync_point.update_sync_point(SYNC_POINT_KEY, {**state, "looked": started})
+        return len(moved)
+
+    async def run(
+        self, team_ids: Iterable[str], is_past_the_end: Callable[[dict[str, Any]], bool] = lambda _: False,
+    ) -> dict[str, int]:
+        """One pass over issues, attachments and documents of the synced teams. ``is_past_the_end``: whether an issue,
+        as Linear lists it, was edited after the date filter's end.
+        Returns counts of removals; see the attributes for what the connector has to do."""
+        scope = sorted(set(team_ids))
+        started = self._now()  # what moves while this pass runs, after its page was listed, is for the next look
         self._calls = 0
-        self.unheld_issues, self.incomplete = [], {}
+        self.unheld_issues, self.incomplete, self.misplaced, self.past_the_end = [], {}, [], {}
         counts = {"issues": 0, "attachments": 0, "documents": 0}
         if not scope:
             return counts
 
-        counts["issues"], parents = await self._reconcile_issues(scope, await self._of_type(RecordType.TICKET))
+        counts["issues"], parents = await self._reconcile_issues(
+            scope, await self._of_type(RecordType.TICKET), is_past_the_end)
         parents.update({r.external_record_id: r for r in await self._stored(RecordType.PROJECT, scope)})
         counts["attachments"] = await self._reconcile_attachments(
             scope, await self._of_type(RecordType.LINK), parents)
@@ -218,13 +253,15 @@ class SourceReconciler:
         self._leave_out_read_lately()
 
         await self._sync_point.update_sync_point(
-            SYNC_POINT_KEY, {"last_run": self._now(), "calls": self._calls})
+            SYNC_POINT_KEY, {"last_run": self._now(), "calls": self._calls, "looked": started})
         if any(counts.values()):
             self._logger.info("Linear reconciliation removed %s", counts)
         return counts
 
-    async def _reconcile_issues(self, scope: list[str], records: list[Record]) -> tuple[int, dict[str, Record]]:
-        """Also returns, by id, the issues stored under the team Linear has them in now."""
+    async def _reconcile_issues(
+        self, scope: list[str], records: list[Record], is_past_the_end: Callable[[dict[str, Any]], bool],
+    ) -> tuple[int, dict[str, Record]]:
+        """Also returns, by id, the issues stored where Linear has them now."""
         stored = self._live_in(records, scope)
         if not stored and not any(map(in_connector_trash, records)):
             return 0, {}
@@ -238,10 +275,22 @@ class SourceReconciler:
         team_of = {issue_id: (n.get("team") or {}).get("id") for issue_id, n in live.items()}
         # Linear's team filter also returns the issues of sub-teams, which may be outside the sync.
         self.unheld_issues = [n for issue_id, n in live.items() if issue_id not in held and team_of[issue_id] in scope]
-        in_place = {r.external_record_id: r for r in stored
-                    if team_of.get(r.external_record_id) == r.external_record_group_id}
-        suspects = [r for r in stored if r.external_record_id not in live]
+        in_trash = {r.external_record_id for r in records if in_connector_trash(r)}
+        in_place: dict[str, Record] = {}
         removed = 0
+        for record in stored:
+            if (issue_id := record.external_record_id) not in live:
+                continue
+            if (team_id := team_of[issue_id]) is not None and team_id not in scope:
+                await self._remover.remove_record(record)
+                removed += 1
+            elif is_past_the_end(live[issue_id]):
+                self.past_the_end[issue_id] = record
+            elif team_id not in (None, record.external_record_group_id) or record.parent_external_record_id in in_trash:
+                self.misplaced.append(issue_id)
+            else:
+                in_place[issue_id] = record
+        suspects = [r for r in stored if r.external_record_id not in live]
         for start in range(0, len(suspects), CONFIRM_BATCH):
             batch = suspects[start:start + CONFIRM_BATCH]
             found = {

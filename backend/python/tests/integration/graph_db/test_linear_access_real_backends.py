@@ -150,6 +150,11 @@ class _Env:
         self.config["filters"]["sync"]["values"]["team_ids"] = {
             "operator": "in", "type": "list", "value": [t.id for t in teams]}
 
+    def until(self, end: int) -> None:
+        """Only what was last edited before this instant."""
+        self.config["filters"]["sync"]["values"]["modified"] = {
+            "operator": "is_before", "type": "datetime", "value": {"start": None, "end": end}}
+
     # ------------------------------------------------------------------ reading the graph
 
     async def records(self) -> list[dict[str, Any]]:
@@ -254,7 +259,8 @@ class _Env:
             if (teams <= team_ids) if excluding else not (teams & team_ids):
                 return False
         start = ((values.get("created") or {}).get("value") or {}).get("start")
-        return not (start and item.created_at < start)
+        end = ((values.get("modified") or {}).get("value") or {}).get("end")
+        return not (start and item.created_at < start) and not (end and item.updated_at > end)
 
     def synced_team_ids(self) -> set[str]:
         """The teams the sync files records under: those the syncing account sees that the
@@ -1011,6 +1017,131 @@ async def test_a_sub_issue_that_moves_with_its_parent_stands_only_under_it(env: 
         assert await env.browse(reader, epic_id, "record") == [_name(child)]
         assert await env.browse(reader, await env.group_id(eng), "recordGroup") == []
         await env.assert_matches_linear()
+
+
+# ---------------------------------------------------------------------- what leaves the sync
+
+@pytest.mark.parametrize("ends", [False, True], ids=["no end date", "past the end date"])
+@pytest.mark.parametrize("to", ["private sub-team outside the filter", "private sub-team", "private team"])
+async def test_what_moves_to_a_private_team_leaves_its_old_readers(env: _Env, to: str, ends: bool) -> None:
+    """An issue with a sub-issue, and a project, each with what hangs on it. Linear's team filter also returns what is
+    in the sub-teams, and a search that stops at the end date returns nothing edited after it."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
+    sec = ws.team("SEC", visibility="private", parent=eng if "sub-team" in to else None, members=[p["sync"], p["alice"]])
+    if "outside" in to:
+        env.select_teams(eng)
+    bands = ws.upload("bands.pdf", b"%PDF bands")
+    issue = ws.issue(eng, "Salary bands", description=f"[bands.pdf]({bands})", documents=[Document("Bands", "draft")],
+                     attachments=[Attachment("Sheet", "https://docs.example/sheet")])
+    part = ws.issue(eng, "Collect the numbers", parent=issue, documents=[Document("Numbers", "1, 2, 3")])
+    project = ws.project("Pay review", [eng], content=f"[bands.pdf]({bands})", documents=[Document("Plan", "p")],
+                         links=[Link("Board", "https://b.example")])
+    ws.issue(eng, "Kept", documents=[Document("Notes", "n")])
+    ws.cycle(sec, name="Reorganisation")
+    if ends:
+        env.until(ws.now + 60_000)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert len(await env.readable(p["bob"].email)) == 12
+    await env.assert_matches_linear()
+
+    ws.move(issue, sec)
+    ws.change(project, teams=[sec])
+    ws.tick(10 * 60_000)
+    for sync in (env.sync, env.sync, env.full_sync):
+        await sync()
+        stored = {d["externalRecordId"] for d in await env.records()}
+        moved = {issue.id, part.id, project.id, *(d.id for x in (issue, part, project) for d in x.documents)}
+        assert stored & moved == (set() if ends or "outside" in to else moved)
+        assert len(await env.readable(p["bob"].email)) == 2
+        await env.assert_matches_linear()
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["not marked as changed", "past the end date"])
+async def test_a_team_taken_off_a_project_loses_it(env: _Env, ends: bool) -> None:
+    """The private team it stays with is a sub-team outside the filter, and Linear's team filter returns it still; or
+    both teams are synced, and it was changed after the end date."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
+    sec = ws.team("SEC", visibility="private", parent=eng, members=[p["sync"], p["alice"]])
+    budget = ws.upload("budget.pdf", b"%PDF budget")
+    project = ws.project("Pay review", [eng, sec], lead=sec, content=f"[budget.pdf]({budget})",
+                         documents=[Document("Plan", "p")], links=[Link("Board", "https://b.example")])
+    ws.project("Kept", [eng, sec], lead=sec)
+    if ends:
+        env.until(ws.now + 60_000)
+    else:
+        env.select_teams(eng)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert len(await env.readable(p["bob"].email)) == 5
+
+    if ends:
+        ws.change(project, teams=[sec])
+    else:
+        project.teams = [sec]
+    ws.tick(10 * 60_000)
+    for _ in range(2):
+        await env.sync()
+        assert {d["recordName"] for d in await env.records()} == {"Kept"}
+        assert len(await env.readable(p["bob"].email)) == 1
+        await env.assert_matches_linear()
+
+
+@pytest.mark.parametrize("leaving", ["top", "middle", "top and middle"])
+@pytest.mark.parametrize("how", ["edited after the end date", "moved out"])
+async def test_a_sub_issue_inside_the_sync_keeps_its_readers(env: _Env, how: str, leaving: str) -> None:
+    """An issue takes its access from its parent. Three levels; the parent leaves, in a normal and in a full sync."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
+    sec = ws.team("SEC", visibility="private", parent=eng, members=[p["sync"], p["alice"]])
+    env.select_teams(eng)
+    levels: dict[str, Issue] = {}
+    for name in ("top", "middle", "low"):
+        levels[name] = ws.issue(eng, name, parent=next(reversed(levels.values()), None), documents=[Document(f"Of {name}", "d")])
+    if how != "moved out":
+        env.until(ws.now + 60_000)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert len(await env.readable(p["bob"].email)) == 6
+
+    for name in leaving.split(" and "):
+        ws.change(levels[name], **({"team": sec} if how == "moved out" else {"title": f"{name}, edited"}))
+    ws.tick(10 * 60_000)
+    staying = {_name(i) for n, i in levels.items() if n not in leaving}
+    for sync in (env.sync, env.full_sync, env.full_sync, env.sync):
+        await sync()
+        assert await env.ticket_names() == staying
+        assert len(await env.readable(p["bob"].email)) == 2 * len(staying)
+        await env.assert_matches_linear()
+
+
+@pytest.mark.parametrize("late", ["the parent", "the parent and the one above"])
+async def test_a_full_sync_alone_keeps_the_readers_of_a_sub_issue(env: _Env, late: str) -> None:
+    """They were edited after the end date, and the next sync is a full one: it lists neither."""
+    p = await _people(env, "alice")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"]])
+    above = ws.issue(eng, "Above", documents=[Document("Of the one above", "d")])
+    parent = ws.issue(eng, "Parent", parent=above, documents=[Document("Of the parent", "d")])
+    child = ws.issue(eng, "Child", parent=parent, documents=[Document("Of the child", "d")])
+    env.until(ws.now + 60_000)
+    ws.tick(10 * 60_000)
+    await env.sync()
+
+    ws.change(parent, title="Edited too late")
+    if "above" in late:
+        ws.change(above, title="Edited too late as well")
+    ws.tick(10 * 60_000)
+    left = {_name(child), "Of the child"} | (set() if "above" in late else {_name(above), "Of the one above"})
+    for _ in range(2):
+        await env.full_sync()
+        readable = await env.readable(p["alice"].email)
+        assert {d["recordName"] for d in await env.records() if d["id"] in readable} == left
 
 
 # ---------------------------------------------------------------------- back from the trash
