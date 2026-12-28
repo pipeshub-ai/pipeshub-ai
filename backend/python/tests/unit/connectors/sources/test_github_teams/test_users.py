@@ -20,6 +20,7 @@ import pytest
 
 from app.connectors.sources.github_teams import users as users_mod
 from app.connectors.sources.github_teams.users import UsersSync, _is_noreply_email
+from tests.support.log_capture import assert_not_logged
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -128,7 +129,7 @@ class TestResolveTargetOrgs:
         with caplog.at_level(logging.WARNING, logger=c.logger.name):
             await UsersSync(c)._list_all_visible_orgs(None)
         assert [r.getMessage() for r in caplog.records] == ["github.list_orgs.failed"]
-        assert "FAKE" not in str(vars(caplog.records[0]))
+        assert_not_logged(caplog.records, "FAKE", "Illegal header")
 
 
 class TestSyncUsersGuards:

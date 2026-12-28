@@ -113,6 +113,8 @@ def _sendable_token(token: str) -> str:
     """``token`` without the whitespace a paste adds. One that still cannot go in a header is refused here, unquoted:
     the HTTP libraries quote the whole header, token included, in their error, which callers log and show."""
     token = token.strip()
+    if not token:
+        raise ValueError("The GitHub token is empty. Copy it again from GitHub.")
     if not (token.isascii() and token.isprintable()):
         raise ValueError("The GitHub token holds characters a token cannot have. Copy it again from GitHub.")
     return token

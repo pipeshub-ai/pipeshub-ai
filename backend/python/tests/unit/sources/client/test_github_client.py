@@ -339,3 +339,12 @@ class TestTokenThatCannotBeSent:
         with pytest.raises(ValueError, match="Copy it again") as refused:
             GitHubClientViaToken(token=broken)
         assert "FAKE" not in str(refused.value)
+
+    @pytest.mark.parametrize("empty", ["", " \t\r\n"])
+    def test_a_token_of_only_whitespace_is_refused_and_the_old_one_kept(self, empty: str) -> None:
+        with pytest.raises(ValueError, match="is empty"):
+            GitHubClientViaToken(token=empty)
+        client = GitHubClientViaToken(token="FAKE_abc")
+        with pytest.raises(ValueError, match="is empty"):
+            client.set_token(empty)
+        assert client.get_token() == "FAKE_abc"
