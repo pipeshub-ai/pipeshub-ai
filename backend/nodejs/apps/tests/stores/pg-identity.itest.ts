@@ -209,6 +209,17 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           expect(await ask(other, email)).to.include({ accountId: elsewhere, onHold: false, usedBefore: false });
         });
 
+      it('a source that names an address gets the account stored with exactly it, never one stored with a blank character around it', async () => {
+        for (const blank of ['\u00a0', '\u3000', '\ufeff']) {
+          const [org, exact, other] = [await world.newOrg(), newId(), newId()];
+          const email = `exact-${exact}@example.com`;
+          await create(org, other, email + blank);
+          expect(await ask(org, email)).to.include({ accountId: null });
+          await create(org, exact, email);
+          for (const asked of [email, email + blank]) expect(await ask(org, asked)).to.include({ accountId: exact });
+        }
+      });
+
       it('the database and the API hash an address alike', async () => {
         for (const [org, address] of [[newId(), 'a@example.com'], [newId(), ' \t\u00a0Zoë@Example.com\ufeff\n'], ['o'.repeat(80), '']] as const) {
           const { rows } = await world.stack.admin((c) => c.query('SELECT identity.used_address_hash($1, $2) AS h', [org, address]));

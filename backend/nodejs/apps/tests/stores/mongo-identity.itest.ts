@@ -614,6 +614,17 @@ describe('Identity repositories against a real MongoDB', function () {
           expect((await stored(next)).pushHold).to.equal('full');
         });
 
+    it('a source that names an address gets the account stored with exactly it, never one stored with a blank character around it', async () => {
+      const w = await new World().start();
+      for (const blank of ['\u00a0', '\u3000', '\ufeff']) {
+        const email = mail('exact');
+        await users.create(w.o, { email: email + blank });
+        expect((await answerAddresses(w.o, [email]))[0]).to.include({ accountId: null });
+        const exact = await users.create(w.o, { email });
+        for (const asked of [email, email + blank]) expect((await answerAddresses(w.o, [asked]))[0]).to.include({ accountId: exact._id });
+      }
+    });
+
     it('two questions about a new address at once remember one account, of the asking organisation only', async () => {
       const [w, other] = [await new World().start(), org()];
       await Promise.all([answerAddresses(w.o, [w.address]), answerAddresses(w.o, [w.address.toUpperCase()])]);
