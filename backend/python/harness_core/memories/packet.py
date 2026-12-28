@@ -496,22 +496,15 @@ def _fixed_text(slots: Mapping[str, JsonValue]) -> str:
 
 class PacketContextShaper:
     """Without the context compiler: the run's packet before its input on each turn, resolved for this request (as
-    ``MemoryContextShaper`` gives the standing note); the fixed note when the packet carries one. ``held``: replaced on
-    each request by the messages it holds, so ``recall_memories`` leaves out what the current request holds."""
+    ``MemoryContextShaper`` gives the standing note); the fixed note when the packet carries one."""
 
-    def __init__(
-        self, inner: TurnShaper, notes: NoteResolver | None, *, log: HarnessLog | None = None,
-        held: list[Message] | None = None,
-    ) -> None:
+    def __init__(self, inner: TurnShaper, notes: NoteResolver | None, *, log: HarnessLog | None = None) -> None:
         self._inner = inner
         self._notes = notes
         self._log = log
-        self._held = held
 
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         shaped = await self._inner.shape(call, turn, state)
-        if self._held is not None:
-            self._held[:] = shaped.messages
         note = packet_note(shaped.slots.get(PACKET_SLOT))
         if note is not None and any(_is_packet_note(m) and m.note_refs == note.refs for m in shaped.messages):
             return shaped
