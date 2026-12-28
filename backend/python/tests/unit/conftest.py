@@ -13,6 +13,13 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.sandbox.roots import SANDBOX_ROOT_ENV
+from app.services.rate_budget import (
+    BudgetLimits,
+    IRateBudget,
+    RateAccount,
+    RatePriority,
+    set_shared_budget,
+)
 from tests.support.edition_defaults import unit_test_fixtures
 from tests.support.mock_config_ai_mode import (
     _ai_mode_of_a_mock_config_is_cloud,  # noqa: F401  (autouse)
@@ -40,6 +47,27 @@ def _record_and_org_deletes_do_not_reach_storage(monkeypatch: pytest.MonkeyPatch
     from app.services.paid_cache.cache import NullPaidResultCache
 
     monkeypatch.setattr(access, "paid_cache_for", lambda *_a, **_k: NullPaidResultCache())
+
+
+class _GrantsAtOnce(IRateBudget):
+    """A rate budget whose every call gets its token at once."""
+
+    async def take(self, account: RateAccount, limits: BudgetLimits, priority: RatePriority) -> float:
+        return 0.0
+
+    async def pause(self, account: RateAccount, seconds: float) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _rate_budget_reaches_no_redis() -> Iterator[None]:
+    """The connectors' shared rate budget is one per process, a token bucket in the Redis the configuration names. A
+    unit test must not reach it: with no Redis there, the first call after each 30 s skip window waited out the
+    connection's retries inside whichever test came next, and a Redis that is there is shared by every worker and run.
+    Each test starts with a budget that grants at once; a test of the budget installs its own."""
+    set_shared_budget(_GrantsAtOnce())
+    yield
+    set_shared_budget(None)
 
 
 @pytest.fixture(autouse=True)
