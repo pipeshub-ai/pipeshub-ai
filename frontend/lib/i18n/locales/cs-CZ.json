@@ -7604,7 +7604,7 @@
         "refunded": "Tento nákup byl vrácen, takže nemá klíč.",
         "subscriptionTitle": "Předplatné",
         "subscriptionDescription": "Tato instalace si každý den stahuje nový klíč, dokud předplatné běží.",
-        "subscriptionSeats": "{{seats}} uživatelů, fakturace {{plan}}",
+        "subscriptionSeats": "Počet uživatelů: {{seats}}, fakturace {{plan}}",
         "renewsOn": "Obnoví se {{date}}",
         "cancelledEndsOn": "Zrušeno, končí {{date}}",
         "pastDue": "Poslední platba neprošla: karta byla zamítnuta, nebo banka chce, abyste platbu potvrdili. Otevřete Správu předplatného a zaplaťte otevřenou fakturu touto nebo jinou kartou. Licenční klíč se pak obnoví sám.",
