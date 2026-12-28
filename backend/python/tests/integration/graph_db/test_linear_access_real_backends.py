@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import types
 import uuid
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ from tests.integration.graph_db.linear_workspace import (
     LinearWorkspace,
     Link,
     Project,
+    ProjectUpdate,
     Team,
 )
 from tests.integration.real_graph import (
@@ -1078,6 +1080,45 @@ async def test_a_comment_written_later_reaches_the_content(env: _Env) -> None:
     body = b"".join([c if isinstance(c, bytes) else c.encode() async for c in response.body_iterator]).decode()
     assert "clock skew" in body, "the later comment is not in the indexed content"
     assert await env.record(other.id) is not None
+    await env.assert_matches_linear()
+
+
+async def test_a_deleted_comment_and_project_update_leave_the_content(env: _Env) -> None:
+    """Linear changes nothing on the issue or project and lists neither again: the stored revision shows that they are
+    gone, also on records stored before it did."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    issue = ws.issue(sec, "Locker", comments=[Comment("the code is 5519", p["alice"]), Comment("noted", p["alice"])])
+    project = ws.project("Move", [sec], updates=[ProjectUpdate("the code is 5519")])
+    ws.issue(sec, "Untouched", comments=[Comment("stays", p["alice"])])
+    await env.sync()
+    stored = {d["externalRecordId"]: d for d in await env.records()}
+    assert await env.processor.batch_update_nodes([
+        {"id": d["id"], "externalRevisionId": re.sub(r":c=[0-9a-f]{16}", "", d["externalRevisionId"])}
+        for d in stored.values()], CollectionNames.RECORDS.value) is not False
+
+    refreshed: list[str] = []
+    content_update = env.processor.on_record_content_update
+
+    async def spy(record: Record, permissions: list[Permission] | None = None) -> None:
+        refreshed.append(record.external_record_id)
+        await content_update(record, permissions)
+
+    env.processor.on_record_content_update = spy  # type: ignore[method-assign]
+    await env.sync()
+    assert refreshed == [], "an update of PipesHub alone indexes nothing again"
+
+    issue.comments.pop(0)
+    project.updates.clear()
+    await env.sync()
+
+    assert sorted(refreshed) == sorted([issue.id, project.id])
+    now = {d["externalRecordId"]: d for d in await env.records()}
+    assert {i for i in now if now[i]["id"] != stored[i]["id"]} == set()
+    assert now[issue.id]["externalRevisionId"] != stored[issue.id]["externalRevisionId"]
+    await env.sync()
+    assert len(refreshed) == 2, f"indexed again without a change: {refreshed[2:]}"
     await env.assert_matches_linear()
 
 

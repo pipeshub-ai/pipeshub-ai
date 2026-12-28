@@ -14,6 +14,8 @@ Safety rules:
     partial listing raises and nothing is removed.
   * An issue missing from the listing is looked up by id before it is removed.
   * A team is removed only on a definite answer: not found, or archived.
+
+It also finds the issues and projects a comment or project update was deleted from (``changed_discussions``).
 """
 
 from collections.abc import Callable, Iterable
@@ -25,6 +27,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.sync_point.sync_point import SyncPoint
+from app.connectors.sources.linear import discussion
 from app.connectors.sources.linear.api_gateway import LinearGateway, LinearNotFound
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.models.entities import Record, RecordType
@@ -32,10 +35,13 @@ from app.models.entities import Record, RecordType
 ID_PAGE = 250
 PROJECT_PAGE = 25  # the project listing also carries each project's link and milestone ids
 CONFIRM_BATCH = 50
+STAMP_BATCH = 500
 # A pass that needed more than this many API calls is repeated once a day, not every sync.
 CHEAP_PASS_CALLS = 200
 EXPENSIVE_PASS_INTERVAL_MS = 24 * 3600 * 1000
 SYNC_POINT_KEY = "reconciliation"
+DISCUSSION_SYNC_POINT_KEY = "discussion_reconciliation"
+NOTHING_SAID = discussion.stamp(())
 
 
 class SourceReconciler:
@@ -95,10 +101,10 @@ class SourceReconciler:
 
     # ------------------------------------------------------------------ cadence
 
-    async def due(self, *, forced: bool) -> bool:
+    async def due(self, *, forced: bool, key: str = SYNC_POINT_KEY) -> bool:
         if forced:
             return True
-        state = await self._sync_point.read_sync_point(SYNC_POINT_KEY) or {}
+        state = await self._sync_point.read_sync_point(key) or {}
         last_run, last_calls = state.get("last_run"), state.get("calls") or 0
         if not last_run or last_calls <= CHEAP_PASS_CALLS:
             return True
@@ -242,6 +248,71 @@ class SourceReconciler:
                 await self._remover.remove_record(record)
                 removed += 1
         return removed
+
+    # ------------------------------------------------------------------ comments and project updates
+
+    async def changed_discussions(
+        self, team_ids: Iterable[str], in_scope: Callable[[Record], bool]
+    ) -> list[tuple[Record, str]]:
+        """The issues and projects whose text was made from other comments or project updates than Linear lists now, each
+        with the stamp of the listing. One a record has gained since is found by its own ``updatedAt``
+        (``_sync_comment_activity``); one deleted, only here.
+
+        A record indexed before stamps were kept takes the listing's: what is deleted from here on shows."""
+        self._calls = 0
+        listed = await self._listed_discussions()
+        scope = sorted(set(team_ids))
+        stored = [
+            *await self._stored(RecordType.TICKET, scope), *await self._stored(RecordType.PROJECT, scope)]
+        differing: list[tuple[Record, str]] = []
+        unstamped: list[tuple[Record, str]] = []
+        for record in filter(in_scope, stored):
+            said, known = listed.get(record.external_record_id, NOTHING_SAID), discussion.stamp_of(record.external_revision_id)
+            if known is None and said != NOTHING_SAID:
+                unstamped.append((record, said))
+            elif known is not None and known != said:
+                differing.append((record, said))
+        await self._take_as_listed(unstamped)
+        await self._sync_point.update_sync_point(DISCUSSION_SYNC_POINT_KEY, {
+            # Reading the stored records costs too, also where few of them were ever commented on.
+            "last_run": self._now(), "calls": max(self._calls, len(stored) // ID_PAGE)})
+        return differing
+
+    async def _listed_discussions(self) -> dict[str, str]:
+        """The stamp of what Linear lists as said on each issue and project, by its id."""
+        said: dict[str, set[str]] = {}
+        project_of_update: dict[str, str] = {}
+        for update in await self._ids("projectUpdateActivity", "projectUpdates", {}):
+            if project_id := (update.get("project") or {}).get("id"):
+                project_of_update[update["id"]] = project_id
+                said.setdefault(project_id, set()).add(discussion.entry(update))
+        async for page, _, _ in self._gateway.pages(
+                "commentActivity", ["comments"], {"includeArchived": True}, page_size=ID_PAGE):
+            self._calls += 1
+            for comment in page:
+                item_id = (comment.get("issue") or {}).get("id") or (comment.get("project") or {}).get("id") \
+                    or project_of_update.get((comment.get("projectUpdate") or {}).get("id"))
+                if item_id:
+                    said.setdefault(item_id, set()).add(discussion.entry(comment))
+        return {item_id: discussion.stamp(entries) for item_id, entries in said.items()}
+
+    async def settle_discussions(self, read_again: list[tuple[Record, str]]) -> None:
+        """After these were read again: one that still says the same names other comments than the listing does. It takes
+        the listing's stamp, or every pass would read it again."""
+        stored = await self._processor.get_records_by_external_ids(
+            self._connector_id, [record.external_record_id for record, _ in read_again])
+        await self._take_as_listed([
+            (record, said) for record, said in read_again
+            if (now := stored.get(record.external_record_id)) is not None
+            and now.external_revision_id == record.external_revision_id
+        ])
+
+    async def _take_as_listed(self, records: list[tuple[Record, str]]) -> None:
+        for start in range(0, len(records), STAMP_BATCH):
+            await self._processor.batch_update_nodes(
+                [{"id": record.id, "externalRevisionId": discussion.as_listed(record.external_revision_id, said)}
+                 for record, said in records[start:start + STAMP_BATCH] if record.external_revision_id],
+                CollectionNames.RECORDS.value)
 
 
 __all__ = ["SourceReconciler"]

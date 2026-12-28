@@ -1352,8 +1352,8 @@ class LinearGraphQLOperations:
 
         "commentActivity": {
             "query": """
-                query commentActivity($first: Int, $after: String, $filter: CommentFilter) {
-                    comments(first: $first, after: $after, filter: $filter) {
+                query commentActivity($first: Int, $after: String, $filter: CommentFilter, $includeArchived: Boolean) {
+                    comments(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived) {
                         nodes {
                             id updatedAt issue { id } project { id } projectUpdate { id project { id } }
                         }

@@ -299,6 +299,12 @@ class TrashStore(MockTransactionStore):
         return [{"id": accounts[u.email], "sourceUserId": u.source_user_id, "email": u.email}
                 for u in await self.get_app_users(org_id, connector_id) if u.email in accounts]
 
+    async def delete_edges_by_relationship_types(
+        self, from_id: str, from_collection: str, collection: str, relationship_types: list[str],
+        *, keep_address_matched: bool = False,
+    ) -> int:
+        return await super().delete_edges_by_relationship_types(from_id, from_collection, collection, relationship_types)
+
     async def get_user_groups(self, connector_id: str, org_id: str, *, raise_on_error: bool = False) -> list[AppUserGroup]:
         return []
 
@@ -310,6 +316,19 @@ class TrashStore(MockTransactionStore):
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
         self._s.sync_points.setdefault(key, {}).update(data)
+
+    async def create_sync_point_if_absent(self, key: str, data: dict[str, Any]) -> bool:
+        if key in self._s.sync_points:
+            return False
+        self._s.sync_points[key] = dict(data)
+        return True
+
+    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        stored = self._s.sync_points.get(key)
+        if stored is None or any(stored.get(name) != value for name, value in expected.items()):
+            return False
+        stored.update(data)
+        return True
 
     async def delete_sync_point(self, key: str) -> None:
         self._s.sync_points.pop(key, None)

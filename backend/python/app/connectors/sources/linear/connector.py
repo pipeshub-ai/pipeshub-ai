@@ -121,12 +121,16 @@ from app.connectors.sources.linear.cycles import (
     sync_team_cycles,
 )
 from app.connectors.sources.linear.declaration import LINEAR_DECLARATION
+from app.connectors.sources.linear.discussion import stamp_of, with_stamp
 from app.connectors.sources.linear.listing_checkpoint import (
     ListingCheckpoint,
     ListingRun,
 )
 from app.connectors.sources.linear.record_removal import RecordRemover
-from app.connectors.sources.linear.source_reconciler import SourceReconciler
+from app.connectors.sources.linear.source_reconciler import (
+    DISCUSSION_SYNC_POINT_KEY,
+    SourceReconciler,
+)
 from app.connectors.utils.record_ids import new_record_id
 from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
 from app.ee.permission_sync.linear import LinearPermissionsMixin
@@ -172,6 +176,7 @@ from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeDefinition
 from app.modules.attributes.values_pass import ChunkRead
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
@@ -343,15 +348,16 @@ def link_destination(raw: str) -> str:
 def reads_current_content(record: Record, existing: Record | None) -> bool:
     """Whether storing *record* gets it indexed from the source as it is now.
 
-    A record that is new, restored, a placeholder or at a new version is published
-    for indexing. One stored again at its old version is not: an unchanged, indexed
-    record is left alone, so a comment written since its last indexing would wait.
+    A record that is new, restored, a placeholder, at a new version or with other
+    comments is published for indexing. One stored again as it was is not: an
+    unchanged, indexed record is left alone.
     """
     return (
         existing is None
         or getattr(existing, "is_deleted", False) is True
         or getattr(existing, "is_placeholder", False) is True
         or record.version != existing.version
+        or stamp_of(record.external_revision_id) != stamp_of(existing.external_revision_id)
     )
 
 
@@ -1075,6 +1081,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             # Step 14: Remove what Linear no longer has (deleted for good, moved out of
             # scope, deleted attachments and documents)
             await self._run_step("check for moved or deleted records", self._reconcile(synced_team_ids, forced=bool(full_sync_team_ids)))
+
+            # Step 14b: Index again what a comment or project update was deleted from. A team read
+            # from the beginning was just read with its comments.
+            if not full_sync_team_ids:
+                await self._run_step("check for deleted comments", self._refresh_changed_discussions(synced_team_ids))
 
             # Step 15: Backfill placeholder parent stubs left by date/incremental filters
             placeholders_backfilled = await self._sweep_placeholder_records(
@@ -2253,6 +2264,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         issue_id = issue_data.get("id", "")
         records: list[tuple[Record, list[Permission]]] = []
 
+        # The list query carries the first comments; an issue with more gets the remaining pages.
+        # Before the ticket is built: its revision says which comments its text is made from.
+        comments_data = await self._api.complete(
+            issue_data, "comments", "issueComments", ["issue", "comments"], page_size=NESTED_PAGE_SIZE)
+
         # Look up existing record to handle versioning
         existing_record = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id,
@@ -2312,10 +2328,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             )
             records.extend(new_file_records)
 
-        # Extract files from comment bodies and create FileRecords. The list query
-        # carries the first comments; an issue with more gets the remaining pages.
-        comments_data = await self._api.complete(
-            issue_data, "comments", "issueComments", ["issue", "comments"], page_size=NESTED_PAGE_SIZE)
+        # Extract files from comment bodies and create FileRecords
         for comment_data in comments_data:
             comment_id = comment_data.get("id", "")
             comment_body = comment_data.get("body") or ""
@@ -3016,7 +3029,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             raise failed
         await checkpoint.finish(run)
 
-    async def _refresh_issues(self, issue_ids: list[str], scope: set[str]) -> None:
+    async def _refresh_issues(self, issue_ids: list[str], scope: set[str], *, only_if_changed: bool = False) -> None:
         """Re-read these issues and queue the ones already indexed for re-indexing. Every issue is tried; then the
         failures are raised together. Labels that could not be read are no failure here: a label change moves the issue's
         ``updatedAt``, so the team listing reads it."""
@@ -3031,7 +3044,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if not team_id or team_id not in scope or issue_data.get("trashed"):
                     continue
                 try:
-                    await self._refresh_issue(issue_data, team_id)
+                    await self._refresh_issue(issue_data, team_id, only_if_changed=only_if_changed)
                 except Exception as e:
                     if self._stops_the_sync(e):
                         raise
@@ -3040,7 +3053,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if failed:
             raise IssueRefreshIncompleteError(failed) from first
 
-    async def _refresh_issue(self, issue_data: dict[str, Any], team_id: str) -> None:
+    async def _refresh_issue(self, issue_data: dict[str, Any], team_id: str, *, only_if_changed: bool = False) -> None:
         known = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=issue_data.get("id", ""))
         records = await self._issue_to_records(issue_data, team_id)
@@ -3048,11 +3061,49 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return
         if records[0][0].parent_external_record_id:
             self._issue_parent_ids.add(records[0][0].parent_external_record_id)
-        await self._store_issue_records(records)
-        if known is not None and not getattr(known, "is_placeholder", False):
-            await self.data_entities_processor.on_record_content_update(records[0][0])
+        await self._store_again(
+            known, records[0][0], lambda: self._store_issue_records(records), only_if_changed=only_if_changed)
 
-    async def _refresh_projects(self, project_ids: list[str], scope: set[str]) -> None:
+    async def _refresh_changed_discussions(self, synced_team_ids: set[str]) -> None:
+        """Read again the issues and projects a comment or project update was deleted from, and index those that no
+        longer say what their text says."""
+        if not await self._reconciler.due(forced=False, key=DISCUSSION_SYNC_POINT_KEY):
+            return
+        differing = await self._reconciler.changed_discussions(synced_team_ids, self._in_date_scope)
+        failed: Exception | None = None
+        for start in range(0, len(differing), ISSUE_REFRESH_BATCH):
+            batch = differing[start:start + ISSUE_REFRESH_BATCH]
+            ids = {kind: [r.external_record_id for r, _ in batch if r.record_type == kind]
+                   for kind in (RecordType.TICKET, RecordType.PROJECT)}
+            try:
+                await self._refresh_issues(ids[RecordType.TICKET], synced_team_ids, only_if_changed=True)
+                await self._refresh_projects(ids[RecordType.PROJECT], synced_team_ids, only_if_changed=True)
+                await self._reconciler.settle_discussions(batch)
+            except Exception as e:
+                if self._stops_the_sync(e):
+                    raise
+                failed = failed or e  # the next pass finds this batch again
+        if failed is not None:
+            raise failed
+
+    async def _store_again(
+        self, known: Record | None, record: Record, store: Callable[[], Awaitable[object]], *, only_if_changed: bool
+    ) -> None:
+        """Store an issue or project that was read again, and have it indexed again; with ``only_if_changed``, only when
+        its revision moved. One already indexed goes as a content update, which replaces the blocks that changed.
+        ``store`` must not see the new revision then: it would ask for indexing too."""
+        stored = known is not None and is_live_record(known) and getattr(known, "is_placeholder", False) is not True
+        if not stored or (only_if_changed and known.external_revision_id == record.external_revision_id):
+            await store()
+            return
+        revision, record.external_revision_id = record.external_revision_id, known.external_revision_id
+        await store()
+        record.external_revision_id = revision
+        await self.data_entities_processor.on_record_content_update(record)
+
+    async def _refresh_projects(
+        self, project_ids: list[str], scope: set[str], *, only_if_changed: bool = False
+    ) -> None:
         """Re-read and store these projects. A project whose read or write fails does not stop the ones after it: a
         later project may be losing grants, and a project that fails on every sync (a pending one is retried each
         time) would otherwise hold those grants for good. Every project is tried; then the failures are raised
@@ -3061,7 +3112,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         first: Exception | None = None
         for project_id in project_ids:
             try:
-                await self._refresh_project(project_id, scope)
+                await self._refresh_project(project_id, scope, only_if_changed=only_if_changed)
             except Exception as e:
                 if self._stops_the_sync(e):
                     raise
@@ -3070,7 +3121,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if failed:
             raise ProjectRefreshIncompleteError(failed) from first
 
-    async def _refresh_project(self, project_id: str, scope: set[str]) -> None:
+    async def _refresh_project(self, project_id: str, scope: set[str], *, only_if_changed: bool = False) -> None:
         known = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=project_id)
         records = await self._project_to_records(project_id, scope)
@@ -3078,9 +3129,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if not records or not self._in_date_scope(records[0][0]):
             await self._save_pending_projects(await self._pending_project_ids() - {project_id})
             return
-        await self._write_project_records(project_id, records)
-        if known is not None:
-            await self.data_entities_processor.on_record_content_update(records[0][0])
+        await self._store_again(
+            known, records[0][0], lambda: self._write_project_records(project_id, records), only_if_changed=only_if_changed)
 
     async def _write_project_records(self, project_id: str, records: list[tuple[Record, list[Permission]]]) -> None:
         """Store a project with its links, documents and files. The processor commits them in slices, the project
@@ -4050,8 +4100,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         # Get web URL directly from Linear API response
         weburl = issue_data.get("url")
 
-        # Use updatedAt as external_revision_id so placeholders (None) will trigger update
-        external_revision_id = str(updated_at) if updated_at else None
+        # updatedAt, so placeholders (None) will trigger update, and the comments, which change without touching it
+        external_revision_id = with_stamp(str(updated_at) if updated_at else None, issue_data)
 
         estimate = issue_data.get("estimate")
         cycle = issue_data.get("cycle") or {}
@@ -4236,9 +4286,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         # Get web URL directly from Linear API response
         weburl = project_data.get("url")
 
-        # The revision is updatedAt plus a fingerprint of the links and milestones,
-        # which change without touching updatedAt.
-        external_revision_id = str(updated_at) if updated_at else None
+        # The revision is updatedAt plus a fingerprint of the comments and updates, and one of
+        # the links and milestones: all of them change without touching updatedAt.
+        external_revision_id = with_stamp(str(updated_at) if updated_at else None, project_data)
         children_stamp = self._project_children_stamp(project_data)
         if external_revision_id and children_stamp:
             external_revision_id = f"{external_revision_id}:{children_stamp}"

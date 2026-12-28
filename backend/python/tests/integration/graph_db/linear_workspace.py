@@ -12,6 +12,9 @@ fake models comes from Linear's documentation:
 * lists are newest first, 50 to a page unless the query sizes them, at most 250;
 * trashed and archived issues are listed only with ``includeArchived`` and stay readable
   by id; something the API key cannot see is "Entity not found";
+* trashing an issue or project and restoring it leave its ``updatedAt`` alone, and so does
+  deleting a comment or a project update, which no listing names again (all seen on a live
+  workspace);
 * a team filter on issues also matches the issues of the team's sub-teams, and moving
   an issue to another team moves its sub-issues with it (both seen on a live workspace);
 * a team's cycles are listed by a team filter, archived ones left out, and an issue
@@ -155,10 +158,21 @@ class Link:
 
 
 @dataclass(eq=False)
+class ProjectUpdate:
+    body: str
+    comments: list[Comment] = field(default_factory=list)
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    created_at: int = 0
+    updated_at: int = 0
+
+
+@dataclass(eq=False)
 class Project:
     name: str
     teams: list[Team]
     content: str = ""
+    comments: list[Comment] = field(default_factory=list)
+    updates: list[ProjectUpdate] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
     links: list[Link] = field(default_factory=list)
     lead: Team | None = None
@@ -225,12 +239,14 @@ class LinearWorkspace:
         self.issues.append(issue)
         return issue
 
-    def project(self, name: str, teams: list[Team], *, content: str = "",
-                documents: list[Document] = (), links: list[Link] = (), lead: Team | None = None) -> Project:
+    def project(self, name: str, teams: list[Team], *, content: str = "", comments: list[Comment] = (),
+                updates: list[ProjectUpdate] = (), documents: list[Document] = (), links: list[Link] = (),
+                lead: Team | None = None) -> Project:
         now = self.tick(1000)
-        project = Project(name, list(teams), content, list(documents), list(links), lead=lead,
-                          created_at=now, updated_at=now)
-        for child in project.documents:
+        project = Project(name, list(teams), content, list(comments), list(updates), list(documents), list(links),
+                          lead=lead, created_at=now, updated_at=now)
+        for child in [*project.comments, *project.updates, *(c for u in project.updates for c in u.comments),
+                      *project.documents]:
             child.created_at = child.updated_at = now
         self.projects.append(project)
         return project
@@ -265,9 +281,8 @@ class LinearWorkspace:
         for child in [c for c in self.issues if c.parent is issue]:
             self.move(child, team)
 
-    def trash(self, issue: Issue) -> None:
-        now = self.tick()
-        issue.trashed, issue.archived_at, issue.updated_at = True, now, now
+    def trash(self, item: Issue | Project) -> None:
+        item.trashed, item.archived_at = True, self.tick()
 
     # ------------------------------------------------------------------ visibility
 
@@ -392,12 +407,20 @@ class LinearWorkspace:
         raise EntityNotFound(args["id"])
 
     def _root_comments(self, args: dict[str, Any]) -> dict[str, Any]:
+        archived = bool(args.get("includeArchived"))
+        nothing = {"issue": None, "project": None, "projectUpdate": None}
         nodes = [
-            {**self._comment(issue, c), "issue": {"id": issue.id}, "project": None, "projectUpdate": None}
-            for issue in self._visible_issues(include_archived=False) for c in issue.comments
+            {**self._comment(issue, c), **nothing, "issue": {"id": issue.id}}
+            for issue in self._visible_issues(archived) for c in issue.comments
             if _matches({"updatedAt": c.updated_at, "createdAt": c.created_at,
                          "issue": self._issue_facts(issue)}, args.get("filter"))
         ]
+        for project in self._visible_projects(archived):
+            on = [(c, {"project": {"id": project.id}}) for c in project.comments] + [
+                (c, {"projectUpdate": {"id": u.id, "project": {"id": project.id}}})
+                for u in project.updates for c in u.comments]
+            nodes += [{**self._comment(project, c), **nothing, **where} for c, where in on
+                      if _matches({"updatedAt": c.updated_at, "createdAt": c.created_at}, args.get("filter"))]
         return _page(nodes, args)
 
     def _root_attachments(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -469,8 +492,10 @@ class LinearWorkspace:
         return _page([self._label(x) for x in labels], args)
 
     def _root_projectUpdates(self, args: dict[str, Any]) -> dict[str, Any]:
-        _matches({}, args.get("filter"), allow={"updatedAt", "createdAt", "project"})
-        return _page([], args)
+        nodes = [{**self._project_update(p, u), "project": {"id": p.id}}
+                 for p in self._visible_projects(bool(args.get("includeArchived"))) for u in p.updates
+                 if _matches({"updatedAt": u.updated_at, "createdAt": u.created_at}, args.get("filter"))]
+        return _page(nodes, args)
 
     # ------------------------------------------------------------------ shapes
 
@@ -530,8 +555,16 @@ class LinearWorkspace:
                  "createdAt": _iso(project.created_at), "updatedAt": _iso(project.created_at)}
                 for link in project.links]},
             "documents": {"nodes": [self._document(d) for d in project.documents]},
-            "projectMilestones": {"nodes": []}, "comments": {"nodes": []}, "projectUpdates": {"nodes": []},
+            "projectMilestones": {"nodes": []},
+            "comments": {"nodes": [self._comment(project, c) for c in project.comments]},
+            "projectUpdates": {"nodes": [self._project_update(project, u) for u in project.updates]},
         }
+
+    def _project_update(self, project: Project, update: ProjectUpdate) -> dict[str, Any]:
+        return {"id": update.id, "body": update.body, "health": "onTrack", "user": None,
+                "url": f"https://linear.app/{self.url_key}/project/{project.id[:12]}#update-{update.id[:8]}",
+                "createdAt": _iso(update.created_at), "updatedAt": _iso(update.updated_at),
+                "comments": {"nodes": [self._comment(project, c) for c in update.comments]}}
 
     def _cycle(self, cycle: Cycle) -> dict[str, Any]:
         past = cycle.completed_at is not None or cycle.ends_at <= self.now
@@ -542,9 +575,10 @@ class LinearWorkspace:
                 "isActive": not past and cycle.starts_at <= self.now, "isFuture": cycle.starts_at > self.now,
                 "isPast": past}
 
-    def _comment(self, issue: Issue, comment: Comment) -> dict[str, Any]:
+    def _comment(self, on: Issue | Project, comment: Comment) -> dict[str, Any]:
+        page = f"issue/{on.identifier}" if isinstance(on, Issue) else f"project/{on.id[:12]}"
         return {"id": comment.id, "body": comment.body,
-                "url": f"https://linear.app/{self.url_key}/issue/{issue.identifier}#comment-{comment.id[:8]}",
+                "url": f"https://linear.app/{self.url_key}/{page}#comment-{comment.id[:8]}",
                 "createdAt": _iso(comment.created_at), "updatedAt": _iso(comment.updated_at),
                 "parent": None, "user": self._user(comment.user)}
 

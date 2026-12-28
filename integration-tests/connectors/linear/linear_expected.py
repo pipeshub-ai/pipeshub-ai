@@ -14,6 +14,7 @@ from app.config.constants.arangodb import (
     PermissionModel,
 )
 from app.connectors.sources.linear.connector import PLACEHOLDER_REVISION_PREFIX
+from app.connectors.sources.linear.discussion import with_stamp
 from app.connectors.utils.value_mapper import ValueMapper
 from app.models.entities import (
     AppMetadata,
@@ -149,7 +150,7 @@ class LinearExpected:
         created_at = parse_linear_timestamp(issue.get("createdAt"))
         updated_at = parse_linear_timestamp(issue.get("updatedAt"))
         weburl = issue.get("url")
-        external_revision_id = str(updated_at) if updated_at else None
+        external_revision_id = with_stamp(str(updated_at) if updated_at else None, issue)
 
         return TicketRecord(
             id="",

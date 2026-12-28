@@ -14,8 +14,10 @@ from app.connectors.sources.linear.api_gateway import (
     LinearGateway,
     LinearTransientError,
 )
+from app.connectors.sources.linear.discussion import as_listed, with_stamp
 from app.connectors.sources.linear.source_reconciler import (
     CHEAP_PASS_CALLS,
+    DISCUSSION_SYNC_POINT_KEY,
     EXPENSIVE_PASS_INTERVAL_MS,
     SYNC_POINT_KEY,
     SourceReconciler,
@@ -44,11 +46,11 @@ def _page(root, nodes, has_next=False, end_cursor=None) -> dict:
 
 
 def _record(record_id, external_id, record_type=RecordType.TICKET, team="team-1", parent=None,
-            is_placeholder=False, is_deleted=False) -> SimpleNamespace:
+            is_placeholder=False, is_deleted=False, revision=None) -> SimpleNamespace:
     return SimpleNamespace(
         id=record_id, external_record_id=external_id, record_type=record_type,
         external_record_group_id=team, parent_external_record_id=parent,
-        is_placeholder=is_placeholder, is_deleted=is_deleted,
+        is_placeholder=is_placeholder, is_deleted=is_deleted, external_revision_id=revision,
     )
 
 
@@ -91,6 +93,7 @@ def _make(respond, stored=None, record_groups=None, parents=None, sync_state=Non
     processor.get_nodes_by_filters = AsyncMock(return_value=record_groups or [])
     processor.get_record_by_external_id = AsyncMock(
         side_effect=lambda connector_id, external_id: (parents or {}).get(external_id))
+    processor.batch_update_nodes = AsyncMock()
 
     remover = MagicMock()
     remover.remove_record = AsyncMock()
@@ -614,9 +617,126 @@ class TestDue:
         env = _make(None, sync_state={"last_run": NOW - age_ms, "calls": CHEAP_PASS_CALLS + 1})
         assert await env.reconciler.due(forced=False) is expected
 
+    @pytest.mark.asyncio
+    async def test_the_check_of_the_comments_keeps_its_own_time(self) -> None:
+        """Comments outnumber issues: reading them must not make the check for moved and deleted issues a daily one."""
+        env = _make(None, sync_state={"last_run": NOW - 1000, "calls": 1})
+        env.sync_point.store[DISCUSSION_SYNC_POINT_KEY] = {"last_run": NOW - 1000, "calls": CHEAP_PASS_CALLS + 1}
+        assert await env.reconciler.due(forced=False) is True
+        assert await env.reconciler.due(forced=False, key=DISCUSSION_SYNC_POINT_KEY) is False
+
     def test_thresholds(self) -> None:
         assert CHEAP_PASS_CALLS == 200
         assert EXPENSIVE_PASS_INTERVAL_MS == 24 * 60 * 60 * 1000
+
+
+# ---------------------------------------------------------------------------
+# Comments and project updates
+# ---------------------------------------------------------------------------
+
+
+def _said(*ids) -> dict:
+    return {"comments": {"nodes": [{"id": i, "updatedAt": "t"} for i in ids]}}
+
+
+def _lists(comments, updates=()) -> object:
+    """Linear with these comments, all on one page unless ``comments`` is a function of the page's variables."""
+    def respond(operation, variables) -> GraphQLResponse:
+        if operation == "projectUpdateActivity":
+            return _page("projectUpdates", list(updates))
+        assert operation == "commentActivity"
+        return comments(variables) if callable(comments) else _page("comments", list(comments))
+    return respond
+
+
+class TestChangedDiscussions:
+    @pytest.mark.asyncio
+    async def test_a_record_that_says_more_than_linear_lists_is_found(self) -> None:
+        same, less, none_left = (_record(f"node-{i}", f"issue-{i}", revision=with_stamp("5", _said("c1", "c2")))
+                                 for i in ("same", "less", "none"))
+        project = _record("node-p", "proj", RecordType.PROJECT, revision=with_stamp("5", {
+            **_said("c4"), "projectUpdates": {"nodes": [{"id": "u1", "updatedAt": "t", **_said("c5")},
+                                                        {"id": "u2", "updatedAt": "t", **_said()}]}}) + ":links:grants")
+        same_project = _record("node-q", "proj-same", RecordType.PROJECT, revision=with_stamp("5", {
+            **_said("c4"), "projectUpdates": {"nodes": [{"id": "u3", "updatedAt": "t", **_said("c5")}]}}) + ":links:grants")
+        env = _make(_lists([
+            {"id": "c1", "updatedAt": "t", "issue": {"id": "issue-same"}},
+            {"id": "c2", "updatedAt": "t", "issue": {"id": "issue-same"}, "project": None, "projectUpdate": None},
+            {"id": "c1", "updatedAt": "t", "issue": {"id": "issue-less"}},
+            {"id": "c4", "updatedAt": "t", "issue": None, "project": {"id": "proj"}},
+            {"id": "c5", "updatedAt": "t", "issue": None, "projectUpdate": {"id": "u1", "project": {"id": "proj"}}},
+            {"id": "c4", "updatedAt": "t", "project": {"id": "proj-same"}},
+            {"id": "c5", "updatedAt": "t", "projectUpdate": {"id": "u3"}},
+            {"id": "c9", "updatedAt": "t", "issue": None, "project": None, "projectUpdate": None},  # on a document
+        ], updates=[{"id": "u1", "updatedAt": "t", "project": {"id": "proj"}},
+                    {"id": "u3", "updatedAt": "t", "project": {"id": "proj-same"}}]),
+            stored={RecordType.TICKET: [same, less, none_left], RecordType.PROJECT: [project, same_project]})
+
+        differing = await env.reconciler.changed_discussions({"team-1"}, lambda _: True)
+
+        assert [r.external_record_id for r, _ in differing] == ["issue-less", "issue-none", "proj"]
+        env.processor.batch_update_nodes.assert_not_awaited()
+        # An archived issue's comments may be archived with it: they are asked for too.
+        assert env.linear.asked("commentActivity") == [{"includeArchived": True, "first": 250}]
+        assert env.sync_point.store[DISCUSSION_SYNC_POINT_KEY] == {"last_run": NOW, "calls": 2}
+
+    @pytest.mark.asyncio
+    async def test_records_that_cannot_be_compared_are_left_alone(self) -> None:
+        old = with_stamp("5", _said("c1"))
+        env = _make(_lists([]), stored={RecordType.TICKET: [
+            _record("node-1", "issue-other-team", team="team-9", revision=old),
+            _record("node-2", "issue-stub", is_placeholder=True, revision=old),
+            _record("node-3", "issue-deleted", is_deleted=True, revision=old),
+            _record("node-4", "issue-dated-out", revision=old),
+            _record("node-5", "issue-of-an-older-version", revision="5"),
+        ]})
+
+        assert await env.reconciler.changed_discussions(
+            {"team-1"}, lambda r: r.external_record_id != "issue-dated-out") == []
+        env.processor.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_record_of_an_older_version_takes_what_linear_lists(self) -> None:
+        stored = [_record(f"node-{i}", f"issue-{i}", revision=revision)
+                  for i, revision in enumerate(("5", "5:links:grants", None))]
+        env = _make(_lists([{"id": "c1", "updatedAt": "t", "issue": {"id": f"issue-{i}"}} for i in range(3)]),
+                    stored={RecordType.TICKET: stored})
+
+        assert await env.reconciler.changed_discussions({"team-1"}, lambda _: True) == []
+
+        [[nodes, collection]] = [c.args for c in env.processor.batch_update_nodes.await_args_list]
+        listed = with_stamp("5", _said("c1")).rpartition("=")[2]
+        assert collection == CollectionNames.RECORDS.value
+        assert nodes == [{"id": f"node-{i}", "externalRevisionId": as_listed(stored[i].external_revision_id, listed)}
+                         for i in (0, 1)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", ["commentActivity", "projectUpdateActivity"])
+    async def test_nothing_is_concluded_from_a_listing_cut_short(self, operation) -> None:
+        root = {"commentActivity": "comments", "projectUpdateActivity": "projectUpdates"}
+
+        def respond(asked, variables) -> GraphQLResponse:
+            if asked == operation:
+                return _failed() if variables.get("after") else _page(root[asked], [], True, "cursor-1")
+            return _page(root[asked], [])
+
+        env = _make(respond, stored={RecordType.TICKET: [
+            _record("node-1", "issue-1", revision=with_stamp("5", _said("c1"))), _record("node-2", "issue-2", revision="5")]})
+
+        with pytest.raises(LinearTransientError):
+            await env.reconciler.changed_discussions({"team-1"}, lambda _: True)
+
+        env.processor.batch_update_nodes.assert_not_awaited()
+        assert DISCUSSION_SYNC_POINT_KEY not in env.sync_point.store
+
+    @pytest.mark.asyncio
+    async def test_many_stored_records_count_as_cost_too(self, monkeypatch) -> None:
+        monkeypatch.setattr(source_reconciler, "ID_PAGE", 2)
+        env = _make(_lists([]), stored={RecordType.TICKET: [_record(f"node-{i}", f"issue-{i}") for i in range(9)]})
+
+        await env.reconciler.changed_discussions({"team-1"}, lambda _: True)
+
+        assert env.sync_point.store[DISCUSSION_SYNC_POINT_KEY]["calls"] == 4
 
 
 # ---------------------------------------------------------------------------
