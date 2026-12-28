@@ -28,7 +28,7 @@ from app.services.graph_db.common.utils import (
     soft_delete_request_result,
 )
 from app.services.graph_db.deletion_log import SCOPE_CONNECTOR, SCOPE_ORG
-from app.services.graph_db.postgres import hierarchy, ingest_rows
+from app.services.graph_db.postgres import hierarchy, ingest_rows, record_status
 from app.services.graph_db.postgres.base import MENTIONS_BOUND, PgBase, _doc, _j
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS
 from app.services.graph_db.postgres.kg.flush import settle_removed
@@ -977,8 +977,8 @@ class DeleteMixin(PgBase):
 
     async def delete_org_data_page(self, org_id: str, budget: int) -> int:
         """See the interface. The graph is partitioned by org, so every node of the bound org's partition goes, with every edge around it, the org
-        node last; then the edges no node holds any more. While nodes are left the answer counts nodes; once only stray edges are left it counts
-        those edges, so it is 0 only when the partition is empty."""
+        node last; then the edges no node holds any more, and the record status rows that outlived their record. While nodes are left the answer counts
+        nodes; once only stray edges are left it counts those edges, and then those rows, so it is 0 only when the partition is empty."""
         org = current_org_id()
         if not org_id or org_id != org:
             raise ValueError("delete_org_data_page erases the bound org only")
@@ -1003,6 +1003,8 @@ class DeleteMixin(PgBase):
                 removed = int(await tx.fetchval("""/* pipeshub:graph.org_erase_edges */ WITH d AS (DELETE FROM graph.edges WHERE org_id = $1
                     AND (coll, from_id, from_coll, to_id, to_coll, ekey) IN (SELECT coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges
                     WHERE org_id = $1 LIMIT $2) RETURNING 1) SELECT count(*) FROM d""", org, limit) or 0)
+            if not removed:
+                removed = await record_status.erase_page(tx, org, limit)
             if not removed:
                 # the org is gone, and its vectors with it (org_purge): nothing is left for a reader of its rows to drop
                 await tx.execute("/* pipeshub:graph.deletion_log_purge */ DELETE FROM graph.deletion_log WHERE org_id = $1", org)
