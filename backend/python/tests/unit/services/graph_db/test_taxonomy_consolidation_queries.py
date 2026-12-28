@@ -202,6 +202,7 @@ def _arango_move(keys: list[str], *, target: dict | None = None) -> ArangoHTTPPr
         return [1] * (len(binds["keys"]) - 1)
 
     p.http_client.execute_aql = AsyncMock(side_effect=answer)
+    p.http_client.begin_transaction = AsyncMock(return_value="txn-batch")
     return p
 
 
@@ -228,6 +229,24 @@ class TestMoveEdgesArango:
         assert binds["provenance"] == "mergedFrom" and binds["keys"] == ["k1", "k2", "k3"]
         assert binds["@edges"] == "belongsToTopic"
         assert binds["from_id"] == "topics/a" and binds["to_id"] == "topics/b"
+        p.http_client.begin_transaction.assert_awaited_once_with(
+            read=["belongsToTopic"], write=["belongsToTopic"], exclusive=["belongsToTopic"],
+        )
+        assert calls[2].kwargs["txn_id"] == "txn-batch"
+        assert calls[3].kwargs["txn_id"] == "txn-batch"
+        p.http_client.commit_transaction.assert_awaited_once_with("txn-batch")
+
+    async def test_uses_caller_transaction_without_opening_exclusive_one(self) -> None:
+        p = _arango_move(["k1"])
+        moved = await p.move_taxonomy_edges(
+            TOPICS, "a", "b", "org-1", set_merged_from="a", transaction="caller-txn",
+        )
+        assert moved == 1
+        p.http_client.begin_transaction.assert_not_awaited()
+        p.http_client.commit_transaction.assert_not_awaited()
+        calls = p.http_client.execute_aql.await_args_list
+        assert calls[2].kwargs["txn_id"] == "caller-txn"
+        assert calls[3].kwargs["txn_id"] == "caller-txn"
 
     async def test_a_hub_node_is_read_and_moved_a_batch_at_a_time(self) -> None:
         p = _arango_move([f"k{i}" for i in range(10007)])
