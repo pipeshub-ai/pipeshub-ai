@@ -15,12 +15,17 @@ from fastapi import HTTPException
 from app.agent_loop_lib.modules.providers.skills.base import (
     SkillCandidate,
     SkillMetadata,
+    SkillProvenance,
     SkillSource,
     is_advertised,
 )
-from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
+from app.agent_loop_lib.modules.providers.skills.loader import (
+    parse_skill_md,
+    render_skill_md,
+)
 from app.agent_loop_lib.modules.providers.skills.manager import _candidate_to_skill_md
 from app.agent_loop_lib.tools.builtin.data.skills import _render_skill_md
+from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from app.api.routes.skills import (
     ExpandRequest,
     InvocationRequest,
@@ -63,6 +68,17 @@ def graph() -> _LifecycleGraphProvider:
 
 async def _commands(req) -> list[dict]:
     return json.loads((await list_skills(req, invocation="user")).body)["skills"]
+
+
+async def _saved_by_a_run(graph, read: tuple[str, ...] | None) -> None:
+    """A chat's run saves `triage` again, after it read those records (None: something no record names)."""
+    label = None if read is None else {
+        "complete": True, "sources": [{"kind": "indexed", "recordId": r} for r in read], "unnamedReads": False,
+    }
+    store = GraphSkillStore(graph, "org-1", "user-a-key", provenance=lambda: SkillProvenance(label=label), run_writes=True)
+    skill = await store.get_skill("triage")
+    assert skill is not None
+    await store.update_skill("triage", render_skill_md(skill))
 
 
 class TestMenu:
@@ -131,6 +147,29 @@ class TestExpand:
         with pytest.raises(HTTPException) as exc:
             await expand_command(req, "runbook", ExpandRequest())
         assert exc.value.detail["code"] == "command_not_found"
+
+
+    @pytest.mark.parametrize("on_its_own", [True, False])
+    @pytest.mark.parametrize("read", [("rec-1",), None], ids=["a record", "not known"])
+    async def test_one_a_run_saved_from_what_it_read_says_what_to_type_instead(self, graph, read, on_its_own) -> None:
+        req = _request("user-a", "org-1", graph)
+        await create_skill(req, TRIAGE.model_copy(update={"invocation": InvocationRequest(user=True, model=on_its_own)}))
+        await _saved_by_a_run(graph, read)
+        with pytest.raises(HTTPException) as exc:
+            await expand_command(req, "triage", ExpandRequest(args="INC-1"))
+        assert exc.value.status_code == 422
+        detail = exc.value.detail
+        assert (detail["code"], detail["names"]) == ("command_saved_by_agent", [])
+        assert '"Use the triage skill"' in detail["message"]
+        assert ("on its own" in detail["message"]) is not on_its_own
+        assert "rec-1" not in detail["message"] and "Look up" not in detail["message"]
+
+    async def test_one_a_run_saved_from_nothing_still_expands(self, graph) -> None:
+        req = _request("user-a", "org-1", graph)
+        await create_skill(req, TRIAGE)
+        await _saved_by_a_run(graph, ())
+        body = json.loads((await expand_command(req, "triage", ExpandRequest(args="INC-1"))).body)
+        assert body["expanded"] == "Look up incident INC-1 in Jira. Depth: quick."
 
 
 class TestAuthoringGuards:

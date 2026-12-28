@@ -111,6 +111,7 @@ from app.agents.agent_loop.skills.manager_factory import (
     get_builtin_seeder,
     sync_builtin_skills,
 )
+from app.agents.agent_loop.skills.provenance import content_label, is_source_free
 from app.agents.agent_loop.skills.resource_blobs import (
     SkillResourcesDamaged,
     SkillResourcesUnavailable,
@@ -1058,6 +1059,21 @@ async def expand_command(request: Request, name: str, payload: ExpandRequest) ->
         raise HTTPException(
             status_code=404,
             detail={"code": "command_not_found", "message": "That is not one of your commands."},
+        )
+    if not is_source_free(content_label(m)):
+        # A command's text becomes the question, which names no sources. Loaded by the agent, its answer names them.
+        ask = f'"Use the {name} skill", followed by your details.'
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "command_saved_by_agent",
+                "message": f"/{name} holds text the agent saved or whose sources aren't known, so it can't be run as a command. " + (
+                    f"Type this as a message instead: {ask}" if m.invocation_model else
+                    'On the Skills page, turn on "The agent may also use it on its own" for this skill. '
+                    f"Then type this as a message: {ask}"
+                ),
+                "names": [],
+            },
         )
     try:
         rendered = render_command(skill.body, m.arguments, payload.args)
