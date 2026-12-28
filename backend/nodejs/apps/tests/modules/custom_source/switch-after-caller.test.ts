@@ -5,10 +5,8 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import express from 'express';
-import { readFileSync } from 'fs';
 import http from 'http';
 import { AddressInfo } from 'net';
-import { join } from 'path';
 import sinon from 'sinon';
 
 import { AuthMiddleware } from '../../../src/libs/middlewares/auth.middleware';
@@ -21,7 +19,6 @@ import { UnauthorizedError } from '../../../src/libs/errors/http.errors';
 import { addUpstreams } from '../../../src/libs/http/upstream-call';
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware';
 import { AuthTokenService } from '../../../src/libs/services/authtoken.service';
-import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths';
 import * as platformSettings from '../../../src/modules/configuration_manager/utils/util';
 import { createAdminRouter } from '../../../src/modules/custom_source/admin.routes';
@@ -158,7 +155,7 @@ describe("the custom sources switch is asked for the caller's organization", () 
       }),
     );
     app.use(ErrorMiddleware.handleError());
-    server = http.createServer(app);
+    server = http.createServer((req, res) => void app(req, res));
     base = await listen(server);
   });
 

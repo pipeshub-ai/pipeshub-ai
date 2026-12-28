@@ -32,9 +32,12 @@ export const startFirstPass = (): void => {
  * Only the first API process of a container runs the pass, so it tells the others. It says so again after each later look, which is
  * what a process that started again hears.
  */
-const tellPassEnded = inEveryProcess<null>('first-pass-of-older-changes', () => {
-  firstPass = null;
-});
+const tellPassEnded = inEveryProcess<null>(
+  'first-pass-of-older-changes',
+  () => {
+    firstPass = null;
+  },
+);
 
 export const endFirstPass = (): void => {
   tellPassEnded(null);
@@ -62,8 +65,12 @@ const passAhead = (orgId: string): typeof firstPass =>
  */
 export async function requireChangesLooked(orgId: string): Promise<void> {
   if (!passAhead(orgId)) return;
-  if ((await getActivityRepository().openChanges(orgId, null, 1)).length === 0)
-    return noteLooked(orgId);
+  if (
+    (await getActivityRepository().openChanges(orgId, null, 1)).length === 0
+  ) {
+    noteLooked(orgId);
+    return;
+  }
   // The pass may have looked at it, or ended, meanwhile.
   const pass = passAhead(orgId);
   if (!pass) return;
