@@ -3110,9 +3110,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         ``LINKS_OWED_MAX``; a read that fails again keeps its id.
         """
         for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
-            key = generate_record_sync_point_key(
-                RecordType.WEBPAGE.value, "links_owed", f"{record_type.value}/{space_key}",
-            )
+            key = self._links_owed_key(space_key, record_type)
             before = json.loads((await self.pages_sync_point.read_sync_point(key) or {}).get("ids") or "[]")
             owed, done = self._links_reads.setdefault((space_key, record_type), (set(), set()))
             retry = sorted(set(before) - done - owed)
@@ -3120,22 +3118,40 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 await self._sync_content(
                     space_key, record_type, defer_checkpoint=True, within_ids=retry[start:start + ID_SEARCH_CHUNK],
                 )
-            kept = sorted(owed)
-            if len(kept) > LINKS_OWED_MAX:
-                self._note_problem(
-                    f"Space {space_key}: the links of {len(kept) - LINKS_OWED_MAX} {record_type.value} records could "
-                    "not be read; a full sync reads them again",
-                    unread=False,
-                )
-                kept = kept[:LINKS_OWED_MAX]
-            if kept != before:
-                await self.pages_sync_point.update_sync_point(key, {"ids": json.dumps(kept)})
+            await self._write_links_owed(key, space_key, record_type, before, owed)
             if retry:
                 self.logger.debug(
                     "confluence.links_owed.retried",
                     extra={"space_key": space_key, "record_type": record_type.value, "retried": len(retry),
-                           "still_owed": len(kept)},
+                           "still_owed": min(len(owed), LINKS_OWED_MAX)},
                 )
+
+    async def _store_links_owed(self, space_key: str) -> None:
+        """Store, without reading them again, the ids owed before and those this sync could not read, less those it
+        read: for a space whose sync ended before ``_retry_links_owed``."""
+        for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+            owed, done = self._links_reads.get((space_key, record_type), (set(), set()))
+            key = self._links_owed_key(space_key, record_type)
+            before = json.loads((await self.pages_sync_point.read_sync_point(key) or {}).get("ids") or "[]")
+            await self._write_links_owed(key, space_key, record_type, before, (set(before) | owed) - done)
+
+    @staticmethod
+    def _links_owed_key(space_key: str, record_type: RecordType) -> str:
+        return generate_record_sync_point_key(RecordType.WEBPAGE.value, "links_owed", f"{record_type.value}/{space_key}")
+
+    async def _write_links_owed(
+        self, key: str, space_key: str, record_type: RecordType, before: list[str], owed: set[str],
+    ) -> None:
+        kept = sorted(owed)
+        if len(kept) > LINKS_OWED_MAX:
+            self._note_problem(
+                f"Space {space_key}: the links of {len(kept) - LINKS_OWED_MAX} {record_type.value} records could "
+                "not be read; a full sync reads them again",
+                unread=False,
+            )
+            kept = kept[:LINKS_OWED_MAX]
+        if kept != before:
+            await self.pages_sync_point.update_sync_point(key, {"ids": json.dumps(kept)})
 
     async def _resync_pages_with_changed_attachments(self, space_key: str) -> None:
         """Sync again the pages and blog posts of a space whose attachments changed since the last check.
@@ -3254,12 +3270,33 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.progress.advance_units("space")
 
     async def _sync_space_content(self, space: RecordGroup) -> None:
-        """One space's folders, pages and blog posts, then what left it."""
-        space_key = space.short_name
+        """One space's folders, pages and blog posts, then what left it.
 
+        The ids of pages whose links could not be read are stored however the space's sync ends, a failure part way
+        included: their source time does not move, so a sync that lost them would never read their links again.
+        """
+        space_key = space.short_name
         self.logger.info(f"Syncing space: {space.name} ({space_key})")
         for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
             self._links_reads.pop((space_key, record_type), None)
+        retried = False
+        try:
+            await self._sync_space_parts(space)
+            retried = await self._retry_links_owed_or_note(space_key)
+        finally:
+            if not retried:
+                try:
+                    await self._store_links_owed(space_key)
+                except AtlassianQuotaExhausted:
+                    raise
+                except Exception as e:
+                    # Not raised over the error that ended the space's sync; the ids stored before stay.
+                    log_skipped_part(self.logger, e, f"Could not store the links owed in space {space_key}: {e}")
+            for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+                self._links_reads.pop((space_key, record_type), None)
+
+    async def _sync_space_parts(self, space: RecordGroup) -> None:
+        space_key = space.short_name
         await self._remove_folders_gone(space, await self._sync_folders(space_key))
 
         try:
@@ -3305,20 +3342,20 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 unread=False,
             )
 
+    async def _retry_links_owed_or_note(self, space_key: str) -> bool:
+        """``_retry_links_owed``; False when it failed, so the caller stores what is owed without the retry."""
         try:
             await self._retry_links_owed(space_key)
+            return True
         except AtlassianQuotaExhausted:
             raise
         except Exception as e:
-            # The owed ids stay stored, so the next sync reads them again.
             self.logger.warning(f"Could not read again the links owed in space {space_key}: {e}", exc_info=True)
             self._note_problem(
                 f"Space {space_key}: couldn't read again the links of some pages; the next sync tries again",
                 unread=False,
             )
-        finally:
-            for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
-                self._links_reads.pop((space_key, record_type), None)
+            return False
 
     async def _remove_content_gone_from_source(
         self, space: RecordGroup, record_type: RecordType, listing: ContentListing

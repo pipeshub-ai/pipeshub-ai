@@ -473,6 +473,31 @@ class TestLinksOwedAreReadAgain:
         ds.get_pages_v1.assert_not_awaited()
         assert list(written.values()) == [[]]
 
+    @pytest.mark.parametrize("bound", [None, 1])
+    async def test_a_space_sync_that_fails_after_a_failed_body_read_still_stores_its_id(
+        self, monkeypatch: pytest.MonkeyPatch, bound: int | None,
+    ) -> None:
+        if bound:
+            monkeypatch.setattr("app.connectors.sources.atlassian.confluence_cloud.connector.LINKS_OWED_MAX", bound)
+        c = _mk_connector()
+        ds = _ds_with_bodies({})
+        ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
+        _sync_with(c, ds, [_sync_page_data_with_attachments([])], {})
+        written = _owed_store(c, {"CONFLUENCE_PAGE/": ["099999", "100000"]})
+        c._sync_folders = AsyncMock(return_value=None)
+        c._remove_folders_gone = AsyncMock()
+        c._reindex_pages_with_changed_comments = AsyncMock()
+        c._remove_content_gone_from_source = AsyncMock(side_effect=RuntimeError("graph read failed"))
+        space = MagicMock(short_name="S1", external_group_id="sp1")
+        space.name = "Space 1"
+
+        with pytest.raises(RuntimeError):
+            await c._sync_space_content(space)
+
+        # The ids owed before are kept too: the sync ended before reading them again.
+        assert list(written.values()) == [["099999", "100000", "100001"][: bound or 3]]
+        assert c._links_reads == {}
+
     async def test_the_list_is_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("app.connectors.sources.atlassian.confluence_cloud.connector.LINKS_OWED_MAX", 2)
         c = _mk_connector()
