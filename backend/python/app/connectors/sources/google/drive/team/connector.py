@@ -698,8 +698,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holders_checked: set[str] = set()
         # The check a refused re-index owes per file, until the list has it (`_owe_check_of_refused_write`).
         self._checks_to_list: dict[str, str] = {}
-        # Items whose last read by id got no answer: asked for last. A restart forgets them, which costs one run.
-        self._ids_without_answer: set[str] = set()
+        # Items whose last read by id got no answer, the latest one last: asked for after the others, in this order. A
+        # restart forgets them, and so does having more than MAX_FAILED_ITEMS; that costs a run or two.
+        self._ids_without_answer: dict[str, None] = {}
         self._sync_notes = _ItemNotes()
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
         self._holder_recheck_lock = asyncio.Lock()
@@ -2147,7 +2148,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 failed.add(file_id)
 
         without_answer = 0
-        ids = sorted(ids, key=lambda i: i in self._ids_without_answer)
+        silent = {file_id: n for n, file_id in enumerate(self._ids_without_answer)}
+        ids = sorted(ids, key=lambda i: silent.get(i, -1))
         for n, file_id in enumerate(ids):
             if without_answer >= MAX_READS_WITHOUT_ANSWER:
                 self.logger.warning(f"{len(ids) - n} waiting item(s) are read again next run: Google does not answer")
@@ -2160,7 +2162,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 )
             except HttpError as e:
                 without_answer = 0
-                self._ids_without_answer.discard(file_id)
+                self._ids_without_answer.pop(file_id, None)
                 if e.resp.status == HttpStatusCode.NOT_FOUND.value:
                     if refused is not None:
                         refused.clear(file_id)
@@ -2191,14 +2193,17 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if not isinstance(e, (OSError, HttpLib2Error, HttpClientError)):
                     raise
                 without_answer += 1
-                self._ids_without_answer.add(file_id)
+                self._ids_without_answer.pop(file_id, None)
+                self._ids_without_answer[file_id] = None
+                if len(self._ids_without_answer) > MAX_FAILED_ITEMS:
+                    del self._ids_without_answer[next(iter(self._ids_without_answer))]
                 self.logger.warning(
                     f"Reading a failed item again by id got no answer ({type(e).__name__}); it is read again next run"
                 )
                 keep(file_id)
                 continue
             without_answer = 0
-            self._ids_without_answer.discard(file_id)
+            self._ids_without_answer.pop(file_id, None)
             if refused is not None:
                 refused.clear(file_id)
             if metadata.get("trashed"):

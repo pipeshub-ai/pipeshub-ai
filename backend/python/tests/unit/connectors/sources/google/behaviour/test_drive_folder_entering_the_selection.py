@@ -314,6 +314,42 @@ async def test_files_that_never_answer_do_not_stand_before_the_others(selection:
 
 
 @pytest.mark.parametrize("selection", [h for h in HOMES if h.startswith("Workspace")], indirect=True)
+async def test_a_file_that_gave_no_answer_once_is_asked_for_again(
+    selection: Callable[..., Selection], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three other files never answer."""
+    import app.connectors.sources.google.drive.team.connector as team
+
+    files = ["f0", "f1", "f2", "f3"]
+    drive = selection(*files)
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    drive.http.fail("GET", r"/drive/v3/files/f\d", 503, "backendError")
+    await drive.harness.sync()
+    drive.http.clear_faults()
+    hang = {*files}
+
+    def read(request: ApiRequest) -> object:
+        if request.path.rsplit("/", 1)[-1] in hang:
+            raise TimeoutError("timed out")
+        return drive.world._files_get(request)
+
+    drive.http.route("GET", r"/drive/v3/files/f\d", read)
+    for _ in range(2):
+        await drive.harness.sync()
+    assert set(drive.harness.connector._ids_without_answer) == {*files}
+    hang.remove("f3")
+    for _ in range(2):
+        await drive.harness.sync()
+    assert drive.stored(*files) == [False, False, False, True]
+    assert set(drive.harness.connector._ids_without_answer) == hang
+
+    monkeypatch.setattr(team, "MAX_FAILED_ITEMS", 2)
+    await drive.harness.sync()
+    assert len(drive.harness.connector._ids_without_answer) == 2, "no more than that are remembered"
+
+
+@pytest.mark.parametrize("selection", [h for h in HOMES if h.startswith("Workspace")], indirect=True)
 async def test_a_sign_in_that_fails_still_ends_the_run(selection: Callable[..., Selection]) -> None:
     from google.auth.exceptions import RefreshError
 
