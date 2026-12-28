@@ -1317,9 +1317,14 @@ class ThreadsLeftOut {
   }
 
   /** The rows copied now, in order, each with what those left out before it leave it to tell. */
-  toldBy(rows: readonly object[]): object[] {
-    return rows.map((row) => {
-      const seq = this.seqOf.get(String((row as { _id?: unknown })._id));
+  toldBy(
+    rows: readonly object[],
+    /** The row one was copied from. */
+    from: (row: object, i: number) => unknown = (row) =>
+      (row as { _id?: unknown })._id,
+  ): object[] {
+    return rows.map((row, i) => {
+      const seq = this.seqOf.get(String(from(row, i)));
       if (seq === undefined) return row;
       const reached = this.open.some((at) => at <= seq);
       this.open = this.open.filter((at) => at > seq);
@@ -1594,12 +1599,18 @@ export async function createCompareBranch(
       { userId, orgId },
       identity,
     );
-    const copied = await copiesFor(
+    const rows = await copiesFor(
       source,
       shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
       thread,
     );
+    const threads = new ThreadsLeftOut();
+    threads.read(thread.map(({ dto }) => dto));
+    const copied = threads.toldBy(
+      rows,
+      (_row, i) => thread[i]?.dto._id,
+    ) as NewMessage[];
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);
       await repo.appendMessages(conversation._id, orgId, batch, unit);

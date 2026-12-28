@@ -329,15 +329,18 @@ export function withUnnamedWords(given: SourcesGiven): SourcesGiven {
 
 /**
  * A copied answer after a question whose words of others the copy leaves out: it may repeat them, and in the copy nothing
- * before it tells of them any more. One with no list is not known in a copy already.
+ * before it tells of them any more. One with no list gets one that says so, and that its asker is still judged by the
+ * answers before it (`tooMany`).
  */
 export function givenUnnamedWords<T extends { sourcesGiven?: unknown }>(
   answer: T,
 ): T {
-  const given = parseSourcesGiven(answer.sourcesGiven);
-  return given === undefined
-    ? answer
-    : { ...answer, sourcesGiven: withUnnamedWords(given) };
+  const given = parseSourcesGiven(answer.sourcesGiven) ?? {
+    recordIds: [],
+    tooMany: true as const,
+    complete: false,
+  };
+  return { ...answer, sourcesGiven: withUnnamedWords(given) };
 }
 
 /** The records of `given` its asker could open when the turn started, those the answers used first. */

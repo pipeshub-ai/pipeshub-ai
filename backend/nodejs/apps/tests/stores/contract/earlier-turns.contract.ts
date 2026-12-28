@@ -33,9 +33,12 @@ import {
   getConversationById,
   regenerateAgentAnswers,
   regenerateAnswers,
+  shareConversationById,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
 import { getProjectConversations } from '../../../src/modules/projects/controller/project.controller';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
+import type * as compareController from '../../../src/modules/enterprise_search/controller/compare.controller';
+import { ConversationSharing } from '../../../src/modules/enterprise_search/services/conversation/sharing/conversation-sharing';
 import * as conversationArtifacts from '../../../src/modules/artifacts/services/conversation-artifacts.service';
 import { senderHistoryCheck } from '../../../src/modules/enterprise_search/utils/own-answers';
 import { withUnnamedWords } from '../../../src/modules/agent-harness/domain/sources-given';
@@ -55,11 +58,25 @@ import { inOrg } from '../pg-store-harness';
 
 const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
 
+/** The Compare handlers as a process of the store under test has them: they pick their store as they are loaded. */
+const compareHandlers = (): typeof compareController => {
+  const at = require.resolve('../../../src/modules/enterprise_search/controller/compare.controller');
+  const loaded = require.cache[at];
+  delete require.cache[at];
+  try {
+    return require(at) as typeof compareController;
+  } finally {
+    if (loaded) require.cache[at] = loaded;
+  }
+};
+
 export interface EarlierTurnsFixture {
   repo: ConversationRepository;
   newId: () => string;
   /** Whether a failed unit of work is rolled back: not on a MongoDB without a replica set. */
   transactional: boolean;
+  /** Whether Compare can branch a chat: the PostgreSQL store keeps no branches. */
+  branches: boolean;
 }
 
 const ASKS = ['follow-up', 'regenerate', 'edit'] as const;
@@ -1515,7 +1532,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
        * A chat of `ann`'s stored by an earlier release and `cem`'s since: his turn, hers (`between`) and two more of his,
        * each answer with `lists`. The answers he and a third person read there, in his copy of it and in a copy of that.
        */
-      const copiedOn = async (kind: 'chat' | 'agent', lists: object, between: (hers: Turns, his: Turns) => NewMessage[]) => {
+      const handedOn = async (kind: 'chat' | 'agent', lists: object, between: (hers: Turns, his: Turns) => NewMessage[]) => {
         const org = fx.newId(), ann = fx.newId(), cem = fx.newId(), eve = fx.newId();
         const his: Turns = (name) => plainTurn(name, { ...lists, requestedBy: cem }, { authorUserId: cem });
         const hers: Turns = (name) => plainTurn(name, { ...known, requestedBy: ann }, { authorUserId: ann });
@@ -1528,11 +1545,19 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect(await repo.transferOwners(org, [_id], ann, cem)).to.deep.equal([_id]);
           return { chatId: _id, lastAnswer: '', ...(kind === 'agent' && { agentKey: AGENT }) };
         }, cem);
-        const readIn = async (of: ToldChat) => {
-          await inOrg(org, () => repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, of.chatId, { isShared: true, sharedWith: [{ userId: eve, accessLevel: 'read' }], orgId: org }), cem);
+        /** What he and `eve` read of it. */
+        const readOf = async (of: ToldChat) => {
           const [own, third] = [await pageShownTo(org, cem, of), await pageShownTo(org, eve, of)].map((rows) =>
             ['early', 'after', 'second', 'later', 'last'].filter((name) => answersOf(rows, name).length > 0));
           return { own, third };
+        };
+        return { org, ann, cem, eve, chat, readOf };
+      };
+      const copiedOn = async (kind: 'chat' | 'agent', ...of: [lists: object, between: (hers: Turns, his: Turns) => NewMessage[]]) => {
+        const { org, cem, eve, chat, readOf } = await handedOn(kind, ...of);
+        const readIn = async (of: ToldChat) => {
+          await inOrg(org, () => repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, of.chatId, { isShared: true, sharedWith: [{ userId: eve, accessLevel: 'read' }], orgId: org }), cem);
+          return readOf(of);
         };
         const copyOf = async (of: ToldChat, next: string): Promise<ToldChat> => {
           const rows = await inOrg(org, () => repo.listMessages(of.chatId, { orgId: org }), cem);
@@ -1588,6 +1613,48 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             });
           });
         }
+      }
+
+      for (const [first, content] of [["a thread's question", asked], ['a typed one', 'threaded asked']] as const) {
+        const third = content === asked ? ['early'] : HIS;
+        for (const kind of ['chat', 'agent'] as const)
+          it(`${kind === 'agent' ? "an agent's chat" : 'a plain chat'} stored by an earlier release that is someone else's since, after ${first} nothing answered: their own answers as they and a third person read them`, async () => {
+            expect(await copiedOn(kind, known, (hers) => [{ ...hers('threaded')[0]!, content }])).to.deep.equal({
+              inChat: { own: HIS, third },
+              inCopy: { own: [...HIS, 'later'], third },
+              inCopyOfCopy: { own: [...HIS, 'later', 'last'], third },
+            });
+          });
+
+        for (const how of ['answered', 'not answered'] as const)
+          it(`a chat stored by an earlier release that is someone else's since, after ${first} ${how}: the newest rows as a third person reads them, the page of its owner and what their model is given`, async () => {
+            const { org, cem, eve, chat } = await handedOn('chat', known, (hers) => [{ ...hers('threaded')[0]!, content }, ...(how === 'answered' ? [hers('threaded')[1]!] : []), ...hers('hers')]);
+            const names = (rows: Array<{ content: string }>) => ['early', 'hers', 'after', 'second'].filter((name) => answersOf(rows, name).length > 0);
+            await inOrg(org, () => repo.setSharing({ kind: 'chat' }, chat.chatId, { isShared: true, sharedWith: [{ userId: eve, accessLevel: 'read' }], orgId: org }), cem);
+            const newest = names(await pageShownTo(org, eve, chat, [], 4));
+            const owner = names(await pageShownTo(org, cem, chat));
+            expect({ newest, owner, model: names(await told('follow-up', org, cem, chat)) }).to.deep.equal(
+              content === asked
+                ? { newest: [], owner: HIS, model: HIS }
+                : { newest: ['after', 'second'], owner: ['early', 'hers', 'after', 'second'], model: HIS },
+            );
+          });
+
+        if (fx.branches) for (const how of ['answered', 'failed', 'not answered'] as const)
+          for (const [says, lists] of [['its lists', known], ['its lists and its label', { ...known, label }], ['its label alone', { label }], ['nothing', {}]] as const)
+            it(`the branch Compare makes of a chat stored by an earlier release that is someone else's since, after ${first} ${how}, known by ${says}: their own answers as they and a third person read them`, async () => {
+              const { org, cem, eve, chat, readOf } = await handedOn('chat', lists, (hers) => {
+                const [question, answer] = [{ ...hers('threaded')[0]!, content }, hers('threaded')[1]!];
+                return how === 'answered' ? [question, answer] : how === 'failed' ? [question, { ...answer, messageType: 'error', content: 'It failed.' }] : [question];
+              });
+              const rows = await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), cem);
+              const compared = rows.find(({ dto }) => dto.content === 'second asked')!.dto._id;
+              const made = await handled(org, cem, behindGuard(realGuards(), 'read', compareHandlers().createCompareBranchHandler() as never, 'chat'), { params: { conversationId: chat.chatId }, body: { userMessageId: compared } });
+              const branch = { ...chat, chatId: String(made.branchConversationId) };
+              sinon.stub(ConversationSharing.prototype as unknown as { assertOrgUsers: () => Promise<void> }, 'assertOrgUsers').resolves();
+              await handled(org, cem, behindGuard(realGuards(), 'manageSharing', shareConversationById(appConfig) as never, 'chat'), { params: { conversationId: branch.chatId }, body: { userIds: [eve] } });
+              expect(await readOf(branch)).to.deep.equal({ own: ['early', 'after'], third: third.filter((name) => name !== 'second') });
+            });
       }
 
       for (const [form, content] of [['others write in', asked], ['its person is alone in', alone]] as const)
