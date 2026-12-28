@@ -101,9 +101,9 @@ UNMEASURED_WORST_SECONDS = 20.0
 BASE_SHARD = 1
 # The files that assert on a plan (they run EXPLAIN or read plan_gate) are placed only in shards 1..PLAN_SHARDS (the pinned files in shard 1, the rest packed over
 # 2..PLAN_SHARDS), so a pull request can run PostgreSQL 17, the version whose plans differ, on those shards alone and skip it on the others (pg-runtime.yml
-# `exclude`, #7518). Every other unit may go to any shard but 1. 64 min of such cases (the generated worlds of the pinned files included) fit in shards 2-6 beside
+# `exclude`, #7518). Every other unit may go to any shard but 1. 64 min of such cases (the generated worlds of the pinned files included) fit in shards 2-7 beside
 # their other suites (SHARD_EXTRA_SECONDS); fewer shards would go over the budget.
-PLAN_SHARDS = 6
+PLAN_SHARDS = 7
 PLAN_MARKERS = ("EXPLAIN", "plan_gate")
 STATS_FILES = tuple(
     f"{SUITE}/{name}.py" for name in ("test_kh_listing_flat", "test_kh_all_records_grants", "test_kh_browse", "test_kg_read")
