@@ -2222,6 +2222,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                     await self._drop_grants_the_drive_keeps_out(existing_record, item_drive_id)
                     # Decided only now: another reader's task may have read the list, or asked, since the note above.
                     changes_drive, asks_holders = await holders_to_ask()
+                    if asks_holders:
+                        self._notes.holders_asked.setdefault(file_id, self._list_stored_by_sync(file_id))
                     if self._notes.asked_in.get(file_id, item_drive_id) != item_drive_id:
                         self._notes.sharing_read.discard(file_id)  # a list read in this run was of the place it left
                     if self._notes.sharing_not_stored.get(file_id, item_drive_id) != item_drive_id:
