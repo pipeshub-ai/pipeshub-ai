@@ -354,14 +354,14 @@ async def test_a_connector_held_by_another_write_keeps_nobody_waiting(held_for: 
     assert store_timeout(None) is None
 
 
-async def test_a_mark_nobody_answered_is_still_cleared() -> None:
-    """This side gave up, so the store may have written it: that is not a connector that is only busy."""
+@pytest.mark.parametrize("failure", [TimeoutError, _TimedOutError], ids=["this side gave up", "a second try met a lock"])
+async def test_a_mark_that_was_written_unanswered_is_cleared(failure: type[Exception]) -> None:
     graph = _Graph("IDLE")
     write = graph.update_nodes_if
 
     async def written_unanswered(*args: Any) -> None:  # noqa: ANN401
         await write(*args)
-        raise TimeoutError
+        raise failure
 
     graph.update_nodes_if = written_unanswered  # type: ignore[method-assign]
     with pytest.raises(ConnectorBusyError):

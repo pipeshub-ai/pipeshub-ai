@@ -102,9 +102,10 @@ async def request_connector_delete(
     except Exception as e:
         busy = ConnectorBusyError(f"connector {connector_id} could not be marked in time; its delete was not started")
         held = step == "mark" and ended_by_lock_or_limit(e)
-        # The store ended the mark and rolled it back, so there is none to clear, which would wait for the same lock again. A
-        # ``TimeoutError`` is this side giving up: the store may have written it.
-        if held and not chain_has(e, TimeoutError):
+        # The store ended the mark and rolled it back, so there is none to clear, which would wait for the same lock again. Unless
+        # it was a second try, after one that was written and whose answer was lost: the read tells. A ``TimeoutError`` is this
+        # side giving up: the store may write it yet.
+        if held and not chain_has(e, TimeoutError) and await _to_its_end(_is_unmarked(graph_provider, connector_id)):
             raise busy from e
         # Only the record's write was not answered: the mark is there, and stays.
         marked = isinstance(e.__cause__, IntentWriteUnanswered)
@@ -201,6 +202,19 @@ async def _to_its_end(cleanup: Coroutine[Any, Any, bool | None]) -> bool | None:
     if cancelled is not None:
         raise cancelled
     return task.result()
+
+
+async def _is_unmarked(
+    graph_provider: Any,  # noqa: ANN401 - IGraphDBProvider
+    connector_id: str,
+) -> bool:
+    """Whether the connector is certainly not DELETING. A read, so it waits for no write that holds the connector."""
+    with contextlib.suppress(Exception):
+        async with asyncio.timeout(_NO_ANSWER_SECONDS):
+            with store_deadline(time.monotonic() + REQUEST_WAIT_SECONDS):
+                app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        return app is None or app.get("status") != APP_STATUS_DELETING
+    return False
 
 
 async def _unmark(
