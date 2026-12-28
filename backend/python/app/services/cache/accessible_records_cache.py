@@ -131,6 +131,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         self._bus = bus      # REDIS_MODE=postgres: invalidations reach the other processes through it
         self._enabled = enabled and redis_client is not None
         self._down_until = 0.0
+        self._maps_down_until = 0.0  # the same for the maps' own Redis, when the epochs are on another one
         # Keys whose delete failed, with the monotonic time they expire anyway.
         # Shared by both loops of the indexing service, hence the thread lock.
         self._pending_deletes: dict[str, float] = {}
@@ -551,6 +552,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         background retry instead."""
         if not self._enabled:
             return
+        await self._drop_maps_first(keys)
         if time.monotonic() < self._down_until:
             self._retry_later(keys)
             return
@@ -568,6 +570,21 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         # Keys can be left pending by a retry task that was cancelled with its
         # loop (a consumer restarting its worker thread); pick them up here.
         self._ensure_retry_task()
+
+    async def _drop_maps_first(self, keys: tuple[str, ...]) -> None:
+        """With the epochs on another Redis than the maps, drop the maps before that one is asked: while it does not
+        answer, the maps would stay readable. The bump and a second delete still follow, against a fill in flight."""
+        maps = [key for key in keys if not self._is_epoch_key(key)]
+        if not maps or (self._epoch_loop_clients or self._epoch_redis) is None or time.monotonic() < self._maps_down_until:
+            return
+        try:
+            async with self._client().pipeline(transaction=False) as pipe:
+                for key in maps:
+                    pipe.delete(key)
+                await pipe.execute()
+        except Exception as e:
+            self._maps_down_until = time.monotonic() + self.DOWN_BACKOFF_SECONDS
+            self.logger.warning("Could not drop accessible-records cache entries at first (%s)", error_text(e))
 
     def _is_epoch_key(self, key: str) -> bool:
         return key.startswith(f"{self._namespaced_prefix()}:{self._EPOCH_SEGMENT}:")
@@ -725,7 +742,7 @@ class AccessibleRecordsInvalidator:
         self._settle_lock = threading.Lock()
 
     async def on_connector_permissions_changed(
-        self, connector_id: str, org_id: str | None = None
+        self, connector_id: str, org_id: str | None = None, *, at_once: bool = False
     ) -> None:
         """Drop a connector's entries now, and keep dropping them while changes arrive.
 
@@ -735,14 +752,16 @@ class AccessibleRecordsInvalidator:
         written. Deletes are coalesced: the first change deletes at once, and a
         change inside the window is deleted when the window ends, then the
         window starts again -- a sync narrowing access record after record
-        costs one delete per window, not one per record.
+        costs one delete per window, not one per record. ``at_once`` deletes
+        inside the window too.
         """
         try:
             if not connector_id:
                 return
+            drop = self.cache.invalidate_connector if at_once else self.cache.mark_connector_changed
             run = self._join_settle_run(self._settling, connector_id, org_id)
             if run is not None:
-                await self.cache.mark_connector_changed(run.org_id, connector_id)
+                await drop(run.org_id, connector_id)
                 return
             org_id = org_id or await self._org_for_app(connector_id)
             if not org_id:
@@ -758,7 +777,7 @@ class AccessibleRecordsInvalidator:
                 start_window=self.PERMISSION_CHANGE_SETTLE_SECONDS,
             )
             if run is not None:
-                await self.cache.mark_connector_changed(run.org_id, connector_id)
+                await drop(run.org_id, connector_id)
                 return
             await self.cache.invalidate_connector(org_id, connector_id)
         except Exception as e:

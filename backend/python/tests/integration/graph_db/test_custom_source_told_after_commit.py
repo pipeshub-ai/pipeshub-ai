@@ -5,6 +5,7 @@ Environment: NEO4J_IT_URI, ARANGO_IT_URL, PG_CORE_URL, as for the writer's tests
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from typing import Any
 
@@ -13,9 +14,14 @@ import pytest
 from app.config.constants.arangodb import ProgressStatus
 from app.connectors.sources.custom_source import writer
 from app.connectors.sources.custom_source.model import Content, DeleteTarget
+from tests.integration.graph_db.test_custom_source_no_content_reindex import (
+    Indexing,
+    set_up,
+)
 from tests.integration.graph_db.test_custom_source_writer import (
     Killed,
     Source,
+    as_indexed,
     body,
     box,
     doc,
@@ -190,3 +196,32 @@ async def test_what_one_push_is_sending_is_not_sent_by_another_at_the_same_time(
     assert seen == [-1, 0]
     assert sorted(e for e, _ in s.sent()) == ["syncVectorMembership", "upsert"]
     assert not s.writer._telling
+
+
+async def test_new_content_cut_off_after_the_broker_took_it_is_indexed_once_however_often_it_is_sent(
+    s: Source, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """The broker has the message and its answer never comes: the item is not marked as queued, so the sweep sends it again."""
+    monkeypatch.setattr(writer, "_AFTER_SECONDS", 0.5)
+    await set_up(s)
+    taken: list[dict] = []
+
+    async def send(_topic: str, messages: list) -> list[bool]:
+        taken.extend(message for _, message in messages)
+        await asyncio.sleep(60)
+        return [True] * len(messages)
+
+    s.processor.messaging_producer.send_messages.side_effect = send
+    [outcome] = await s.writer.apply(s.ctx, [doc("doc", "ann", text="the text")])
+    assert outcome.error is None
+    assert (await s.record("doc"))["indexingStatus"] == ProgressStatus.NOT_STARTED.value
+    [message] = [m for m in taken if m["eventType"] == "newRecord"]
+
+    indexing = Indexing(s)
+    indexing.fetch.side_effect, indexing.fetch.return_value = None, {"data": b"the text"}
+    await indexing.handle(message["eventType"], message["payload"])
+    assert (indexing.raised, indexing.parsed) == ([], 1)
+    await as_indexed(s, "doc", "vrid-doc")
+    await indexing.handle(message["eventType"], message["payload"])
+    assert (indexing.raised, indexing.parsed) == ([], 1), "the second one finds the text indexed"
+    assert (await s.record("doc"))["indexingStatus"] == ProgressStatus.COMPLETED.value

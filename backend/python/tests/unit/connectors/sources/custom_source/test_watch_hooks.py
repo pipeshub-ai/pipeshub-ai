@@ -103,7 +103,7 @@ async def test_a_write_tried_again_is_counted_and_its_push_logged(world: World, 
     monkeypatch.setattr(writer.people, "resolve", AsyncMock(return_value={}))
 
     async def answer(method, changes) -> list:
-        work = SimpleNamespace(removal=True, grants=list, entry=None, index=0)
+        work = SimpleNamespace(removal=True, grants=list, entry=None, index=0, request=writer._Request())
         await real._write(world.context, [work], None, deadline=None, background=False)
         return [Writer.applied(method, change) for change in changes]
 

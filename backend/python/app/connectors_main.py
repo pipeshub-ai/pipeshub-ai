@@ -1731,7 +1731,7 @@ async def _build_custom_source_writer(
             await ensure_schema()
 
         async def drop_access(org_id: str, connector_id: str) -> None:
-            await notify_connector_permissions_changed(connector_id, org_id)
+            await notify_connector_permissions_changed(connector_id, org_id, at_once=True)
 
         content = Content(data_store, rows, UploadStorage(config_service, logger), config_service)
         app.state.custom_source_writer = Writer(
