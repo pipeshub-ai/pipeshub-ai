@@ -31,15 +31,16 @@ def _locked_pdf() -> bytes:
     return one_page("Locked", "Nobody reads this.").replace(b"/Root 1 0 R >>", b"/Root 1 0 R " + lock + b" >>")
 
 
-def _long_pdf(pages: int) -> bytes:
-    """Every page is the same short text."""
-    text = b"BT /F1 14 Tf 72 720 Td (One of many pages) Tj ET"
+def _long_pdf(pages: int, word: str) -> bytes:
+    """Every page is the same short text, and the word is on the last one only: whoever finds it has read the whole file."""
+    texts = [b"BT /F1 14 Tf 72 720 Td (%s) Tj ET" % text for text in (b"One of many pages", b"The last page " + word.encode())]
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
     bodies = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % (5 + n) for n in range(pages)), pages),
-        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text),
+        b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % (6 + n) for n in range(pages)), pages),
+        *[b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text) for text in texts],
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        *[b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R /Resources << /Font << /F1 4 0 R >> >> >>"] * pages,
+        *[page % 3] * (pages - 1), page % 4,
     ]
     out, places = b"%PDF-1.4\n", []
     for number, body in enumerate(bodies, 1):
@@ -56,7 +57,7 @@ CANNOT_BE_READ: dict[str, dict[str, Any]] = {
     "a PDF with a password": {"file": ("locked.pdf", _locked_pdf())},
     "a PDF with nothing on it": {"file": ("blank.pdf", one_page("", ""))},
     "a Word file with nothing in it": {"file": ("empty.docx", word_file("", ""))},
-    "a PDF with more pages than are indexed": {"file": ("long.pdf", _long_pdf(501))},
+    "a PDF with more pages than are indexed": {"file": ("long.pdf", lambda word: _long_pdf(501, word))},
     "a picture": {"file": ("picture.png", _png())},
     "a code file with no ending": {"type": "code_file"},
     "a release": {"type": "release"},
@@ -76,7 +77,8 @@ def test_what_is_not_searchable_is_in_the_list_of_problems(world: World, name: s
     how, word = CANNOT_BE_READ[name], world.crm.new_word()
     content = {"mimeType": "text/plain", "text": f"The shipping code is {word}."}
     if "file" in how:
-        up = world.source.client.upload(word, *how["file"])
+        file_name, data = how["file"]
+        up = world.source.client.upload(word, file_name, data(word) if callable(data) else data)
         if "error" in up:  # refused at once: the sender knows
             assert up["error"]["retryable"] is False, up
             return
