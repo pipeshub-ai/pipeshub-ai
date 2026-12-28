@@ -8,7 +8,7 @@ import posixpath
 import re
 from typing import TYPE_CHECKING
 
-from harness_core.sandbox.egress.policy import policy_errors
+from harness_core.sandbox.egress.policy import normalize_host, policy_errors
 from harness_core.sandbox.mcp_runner.errors import (
     RunnerEgressInvalid,
     RunnerEnvUndeclared,
@@ -135,6 +135,8 @@ def secret_routes(
     """The server's environment (each secret as a placeholder) and the routes that put the secret back on its way
     to every listed host. The server never holds a secret; the proxy adds it where the placeholder appears in a
     header or the URL (OWD-1). An empty value stays empty."""
+    # A host listed with several ports is one destination of a secret: the policy refuses a second route to it.
+    hosts = tuple(dict.fromkeys(normalize_host(h.host) for h in spec.egress))
     env: dict[str, str] = {}
     routes: list[TokenRoute] = []
     for name, value in sorted(secrets.items()):
@@ -144,7 +146,7 @@ def secret_routes(
         stand_in = placeholder()
         env[name] = stand_in
         sealed = sealer.seal(stand_in, value)
-        routes.extend(TokenRoute(stand_in, h.host, sealed, CredentialInjection.SUBSTITUTE) for h in spec.egress)
+        routes.extend(TokenRoute(stand_in, host, sealed, CredentialInjection.SUBSTITUTE) for host in hosts)
     return env, tuple(routes)
 
 
@@ -165,6 +167,8 @@ def parse_egress_host(entry: str) -> RunnerEgressHost:
         return RunnerEgressHost(text, DEFAULT_HTTPS_PORTS if https else DEFAULT_HTTP_PORTS, https=https)
     if not port.isdigit() or not 0 < int(port) < 65536:
         raise RunnerEgressInvalid(f"egress host {entry!r} has a bad port")
+    if not https and int(port) in DEFAULT_HTTPS_PORTS:
+        raise RunnerEgressInvalid(f"egress host {entry!r}: port 443 is https only; list the host without http://")
     return RunnerEgressHost(host, (int(port),), https=https)
 
 

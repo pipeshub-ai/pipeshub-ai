@@ -122,6 +122,20 @@ def test_parse_egress_host_refuses_another_scheme_and_a_path(entry: str) -> None
         _ = parse_egress_host(entry)
 
 
+def test_plain_http_on_443_is_refused_when_it_is_listed() -> None:
+    with pytest.raises(RunnerEgressInvalid, match="443 is https only"):
+        _ = parse_egress_host("http://api.example.com:443")
+
+
+def test_a_host_listed_with_several_ports_gets_one_route_per_secret() -> None:
+    listed = spec(egress=tuple(parse_egress_host(e) for e in ("api.example.test", "http://API.example.test", "b.example")))
+    placeholders = iter((PLACEHOLDER, PLACEHOLDER + "2"))
+    secrets = {"TOKEN": "secret-value-0123456789", "OTHER": "other-value-0123456789"}
+    _, routes = secret_routes(listed, secrets, CredentialSealer(b"deployment-secret"), lambda: next(placeholders))
+    assert [r.destination for r in routes] == ["api.example.test", "b.example"] * 2
+    assert [d.ports for d in runner_egress_policy(listed, routes).destinations] == [(443,), (80,), (443,)]
+
+
 async def _forwarded_url(entry: str, url: str) -> str:
     """Where the egress proxy sends a plain http request that carries the server's placeholder."""
     clock, sealer = ManualClock(), CredentialSealer(b"deployment-secret")
