@@ -5373,6 +5373,7 @@
         "off": "Vypnuto. Nic se nesynchronizuje.",
         "queued": "Čeká na volné místo pro synchronizaci",
         "notSyncedYet": "Zatím nesynchronizováno",
+        "settingUp": "Ještě se nastavuje",
         "noSyncRecorded": "Lze prohledávat · historie začne příští synchronizací",
         "upToDate": "Aktuální",
         "upToDateAgo": "Aktuální · synchronizováno {{time}}",

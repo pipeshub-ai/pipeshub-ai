@@ -5179,6 +5179,7 @@
         "off": "Desactivado. No se sincroniza nada.",
         "queued": "Esperando un hueco libre para sincronizar",
         "notSyncedYet": "Aún no sincronizado",
+        "settingUp": "Aún se está configurando",
         "noSyncRecorded": "Se puede buscar · el historial empieza con la próxima sincronización",
         "upToDate": "Actualizado",
         "upToDateAgo": "Actualizado · sincronizado {{time}}",

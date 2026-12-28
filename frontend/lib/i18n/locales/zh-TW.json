@@ -5198,6 +5198,7 @@
         "off": "已關閉。不會同步任何內容。",
         "queued": "正在等待空出的同步名額",
         "notSyncedYet": "尚未同步",
+        "settingUp": "仍在設定中",
         "noSyncRecorded": "可搜尋 · 歷史紀錄將從下次同步開始",
         "upToDate": "已是最新",
         "upToDateAgo": "已是最新 · 同步於 {{time}}",

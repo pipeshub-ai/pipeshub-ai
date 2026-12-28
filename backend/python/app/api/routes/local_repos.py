@@ -43,7 +43,7 @@ from app.connectors.core.constants import ConnectorRequestKeys as K
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.modules.code_graph.enabled import CODE_GRAPH_ENABLED
 from app.services.graph_db.conditions import NOT_TRUE, Cond
-from app.connectors.core.sync.sync_dispatcher import SyncSpec, get_dispatcher
+from app.connectors.core.sync.sync_dispatcher import SyncSpec, get_dispatcher, submit_or_owe
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.connector import (
@@ -326,16 +326,16 @@ async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
 
 
 async def _kick(request: Request, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
-    await _kick_org(_caller(request)[0], repo, connector_id, incarnation)
+    await _kick_org(_caller(request)[0], request.app.state.graph_provider, repo, connector_id, incarnation)
 
 
-async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
-    """Start a sync of ``connector_id`` and stamp the kick. The stamp lands only on that connector's repository and, with ``incarnation``, only on
-    that one, never on one registered again under the key."""
+async def _kick_org(org_id: str, graph: Any, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:  # noqa: ANN401
+    """Start a sync of ``connector_id``, or have the one running followed by another, and stamp the kick. The stamp lands only on that
+    connector's repository and, with ``incarnation``, only on that one, never on one registered again under the key."""
     dispatcher = get_dispatcher()
     if dispatcher is None:
-        return  # the connector's own schedule will still pick the files up
-    await dispatcher.submit(SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
+        return  # a status poll starts it once there is one
+    await submit_or_owe(dispatcher, graph, SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
     # The sync is started whatever happens to the stamp, which only spaces out the status poll's restarts: a stamp that fails costs at most an
     # early restart, and must not report the started sync as refused.
     try:
@@ -359,7 +359,7 @@ class _Kick:
             return not taken
 
 
-def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick,
+def _kick_when_published(org_id: str, graph: Any, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick,  # noqa: ANN401
                          incarnation: str | None = None) -> Callable[[], None]:
     """What the build's thread runs once it has published: the sync is started from here, so a push that was answered before its build finished (a large
     repository) does not wait for a status poll or the schedule. The thread hands the work to the service's own loop."""
@@ -368,7 +368,7 @@ def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEv
         connector_id = (repo.meta_of(incarnation) or {}).get("connectorId")
         if not connector_id or loop.is_closed() or not once.claim():
             return
-        asyncio.run_coroutine_threadsafe(_kick_org(org_id, repo, connector_id, incarnation), loop).result(timeout=60)
+        asyncio.run_coroutine_threadsafe(_kick_org(org_id, graph, repo, connector_id, incarnation), loop).result(timeout=60)
 
     return kick
 
@@ -665,7 +665,7 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     # The repository this call commits: one removed and registered again under the key meanwhile is another, and this call answers 404 rather
     # than queue a commit on it, write its counts on it, take its epochs for this push's publication, kick its connector or report its status.
     incarnation = await _guarded(repo.ensure_incarnation)
-    status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once, incarnation),
+    status = await _guarded(repo.request_commit, _kick_when_published(org_id, request.app.state.graph_provider, repo, asyncio.get_running_loop(), once, incarnation),
                             incarnation=incarnation)
     # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.

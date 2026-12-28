@@ -5123,6 +5123,7 @@
         "off": "Aus. Es wird nichts synchronisiert.",
         "queued": "Wartet auf einen freien Synchronisierungsplatz",
         "notSyncedYet": "Noch nicht synchronisiert",
+        "settingUp": "Wird noch eingerichtet",
         "noSyncRecorded": "Durchsuchbar · der Verlauf beginnt mit der nächsten Synchronisierung",
         "upToDate": "Aktuell",
         "upToDateAgo": "Aktuell · synchronisiert {{time}}",

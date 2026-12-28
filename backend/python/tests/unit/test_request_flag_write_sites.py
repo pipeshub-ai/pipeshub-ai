@@ -161,7 +161,7 @@ ALLOWED: dict[tuple[str, str, str, str, str], tuple[int, str]] = {
         'a filter change that owes a full sync: a request',
     ),
     ('connectors/core/base/connector/connector_service.py', 'pendingResync', '_request_sync', 'set', 'blind'): (
-        2,
+        1,
         'a connector asks to be synced again: a request',
     ),
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'pendingFullSync', 'owe_full_sync', 'set', 'blind'): (
@@ -197,6 +197,10 @@ ALLOWED: dict[tuple[str, str, str, str, str], tuple[int, str]] = {
     ('connectors/core/sync/resume_claim.py', 'pendingResync', 'owe_catch_up_on_live_run', 'set', 'cas-without-flag'): (
         1,
         'the catch-up a live run owes, a compare-and-set on that run (its status, start and stop mark): a set, so the flag is not an expected field',
+    ),
+    ('connectors/core/sync/sync_dispatcher.py', 'pendingResync', 'submit_or_owe', 'set', 'blind'): (
+        1,
+        'a change at the source (a webhook, a push) that came while a sync runs: a request',
     ),
     ('connectors/core/sync/sync_runner.py', 'pendingFullSync', '_finalize', 'set', 'built'): (
         1,
