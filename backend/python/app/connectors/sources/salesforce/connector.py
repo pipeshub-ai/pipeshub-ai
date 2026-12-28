@@ -3107,6 +3107,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             Runs a full synchronization from the Salesforce instance.
             Syncs roles first (with hierarchy), then users with role permissions.
             """
+            await self._file_with_their_records()
             await self._reinitialize_token_if_needed()
             if not self.data_source:
                 raise connector_not_ready(self.display_name)
@@ -3902,6 +3903,75 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             return self._soql_query_paginated(api_version=api_version, q=soql)
         return SalesforceFileLinks(rows, self.data_entities_processor, self.data_store_provider,
                                    self.connector_id, self.logger)
+
+    async def _ensure_files_group(self) -> str:
+        """The record group for files whose record has none stored. It has no audience of its own: a file is read by
+        whoever reads the record it is attached to. [] clears the org-wide READ older versions gave this group."""
+        external_id = f"{self.data_entities_processor.org_id}-files"
+        await self.data_entities_processor.on_new_record_groups([(RecordGroup(
+            name="Salesforce Files",
+            external_group_id=external_id,
+            group_type=RecordGroupType.SALESFORCE_FILE,
+            connector_name=self.connector_name,
+            connector_id=self.connector_id,
+            is_internal=True,
+        ), [])])
+        return external_id
+
+    async def _write_with_its_files(self, record: Record, stored: dict[str, Any]) -> None:
+        """Write a stored deal, case or task (``stored``: its node) again, and file its files with it.
+
+        A file takes its access from its record only while both are in one record group, and otherwise from its own
+        group: left behind there it would be open to all who read the account, and in "Unlinked Deals" to everybody. So
+        when the record changes its group, its files first go to the files group, which nobody reads, and to the new group
+        after it. No write in between opens them, and none of it waits for the file step, which Salesforce may refuse."""
+        files: list[Record] = []
+        if stored.get("externalGroupId") != record.external_record_group_id:
+            files = await self.data_entities_processor.get_records_by_parent(
+                self.connector_id, record.external_record_id, RecordType.FILE.value,
+            )
+        if files:
+            await self._file_in(await self._ensure_files_group(), files, record.record_type)
+        await self.data_entities_processor.on_record_content_update(record)
+        await self._file_in(record.external_record_group_id, files, record.record_type)
+
+    async def _file_in(self, group: str, files: list[Record], on: RecordType) -> None:
+        """Put these files, stored below a record of type ``on``, in a record group. A private one keeps its readers."""
+        for file in files:
+            copy = await self.data_entities_processor.get_file_record_by_id(file.id)
+            if copy is None:
+                continue
+            copy.external_record_group_id = group
+            copy.parent_record_type = on
+            copy.inherit_permissions = await self._takes_access_from_record(file.id)
+            await self.data_entities_processor.on_record_metadata_update(copy)
+
+    async def _file_with_their_records(self) -> None:
+        """Put each stored file that is in another record group than its record in that one (``_write_with_its_files``):
+        older versions left it behind until a file step ran, and so does a sync that stops between two writes. It asks
+        Salesforce nothing. The files are looked through once, and again while a sync still owes some. Without a licence key
+        no access is written, and there is none to put right."""
+        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            return
+        layout = await self.records_sync_point.read_sync_point(FILES_LAYOUT_SYNC_POINT_KEY) or {}
+        if layout.get("withRecords") and not await self._owed_to("ContentVersion"):
+            return
+        files: dict[str, list[Record]] = defaultdict(list)
+        for file in await self.data_entities_processor.get_records_by_record_type(self.connector_id, RecordType.FILE):
+            if file.parent_external_record_id and not file.is_deleted:
+                files[file.parent_external_record_id].append(file)
+        async with self.data_store_provider.transaction() as tx_store:
+            nodes = await _get_nodes_by_field_in_batched(
+                tx_store, collection=CollectionNames.RECORDS.value, field="externalRecordId", values=sorted(files),
+            )
+        for node in nodes:
+            group = node.get("externalGroupId")
+            if group and node.get("connectorId") == self.connector_id and not in_connector_trash(node):
+                await self._file_in(
+                    group, [f for f in files[node["externalRecordId"]] if f.external_record_group_id != group],
+                    RecordType(node["recordType"]),
+                )
+        await self.records_sync_point.update_sync_point(FILES_LAYOUT_SYNC_POINT_KEY, {"withRecords": True})
 
     async def _feed_pages(self, api_version: str, q: str) -> SalesforceRawPageStream:
         """Pages of a FeedItem or FeedComment query that finds deals and cases whose
@@ -5944,7 +6014,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     [(r, []) for r in new_opp_records],
                 )
             for record in update_opp_records:
-                await self.data_entities_processor.on_record_content_update(record)
+                await self._write_with_its_files(record, opp_stored[record.external_record_id])
 
             newly_synced_opp_ids.update(
                 r.external_record_id for r in new_opp_records if r.external_record_id
@@ -6273,7 +6343,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     [(r, []) for r in new_case_records],
                 )
             for record in update_case_records:
-                await self.data_entities_processor.on_record_content_update(record)
+                await self._write_with_its_files(record, case_stored[record.external_record_id])
 
             newly_synced_case_ids.update(
                 r.external_record_id for r in new_case_records if r.external_record_id
@@ -6502,7 +6572,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         ),
                         record.id,
                     )
-                await self.data_entities_processor.on_record_content_update(record)
+                await self._write_with_its_files(record, existing_node or {})
 
             total += len(records)
             total_new += len(new_task_records)
@@ -6587,17 +6657,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             return True
 
         try:
-            files_record_group = RecordGroup(
-                name="Salesforce Files",
-                external_group_id=f"{self.data_entities_processor.org_id}-files",
-                group_type=RecordGroupType.SALESFORCE_FILE,
-                connector_name=self.connector_name,
-                connector_id=self.connector_id,
-                is_internal=True,
-            )
-            # No audience of its own: a file is read by whoever reads the record it is
-            # attached to. [] clears the org-wide READ older versions gave this group.
-            await self.data_entities_processor.on_new_record_groups([(files_record_group, [])])
+            await self._ensure_files_group()
 
             org_id = self.data_entities_processor.org_id
             total_new = 0

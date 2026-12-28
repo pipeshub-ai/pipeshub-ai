@@ -164,6 +164,7 @@ def _connector(
 
     connector.records_sync_point.read_sync_point = AsyncMock(side_effect=_read_point)
     connector.records_sync_point.update_sync_point = AsyncMock()
+    connector.data_entities_processor.get_records_by_record_type = AsyncMock(return_value=[])
     if incremental:
         connector.data_entities_processor.full_sync_running = MagicMock(return_value=False)
     return connector

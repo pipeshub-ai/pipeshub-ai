@@ -199,12 +199,13 @@ class SalesforceDeletions:
         record_type = TRACKED[sobject]
         removed = 0
         if record_type is not None:
-            for node in await self._records_by(field="externalRecordId", values=ids):
-                if node.get("recordType") == record_type.value:
-                    removed += await self._delete(node)
-            # Files filed under a deleted record: Salesforce drops the record's links.
+            # Files filed under a deleted record: Salesforce drops the record's links. They go before it: with the
+            # trash switched off, a file whose record is gone is handed to the record group, and to all who read that.
             for node in await self._records_by(field="externalParentId", values=ids):
                 if node.get("recordType") == RecordType.FILE.value:
+                    removed += await self._delete(node)
+            for node in await self._records_by(field="externalRecordId", values=ids):
+                if node.get("recordType") == record_type.value:
                     removed += await self._delete(node)
         elif sobject == "ContentDocument":
             doc_ids = {i[:15] for i in ids}

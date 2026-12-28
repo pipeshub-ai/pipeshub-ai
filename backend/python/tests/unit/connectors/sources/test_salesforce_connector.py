@@ -92,6 +92,8 @@ def _make_mock_deps():
     dep.on_record_metadata_update = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.skips_permission_writes = AsyncMock(return_value=False)
+    dep.get_records_by_parent = AsyncMock(return_value=[])
+    dep.get_records_by_record_type = AsyncMock(return_value=[])
 
     mock_tx = MagicMock()
 
@@ -2314,7 +2316,7 @@ class TestRunSync:
             connector.user_sync_point = MagicMock()
             connector.user_sync_point.read_sync_point = AsyncMock(return_value={})
             # run_sync reads the deals checkpoint first to tell a full run from an incremental one.
-            connector.records_sync_point = MagicMock()
+            connector.records_sync_point = MagicMock(update_sync_point=AsyncMock())
             connector.records_sync_point.read_sync_point = AsyncMock(return_value={})
 
             def _failing_factory(*args, **kwargs):
@@ -10282,7 +10284,7 @@ class TestAuthenticatorLink:
         connector._withdraw_ineligible_users = step("withdraw")
         connector.user_sync_point = MagicMock()
         connector.user_sync_point.read_sync_point = AsyncMock(return_value={"lastSyncTimestamp": checkpoint})
-        connector.records_sync_point = MagicMock()
+        connector.records_sync_point = MagicMock(update_sync_point=AsyncMock())
         connector.records_sync_point.read_sync_point = AsyncMock(return_value={})
 
         def stream(*_a: object, q: str = "", **_k: object) -> AsyncIterator[list]:
