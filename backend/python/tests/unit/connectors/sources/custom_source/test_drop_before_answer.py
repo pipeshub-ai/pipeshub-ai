@@ -171,6 +171,22 @@ async def test_a_second_removal_shortly_after_the_first_drops_the_map_too(
         assert await made.reads(connector_id) is None, "a search reads the old map after the removal"
 
 
+async def test_a_removal_after_the_other_server_is_back_does_not_wait_for_the_end_of_the_pause(
+    told: Callable[..., Awaitable[Told]],
+) -> None:
+    """The server of the counters fails during the first removal, and is not asked again for a while. The maps are."""
+    shared, own = Counters(SHARED, silent=True), Counters(OWN, silent=True)
+    made = await told(shared, own)
+    [outcome] = await made.writer.delete(CONTEXT, [DeleteTarget("item", "one", 2)])
+    assert outcome.error is None
+    for server in (shared, own):
+        server._seconds, server._silent = 0, False
+    made.fill()
+    [outcome] = await made.writer.delete(CONTEXT, [DeleteTarget("item", "two", 2)])
+    assert outcome.error is None
+    assert await made.reads() is None, "a search reads the old map after the removal"
+
+
 async def test_the_turn_is_free_while_the_caches_are_dropped(told: Callable[..., Awaitable[Told]]) -> None:
     """The next write of the source, or of any other, does not wait for a server that is away."""
     made = await told(Counters(SHARED, silent=True), Counters(OWN, silent=True))

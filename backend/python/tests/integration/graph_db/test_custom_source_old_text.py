@@ -271,6 +271,7 @@ async def test_only_the_source_whose_access_changed_loses_its_earlier_texts(p: P
         await p.item(1, "first text", id=name, container="box", access=access(1, "ann", inherit="container"))
         await p.indexed(name)
         await p.item(2, "second text", id=name, container="box", access=access(2, "ann", inherit="container"))
+        assert await p.sees(name) == {"ann"}, name
     await p.item(1, "first text", id="late", container="box", access=access(1, "ann", inherit="container"))
     await p.indexed("late")
     drained, real = [], old_text.drain
@@ -301,6 +302,7 @@ async def test_a_push_that_first_hides_many_earlier_texts_is_saved(p: Pushed) ->
         await p.item(1, "first text", id=name, container="box", access=access(1, "ann", inherit="container"))
         await p.indexed(name)
         await p.item(2, "second text", id=name, container="box", access=access(2, "ann", inherit="container"))
+        assert await p.sees(name) == {"ann"}, name
     drains, real = [], old_text.drain
 
     async def slowly(*args: Any, until: float, **kwargs: Any) -> None:  # noqa: ANN401
@@ -330,6 +332,7 @@ async def test_a_held_row_of_an_earlier_text_keeps_no_push_waiting(p: Pushed) ->
         await p.item(1, "first text", id=name, container="box", access=access(1, "ann", inherit="container"))
         await p.indexed(name)
         await p.item(2, "second text", id=name, container="box", access=access(2, "ann", inherit="container"))
+        assert await p.sees(name) == {"ann"}, name
     store = GraphDataStore(logger, p.provider)
     rows = [RowKey(p.id(name), "item", name) for name in names]
     is_held, free = asyncio.Event(), asyncio.Event()
@@ -460,7 +463,8 @@ async def test_an_earlier_text_parsed_on_demand_is_gone_with_the_new_one(p: Push
     stored = {"_key": key, "id": key, "virtualRecordId": f"v-{key}", "contentRev": sha[:16], "parseNowRev": sha[:16],
               "parseNowStatus": "STORED"}
     await p.provider.batch_update_nodes([{**stored, "externalRevisionId": sha}], C.RECORDS.value)
-    assert await p.sees("asked") == {"ann"}
+    # Parsed and not indexed: it can be opened, and a search does not find it.
+    assert await p.ways("asked") == {"search": set(), "opening": {"ann"}}
     await p.item(2, "second text", id="asked", container="box", access=access(2, "ann", "bob"))
     assert await p.sees("asked") == set()
     # The run that parsed the earlier text ends only now.
