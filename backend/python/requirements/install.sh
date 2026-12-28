@@ -107,13 +107,19 @@ for line in open(sys.argv[1], encoding="utf-8"):
         origin = json.loads(md.distribution(m[1]).read_text("direct_url.json") or "{}")
     except (md.PackageNotFoundError, ValueError):
         sys.exit(1)
-    if (origin.get("url"), origin.get("vcs_info", {}).get("commit_id")) != (m[2], m[3]):
+    if (origin.get("url"), origin.get("vcs_info", {}).get("commit_id"), origin.get("subdirectory")) != (m[2], m[3], None):
         sys.exit(1)' "$here/vcs.lock"
+}
+# Whether pip's environment (PIP_TARGET, ...) or configuration files send an install somewhere else than the
+# interpreter's own packages, which are all vcs_current sees. Settings that cannot be read count as such.
+pip_redirected() {
+  settings=$("$py" -m pip config list 2>/dev/null) || return 0
+  printf '%s\n' "$settings" | grep -Eq '\.(target|prefix|root|user|python)='
 }
 # pip cannot hash a git checkout; vcs.lock pins each to a full commit id, and its dependencies came above. pip clones
 # a git requirement again even when that commit is installed (the base image has it), so a build would fail wherever
 # github.com does not answer. PIP_ARGS may ask for a report or another target: pip then always runs.
-if [ $# -eq 0 ] && vcs_current; then
+if [ $# -eq 0 ] && ! pip_redirected && vcs_current; then
   echo "vcs.lock: already installed at the locked commits"
 else
   pip_install --no-build-isolation -r "$here/vcs.lock" "$@"
