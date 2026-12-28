@@ -95,11 +95,14 @@ def render_skill_md(skill: Skill) -> str:
 
 def render_shared_skill_md(skill: Skill) -> str:
     """`render_skill_md` for a copy that leaves the store (an export, the files staged for code): it says that the
-    text has sources, never which. An agent's text that says nothing of them has some that aren't known."""
+    text has sources, never which. An agent's text that says nothing of them has some that aren't known. One written
+    from nothing carries no label, so an import (which takes no package's word) keeps it that way."""
     from app.agent_loop_lib.modules.providers.skills.base import SkillSource
 
     metadata = skill.metadata
-    if metadata.label is not None or metadata.source == SkillSource.AGENT_CREATED:
+    if metadata.label == {"complete": True, "sources": [], "unnamedReads": False}:
+        metadata = metadata.model_copy(update={"label": None})
+    elif metadata.label is not None or metadata.source == SkillSource.AGENT_CREATED:
         metadata = metadata.model_copy(update={"label": {"complete": False, "sources": []}})
     return render_skill_md(skill.model_copy(update={"metadata": metadata}))
 

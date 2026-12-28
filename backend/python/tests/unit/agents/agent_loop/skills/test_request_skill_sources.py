@@ -28,6 +28,7 @@ from app.agents.agent_loop.skills.provenance import (
 )
 from app.harness.labels import MAX_LABEL_SOURCES
 from app.harness.supply_chain.skills import with_imported_source
+from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
 ORG, NAME = "org-1", "refund-help"
@@ -102,6 +103,27 @@ async def test_only_what_the_graph_still_holds_is_named(held: dict[str, str] | N
     assert (sorted(read["recordIds"]), read["complete"]) == (named, whole)
 
 
+class _Told(LabelLedger):
+    labels = True
+
+    def __init__(self) -> None:
+        self.untagged_at: list[str] = []
+
+    def untagged(self, where: str) -> None:
+        self.untagged_at.append(where)
+
+
+@pytest.mark.parametrize(("held", "told"), [
+    ({"rec-1": "records", "rec-2": "records"}, []), ({"rec-2": "records"}, ["skill_sources"]), (None, ["skill_sources"]),
+], ids=["all held", "one deleted", "no answer"])
+async def test_the_answers_label_is_told_what_is_not_known(held: dict[str, str] | None, told: list[str]) -> None:
+    graph, ledger = FakeGraphProvider(), _Told()
+    await _run_store(graph, _state("rec-1", "rec-2")).create_skill(NAME, BY_A_RUN)
+    with bind_ledger(ledger):
+        _ = await _read_by_the_answer_of_a_run_that_loads_it(graph, _Records(held))
+    assert ledger.untagged_at == told
+
+
 async def test_a_run_that_loads_a_skill_of_a_deleted_record_saves_one_whose_sources_are_not_known() -> None:
     state, graph = _state(), FakeGraphProvider()
     await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
@@ -139,6 +161,19 @@ def test_a_copy_of_a_skill_saved_before_labels_says_it_and_a_persons_says_nothin
     by_hand = parse_skill_md(BY_HAND)
     assert render_shared_skill_md(by_hand) == render_skill_md(by_hand)
     assert content_label(parse_skill_md(with_imported_source(BY_HAND)).metadata) is None
+
+
+async def test_a_copy_of_a_skill_written_from_nothing_comes_back_as_such() -> None:
+    graph = FakeGraphProvider()
+    await _run_store(graph, _state()).create_skill(NAME, BY_A_RUN)
+    skill = await GraphSkillStore(graph, ORG, "u1").get_skill(NAME)
+    assert skill is not None and skill.metadata.label is not None
+    shared = render_shared_skill_md(skill)
+    assert content_label(parse_skill_md(with_imported_source(shared)).metadata) is None
+    # Only what says all three of it: a label that leaves one open stays not known.
+    for label in ({"complete": True, "sources": []}, {**skill.metadata.label, "unnamedReads": True}, {**skill.metadata.label, "complete": False}):
+        odd = skill.model_copy(update={"metadata": skill.metadata.model_copy(update={"label": label})})
+        assert content_label(parse_skill_md(with_imported_source(render_shared_skill_md(odd))).metadata) == UNKNOWN_LABEL
 
 
 @pytest.mark.parametrize("claim", ["{complete: true, sources: []}", "{complete: true, sources: [{kind: indexed, recordId: rec-1}]}", "null"])

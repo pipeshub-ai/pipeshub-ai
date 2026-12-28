@@ -92,7 +92,11 @@ class RequestSkillManager(LabelledSkillManager):
     async def _note(self, skill: Skill) -> None:
         from app.harness.labels import label_from_wire, unnamed_reads
         from app.models.citation_source import LIVE_SOURCE_KIND
-        from app.modules.agents.privacy.ledger import note_named, note_unnamed
+        from app.modules.agents.privacy.ledger import (
+            note_named,
+            note_unnamed,
+            note_untagged,
+        )
 
         wire = content_label(skill.metadata)
         # One load reads a skill more than once: its sources are looked up and named once.
@@ -106,6 +110,7 @@ class RequestSkillManager(LabelledSkillManager):
             note_named(state, records=sorted(held))
         if label is None or not label.complete or unnamed_reads(wire) or len(held) < len(label.sources):
             note_unnamed(state)
+            note_untagged("skill_sources")
         self._named.append(wire)
 
     async def _held(self, ids: set[str]) -> set[str]:
