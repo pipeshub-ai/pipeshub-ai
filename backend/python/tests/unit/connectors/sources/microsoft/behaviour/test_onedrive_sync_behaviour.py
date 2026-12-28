@@ -71,6 +71,7 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
+    reindex_withhold_scope,
     unread_parts,
 )
 from app.connectors.core.sync.sync_runner import run_sync_task
@@ -1958,10 +1959,28 @@ class TestReindexAndDownload:
         cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f1", drive_item("f1", "plan.docx"))
         connector.config_service.get_config = AsyncMock(side_effect=RuntimeError("store down"))
 
-        with pytest.raises(FilterSettingsUnavailableError):
+        with reindex_withhold_scope() as withheld, pytest.raises(FilterSettingsUnavailableError):
             await connector.reindex_records([db.records["f1"]])
 
         assert db.deleted == [] and db.reindexed == []
+        assert withheld == {db.records["f1"].id}, "the batch's recovery must not send it as stored"
+
+    @pytest.mark.parametrize("failing", ["get_record_by_external_id", "on_record_deleted"])
+    async def test_reindex_never_sends_a_file_out_of_scope_while_the_store_is_busy(
+        self, cloud, tenant, db, checkpoints, monkeypatch, failing
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "plan.docx")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        stored = db.records["f1"]
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f1", drive_item("f1", "plan", etag="v2"))
+        monkeypatch.setattr(connector.data_entities_processor, failing, AsyncMock(side_effect=TimeoutError("busy")))
+
+        with reindex_withhold_scope() as withheld:
+            await connector.reindex_records([stored])
+
+        assert db.reindexed == [] and withheld == {stored.id}
 
     async def test_opening_a_file_uses_a_fresh_download_link(self, cloud, tenant, db, checkpoints) -> None:
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")

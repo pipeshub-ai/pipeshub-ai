@@ -107,6 +107,7 @@ from app.connectors.core.sync.run_context import (
     log_sync_finished,
     note_unread_parts,
     unread_parts,
+    withhold_from_reindex,
 )
 from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
@@ -850,14 +851,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         if len(unknown) <= MAX_RECHECK_ITEMS:
             unknown.add(item_id)
 
-    async def _out_of_scope_update(self, item: DriveItem) -> RecordUpdate | None:
+    async def _out_of_scope_update(self, item: DriveItem, *, known_stored: bool) -> RecordUpdate | None:
         """What an item the sync leaves out means for its record: one stored from when it was in scope (a rename, say)
         leaves like a deleted one, as its access is no longer kept up to date. None when nothing is stored."""
         # A failed read must raise: None would read as "nothing stored", and the page is saved past the item.
-        stored = await self.data_entities_processor.get_record_by_external_id(
+        if not known_stored and await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, item.id, raise_on_error=True
-        )
-        if stored is None:
+        ) is None:
             return None
         return RecordUpdate(
             record=None,
@@ -884,9 +884,11 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         hold_page_on_incomplete_walk: bool = True,
         unresolved_access: list[str] | None = None,
         sync_filters: FilterCollection | None = None,
+        known_stored: bool = False,
     ) -> Optional[RecordUpdate]:
         """
-        Process a single delta item and detect changes. ``sync_filters`` are the instance's own unless given.
+        Process a single delta item and detect changes. ``sync_filters`` are the instance's own unless given;
+        ``known_stored``: the caller holds the item's record, so one out of scope is not looked up first.
 
         Returns:
             RecordUpdate object containing the record and change information; None when the item
@@ -911,16 +913,16 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             if not self._pass_date_filters(item, sync_filters):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to date filters.")
                 self.progress.note_filtered("date")
-                return await self._out_of_scope_update(item)
+                return await self._out_of_scope_update(item, known_stored=known_stored)
 
             if not self._pass_extension_filter(item, sync_filters):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to extention filters.")
                 self.progress.note_filtered("extension")
-                return await self._out_of_scope_update(item)
+                return await self._out_of_scope_update(item, known_stored=known_stored)
 
             # A file with no extension is not synced, whatever the filters.
             if item.folder is None and "." not in item.name:
-                return await self._out_of_scope_update(item)
+                return await self._out_of_scope_update(item, known_stored=known_stored)
 
             # Get existing record if any
             existing_record = await self.data_entities_processor.get_record_by_external_id(
@@ -2661,6 +2663,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         org_id, record, saved_filters=saved_filters
                     )
                     if updated_record_data is NOT_REINDEXED:
+                        withhold_from_reindex(record.id)  # also when its removal failed: a later try removes it
                         continue
                     if updated_record_data:
                         updated_record, permissions = updated_record_data
@@ -2668,6 +2671,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except FilterSettingsUnavailableError:
+                    # Nothing says which of them the filters leave out, so the batch's recovery must not send them as stored.
+                    for unchecked in records:
+                        withhold_from_reindex(unchecked.id)
                     raise
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
@@ -2715,7 +2721,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             # Use existing logic to detect changes and transform to FileRecord
             sync_filters = await saved_filters() if saved_filters is not None else None
-            record_update = await self._process_delta_item(item, sync_filters=sync_filters)
+            record_update = await self._process_delta_item(item, sync_filters=sync_filters, known_stored=True)
 
             if not record_update:
                 return None
