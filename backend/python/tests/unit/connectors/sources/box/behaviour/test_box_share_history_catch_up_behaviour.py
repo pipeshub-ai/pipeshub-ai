@@ -9,6 +9,8 @@ no catch-up state. Each test builds one by running a full sync, then removing th
 
 from __future__ import annotations
 
+import contextlib
+import logging
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -44,8 +46,11 @@ from box_expiry_worlds import (
 )
 from box_expiry_worlds import scheduled as scheduled_in
 from box_walk_worlds import platform_full_sync_ends as platform_full_sync
+from box_walk_worlds import runner_graph, stored_outcome
 
+from app.config.constants.arangodb import AppStatus
 from app.connectors.core.base.connector.failure_notices import INCOMPLETE
+from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.box import events, expiry
 from app.connectors.sources.box.connector import (
     CATCH_UP_KEY,
@@ -58,6 +63,7 @@ from app.connectors.sources.box.connector import (
 CATCH_UP = f"/services/connectors/{CONNECTOR_ID}/{CATCH_UP_KEY}"
 STARTED = "reading Box's sharing history again"
 DONE = "finished reading Box's sharing history again"
+MORE = "Box has more changes than one sync reads."
 
 
 @pytest.fixture
@@ -102,6 +108,16 @@ def dated_files(api: FakeBoxApi, count: int, ends: Any) -> list[str]:  # noqa: A
         collab_event(api, "COLLABORATION_INVITE", item, collab, BOB)
         files.append(item)
     return files
+
+
+async def platform_run(connector: BoxConnector, db: FakeBoxRecordsDb) -> tuple[str, str]:
+    """One regular run as the platform makes it: the outcome it stores, and what the card says was not read."""
+    graph, connector.last_sync_summary = runner_graph(db), None
+    with contextlib.suppress(RuntimeError):
+        await run_sync_task(
+            connector, CONNECTOR_ID, graph, logging.getLogger("test.box.runner"), start_status=AppStatus.SYNCING.value,
+        )
+    return stored_outcome(graph), (connector.last_sync_summary or {}).get("skipped", "")
 
 
 class TestTheCatchUp:
@@ -277,6 +293,39 @@ class TestTheCatchUp:
         box_api.remove_ended(clock.now)
         await connector.run_sync()
         assert db.readable(BOB_EMAIL) & set(files) == set()
+
+    async def test_a_run_that_reads_the_last_page_of_the_catch_up_is_whole(self, box_api, db, checkpoints, clock) -> None:
+        """The replay was done before the update, so the run reads the catch-up alone."""
+        seed(box_api, db)
+        dated_files(box_api, 1, clock.now + timedelta(days=3))
+        await synced(box_api, db, checkpoints)
+        connector = await upgraded(db, checkpoints)
+        clock.now += timedelta(hours=1)
+
+        assert await platform_run(connector, db) == ("succeeded", "")
+
+        assert checkpoints.kv[CATCH_UP]["state"] == "done"
+
+    async def test_a_run_that_ends_the_replay_and_leaves_catch_up_pages_is_partial(
+        self, box_api, db, checkpoints, clock, monkeypatch,
+    ) -> None:
+        monkeypatch.setattr(BoxConnector, "SHARE_HISTORY_PAGES", 2)
+        seed(box_api, db)
+        box_api.page_cap["/2.0/events"] = 1
+        dated_files(box_api, 6, clock.now + timedelta(days=3))
+        await synced(box_api, db, checkpoints)
+        connector = await upgraded(db, checkpoints)
+
+        async def replay_left() -> bool:
+            return (await connector.box_cursor_sync_point.read_sync_point(connector.SHARE_HISTORY_KEY))["pending"]
+
+        assert await replay_left()
+        while await replay_left():
+            clock.now += timedelta(hours=1)
+            ended = await platform_run(connector, db)
+
+        assert checkpoints.kv[CATCH_UP]["state"] == "running"
+        assert ended == ("partial", MORE)
 
     async def test_the_catch_up_reads_only_the_history_pages_the_replay_leaves(
         self, box_api, db, checkpoints, clock, monkeypatch,

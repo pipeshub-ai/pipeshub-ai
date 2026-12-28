@@ -5869,7 +5869,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     # Ordinary runs page on from here, as incremental work, with no walk.
                     self.logger.info("box.replay.more_pages", extra={"pages": self.SHARE_HISTORY_PAGES})
                 pending = True
-            self._share_history_owed = pending
+            self._share_history_owed = ordinary and pending
             if not pending and self._read_complete:
                 await self.box_cursor_sync_point.update_sync_point(
                     self.SHARE_HISTORY_KEY, {"position": stream_position, "pending": False},
@@ -5877,6 +5877,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             more, caught_up = (
                 await self._page_catch_up(reconciler, reached, self.SHARE_HISTORY_PAGES - used)
             ) if catch_up else (False, 0)
+            self._share_history_owed = self._share_history_owed or more
             # Replayed reads are incremental work, within their own budget a run.
             await reconciler.apply()
             await reconciler.save()
