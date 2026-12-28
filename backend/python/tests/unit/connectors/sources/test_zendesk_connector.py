@@ -7663,13 +7663,23 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         """A full read that left a ticket to retry recorded the model as current; once the retries drain, only another
         full read can index the custom fields."""
         await self._seed(graph)
+        saved = {**graph.states[SYNC_POINT_KEY], "lastEndTime": 1_700_000_000, "lastCursor": "saved-cursor"}
+        graph.states[SYNC_POINT_KEY] = saved
         connector = graph.connector
         connector._ticket_field_coverage_owed = AsyncMock(return_value=owed)
         connector._record_ticket_field_coverage = AsyncMock()
+        export = connector.data_source.incremental_tickets
+        export.reset_mock()
 
         await connector.run_sync()
 
         connector._record_ticket_field_coverage.assert_awaited_once_with(every_ticket_read=owed)
+        # Recorded as every ticket read, the export must really start from the beginning, not the saved checkpoint.
+        first = export.await_args_list[0].kwargs
+        if owed:
+            assert (first["start_time"], first["cursor"]) == (DEFAULT_INCREMENTAL_START_TIME, None)
+        else:
+            assert (first["start_time"], first["cursor"]) == (1_700_000_000, "saved-cursor")
 
     async def test_a_ticket_left_out_and_gone_at_lookup_is_still_unlinked(self, graph) -> None:
         self._add_ticket(graph, 103, 9)

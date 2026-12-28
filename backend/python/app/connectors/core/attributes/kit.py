@@ -204,8 +204,10 @@ class AttributeKit:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
         coverage write fails, those keys keep the chunk they were saved with and are placed again next run. A source
-        that deprecates removed fields keeps them, from the same read, appended with no chunk. A catalog read or save
-        that fails raises: read as empty, the scope would place every key again."""
+        that deprecates removed fields keeps them, from the same read, appended with no chunk. A key the source no
+        longer lists loses ``indexed`` in the same write, and so does a removed key that returns, in any chunk: the
+        records read while it was gone hold no value for it. A catalog read or save that fails raises: read as empty,
+        the scope would place every key again."""
         store = GenerationalCatalogStore(config)
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
@@ -219,22 +221,33 @@ class AttributeKit:
         else:
             held = await store.stored_chunks(org_id, self.connector_id)
         found = self.definitions(fields, stored_chunks=held, **bounds)
-        placed = {d.key for d in found.definitions if d.values_chunk > FIRST_CHUNK and d.key not in found.carried}
-        if placed:
-            # Before the placement is saved: once saved, the next pass reads these keys as carried and would keep an
-            # ``indexed`` they earned in another chunk, should this sync stop before it records coverage.
+        live = {d.key for d in found.definitions}
+        # Saved with no chunk: a key the source had stopped listing (``_keep_removed``), or one whose demotion failed
+        # below. Either way no pass read it in chunk 1, so chunk 1 does not carry an ``indexed`` it still holds.
+        restored = {d.key for d in stored if d.values_chunk == 0}
+        placed = {d.key for d in found.definitions if d.key not in found.carried
+                  and (d.values_chunk > FIRST_CHUNK or (d.values_chunk == FIRST_CHUNK and d.key in restored))}
+        removed_keys = ({d.key for d in stored} | set(held)) - live
+        demoted = placed | removed_keys
+        if demoted:
+            # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
+            # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it
+            # was gone no longer back, should this sync stop before it records coverage. When a source that deprecates
+            # removed fields fails this write, the next run demotes the key again, still removed or restored.
             try:
                 await CoverageStore(config).update(org_id, self.connector_id, lambda current: {
-                    key: BUILDING if key in placed and state == INDEXED else state for key, state in current.items()})
+                    key: BUILDING if key in demoted and state == INDEXED else state for key, state in current.items()})
             except Exception as e:
                 # The definitions are still saved, so discovery never waits on the coverage store. These keys keep
                 # the chunk they were saved with (none for a new key: never chunk 1, whose list request is full), so
                 # nothing reads them under a placement their coverage was not demoted for; the next run retries.
                 error_class.log_failure(logger, "attributes.adapter.placement_deferred", e, level=logging.WARNING,
-                                        include_error_text=False, connector_id=self.connector_id, keys=len(placed))
+                                        include_error_text=False, connector_id=self.connector_id, keys=len(placed),
+                                        removed=len(removed_keys))
                 found = replace(found, definitions=tuple(
                     replace(d, values_chunk=max(held.get(d.key, 0), 0)) if d.key in placed else d
-                    for d in found.definitions))
+                    for d in found.definitions),
+                    fetched={fid: d for fid, d in found.fetched.items() if d.key not in placed})
         removed = 0
         if self.source.deprecates_removed:
             found, removed = self._keep_removed(

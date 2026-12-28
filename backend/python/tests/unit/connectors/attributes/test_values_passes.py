@@ -500,6 +500,68 @@ async def test_a_coverage_store_down_still_saves_the_definitions_without_the_new
     assert {d.values_chunk for d in again.definitions} == {1, 2}, "the next run places them"
 
 
+class _KeepsRemoved(FakeTicketsSource):
+    deprecates_removed = True
+
+
+async def _indexed_scope(config: InMemoryConfigService, kit: AttributeKit, fields: list[dict[str, Any]]) -> Any:  # noqa: ANN401
+    found = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    await kit.record_coverage(config, ORG, found.definitions, found.fetched.values(),  # type: ignore[arg-type]
+                              complete=True, log=LOG)
+    return found
+
+
+async def _state(config: InMemoryConfigService, key: str) -> str | None:
+    return (await cov.CoverageStore(config).load_stored(ORG, CONNECTOR)).get(key)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [FakeTicketsSource, _KeepsRemoved], ids=["drops", "deprecates"])
+async def test_a_removed_key_loses_indexed_before_the_scope_is_saved(source: type[FakeTicketsSource]) -> None:
+    # The sync stops after the definitions pass, before it records coverage: the coverage the next run reads must
+    # not say the key's values are current, since the records this run read were read without it.
+    config, kit = InMemoryConfigService(), AttributeKit(source(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    gone = f"{CONNECTOR}/1002"
+    assert await _state(config, gone) == cov.INDEXED
+    await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+    assert await _state(config, gone) == cov.BUILDING
+    assert await _state(config, f"{CONNECTOR}/1001") == cov.INDEXED, "only the removed key is demoted"
+
+
+@pytest.mark.asyncio
+async def test_a_removed_key_that_returns_to_chunk_one_is_building_until_a_full_pass(caplog: pytest.LogCaptureFixture) -> None:
+    # The removal's demotion failed, so the key was saved deprecated with no chunk but still reads indexed; back in
+    # chunk 1 it is not carried, and an incremental pass must not keep that indexed.
+    config, kit = InMemoryConfigService(), AttributeKit(_KeepsRemoved(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    back = f"{CONNECTOR}/1002"
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down), caplog.at_level(logging.WARNING):
+        await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+    deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
+    assert (deferred["keys"], deferred["removed"]) == (0, 1)
+    assert await _state(config, back) == cov.INDEXED
+    with patch.object(cov.CoverageStore, "update", down):
+        unplaced = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    assert "1002" not in unplaced.fetched, "back with its demotion failed, no list call reads it"
+    assert next(d for d in unplaced.definitions if d.key == back).values_chunk == 0
+    returned = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    assert next(d for d in returned.definitions if d.key == back).values_chunk == 1
+    assert await _state(config, back) == cov.BUILDING
+    await kit.record_coverage(config, ORG, returned.definitions, returned.fetched.values(),  # type: ignore[arg-type]
+                              complete=False, log=LOG, carried=returned.carried)
+    assert await _state(config, back) == cov.BUILDING
+    await kit.record_coverage(config, ORG, returned.definitions, returned.fetched.values(),  # type: ignore[arg-type]
+                              complete=True, log=LOG, carried=returned.carried)
+    assert await _state(config, back) == cov.INDEXED
+
+
 @pytest.mark.asyncio
 async def test_a_healthy_coverage_store_saves_the_new_placement() -> None:
     config, kit = InMemoryConfigService(), _kit()

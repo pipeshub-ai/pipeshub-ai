@@ -161,6 +161,22 @@ class TestRemovedFields:
         assert states[_key("360004")] == BUILDING
         assert states[_key("360001")] == INDEXED
 
+    async def test_a_removed_field_is_not_indexed_even_when_the_sync_stops_before_coverage(self) -> None:
+        # Left indexed, the next run would read chunk 1 as covered and stay incremental, and the field, once back,
+        # would answer from tickets read while the account did not list it.
+        config = InMemoryConfigService()
+        kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")
+        first = await kit.register(config, ORG, zendesk_world.TICKET_FIELDS)
+        await kit.record_coverage(config, ORG, first.definitions, first.fetched.values(), complete=True,
+                                  log=MagicMock())
+        assert (await CoverageStore(config).load_stored(ORG, CONN))[_key("360004")] == INDEXED
+        await kit.register(config, ORG, [f for f in zendesk_world.TICKET_FIELDS if f["id"] != 360004])
+        assert (await CoverageStore(config).load_stored(ORG, CONN))[_key("360004")] == BUILDING
+        back = await kit.register(config, ORG, zendesk_world.TICKET_FIELDS)
+        await kit.record_coverage(config, ORG, back.definitions, back.fetched.values(), complete=False,
+                                  log=MagicMock(), carried=back.carried)
+        assert (await CoverageStore(config).load_stored(ORG, CONN))[_key("360004")] == BUILDING
+
     async def test_a_removed_field_is_restricted_even_when_it_was_open(self) -> None:
         # Zendesk shows a field it no longer lists to nobody, so the values tickets still hold for it must not stay
         # open to end users, as a deactivated field's do not.
