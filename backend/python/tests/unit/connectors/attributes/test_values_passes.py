@@ -523,8 +523,10 @@ def test_one_sites_syncs_share_its_points_for_the_hour(monkeypatch: pytest.Monke
     with pytest.raises(vps.PassBudgetSpent):
         second.before_call(101)
     other.before_call(101)
-    clock[0] += 3_600  # a new hour resets the site's points
-    second.before_call(101)
+    clock[0] += 3_600  # a new hour resets the site's points for the next sync; the refused one stays refused
+    vps.PassBudget(300, vps.SiteLedger.of("https://a.atlassian.net")).before_call(101)
+    with pytest.raises(vps.PassBudgetSpent):
+        second.before_call(101)
 
 
 def test_a_call_that_raised_is_counted_as_attempted_not_charged() -> None:
