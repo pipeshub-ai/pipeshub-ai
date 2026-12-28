@@ -187,6 +187,30 @@ class TestATeamMadePrivateOrPublic:
         await connector.run_sync()
         assert groups(db, "i1") == {GUESTBOOK}
 
+    @pytest.mark.parametrize("made", ["before the groups were listed", "after they were listed"])
+    @pytest.mark.parametrize("holds", ["the company", "one person"])
+    async def test_a_group_made_in_the_hour_the_team_turns_private_opens_what_it_was_given(self, connector, api, db, holds, made) -> None:
+        in_group(api, EVERYONE, ANA)
+        await connector.run_sync()
+
+        in_group(api, ANA)
+        in_group(api, EVERYONE if holds == "the company" else sp_user(12, "bo@contoso.com"), group=7)
+        members, guestbook = sp_group(5, "Eng Members"), sp_group(7, "Guestbook")
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users(members, *([guestbook] if made.startswith("before") else [])))
+        api.on("GET", f"{LIBRARY_REST}/items(9)/roleassignments",
+               rest_results(role_assignment(members, "Edit"), role_assignment(guestbook, "Read")))
+        delta_pages(api, {"d1": page([plan()], delta_link=delta_url("d2")), "d2": page([], delta_link=delta_url("d2")),
+                          None: page([root_item(), plan(), budget()], delta_link=delta_url("d2"))})
+        await connector.run_sync()
+        given = {MEMBERS, GUESTBOOK} | ({COMPANY} if holds == "the company" else set())
+        assert groups(db, "i1") == given
+
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users(members, guestbook))
+        await connector.run_sync()
+        await connector.run_sync()
+        assert groups(db, "i1") == given
+        assert places(api) == [None, "d1", None, "d2", "d2"]
+
     async def test_a_deleted_group_takes_the_claim_with_it(self, connector, api, db) -> None:
         in_group(api, EVERYONE)
         await connector.run_sync()
@@ -232,6 +256,24 @@ class TestWhatWasNotRead:
             await connector.run_sync()
         assert groups(db, "i1") == {MEMBERS, COMPANY}
         assert places(api) == [None, "d1", "d1", None]
+
+    async def test_a_group_the_list_lacked_in_that_hour_loses_the_claim_all_the_same(self, connector, api, db) -> None:
+        """The answer looks whole. The site still names the group, so it is read on its own, as one made just now would be."""
+        in_group(api, EVERYONE, ANA)
+        await connector.run_sync()
+        assert groups(db, "i1") == {MEMBERS, COMPANY}
+
+        in_group(api, ANA)
+        in_group(api, ANA, group=3)
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users(sp_group(3, "Eng Owners")))
+        await connector.run_sync()
+        assert groups(db, "i1") == {MEMBERS}
+        assert places(api) == [None, "d1", None]
+
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users(sp_group(3, "Eng Owners"), sp_group(5, "Eng Members")))
+        await connector.run_sync()
+        assert groups(db, "i1") == {MEMBERS}
+        assert places(api) == [None, "d1", None, "d1"], "and that was all"
 
     async def test_a_file_whose_access_cannot_be_read_is_asked_for_again(self, connector, api, db) -> None:
         in_group(api, EVERYONE, ANA)

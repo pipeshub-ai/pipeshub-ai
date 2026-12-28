@@ -1743,7 +1743,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         ``saved``, which stands with a library's link: the tenant-wide claims the site's groups hold, "<group>:<claim>".
         A claim is granted beside its group on each item that names the group (_site_group_permissions), and delta names
         none of them when it joins or leaves the group, as when a team is made private. What this run could not read
-        counts as saved. A group made since the last run moves nothing: delta names the items it was granted on.
+        counts as saved. A group made since the last run moves nothing: delta names the items it was granted on. One a claim was
+        saved for is none, also when the list of the site's groups lacked it and a role assignment made it count as new.
         PERMISSION_MODEL_VERSION counts as well: under a new one each library is listed in full once. A run that withholds
         grants leaves no mark and lists nothing for it: the first run that withholds none lists the library in full."""
         if self._withheld:
@@ -1755,7 +1756,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         now = {f"model:{PERMISSION_MODEL_VERSION}"} | {f"{group}:{claim}" for group in held.keys() - unread for claim in held[group]}
         now |= {entry for entry in saved or [] if entry.partition(":")[0] in unread}
         listed = self._listed_site_groups.get(site_id, {})
-        moved = saved is None or any(listed.get(entry.partition(":")[0], True) for entry in now ^ set(saved))
+        moved = saved is None or any(entry in saved or listed.get(entry.partition(":")[0], True) for entry in now ^ set(saved))
         return sorted(now), moved
 
     async def _forget_site(self, site_id: str) -> None:
