@@ -356,6 +356,14 @@ describe('push clients', () => {
       });
     }
 
+    it('a push client that names its scope twice gets it once', async () => {
+      const generate = await grant(
+        CLIENT,
+        `${CONNECTOR_INGEST_SCOPE} ${CONNECTOR_INGEST_SCOPE}`,
+      );
+      expect(generate.firstCall.args[3]).to.deep.equal([CONNECTOR_INGEST_SCOPE]);
+    });
+
     it('a push client gets nothing beside it', async () => {
       await grant(CLIENT, `${CONNECTOR_INGEST_SCOPE} org:read`).then(
         () => expect.fail('granted'),
