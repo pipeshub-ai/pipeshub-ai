@@ -57,6 +57,7 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     drive_error_reasons,
     is_permission_denied_403,
     is_unrecognised_403,
+    pass_folder_filter,
 )
 from app.models.entities import (
     AppUser,
@@ -2232,13 +2233,22 @@ class GoogleDriveWorkspacePermissionsMixin:
         self, record: Record, drive_id: str, manager: str, source: GoogleDriveDataSource
     ) -> bool:
         """Read one item as the Manager and store it where they see it; whether that needs no other try. One the
-        Manager cannot open, or that left the drive, stays as it is, inheriting nothing."""
+        Manager cannot open, or that left the drive, stays as it is, inheriting nothing. One that is outside the selected
+        folders now goes, as its feed would have removed it had its folder been known; a folder above them stays."""
         try:
             metadata = await source.files_get(
                 fileId=record.external_record_id, supportsAllDrives=True, fields=DRIVE_WORKSPACE_FILE_GET_FIELDS
             )
             if metadata.get("driveId") != drive_id or not metadata.get("parents") or metadata.get("trashed"):
                 return True
+            if self._folder_seed_ids and not pass_folder_filter(metadata, self._tracked_folder_ids):
+                if self._unresolved_filter_folders():
+                    return False  # what is inside them is not known in this run
+                if in_connector_trash(record):
+                    return True
+                if not await self._is_above_a_selected_folder(record):
+                    await self._delete_outside_selection(record)
+                    return True
             update = await self._process_drive_item(
                 metadata, "", manager, drive_id, is_shared_drive=True, drive_data_source=source,
                 bypass_folder_filter=True, raise_on_failure=True,

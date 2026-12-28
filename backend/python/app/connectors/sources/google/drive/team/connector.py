@@ -3069,7 +3069,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 f"Item {file_name} outside folder filter and has no tracked record; nothing to do"
             )
             return
+        await self._delete_outside_selection(existing_record)
 
+    async def _delete_outside_selection(self, existing_record: Record) -> None:
         if existing_record.mime_type in FOLDER_MIME_TYPES:
             self.logger.debug(
                 "📁 Folder %s exited folder-filter scope; deleting folder and descendants",
@@ -3092,7 +3094,23 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             await self.data_entities_processor.on_record_deleted(
                 record_id=existing_record.id
             )
-        _record_withdrawal(file_id, _Withdrawal.DELETED, folder=existing_record.mime_type in FOLDER_MIME_TYPES)
+        _record_withdrawal(
+            existing_record.external_record_id, _Withdrawal.DELETED, folder=existing_record.mime_type in FOLDER_MIME_TYPES
+        )
+
+    async def _is_above_a_selected_folder(self, folder: Record) -> bool:
+        """Whether a selected folder lies below this one, as stored."""
+        for seed_id in self._folder_seed_ids:
+            folder_id, seen = seed_id, set()
+            while folder_id and folder_id not in seen:
+                seen.add(folder_id)
+                record = await self.data_entities_processor.get_record_by_external_id(
+                    connector_id=self.connector_id, external_record_id=folder_id
+                )
+                folder_id = record and record.parent_external_record_id
+            if folder.external_record_id in seen:
+                return True
+        return False
 
     async def _handle_removed_change(
         self,

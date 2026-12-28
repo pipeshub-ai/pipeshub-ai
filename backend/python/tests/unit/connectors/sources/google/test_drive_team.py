@@ -2662,6 +2662,40 @@ class TestForeignSharedDrive:
         connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
         assert await connector._place_owed_item("file-1", "own-drive", ["bob@example.com"]) is not stays
 
+    @pytest.mark.parametrize(("folder", "item", "unread", "does", "stays"), [
+        ("selected", "a file", False, "files", False), ("selected", "a file in our trash", False, "files", False),
+        ("elsewhere", "a file", False, "removes", False), ("elsewhere", "a folder", False, "removes all", False),
+        ("elsewhere", "a file in our trash", False, None, False),
+        ("elsewhere", "a file", True, None, True), ("elsewhere", "a file in our trash", True, None, True),
+        ("elsewhere", "a folder above the selected one", False, "files", False),
+    ])
+    async def test_an_owed_item_outside_the_selected_folders_is_not_filed_there(
+        self, connector, folder, item, unread, does, stays,
+    ) -> None:
+        """A feed that names its new folder does not remove it: it is stored in no folder, so it does not seem to leave one."""
+        self._hidden_from_one(connector, {"amy@example.com": [folder]})
+        is_dir, trashed = "folder" in item, "trash" in item
+        record = MagicMock(
+            id="r1", external_record_id="file-1", external_record_group_id="own-drive", parent_external_record_id=None,
+            mime_type="text/directory" if is_dir else "text/plain", is_deleted=trashed,
+            delete_source=DeleteSource.CONNECTOR if trashed else None,
+        )
+        seed = MagicMock(external_record_id="selected", parent_external_record_id="file-1" if "above" in item else "own-drive")
+        records = {"file-1": record, "selected": seed}
+        entities = connector.data_entities_processor = AsyncMock()
+        entities.get_record_by_external_id = AsyncMock(side_effect=lambda **kw: records.get(kw["external_record_id"]))
+        entities.inheritance_when_unreadable = AsyncMock(return_value=False)
+        connector._folder_seed_ids, connector._tracked_folder_ids = {"selected"}, {"selected"}
+        connector._unresolved_filter_folders = MagicMock(return_value={"selected"} if unread else set())
+        update = connector._process_drive_item = AsyncMock(return_value=MagicMock())
+        connector._handle_record_updates = AsyncMock()
+        await connector._owe_place("file-1", "own-drive", [])
+        await connector._place_owed_items()
+        done = {"files": update, "removes": entities.on_record_deleted, "removes all": entities.on_records_deleted_cascade}
+        assert [name for name, write in done.items() if write.await_count] == ([does] if does else [])
+        owed = json.loads((await connector.drive_delta_sync_point.read_sync_point("drive_places_owed"))["items"])
+        assert owed == ({"file-1": ["own-drive"]} if stays else {})
+
     async def test_an_item_listed_while_the_owed_ones_are_read_stays_on_the_list(self, connector) -> None:
         self._hidden_from_one(connector, {"amy@example.com": ["folder-F"]})
 
