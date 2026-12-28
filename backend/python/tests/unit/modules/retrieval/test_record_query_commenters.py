@@ -38,11 +38,11 @@ def _row(*, connector: str = JIRA, record_type: str = "TICKET", commenters: tupl
     return row
 
 
-def _value(where: list[dict], row: dict[str, Any], *, recall: bool = False) -> bool | None:
+def _value(where: list[dict[str, Any]], row: dict[str, Any], *, recall: bool = False) -> bool | None:
     return evaluate_all(RecordQuery.model_validate({"where": where}).where, row, recall=recall).value
 
 
-def _commented_by(person: str) -> list[dict]:
+def _commented_by(person: str) -> list[dict[str, Any]]:
     return [{"person": {"role": "commenter", "ids": [person]}}]
 
 
@@ -80,7 +80,8 @@ def test_a_missing_edge_is_a_miss_only_when_the_count_says_every_commenter_is_li
 @pytest.mark.parametrize("recall", [False, True])
 def test_the_role_carriers_never_rule_a_comment_bearing_record_out(recall: bool) -> None:
     # A connector that does not write commenters yet has an exact set without TICKET:COMMENTED_BY.
-    row = _row(**{ROLE_CARRIERS: frozenset({"TICKET:ASSIGNED_TO"})})
+    row = _row()
+    row[ROLE_CARRIERS] = frozenset({"TICKET:ASSIGNED_TO"})
     assert _value(_commented_by("priya"), row, recall=recall) is None
     assert _value(NOBODY, row, recall=recall) is None
 

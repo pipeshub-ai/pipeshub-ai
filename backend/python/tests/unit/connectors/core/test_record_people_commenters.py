@@ -179,7 +179,7 @@ async def test_commenters_come_after_the_named_roles_and_before_the_sharees(writ
 
 async def test_a_store_that_refuses_the_new_type_leaves_the_count_unknown_never_too_low(writes_jira: None) -> None:
     store = _store()
-    store.replace_record_entity_relations = AsyncMock(side_effect=[SchemaValidationError("schema"), None])
+    store.replace_record_entity_relations = AsyncMock(side_effect=[SchemaValidationError("records", "schema"), None])
     await link_record_people(_ticket([Commenter(source_id="src-ann")], assignee_email="bob@acme.com"), store,
                              logging.getLogger("t"))
     # The retry drops the commenter edge; the count still says one commenter was read, so a missing edge stays unknown.
@@ -190,7 +190,7 @@ async def test_a_store_that_refuses_the_new_type_leaves_the_count_unknown_never_
 async def test_a_store_that_refuses_the_count_logs_it_and_keeps_the_edges(writes_jira: None,
                                                                           caplog: pytest.LogCaptureFixture) -> None:
     store = _store()
-    store.batch_update_nodes = AsyncMock(side_effect=SchemaValidationError("schema"))
+    store.batch_update_nodes = AsyncMock(side_effect=SchemaValidationError("records", "schema"))
     with caplog.at_level(logging.WARNING):
         await link_record_people(_ticket([Commenter(source_id="src-ann")]), store, logging.getLogger("t"))
     assert [e["_to"] for e in _commenter_edges(store)] == ["users/u-ann"]
