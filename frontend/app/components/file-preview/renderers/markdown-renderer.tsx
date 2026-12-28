@@ -35,6 +35,9 @@ function opensWebAddress(href: string | undefined): boolean {
   }
 }
 
+/** The longest comfortable line of text; tables and code may be wider. */
+const TEXT_MAX_WIDTH = '736px';
+
 interface MarkdownRendererProps {
   fileUrl: string;
   fileName: string;
@@ -241,7 +244,11 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
           border: `1px solid ${isDark ? 'var(--slate-4)' : 'var(--slate-6)'}`,
           boxShadow: '0px 12px 32px -16px rgba(0, 0, 0, 0.06), 0px 8px 40px 0px rgba(0, 0, 0, 0.05)',
           padding: 'var(--space-6)',
-          maxWidth: '800px',
+          // As wide as its widest block, so a wide table uses the space beside the text before it scrolls sideways.
+          boxSizing: 'border-box',
+          width: 'fit-content',
+          minWidth: 'min(100%, 800px)',
+          maxWidth: '100%',
           margin: '0 auto',
         }}
         ref={containerRef}
@@ -252,16 +259,16 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
           urlTransform={markdownUrlTransform}
           components={{
             h1: ({ node: _node, ...props }) => (
-              <h1 style={{ fontSize: '32px', fontWeight: 700, marginBottom: 'var(--space-4)', color: 'var(--slate-12)' }} {...props} />
+              <h1 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '32px', fontWeight: 700, marginBottom: 'var(--space-4)', color: 'var(--slate-12)' }} {...props} />
             ),
             h2: ({ node: _node, ...props }) => (
-              <h2 style={{ fontSize: '24px', fontWeight: 600, marginTop: 'var(--space-5)', marginBottom: 'var(--space-3)', color: 'var(--slate-12)' }} {...props} />
+              <h2 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '24px', fontWeight: 600, marginTop: 'var(--space-5)', marginBottom: 'var(--space-3)', color: 'var(--slate-12)' }} {...props} />
             ),
             h3: ({ node: _node, ...props }) => (
-              <h3 style={{ fontSize: '20px', fontWeight: 600, marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)', color: 'var(--slate-12)' }} {...props} />
+              <h3 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '20px', fontWeight: 600, marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)', color: 'var(--slate-12)' }} {...props} />
             ),
             p: ({ node: _node, ...props }) => (
-              <p style={{ marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--slate-11)' }} {...props} />
+              <p style={{ maxWidth: TEXT_MAX_WIDTH, marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--slate-11)' }} {...props} />
             ),
             // The file does not choose the window: one it names would get hold of this tab and could send it elsewhere.
             a: ({ node: _node, href, ...props }) => (
@@ -279,13 +286,13 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
                 <code style={{ display: 'block', backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} className={`keep-scrollbar ${props.className ?? ''}`} />
               ),
             ul: ({ node: _node, ...props }) => (
-              <ul style={{ marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
+              <ul style={{ maxWidth: TEXT_MAX_WIDTH, marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
             ),
             ol: ({ node: _node, ...props }) => (
-              <ol style={{ marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
+              <ol style={{ maxWidth: TEXT_MAX_WIDTH, marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
             ),
             blockquote: ({ node: _node, ...props }) => (
-              <blockquote style={{ borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', marginLeft: 0, marginBottom: 'var(--space-3)', color: 'var(--slate-11)', fontStyle: 'italic' }} {...props} />
+              <blockquote style={{ maxWidth: TEXT_MAX_WIDTH, borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', marginLeft: 0, marginBottom: 'var(--space-3)', color: 'var(--slate-11)', fontStyle: 'italic' }} {...props} />
             ),
             table: ({ node: _node, ...props }) => (
               <div className="keep-scrollbar" style={{ overflowX: 'auto', marginBottom: 'var(--space-3)' }}>
