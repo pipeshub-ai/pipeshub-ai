@@ -11,6 +11,7 @@
  * suite end instead.
  */
 import path from 'node:path';
+import { endsItsFile } from './file-end';
 
 type PluginsModule = { resetPlugins?: () => void };
 
@@ -24,8 +25,7 @@ const unload = (): void => {
 export function mochaGlobalSetup(this: Mocha.Runner & { isParallelMode(): boolean }): void {
   if (this.isParallelMode()) return;
   this.on('suite end', (suite: Mocha.Suite) => {
-    const siblings = suite.parent?.root ? suite.parent.suites : undefined;
-    if (siblings && siblings[siblings.indexOf(suite) + 1]?.file !== suite.file) unload();
+    if (endsItsFile(this, suite)) unload();
   });
 }
 
