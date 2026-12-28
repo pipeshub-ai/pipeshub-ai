@@ -470,7 +470,8 @@ export class OAuthAppService {
 
     // Writes name the app's creator as its owner; the caller may be an administrator.
     // Saved only beside the grant it was judged with: the creator may be
-    // editing the grants meanwhile.
+    // editing the grants meanwhile. And only over the account read above: a
+    // rollback puts that one back, so a change saved in between would be lost.
     const hadClientCredentials = app.allowedGrantTypes.includes(
       OAuthGrantType.CLIENT_CREDENTIALS,
     );
@@ -479,7 +480,10 @@ export class OAuthAppService {
       idOf(app.createdBy),
       appId,
       { tokenIdentityUserId: newIdentity },
-      { overClientCredentials: hadClientCredentials },
+      {
+        overClientCredentials: hadClientCredentials,
+        overTokenIdentityUserId: previousIdentity ?? null,
+      },
     );
     if (!updated) {
       throw new NotFoundError('OAuth app not found');

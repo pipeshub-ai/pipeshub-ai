@@ -48,6 +48,7 @@ import {
   IntrospectResponse,
   TokenListItem,
 } from '../types/oauth.types';
+import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { JwtConfig, getJwtKeyFromConfig } from '../../../libs/utils/jwtConfig';
 import {
   FIRST_PARTY_DEVICE_CLIENT_ID,
@@ -86,6 +87,9 @@ const isMalformedToken = (error: unknown): boolean =>
 
 /** What the personal-token views show; callers that need more pass their own. */
 const DEFAULT_TOKEN_LIST_LIMIT = 100;
+
+/** How long after an app was saved a change of its account may still be revoking tokens, or being taken back. */
+const ACCOUNT_CHANGE_SETTLES_MS = 60_000;
 
 @injectable()
 export class OAuthTokenService {
@@ -737,6 +741,16 @@ export class OAuthTokenService {
       typeof payload.createdBy === 'string' &&
       payload.createdBy !== idOf(app.tokenIdentityUserId)
     ) {
+      // The change may still be putting the old account back (its revocation failed), and `invalid_grant` makes a
+      // client throw away a token that then works again. The row is not revoked, so it is not known to have ended.
+      if (
+        Date.now() - new Date(app.updatedAt).getTime() <
+        ACCOUNT_CHANGE_SETTLES_MS
+      ) {
+        throw new ServiceUnavailableError(
+          'The application is being changed. Try again in a minute.',
+        );
+      }
       throw new InvalidGrantError(
         'The application acts as another account now. Sign in again.',
       );

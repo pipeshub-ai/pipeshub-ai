@@ -11,6 +11,7 @@ import { setIdentityLookup } from '../../../../src/libs/repositories/identity-lo
 import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app'
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token'
 import { OAuthTokenService } from '../../../../src/modules/oauth_provider/services/oauth_token.service'
+import { ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import { createMockLogger } from '../../../helpers/mock-logger'
 
 const id = () => new Types.ObjectId().toString()
@@ -32,6 +33,7 @@ describe('tokens of an app that was pointed at another service account', () => {
     app = {
       _id: id(), clientId: 'client-1', orgId: org, createdBy: creator, tokenIdentityUserId: before,
       allowedScopes: SCOPES, clientSecretEncrypted: 'e', accessTokenLifetime: 3600, refreshTokenLifetime: 86400,
+      updatedAt: new Date(Date.now() - 3_600_000),
     }
     setOAuthAppRepository({
       findLiveIdentity: async () => {
@@ -102,6 +104,17 @@ describe('tokens of an app that was pointed at another service account', () => {
       expect(await service.introspectToken(tokens.refreshToken!, 'client-1')).to.deep.equal({ active: false })
     })
   }
+
+  it('asks a client to retry a refresh while the change may still be taken back', async () => {
+    const tokens = await signIn()
+    app.tokenIdentityUserId = after
+    app.updatedAt = new Date()
+    const error = await refresh(tokens.refreshToken!).then(() => undefined, (e: unknown) => e)
+    expect(error).to.be.instanceOf(ServiceUnavailableError)
+
+    app.tokenIdentityUserId = before // the revocation failed and the change was taken back
+    expect(await refusal(refresh(tokens.refreshToken!))).to.equal('accepted')
+  })
 
   it('takes back the pair of a refresh that was under way during the change', async () => {
     const tokens = await signIn()
