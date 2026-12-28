@@ -76584,6 +76584,8 @@ paths:
           $ref: '#/components/responses/IngestAdminRefused'
         '404':
           $ref: '#/components/responses/IngestAdminNotFound'
+        '409':
+          description: The source is being deleted or is locked. Nothing changed.
         '429':
           $ref: '#/components/responses/IngestTooManyRequests'
         '502':
