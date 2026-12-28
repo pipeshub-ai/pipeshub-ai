@@ -177,7 +177,7 @@ class TestGitLabSimSync:
         w = gitlab_world
         assert succeeded(await w.start(base_instance()))
         issue = await w.record_for(str(w.key("open")))
-        mr = await w.record_for(str(w.key("mr1")))
+        mr = await w.record_for(merge_request_key(w.key("mr1")))
         assert issue and mr, "the issue and the merge request have records"
         text = w.stream(issue["id"]).decode(errors="replace")
         assert "see [shot]" in text or "shot" in text, text[:500]

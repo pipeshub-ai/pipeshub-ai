@@ -150,10 +150,14 @@ class Scope:
 
 
 def norm(external_id: str) -> str:
-    """An upload's external id is its API path whatever host the connector put in front of it. A merge request is named
-    by its id alone: the instance numbers its issues and merge requests from one counter, so no two share one here."""
+    """An upload's external id is its API path whatever host the connector put in front of it."""
     m = _UPLOAD.search(external_id)
-    return m.group(0) if m else external_id.removeprefix(merge_request_key(""))
+    return m.group(0) if m else external_id
+
+
+def stored_id(record: dict[str, Any]) -> str:
+    """The external id PipesHub keeps a record of the oracle under. The oracle names a merge request by its id alone."""
+    return merge_request_key(record["id"]) if record["kind"] == "merge_request" else norm(record["id"])
 
 
 def _keeps_file(path: str) -> bool:
@@ -174,14 +178,14 @@ def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, Want]:
             continue            # what the sync account cannot read, the connector cannot store
         if scope.kinds is not None and r["kind"] not in scope.kinds:
             continue
-        if norm(r["id"]) in scope.exclude:
+        if stored_id(r) in scope.exclude:
             continue
         if r["kind"] == "file" and not _keeps_file(r["path"]):
             continue
         if r["kind"] == "folder" and r["path"].rsplit("/", 1)[-1].startswith("."):
             continue
-        wanted[norm(r["id"])] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
-                                     r.get("title") or r.get("path") or r.get("filename") or "")
+        wanted[stored_id(r)] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
+                                    r.get("title") or r.get("path") or r.get("filename") or "")
     return wanted
 
 

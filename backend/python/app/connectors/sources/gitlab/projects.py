@@ -243,7 +243,11 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             # The path filter answers a missing project by its own 404 above; here a project
             # that left the listing (transferred out of the group, deleted, unreadable) would
             # otherwise keep the members it had on its last sync.
-            await c.removed_projects.remove_unlisted({int(p.id) for p in candidates})
+            await c.removed_projects.remove_unlisted(
+                {int(p.id) for p in candidates},
+                lambda p: _namespace_under_any_prefix(_namespace_full_path(p), grp_in)
+                and getattr(p, "path_with_namespace", None) not in proj_not_in,
+            )
 
         if not candidates:
             return []

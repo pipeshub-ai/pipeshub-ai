@@ -111,7 +111,12 @@ class ItemKeys:
             await self._files(group)
             if since is not None:
                 await self._list_again(group, since - _CLOCKS_APART_MS)
-        await self.sync_point.update_sync_point(LAST_SYNC, {_IN_LINE: last.get(_TIME, 0)})
+        # Not over the mark of a sync that ended meanwhile.
+        mark = {_IN_LINE: last.get(_TIME, 0)}
+        if last:
+            await self.sync_point.update_sync_point_if(LAST_SYNC, {_TIME: last.get(_TIME)}, mark)
+        else:
+            await self.sync_point.create_sync_point_if_absent(LAST_SYNC, mark)
         if moved or deleted:
             self.logger.info(
                 "Merge requests have a key of their own now: %d moved to it, %d records that were an issue and a merge "

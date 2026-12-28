@@ -550,6 +550,12 @@ class FakeCheckpointStore:
         # Fields merge into the stored point and None removes one, as on every store.
         self.points[key] = {k: v for k, v in {**self.points.get(key, {}), **data}.items() if v is not None}
 
+    async def create_sync_point_if_absent(self, key: str, data: dict[str, Any]) -> bool:
+        if await self.read_sync_point(key):
+            return False
+        await self.update_sync_point(key, data)
+        return True
+
     async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
         """Compare-and-set as the stores do it: nothing is written for a missing point or a field that differs
         (``None`` matches a missing field); a ``None`` in ``data`` removes that field."""
@@ -604,7 +610,7 @@ class FakeDataStore:
             raise ConnectionError("graph unavailable")
         if collection == "recordGroups":
             nodes = [{"id": g.id, "connectorId": g.connector_id, "externalGroupId": g.external_group_id,
-                      "name": g.name, "groupName": g.name, "isDeletedAtSource": bool(g.is_deleted_at_source),
+                      "groupName": g.name, "isDeletedAtSource": bool(g.is_deleted_at_source),
                       } for g in self.db.record_groups.values()]
         elif collection == "codeFiles":
             # A code file's own document: its stored path, under the group its record belongs to.

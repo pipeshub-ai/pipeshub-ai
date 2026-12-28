@@ -921,7 +921,7 @@ class TestGitLabMergeRequests:
         full = await get_merge_request(
             gitlab_connector["_rest"], gitlab_connector["primary_path"], mr["iid"],
         )
-        external_id = str(full["id"])
+        external_id = merge_request_key(full["id"])
         actual = await graph_provider.get_typed_record_by_external_id(
             connector_id, external_id,
         )

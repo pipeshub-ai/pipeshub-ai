@@ -240,9 +240,9 @@ async def test_github_is_not_asked_on_and_on_while_it_does_not_answer(world, org
     gh.add_issue(repo, "Links", body=" ".join(f"[own.txt]({u})" for u in urls))
     with earlier_version():
         await world.sync()
-    fault, asked = fail(world, "github.com/user-attachments/files", 502), _web_requests(world)
+    fault, since = fail(world, "github.com/user-attachments/files", 502), len(gh.calls)
     await world.sync(index=False)
-    tried = {c.path for c in gh.calls[-(_web_requests(world) - asked):] if c.host == "github.com"}
+    tried = {c.path for c in gh.calls[since:] if c.host == "github.com"}
     assert 0 < len(tried) <= 24, f"{len(tried)} files were asked for"
     gh.faults.remove(fault)
     await world.sync(index=False)

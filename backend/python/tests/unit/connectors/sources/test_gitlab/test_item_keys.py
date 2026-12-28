@@ -122,6 +122,18 @@ class Store:
         await self._call("mark")
         self.points[key] = {**self.points.get(key, {}), **data}
 
+    async def update_sync_point_if(self, key: str, expected: dict, data: dict) -> bool:
+        fits = key in self.points and all(self.points[key].get(k) == v for k, v in expected.items())
+        if fits:
+            await self.update_sync_point(key, data)
+        return fits
+
+    async def create_sync_point_if_absent(self, key: str, data: dict) -> bool:
+        if key in self.points:
+            return False
+        await self.update_sync_point(key, data)
+        return True
+
 
 def keys_of(store: Store) -> ItemKeys:
     return ItemKeys(store, CONNECTOR, store, logging.getLogger("item-keys"))
@@ -184,6 +196,26 @@ async def test_it_is_done_once_until_the_mark_goes(pages) -> None:
     store.points.clear()        # a full sync deletes the sync points
     assert await keys_of(store).bring_in_line() == 0
     assert store.state() == IN_LINE and "delete" not in store.calls
+
+
+@pytest.mark.parametrize("before", [{}, {"last_sync_time": 1000}], ids=["never synced", "synced before"])
+async def test_the_mark_of_a_sync_that_ends_meanwhile_stays(before: dict) -> None:
+    """A reindex or the service start goes through the records while a sync ends and writes a newer mark."""
+    store = filled()
+    if before:
+        store.points[LAST_SYNC] = before
+    call, ended = store._call, []
+
+    async def sync_ends(name: str) -> None:
+        if name == "delete" and not ended:
+            ended.append(True)
+            store.points[LAST_SYNC] = last_sync(2000)
+        await call(name)
+
+    store._call = sync_ends
+    await keys_of(store).bring_in_line()
+
+    assert ended and store.points[LAST_SYNC] == last_sync(2000)
 
 
 async def test_a_sync_keeps_the_mark_and_a_sync_of_an_older_version_drops_it() -> None:

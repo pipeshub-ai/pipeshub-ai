@@ -35,6 +35,7 @@ import asyncio
 
 import pytest
 from app.config.constants.arangodb import ProgressStatus
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 
 from connectors.gitlab.sim_instances import base_instance, issues
 from connectors.gitlab.sim_world import (
@@ -102,7 +103,7 @@ class TestGitLabSimScope:
             )
 
             old = {str(i["id"]) for i in await list_issues(rest, "acme/widgets") if i["created_at"] < "2025-06-15"}
-            old |= {str(m["id"]) for m in await list_merge_requests(rest, "acme/widgets") if m["created_at"] < "2025-06-15"}
+            old |= {merge_request_key(m["id"]) for m in await list_merge_requests(rest, "acme/widgets") if m["created_at"] < "2025-06-15"}
         finally:
             await rest.aclose()
         assert old, "the instance holds no old issue, so the filter has nothing to keep out"
