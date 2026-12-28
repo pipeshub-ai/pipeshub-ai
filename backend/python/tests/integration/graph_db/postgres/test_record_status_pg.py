@@ -51,7 +51,7 @@ async def _before(org: str) -> None:
 
 
 async def _org_node(org: str) -> None:
-    await _admin("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, 'organizations', $1, '{}')", org)
+    await _admin("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, 'organizations', $1, jsonb_build_object('id', $1::text))", org)
 
 
 async def _marks(org: str) -> int:
