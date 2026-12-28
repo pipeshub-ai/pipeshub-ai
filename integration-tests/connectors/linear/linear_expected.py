@@ -47,6 +47,19 @@ _STATE_CATEGORIES = {
 }
 
 
+async def _read_all_comments(datasource: Any, issue: Dict[str, Any]) -> None:
+    """``datasource.issue`` brings the first 100 comments; the revision of the record is made from all of them."""
+    while ((issue.get("comments") or {}).get("pageInfo") or {}).get("hasNextPage"):
+        first = issue["comments"]
+        resp = await _api_call_with_retry(
+            datasource.execute_operation, "issueComments",
+            {"id": issue["id"], "first": 100, "after": first["pageInfo"]["endCursor"]},
+            context=f"LinearExpected: comments of {issue['id']}",
+        )
+        more = resp.data["issue"]["comments"]
+        issue["comments"] = {**more, "nodes": [*first["nodes"], *more["nodes"]]}
+
+
 class LinearExpected:
     """Expected graph entities for Linear connector integration tests.
 
@@ -86,6 +99,7 @@ class LinearExpected:
             context=f"LinearExpected.ticket_record({issue_id})",
         )
         issue: Dict[str, Any] = (resp.data or {}).get("issue", {})
+        await _read_all_comments(datasource, issue)
 
         identifier = issue.get("identifier", "")
         title = issue.get("title", "")
