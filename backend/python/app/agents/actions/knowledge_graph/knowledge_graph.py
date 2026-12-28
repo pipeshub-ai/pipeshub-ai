@@ -71,7 +71,15 @@ from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
 from .ops.entity_records import LOOKUP_FAILED_MSG
-from .ops.page_handles import ListingPages, call_text, cannot_go_on
+from .ops.page_handles import (
+    ListingPages,
+    arguments_text,
+    call_text,
+    cannot_go_on,
+    is_page_handle,
+    start_again,
+    whole_call,
+)
 from .ops.people_args import people_parameter
 from .ops.record_query import MENTIONS_CONDITION_TEXT as _MENTIONS_CONDITION_TEXT
 from .ops.record_query import added_aggregates_text as _added_aggregates_text
@@ -95,6 +103,7 @@ from .ops.scope import (
     outside_filters_message,
     placeholder_ids_among,
     resolve_scope,
+    selected_node_ids,
     selection_browse_refusal,
     turn_dates_of,
     turn_picked_sources,
@@ -576,6 +585,8 @@ class KnowledgeGraph:
 
         # Normalize
         node_id = node_id.strip() if node_id else None
+        # Left out of a call that goes on with a list of this run: the checks below are for the node it lists.
+        node_id = node_id or whole_call(state, NAVIGATE_TOOL_NAME, cursor, {}).get("node_id")
         node_types = node_types if node_types else None
 
         page = max(1, page)
@@ -623,7 +634,7 @@ class KnowledgeGraph:
         if people:
             from .ops.people_args import PeopleArgsError, author_ids_for
 
-            if cursor:
+            if cursor and not is_page_handle(cursor):
                 # A cursor carries its own filters, so people given with one would be dropped without a word.
                 return ToolOutput(
                     success=False,
@@ -752,21 +763,25 @@ class KnowledgeGraph:
             "node_id": node_id, "connector_ids": connector_ids or None, "depth": depth, "created_at": created_at,
             "updated_at": updated_at, "node_types": node_types, "author_ids": author_ids,
         }
-        pages = ListingPages(state, org_id, "navigate", [listing | {"connector_ids": sorted(connector_ids or ())}])
+        pages = ListingPages(state, org_id, NAVIGATE_TOOL_NAME, [
+            listing | {"connector_ids": sorted(connector_ids or ()), "author_ids": sorted(author_ids or ())},
+            # What the turn picked holds for the list as well.
+            turn_people_clauses(state), sorted(selected_node_ids(state)),
+        ], {
+            "node_id": node_id, "limit": limit if limit > MIN_PAGE_ROWS else None, "depth": depth if depth > 1 else None,
+            "node_types": node_types, "created_after": created_after, "created_before": created_before,
+            "modified_after": modified_after, "modified_before": modified_before, "people": people,
+        }, cursor)
+        limit, listing["depth"] = pages.call["limit"] or MIN_PAGE_ROWS, pages.call["depth"] or 1
         shown_id = record_id_shortener.shorten_if_known(node_id) if node_id and record_id_shortener else node_id
-        levels = depth if depth > 1 else None
-        first_page_call = call_text(
-            NAVIGATE_TOOL_NAME, node_id=shown_id, limit=limit if limit != MIN_PAGE_ROWS else None, depth=levels,
-            node_types=node_types, created_after=created_after, created_before=created_before,
-            modified_after=modified_after, modified_before=modified_before,
-        )
+        list_call = pages.call | {"node_id": shown_id}
 
         handle, cursor, number = pages.resume(cursor, page)
 
         def way_on() -> str:
             if pages.last and pages.last != handle:
-                return f"Go on with {call_text(NAVIGATE_TOOL_NAME, node_id=shown_id, cursor=pages.last, depth=levels)}"
-            return f"Start the list again now: {first_page_call}"
+                return f"Go on with {call_text(NAVIGATE_TOOL_NAME, **list_call, cursor=pages.last)}"
+            return start_again(NAVIGATE_TOOL_NAME, list_call)
 
         if not (handle or cursor) and pages.cannot_count_to(page):
             return ToolOutput(success=False, error_code=INVALID_CALL, error=(
@@ -797,7 +812,7 @@ class KnowledgeGraph:
                 cursor = await pages.reopen(handle, read_again)
                 log_event(logger, "navigate.page_handle_reopened", node_id=node_id, reopened=cursor is not None)
                 if cursor is None:
-                    return ToolOutput(success=False, error=cannot_go_on(handle, first_page_call), error_code=INVALID_CALL)
+                    return ToolOutput(success=False, error=cannot_go_on(handle, NAVIGATE_TOOL_NAME, list_call), error_code=INVALID_CALL)
             view = await navigator.navigate(
                 name_filter=None,
                 page=page,
@@ -888,7 +903,7 @@ class KnowledgeGraph:
             cursors[printed] = next_cursor
             return printed
 
-        view.for_agent = True
+        view.list_arguments = arguments_text(**list_call | {"node_id": None})
         if view.pagination is not None:
             view.pagination.next_cursor = as_handle(view.pagination.next_cursor, listed_ids[-1] if listed_ids else None)
             if get_chat_extension().hit_choice(state) is not None:
@@ -955,7 +970,8 @@ class KnowledgeGraph:
             text += f"\n\n{TURN_DATES_NOTE}" + (
                 " Within them, widen or drop this call's own date filters." if own_dated else ""
             )
-        elif not turn_dated and had_time_filters and rows_read < 3:
+        elif not turn_dated and had_time_filters and rows_read < 3 and not cursor:
+            # The last page of a longer list is short for want of rows, not for its dates.
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "

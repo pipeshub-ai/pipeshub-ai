@@ -27,6 +27,7 @@ from app.agents.actions.knowledge_graph.ops.page_handles import (
     call_text,
     cannot_go_on,
     is_page_handle,
+    whole_call,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import (
     records_only,
@@ -139,11 +140,16 @@ _NOT_THIS_LISTING_CURSOR = (
 
 
 _LIST_FILES_TOOL_NAME = "knowledgegraph__list_files"
+# What a call that leaves these out asks for.
+_LIST_FILES_DEFAULTS = {"sort_by": "updatedAt", "sort_order": "desc", "limit": 20}
 
 
-def _rest_line(page: int, response: KnowledgeHubNodesResponse | None = None, *, matches: bool = False) -> str:
-    """The last line of a page with more of the list after it: how much of it was shown, and the call for the rest.
-    ``matches``: the page was narrowed after it was read, so its totals and positions are not shown."""
+def _rest_line(
+    call: dict[str, Any], page: int, response: KnowledgeHubNodesResponse | None = None, *, matches: bool = False,
+) -> str:
+    """The last line of a page with more of the list after it: how much of it was shown, and the call for the rest,
+    which is ``call``, the one that asked for the list, for another page. ``matches``: the page was narrowed after it
+    was read, so its totals and positions are not shown."""
     pagination = getattr(response, "pagination", None)
     next_cursor = getattr(pagination, "nextCursor", None)
     first, total = getattr(pagination, "startIndex", None), getattr(pagination, "totalItems", None)
@@ -152,9 +158,9 @@ def _rest_line(page: int, response: KnowledgeHubNodesResponse | None = None, *, 
         of = f" of {'at least ' if getattr(pagination, 'totalCapped', False) else ''}{total}" if total else ""
         shown = not_the_whole_list(first, first + len(response.items or []) - 1, of)
     # The cursor resumes where this page ended; page numbers stop at 50.
-    at = f'cursor="{next_cursor}"' if next_cursor else f"page={page + 1}"
-    call = f"{_LIST_FILES_TOOL_NAME} again with the same arguments and {at} for more"
-    return f"{shown} {REST_CALL.format(call=call + (' (later pages may hold matches)' if matches else ''))}"
+    at = {"cursor": next_cursor} if next_cursor else {"page": page + 1}
+    more = f"{call_text(_LIST_FILES_TOOL_NAME, **call, **at)} for more"
+    return f"{shown} {REST_CALL.format(call=more + (' (later pages may hold matches)' if matches else ''))}"
 
 
 async def _chosen(choice: HitChoice, items: list[Any], query: str | None) -> list[Any]:
@@ -178,8 +184,9 @@ def _render_flat_text(
     *,
     page: int = 1,
     more_matches: bool | None = None,
+    call: dict[str, Any] | None = None,
 ) -> str:
-    """Render list_files output in the same flat-text grammar as navigate().
+    """Render list_files output in the same flat-text grammar as navigate(). ``call``: the arguments that asked for it.
 
     ``more_matches`` is set when the items were narrowed after the page was read (the turn's people, the extension's choice): no total is
     shown, and when the page read had more after it, the next page is offered as one that may hold more matches.
@@ -200,7 +207,7 @@ def _render_flat_text(
     if not items and getattr(response, "preparing", None) is True:
         return PREPARING
     if not items and more_matches:
-        return f"No matching items on this page. {_rest_line(page, response, matches=True)}"
+        return f"No matching items on this page. {_rest_line(call or {}, page, response, matches=True)}"
     if not items and page > 1:
         return "No more items: this list ended on an earlier page."
     if not items:
@@ -238,13 +245,13 @@ def _render_flat_text(
     total = getattr(response, "total", None)
     if more_matches is not None:
         if more_matches:
-            rest = _rest_line(page, response, matches=True)
+            rest = _rest_line(call or {}, page, response, matches=True)
     elif total and total > len(items):
         remaining = total - len(items)
         lines.append(f"({remaining} more items — increase page or limit to see them)")
         lines.append("")
     elif getattr(getattr(response, "pagination", None), "hasNext", False):
-        rest = _rest_line(page, response)
+        rest = _rest_line(call or {}, page, response)
 
     lines.append(
         "Next: pass record_id to knowledgegraph__navigate() to see its children, "
@@ -286,16 +293,18 @@ async def _page_inside_bounds(
     page: int,
     limit: int,
     in_selection: bool = False,
+    call: dict[str, Any] | None = None,
 ) -> tuple[KnowledgeHubNodesResponse, str | None]:
     """Page ``page`` of the rows ``inside`` admits, read from the source's pages
     until it is full or they run out, and a line saying whether more follow.
+    ``call``: the arguments that asked for the list.
     The response carries no total: the source's counts include dropped rows."""
     read = await read_inside(fetch, inside, start=Position(), want=page * limit + 1)
     if read.failed:
         return read.first, None
     items = read.kept[(page - 1) * limit:page * limit]
     if len(read.kept) > page * limit:
-        hint = _rest_line(page)
+        hint = _rest_line(call or {}, page)
     elif read.stop is not None:
         narrow = "Narrow the query or name one selected id in source_ids" if in_selection else "Narrow the query"
         hint = (
@@ -637,28 +646,30 @@ async def execute_list_files(
         return False, str(exc)
 
     try:
-        planned = await plan_listing(
-            state,
-            query=query,
-            source_ids=source_ids,
-            node_types=node_types,
-            record_types=record_types,
-            sort_by=sort_by,
-            sort_order=sort_order,
-            cursor=cursor,
-        )
+        given = {
+            "query": (query or "").strip(), "source_ids": _normalize_list(source_ids), "node_types": _normalize_list(node_types),
+            "record_types": _normalize_list(record_types), "sort_by": sort_by, "sort_order": sort_order,
+            "limit": min(max(1, limit), 50),
+        }
+        call = whole_call(state, _LIST_FILES_TOOL_NAME, cursor, {
+            name: value if value and value != _LIST_FILES_DEFAULTS.get(name) else None for name, value in given.items()
+        })
+        asked = {name: value or _LIST_FILES_DEFAULTS.get(name) for name, value in call.items()}
+        limit = asked.pop("limit")
+        planned = await plan_listing(state, **asked, cursor=cursor)
         if isinstance(planned, tuple):
             return planned
         graph_provider = state.get("graph_provider")
         org_id = state.get("org_id", "")
         page = max(1, page)
-        limit = min(max(1, limit), 50)
-        # The sources and dates are the turn's as much as the call's: a cursor of a turn with others is of another list.
-        question = {
-            "query": planned.query, "source_ids": _normalize_list(source_ids), "node_types": _normalize_list(node_types),
-            "record_types": _normalize_list(record_types), "sort_by": sort_by, "sort_order": sort_order,
-        }
-        pages = ListingPages(state, org_id, "list_files", [question, sorted(planned.connector_ids), planned.dates])
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
+
+        # The sources, dates and people are the turn's as much as the call's: a cursor of a turn with others is of another list.
+        pages = ListingPages(state, org_id, _LIST_FILES_TOOL_NAME, [
+            asked, sorted(planned.connector_ids), planned.dates, turn_people_clauses(state),
+        ], call, cursor)
         handle, cursor, number = pages.resume(cursor, page)
 
         async def read_again(page_number: int, rows: int) -> tuple[list[str], Callable[[str], str | None]]:
@@ -671,17 +682,19 @@ async def execute_list_files(
             # Printed for an earlier question, or by a process that is gone.
             cursor = await pages.reopen(handle, read_again)
             if cursor is None:
-                return False, cannot_go_on(handle, call_text(_LIST_FILES_TOOL_NAME, **question, limit=limit))
+                return False, cannot_go_on(handle, _LIST_FILES_TOOL_NAME, call)
 
         hint: str | None = None
         if planned.inside is not None:
-            if cursor or handle:
+            if handle:
+                return False, cannot_go_on(handle, _LIST_FILES_TOOL_NAME, call)
+            if cursor:
                 return False, _NOT_THIS_LISTING_CURSOR
             # Batches are read by page number; the rows a bound drops leave no keyset to resume from.
             response, hint = await _page_inside_bounds(
                 lambda position, **_: planned.fetch(position.page, BOUNDED_BATCH),
                 planned.inside,
-                page=page, limit=limit, in_selection=planned.in_selection,
+                page=page, limit=limit, in_selection=planned.in_selection, call=call,
             )
         else:
             response = await planned.fetch(page, limit, cursor)
@@ -704,7 +717,6 @@ async def execute_list_files(
         from app.agents.actions.knowledge_graph.ops.scope import hide_placeholder_names
         from app.agents.actions.knowledge_graph.ops.turn_people import (
             ids_by_turn_people,
-            turn_people_clauses,
         )
         from app.modules.agents.chat_extension import get_chat_extension
         from app.modules.agents.context.named_sources import nameable_source_ids
@@ -764,7 +776,7 @@ async def execute_list_files(
             pages.keep(pagination.nextCursor, next_cursor, page=number, cut=False)
         text = _render_flat_text(
             response, planned.query, record_id_shortener, cite_refs, page=2 if cursor else page,
-            more_matches=more_pages if narrowed else None,
+            more_matches=more_pages if narrowed else None, call=call,
         )
         if unnamed_sources:
             text = f"{text}\n{unnamed_sources_note(unnamed_sources)}"

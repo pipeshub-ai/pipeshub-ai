@@ -805,7 +805,7 @@ def test_what_a_result_holds_besides_its_text_takes_its_room_too() -> None:
 )
 async def test_a_page_shortened_to_fit_is_not_taken_for_a_sparse_one(turn: dict, asked: dict, note: str) -> None:
     tool, _ = _tool([_stored_row(i, 10) for i in range(30)], **turn)
-    tool.state[RESULT_CAP_STATE] = 1_500
+    tool.state[RESULT_CAP_STATE] = 1_600
 
     held = AsyncMock(return_value={"space-1"})
     with patch("app.agents.actions.knowledge_graph.knowledge_graph.ids_by_turn_dates", held), patch(
@@ -853,7 +853,7 @@ async def test_pages_fit_whatever_filter_the_listing_carries(cap: int) -> None:
         if not follow:
             break
         cursor = follow.group(1)
-        assert len(tool.state[PAGE_HANDLES_KEY].cursors[cursor]) > 4_000
+        assert len(tool.state[PAGE_HANDLES_KEY].handles[cursor].cursor) > 4_000
 
     assert seen == [f"rec-{i:05d}" for i in range(60)]
 
@@ -966,7 +966,7 @@ async def test_the_next_call_of_a_deeper_listing_asks_for_the_same_depth() -> No
         _, deep = await tool.navigate(node_id="space-1", depth=2, limit=100)
         _, children = await tool.navigate(node_id="space-1", limit=100)
 
-    assert re.search(r'navigate\(node_id="space-1", cursor="[^"]+", depth=2\) for more', deep)
+    assert re.search(r'navigate\(node_id="space-1", limit=100, depth=2, cursor="[^"]+"\) for more', deep)
     assert re.search(r'cursor="[^"]+"\) for more', children)
 
 

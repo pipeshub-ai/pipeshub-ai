@@ -1,8 +1,9 @@
 """A list longer than one answer holds is read to its end by a model that can only copy what is short.
 
-The model is scripted, but not told which calls to make: it reads each answer and does what it says. It copies a short
-value right and loses one character of a long one, which is how a signed cursor of about a thousand characters came back
-from a model: refused, the rest of the list never read, and the count of the first page given as the count of the list.
+The model is scripted, but not told which calls to make: it reads each answer and makes exactly the call it prints. It
+copies a short value right and loses one character of a long one, which is how a signed cursor of about a thousand
+characters came back from a model: refused, the rest of the list never read, and the count of the first page given as the
+count of the list.
 
 Everything between the model and the graph store is the product's: both loops with their size cap for one tool result,
 the tool, the navigator, and the knowledge hub's signed keyset cursors. The store holds the rows in memory.
@@ -10,8 +11,9 @@ the tool, the navigator, and the knowledge hub's signed keyset cursors. The stor
 
 from __future__ import annotations
 
-import json
+import ast
 import re
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -43,9 +45,10 @@ _ROWS, _IN_PROGRESS = 127, 62
 # The cap for one result under this window holds about 29 of the rows below.
 _WINDOW = 32_000
 _LONGEST_COPIED_RIGHT = 64
+_THIS_YEAR, _LONG_AGO = 1_780_000_000_000, 1_600_000_000_000
 _ROW = re.compile(r"^- \[.*?\| record_id=(\S+).*$", re.MULTILINE)
-_MORE = re.compile(r'cursor="([^"]+)"\) for more')
-_START_AGAIN = re.compile(rf"Start the list again now\b.*: {_NAVIGATE}\((.*)\)")
+_MORE = re.compile(r"\bnavigate(\([^()]*\)) for more")
+_START_AGAIN = re.compile(rf"Start the list again now\b.*: {_NAVIGATE}(\([^()]*\))")
 
 
 def _copied(value: str) -> str:
@@ -53,21 +56,25 @@ def _copied(value: str) -> str:
 
 
 def _navigate(**arguments: object) -> Reply:
-    return Reply(tool_calls=[ToolCallSpec(name=_NAVIGATE, args={"node_id": KNOWLEDGE_SOURCE_ID, "limit": 200, **arguments})])
+    return Reply(tool_calls=[ToolCallSpec(name=_NAVIGATE, args=arguments)])
 
 
-def _read_on(request: ModelRequest) -> Reply:
-    """The next step of a model asked how many tickets are in progress."""
+def _as_printed(arguments: str) -> Reply:
+    given = {word.arg: ast.literal_eval(word.value) for word in ast.parse(f"f{arguments}", mode="eval").body.keywords}
+    return _navigate(**{name: _copied(value) if isinstance(value, str) else value for name, value in given.items()})
+
+
+def _read_on(request: ModelRequest, **asked: object) -> Reply:
+    """The next step of a model asked how many tickets are in progress. ``asked``: the filters of its first call."""
     answers = [m.text for m in request.messages if m.role == "tool"]
     if not answers:
-        return _navigate()
+        return _navigate(node_id=KNOWLEDGE_SOURCE_ID, limit=200, **asked)
     if again := _START_AGAIN.search(answers[-1]):
-        printed = {name: json.loads(value) for name, value in re.findall(r'(\w+)=("[^"]*"|\d+)', again.group(1))}
-        return Reply(tool_calls=[ToolCallSpec(name=_NAVIGATE, args=printed)])
+        return _as_printed(again.group(1))
     if "Listing failed" in answers[-1]:
-        return _navigate(page=2)
-    if more := _MORE.search(answers[-1]):
-        return _navigate(cursor=_copied(more.group(1)))
+        return _navigate(node_id=KNOWLEDGE_SOURCE_ID, limit=200, page=2)
+    if more := _MORE.findall(answers[-1]):
+        return _as_printed(more[-1])
     # Only what was read since the list was last started counts.
     started = max((i + 1 for i, text in enumerate(answers) if _START_AGAIN.search(text)), default=0)
     rows = {row.group(1): row.group(0) for text in answers[started:] for row in _ROW.finditer(text)}
@@ -84,18 +91,12 @@ def _ticket(index: int, row_id: str) -> TicketRecord:
 
 
 class _Store:
-    """The tickets of one project, paged by keyset as a graph store pages them."""
+    """The tickets of one project, last changed first, paged by keyset as a graph store pages them."""
 
     def __init__(self, docs: list[Doc]) -> None:
-        self.rows = [
-            {
-                "id": record_id(doc), "name": doc.title, "nodeType": "record", "sortKey": doc.id, "nullRank": 0,
-                "parentId": None, "parentType": None, "parentName": None, "origin": "CONNECTOR", "createdAt": 1,
-                "updatedAt": 2, "hasChildren": False,
-            }
-            for doc in docs
-        ]
-        self.tickets = {record_id(doc): _ticket(index, record_id(doc)) for index, doc in enumerate(docs)}
+        self.rows: list[dict[str, Any]] = []
+        self.tickets: dict[str, TicketRecord] = {}
+        self.add(docs, changed=_THIS_YEAR)
         self.graph = AsyncMock()
         self.graph.get_user_by_user_id.return_value = {"_key": "uk1"}
         self.graph.get_knowledge_hub_access_context_v2.return_value = {
@@ -107,10 +108,21 @@ class _Store:
         self.graph.get_knowledge_hub_node_access.return_value = {"nodeType": "recordGroup", "name": "Tickets"}
         self.graph.get_knowledge_hub_connector_page_v3.side_effect = self._page
 
-    def _page(self, *, limit: int, after: dict[str, Any] | None = None, **_: object) -> dict[str, Any]:
-        start = next(i for i, row in enumerate(self.rows) if row["id"] == after["id"]) + 1 if after else 0
+    def add(self, docs: list[Doc], *, changed: int) -> None:
+        for doc in docs:
+            self.tickets[record_id(doc)] = _ticket(len(self.rows), record_id(doc))
+            self.rows.append({
+                "id": record_id(doc), "name": doc.title, "nodeType": "record", "sortKey": doc.id, "nullRank": 0,
+                "parentId": None, "parentType": None, "parentName": None, "origin": "CONNECTOR", "createdAt": 1,
+                "updatedAt": changed, "hasChildren": False,
+            })
+
+    def _page(self, *, limit: int, filters: dict[str, Any], after: dict[str, Any] | None = None, **_: object) -> dict[str, Any]:
+        since = (filters["updated_at"] or {}).get("gte") or 0
+        rows = [row for row in self.rows if row["updatedAt"] >= since]
+        start = next(i for i, row in enumerate(rows) if row["id"] == after["id"]) + 1 if after else 0
         return {
-            "rows": self.rows[start:start + limit], "hasMore": start + limit < len(self.rows), "total": len(self.rows),
+            "rows": rows[start:start + limit], "hasMore": start + limit < len(rows), "total": len(rows),
             "counts": None,
             "scope": {
                 "admitted": True, "nodeId": KNOWLEDGE_SOURCE_ID, "parentNode": None, "breadcrumbs": [],
@@ -126,10 +138,14 @@ class _Store:
         return self.graph.get_knowledge_hub_connector_page_v3.await_count
 
 
-_DOCS = [
-    Doc(id=f"{i:05d}", title=f"[TCK-{i}] Write from the embedding service to both stores until the switch", text="t")
-    for i in range(_ROWS)
-]
+def _docs(numbers: range) -> list[Doc]:
+    return [
+        Doc(id=f"{i:05d}", title=f"[TCK-{i}] Write from the embedding service to both stores until the switch", text="t")
+        for i in numbers
+    ]
+
+
+_DOCS = _docs(range(_ROWS))
 _READ_ON = Turn(from_request=_read_on)
 # More than the list needs: a script that runs out would end the run by itself.
 _TURNS = 14
@@ -187,6 +203,20 @@ async def test_a_run_taken_over_in_the_middle_goes_on_where_the_list_stopped(sto
 
     assert [event.type for event in result.events].count("run.claimed") == 2
     # One read more than pages: the second attempt found its place in the list again.
+    assert _assert_read_once_and_counted_right(result.recording) == store.reads - 1
+
+
+async def test_a_filtered_list_stays_filtered_when_the_run_is_taken_over(store: _Store) -> None:
+    """The tickets it lists are the first of all, so the row where the next attempt goes on is there in both lists."""
+    store.add(_docs(range(_ROWS, 3 * _ROWS)), changed=_LONG_AGO)
+    changed_this_year = Turn(from_request=partial(_read_on, modified_after="2026-01-01"))
+    busy = Turn(reply=Reply(error=ErrorSpec(kind="rate_limited", retry_after_s=1)))
+
+    result = await durable_driver.drive(
+        _asked_for_a_count(changed_this_year, changed_this_year, busy, *[changed_this_year] * _TURNS)
+    )
+
+    assert [event.type for event in result.events].count("run.claimed") == 2
     assert _assert_read_once_and_counted_right(result.recording) == store.reads - 1
 
 

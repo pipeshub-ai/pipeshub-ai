@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 _ROWS = 127
 _CONVERSATION = "conversation-1"
 _HANDLE = re.compile(r'cursor="([^"]+)"')
+_LOST_FILTERS = ", with the filters of the call that printed that cursor, if it had any"
 # A model's window whose cap for one result holds fewer rows than any page asks for.
 _WINDOW = 32_000
 
@@ -87,7 +88,7 @@ class TestTheHandle:
         text = await _list(tool)
 
         shown, handle = len(_listed(text)), _handle(text)
-        cursor = tool.state[PAGE_HANDLES_KEY].cursors[handle]
+        cursor = tool.state[PAGE_HANDLES_KEY].handles[handle].cursor
         assert re.fullmatch(rf"after{shown}-[0-9a-f]{{6}}", handle)
         assert len(cursor) > 500 and cursor not in text
         assert _listed(await _list(tool, cursor=handle))[0] == shown
@@ -109,35 +110,36 @@ class TestTheHandle:
 
         handle = _handle(await _list(tool))
 
-        assert len(handle) < 20 and len(tool.state[PAGE_HANDLES_KEY].cursors[handle]) > 4_000
+        assert len(handle) < 20 and len(tool.state[PAGE_HANDLES_KEY].handles[handle].cursor) > 4_000
 
     async def test_a_cursor_printed_whole_before_there_were_handles_still_opens_its_page(self) -> None:
         tool = _question()
         shown = len(_listed(text := await _list(tool)))
-        signed = tool.state[PAGE_HANDLES_KEY].cursors[_handle(text)]
+        signed = tool.state[PAGE_HANDLES_KEY].handles[_handle(text)].cursor
 
         assert _listed(await _list(_question(), cursor=signed))[0] == shown
 
     async def test_a_cursor_that_does_not_verify_is_answered_with_the_call_that_goes_on(self) -> None:
         tool = _question()
         handle = _handle(await _list(tool))
-        signed = tool.state[PAGE_HANDLES_KEY].cursors[handle]
+        signed = tool.state[PAGE_HANDLES_KEY].handles[handle].cursor
 
         same_run = await _list(tool, cursor=signed[:200] + signed[201:])
         later = await _list(_question(), cursor=signed[:200] + signed[201:])
 
         assert "does not verify" in same_run and "does not verify" in later and not _listed(same_run + later)
-        assert f'Go on with {NAVIGATE_TOOL_NAME}(node_id="space-1", cursor="{handle}")' in same_run
-        assert f'Start the list again now: {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)' in later
+        assert f'Go on with {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200, cursor="{handle}")' in same_run
+        assert f'Start the list again now{_LOST_FILTERS}: {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)' in later
 
     async def test_a_handle_whose_page_fails_is_not_the_way_on(self) -> None:
         tool = _question()
         handle = _handle(await _list(tool))
+        tool.state["config_service"].get_config.return_value = {"scopedJwtSecret": "another-secret"}
 
-        text = await _list(tool, node_id="space-2", cursor=handle)
+        text = await _list(tool, cursor=handle)
 
-        assert "issued for a different location" in text and handle not in text
-        assert f'Start the list again now: {NAVIGATE_TOOL_NAME}(node_id="space-2", limit=200)' in text
+        assert "does not verify" in text and handle not in text
+        assert f'Start the list again now{_LOST_FILTERS}: {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)' in text
 
 
 class TestALaterQuestionOrAnotherProcess:
@@ -225,7 +227,7 @@ class TestALaterQuestionOrAnotherProcess:
         assert "not the whole list, so do not answer from them" in refused.error
         # The exact call, and it works.
         call = f'{NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200)'
-        assert refused.error.endswith(f"Start the list again now, with any filter it had: {call}")
+        assert refused.error.endswith(f"Start the list again now{_LOST_FILTERS}: {call}")
         assert _listed(await _list(tool, node_id="space-1", limit=200))[0] == (900 if change == "a new row on top" else 0)
 
     async def test_the_call_to_start_again_repeats_the_filters_of_this_one(self) -> None:
@@ -234,7 +236,8 @@ class TestALaterQuestionOrAnotherProcess:
         )
 
         assert refused.error.endswith(
-            f'{NAVIGATE_TOOL_NAME}(node_id="space-1", depth=2, node_types=["record"], created_after="2026-01-01")'
+            f'Start the list again now: {NAVIGATE_TOOL_NAME}'
+            '(node_id="space-1", depth=2, node_types=["record"], created_after="2026-01-01")'
         )
 
     @pytest.mark.parametrize("asker", [
@@ -347,7 +350,7 @@ class TestPageNumbersCountWhatWasShown:
         refused = await _ask(tool, page=3)
 
         assert not refused.success
-        assert refused.error.endswith(f'Go on with {NAVIGATE_TOOL_NAME}(node_id="space-1", cursor="{handle}")')
+        assert refused.error.endswith(f'Go on with {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=200, cursor="{handle}")')
         assert tool.state["graph_provider"].get_knowledge_hub_connector_page_v3.await_count == reads
 
     async def test_a_page_shown_again_shorter_moves_the_pages_after_it(self) -> None:
@@ -382,7 +385,7 @@ class TestAnEmptyPageOfAListWithRows:
 
         assert "(no children)" not in text
         assert "nothing on page 2: with limit=200 it starts after row 200 of this list, and it has 127 children" in text
-        assert 'Call navigate(node_id="space-1") for the first page' in text
+        assert 'Call navigate(node_id="space-1", limit=200, page=1) for the first page' in text
 
     async def test_a_node_without_children_says_so(self) -> None:
         text = await _list(_question([]))
@@ -422,7 +425,7 @@ class TestThePageSaysItIsNotTheWholeList:
 
         last = text.splitlines()[-1]
         assert last.startswith(f"{NOT_THE_WHOLE_LIST}1-{shown} of {_ROWS} shown, {_ROWS - shown} more. ")
-        assert f'navigate(node_id="space-1", cursor="{_handle(text)}") for more' in last
+        assert f'navigate(node_id="space-1", limit=200, cursor="{_handle(text)}") for more' in last
 
         second = (await _list(tool, page=2)).splitlines()[-1]
         assert second.startswith(f"{NOT_THE_WHOLE_LIST}{shown + 1}-")
@@ -471,10 +474,10 @@ def test_the_view_the_api_answers_with_has_no_new_field() -> None:
 
     view = NavigationView(
         current=NodeRef(id="n", name="n", node_type="recordGroup", sub_type=None, is_record=False), breadcrumbs=[], rows=[],
-        related=[], pagination=None, web_url=None, indexing_status=None, connector=None, for_agent=True,
+        related=[], pagination=None, web_url=None, indexing_status=None, connector=None, list_arguments="limit=200",
     )
 
-    assert "for_agent" not in view.model_dump() and "for_agent" not in json.loads(view.model_dump_json())
+    assert "list_arguments" not in view.model_dump() and "list_arguments" not in json.loads(view.model_dump_json())
 
 
 _LIST_FILES = "knowledgegraph__list_files"
@@ -541,7 +544,7 @@ class TestListFiles:
         ok, text = await _list_files(_files(rows), node_types=["record"], cursor=handle)
 
         assert not ok and text.endswith(
-            f'{_LIST_FILES}(source_ids=["conn-jira"], node_types=["record"], sort_by="updatedAt", sort_order="desc", limit=50)'
+            f'Start the list again now: {_LIST_FILES}(source_ids=["conn-jira"], node_types=["record"], limit=50)'
         )
 
     async def test_a_page_past_the_end_is_not_an_empty_list(self) -> None:

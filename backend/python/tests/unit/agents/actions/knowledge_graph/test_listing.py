@@ -902,7 +902,7 @@ class TestListFilesPagingAndErrors:
             pagination=SimpleNamespace(hasNext=True),
         )
         _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["kb-a"], page=2)
-        assert text.splitlines()[-1].startswith(NOT_THE_WHOLE_LIST) and "page=3 for more" in text
+        assert text.splitlines()[-1].startswith(NOT_THE_WHOLE_LIST) and "page=3) for more" in text
 
     @pytest.mark.asyncio
     async def test_last_page_has_no_next_call(self) -> None:

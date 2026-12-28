@@ -353,7 +353,7 @@ class TestListsInsideAKnowledgeBase:
         _, text = await execute_list_files(state, source_ids=["kb-big"], node_types=["record"], limit=20)
 
         assert len(_ids(text)) == 20
-        assert text.splitlines()[-1].startswith(NOT_THE_WHOLE_LIST) and "page=2 for more" in text
+        assert text.splitlines()[-1].startswith(NOT_THE_WHOLE_LIST) and "page=2) for more" in text
 
     async def test_nothing_picked_lists_every_source_the_user_reads(self, graph: MagicMock) -> None:
         """The connector catalog leaves knowledge bases out, so a default chat

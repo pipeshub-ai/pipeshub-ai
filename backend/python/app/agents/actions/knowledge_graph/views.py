@@ -366,16 +366,21 @@ def _cap(lines: list[str], owners: list[tuple[int, str]]) -> tuple[str, list[str
     return text, emitted
 
 
+def _list_arguments(view: NavigationView) -> str:
+    """What a call for another page repeats of the list's own call: without its filters it would list something else."""
+    return f"{view.list_arguments}, " if view.list_arguments else ""
+
+
 def _past_the_end(view: NavigationView, shortener: "RecordIdShortener | None") -> str:
     """What a later page without rows says: not that the node has no children, which its earlier pages show."""
     pag = view.pagination
     if pag is None or not pag.page:
         return "no more children: the page before this one was the last"
     has = f"it has {pag.total} children" if pag.total > 0 else "it is shorter"
-    first_page = f'navigate(node_id="{_short(view.current.id, shortener)}")' if view.current else "navigate()"
+    at = f'node_id="{_short(view.current.id, shortener)}", ' if view.current else ""
     return (
         f"nothing on page {pag.page}: with limit={pag.limit} it starts after row {(pag.page - 1) * pag.limit} of this list, "
-        f"and {has}. Call {first_page} for the first page"
+        f"and {has}. Call navigate({at}{_list_arguments(view)}page=1) for the first page"
     )
 
 
@@ -601,15 +606,16 @@ def _render_navigation(
         # The cursor resumes where this page ended, at any depth; page numbers stop at 50.
         at = f'node_id="{_short(view.current.id, shortener)}", ' if view.current else ""
         more = f'cursor="{pag.next_cursor}"' if pag.next_cursor else f"page={pag.page + 1}"
-        levels = f", depth={view.depth}" if view.depth > 1 else ""
-        call = f"navigate({at}{more}{levels}) for more" + (" (later pages may hold matches)" if view.rows_filtered else "")
+        for_agent = view.list_arguments is not None
+        levels = f", depth={view.depth}" if view.depth > 1 and not for_agent else ""
+        call = f"navigate({at}{_list_arguments(view)}{more}{levels}) for more" + (" (later pages may hold matches)" if view.rows_filtered else "")
         hints.append(call)
-        if view.for_agent:
+        if for_agent:
             rest = f"{not_the_whole_list(shown_start, shown_end, total_label)} {REST_CALL.format(call=call)}"
     # Only a numbered page can name the one before it: a page reached by cursor has no number and no cursor back.
     if pag and pag.has_prev and view.current and pag.page and pag.page > 2:
         hints.append(
-            f'navigate(node_id="{_short(view.current.id, shortener)}", page={pag.page - 1}) to go back'
+            f'navigate(node_id="{_short(view.current.id, shortener)}", {_list_arguments(view)}page={pag.page - 1}) to go back'
         )
     if hints:
         lines.append("\nNext: " + " | ".join(hints))
