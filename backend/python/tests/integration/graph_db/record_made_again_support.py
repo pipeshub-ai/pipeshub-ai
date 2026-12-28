@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -32,13 +34,12 @@ from tests.support.in_memory_config import InMemoryConfigService
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
-    import pytest
-
 R, U, P, G, RG, INHERITS = gw.R, gw.U, gw.P, "groups", "recordGroups", "inheritPermissions"
 JOB = "grant-writers"
 KINDS = ["person", "group", "inherited"]
 SOURCES = ["left", "race"]
 PATHS = ["new_records", "content_update", "push"]
+FAILS = ["slice", "at_its_turn", "content_update"]
 HOLDS = ["after_the_delete", "after_the_writes", "rolled_back"]
 logger = logging.getLogger("made-again-it")
 
@@ -168,6 +169,37 @@ async def deleted_after_the_slice_was_read(graph: Any, drop: Callable[[list[str]
         assert await a.opens(a.before, key) == set()
 
 
+async def a_failed_clear_writes_nothing(graph: Any, drop: Callable[[list[str]], Awaitable[object]], monkeypatch: pytest.MonkeyPatch, path: str) -> None:  # noqa: ANN401
+    """The clean start fails: the caller is told, and no record of the unit of work is stored, so none opens by an old edge."""
+    async with world(graph) as a:
+        key, first, (coll, edge) = a.w.replaced, f"{a.w.conn}-parent", a.edge("person")
+        await graph.batch_create_edges([edge], coll)
+        await drop([key])
+        clear, handle, asked = graph.delete_access_edges_of_missing_records, a.processor._process_record, []
+
+        async def fails(keys: list[str], **kwargs: Any) -> int:  # noqa: ANN401
+            asked.append(list(keys))
+            if key in keys and not (path == "at_its_turn" and len(asked) == 1):
+                raise RuntimeError("the clean start fails")
+            return await clear(keys, **kwargs)
+        monkeypatch.setattr(graph, "delete_access_edges_of_missing_records", fails)
+
+        async def owed_at_its_turn(record: Any, permissions: Any, tx_store: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if record.id == key and path == "at_its_turn":      # as for a record deleted after the slice was read: the first one is written by then
+                tx_store.cleared_keys.discard(key)
+            return await handle(record, permissions, tx_store, *args, **kwargs)
+        monkeypatch.setattr(a.processor, "_process_record", owed_at_its_turn)
+        with pytest.raises(RuntimeError, match="the clean start fails"):
+            if path == "content_update":
+                await a.processor.on_record_content_update(a.record(key))
+            else:
+                await a.processor.on_new_records([(a.record(first), a.listed(a.now)), (a.record(key, external_record_id="renamed"), a.listed(a.now))])
+        assert [key in keys for keys in asked] == ([True, True] if path == "at_its_turn" else [True])
+        stored = [k for k in (first, key) if await graph.get_document(k, R)]
+        assert stored == [], stored
+        assert await a.opens(a.before, first, key) == set()
+
+
 async def rightful_access_stays(graph: Any) -> None:  # noqa: ANN401
     async with world(graph) as a:
         parent, child = (f"{a.w.conn}-{n}" for n in ("parent", "child"))
@@ -191,12 +223,80 @@ async def rightful_access_stays(graph: Any) -> None:  # noqa: ANN401
         assert await a.opens(a.now, child) == {child}
 
 
+async def _parent_and_child(a: Again) -> tuple[str, str]:
+    """A parent ``before`` reads, and a child that opens only through it."""
+    parent, child = (f"{a.w.conn}-{n}" for n in ("parent", "child"))
+    await a.processor.on_new_records([(a.record(parent), a.listed(a.before)), (a.record(child, inherit_permissions=True, parent_external_record_id=f"e-{parent}",
+                                                                                        parent_record_type=RecordType.FILE), [])])
+    assert await a.opens(a.before, parent, child) == {parent, child}
+    return parent, child
+
+
+async def a_child_follows_its_parent(graph: Any, drop: Callable[[list[str]], Awaitable[object]], *, link_stays: bool) -> None:  # noqa: ANN401
+    """Only the parent is made again: its child opens for the parent's readers of now and no others, until its source says it does not inherit.
+    Where a store cannot keep the child's link (``link_stays`` false) it opens for nobody until it is written again."""
+    async with world(graph) as a:
+        parent, child = await _parent_and_child(a)
+        await drop([parent])
+        await a.processor.on_new_records([(a.record(parent), a.listed(a.now))])
+        assert await a.opens(a.now, parent, child) == ({parent, child} if link_stays else {parent})
+        assert await a.opens(a.before, parent, child) == set()
+        await a.processor.on_new_records([(a.record(child, inherit_permissions=False), [])])
+        assert await a.opens(a.now, parent, child) == {parent}
+
+
+async def both_made_again(graph: Any, drop: Callable[[list[str]], Awaitable[object]], first: str) -> None:  # noqa: ANN401
+    """The child was deleted too and no longer inherits: the link of its earlier life opens it for nobody, whichever comes back first."""
+    async with world(graph) as a:
+        parent, child = await _parent_and_child(a)
+        await drop([parent, child])
+        back = [(a.record(parent), a.listed(a.now)), (a.record(child), [])]
+        for each in back if first == "parent" else reversed(back):
+            await a.processor.on_new_records([each])
+        assert await graph.get_document(child, R) is not None
+        assert await a.opens(a.now, parent, child) == {parent}
+        assert await a.opens(a.before, parent, child) == set()
+
+
+async def a_grant_written_meanwhile_stays(graph: Any, drop: Callable[[list[str]], Awaitable[object]], waits: Callable[[], Awaitable[bool]] | None) -> None:  # noqa: ANN401
+    """Another writer makes the record and writes its grant over the old one while a transaction that began before clears the key. With
+    ``waits`` (it says that a statement waits for a lock) the other writer commits once the clear waits for it, else before the clear."""
+    async with world(graph) as a:
+        key, (coll, edge) = a.w.replaced, a.edge("person")
+        await graph.batch_create_edges([edge], coll)
+        await drop([key])
+        cols = [coll, INHERITS, "belongsTo", R, "files", "isOfType", "apps", "organizations"]
+        clears, other = await graph.begin_transaction(read=cols, write=cols), await graph.begin_transaction(read=cols, write=cols)
+        assert await graph.get_document(key, R, clears) is None
+        await graph.batch_upsert_records([a.record(key)], other)
+        await graph.batch_create_edges([edge], coll, other)
+        if waits is None:
+            await graph.commit_transaction(other)
+        clear = asyncio.create_task(graph.delete_access_edges_of_missing_records([key], transaction=clears))
+        try:
+            if waits is not None:
+                async with asyncio.timeout(30):
+                    while not clear.done() and not await waits():
+                        await asyncio.sleep(0.02)
+                assert not clear.done()
+                await graph.commit_transaction(other)
+            [ended] = await asyncio.wait_for(asyncio.gather(clear, return_exceptions=True), 30)
+        finally:
+            clear.cancel()
+        if isinstance(ended, Exception):
+            assert graph.is_write_conflict(ended), ended
+            await graph.rollback_transaction(clears)
+        else:
+            await graph.commit_transaction(clears)
+        assert await a.opens(a.before, key) == {key}
+
+
 async def two_syncs_create_them_at_once(graph: Any, monkeypatch: pytest.MonkeyPatch, hold: str) -> None:  # noqa: ANN401
-    """Two syncs create the same two records in opposite order, each listing its own reader. The first is held right after its delete, or after
-    all its writes and before its commit, while the second runs; in ``rolled_back`` the first then fails."""
+    """Two syncs create the same two records in opposite order, each listing its own reader. The first is held right after its clean start, or
+    after all its writes and before its commit, until the second is at its own clean start; in ``rolled_back`` the first then fails."""
     async with world(graph) as a:
         keys = [f"{a.w.conn}-{n}" for n in ("parent", "child")]
-        held, go = asyncio.Event(), asyncio.Event()
+        held, second_there, go = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
         async def wait_here() -> None:
             if not held.is_set():
@@ -204,29 +304,35 @@ async def two_syncs_create_them_at_once(graph: Any, monkeypatch: pytest.MonkeyPa
                 await go.wait()
                 if hold == "rolled_back":
                     raise RuntimeError("the first sync fails")
-        if hold == "after_the_delete":
-            delete = graph.delete_access_edges_of_missing_records
+        clear, write, written = graph.delete_access_edges_of_missing_records, a.processor._handle_record_permissions, []
 
-            async def then_wait(*args: Any, **kwargs: Any) -> int:  # noqa: ANN401
-                gone = await delete(*args, **kwargs)
+        async def clears(*args: Any, **kwargs: Any) -> int:  # noqa: ANN401
+            if held.is_set():
+                second_there.set()
+            gone = await clear(*args, **kwargs)
+            if hold == "after_the_delete":
                 await wait_here()
-                return gone
-            monkeypatch.setattr(graph, "delete_access_edges_of_missing_records", then_wait)
-        else:
-            write, written = a.processor._handle_record_permissions, []
+            return gone
 
-            async def then_wait(record: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
-                await write(record, *args, **kwargs)
-                written.append(record.id)
-                if len(written) == len(keys):
-                    await wait_here()
-            monkeypatch.setattr(a.processor, "_handle_record_permissions", then_wait)
-        first = asyncio.create_task(a.processor.on_new_records([(a.record(k), a.listed(a.before)) for k in keys]))
-        await asyncio.wait_for(held.wait(), 30)
-        second = asyncio.create_task(_processor(graph, a.w.org).on_new_records([(a.record(k), a.listed(a.now)) for k in reversed(keys)]))
-        await asyncio.wait({second}, timeout=1)
-        go.set()
-        ended = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 90)
+        async def writes(record: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+            await write(record, *args, **kwargs)
+            written.append(record.id)
+            if len(written) == len(keys):
+                await wait_here()
+        monkeypatch.setattr(graph, "delete_access_edges_of_missing_records", clears)
+        monkeypatch.setattr(a.processor, "_handle_record_permissions", writes)
+        syncs = [asyncio.create_task(a.processor.on_new_records([(a.record(k), a.listed(a.before)) for k in keys]))]
+        try:
+            await asyncio.wait_for(held.wait(), 30)
+            syncs.append(asyncio.create_task(_processor(graph, a.w.org).on_new_records([(a.record(k), a.listed(a.now)) for k in reversed(keys)])))
+            await asyncio.wait_for(second_there.wait(), 30)
+            go.set()
+            ended = await asyncio.wait_for(asyncio.gather(*syncs, return_exceptions=True), 90)
+        finally:      # neither sync outlives the world it writes in
+            go.set()
+            for sync in syncs:
+                sync.cancel()
+            await asyncio.gather(*syncs, return_exceptions=True)
         assert [type(e).__name__ for e in ended] == ["RuntimeError" if hold == "rolled_back" else "list", "list"], ended
         assert await a.opens(a.now, *keys) == set(keys)
         assert await a.opens(a.before, *keys) == (set() if hold == "rolled_back" else set(keys))

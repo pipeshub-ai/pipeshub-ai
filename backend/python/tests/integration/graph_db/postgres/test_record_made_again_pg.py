@@ -37,6 +37,28 @@ async def test_deleted_after_the_slice_was_read(pg_provider: Any, pg_db: Any, mo
     await scenario.deleted_after_the_slice_was_read(pg_provider, _drop(pg_db), monkeypatch)
 
 
+@pytest.mark.parametrize("path", scenario.FAILS)
+async def test_a_failed_clear_writes_nothing(pg_provider: Any, pg_db: Any, monkeypatch: pytest.MonkeyPatch, path: str) -> None:  # noqa: ANN401
+    await scenario.a_failed_clear_writes_nothing(pg_provider, _drop(pg_db), monkeypatch, path)
+
+
+async def test_a_child_follows_its_parent(pg_provider: Any, pg_db: Any) -> None:  # noqa: ANN401
+    await scenario.a_child_follows_its_parent(pg_provider, _drop(pg_db), link_stays=True)
+
+
+@pytest.mark.parametrize("first", ["parent", "child"])
+async def test_a_child_and_its_parent_made_again(pg_provider: Any, pg_db: Any, first: str) -> None:  # noqa: ANN401
+    await scenario.both_made_again(pg_provider, _drop(pg_db), first)
+
+
+@pytest.mark.parametrize("commits", ["before_the_clear", "while_the_clear_waits"])
+async def test_a_grant_written_meanwhile_stays(pg_provider: Any, pg_db: Any, commits: str) -> None:  # noqa: ANN401
+    async def waits() -> bool:
+        return await pg_db.run(lambda tx: tx.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)"))
+    await scenario.a_grant_written_meanwhile_stays(pg_provider, _drop(pg_db), waits if commits == "while_the_clear_waits" else None)
+
+
 async def test_rightful_access_stays(pg_provider: Any) -> None:  # noqa: ANN401
     await scenario.rightful_access_stays(pg_provider)
 

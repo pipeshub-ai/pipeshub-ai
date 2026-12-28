@@ -48,6 +48,12 @@ def _drop(arango: Any) -> Callable[[list[str]], Awaitable[object]]:  # noqa: ANN
     return drop
 
 
+def _drop_neo4j(neo4j: Any) -> Callable[[list[str]], Awaitable[object]]:  # noqa: ANN401
+    async def drop(keys: list[str]) -> None:      # their relationships go with them
+        await neo4j.delete_nodes(keys, scenario.R)
+    return drop
+
+
 @pytest.mark.parametrize("path", scenario.PATHS)
 @pytest.mark.parametrize("source", scenario.SOURCES)
 @pytest.mark.parametrize("kind", scenario.KINDS)
@@ -62,9 +68,34 @@ async def test_deleted_after_the_slice_was_read_arango(arango: Any, monkeypatch:
 @pytest.mark.parametrize("path", scenario.PATHS)
 @pytest.mark.parametrize("kind", scenario.KINDS)
 async def test_only_the_listed_person_opens_it_neo4j(neo4j: Any, kind: str, path: str) -> None:  # noqa: ANN401
-    async def drop(keys: list[str]) -> None:
-        await neo4j.delete_nodes(keys, scenario.R)
-    await scenario.only_the_listed_person_opens_it(neo4j, drop, kind, "left", path)
+    await scenario.only_the_listed_person_opens_it(neo4j, _drop_neo4j(neo4j), kind, "left", path)
+
+
+@pytest.mark.parametrize("path", scenario.FAILS)
+async def test_a_failed_clear_writes_nothing_arango(arango: Any, monkeypatch: pytest.MonkeyPatch, path: str) -> None:  # noqa: ANN401
+    await scenario.a_failed_clear_writes_nothing(arango, _drop(arango), monkeypatch, path)
+
+
+async def test_a_child_follows_its_parent_arango(arango: Any) -> None:  # noqa: ANN401
+    await scenario.a_child_follows_its_parent(arango, _drop(arango), link_stays=True)
+
+
+async def test_a_child_follows_its_parent_neo4j(neo4j: Any) -> None:  # noqa: ANN401
+    await scenario.a_child_follows_its_parent(neo4j, _drop_neo4j(neo4j), link_stays=False)
+
+
+@pytest.mark.parametrize("first", ["parent", "child"])
+async def test_a_child_and_its_parent_made_again_arango(arango: Any, first: str) -> None:  # noqa: ANN401
+    await scenario.both_made_again(arango, _drop(arango), first)
+
+
+@pytest.mark.parametrize("first", ["parent", "child"])
+async def test_a_child_and_its_parent_made_again_neo4j(neo4j: Any, first: str) -> None:  # noqa: ANN401
+    await scenario.both_made_again(neo4j, _drop_neo4j(neo4j), first)
+
+
+async def test_a_grant_written_meanwhile_stays_arango(arango: Any) -> None:  # noqa: ANN401
+    await scenario.a_grant_written_meanwhile_stays(arango, _drop(arango), None)
 
 
 async def test_rightful_access_stays_arango(arango: Any) -> None:  # noqa: ANN401
