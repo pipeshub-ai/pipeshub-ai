@@ -24,6 +24,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.models.blocks import BlockType
 from app.models.entities import Record, RecordType
+from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.sources.external.github.github_async import UploadNotOfRepositoryError
@@ -272,13 +273,14 @@ class UploadRepair:
             return []
         store = BlobStorage(self.logger, c.config_service, c.data_store_provider.graph_provider)
         places = await store.get_document_ids_by_virtual_record_ids([str(r.virtual_record_id) for r in texts], raise_on_error=True)
+        reader = record_artifact_reader(store)
         found: list[Record] = []
         failed: list[BaseException] = []
         for start in range(0, len(texts), _TEXTS_AT_ONCE):
             batch = texts[start:start + _TEXTS_AT_ONCE]
             stored = await asyncio.gather(*(
-                store.get_record_from_storage(
-                    str(r.virtual_record_id), c.data_entities_processor.org_id, places[str(r.virtual_record_id)])
+                reader.read_record(
+                    str(r.virtual_record_id), c.data_entities_processor.org_id, lookup=places[str(r.virtual_record_id)])
                 for r in batch
             ), return_exceptions=True)
             failed.extend(s for s in stored if isinstance(s, BaseException))
