@@ -35732,10 +35732,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             # Use it directly to match the user node
             user_key = user_id
 
-            # Get user's teams
+            # Teams and templates of the user's own organization only, as in get_template.
             user_teams_query = f"""
             MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(t:{team_label})
-            WHERE p.type = 'USER'
+            WHERE p.type = 'USER' AND (u.orgId IS NULL OR t.orgId IS NULL OR t.orgId = u.orgId)
             RETURN t.id AS team_id
             """
 
@@ -35751,6 +35751,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(template:{template_label})
             WHERE p.type = 'USER'
             AND (template.isDeleted IS NULL OR template.isDeleted = false)
+            AND (u.orgId IS NULL OR template.orgId IS NULL OR template.orgId = u.orgId)
             RETURN template, p.role AS role, p.type AS access_type, p.id AS permission_id,
                    p.createdAtTimestamp AS permission_created_at, p.updatedAtTimestamp AS permission_updated_at
             """
@@ -35785,10 +35786,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 excluded_keys = [tid.split("/")[-1] if "/" in tid else tid for tid in individual_template_ids]
 
                 team_query = f"""
+                MATCH (u:{user_label} {{id: $user_key}})
                 MATCH (t:{team_label})-[p:{permission_rel}]->(template:{template_label})
                 WHERE t.id IN $team_ids
                 AND p.type = 'TEAM'
                 AND (template.isDeleted IS NULL OR template.isDeleted = false)
+                AND (u.orgId IS NULL OR template.orgId IS NULL OR template.orgId = u.orgId)
                 AND NOT template.id IN $excluded_ids
                 RETURN template, p.role AS role, p.type AS access_type, p.id AS permission_id,
                     p.createdAtTimestamp AS permission_created_at, p.updatedAtTimestamp AS permission_updated_at
@@ -35796,7 +35799,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
                 team_result = await self.client.execute_query(
                     team_query,
-                    parameters={"team_ids": user_team_ids, "excluded_ids": excluded_keys},
+                    parameters={"user_key": user_key, "team_ids": user_team_ids, "excluded_ids": excluded_keys},
                     txn_id=transaction
                 )
 
@@ -35861,6 +35864,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(template:{template_label} {{id: $template_id}})
             WHERE p.type = 'USER'
             AND (template.isDeleted IS NULL OR template.isDeleted = false)
+            AND (u.orgId IS NULL OR template.orgId IS NULL OR template.orgId = u.orgId)
             RETURN template, p.role AS role, 'INDIVIDUAL' AS access_type, p.id AS permission_id,
                    p.createdAtTimestamp AS permission_created_at, p.updatedAtTimestamp AS permission_updated_at
             LIMIT 1
@@ -35893,10 +35897,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             # Check team permissions
             if user_team_ids:
                 team_query = f"""
+                MATCH (u:{user_label} {{id: $user_key}})
                 MATCH (t:{team_label})-[p:{permission_rel}]->(template:{template_label} {{id: $template_id}})
                 WHERE t.id IN $team_ids
                 AND p.type = 'TEAM'
                 AND (template.isDeleted IS NULL OR template.isDeleted = false)
+                AND (u.orgId IS NULL OR template.orgId IS NULL OR template.orgId = u.orgId)
                 RETURN template, p.role AS role, 'TEAM' AS access_type, p.id AS permission_id,
                        p.createdAtTimestamp AS permission_created_at, p.updatedAtTimestamp AS permission_updated_at
                 LIMIT 1
@@ -35904,7 +35910,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
                 team_result = await self.client.execute_query(
                     team_query,
-                    parameters={"team_ids": user_team_ids, "template_id": template_id},
+                    parameters={"user_key": user_key, "team_ids": user_team_ids, "template_id": template_id},
                     txn_id=transaction
                 )
 

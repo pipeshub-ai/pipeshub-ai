@@ -114,6 +114,32 @@ class TestEveryStoreAndRead:
         assert await getattr(STORES[store]("empty"), method)(*READS[method][0], **flagged) == READS[method][1]
 
 
+@pytest.mark.parametrize("method", ["get_template", "get_all_agent_templates"])
+class TestTemplateReadsStayInTheUsersOrganization:
+    """Neo4j and ArangoDB do not scope a query by the bound org, so each statement compares the organizations itself.
+    What the filters select is checked on real stores: tests/integration/graph_db/test_agent_access_real_backends.py."""
+
+    async def test_neo4j(self, method: str) -> None:
+        statements: list[str] = []
+
+        async def answer(query: str, *_a: object, **_k: object) -> list:
+            statements.append(query)
+            return [{"team_id": "team-1"}] if "RETURN t.id AS team_id" in query else []
+        p = _neo4j("empty")
+        p.client.execute_query = AsyncMock(side_effect=answer)
+        await getattr(p, method)(*READS[method][0], raise_on_error=True)
+        teams, own, through_team = statements
+        assert "t.orgId = u.orgId" in teams
+        assert "template.orgId = u.orgId" in own and "template.orgId = u.orgId" in through_team
+
+    async def test_arango(self, method: str) -> None:
+        p = _arango("empty")
+        await getattr(p, method)(*READS[method][0], raise_on_error=True)
+        (statement,) = [str(c) for c in p.http_client.execute_aql.call_args_list]
+        assert statement.count("team.orgId == user_org") == 1
+        assert statement.count("template.orgId == user_org") == 2  # their own grants, and their teams'
+
+
 class TestNeo4jSteps:
     @staticmethod
     def _template_store(*, own_grant: bool = True) -> Neo4jProvider:
