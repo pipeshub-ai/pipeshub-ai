@@ -460,6 +460,7 @@ class _Tell:
     gone_groups: list[str] = field(default_factory=list)  # ids of removed containers
     titled: dict[str, Record] = field(default_factory=dict)
     moved: dict[str, str] = field(default_factory=dict)  # items now in another container: id to virtual record id
+    opened: bool = False  # access or place of a stored entry was written: somebody may read more now
     # Items whose text was taken out: the consumer removes what was indexed, unless another record still names it.
     deindex: DeindexScope = field(default_factory=lambda: DeindexScope(dry_run=False, eligible=set()))
 
@@ -869,7 +870,7 @@ class Writer:
                 self._open_people(org_id, sorted(closed))
 
         steps: list[tuple[bool, str, Callable[[], Awaitable[object]]]] = [
-            (bool(tell.moved), "a change of access", access_changed),
+            (bool(tell.moved) or tell.opened, "a change of access", access_changed),
             (bool(tell.owed), "what is owed", owed),
             (True, "people to open", open_people),
             (bool(tell.events), "new content", new_content),
@@ -1389,6 +1390,7 @@ class Writer:
             opens = row.id not in state.fresh and (
                 writes.access is not None or (row.container, row.parent) != (new.container, new.parent)
             )
+            state.tell.opened |= opens
             if work.entity == "item":
                 new = await self._old_text_of(state, row, new, writes, opens=opens)
             await state.tx.save_ingest_rows(state.ctx.org_id, [new])
