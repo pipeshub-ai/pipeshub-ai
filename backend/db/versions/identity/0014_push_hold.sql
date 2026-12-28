@@ -38,7 +38,8 @@ GRANT EXECUTE ON FUNCTION identity.used_address_hash(text, text) TO pipeshub_nod
 -- made later is noted before its first grant. Not so for a copy from a document store: an older copy tool does not name the column, and
 -- the organisation may have had a source there. After a restore from a backup the Node API takes the marks back before it answers
 -- anything (restored-marks.service.ts).
-ALTER TABLE identity.orgs ADD COLUMN IF NOT EXISTS had_custom_source boolean DEFAULT NULLIF(current_user = 'pipeshub_import', true);
+ALTER TABLE identity.orgs ADD COLUMN IF NOT EXISTS had_custom_source boolean DEFAULT false;
+ALTER TABLE identity.orgs ALTER COLUMN had_custom_source SET DEFAULT NULLIF(current_user = 'pipeshub_import', true);
 
 -- The look-up is for a database restored or copied in without its marks. It cannot find everything: a deleted push client goes after its
 -- days of grace, and the ledger is here only when the graph is. Every organisation's rows: row security is lifted for this block alone,
@@ -71,8 +72,8 @@ ALTER TABLE identity.users ADD COLUMN IF NOT EXISTS push_hold text, ADD COLUMN I
 -- A step of its own, so the accounts that are there keep NULL: nobody had their address before them. An older release names no hold for
 -- an account it makes; 'unchecked' has the address looked up the first time a source names it (a service account is never asked about).
 ALTER TABLE identity.users ALTER COLUMN push_hold SET DEFAULT 'unchecked';
--- whatever writes the row: nobody is switched on before the graph was closed for the life they left
-ALTER TABLE identity.users ADD CONSTRAINT users_return_needs_closing CHECK (is_deleted OR is_disabled OR push_closed_life IS NOT DISTINCT FROM push_life);
+-- whatever writes the row: nobody is switched on before the graph was closed for the life they left (identity_0015 validates it)
+ALTER TABLE identity.users ADD CONSTRAINT users_return_needs_closing CHECK (is_deleted OR is_disabled OR push_closed_life IS NOT DISTINCT FROM push_life) NOT VALID;
 
 -- What this release's own statements do to a hold, for a write that knows nothing of holds: that of an older release, or one that
 -- switches many accounts at once. It never lowers a hold.
