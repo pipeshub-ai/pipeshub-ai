@@ -60,7 +60,7 @@ async def test_a_push_is_counted_and_logged(world: World, lines) -> None:
     assert total(watch.REQUESTS, "items") == 1 and total(watch.REQUEST_SECONDS, "items") > 0
     assert total(watch.PLACE_WAIT_SECONDS, "items") >= 0
     [line] = lines()
-    assert line.startswith(f"custom_source.write source={SOURCE} credential=ingest-client route=items items=1 refused=0 ")
+    assert line.startswith(f"custom_source.write source={SOURCE} cred=ingest-client route=items items=1 refused=0 ")
     nothing_personal(lines())
 
 
