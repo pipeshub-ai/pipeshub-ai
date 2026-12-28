@@ -292,7 +292,7 @@ Nothing is rolled back automatically. A release can change stored data when it u
 
 `./rollback.sh` counts as done only when the app's health check passes. Otherwise it keeps what the failed app logged in `.pipeshub-rollback-failed.log` and goes back to the release you came from. No data is deleted either way. The one-line installer does the same check when the release you ask for is too old to check for itself; it does not switch back for you, but names the command that does. A rollback that was cut off can be run again.
 
-An install that keeps its settings in etcd has etcd authentication on. Releases from before etcd used TLS cannot sign in, so `./rollback.sh` turns authentication off before going back to one; upgrading again turns it on. If you moved to such a release by hand and its etcd says `user name is empty`, turn it off with the newer release's files (`<project>` is `COMPOSE_PROJECT_NAME`, `pipeshub-ai` unless you changed it):
+An install that keeps its settings in etcd has etcd authentication on. Releases from before etcd used TLS cannot sign in, so `./rollback.sh` turns authentication off before going back to one; upgrading again turns it on. If the rollback stops or fails after that, starting the newer release turns it on again (`./install.sh`); when the rollback brings that release back itself, it asks etcd and says if authentication is still off. If you moved to such a release by hand and its etcd says `user name is empty`, turn it off with the newer release's files (`<project>` is `COMPOSE_PROJECT_NAME`, `pipeshub-ai` unless you changed it):
 
 ```bash
 # in the older release's folder

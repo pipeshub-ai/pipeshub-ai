@@ -271,7 +271,18 @@ env_lines() { # args: awk-program [tag] -> runs it on .env with "assigns" set to
       c = substr(v, 1, 1); if ((c == "\047" || c == "\"") && !closes(substr(v, 2), c)) q = c }
     '"$1" "$ENV_FILE"
 }
-env_val() { env_lines 'assigns == "'"$1"'" { val = v } END { print val }' | tr -d '\r"'; }
+# A value as Compose and the installer read it: without the quotes around it, or a comment after it.
+unquoted() { # args: value
+  local v="$1"
+  case "$v" in
+    \"*\"*) v="${v#\"}"; printf '%s' "${v%%\"*}" ;;
+    \'*\'*) v="${v#\'}"; printf '%s' "${v%%\'*}" ;;
+    *)
+      v="${v%%[[:space:]]#*}"
+      printf '%s' "${v%"${v##*[![:space:]]}"}" ;;
+  esac
+}
+env_val() { unquoted "$(env_lines 'assigns == "'"$1"'" { val = v } END { print val }' | tr -d '\r')"; }
 
 CURRENT="$(env_val IMAGE_TAG)"
 [[ -n "$CURRENT" ]] || die "IMAGE_TAG is not set in $ENV_FILE"
@@ -476,6 +487,7 @@ take_upgrade_lock
 # release brings, ends with 0 while the app restarts for ever.
 HEALTH_WAIT="${PIPESHUB_ROLLBACK_WAIT_SECS:-600}"
 [[ "$HEALTH_WAIT" =~ ^[0-9]{1,6}$ ]] || HEALTH_WAIT=600
+HEALTH_WAIT=$((10#$HEALTH_WAIT))
 FAILED_LOG="$(dirname "$ENV_FILE")/.pipeshub-rollback-failed.log"
 APP_STATE=""
 # 0 once the app's health check passes; 1 once it has restarted over and over, or when the time is up. APP_STATE says
@@ -521,6 +533,7 @@ restart_stopped_app() {
     log "the PipesHub container here runs ${image:-an image Docker does not name}, not ${CURRENT}: it is left stopped. Run ./install.sh, then this command again." >&2
   elif docker start "$STOPPED_APP" >/dev/null 2>&1; then
     log "PipesHub (${CURRENT}) is started again" >&2
+    ! $AUTH_TURNED_OFF || log "It turns etcd authentication on again as it starts." >&2
   else
     log "could not start PipesHub again; run ./install.sh" >&2
   fi
@@ -538,8 +551,26 @@ compose_here() {
   (cd "$SCRIPT_DIR" && docker compose "${files[@]}" --env-file "$ENV_FILE" -p "$(project_name)" "$@")
 }
 
+# Set by etcd_auth_off: what etcdctl runs in, and whether authentication that was on may be off now.
+ETCD_NET=""; ETCD_CERTS=""; ETCD_IMAGE=""; AUTH_TURNED_OFF=false
+etcdctl_as_app() {
+  docker run --rm --network "$ETCD_NET" -v "${ETCD_CERTS}:/certs:ro" --entrypoint etcdctl "$ETCD_IMAGE" \
+    --endpoints=https://etcd:2379 --cacert=/certs/ca.crt --cert=/certs/tls.crt --key=/certs/tls.key --write-out=simple "$@"
+}
+# The app turns authentication on as it starts. 0 once etcd says it is on; 1 if it has not said so within a minute.
+etcd_auth_is_on() {
+  local status try
+  for try in {1..12}; do
+    status="$(etcdctl_as_app auth status 2>/dev/null)" || status=""
+    ! grep -q '^Authentication Status: true' <<<"$status" || return 0
+    (( try < 12 )) || break
+    sleep 5
+  done
+  return 1
+}
+
 etcd_auth_off() {
-  local project etcd net certs image app status="" try
+  local project etcd app status="" try
   local why="etcd authentication could not be turned off, and ${TARGET} cannot use etcd with it on"
   local next="Fix what stopped it and run this command again. If it still cannot go on, run ./install.sh first."
   local left="This run changed no file and no setting. ${next}"
@@ -559,28 +590,28 @@ etcd_auth_off() {
   project="$(project_name)"
   # Names as Compose made them, so an install under another project name is found too.
   etcd="$(service_id etcd)"
-  net="$(docker network ls -q --filter "label=com.docker.compose.project=${project}" \
-    --filter label=com.docker.compose.network=pipeshub 2>/dev/null | sed -n 1p)" || net=""
-  certs="$(docker volume ls -q --filter "label=com.docker.compose.project=${project}" \
-    --filter label=com.docker.compose.volume=etcd_tls_pipeshub_ai 2>/dev/null | sed -n 1p)" || certs=""
-  [[ -n "$etcd" && -n "$net" && -n "$certs" ]] \
+  ETCD_NET="$(docker network ls -q --filter "label=com.docker.compose.project=${project}" \
+    --filter label=com.docker.compose.network=pipeshub 2>/dev/null | sed -n 1p)" || ETCD_NET=""
+  ETCD_CERTS="$(docker volume ls -q --filter "label=com.docker.compose.project=${project}" \
+    --filter label=com.docker.compose.volume=etcd_tls_pipeshub_ai 2>/dev/null | sed -n 1p)" || ETCD_CERTS=""
+  [[ -n "$etcd" && -n "$ETCD_NET" && -n "$ETCD_CERTS" ]] \
     || die "${why}: its container, network or certificates are not there. ${left}"
-  image="$(docker inspect -f '{{.Config.Image}}' "$etcd")" || die "${why}. ${left}"
-  etcdctl_as_app() {
-    docker run --rm --network "$net" -v "${certs}:/certs:ro" --entrypoint etcdctl "$image" --endpoints=https://etcd:2379 \
-      --cacert=/certs/ca.crt --cert=/certs/tls.crt --key=/certs/tls.key --write-out=simple "$@"
-  }
+  ETCD_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$etcd")" || die "${why}. ${left}"
   # An etcd that has just started takes a moment to answer.
   for try in {1..30}; do
     ! status="$(etcdctl_as_app auth status 2>/dev/null)" || break
     (( try < 30 )) || die "${why}: etcd does not answer. ${left}"
     sleep 3
   done
+  # Off already after a cut run: that run turned it off.
+  ! $CUT_UNDONE || AUTH_TURNED_OFF=true
   if ! grep -q '^Authentication Status: false' <<<"$status"; then
+    AUTH_TURNED_OFF=true
     etcdctl_as_app auth disable >/dev/null && status="$(etcdctl_as_app auth status)" \
       && grep -q '^Authentication Status: false' <<<"$status" || die "${why}. ${left}"
   fi
   log "etcd authentication is off: ${TARGET} cannot use it. Upgrading again turns it back on."
+  log "If this run stops before ${TARGET} runs, ./install.sh starts this release again, which turns it back on."
 }
 
 restore_env() {
@@ -688,10 +719,16 @@ if [[ -n "$why" ]]; then
       && app_came_up; then
     # The outcome is known: from here a late Ctrl-C or TERM must not replace it with what stopped() would say.
     trap '' INT TERM
-    die "rollback to ${TARGET} FAILED. PipesHub runs ${CURRENT} again, as before. If ${CURRENT} changed stored data, going back needs a backup from before it, not a rollback."
+    _data="If ${CURRENT} changed stored data, going back needs a backup from before it, not a rollback."
+    if $AUTH_TURNED_OFF && ! etcd_auth_is_on; then
+      die "rollback to ${TARGET} FAILED. PipesHub runs ${CURRENT} again, but etcd authentication, which this run turned off, is not on again, or etcd does not say. Restart PipesHub so that it turns it on: docker compose -p $(project_name) restart pipeshub-ai  If it stays off, the app's log says why. ${_data}"
+    fi
+    die "rollback to ${TARGET} FAILED. PipesHub runs ${CURRENT} again, as before. ${_data}"
   fi
   trap '' INT TERM
-  die "rollback to ${TARGET} FAILED, and ${CURRENT} did not become healthy again either (output above). No data was deleted and .env is back on ${CURRENT}. Read the app's log (docker compose -p $(project_name) logs pipeshub-ai), then run: ./install.sh"
+  _auth=""
+  ! $AUTH_TURNED_OFF || _auth=" etcd authentication stays off until ${CURRENT} starts, which turns it on."
+  die "rollback to ${TARGET} FAILED, and ${CURRENT} did not become healthy again either (output above). No data was deleted and .env is back on ${CURRENT}.${_auth} Read the app's log (docker compose -p $(project_name) logs pipeshub-ai), then run: ./install.sh"
 fi
 
 # The app runs the target: a Ctrl-C or TERM this late changes nothing, so the run finishes and says so.

@@ -28,6 +28,19 @@ check_exact() { # desc actual expected
   if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1"; printf '         expected: %s\n         got: %s\n' "$3" "$2"; fi
 }
 
+# A helper that is not there (yet) would leave its case passing for nothing. bash 3.2 has no command_not_found_handle.
+set -E
+# Only what the suite itself calls: a child shell may well end with 127 on purpose.
+not_found() { # args: status command line
+  local word
+  [[ $1 == 127 ]] || return 0
+  for word in $2; do [[ "$word" == [A-Za-z_]*=* ]] || break; done
+  type "$word" >/dev/null 2>&1 || fail "command not found: $2 (line $3)"
+}
+trap 'not_found $? "$BASH_COMMAND" $LINENO' ERR
+
+with_updater() { mkdir -p "$1/scripts"; cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$1/scripts/"; }
+
 # A docker stand-in. HAVE: the images on this "machine". HEALTHY=1: the app answers healthy. UP_FAILS=1: nothing starts.
 # Every call is written to $DOCKER_LOG. Nothing it does reaches a real daemon.
 BIN="$TMP_ROOT/bin"; mkdir -p "$BIN"
@@ -411,7 +424,10 @@ check_exact "with the files, marker and tag as before" "$(cat "$work/docker-comp
 echo "== rollback.sh asks Docker whether the app came up, whatever the target's installer says =="
 # Every installer here ends with 0, as one does that is from before PIPESHUB_REQUIRE_HEALTHY.
 crash_rollback() { # args: dir -> an install on 9.9.9, rolled back to 1.0.0
-  rollback_case "$1"; rc=0
+  rollback_case "$1"; crash_rollback_run "$1"
+}
+crash_rollback_run() { # args: dir
+  rc=0
   out="$(cd "$1" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" PIPESHUB_ROLLBACK_WAIT_SECS="${WAIT:-600}" \
     bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
 }
@@ -445,6 +461,21 @@ check "no app container at all is not a success" "$rc:$out" "1:"
 check "and when the newer one does not come up either, it says what to do" "$out" "did not become healthy again either"
 check "naming the log command" "$out" "docker compose -p pipeshub-ai logs pipeshub-ai"
 
+# .env values are read without the quotes around them, as Compose and the installer read them.
+for line in "COMPOSE_PROJECT_NAME='custom'" 'COMPOSE_PROJECT_NAME="custom"' "export COMPOSE_PROJECT_NAME='custom' # note" 'COMPOSE_PROJECT_NAME=custom # note'; do
+  work="$TMP_ROOT/rb-quoted"; rm -rf "$work"; rollback_case "$work"; printf '%s\n' "$line" >>"$work/.env"; : >"$DOCKER_LOG"
+  BAD_TAG="" crash_rollback_run "$work"
+  check "$line: the app is looked for in that project" "$(cat "$DOCKER_LOG")" "label=com.docker.compose.project=custom --filter"
+done
+work="$TMP_ROOT/rb-quoted-tag"; rollback_case "$work"; printf "IMAGE_TAG='9.9.9'\n" >"$work/.env"
+BAD_TAG="" crash_rollback_run "$work"
+check "a quoted IMAGE_TAG names the version that runs" "$out" "current : 9.9.9"
+# A wait with a leading zero is a number of seconds, not an octal one.
+work="$TMP_ROOT/rb-zero"; BAD_TAG=1.0.0 WAIT=08 crash_rollback "$work"
+check "a wait of 08: the crash is still seen" "$rc:$out" "1:"
+check "and said" "$out" "ROLLBACK FAILED"
+refute "nothing is rolled back to" "$out" "rolled back to 1.0.0"
+
 echo "== Ctrl-C while rollback.sh starts or waits says where things stand =="
 # On a real terminal: rollback.sh runs in DIR, ^C is typed once WHEN is on the screen.
 press_ctrl_c() { # args: dir when
@@ -477,7 +508,7 @@ print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + o
 PTY
 }
 crash_late() { # args: dir
-  rc=0; out="$(cd "$1" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+  export TERM_SENT="$1/term-sent"; rc=0; out="$(cd "$1" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
 }
 again() { printf '  %q 1.0.0' "$(cd "$1" && pwd -P)/rollback.sh"; }
 # Runs the command the screen gave, as it stands, from somewhere else.
@@ -518,7 +549,7 @@ cat >"$late/rm" <<'RM'
 #!/usr/bin/env bash
 /bin/rm "$@"; rc=$?
 for a; do
-  [[ "$a" != *"/$TERM_AT" || "$(ps -o command= -p "$PPID")" != *rollback.sh* ]] || kill -TERM "$PPID"
+  if [[ "$a" == *"/$TERM_AT" && "$(ps -o command= -p "$PPID")" == *rollback.sh* ]]; then : >"$TERM_SENT"; kill -TERM "$PPID"; fi
 done
 exit $rc
 RM
@@ -526,6 +557,7 @@ chmod +x "$late/rm"
 for at in .pipeshub-swap .pipeshub-upgrade.lock; do
   work="$TMP_ROOT/rb-late$at"; rollback_case "$work"; with_updater "$work"
   TERM_AT="$at" PATH="$late:$PATH" crash_late "$work"
+  check_exact "TERM after the rollback is settled (${at}): it was sent" "$([[ -e "$work/term-sent" ]] && echo sent)" sent
   check_exact "TERM after the rollback is settled (${at}): it ends as done" "$rc" 0
   check "and says so (${at})" "$out" "rolled back to 1.0.0"
   refute "and not that it failed (${at})" "$out" "the rollback to 1.0.0 failed"
@@ -533,6 +565,7 @@ done
 work="$TMP_ROOT/rb-late-back"; rollback_case "$work"; with_updater "$work"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$work/.pipeshub-releases/v1.0.0/install.sh"
 TERM_AT=.pipeshub-upgrade.lock PATH="$late:$PATH" crash_late "$work"
+check_exact "TERM once the newer version runs again: it was sent" "$([[ -e "$work/term-sent" ]] && echo sent)" sent
 check "TERM once the newer version runs again: it still says so" "$rc:$out" "runs 9.9.9 again"
 refute "and nothing that says it may not" "$out" "may not be running"
 
@@ -616,6 +649,26 @@ check "a container pinned by digest is still this release's" "$out" "PipesHub (9
 work="$TMP_ROOT/et-cut-off"; etcd_case "$work"; CUT_AT_DISABLE=1 etcd_rollback "$work" 2>/dev/null; rm -rf "$work/.pipeshub-upgrade.lock"
 ETCD_UP_FAILS=1 etcd_rollback "$work"
 refute "cut right after the disable: a later failure does not say nothing was changed either" "$out" "Nothing was changed"
+# Back on the newer release, what is said about etcd authentication is what etcd answers.
+quick="$TMP_ROOT/quick"; mkdir -p "$quick"; printf '#!/usr/bin/env bash\nexit 0\n' >"$quick/sleep"; chmod +x "$quick/sleep"
+work="$TMP_ROOT/et-back-on"; etcd_case "$work"
+printf '#!/usr/bin/env bash\n[[ "$*" != *--no-pull* ]] || rm -f "$AUTH_OFF"\n' >"$work/install.sh"
+BAD_TAG=1.0.0 PATH="$quick:$PATH" etcd_rollback "$work"
+check "authentication on again: PipesHub runs as before" "$rc:$out" "runs 9.9.9 again, as before"
+work="$TMP_ROOT/et-back-off"; etcd_case "$work"; BAD_TAG=1.0.0 PATH="$quick:$PATH" etcd_rollback "$work"
+check_exact "still off: status 1" "$rc" 1
+refute "it does not say as before" "$out" "as before"
+check "it says authentication is off" "$out" "etcd authentication, which this run turned off, is not on again"
+check "and what to do" "$out" "docker compose -p pipeshub-ai restart pipeshub-ai"
+work="$TMP_ROOT/et-both-down"; etcd_case "$work"; printf '#!/usr/bin/env bash\n[[ "$*" != *--no-pull* ]] || exit 1\n' >"$work/install.sh"
+BAD_TAG=1.0.0 PATH="$quick:$PATH" etcd_rollback "$work"
+check "the newer release does not come up either: authentication is off until it starts" "$out" "etcd authentication stays off until 9.9.9 starts"
+work="$TMP_ROOT/et-left"; etcd_case "$work"; chmod 555 "$work/.pipeshub-releases"; etcd_rollback "$work"; chmod 755 "$work/.pipeshub-releases"
+check "stopped after authentication went off: the app is started again" "$out" "PipesHub (9.9.9) is started again"
+check "and that turns it on again is said" "$out" "It turns etcd authentication on again as it starts"
+work="$TMP_ROOT/et-said"; etcd_case "$work"; etcd_rollback "$work"
+check "at the disable: says what turns it on if the run stops here" "$out" "If this run stops before 1.0.0 runs, ./install.sh starts this release again, which turns it back on"
+
 work="$TMP_ROOT/et-dry"; etcd_case "$work"; : >"$DOCKER_LOG"
 out="$(cd "$work" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash ./rollback.sh --dry-run 1.0.0 </dev/null 2>&1)" || true
 check "a dry run says authentication would be turned off" "$out" "would turn etcd authentication off"
@@ -1462,7 +1515,6 @@ check_exact "an install that already uses the URL can be reconfigured" "$rc" 0
 # A standalone install pins the digest of its own tag.
 NEW_REL="$TMP_ROOT/release-r"; make_release "$NEW_REL"
 WREL="$TMP_ROOT/release-rw"; make_release "$WREL"; cp "$COMPOSE_DIR"/scripts/*.sh "$WREL/scripts/"
-with_updater() { mkdir -p "$1/scripts"; cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$1/scripts/"; }
 no_lock() { [[ ! -e "$2/.pipeshub-upgrade.lock" ]] && pass "$1" || fail "$1"; }
 wrapper_install() { # args: dir -> a standalone install for the one-line installer, from release v1.0.0
   mkdir -p "$1/pipeshub"; cp "$ROOT_INSTALLER" "$1/install.sh"; with_updater "$1/pipeshub"
@@ -1766,6 +1818,13 @@ check "an app that keeps restarting: the run fails" "$rc:$out" "1:"
 check "saying what it saw" "$out" "restarted 7 times"
 check "that no data was deleted" "$out" "No data was deleted"
 check "and how to go back" "$out" "--version 1.0.0"
+BAD_TAG=9.9.9 PIPESHUB_ROLLBACK_WAIT_SECS=08 downgrade "$TMP_ROOT/dg-zero" --upgrade --version 9.9.9 --yes
+check "a wait of 08: the run still fails on the app" "$rc:$out" "1:"
+check "and says why" "$out" "did not come up"
+check_exact "leaving no record of an unfinished swap" "$([[ -e "$TMP_ROOT/dg-zero/pipeshub/.pipeshub-swap" ]] && echo left)" ""
+dg="$TMP_ROOT/dg-quoted"; wrapper_install "$dg"; printf "export COMPOSE_PROJECT_NAME='custom' # note\n" >>"$dg/pipeshub/.env"; : >"$DOCKER_LOG"
+BAD_ENV="$dg/pipeshub/.env" BAD_TAG="" TREE="$old_rel" wrapper "$dg" --upgrade --version 9.9.9 --yes
+check "a quoted, exported project name is the one asked about" "$(cat "$DOCKER_LOG")" "label=com.docker.compose.project=custom --filter"
 BAD_TAG="" downgrade "$TMP_ROOT/dg-ok" --upgrade --version 9.9.9 --yes
 check_exact "one that comes up: status 0" "$rc" 0
 BAD_TAG=9.9.9 PIPESHUB_ROLLBACK_WAIT_SECS=1 downgrade "$TMP_ROOT/dg-stop" --upgrade --version 9.9.9 --stop

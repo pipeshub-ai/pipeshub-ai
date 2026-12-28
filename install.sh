@@ -586,12 +586,20 @@ _AT_EXIT='release_upgrade_lock "$DEST"'
 log() { note "$*"; }
 HEALTH_WAIT="${PIPESHUB_ROLLBACK_WAIT_SECS:-600}"
 [[ "$HEALTH_WAIT" =~ ^[0-9]{1,6}$ ]] || HEALTH_WAIT=600
+HEALTH_WAIT=$((10#$HEALTH_WAIT))
 APP_STATE=""
 project_name() {
   local name="${PIPESHUB_PROJECT:-}" line
   if [[ -z "$name" ]]; then
-    line="$(saved_line "$DEST/.env" COMPOSE_PROJECT_NAME)"
-    name="$(printf '%s' "${line#*=}" | tr -d "\r\042\047")"
+    # As rollback.sh reads it: the quotes around it and a comment after it are not part of the name.
+    line="$({ grep -E '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROJECT_NAME=' "$DEST/.env" 2>/dev/null || true; } \
+      | tail -1 | tr -d '\r')"
+    name="${line#*=}"
+    case "$name" in
+      \"*\"*) name="${name#\"}"; name="${name%%\"*}" ;;
+      \'*\'*) name="${name#\'}"; name="${name%%\'*}" ;;
+      *) name="${name%%[[:space:]]#*}"; name="${name%"${name##*[![:space:]]}"}" ;;
+    esac
   fi
   printf '%s' "${name:-pipeshub-ai}"
 }
