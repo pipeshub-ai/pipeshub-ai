@@ -23,6 +23,7 @@ from app.connectors.core.attributes.kit import AttributeKit
 from app.modules.attributes import coverage as cov
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import SOURCE_ATTRIBUTES, VALUES_AS_OF
+from app.modules.attributes.definition import Visibility
 from app.modules.attributes.values_pass import (
     CHUNK_SIZE,
     MAX_VALUE_PASSES,
@@ -560,6 +561,38 @@ async def test_a_removed_key_that_returns_to_chunk_one_is_building_until_a_full_
     await kit.record_coverage(config, ORG, returned.definitions, returned.fetched.values(),  # type: ignore[arg-type]
                               complete=True, log=LOG, carried=returned.carried)
     assert await _state(config, back) == cov.INDEXED
+
+
+@pytest.mark.asyncio
+async def test_a_key_left_with_no_chunk_by_a_failed_demotion_is_restricted_until_a_demotion_lands() -> None:
+    # Back with its demotion failed, the key still reads indexed and is answered from chunk 1, where a later chunk-1
+    # write keeps its old value under a fresh stamp: until a demotion lands, no reader may be shown that value.
+    config, kit = InMemoryConfigService(), AttributeKit(_KeepsRemoved(), CONNECTOR, "FAKE")
+    fields = _site(CHUNK_SIZE)
+    baseline = await _indexed_scope(config, kit, fields)
+    # ``new`` lands past a full chunk 1: placed, and with no chunk of its own while its demotion is deferred.
+    back, new = f"{CONNECTOR}/1002", f"{CONNECTOR}/9000"
+    source_visibility = next(d for d in baseline.definitions if d.key == back).visibility
+    assert source_visibility is not Visibility.RESTRICTED
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down):
+        await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+        unplaced = await kit.register(config, ORG, [*fields, _field(9_000)])  # type: ignore[arg-type]
+    assert await _state(config, back) == cov.INDEXED
+    saved = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)}  # type: ignore[arg-type]
+    for key in (back, new):
+        assert next(d for d in unplaced.definitions if d.key == key).visibility is Visibility.RESTRICTED
+        assert (saved[key].values_chunk, saved[key].visibility) == (0, Visibility.RESTRICTED)
+    assert saved[f"{CONNECTOR}/1001"].visibility is source_visibility, "a key whose placement held keeps its visibility"
+    returned = await kit.register(config, ORG, [*fields, _field(9_000)])  # type: ignore[arg-type]
+    assert await _state(config, back) == cov.BUILDING
+    saved = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)}  # type: ignore[arg-type]
+    assert next(d for d in returned.definitions if d.key == back).visibility is source_visibility
+    assert (saved[back].values_chunk, saved[back].visibility) == (1, source_visibility)
+    assert (saved[new].values_chunk, saved[new].visibility) == (2, source_visibility)
 
 
 @pytest.mark.asyncio

@@ -203,7 +203,8 @@ class AttributeKit:
                        **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
-        coverage write fails, those keys keep the chunk they were saved with and are placed again next run. A source
+        coverage write fails, those keys keep the chunk they were saved with and are placed again next run, and one
+        saved with no chunk is RESTRICTED until then. A source
         that deprecates removed fields keeps them, from the same read, appended with no chunk. A key the source no
         longer lists loses ``indexed`` in the same write, and so does a removed key that returns, in any chunk: the
         records read while it was gone hold no value for it. A catalog read or save that fails raises: read as empty,
@@ -241,12 +242,14 @@ class AttributeKit:
                 # The definitions are still saved, so discovery never waits on the coverage store. These keys keep
                 # the chunk they were saved with (none for a new key: never chunk 1, whose list request is full), so
                 # nothing reads them under a placement their coverage was not demoted for; the next run retries.
+                # One left with no chunk is RESTRICTED until a demotion lands: a returning key still reads
+                # ``indexed`` and is answered from chunk 1, whose next write keeps its old value under a fresh stamp.
+                # One that keeps a stored chunk keeps its visibility: its coverage was earned in that chunk.
                 error_class.log_failure(logger, "attributes.adapter.placement_deferred", e, level=logging.WARNING,
                                         include_error_text=False, connector_id=self.connector_id, keys=len(placed),
                                         removed=len(removed_keys))
                 found = replace(found, definitions=tuple(
-                    replace(d, values_chunk=max(held.get(d.key, 0), 0)) if d.key in placed else d
-                    for d in found.definitions),
+                    self._deferred(d, held.get(d.key, 0)) if d.key in placed else d for d in found.definitions),
                     fetched={fid: d for fid, d in found.fetched.items() if d.key not in placed})
         removed = 0
         if self.source.deprecates_removed:
@@ -273,6 +276,12 @@ class AttributeKit:
         log_event(logger, "attributes.adapter.restricted_unconfirmed", level=logging.WARNING,
                   connector_id=self.connector_id, definitions=len(stored), restricted=opened)
         return opened
+
+    @staticmethod
+    def _deferred(d: AttributeDefinition, chunk: int) -> AttributeDefinition:
+        if chunk > 0:
+            return replace(d, values_chunk=chunk)
+        return replace(d, values_chunk=0, visibility=Visibility.RESTRICTED)
 
     @staticmethod
     def _keep_removed(found: DefinitionsPass, stored: Iterable[AttributeDefinition],
