@@ -492,6 +492,27 @@ async def test_a_restored_parent_comes_with_its_new_sub_issue(
     assert [world.trash.inherits_from(i.id) for i in (child, middle, top)] == [{middle.id}, {top.id}, {world.team.id}]
 
 
+async def test_a_restored_parent_that_comes_with_a_new_sub_issue_gets_the_old_one_back(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An archived sub-issue stays where it is when its parent is trashed, and nothing changes on it. It went to the team."""
+    parent = world.ws.issue(world.team, "Epic")
+    old = world.ws.issue(world.team, "Old", parent=parent)
+    old.archived_at = world.ws.now
+    await world.sync()
+    world.ws.trash(parent)
+    await world.sync()
+    assert world.trash.inherits_from(old.id) == {world.team.id}
+    monkeypatch.setattr(source_reconciler, "CHEAP_PASS_CALLS", 0)
+    world.ws.restore(parent)
+    new = world.ws.issue(world.team, "New", parent=parent)
+
+    await world.sync()
+
+    assert world.calls("attachmentIds") == 0, "without the daily check"
+    assert [world.trash.inherits_from(i.id) for i in (new, old)] == [{parent.id}, {parent.id}]
+
+
 async def test_a_new_team_does_not_hold_up_the_others(world: LinearWorld) -> None:
     """A sync that reads a new team from the beginning reads what is missing in the other teams too."""
     issue, ids = _full_issue(world)

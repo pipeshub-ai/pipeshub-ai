@@ -414,6 +414,47 @@ async def test_what_could_not_be_read_is_tried_again(
     assert SECRET not in world.indexed[issue.id]
 
 
+@pytest.mark.parametrize("failing", ["another team", "its own team"])
+async def test_a_team_that_cannot_be_read_from_the_beginning_stops_no_check(world: LinearWorld, failing: str) -> None:
+    """It is read from the beginning in every sync until that succeeds."""
+    issue, delete = _one_of_two_comments(world)
+    await world.sync()
+    await world.index()
+    delete()
+    team = world.team
+    if failing == "another team":
+        team = world.ws.team("NEW", members=[world.me])
+        world.ws.issue(team, "First")
+    else:
+        world.trash.graph.sync_points.clear()
+    world.ws.failing["issues"] = lambda variables: team.id in str(variables["filter"])
+
+    for _ in range(2):
+        await world.sync(trouble=True)
+
+    assert await world.index() == [issue.id]
+    assert SECRET not in world.indexed[issue.id]
+
+
+async def test_an_issue_linear_leaves_out_of_its_answer_is_asked_for_again(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issue, delete = _one_of_two_comments(world)
+    await world.sync()
+    await world.index()
+    delete()
+    answer = world.ws._root_issues
+    with monkeypatch.context() as once:
+        once.setattr(world.ws, "_root_issues", lambda args: {**answer(args), "nodes": []} if "id" in args["filter"] else answer(args))
+        await world.sync()
+    assert await world.index() == []
+
+    await world.sync()
+
+    assert await world.index() == [issue.id]
+    assert SECRET not in world.indexed[issue.id]
+
+
 async def test_one_that_cannot_be_read_does_not_hold_the_others(
     world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

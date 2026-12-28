@@ -1101,9 +1101,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             await self._run_step("read restored records", self._read_unheld(synced_team_ids, just_read=full_sync_team_ids))
 
             # Step 14b: Index again what a comment or project update was deleted from. A team read
-            # from the beginning was just read with its comments.
-            if not full_sync_team_ids:
-                await self._run_step("check for deleted comments", self._refresh_changed_discussions(synced_team_ids))
+            # from the beginning to its end was just read with its comments.
+            await self._run_step("check for deleted comments", self._refresh_changed_discussions(
+                synced_team_ids, just_read=self._teams_listed_whole))
 
             # Step 15: Backfill placeholder parent stubs left by date/incremental filters
             placeholders_backfilled = await self._sweep_placeholder_records(
@@ -1236,10 +1236,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         for start in range(0, len(owed), ISSUE_REFRESH_BATCH):
             await self._read_part(self._rehang_sub_issues(owed[start:start + ISSUE_REFRESH_BATCH], unheld, synced_team_ids))
         while unread:
-            batch = [n["id"] for n in unread[:ISSUE_REFRESH_BATCH]]
-            await self._reconciler.sub_issues_owed(add=batch)
-            await self._read_part(self._refresh_issues(batch, synced_team_ids))
-            await self._read_part(self._rehang_sub_issues(batch, unheld, synced_team_ids))
+            await self._bring_back([n["id"] for n in unread[:ISSUE_REFRESH_BATCH]], unheld, synced_team_ids)
             del unread[:ISSUE_REFRESH_BATCH]  # not before: a spent allowance leaves the rest to the next sync
 
         # For this sync only: by the next one an issue may be in a team that must not read what hangs under it.
@@ -1269,6 +1266,13 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             log_skipped_part(self.logger, e, "❌ Linear records restored at the source could not be read; the next sync tries again")
+
+    async def _bring_back(self, issue_ids: list[str], unheld: set[str], scope: set[str]) -> None:
+        """Read issues Linear has again, and hang the sub-issues that stayed live under them again. These are owed first:
+        once the issues are stored, no pass finds them to be missing."""
+        await self._reconciler.sub_issues_owed(add=issue_ids)
+        await self._read_part(self._refresh_issues(issue_ids, scope))
+        await self._read_part(self._rehang_sub_issues(issue_ids, unheld, scope))
 
     async def _rehang_sub_issues(self, parent_ids: list[str], unheld: set[str], scope: set[str]) -> None:
         """A sub-issue that stayed live while its parent was in the trash went to its team: back under the parent."""
@@ -1716,8 +1720,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         while parents := self._issue_parent_ids - looked_at:      # reading one again names its own parent
             looked_at |= parents
             stored = await self.data_entities_processor.get_records_by_external_ids(self.connector_id, sorted(parents))
-            if away := sorted(i for i, r in stored.items() if in_connector_trash(r)):
-                await self._read_part(self._refresh_issues(away, synced_team_ids))
+            away = sorted(i for i, r in stored.items() if in_connector_trash(r))
+            for start in range(0, len(away), ISSUE_REFRESH_BATCH):
+                await self._bring_back(away[start:start + ISSUE_REFRESH_BATCH], set(), synced_team_ids)
 
     async def _sweep_placeholder_records(
         self,
@@ -3201,10 +3206,13 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             raise failed
         await checkpoint.finish(run)
 
-    async def _refresh_issues(self, issue_ids: list[str], scope: set[str], *, only_if_changed: bool = False) -> None:
+    async def _refresh_issues(
+        self, issue_ids: list[str], scope: set[str], *, only_if_changed: bool = False
+    ) -> set[str]:
         """Re-read these issues and queue the ones already indexed for re-indexing. Every issue is tried; then the
         failures are raised together. Labels that could not be read are no failure here: a label change moves the issue's
-        ``updatedAt``, so the team listing reads it."""
+        ``updatedAt``, so the team listing reads it. Returns the ids in Linear's answer, which may leave some out."""
+        answered: set[str] = set()
         failed: list[str] = []
         first: Exception | None = None
         for start in range(0, len(issue_ids), ISSUE_REFRESH_BATCH):
@@ -3213,6 +3221,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 "issues", lambda ds, ids=batch: ds.issues(first=len(ids), filter={"id": {"in": ids}}, includeArchived=True))
             arrived: dict[str, dict[str, str]] = {}
             nodes = (data.get("issues") or {}).get("nodes") or []
+            answered.update(n["id"] for n in nodes if n.get("id"))
             for issue_data in sorted(nodes, key=self._past_the_end, reverse=True):
                 team_id = (issue_data.get("team") or {}).get("id")
                 if not team_id or team_id not in scope or issue_data.get("trashed"):
@@ -3231,6 +3240,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             await self._store_children_of_arrived(arrived)
         if failed:
             raise IssueRefreshIncompleteError(failed) from first
+        return answered
 
     async def _refresh_issue(
         self, issue_data: dict[str, Any], team_id: str, *, only_if_changed: bool = False
@@ -3258,21 +3268,26 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if records := await self._children_of_arrived_issues(batch, team_id):
                     await self.data_entities_processor.on_new_records(records)
 
-    async def _refresh_changed_discussions(self, synced_team_ids: set[str]) -> None:
+    async def _refresh_changed_discussions(self, synced_team_ids: set[str], *, just_read: set[str]) -> None:
         """Read again the issues and projects a comment or project update was deleted from, and index those that no
-        longer say what their text says."""
-        if not await self._reconciler.due(forced=False, key=DISCUSSION_SYNC_POINT_KEY):
+        longer say what their text says. Those of the teams ``just_read`` say it already."""
+        teams = synced_team_ids - just_read
+        if not teams or not await self._reconciler.due(forced=False, key=DISCUSSION_SYNC_POINT_KEY):
             return
-        differing = await self._reconciler.changed_discussions(synced_team_ids, self._in_date_scope)
+        differing = await self._reconciler.changed_discussions(teams, self._in_date_scope)
         failed: Exception | None = None
         for start in range(0, len(differing), ISSUE_REFRESH_BATCH):
             batch = differing[start:start + ISSUE_REFRESH_BATCH]
             ids = {kind: [r.external_record_id for r, _ in batch if r.record_type == kind]
                    for kind in (RecordType.TICKET, RecordType.PROJECT)}
             try:
-                await self._refresh_issues(ids[RecordType.TICKET], synced_team_ids, only_if_changed=True)
+                # With every synced team: who may read a project follows from all of its teams.
+                answered = await self._refresh_issues(ids[RecordType.TICKET], synced_team_ids, only_if_changed=True)
                 await self._refresh_projects(ids[RecordType.PROJECT], synced_team_ids, only_if_changed=True)
-                await self._reconciler.settle_discussions(batch)
+                # An issue Linear left out of its answer was not read: the next pass asks for it again.
+                await self._reconciler.settle_discussions([
+                    (r, said) for r, said in batch
+                    if r.record_type == RecordType.PROJECT or r.external_record_id in answered])
             except Exception as e:
                 if self._stops_the_sync(e):
                     raise
