@@ -945,6 +945,28 @@ class TestIncrementalSync:
         assert store.cursor() == str(server.latest_activity_id)
         assert not store.checkpoint().get("pending_subtrees")
 
+    @pytest.mark.parametrize("arrive", ["move_in", "share_in"])
+    async def test_a_held_folder_owed_its_contents_is_listed_once_per_run(
+            self, server, db, store, arrive) -> None:
+        connector = await synced(server, db, store)
+        folder = getattr(server, arrive)("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        await sync(connector)
+
+        def listings() -> int:
+            return sum(1 for r in server.calls("PROPFIND")
+                       if r.headers.get("Depth") == "1" and r.url.path.rstrip("/").endswith("/" + folder.path))
+
+        for failing in (True, False):
+            if not failing:
+                db.fail_write_for.clear()
+            before = listings()
+            assert await sync(connector) is not failing
+            assert listings() - before == 1
+
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+
     async def test_a_moved_in_folder_given_up_on_is_listed_again_by_the_path_retry(
             self, server, db, store) -> None:
         connector = await synced(server, db, store)

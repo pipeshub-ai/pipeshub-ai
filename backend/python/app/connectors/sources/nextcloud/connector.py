@@ -1943,7 +1943,8 @@ class NextcloudConnector(BaseConnector):
             sync_point_key, queued, pending_paths, owed_subtrees, unwritten
         )
         sync_point_data = {**sync_point_data, **pending_subtree_fields(owed_subtrees | unwritten)}
-        await self._retry_pending_changes(
+        # Owed folders the retry just listed; the first page, a held one read again, doesn't list them twice.
+        retried = await self._retry_pending_changes(
             sync_point_key, sync_point_data, existing_group.external_group_id, unwritten
         )
 
@@ -1993,7 +1994,9 @@ class NextcloudConnector(BaseConnector):
                 activities, last_activity_id, sync_point_key, sync_point_data,
                 pending_deletes, pending_paths, existing_group.external_group_id,
                 page_end=headers.get("x-activity-last-given"),
+                retried=retried,
             )
+            retried = {}
             pending_deletes, pending_paths = read_pending_deletes(
                 await self.activity_sync_point.read_sync_point(sync_point_key) or {}
             )
@@ -2015,11 +2018,13 @@ class NextcloudConnector(BaseConnector):
         pending_paths: dict[str, str],
         record_group_id: str,
         page_end: str | None = None,
+        retried: dict[str, str | None] | None = None,
     ) -> str:
         """Apply one page of activity and move the cursor past it; returns the new cursor.
 
         ``page_end`` is the id of the last row the page covered (Nextcloud's X-Activity-Last-Given),
-        which a grouped activity's own id can be short of.
+        which a grouped activity's own id can be short of. ``retried`` is what ``_retry_pending_changes``
+        returned earlier in this run.
 
         Raises NextcloudChangesHeldError, keeping the cursor, when some changes could not be applied
         and the page has been read fewer than MAX_HELD_ATTEMPTS times.
@@ -2121,23 +2126,31 @@ class NextcloudConnector(BaseConnector):
         # record is stored now, so the activity alone would not have its contents read.
         pending_subtrees = pending_subtrees_of(sync_point_data)
         unfinished_subtrees: set[Subtree] = set()
-        if modified_paths:
-            self.logger.debug(f"📝 [Incremental Sync] Processing {len(modified_paths)} modified/new files")
+        retried = retried or {}
+        # Failed moments ago: trying again now would list it twice a run. It holds this page as it is.
+        held_over = {p: reason for p, reason in retried.items() if reason is not None and p in modified_paths}
+        tried_paths = modified_paths - held_over.keys()
+        if not deleted_file_ids:
+            # Listed in full moments ago. A record a deletion removed is new again and listed anyway.
+            with_contents -= {p for p, reason in retried.items() if reason is None}
+        if tried_paths:
+            self.logger.debug(f"📝 [Incremental Sync] Processing {len(tried_paths)} modified/new files")
             failed_paths = await self._process_modified_files(
-                list(modified_paths),
+                list(tried_paths),
                 user_id,
                 user_email,
                 record_group_id,
                 found_ids,
                 owed_by_path(
-                    [(p, "") for p in with_contents] + [s for s in pending_subtrees if s[0] in modified_paths]
+                    [(p, "") for p in with_contents] + [s for s in pending_subtrees if s[0] in tried_paths]
                 ),
                 unfinished_subtrees,
                 owe_subtree=self._subtree_owing(sync_point_key, set(pending_subtrees)),
             )
-            failures.update(failed_paths)
+        failed_paths.update(held_over)
+        failures.update(failed_paths)
         subtree_fields = pending_subtree_fields(
-            still_pending_subtrees(pending_subtrees, modified_paths, unfinished_subtrees)
+            still_pending_subtrees(pending_subtrees, tried_paths, unfinished_subtrees)
         )
 
         parked: list[str] = []
@@ -2234,12 +2247,14 @@ class NextcloudConnector(BaseConnector):
 
     async def _retry_pending_changes(
         self, sync_point_key: str, checkpoint: dict, record_group_id: str, unwritten: Set[Subtree] = frozenset(),
-    ) -> None:
+    ) -> dict[str, str | None]:
         """Apply again the changed paths an earlier run gave up on; the ones still failing stay queued.
 
         A path Nextcloud answers 404 for is gone (its deletion or move is in the feed) and leaves the queue.
         ``unwritten`` are folders in ``checkpoint`` owed their contents whose write into the stored
         checkpoint failed: still owed, they are written with the rest.
+
+        Returns the owed folders' paths that failed, each with the reason, and those listed in full (None).
         """
         queued = sorted(str(p) for p in checkpoint.get("pending_changes") or [] if p)
         subtrees = pending_subtrees_of(checkpoint)
@@ -2247,17 +2262,19 @@ class NextcloudConnector(BaseConnector):
         # or it was followed to a path no activity names.
         pending = sorted(set(queued) | {p for p, _ in subtrees})
         if not pending:
-            return
+            return {}
         # A path queued with no folder owed (by a version that kept no such list) may have failed on the
         # contents of a folder that is saved by now, so it is listed with them too.
         owed = subtrees | {(p, "") for p in set(queued) - {p for p, _ in subtrees}}
         unfinished: set[Subtree] = set()
+        listed: set[str] = set()
         # What the checkpoint holds once new folders are written into it ahead of their records.
         stored_subtrees = set(subtrees) - unwritten
         failures = await self._process_modified_files(
             pending, self.current_user_id, self.current_user_email or self.current_user_id, record_group_id,
             restored_paths=owed_by_path(owed), unfinished_subtrees=unfinished,
             owe_subtree=self._subtree_owing(sync_point_key, stored_subtrees),
+            listed_paths=listed,
         )
         remaining = sorted(failures)
         remaining_subtrees = still_pending_subtrees(subtrees, pending, unfinished)
@@ -2272,6 +2289,8 @@ class NextcloudConnector(BaseConnector):
                 f"⚠️ [Incremental Sync] {len(remaining)} earlier change(s) still could not be applied; "
                 f"they are retried next sync: {describe_failures(failures)}"
             )
+        owed_paths = {p for p, _ in subtrees}
+        return {p: failures.get(p) for p in owed_paths if p in failures or p in listed}
 
     async def _retry_pending_deletes(
         self, sync_point_key: str, pending: list[str], pending_paths: dict[str, str],
@@ -2562,6 +2581,7 @@ class NextcloudConnector(BaseConnector):
         *,
         follow_moves: bool = True,
         owe_subtree: Callable[[Subtree], Awaitable[None]] | None = None,
+        listed_paths: set[str] | None = None,
     ) -> dict[str, str]:
         """
         Process modified files by fetching their latest metadata.
@@ -2571,9 +2591,10 @@ class NextcloudConnector(BaseConnector):
         ``restored_paths``, or one with no record yet, is saved with everything below it;
         one whose contents were not all saved is added to ``unfinished_subtrees`` as (path,
         file ID), since a retry finds its record stored and would not list them again on its
-        own. When ``restored_paths`` maps a path to the file IDs of the folders it owes and
-        one of them is no longer there, it is looked up by ID and saved with its contents
-        where it now is. A path that fails keeps every folder it owes.
+        own. A path whose folder's contents were all saved is added to ``listed_paths``. When
+        ``restored_paths`` maps a path to the file IDs of the folders it owes and one of them is no
+        longer there, it is looked up by ID and saved with its contents where it now is. A path
+        that fails keeps every folder it owes.
         Args:
             file_paths: List of file paths that were modified
             user_id: User ID
@@ -2748,6 +2769,8 @@ class NextcloudConnector(BaseConnector):
                                 identified.add(path)
                         elif folder_id not in unsaved_ids:
                             completed.add(folder_id)
+                            if listed_paths is not None:
+                                listed_paths.add(path)
                         elif unfinished_subtrees is not None:
                             # Done only with its own record saved too: a folder whose update failed
                             # stays owed by its ID, which finds it wherever it is when retried.
