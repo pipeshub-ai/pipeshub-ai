@@ -70,7 +70,13 @@ NOT_SELECTED: dict[str, str] = {
 def _commands(run: str) -> Iterator[list[str]]:
     """Each pytest selection of a workflow step: a bash array ``name=(...)`` or the arguments of a ``pytest`` command."""
     text = re.sub(r"\\\n", " ", re.sub(r"\$\{\{.*?\}\}|\$\{?\w+\}?", "X", re.sub(r"(?m)(^|\s)#.*$", "", run)))
-    for start in re.finditer(r"\w+=\((?=\s*tests/)|\bpytest (?=.*tests/)", text):
+    # What a step adds to an array afterwards. An -m or -k taken from a variable (X here) says nothing, so it is left out.
+    added: dict[str, list[str]] = {}
+    for more in re.finditer(r"""(\w+)\+=\(((?:"[^"\n]*"|'[^'\n]*'|[^)"'\n])*)\)""", text):
+        words = shlex.split(more[2])
+        if words[1:] != ["X"]:
+            added.setdefault(more[1], []).extend(words)
+    for start in re.finditer(r"(\w+)=\((?=\s*tests/)|\bpytest (?=.*tests/)", text):
         lexer = shlex.shlex(text[start.end():], posix=True, punctuation_chars="()")
         lexer.whitespace_split = True
         if not start.group().endswith("("):
@@ -82,7 +88,7 @@ def _commands(run: str) -> Iterator[list[str]]:
             words.append(word.split("\n", 1)[0])
             if "\n" in word:
                 break
-        yield words
+        yield words + added.get(start[1], [])
 
 
 def _selection(words: list[str]) -> dict[str, Any] | None:
@@ -165,6 +171,16 @@ def _covers(entry: str, node: str) -> bool:
     if not (case.startswith((f"{name}::", f"{name}[")) or case == name):
         return False
     return not word or word.rstrip("]") in re.split(r"[-\[\]]", case.partition("[")[2])
+
+
+def test_what_a_step_adds_to_a_selection_is_part_of_it() -> None:
+    step = '''sel=(
+  tests/integration/graph_db
+)
+if [ -n "$K" ]; then sel+=(-k "$K"); fi
+sel+=(-m "integration and not redis_restart")
+'''
+    assert list(_commands(step)) == [["tests/integration/graph_db", "-m", "integration and not redis_restart"]]
 
 
 @pytest.fixture(scope="module")
