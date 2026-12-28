@@ -116,7 +116,10 @@ const isPlain = (value: unknown): value is Frame =>
 const frameOf = (type: string, frame: Frame): string =>
   `event: ${type}\ndata: ${JSON.stringify(frame)}\n\n`;
 
-/** `value` without any label held under one of the label fields' names; a plain value of the same name is kept. */
+/**
+ * `value` without any label held under one of the label fields' names; a plain value of the same name is kept, but for
+ * `carriedThread`, which is one itself.
+ */
 function withoutNestedLabels(value: unknown, depth: number): unknown {
   if (value === null || typeof value !== 'object') return value;
   if (depth >= MAX_DEPTH) return null;
@@ -125,7 +128,10 @@ function withoutNestedLabels(value: unknown, depth: number): unknown {
   }
   const out: Frame = {};
   for (const [key, item] of Object.entries(value as Frame)) {
-    if (LABEL_FIELDS.has(key) && item !== null && typeof item === 'object') {
+    if (
+      key === 'carriedThread' ||
+      (LABEL_FIELDS.has(key) && item !== null && typeof item === 'object')
+    ) {
       continue;
     }
     out[key] = withoutNestedLabels(item, depth + 1);

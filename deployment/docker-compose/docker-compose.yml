@@ -2356,7 +2356,7 @@ services:
   etcd-tls:
     <<: [*hardened, *read-only-root]
     profiles: ["kv-etcd"]
-    image: ${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}
+    image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}
     restart: "no"
     logging: *log-limit
     user: "0:0"

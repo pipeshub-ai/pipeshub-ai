@@ -8,7 +8,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { expect } from 'chai';
 import { shownTitle } from '../../../src/libs/utils/quoted-selection';
-import { typedQuestion } from '../../../src/libs/utils/thread-text';
+import { THREAD_LINES_OPEN, TYPED_AFTER_LINES, typedQuestion } from '../../../src/libs/utils/thread-text';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { earlierFileOwnersOf, earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
@@ -25,7 +25,7 @@ import { withMemories } from '../../../src/modules/agent-harness/domain/sources-
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { rowAuthorOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { ownersRunFailures } from '../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
-import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { buildUserQueryMessage, failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import { newReadable, redactMessagesFor, sourcesGivenBy, viewerOf, type ViewerMessage } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
@@ -3089,6 +3089,60 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const found = await repo.findMessage(s._id, org, plain!._id);
       expect(found).to.include({ senderId: sender, runId: 'run-1' });
       expect(found).to.not.have.property('label');
+    });
+
+    describe('a question sent with what its thread says', () => {
+      const THREAD = `${THREAD_LINES_OPEN}\nBot: 25 days.\n\n${TYPED_AFTER_LINES}`;
+      const asked = (query: string, over: object = {}) => ({ ...buildUserQueryMessage(query), ...over }) as unknown as NewMessage;
+      const marksOf = async (org: string, session: string, withLabels = true) =>
+        (await repo.listMessages(session, { orgId: org, withLabels })).map((r) => r.dto.carriedThread ?? null);
+
+      it('keeps the typed words and that there were others, which only a read of the labels gives', async () => {
+        const org = fx.newId(), user = fx.newId(), next = fx.newId();
+        const s = await open(org, user, {}, asked('typed only'));
+        const [question] = await repo.appendMessages(s._id, org, [asked(`${THREAD}and sick leave?`), botMsg('ten days')]);
+        expect(question).to.include({ content: 'and sick leave?' });
+        expect(question).to.not.have.property('carriedThread');
+        expect(await marksOf(org, s._id)).to.deep.equal([null, true, null]);
+        expect(await marksOf(org, s._id, false)).to.deep.equal([null, null, null]);
+        expect(await repo.findMessage(s._id, org, question!._id)).to.not.have.property('carriedThread');
+        for (const { dto } of (await repo.listMessagesOfSessions([s._id], { orgId: org })).get(s._id)!)
+          expect(dto).to.not.have.property('carriedThread');
+        const edited = await repo.updateUserQueryContent(question!._id, org, s._id, 'and unpaid leave?');
+        expect(edited).to.include({ content: 'and unpaid leave?' });
+        expect(edited).to.not.have.property('carriedThread');
+        expect(await marksOf(org, s._id), 'edited').to.deep.equal([null, true, null]);
+        expect(await repo.transferOwners(org, [s._id], user, next)).to.deep.equal([s._id]);
+        expect(await marksOf(org, s._id), 'handed over').to.deep.equal([null, true, null]);
+        // One stored with the words, as before, says so once they are gone; one that was only typed does not.
+        const [old, typed] = await repo.appendMessages(s._id, org, [userMsg(`${THREAD}and sick leave?`), asked('typed too')]);
+        await repo.updateUserQueryContent(old!._id, org, s._id, null);
+        expect(await marksOf(org, s._id), 'its words kept').to.deep.equal([null, true, null, null, null]);
+        await repo.updateUserQueryContent(old!._id, org, s._id, 'and unpaid leave?');
+        await repo.updateUserQueryContent(typed!._id, org, s._id, 'typed again');
+        expect(await marksOf(org, s._id), 'its words replaced').to.deep.equal([null, true, null, true, null]);
+      });
+
+      for (const [what, message] of [
+        ['a question so marked', () => asked(`${THREAD}and sick leave?`)],
+        ['a question stored with the words, as before', () => userMsg(`${THREAD}and sick leave?`)],
+        ['an answer whose run took in a message with them', () => botMsg('ten days', { parts: [{ type: 'user_input', content: `${THREAD}and sick leave?`, messageSeq: 1 }] } as never)],
+      ] as const)
+        it(`threadTextReached: ${what} counts, in its own chat and org alone`, async () => {
+          const org = fx.newId(), user = fx.newId();
+          const s = await open(org, user, {}, asked('typed only')), other = await open(org, user, {}, asked('typed only'));
+          await repo.appendMessages(s._id, org, [botMsg('ok', { parts: [{ type: 'user_input', content: 'also typed', messageSeq: 1 }, { type: 'text', content: THREAD }] } as never)]);
+          const [typed] = await repo.appendMessages(s._id, org, [asked('typed too')]);
+          await repo.retireMessages(s._id, org, [typed!._id], user);
+          expect(await repo.threadTextReached(org, s._id), 'removed, typed alone').to.equal(false);
+          const [row] = await repo.appendMessages(s._id, org, [message()]);
+          expect(await repo.threadTextReached(org, s._id)).to.equal(true);
+          expect(await repo.threadTextReached(org, other._id)).to.equal(false);
+          expect(await repo.threadTextReached(fx.newId(), s._id)).to.equal(false);
+          expect(await repo.threadTextReached(org, 'not-an-id')).to.equal(false);
+          await repo.retireMessages(s._id, org, [row!._id], user);
+          expect(await repo.threadTextReached(org, s._id), 'removed').to.equal(true);
+        });
     });
 
     it('a replaced message carries the harness fields of its replacement only', async () => {
