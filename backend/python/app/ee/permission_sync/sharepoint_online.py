@@ -101,6 +101,7 @@ _PERMISSION_RANK = {PermissionType.READ: 0, PermissionType.WRITE: 1, PermissionT
 # the role assignments of each item with rights of its own.
 OWED_RIGHTS_SYNC_POINT_KEY = "sharepoint-owed-rights"
 OWED_ITEMS_MAX = 1000  # more are kept as the whole library
+OWED_RIGHTS_TRIES = 20
 STORED_RECORDS_PAGE_SIZE = 1000
 ASSIGNMENTS_PER_REQUEST = 100
 
@@ -871,8 +872,8 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         self._left_out |= closed
         # With nothing stored for it the folder followed the part above it, and it stops that when it has rights of its own.
         if stored - granted - closed or (not stored and not folder.inherit_permissions):
-            await self._save_owed_rights(
-                drive_id, {folder.external_record_id, *(await self._owed_rights(drive_id)).get("owed", [])}
+            await self._change_owed_rights(
+                drive_id, lambda noted: {"owed": {folder.external_record_id, *noted.get("owed", [])}}
             )
 
     async def _note_rights_above(self, site_id: str, drive_id: str, *, inherits: bool) -> None:
@@ -888,33 +889,32 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         if site is None or library is None or await self._copies_no_source_access():
             return
         held = sorted([*(f"site:{holder}" for holder in site), *(f"library:{holder}" for holder in library)])
-        noted = await self._owed_rights(drive_id)
-        left_out = noted.get("leftOut", [])
-        still_closed = [entry for entry in left_out if not self._account_is_open(*entry.split(" ", 1))]
-        if noted.get("held") == held and still_closed == left_out:
-            return
-        if still_closed != left_out:
-            owed = True
-        elif drive_id in self._rights_compared:
-            owed = False  # each item whose holders changed is owed on its own
-        elif "held" in noted:
-            owed = bool(set(noted["held"]) - set(held))
-        else:
-            owed = bool(await self.data_entities_processor.get_records_in_record_group(self.connector_id, drive_id, 1))
-        await self._save_owed_rights(
-            drive_id, {drive_id} if owed else set(noted.get("owed", [])), held=held, leftOut=still_closed
+        before = await self._owed_rights(drive_id)
+        compared = drive_id in self._rights_compared  # each item whose holders changed is owed on its own
+        synced_before = "held" not in before and not compared and bool(
+            await self.data_entities_processor.get_records_in_record_group(self.connector_id, drive_id, 1)
         )
+
+        def change(noted: dict) -> dict | None:
+            left_out = noted.get("leftOut", [])
+            still_closed = [entry for entry in left_out if not self._account_is_open(*entry.split(" ", 1))]
+            if noted.get("held") == held and still_closed == left_out:
+                return None
+            taken_off = not compared and (bool(set(noted["held"]) - set(held)) if "held" in noted else synced_before)
+            owed = {drive_id} if still_closed != left_out or taken_off else set(noted.get("owed", []))
+            return {"owed": owed, "held": held, "leftOut": still_closed}
+
+        await self._change_owed_rights(drive_id, change, before)
 
     async def _note_left_out(self, drive_id: str) -> None:
         """Before the items read since are done with: the people whose rights on them were not written, so that they are
         read again once the account is open (``_note_rights_above``)."""
         if not self._left_out:
             return
-        noted = await self._owed_rights(drive_id)
-        if new := self._left_out.difference(noted.get("leftOut", [])):
-            await self._save_owed_rights(
-                drive_id, set(noted.get("owed", [])), leftOut=sorted(new.union(noted.get("leftOut", [])))
-            )
+        await self._change_owed_rights(
+            drive_id, lambda noted: None if self._left_out <= {*noted.get("leftOut", [])}
+            else {"leftOut": sorted(self._left_out.union(noted.get("leftOut", [])))}
+        )
         self._left_out = set()
 
     async def _note_changed_rights(self, drive_id: str) -> None:
@@ -942,7 +942,9 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         changed = {unique_id for unique_id, mark in now.items() if before.get(unique_id) != mark}
         if not before and not await self.data_entities_processor.get_records_in_record_group(self.connector_id, drive_id, 1):
             changed = set()  # a first sync reads them all
-        await self._save_owed_rights(drive_id, changed | set(noted.get("owed", [])), assignments=json.dumps(now))
+        await self._change_owed_rights(
+            drive_id, lambda noted: {"owed": changed.union(noted.get("owed", [])), "assignments": json.dumps(now)}, noted
+        )
 
     async def _read_assignment_marks(self, drive_id: str, scope: ListPermissionScope) -> dict[int, str] | None:
         """For a library's items with rights of their own, by list item id, a mark that changes with who holds which
@@ -981,20 +983,35 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
     async def _owed_rights(self, drive_id: str) -> dict:
         return await self.drive_delta_sync_point.read_sync_point(f"{OWED_RIGHTS_SYNC_POINT_KEY}/{drive_id}")
 
-    async def _save_owed_rights(self, drive_id: str, owed: set[str], **noted: list[str] | str) -> None:
-        """Kept by a full sync's preparation: one that is cut off would leave nothing that says what is owed."""
-        if drive_id in owed or len(owed) > OWED_ITEMS_MAX:
-            owed = {drive_id}
-        await self.drive_delta_sync_point.update_sync_point(
-            f"{OWED_RIGHTS_SYNC_POINT_KEY}/{drive_id}", {"keepOnFullSync": True, "owed": sorted(owed), **noted}
-        )
+    async def _change_owed_rights(
+        self, drive_id: str, change: Callable[[dict], dict | None], noted: dict | None = None
+    ) -> None:
+        """Notes what ``change`` makes of what is noted (``noted``: as just read), or nothing when that is None. A sync
+        and a reindex may be at it at once, and a note that is lost leaves an item open: neither writes over what the
+        other has noted since. Kept by a full sync's preparation: one that is cut off would leave nothing that says what
+        is owed."""
+        point, key = self.drive_delta_sync_point, f"{OWED_RIGHTS_SYNC_POINT_KEY}/{drive_id}"
+        for _ in range(OWED_RIGHTS_TRIES):
+            noted = await point.read_sync_point(key) if noted is None else noted
+            if (now := change(noted)) is None:
+                return
+            if not noted:
+                await point.update_sync_point(key, {"keepOnFullSync": True})  # leaves alone what another has put there since
+            if "owed" in now:
+                now["owed"] = [drive_id] if drive_id in now["owed"] or len(now["owed"]) > OWED_ITEMS_MAX else sorted(now["owed"])
+            writes = noted.get("writes")
+            if await point.update_sync_point_if(key, {"writes": writes}, {**now, "writes": (writes or 0) + 1}):
+                return
+            noted = None
+        raise RuntimeError(f"what is owed in library {drive_id} kept changing")
 
     async def _read_owed_rights(
         self, site_id: str, drive_id: str
     ) -> AsyncGenerator[tuple[Record, list[Permission], RecordUpdate], None]:
         """The rights, as they are now, of the library's stored items that are owed another read. One that cannot be
         read keeps what is stored and stays owed for the next run."""
-        owed = set((await self._owed_rights(drive_id)).get("owed", []))
+        begun = await self._owed_rights(drive_id)
+        owed = set(begun.get("owed", []))
         if not owed or await self._copies_no_source_access():
             return
         scope = await self._get_library_items_scope(drive_id)
@@ -1035,10 +1052,14 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                 ))
         if unread:
             self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True, part=drive_id, access=True)
-        await self._note_left_out(drive_id)
-        # Read again: a reindex running meanwhile may have noted another folder.
-        noted_meanwhile = set((await self._owed_rights(drive_id)).get("owed", [])) - owed
-        await self._save_owed_rights(drive_id, noted_meanwhile | unread)
+
+        def done(noted: dict) -> dict:
+            # A reindex has noted a folder meanwhile, perhaps one of these again: the next run reads all of it once more.
+            still = [] if noted.get("writes") == begun.get("writes") else noted.get("owed", [])
+            return {"owed": unread.union(still), "leftOut": sorted(self._left_out.union(noted.get("leftOut", [])))}
+
+        await self._change_owed_rights(drive_id, done)
+        self._left_out = set()
 
     async def _is_below_owed(self, folder_id: str | None, drive_id: str, known: dict[str, bool]) -> bool:
         """Whether a stored folder, or one above it, is owed a read. ``known`` holds the answers so far and takes the

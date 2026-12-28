@@ -231,6 +231,14 @@ class FakeCheckpointStore:
         self.writes.append((key, dict(data)))
         self.sync_points.setdefault(key, {}).update(data)
 
+    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        stored = self.sync_points.get(key)
+        if stored is None or any(stored.get(field) != value for field, value in expected.items()):
+            return False
+        self.writes.append((key, dict(data)))
+        stored.update(data)
+        return True
+
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
 

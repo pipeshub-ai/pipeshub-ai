@@ -10,6 +10,7 @@ below one that lost somebody. The tests run both ways.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from typing import TYPE_CHECKING
 
@@ -436,6 +437,82 @@ async def test_a_run_that_stops_after_the_folder_still_owes_what_is_below_it(con
 
     db.on_updated_record_permissions = store
     assert await sync(connector)
+
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@pytest.fixture
+async def no_site_group(connector, sharepoint, db, checkpoints) -> None:
+    """Two folders and what is in them are shared with no group of the site, whose members a reindex does not read."""
+    for item in ("folder", "named", "folder-below", "deep", "under-plain", "folder-beside", "beside"):
+        sharepoint.rights[item] = {ANA, BEN, EVERYONE}
+    sharepoint.changes = [sharepoint.items]
+    assert await sync(connector)
+    assert_as_in_sharepoint(db, sharepoint)
+    remember_inheritance(db, checkpoints)
+    sharepoint.api.requests.clear()
+
+
+async def reindex_renamed(connector, sharepoint, db, folder: str) -> None:
+    """The folder has another name at the source, so the reindex writes it again, with the rights it has now."""
+    item = sharepoint.drive_item(folder)
+    sharepoint.api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/{folder}", item | {
+        "name": f"{folder}-renamed", "eTag": guid_etag(sharepoint.unique_id(folder), 2),
+        "parentReference": {**item["parentReference"], "siteId": SITE_ID}})
+    await connector.reindex_records([db.records[folder]])
+
+
+@pytest.mark.usefixtures("no_site_group")
+async def test_what_a_sync_notes_while_a_reindex_is_at_it_is_read(connector, sharepoint, db, checkpoints) -> None:
+    """The reindex has read what is owed, the sync notes all that Ben lost, and only then does the reindex write."""
+    read, write, syncs = checkpoints.get_sync_point, checkpoints.update_sync_point_if, []
+    noted, tried = asyncio.Event(), asyncio.Event()
+
+    async def reads(key: str, **options: object) -> dict | None:
+        stored = await read(key, **options)
+        if OWED_RIGHTS_SYNC_POINT_KEY in key and not syncs:
+            syncs.append(asyncio.create_task(sync(connector)))
+            await asyncio.wait_for(noted.wait(), 10)
+        return stored
+
+    async def writes(key: str, *what: dict) -> bool:
+        written = await write(key, *what)
+        if noted.is_set():
+            tried.set()
+        else:  # by the sync, which goes on when the reindex has tried to write
+            noted.set()
+            await asyncio.wait_for(tried.wait(), 10)
+        return written
+
+    checkpoints.get_sync_point, checkpoints.update_sync_point_if = reads, writes
+    sharepoint.take_off(BEN, "site")
+
+    await reindex_renamed(connector, sharepoint, db, "folder-beside")
+    await syncs[0]
+    assert await sync(connector)
+
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@pytest.mark.parametrize("folder", ["folder-beside", "folder"], ids=["of another folder", "of the folder the sync has just read"])
+@pytest.mark.usefixtures("no_site_group")
+async def test_what_a_reindex_notes_while_a_sync_ends_is_read_by_the_next(connector, sharepoint, db, checkpoints, folder) -> None:
+    read, late = checkpoints.get_sync_point, [folder]
+
+    async def reads(key: str, **options: object) -> dict | None:
+        stored = await read(key, **options)
+        if OWED_RIGHTS_SYNC_POINT_KEY in key and late and sharepoint.reads_of("deep"):  # what is below the folder is read
+            sharepoint.take_off(ANA, late[0])
+            await reindex_renamed(connector, sharepoint, db, late.pop())
+        return stored
+
+    checkpoints.get_sync_point = reads
+    sharepoint.take_off(BEN, "folder")
+
+    await sync(connector)
+    assert not late, "the reindex came in between"
+    assert ANA not in who_reads(db, folder), "it wrote the folder: no later sync sees that change there"
+    await sync(connector)
 
     assert_as_in_sharepoint(db, sharepoint)
 
