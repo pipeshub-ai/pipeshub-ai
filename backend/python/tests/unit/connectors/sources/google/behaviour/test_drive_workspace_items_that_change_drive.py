@@ -27,7 +27,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     ReindexSuperseded,
     removals_refused_after_a_sync,
 )
-from app.connectors.sources.google.drive.team.connector import _ItemNotes
+from app.connectors.sources.google.drive.team.connector import (
+    _ItemNotes,
+    _ItemReadFailed,
+)
 from app.ee.permission_sync import google_drive_workspace
 from app.models.entities import Record, User
 from app.models.permission import EntityType
@@ -1074,8 +1077,12 @@ async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check_of_a_move(
     assert refuse.await_count and _owed(ws) == (["f:"] if refused == "the list" else [])
 
 
-async def test_what_a_limited_item_got_from_above_goes_after_a_sync_too(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """That it inherits nothing is known from the item itself, so a re-index is not refused this; its other removals are."""
+@pytest.mark.parametrize("list_failed", [True, False], ids=["its list could not be read", "a write was refused"])
+async def test_what_a_limited_item_got_from_above_goes_after_a_sync_too(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, list_failed: bool,
+) -> None:
+    """That it inherits nothing is known from the item itself, so a re-index is not refused this; its other removals are.
+    A share that may be its own goes only when its list could not be read."""
     ws = drives  # noqa: F811
     ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
     await ws.sync()
@@ -1089,10 +1096,14 @@ async def test_what_a_limited_item_got_from_above_goes_after_a_sync_too(drives: 
         side_effect=[ws.records.records["f"], RuntimeError("no answer")]))
     monkeypatch.setattr(ws.connector, "_load_audience_groups", AsyncMock())
     ws.connector._audience_groups = {"anyone"}
+    failure = RuntimeError("no list") if list_failed else ReindexSuperseded("a sync ran")
+    monkeypatch.setattr(ws.connector, "_pass_date_filters", Mock(side_effect=failure))
     token = removals_refused_after_a_sync.set(True)
     try:
-        await ws.connector._stop_inheriting_of_unreadable_limited_item({"id": "f", "inheritedPermissionsDisabled": True})
-        assert refused == {"stop_inheriting_permissions": False, "delete_group_permission_from_record": False}
+        with pytest.raises(_ItemReadFailed if list_failed else ReindexSuperseded):
+            await ws.connector._process_drive_item(
+                {"id": "f", "inheritedPermissionsDisabled": True}, "u", BOB, "d", bypass_folder_filter=True, raise_on_failure=True)
+        assert refused == {"stop_inheriting_permissions": False, **({"delete_group_permission_from_record": False} if list_failed else {})}
         assert removals_refused_after_a_sync.get() is True
     finally:
         removals_refused_after_a_sync.reset(token)

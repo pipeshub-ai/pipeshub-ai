@@ -4897,8 +4897,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
 
         except ReindexSuperseded:
-            # Not a file that could not be read: the record must not be counted failed.
-            await self._stop_inheriting_of_unreadable_limited_item(metadata)
+            # Not a file that could not be read: the record must not be counted failed, and its own shares stay.
+            await self._stop_inheriting_of_unreadable_limited_item(metadata, shares_too=False)
             raise
         except Exception as ex:
             log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
@@ -4910,7 +4910,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 raise _ItemReadFailed(str(metadata.get('id', 'unknown'))) from ex
             return None
 
-    async def _stop_inheriting_of_unreadable_limited_item(self, metadata: dict) -> None:
+    async def _stop_inheriting_of_unreadable_limited_item(self, metadata: dict, *, shares_too: bool = True) -> None:
         """An item that is limited-access, whose permissions could not be read, inherits nothing: that is known from
         its own metadata, not from the unreadable list. What a folder above it shares (a discoverable share's audience
         included) must stop reaching it now. Its own stored grants stay, and the next successful read rewrites
@@ -4931,6 +4931,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if existing is None:
                 return
             await self.data_entities_processor.stop_inheriting_permissions(existing.id, self.connector_id)
+            if not shares_too:
+                return
             try:
                 parent = existing.parent_external_record_id and await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=existing.parent_external_record_id
