@@ -4933,19 +4933,48 @@ export class PgConversationRepository
     });
   }
 
+  async reopenRedactions(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+  ): Promise<string[]> {
+    const ids = redactableRecordIds(recordIds);
+    if (!oidOf(orgId) || ids.length === 0) return [];
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // An update alone: a request taken back before it is not there to update, and one it updated first no longer
+      // carries the request `withdrawRedactions` was given.
+      const { rows } = await k.query<{ record_id: string }>(
+        `/* pipeshub:conversation.reopen_redactions */ UPDATE conversation.redacted_records r
+          SET version = NULL, done_at = NULL, request = $3
+          WHERE r.org_id = $1 AND r.id = ANY($2::text[]) RETURNING r.record_id`,
+        [k.orgId, ids.map((id) => `${k.orgId}/${id}`), request],
+      );
+      const reopened = new Set(rows.map((r) => r.record_id));
+      return ids.filter((id) => reopened.has(id));
+    });
+  }
+
   async redactRecordText(
     orgId: string,
     recordIds: readonly string[],
-    opts: { beforeMarking?: () => Promise<void>; request?: string } = {},
+    opts: {
+      beforeMarking?: () => Promise<void>;
+      request?: string;
+      stillRequested?: boolean;
+    } = {},
   ): Promise<RecordRedactionDto> {
-    const ids = redactableRecordIds(recordIds);
+    const ids = opts.stillRequested
+      ? await this.listRedactedRecordIds(orgId, recordIds)
+      : redactableRecordIds(recordIds);
     if (!oidOf(orgId) || ids.length === 0) return { citations: 0, messages: 0 };
     // Committed before the rows are read: a sweep of an org whose graph is empty redacts again only these records, and a
     // copy committed after this (a fork or Compare branch) finds them requested (`redactMarkedCitationRows`).
     // A caller's own request was recorded before its other steps: a later request since then stays the one to finish.
-    await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
-      ifAbsent: opts.request !== undefined,
-    });
+    if (!opts.stillRequested)
+      await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
+        ifAbsent: opts.request !== undefined,
+      });
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const done: RecordRedactionDto = { citations: 0, messages: 0 };

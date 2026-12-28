@@ -5163,6 +5163,31 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await repo.redactionsSince(org, Date.now() - 60_000)).to.equal(false);
       });
 
+      it('a redaction run again reopens only a request that still exists, and never brings one back', async () => {
+        const w = await world(), org = w.org;
+        const requested = (ids: string[]) => repo.listRedactedRecordIds(org, ids);
+        await repo.requestRedaction(org, ['gone', 'kept'], 'r1');
+        await repo.finishRedaction(org, ['gone', 'kept'], 'r1');
+        const read = await repo.listRedactionRequests(org, ['gone', 'kept']);
+        // The replay reached 'gone' first: the withdrawal of the request read before leaves it.
+        expect(await repo.reopenRedactions(org, ['gone', 'never'], 'again')).to.deep.equal(['gone']);
+        expect(await repo.withdrawRedactions(org, read)).to.equal(1);
+        expect(await requested(['gone', 'kept', 'never'])).to.deep.equal(['gone']);
+        expect((await repo.listUnfinishedRedactions(org, null, 100)).recordIds).to.deep.equal(['gone']);
+        // The withdrawal reached 'kept' first: nothing is left to reopen, no request comes back and no text goes.
+        expect(await repo.reopenRedactions(org, ['kept'], 'again')).to.deep.equal([]);
+        expect(await repo.redactRecordText(org, ['kept'], { request: 'again', stillRequested: true })).to.deep.equal({ citations: 0, messages: 0 });
+        expect(await requested(['kept'])).to.deep.equal([]);
+        expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.include.members(['gone', 'kept']);
+        // The one still requested is cleared.
+        await repo.redactRecordText(org, ['gone', 'kept'], { request: 'again', stillRequested: true });
+        expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.include('kept').and.not.include('gone');
+        await repo.finishRedaction(org, ['gone'], 'again');
+        expect((await repo.listUnfinishedRedactions(org, null, 100)).recordIds).to.deep.equal([]);
+        // Another org's request is its own.
+        expect(await repo.reopenRedactions(fx.newId(), ['gone'], 'x')).to.deep.equal([]);
+      });
+
       it('takes back a request an older release recorded without its own id', async () => {
         const org = fx.newId();
         await repo.requestRedaction(org, ['old'], 'r1');

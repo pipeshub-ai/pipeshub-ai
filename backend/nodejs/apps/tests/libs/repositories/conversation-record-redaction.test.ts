@@ -1009,6 +1009,10 @@ describe('conversation record redaction', () => {
           },
         );
       const finish = sinon.stub().resolves();
+      const request = sinon.stub().resolves();
+      const reopen = sinon
+        .stub()
+        .callsFake(async (_o: string, ids: string[]) => ids);
       setConversationRepository({
         redactionsSince: since,
         listMessages,
@@ -1020,7 +1024,8 @@ describe('conversation record redaction', () => {
           .callsFake(async (_o: string, ids: string[]) =>
             ids.filter((id) => id.endsWith('gone')),
           ),
-        requestRedaction: sinon.stub().resolves(),
+        requestRedaction: request,
+        reopenRedactions: reopen,
         redactRecordText: redact,
         finishRedaction: finish,
       } as never);
@@ -1057,6 +1062,20 @@ describe('conversation record redaction', () => {
       // Every step, the run histories included, and finished after.
       expect(runHistory.redact.calledOnce).to.equal(true);
       expect(finish.calledOnce).to.equal(true);
+      // It reopened the requests that are still there, and made none: one taken back meanwhile stays taken back.
+      const mine = reopen.firstCall.args[2] as string;
+      expect(request.called).to.equal(false);
+      expect(redact.firstCall.args[2]).to.include({
+        request: mine,
+        stillRequested: true,
+      });
+      expect(finish.firstCall.args[2]).to.equal(mine);
+
+      // Every request was taken back after it was listed: no step runs.
+      reopen.resolves([]);
+      await check(admitted);
+      expect(redact.calledOnce && runHistory.redact.calledOnce).to.equal(true);
+      expect(finish.calledOnce).to.equal(true);
 
       since.rejects(new Error('store down'));
       let failure: unknown;
@@ -1088,6 +1107,11 @@ describe('conversation record redaction', () => {
         );
       setConversationRepository({
         requestRedaction: sinon.stub().callsFake(request),
+        reopenRedactions: sinon
+          .stub()
+          .callsFake(async (_o: string, ids: string[]) =>
+            ids.filter((id) => requested.has(id)),
+          ),
         listRedactedRecordIds: sinon
           .stub()
           .callsFake(async (_o: string, ids: string[]) =>

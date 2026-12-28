@@ -2092,6 +2092,11 @@ export interface ConversationRepository {
        * later request replaced it.
        */
       request?: string;
+      /**
+       * A redaction run again (`reopenRedactions`): it records no request, and leaves out a record whose request was
+       * taken back meanwhile (`withdrawRedactions`).
+       */
+      stillRequested?: boolean;
     },
   ): Promise<RecordRedactionDto>;
   /**
@@ -2159,6 +2164,16 @@ export interface ConversationRepository {
     recordIds: readonly string[],
     request: string,
   ): Promise<void>;
+  /**
+   * For a redaction run again because it was asked for before: as `requestRedaction`, but each record only while its
+   * request still exists, in one atomic step, so it never brings back one `withdrawRedactions` took back. The records
+   * that are still requested.
+   */
+  reopenRedactions(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+  ): Promise<string[]>;
   /**
    * Marks the records' redaction finished at `CURRENT_REDACTION_VERSION`: every step of the record delete ran (the
    * caller's, around `redactRecordText`). A new request of the record makes it unfinished again: with `request` (the one

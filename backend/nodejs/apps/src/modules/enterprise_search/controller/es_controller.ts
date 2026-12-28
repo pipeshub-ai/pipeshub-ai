@@ -7016,6 +7016,8 @@ export async function redactRecordsEverywhere(
   orgId: string,
   recordIds: string[],
   steps: RecordDeleteSteps,
+  // The request of a redaction run again, already recorded (`reopenRedactions`); absent for a new delete.
+  reopened?: string,
 ): Promise<Record<string, unknown>> {
   const { journal, runHistory, approvals, artifacts } = steps;
   // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
@@ -7023,10 +7025,11 @@ export async function redactRecordsEverywhere(
   // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
   // among the citations about to be marked, which the sweep then no longer lists.
   // One request of this call: `finishRedaction` marks the records finished only while no later request replaced it.
-  const request = randomUUID();
+  const request = reopened ?? randomUUID();
   // Requested before any step reads a store: a delete of another source of the same answer counts this one as gone
   // in its journal pass, and a run admitted meanwhile finds the records requested (`admittedHistoryCheck`).
-  await convRepo().requestRedaction(orgId, recordIds, request);
+  if (reopened === undefined)
+    await convRepo().requestRedaction(orgId, recordIds, request);
   // The journal's refs stay until the steps below have used the runs they name (memories, approvals): a failure leaves
   // them, so a retry finds those runs again.
   const journalChanged: { events: number; forget?: () => Promise<void> } =
@@ -7036,6 +7039,7 @@ export async function redactRecordsEverywhere(
   let searchesChanged = await searches().dropRecords(orgId, recordIds);
   const changed = await convRepo().redactRecordText(orgId, recordIds, {
     request,
+    ...(reopened !== undefined && { stillRequested: true }),
     beforeMarking: async () => {
       // The histories runs of these conversations were admitted with, and the memories their turns proposed: a
       // failure leaves the citations unmarked, so the sweep runs the redaction again. Outside the redaction's own unit
@@ -7093,7 +7097,8 @@ export const admittedHistoryCheck =
       admitted.sessionId,
       admitted.orgId,
       convRepo(),
-      (orgId, recordIds) => redactRecordsEverywhere(orgId, recordIds, steps),
+      (orgId, recordIds, request) =>
+        redactRecordsEverywhere(orgId, recordIds, steps, request),
     );
   };
 

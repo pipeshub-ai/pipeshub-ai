@@ -86,6 +86,7 @@ class Node:
         self.requests: dict[str, str | None] = {}
         self.withdrawn: list[str] = []
         self.on_redacted: Callable[[], Awaitable[None]] | None = None
+        self.on_withdraw: Callable[[], Awaitable[None]] | None = None
 
     async def post(self, url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
         path = url.removeprefix("http://node")
@@ -115,6 +116,8 @@ class Node:
                 "cited": [r for r in json["recordIds"] if r in self.cited.get(org, [])],
             }
         if path == WITHDRAW_PATH:
+            if self.on_withdraw is not None:
+                await self.on_withdraw()
             for r in json["requests"]:
                 if self.requests.get(r["recordId"], f"request-{r['recordId']}") == r["request"]:
                     self.withdrawn.append(r["recordId"])
@@ -900,6 +903,22 @@ async def test_the_redaction_of_a_container_deleted_meanwhile_is_not_taken_back(
     await _run(ConversationRecordRedactionTask(node), graph)
 
     assert node.withdrawn == [] and node.unfinished["org-a"] == ["group-1"]
+
+
+async def test_a_container_deleted_as_its_redaction_is_taken_back_is_asked_for_again() -> None:
+    graph = _graph("live-1")
+    graph.put(GROUPS, "group-1", orgId="org-a")
+    graph.put(GROUPS, "group-2", orgId="org-a")
+    node = Node({"org-a": []}, unfinished={"org-a": ["group-1", "group-2"]})
+
+    async def deleted() -> None:
+        graph.docs[GROUPS].pop("group-1", None)
+
+    node.on_withdraw = deleted
+    await _run(ConversationRecordRedactionTask(node), graph)
+
+    assert sorted(node.withdrawn) == ["group-1", "group-2"]
+    assert node.redacted == [("org-a", ["group-1"])]
 
 
 async def test_a_redaction_that_cannot_be_taken_back_keeps_the_cursor() -> None:

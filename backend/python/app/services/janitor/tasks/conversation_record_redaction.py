@@ -287,6 +287,12 @@ class ConversationRecordRedactionTask:
             except Exception as exc:
                 raise SweepFailedError("Node could not take back a redaction") from exc
             ctx.logger.info("janitor.conversation_redaction.withdrawn", extra={"containers": len(taken)})
+            # One deleted between the graph's answer and the withdrawal was rightly asked for: it is asked for again.
+            asked = [r["recordId"] for r in taken]
+            held = await container_ids(graph, asked)
+            if deleted := [i for i in asked if i not in held]:
+                await redact_record_text(ctx.raw_config_service, org, deleted, self._transport)
+                ctx.logger.info("janitor.conversation_redaction.redacted", extra={"records": len(deleted)})
 
 
 async def _holds_a_record(graph: IGraphDBProvider, org: str) -> bool:

@@ -4243,20 +4243,46 @@ export class MongoConversationRepository implements ConversationRepository {
     );
   }
 
+  async reopenRedactions(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+  ): Promise<string[]> {
+    const ids = redactableRecordIds(recordIds);
+    if (!validIds(orgId) || ids.length === 0) return [];
+    const org = String(oid(orgId));
+    // Never an upsert: a request taken back before this is not there to update, and one updated first no longer carries
+    // the request `withdrawRedactions` was given.
+    await RedactedRecord.updateMany(
+      // By id alone, as in `listRedactedRecordIds`.
+      { _id: { $in: ids.map((id) => `${org}/${id}`) } },
+      { $set: { request }, $unset: { version: '', doneAt: '' } },
+      { writeConcern: { w: 'majority' } },
+    );
+    return this.listRedactedRecordIds(orgId, ids);
+  }
+
   async redactRecordText(
     orgId: string,
     recordIds: readonly string[],
-    opts: { beforeMarking?: () => Promise<void>; request?: string } = {},
+    opts: {
+      beforeMarking?: () => Promise<void>;
+      request?: string;
+      stillRequested?: boolean;
+    } = {},
   ): Promise<RecordRedactionDto> {
-    const ids = redactableRecordIds(recordIds);
+    const ids = opts.stillRequested
+      ? await this.listRedactedRecordIds(orgId, recordIds)
+      : redactableRecordIds(recordIds);
     const done: RecordRedactionDto = { citations: 0, messages: 0 };
     if (!validIds(orgId) || ids.length === 0) return done;
     const org = oid(orgId);
     // The records first: a sweep of an org whose graph is empty redacts again only these, so text written later goes too.
     // A caller's own request was recorded before its other steps: a later request since then stays the one to finish.
-    await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
-      ifAbsent: opts.request !== undefined,
-    });
+    if (!opts.stillRequested)
+      await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
+        ifAbsent: opts.request !== undefined,
+      });
     // Every citation of the records, redacted ones too: a call that stopped after them must still find their rows.
     const citations = await Citation.find(
       { 'metadata.orgId': orgId, 'metadata.recordId': { $in: ids } },
