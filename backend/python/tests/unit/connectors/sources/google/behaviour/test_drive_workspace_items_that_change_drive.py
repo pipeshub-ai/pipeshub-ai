@@ -263,7 +263,7 @@ async def test_a_move_in_the_run_that_read_the_item_before_is_asked_about_again(
         there = request.query.get("driveId") == "sd-2" if to == "another shared drive" else (
             request.identity == BOB and not request.query.get("driveId"))
         if there and not moved:
-            moved.append("f" in (ws.connector._sharing_read_in if ws.connector else ()))
+            moved.append("f" in (ws.connector._sharing_read if ws.connector else ()))
             _to(ws, "f", *(("sd-2", "sd-2") if to == "another shared drive" else ("private", None)), perms=[])
             ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
         return ws.world._files_list(request)
@@ -340,3 +340,114 @@ async def test_a_move_counts_as_settled_only_when_its_holders_were_asked(drives:
         assert not asked and not settled
     else:
         assert asked and settled and CAROL not in _people(ws, "f")
+
+
+@pytest.fixture(params=["a listed drive", "a drive of others"])
+def new_drive(request: pytest.FixtureRequest, drives: Workspace) -> str:
+    """The drive an item comes to. One that is not ours to list files its items under no group."""
+    if request.param == "a listed drive":
+        return "sd-2"
+    drives.world.add_drive("sd-x", "Theirs", {PARTNER: "organizer"})
+    drives.world.drives["sd-x"]["foreign"] = True
+    return "sd-x"
+
+
+async def test_a_check_owed_stands_when_the_sharing_was_read_before_the_move(drives: Workspace, new_drive: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(ALICE), reader(CAROL)])
+    await ws.sync()
+    moved = []
+
+    def as_it_moves(request: ApiRequest) -> object:
+        if request.identity == ALICE and "f" in ws.connector._sharing_read and not moved:
+            moved.append(True)
+            _to(ws, "f", new_drive, new_drive, perms=[reader(ALICE)])
+            ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+            ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+        return ws.world._files_list(request)
+
+    ws.http.route("GET", "/drive/v3/files", as_it_moves)
+    await _full_sync(ws)
+    assert moved and CAROL in _people(ws, "f")
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+    await ws.sync()
+    assert ALICE in _people(ws, "f") and CAROL not in _people(ws, "f")
+
+
+@THEN
+async def test_a_check_owed_goes_when_the_sharing_is_read_after_the_move(drives: Workspace, new_drive: str, then: str) -> None:
+    ws = drives  # noqa: F811
+    writer = {"type": "user", "role": "writer", "emailAddress": ALICE}
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[writer, reader(CAROL)])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [writer, reader(PARTNER)]  # before the move, so Carol's own feed says nothing of it
+    _to(ws, "f", new_drive, new_drive)
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+    await ws.sync()
+    assert CAROL in _people(ws, "f")
+    ws.http.clear_faults()
+    ws.world.rename("f", "g.txt")
+    for run in (then, "sync", "sync"):
+        await _run(ws, run)
+        assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+
+
+async def test_a_check_owed_stands_for_an_item_that_left_and_came_back_within_a_run(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(ZOE)
+    ws.records.active_users.append(User(id="u-zoe", email=ZOE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(ALICE), reader(ZOE), reader(CAROL)])
+    await ws.sync()
+    steps = []
+
+    def as_it_moves(request: ApiRequest) -> object:
+        if request.identity == ALICE and not steps and "f" in ws.connector._sharing_read:
+            steps.append("left")
+            _to(ws, "f", "sd-2", "sd-2")
+            ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+            ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+        if request.identity == ZOE and steps == ["left"]:
+            steps.append("came back")
+            assert ws.records.records["f"].external_record_group_id == "sd-2"
+            ws.world.files["f"].perms[:] = [reader(ALICE), reader(ZOE)]
+            _to(ws, "f", "private", None)
+        return ws.world._files_list(request)
+
+    ws.http.route("GET", "/drive/v3/files", as_it_moves)
+    await _full_sync(ws)
+    assert steps == ["left", "came back"] and CAROL in _people(ws, "f")
+    assert ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["items"], "she has not answered"
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+    await ws.sync()
+    assert {ALICE, ZOE} <= _people(ws, "f") and CAROL not in _people(ws, "f")
+
+
+@pytest.mark.parametrize("to", ["a shared drive", "a My Drive"])
+async def test_a_check_owed_goes_when_the_sharing_is_read_in_both_places_within_a_run(drives: Workspace, to: str) -> None:
+    ws = drives  # noqa: F811
+    # Alice is read before Bob, so she reads its sharing where it was and he where it is.
+    if to == "a shared drive":
+        ws.world.add_drive("sd-3", "Three", {BOB: "organizer"})
+        ws.world.folder("home", "Home", parent="root-alice", owner=ALICE)
+        ws.world.add_item("f", "f.txt", parent="home", owner=ALICE, perms=[reader(CAROL)])
+    else:
+        ws.world.add_drive("sd-3", "Three", {ALICE: "organizer"})
+        ws.world.add_item("f", "f.txt", parent="sd-3", drive_id="sd-3", perms=[reader(CAROL)])
+    await ws.sync()
+    moved = []
+
+    def as_it_moves(request: ApiRequest) -> object:
+        if request.identity == BOB and not moved and "f" in ws.connector._sharing_read:
+            moved.append(True)
+            _to(ws, "f", *(("sd-3", "sd-3") if to == "a shared drive" else ("private", None)), perms=[reader(PARTNER)])
+        return ws.world._files_list(request)
+
+    ws.http.route("GET", "/drive/v3/files", as_it_moves)
+    await ws.connector._park_holder_recheck("f", None, changed_drive=True)
+    await _full_sync(ws)
+    assert moved and PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
+    await ws.sync()
+    assert PARTNER in _people(ws, "f") and CAROL not in _people(ws, "f")
