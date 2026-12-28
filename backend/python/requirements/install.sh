@@ -93,8 +93,31 @@ pip_install --require-hashes $indexes $links -r "$here/build.lock" "$@"
 # shellcheck disable=SC2086 # $indexes and $links are flag lists
 pip_install --require-hashes --no-build-isolation $indexes $links -r "$here/$set_name.lock" "$@"
 [ "$set_name" = tools ] && exit 0
-# pip cannot hash a git checkout; vcs.lock pins each to a full commit id, and its dependencies came above.
-pip_install --no-build-isolation -r "$here/vcs.lock" "$@"
+# Whether every git requirement of vcs.lock is installed from its own locked URL and commit (PEP 610's record of it).
+vcs_current() {
+  "$py" -c 'import importlib.metadata as md, json, re, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.strip()
+    if not line or line.startswith("#"):
+        continue
+    m = re.match(r"([A-Za-z0-9._-]+) @ git\+(\S+)@([0-9a-f]{40})(?:\s*;.*)?$", line)
+    if m is None:
+        sys.exit(1)
+    try:
+        origin = json.loads(md.distribution(m[1]).read_text("direct_url.json") or "{}")
+    except (md.PackageNotFoundError, ValueError):
+        sys.exit(1)
+    if (origin.get("url"), origin.get("vcs_info", {}).get("commit_id")) != (m[2], m[3]):
+        sys.exit(1)' "$here/vcs.lock"
+}
+# pip cannot hash a git checkout; vcs.lock pins each to a full commit id, and its dependencies came above. pip clones
+# a git requirement again even when that commit is installed (the base image has it), so a build would fail wherever
+# github.com does not answer. PIP_ARGS may ask for a report or another target: pip then always runs.
+if [ $# -eq 0 ] && vcs_current; then
+  echo "vcs.lock: already installed at the locked commits"
+else
+  pip_install --no-build-isolation -r "$here/vcs.lock" "$@"
+fi
 if [ -n "$project" ]; then
   # shellcheck disable=SC2086 # $editable is empty or -e
   pip_install --no-build-isolation $editable "$project" "$@"
