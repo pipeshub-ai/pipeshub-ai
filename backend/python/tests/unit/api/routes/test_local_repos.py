@@ -13,6 +13,7 @@ import os
 import shutil
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -1381,6 +1382,56 @@ def test_a_repository_registered_again_before_the_old_connectors_files_are_remov
     assert r.status_code == 201 and r.json()["state"] == "empty" and r.json()["files"] == 0, r.text
     assert repo.meta()["connectorId"] == r.json()["connectorId"] != old and repo.file_count() == 0
     assert repo.destroy(old) is False and repo.exists()  # the old connector's clean-up, when it comes, leaves the new one
+
+
+def test_a_registration_waits_for_the_old_repositorys_lock_only_within_its_own_wait(world, monkeypatch):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    old = repo.meta()["connectorId"]
+    world.registry.instances.pop(old)
+    monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 5)
+    real, began = store.Repo.lock_if_free, []
+
+    def lock_if_free(self):
+        began.append(True)
+        return real(self)
+
+    monkeypatch.setattr(store.Repo, "lock_if_free", lock_if_free)
+    monkeypatch.setattr(store.Repo, "file_count", lambda self: 1)  # read before the removal; it is the removal's wait that is tested
+    fd = os.open(repo.dir / ".repo.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        started = time.monotonic()
+        r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+        took = time.monotonic() - started
+    finally:
+        os.close(fd)
+    assert r.status_code == 503 and r.json()["detail"]["reasonCode"] == "repository_busy", r.text
+    assert took < 4 and len(began) > 1 and repo.meta()["connectorId"] == old
+
+
+@pytest.mark.parametrize("left", ["a gone connector's repository", "a leftover"])
+def test_a_registration_corrects_the_volumes_count_when_the_removal_found_the_stores_lock_busy(world, monkeypatch, left):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    base = repo.dir.parents[2]
+    name = str(repo.dir.relative_to(base))
+    world.registry.instances.pop(repo.meta()["connectorId"])
+    if left == "a leftover":
+        (repo.dir / "repo.json").unlink()
+    store.budget.write_summary(base, {name: 4096})
+    real, refused = store._store_lock, []
+
+    def lock(root, wait=None):
+        if wait == 0:
+            refused.append(True)
+            raise store.StoreError("repository_busy")
+        return real(root, wait)
+
+    monkeypatch.setattr(store, "_store_lock", lock)
+    assert world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}).status_code == 201
+    assert refused and store.budget.read_summary(base, store._physical_of).get(name, 0) == 0
 
 
 def test_a_delete_that_can_name_no_connector_looks_for_one_only_once_it_holds_the_repository_lock(world, monkeypatch):

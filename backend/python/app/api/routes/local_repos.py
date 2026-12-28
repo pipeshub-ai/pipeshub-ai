@@ -193,10 +193,26 @@ FAILED_FILES_SHOWN = 50
 _user_register_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 
+class _Turn:
+    """A registration's turn: what is left of its wait, and the removal of what stood under its key."""
+
+    def __init__(self, repo: store.Repo) -> None:
+        self.repo, self.deadline, self.removed = repo, time.monotonic() + store.REGISTRATION_LOCK_WAIT_SECONDS, False
+
+    async def remove(self, fn: Callable[..., bool], *args: Any) -> None:  # noqa: ANN401
+        """Run ``fn``, a removal of the repository. Its lock is waited for only as long as the turn's own wait has left: the user's other
+        registrations wait behind this one."""
+        while (done := await store.finish_in_thread(store.remove_if_free, self.repo, fn, *args)) is None:
+            if time.monotonic() >= self.deadline:
+                raise store.StoreError("repository_busy")
+            await asyncio.sleep(0.05)
+        self.removed = self.removed or done[0]
+
+
 @contextlib.asynccontextmanager
-async def _registering(org_id: str, user_id: str, repo: store.Repo) -> AsyncIterator[None]:
+async def _registering(org_id: str, user_id: str, repo: store.Repo) -> AsyncIterator[_Turn]:
     """The user's turn to register; ``StoreError('repository_busy')`` when it does not come within one wait, both locks together."""
-    deadline = time.monotonic() + store.REGISTRATION_LOCK_WAIT_SECONDS
+    turn = _Turn(repo)
     queue = _user_register_locks.setdefault((org_id, user_id), asyncio.Lock())
     try:
         async with asyncio.timeout(store.REGISTRATION_LOCK_WAIT_SECONDS):
@@ -204,10 +220,12 @@ async def _registering(org_id: str, user_id: str, repo: store.Repo) -> AsyncIter
     except TimeoutError:
         raise store.StoreError("repository_busy") from None
     try:
-        async with store.registration_lock(repo.dir.parent, deadline - time.monotonic()):
-            yield
+        async with store.registration_lock(repo.dir.parent, turn.deadline - time.monotonic()):
+            yield turn
     finally:
         queue.release()
+        if turn.removed:  # its bytes, when the removal found the store's lock busy: waited for with the user's locks released
+            await store.finish_in_thread(repo.forget_removed)
 
 
 class _Body(BaseModel):
@@ -594,7 +612,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
     name = (body.name if body and body.name else None) or "local-repository"
     # Connector names are unique per user; two clones with one folder name must both register.
     instance_name = f"{name} [{hashlib.sha256(repo_key.encode()).hexdigest()[:10]}]"  # of the whole key: keys may share a prefix
-    async with _registering(org_id, user_id, repo):
+    async with _registering(org_id, user_id, repo) as turn:
         try:
             meta = await asyncio.to_thread(repo.meta)
         except FileNotFoundError:
@@ -613,7 +631,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
         if leftover:
             try:
-                await store.finish_in_thread(repo.clear_leftover)  # no connector is removing it: known garbage, taken under the repository lock before the new one is made
+                await turn.remove(repo.clear_leftover)  # no connector is removing it: known garbage, taken under the repository lock before the new one is made
             except store.StoreError as exc:
                 if exc.reason != "remove_failed":
                     raise
@@ -624,7 +642,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         if created and meta.get("connectorId"):
             # Its connector was deleted and the clean-up has not removed the files yet. They are that connector's: the new one starts empty.
             try:
-                await store.finish_in_thread(repo.destroy, meta["connectorId"])
+                await turn.remove(repo.destroy, meta["connectorId"])
             except store.StoreError as exc:
                 if exc.reason != "remove_failed":
                     raise

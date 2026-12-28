@@ -565,6 +565,13 @@ def _is_gone(path: Path) -> bool:
     return False
 
 
+def remove_if_free(repo: Repo, fn: Callable[..., _T], *args: Any) -> tuple[_T] | None:  # noqa: ANN401
+    """Run ``fn``, a removal of ``repo``'s folder, unless somebody holds the repository's lock now (None): for a caller that holds the user's
+    registration lock, which it must not keep while it waits for this one."""
+    with repo.lock_if_free() as free:
+        return (fn(*args),) if free else None
+
+
 async def remove_under_registration_lock(repo: Repo, fn: Callable[..., _T], *args: Any, wait: float | None = None) -> _T | bool:  # noqa: ANN401
     """Run ``fn``, a removal of ``repo``'s folder, while no registration of its user is under way. Every removal a request or an event makes goes
     through here.
@@ -576,17 +583,12 @@ async def remove_under_registration_lock(repo: Repo, fn: Callable[..., _T], *arg
     registration that makes the folder just after is left alone."""
     if not _is_gone(repo.dir):
         seconds = REGISTRATION_LOCK_WAIT_SECONDS if wait is None else wait
-
-        def attempt() -> tuple[_T] | None:
-            with repo.lock_if_free() as free:
-                return (fn(*args),) if free else None
-
         deadline = None
         try:
             while True:
                 left = seconds if deadline is None else max(0.0, min(seconds, deadline - _monotonic()))
                 async with registration_lock(repo.dir.parent, left, make_folder=False):
-                    done = await finish_in_thread(attempt)
+                    done = await finish_in_thread(remove_if_free, repo, fn, *args)
                 if done is not None:
                     if done[0]:  # its bytes, when ``destroy`` found the store's lock busy: waited for with the user's lock released
                         await finish_in_thread(repo.forget_removed)
@@ -3173,15 +3175,19 @@ class Repo:
             return True
 
     def forget_removed(self) -> None:
-        """What ``destroy`` still does for a folder that is already gone. It is looked at again under the store lock, which every writer of the
-        summary holds: a repository registered since the first look is not forgotten."""
+        """The accounting ``destroy`` leaves when the store lock was busy, or the folder already gone. The folder is looked at again under that
+        lock, which every writer of the summary holds: a repository registered since is not forgotten, but counted by its own database."""
         base = self.dir.parents[2]
         with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(base):
+            name, manifest = str(self.dir.relative_to(base)), self.dir / "manifest.db"
             if not _is_gone(self.dir):
-                return
-            with _builds_guard:
-                _orphans.pop(str(self.dir), None)
-            budget.forget_repo(base, str(self.dir.relative_to(base)), _physical_of)
+                if not _is_gone(manifest):
+                    budget.set_repo_bytes(base, name, _physical_of(manifest), _physical_of)
+                    return
+            else:
+                with _builds_guard:
+                    _orphans.pop(str(self.dir), None)
+            budget.forget_repo(base, name, _physical_of)
 
 
 JANITOR_CURSOR = ".janitor.json"
