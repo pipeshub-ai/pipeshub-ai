@@ -146,7 +146,7 @@ describe('Logger: per-module service, error fields and log context', () => {
     it('in a serial run the isolation hook puts the level back when the leaking file ends, before the next file', () => {
       const winstonRoot = (Logger.getInstance() as any).logger
       const level = winstonRoot.level
-      const runner = Object.assign(new EventEmitter(), { isParallelMode: () => false }) as any
+      const runner = Object.assign(new EventEmitter(), { isParallelMode: () => false, grepTotal: () => 1 }) as any
       mochaGlobalSetup.call(runner)
       const root = { root: true, suites: [] as any[] }
       const [leakyA, leakyB, next] = ['leaky.test.ts', 'leaky.test.ts', 'next.test.ts'].map((file) => ({ file, parent: root }))
