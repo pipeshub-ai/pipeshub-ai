@@ -2552,6 +2552,30 @@ describe('Application', () => {
             expect(data.get(`${prefix}/a`)).to.equal('1');
           });
 
+          // the mark is gone before the first look: nothing then shows that a part is there, so the text must allow for it
+          it('does not say that Redis is untouched where the mark of the copy was lost', async () => {
+            await partCopy();
+            up = false;
+            sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(false);
+            expect(await start())
+              .to.contain('it was not copied to Redis')
+              .and.contain('may hold a part')
+              .and.not.contain('Redis was not used');
+          });
+
+          // the flag says that a copy ended, not that Redis holds what etcd holds, which this record asks for
+          it('does not start on the flag another start sets after this one saw an unfinished copy', async () => {
+            await partCopy();
+            up = false;
+            const unfinished = sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished');
+            unfinished.onFirstCall().callsFake(async () => {
+              data.set(flag, 'true');
+              return true;
+            });
+            unfinished.resolves(false);
+            expect(await start()).to.contain('was started and not finished');
+          });
+
           // a Redis that failed over may lose the mark and keep a part of the settings
           it('does not start on the part where the mark is gone by the next look', async () => {
             await partCopy();
@@ -2561,9 +2585,9 @@ describe('Application', () => {
             expect(await start()).to.contain('will not start');
           });
 
-          it('still says nothing was used where no part was copied', async () => {
+          it('says that it was not copied where no part was', async () => {
             up = false;
-            expect(await start()).to.contain('Redis was not used');
+            expect(await start()).to.contain('it was not copied to Redis');
           });
         });
 
