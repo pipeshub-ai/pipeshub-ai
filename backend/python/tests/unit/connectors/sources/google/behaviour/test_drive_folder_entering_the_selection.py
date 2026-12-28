@@ -349,6 +349,50 @@ async def test_a_file_whose_sharing_drive_refuses_does_not_leave_every_run_incom
     assert not drive.harness.incomplete and drive.stored("f") == [False]
 
 
+@pytest.mark.parametrize("between", ["nothing", "an outage", "a failed write"])
+@pytest.mark.parametrize("selection", ["personal, shared drive"], indirect=True)
+async def test_only_five_runs_in_a_row_with_the_sharing_refused_end_the_waiting(
+    selection: Callable[..., Selection], between: str,
+) -> None:
+    """The file itself is read by its id each time."""
+    drive = selection("f", "g")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+
+    async def run(*fault: int | str) -> None:
+        drive.http.clear_faults()
+        if fault:
+            drive.http.fail("GET", "/drive/v3/files/f/permissions", *fault)
+        drive.harness.connector = None      # as after a restart: only what was saved counts
+        with contextlib.suppress(Exception):
+            await drive.harness.sync()
+
+    for _ in range(5):      # the first one finds it, the next four are counted
+        await run(403, "someNewReason")
+        assert drive.harness.incomplete, "still waiting"
+    if between == "an outage":
+        await run(503, "backendError")
+    elif between == "a failed write":
+        drive.harness.records.fail_writes_for.add("f")
+        await run()
+        drive.harness.records.fail_writes_for.clear()
+    await run(403, "someNewReason")
+    assert drive.stored("f") == [False]
+    await run()
+    await run()
+    assert drive.stored("f") == [between != "nothing"]
+
+
+@pytest.mark.parametrize("selection", [h for h in HOMES if h.startswith("Workspace")], indirect=True)
+async def test_a_file_whose_sharing_drive_refuses_does_not_wait_in_a_workspace(selection: Callable[..., Selection]) -> None:
+    drive = selection("f", "g")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    drive.http.fail("GET", "/drive/v3/files/f/permissions", 403, "someNewReason")
+    await drive.harness.sync()
+    assert drive.stored("f", "g") == [True, True] and not drive.harness.incomplete
+
+
 @pytest.mark.parametrize("selection", ["Workspace, shared drive"], indirect=True)
 async def test_files_that_only_wait_on_the_queue_are_read_though_nothing_changed(
     selection: Callable[..., Selection],

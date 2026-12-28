@@ -177,7 +177,7 @@ from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     to_stream_error,
 )
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import error_text, log_skipped_part
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
@@ -967,19 +967,31 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 continue
             if item:
                 files.append(item)
-        for entry in waiting[:MAX_CHILDREN_READ_AGAIN]:
-            if entry not in self._refused_children:  # read, or failed otherwise: the refusals are not in a row
-                refused.clear(entry)
-            elif refused.record_failure(entry) >= MAX_UNRECOGNISED_403_RUNS:
-                refused.clear(entry)
-                self._unread_children.discard(entry)
-                self.logger.warning(
-                    f"Drive refused an item {MAX_UNRECOGNISED_403_RUNS} times in a row; given up: its next change or a "
-                    "full sync brings it"
-                )
-        if refused.changed:
-            await self.drive_delta_sync_point.update_sync_point(sync_key, {REFUSED_READS: refused.to_stored()})
-        await self._consume_files(files, user_id, user_email, drive_id)
+
+        async def count_refusals() -> None:
+            for entry in waiting[:MAX_CHILDREN_READ_AGAIN]:
+                if entry not in self._refused_children:  # read, or failed otherwise: the refusals are not in a row
+                    refused.clear(entry)
+                elif refused.record_failure(entry) >= MAX_UNRECOGNISED_403_RUNS:
+                    refused.clear(entry)
+                    self._unread_children.discard(entry)
+                    self.logger.warning(
+                        f"Drive refused an item {MAX_UNRECOGNISED_403_RUNS} times in a row; given up: its next change or a "
+                        "full sync brings it"
+                    )
+            if refused.changed:
+                await self.drive_delta_sync_point.update_sync_point(sync_key, {REFUSED_READS: refused.to_stored()})
+
+        # Counted after the items are stored, which may be refused too (their sharing); also when that stops early.
+        try:
+            await self._consume_files(files, user_id, user_email, drive_id)
+        except Exception:
+            try:
+                await count_refusals()
+            except Exception as e:  # the failure that stopped the writes is the one to report
+                self.logger.warning(f"The count of refused items could not be saved: {error_text(e)}")
+            raise
+        await count_refusals()
         # Those still unread wait behind the ones no run has asked for yet.
         await self._write_unread_children(key, [*waiting[MAX_CHILDREN_READ_AGAIN:], *sorted(self._unread_children)])
 
