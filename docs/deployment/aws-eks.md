@@ -747,7 +747,7 @@ Then check what runs: `kubectl get deployment pipeshub-ai -n "$NAMESPACE" -o jso
 
 The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps every value the release was installed with: the public URL, the ingress hosts, the load balancer's scheme, address ranges, security groups, certificate and TLS policy, the storage classes, node placement, the image repository and the existing Secret. It also takes the new defaults of the chart's `values.yaml`, which plain `--reuse-values` drops.
 
-Do not add `-f values-eks.yaml` to it, here or in any other `helm upgrade` of an installed release. A file given again wins over the stored values, so everything that `values-eks-single-az.yaml`, `PIPESHUB_EXTRA_VALUES` or `install.sh` had changed goes back to the preset, and an internal load balancer becomes internet-facing. The chart refuses that last change unless the upgrade also sets new address ranges or security groups. The check reads the cluster, so it does not run under `helm template` or in most GitOps tools. To take a newer version of the presets themselves, run `deploy.sh` or `install.sh` again with the options and `PIPESHUB_EXTRA_VALUES` of the install. The scripts set only the dashboard host: if you added a connector host by hand, run the command of step 9 again afterwards.
+Do not add `-f values-eks.yaml` to it, here or in any other `helm upgrade` of an installed release. A file given again wins over the stored values, so everything that `values-eks-single-az.yaml`, `PIPESHUB_EXTRA_VALUES` or `install.sh` had changed goes back to the preset, and an internal load balancer becomes internet-facing. The chart refuses that last change unless the upgrade also sets new address ranges or security groups. The check reads the cluster, so it does not run under `helm template` or in most GitOps tools. To take a newer version of the presets themselves, run `deploy.sh` or `install.sh` again with the options and `PIPESHUB_EXTRA_VALUES` of the install. The scripts do not read the stored values, so what you changed by hand since the install, such as a connector host or `replicaCount`, has to be in one of those files, or be set again afterwards.
 
 A release installed with the two [released-image settings](#quick-install-one-command) keeps them through this command. When the new
 image's `ai.pipeshub.capabilities` label lists the capabilities, replace both by adding to the command
@@ -784,7 +784,7 @@ To put it back:
    kubectl annotate ingress -n pipeshub pipeshub-ai --overwrite alb.ingress.kubernetes.io/scheme=internal
    ```
 
-2. Run `deploy.sh` or `install.sh` again with the options and `PIPESHUB_EXTRA_VALUES` of the install. That stores the scheme in the release and restores the other settings the old command reset, such as node placement. If you added a connector host by hand, run the command of step 9 again afterwards.
+2. Run `deploy.sh` or `install.sh` again with the options and `PIPESHUB_EXTRA_VALUES` of the install. That stores the scheme in the release and restores the other settings the old command reset, such as node placement. What you had changed by hand before, such as a connector host (step 9) or `replicaCount`, has to be in one of those files, or be set again afterwards.
 3. Run the check above again, and see that the DNS record points at the new hostname. `deploy.sh` moves the record when it knows that it belonged to this install; otherwise it prints what to change.
 
 ## 12. Troubleshooting
