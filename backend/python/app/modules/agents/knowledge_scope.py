@@ -381,7 +381,8 @@ async def service_account_knowledge(
     read. A failed connector lookup keeps no connector, and a source whose app
     could not be read is kept only if the lookup lists it as a team connector.
     Without a licence key, an unbound agent searches as its creator, so it keeps only the
-    connectors everyone in the org can already see (``permission_sync_gate``).
+    connectors everyone in the org can already see (``permission_sync_gate``). An unbound
+    agent keeps no custom source, licensed or not: who may read there is decided item by item.
     """
     knowledge = [k for k in agent_knowledge or [] if isinstance(k, dict)]
     team: set[str] = set()
@@ -395,6 +396,7 @@ async def service_account_knowledge(
             if isinstance(i, dict) and i.get("scope") == ConnectorScope.TEAM.value and not _is_collection(i)
             and i.get("accessLimit") in (None, AccessLimit.ORG.value)
             and not (open_only and not open_to_everyone(i))
+            and not (not bound and is_custom_source_app(i))
         }
     kept = [
         k for k in knowledge

@@ -137,3 +137,26 @@ async def test_a_connector_limited_to_its_creator_is_not_searched_by_a_service_a
     with patch(f"{__name__}.INSTANCES", instances):
         searched = await _searched(agent_doc(isServiceAccount=True, knowledge=[TEAM, limited, org_wide]))
     assert searched == ["team-c", "org-c"]
+
+
+PUSHED = {"connectorId": "pushed-c", "type": "Custom Source", "name": "CRM"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("knowledge", "searched"),
+                         [([TEAM, PUSHED], ["team-c"]), ([PUSHED], []), ([{**PUSHED, "type": "UNKNOWN"}], [])],
+                         ids=["beside-another", "alone", "alone-typed-unknown"])
+async def test_an_unbound_agent_loses_a_custom_source_and_the_scope_turns_strict(knowledge, searched) -> None:
+    """Licensed or not: with the source gone, an empty scope must not mean everything the identity reads."""
+    instances = [*INSTANCES, {"_key": "pushed-c", "scope": "team", "type": "Custom Source"}]
+    with patch(f"{__name__}.INSTANCES", instances):
+        found, filters = await _turn(agent_doc(isServiceAccount=True, knowledge=knowledge), strict=False)
+    assert found == searched
+    assert filters["strictScope"] is True
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_has_nothing_to_do_with_custom_sources_keeps_its_scope_as_it_was() -> None:
+    for knowledge in ([TEAM, PERSONAL], []):
+        _, filters = await _turn(agent_doc(isServiceAccount=True, knowledge=knowledge), strict=False)
+        assert "strictScope" not in filters

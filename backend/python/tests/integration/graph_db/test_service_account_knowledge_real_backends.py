@@ -13,16 +13,27 @@ from __future__ import annotations
 import contextlib
 import logging
 import uuid
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
-from app.api.routes.agent import InvalidRequestError, _assert_service_account_knowledge
+from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+from app.api.routes.agent import (
+    InvalidRequestError,
+    _assert_service_account_knowledge,
+    _resolve_turn_filters,
+)
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.sources.custom_source import graph_writes as gw
+from app.connectors.sources.custom_source.model import AccessWrite
 from app.core.org_context import for_org
 from app.modules.agents.knowledge_scope import service_account_knowledge
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.connector_instances import fetch_user_connector_instances
+from tests.integration.graph_db.test_custom_source_doors import Doored
+from tests.integration.graph_db.test_custom_source_graph_writes import World
+from tests.integration.graph_db.test_custom_source_writer import STORED, box, doc
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -173,6 +184,86 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
                 await graph.delete_nodes([o], ORGS)
 
 
+@contextlib.asynccontextmanager
+async def _custom_source_world(graph: IGraphDBProvider) -> AsyncIterator[SimpleNamespace]:
+    """A real custom source with an item only ann (an agent's creator) reads and one only bob (its bound account)
+    reads, beside a built-in source with a record both read. cat, an administrator, reads none of them."""
+    await graph.ensure_schema()
+    if type(graph).__name__.startswith("Arango"):
+        from app.services.graph_db.arango.ingest_rows import ArangoIngestRows
+
+        await ArangoIngestRows(graph).ensure_schema()
+    s = Doored(graph)
+    with for_org(s.org, job="test"):
+        await s.seed()
+        try:
+            built_in = s.other_conn
+            await s.settle()
+            assert await s.push(box("box"), doc("mine", "ann"), doc("shared", "bob")) == [STORED] * 3
+            for key, _ in (s.people["ann"], s.people["bob"]):
+                await graph.batch_create_edges([{
+                    "from_id": key, "from_collection": USERS, "to_id": built_in, "to_collection": APPS,
+                    "syncState": "COMPLETED", "lastSyncUpdate": 1, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+                }], CollectionNames.USER_APP_RELATION.value)
+            plain = f"plain-{built_in}"
+
+            async def work(tx: object) -> None:
+                await gw.put_item(tx, World.record(s, plain, conn=built_in), container_id=None, parent_id=None)
+                await gw.replace_access(
+                    tx, gw.Node(s.org, built_in, "item", plain), AccessWrite("none", "any"),
+                    holders=[s.user("ann"), s.user("bob")], above_id=None)
+
+            await s.write(work)
+            names = {s.id("item", "mine"): "mine", s.id("item", "shared"): "shared", plain: "plain"}
+            for node, name in names.items():
+                await graph.batch_update_nodes([{
+                    "_key": node, "id": node, "virtualRecordId": f"v-{name}-{s.conn}", "indexingStatus": "COMPLETED",
+                }], CollectionNames.RECORDS.value)
+
+            async def turn(reader: str, sources: list[str], *, bound: bool) -> dict:
+                """The filters of cat's turn with an agent that has ``sources`` and reads as ``reader``."""
+                knowledge = [{"connectorId": c, "type": Connectors.CUSTOM_SOURCE.value if c == s.conn else "WEB"}
+                             for c in sources]
+                kept = await service_account_knowledge(
+                    graph, knowledge, s.people[reader][1], s.org, logger, bound=bound, licensed=True,
+                )
+                filters = await _resolve_turn_filters(
+                    agent_id="agent", agent_knowledge=kept, requested_filters=None, graph_provider=graph,
+                    caller_user_id=s.people["cat"][1], org_id=s.org, logger=logger,
+                    retrieval_user_id=s.people[reader][1], admit_project_collections=False,
+                )
+                # As the agent route, for every service agent.
+                return filters | {"kb": filters.get("kb") or ["NO_KB_SELECTED"], "strictScope": True}
+
+            yield SimpleNamespace(source=s, built_in=built_in, names=names, turn=turn)
+        finally:
+            await s.clean()
+
+
+async def check_an_unbound_agent_searches_no_custom_source(graph: IGraphDBProvider) -> None:
+    """What a turn reaches, read back by id and by search under the filters it is given."""
+    async with _custom_source_world(graph) as w:
+        s = w.source
+        src, built_in, ids = s.conn, w.built_in, list(w.names)
+        mine = s.id("item", "mine")
+
+        async def reached(reader: str, sources: list[str], *, bound: bool) -> tuple[set, set]:
+            filters = await w.turn(reader, sources, bound=bound)
+            key, user_id = s.people[reader]
+            state = {"filters": filters, "user_id": s.people["cat"][1], "knowledge_user_id": user_id}
+            by_id = await ids_within_scope(state, graph, key, s.org, ids)
+            by_id &= set((await graph.check_access(key, s.org, node_ids=ids)).node_ids)
+            searched = await graph.get_accessible_virtual_record_ids(user_id, s.org, filters=filters)
+            return {w.names[i] for i in by_id}, {v.split("-")[1] for v in searched}
+
+        # The creator does read their item: only the agent must not.
+        assert mine in (await graph.check_access(s.people["ann"][0], s.org, node_ids=[mine])).node_ids
+        assert await reached("ann", [src], bound=False) == (set(), set())
+        assert await reached("ann", [], bound=False) == (set(), set())
+        assert await reached("ann", [src, built_in], bound=False) == ({"plain"}, {"plain"})
+        assert await reached("bob", [src, built_in], bound=True) == ({"shared", "plain"}, {"shared", "plain"})
+
+
 @pytest.fixture(params=["neo4j", "arango"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[IGraphDBProvider]:
     try:
@@ -186,3 +277,7 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
 async def test_a_service_account_agent_keeps_only_what_is_shared_with_the_org(graph: IGraphDBProvider) -> None:
     await check_service_account_knowledge(graph)
+
+
+async def test_an_unbound_agent_searches_no_custom_source(graph: IGraphDBProvider) -> None:
+    await check_an_unbound_agent_searches_no_custom_source(graph)

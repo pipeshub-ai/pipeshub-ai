@@ -744,10 +744,10 @@ APPS_OF_ORG = [
 
 @pytest.mark.parametrize(
     ("bound", "licensed", "kept"),
-    [(False, False, ["s3"]), (True, False, ["src", "s3"]), (False, True, ["src", "s3"])],
+    [(False, False, ["s3"]), (True, False, ["src", "s3"]), (False, True, ["s3"])],
     ids=["unbound-unlicensed", "bound", "licensed"],
 )
-async def test_an_unbound_unlicensed_agent_does_not_search_it_as_its_creator(bound, licensed, kept) -> None:
+async def test_an_unbound_agent_does_not_search_it_as_its_creator(bound, licensed, kept) -> None:
     with patch.object(knowledge_scope, "fetch_user_connector_instances", AsyncMock(return_value=APPS_OF_ORG)):
         found = await knowledge_scope.service_account_knowledge(
             AsyncMock(), [{"connectorId": a["_key"], "type": a["type"]} for a in APPS_OF_ORG], "admin", "org-1",
@@ -757,18 +757,22 @@ async def test_an_unbound_unlicensed_agent_does_not_search_it_as_its_creator(bou
     assert [k["connectorId"] for k in found] == kept
 
 
-async def test_it_cannot_be_given_to_such_an_agent() -> None:
+@pytest.mark.parametrize("licensed", [False, True], ids=["unlicensed", "licensed"])
+async def test_it_cannot_be_given_to_such_an_agent(licensed: bool) -> None:
     from app.api.routes.agent import (
         InvalidRequestError,
         _assert_service_account_knowledge,
     )
 
-    graph = SimpleNamespace(get_org_apps=AsyncMock(return_value=APPS_OF_ORG[:1]))
+    graph = SimpleNamespace(get_org_apps=AsyncMock(return_value=APPS_OF_ORG))
+    asked = AsyncMock(return_value=licensed)
 
-    with pytest.raises(InvalidRequestError, match="CRM"):
-        await _assert_service_account_knowledge(
-            ["src"], graph, "org-1", "admin", bound=False, licensed=AsyncMock(return_value=False),
-        )
+    with pytest.raises(InvalidRequestError, match="decided item by item") as refused:
+        await _assert_service_account_knowledge(["src", "s3"], graph, "org-1", "admin", bound=False, licensed=asked)
+
+    assert "CRM" in str(refused.value) and "Bucket" not in str(refused.value)
+    asked.assert_not_awaited()
+    await _assert_service_account_knowledge(["src", "s3"], graph, "org-1", "admin", bound=True, licensed=asked)
 
 
 @pytest.mark.parametrize(
