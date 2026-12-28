@@ -33,6 +33,7 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from harness_core.deadline import call_deadline
 from tests.support.cursor_config import cursor_config, printed_cursor
+from tests.support.hit_choice import choosing
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 CONTEXT = EntityAccessContext(
@@ -666,6 +667,15 @@ class TestAnAliasInTheAnswersList:
         text, read = await self._ask(patched, monkeypatch, [self.ALIAS], **call)
         assert "Pinecrest (organization)" in text and "record_id=y0" not in text
         assert read == {"recordIds": ["x0", "y0"], "complete": True}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("records", [None, []], ids=["a page", "no records"])
+    async def test_it_lists_them_where_the_reply_gives_no_numbers(self, patched, monkeypatch, records) -> None:
+        choosing(monkeypatch)()
+        text, read = await self._ask(patched, monkeypatch, [self.ALIAS, {**self.ALIAS, "id": "short-2", "recordIds": []}], records=records)
+        assert "Pinecrest (organization)" in text and "readable record(s)" not in text
+        assert read == {"recordIds": ["y0"] if records == [] else ["x0", "y0"], "complete": False}
+        patched[2].assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_an_alias_without_its_records_leaves_the_list_incomplete(self, patched, monkeypatch) -> None:

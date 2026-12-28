@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { advanceFenceState, createFenceState } from '../../utils/repair-streaming-markdown';
+import { advanceFenceState, createFenceState, wholeRowLength } from '../../utils/repair-streaming-markdown';
 
 /**
  * The longest the reveal holds text that has arrived. Drawing it takes a frame more, so what the reader sees trails the
@@ -140,6 +140,8 @@ interface Formula {
  * closes, its LaTeX would draw as text. One not closed in its paragraph never was a formula. Code is skipped.
  */
 function openFormula(text: string, end: number): Formula | null {
+  // Most answers have none, and this runs in every frame: the lines are gone through only when there may be one.
+  if (!/\$\$|\\[([]/.test(text)) return null;
   let open: Formula | null = null;
   let fence = createFenceState();
   for (let lineStart = 0; lineStart <= end; ) {
@@ -292,7 +294,6 @@ export function revealEnd(text: string, want: number, floor: number): number {
     }
     const newline = text.indexOf('\n', end);
     const lineEnd = newline === -1 ? text.length : newline;
-    const lineDone = newline !== -1 || text.trimEnd().endsWith('|');
     if (text.slice(lineStart, end).trimStart().startsWith('|')) {
       const head = tableHead(text, lineStart);
       if (head !== null) {
@@ -310,7 +311,7 @@ export function revealEnd(text: string, want: number, floor: number): number {
         }
       }
       // A table row draws only whole.
-      return lineDone ? lineEnd : Math.max(floor, lineStart);
+      return newline !== -1 ? lineEnd : Math.max(floor, lineStart + wholeRowLength(text.split('\n')));
     }
     // A marker alone shows with its first word.
     if (LONE_MARKER.test(text.slice(lineStart, end))) {

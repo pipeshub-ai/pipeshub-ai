@@ -28,6 +28,7 @@ vi.mock('@/config', async (importOriginal) => {
 const { useAuthStore } = await import('@/config');
 const { useChatStore } = await import('../store');
 const { streamMessageForSlot, streamRegenerateForSlot, loadOlderMessagesForSlot, cancelStreamForSlot } = await import('../streaming');
+const { drawnRows } = await import('../utils/older-rows');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { CHAT_STREAM_ERROR_MESSAGES } = await import('@/lib/api/stream-errors');
 const { getThreadMessagePlainText, loadHistoricalMessages } = await import('../runtime');
@@ -1908,6 +1909,159 @@ describe('loading older messages', () => {
     expect(get.mock.calls[0][1]).toMatchObject({ params: { page: 2 } });
     expect(slot(slotId).messages.map((m) => m.id)).toEqual(['q1', 'q2']);
     expect(slot(slotId).messagePagination).toEqual({ currentPage: 2, hasOlderMessages: false, isLoadingOlder: false });
+  });
+
+  describe('from a chat of 250 messages on the server', () => {
+    /** The server: pages counted from the newest message, however many there are by now. */
+    function serve(count: () => number) {
+      return vi.spyOn(apiClient, 'get').mockImplementation(async (_url, config) => {
+        const { page, limit = 20 } = config!.params as { page: number; limit?: number };
+        const end = Math.max(0, count() - (page - 1) * limit);
+        const messages = Array.from({ length: end }, (_, i) => storedMessage({ _id: `m${i + 1}`, content: `row ${i + 1}` })).slice(Math.max(0, end - limit));
+        return { data: { conversation: { messages, pagination: { page, limit, totalCount: count(), totalPages: 0, hasNextPage: end > limit, hasPrevPage: page > 1 } } } } as never;
+      });
+    }
+    /** The messages from `from` to `to` are loaded, `pages` pages of 20 so far. */
+    function openWith(from: number, to: number, pages: number): string {
+      const slotId = newSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, {
+        messages: Array.from({ length: to - from + 1 }, (_, i) => ({ id: `m${from + i}`, role: 'user' as const, content: [{ type: 'text' as const, text: `row ${from + i}` }] })),
+        messagePagination: { currentPage: pages, hasOlderMessages: true, isLoadingOlder: false },
+      });
+      return slotId;
+    }
+    const oldest = (id: string) => slot(id).messages[0].id;
+    const whole = (id: string, from: number) => expect(slot(id).messages.map((m) => m.id)).toEqual(Array.from({ length: slot(id).messages.length }, (_, i) => `m${from + i}`));
+
+    it.each([
+      [1, 231, 151, 5],
+      [7, 111, 51, 10],
+    ])('a jump asks for a hundred at a time (%i pages loaded), and scrolling goes on from there', async (pages, from, reached, pagesThen) => {
+      const get = serve(() => 250);
+      const slotId = openWith(from, 250, pages);
+
+      await loadOlderMessagesForSlot(slotId, { atOnce: true, size: 100 });
+
+      expect(get.mock.calls[0][1]).toMatchObject({ params: { limit: 100 } });
+      expect(oldest(slotId)).toBe(`m${reached}`);
+      expect(slot(slotId).messagePagination).toEqual({ currentPage: pagesThen, hasOlderMessages: true, isLoadingOlder: false });
+
+      await loadOlderMessagesForSlot(slotId);
+
+      expect(oldest(slotId)).toBe(`m${reached - 20}`);
+      whole(slotId, reached - 20);
+    });
+
+    it('older messages can still be reached after more than a page of new ones came live', async () => {
+      serve(() => 295);
+      const slotId = openWith(231, 295, 1);
+
+      for (let i = 0; i < 4; i += 1) await loadOlderMessagesForSlot(slotId);
+
+      expect(oldest(slotId)).toBe('m196');
+      whole(slotId, 196);
+    });
+  });
+
+  /** A chat with its newest question, and the page of 20 before it on the server. */
+  function openWithPage(letters = 0, kinds: ConversationMessage['messageType'][] = ['user_query']): string {
+    const slotId = newSlot('conv-1');
+    useChatStore.getState().updateSlot(slotId, {
+      messages: [{ id: 'm21', role: 'user', content: [{ type: 'text', text: 'newest' }] }],
+      messagePagination: { currentPage: 1, hasOlderMessages: true, isLoadingOlder: false },
+    });
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
+      data: {
+        conversation: {
+          messages: Array.from({ length: 20 }, (_, i) => storedMessage({ _id: `m${i + 1}`, messageType: kinds[i % kinds.length], content: `row ${i + 1}`.padEnd(letters, '.') })),
+          pagination: { page: 2, limit: 20, totalCount: 21, totalPages: 2, hasNextPage: false, hasPrevPage: true },
+        },
+      },
+    });
+    return slotId;
+  }
+  const page = Array.from({ length: 21 }, (_, i) => `m${i + 1}`);
+
+  /** What is on the page of the chat, as each change of the store leaves it, while `run` goes on. */
+  async function drawnDuring(slotId: string, run: () => Promise<void>) {
+    const seen: { ids: string[]; top: string; loading?: boolean; page?: number }[] = [];
+    const stop = useChatStore.subscribe((s) => {
+      const { messages, drawnFrom, messagePagination: p } = s.slots[slotId];
+      const rows = drawnRows(messages, drawnFrom);
+      if (rows.length !== (seen.at(-1)?.ids.length ?? 1)) seen.push({ ids: rows.map((m) => m.id!), top: rows[0].role, loading: p?.isLoadingOlder, page: p?.currentPage });
+    });
+    await run();
+    stop();
+    return seen;
+  }
+
+  it('draws a page over a few frames, the nearest rows first, and is loading until the last', async () => {
+    const slotId = openWithPage();
+    const seen = await drawnDuring(slotId, () => loadOlderMessagesForSlot(slotId));
+    expect(seen.map(({ ids, loading, page: at }) => ({ from: ids[0], rows: ids.length, loading, page: at }))).toEqual([
+      { from: 'm13', rows: 9, loading: true, page: 1 },
+      { from: 'm5', rows: 17, loading: true, page: 1 },
+      { from: 'm1', rows: 21, loading: false, page: 2 },
+    ]);
+    expect(slot(slotId).messages.map((m) => m.id)).toEqual(page);
+  });
+
+  it.each([
+    { letters: 3_000, perFrame: 3 },
+    { letters: 40_000, perFrame: 1 },
+  ])('draws fewer long rows at a time: $perFrame of $letters letters', async ({ letters, perFrame }) => {
+    const slotId = openWithPage(letters);
+    const rows = [1, ...(await drawnDuring(slotId, () => loadOlderMessagesForSlot(slotId))).map(({ ids }) => ids.length)];
+    expect(rows.slice(1).map((n, i) => n - rows[i])).toEqual(Array.from({ length: Math.ceil(20 / perFrame) }, (_, i) => Math.min(perFrame, 20 - i * perFrame)));
+  });
+
+  it('draws two answers at a time, each with its question', async () => {
+    const slotId = openWithPage(0, ['user_query', 'bot_response']);
+    const seen = await drawnDuring(slotId, () => loadOlderMessagesForSlot(slotId));
+    expect(seen.map(({ ids }) => ids.length)).toEqual([5, 9, 13, 17, 21]);
+  });
+
+  it('never draws an answer without its question', async () => {
+    const slotId = openWithPage(20_000, ['user_query', 'bot_response']);
+    const seen = await drawnDuring(slotId, () => loadOlderMessagesForSlot(slotId));
+    expect(seen).toHaveLength(10);
+    expect(new Set(seen.map(({ top }) => top))).toEqual(new Set(['user']));
+  });
+
+  it('draws it in one go for a jump', async () => {
+    const slotId = openWithPage();
+    const seen = await drawnDuring(slotId, () => loadOlderMessagesForSlot(slotId, { atOnce: true }));
+    expect(seen.map(({ ids }) => ids.length)).toEqual([21]);
+  });
+
+  /** Runs `then` once the first rows of the page are drawn. */
+  const onFirstStep = (slotId: string, then: () => void) => {
+    const stop = useChatStore.subscribe((s) => {
+      if (drawnRows(s.slots[slotId].messages, s.slots[slotId].drawnFrom).length !== 9) return;
+      stop();
+      then();
+    });
+  };
+  const said = (id: string, text: string) => ({ id, role: 'user' as const, content: [{ type: 'text' as const, text }] });
+
+  it('keeps what comes in meanwhile, and what is taken away stays away, drawn already or not', async () => {
+    const slotId = openWithPage();
+    onFirstStep(slotId, () => {
+      const messages = slot(slotId).messages.filter((m) => m.id !== 'm2' && m.id !== 'm13');
+      useChatStore.getState().updateSlot(slotId, { messages: [...messages, said('m22', 'just now')] });
+    });
+    await loadOlderMessagesForSlot(slotId);
+    expect(slot(slotId).messages.map((m) => m.id)).toEqual([...page.filter((id) => id !== 'm2' && id !== 'm13'), 'm22']);
+    expect(slot(slotId)).toMatchObject({ drawnFrom: undefined, messagePagination: { currentPage: 2, isLoadingOlder: false } });
+  });
+
+  it('leaves a chat that was read again meanwhile as that read made it', async () => {
+    const slotId = openWithPage();
+    const anew = { messages: [said('m21', 'newest')], messagePagination: { currentPage: 1, hasOlderMessages: true, isLoadingOlder: false } };
+    onFirstStep(slotId, () => useChatStore.getState().updateSlot(slotId, anew));
+    await loadOlderMessagesForSlot(slotId);
+    expect(slot(slotId).messages.map((m) => m.id)).toEqual(['m21']);
+    expect(slot(slotId)).toMatchObject({ drawnFrom: undefined, messagePagination: anew.messagePagination });
   });
 
   it('lets the next scroll try again after a failed load', async () => {
