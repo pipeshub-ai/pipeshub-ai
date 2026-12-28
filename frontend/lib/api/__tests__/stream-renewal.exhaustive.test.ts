@@ -144,6 +144,22 @@ describe.each(Object.keys(KINDS))('%s streams', (kind) => {
     }
   });
 
+  it('a stream that starts while the session is being renewed is sent with the new token and ends as usual', async () => {
+    signIn();
+    const sent: string[] = [];
+    const refreshes = serve(['refused', 'ok'], 'renews', sent);
+    const before = store().accessToken;
+    const first = KINDS[kind](vi.fn());
+    while (!isRefreshInProgress()) await Promise.resolve();
+    const onError = vi.fn();
+    await KINDS[kind](onError);
+    await first;
+    expect(refreshes()).toBe(1);
+    expect(store().accessToken).not.toBe(before);
+    expect(sent).toEqual([`Bearer ${before}`, `Bearer ${store().accessToken}`]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('a body that is still arriving when the person signs out: no refresh, nothing said', async () => {
     signIn();
     const calls: string[] = [];
