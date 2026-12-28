@@ -307,17 +307,25 @@ async def test_two_processes_that_change_the_owed_checks_lose_neither(
         await connector._park_holder_recheck("g", None, changed_drive=True)
 
     start, between = (by_reindex, by_sync) if first == "the re-index" else (by_sync, by_reindex)
-    read, outside, second = sim.provider.get_sync_point, contextvars.copy_context(), []
+    read, write = sim.provider.get_sync_point, sim.provider.upsert_sync_point
+    outside, second, writes = contextvars.copy_context(), [], asyncio.Event()
+
+    async def writing(key: str, *args: object, **kwargs: object) -> bool:
+        if second and asyncio.current_task() is second[0]:
+            writes.set()
+        return await write(key, *args, **kwargs)
 
     async def overtaken(key: str, *args: object, **kwargs: object) -> dict | None:
         found = await read(key, *args, **kwargs)
         if not second and key.endswith(HOLDER_RECHECK_SYNC_POINT_KEY):
             second.append(asyncio.create_task(between(other), context=outside))
+            await asyncio.wait_for(writes.wait(), 30)
             await asyncio.wait(second, timeout=2)  # done, or waiting for the first one's transaction
         return found
 
     with monkeypatch.context() as patched:
         patched.setattr(sim.provider, "get_sync_point", overtaken)
+        patched.setattr(sim.provider, "upsert_sync_point", writing)
         await asyncio.wait_for(start(mine), 60)
         await asyncio.wait_for(second[0], 60)
     assert await _owed(sim) == [*(["before:"] if stored == "a list" else []), "f:", "g::moved"]
