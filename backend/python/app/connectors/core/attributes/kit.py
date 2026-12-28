@@ -104,7 +104,8 @@ class DefinitionsPass:
     cannot hold, or with no kind in a source whose ids repeat across kinds. ``fetched``: the fields the list call asks
     for, by ``source_field_ref``, in the source's order. ``carried``: the keys whose chunk the stored scope gave them,
     as opposed to one placed by this pass. ``cut``: fetched fields the caller's list call could not carry
-    (``register``'s ``fetch_within``)."""
+    (``register``'s ``fetch_within``). ``values_deferred``: the demotion of a cut field failed, so ``fetched`` is
+    empty on purpose and this pass reads no values; an empty ``fetched`` alone can also mean the source has no field."""
 
     definitions: tuple[AttributeDefinition, ...]
     left_out: int = 0
@@ -112,6 +113,7 @@ class DefinitionsPass:
     fetched: Mapping[str, AttributeDefinition] = field(default_factory=dict)
     carried: frozenset[str] = frozenset()
     cut: int = 0
+    values_deferred: bool = False
 
     @property
     def restricted(self) -> int:
@@ -242,8 +244,8 @@ class AttributeKit:
         longer lists loses ``indexed`` in the same write, and so does a removed key that returns, in any chunk: the
         records read while it was gone hold no value for it. ``fetch_within``: the fetched fields the caller's list
         call can carry; one it leaves out loses ``indexed`` in the same write, since the record writes that follow
-        replace each map without it. When that write fails nothing is fetched, so those writes keep every stored value.
-        A catalog read or save that fails raises: read as empty, the scope would place every key again."""
+        replace each map without it. When that write fails nothing is fetched (``values_deferred``), so those writes keep
+        every stored value and the caller must treat the values as unread. A catalog read or save that fails raises: read as empty, the scope would place every key again."""
         store = GenerationalCatalogStore(config)
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
@@ -290,7 +292,8 @@ class AttributeKit:
                                         removed=len(removed_keys), cut=len(cut))
                 found = replace(found, definitions=tuple(
                     self._deferred(d, held.get(d.key, 0)) if d.key in placed else d for d in found.definitions),
-                    fetched={} if cut else {fid: d for fid, d in found.fetched.items() if d.key not in placed})
+                    fetched={} if cut else {fid: d for fid, d in found.fetched.items() if d.key not in placed},
+                    values_deferred=bool(cut))
         removed = 0
         if self.source.deprecates_removed:
             found, removed = self._keep_removed(

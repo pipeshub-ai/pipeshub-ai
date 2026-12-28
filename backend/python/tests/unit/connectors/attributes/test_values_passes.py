@@ -546,7 +546,7 @@ async def test_a_key_the_caller_cannot_select_loses_indexed_before_the_scope_is_
     await _indexed_scope(config, kit, fields)
     cut = f"{CONNECTOR}/1002"
     found = await kit.register(config, ORG, fields, fetch_within=_without("1002"))  # type: ignore[arg-type]
-    assert "1002" not in found.fetched and found.cut == 1
+    assert "1002" not in found.fetched and found.cut == 1 and not found.values_deferred
     assert await _state(config, cut) == cov.BUILDING
     assert await _state(config, f"{CONNECTOR}/1001") == cov.INDEXED, "only the key left out is demoted"
 
@@ -566,7 +566,7 @@ async def test_a_failed_demotion_of_a_key_the_caller_cannot_select_fetches_nothi
         found = await kit.register(config, ORG, fields, fetch_within=_without("1002"))  # type: ignore[arg-type]
     deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
     assert deferred["cut"] == 1
-    assert found.fetched == {}
+    assert found.fetched == {} and found.values_deferred, "an empty map alone would read as a source with no field"
     assert await _state(config, f"{CONNECTOR}/1002") == cov.INDEXED
     assert {d.values_chunk for d in found.definitions} == {1}, "the placement is still saved"
 
@@ -584,9 +584,10 @@ async def test_a_removed_key_that_returns_to_chunk_one_is_building_until_a_full_
         raise ConnectionError("coverage store down")
 
     with patch.object(cov.CoverageStore, "update", down), caplog.at_level(logging.WARNING):
-        await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+        found = await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
     deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
     assert (deferred["keys"], deferred["removed"]) == (0, 1)
+    assert found.fetched and not found.values_deferred, "with no key cut, the keys still fetched are read"
     assert await _state(config, back) == cov.INDEXED
     with patch.object(cov.CoverageStore, "update", down):
         unplaced = await kit.register(config, ORG, fields)  # type: ignore[arg-type]

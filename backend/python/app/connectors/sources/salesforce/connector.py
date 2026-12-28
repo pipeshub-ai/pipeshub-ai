@@ -2781,7 +2781,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._attribute_fields_read = False
         self._attribute_bare = frozenset()
         items: list[Any] = []
-        bare: set[str] = set()
         for sobject in salesforce_attributes.SOBJECTS:
             described = await self._describe(api_version, sobject, fresh_only=True)
             if described is None:
@@ -2795,9 +2794,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                           connector_id=self.connector_id, sobject=sobject, reason="describe_malformed")
                 return
             items.extend(described_items)
-            if not any(isinstance(f, dict) and salesforce_attributes.SOURCE.field_spec(f) for f in described_items):
-                bare.add(sobject)
         try:
+            # Inside the guard: a describe the map cannot read fails registration, never the sync, and never counts
+            # its object as bare, which would clear the values its records hold.
+            bare = {sobject for sobject in salesforce_attributes.SOBJECTS if not any(
+                isinstance(f, dict) and f.get(salesforce_attributes.SOBJECT_KEY) == sobject
+                and salesforce_attributes.SOURCE.field_spec(f) for f in items)}
             # Only once records store values: a key the query budget leaves out loses ``indexed`` before the first
             # record write replaces each map without it.
             found = await self._attribute_kit().register(
@@ -2818,6 +2820,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                   fetched=len(fetched) if entities.SOURCE_ATTRIBUTES_WRITE else 0,
                   fetched_cut=found.cut)
         if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return
+        if found.values_deferred:
+            # A key the query budget dropped still reads indexed: this run reads no values, so the record steps keep
+            # their cursors and owed parents, and coverage demotes every stored key.
+            log_event(self.logger, "salesforce.attributes.values_deferred", level=logging.WARNING,
+                      connector_id=self.connector_id, fetched_cut=found.cut)
             return
         self._attribute_fields = fetched
         self._attribute_bare = frozenset(bare)
@@ -2861,7 +2869,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         """The fetched keys are indexed once a full run read every deal, case and task with them; until then, and
         for every key past the fetched ones, they are building. Only the keys of an object whose step ran to the end
         count as read, so a failed step never keeps an earlier ``indexed`` for its keys. A run that read no values
-        while records store them (describe or registration failed) demotes every stored key."""
+        while records store them (describe, registration or a key's demotion failed) demotes every stored key."""
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             return
         kit = self._attribute_kit()
@@ -3034,7 +3042,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 # full sync, which clears them) reads every record with its custom fields.
                 cases_point = await self.records_sync_point.read_sync_point(CASES_SYNC_POINT_KEY) or {}
                 tasks_point = await self.records_sync_point.read_sync_point(TASKS_SYNC_POINT_KEY) or {}
-                reads_every_record = self.data_entities_processor.full_sync_running(self.connector_id) or not any(
+                # From the checkpoints alone: a full sync whose checkpoint reset failed still pages from them.
+                reads_every_record = not any(
                     point.get("lastSyncTimestamp") for point in (deals_point, cases_point, tasks_point)
                 )
                 await self._load_attribute_fields(api_version)

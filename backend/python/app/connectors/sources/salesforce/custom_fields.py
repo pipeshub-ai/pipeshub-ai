@@ -107,8 +107,10 @@ def describe_items(sobject: str, describe: Mapping[str, Any]) -> list[dict[str, 
 
 def _options(raw: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     # Inactive values stay: a record keeps a value after it is deactivated.
+    # A malformed list reads as no options, never fails the definitions pass: the options only label values.
+    options = raw.get("picklistValues")
     out: dict[str, str] = {}
-    for option in raw.get("picklistValues") or ():
+    for option in options if isinstance(options, list) else ():
         if not isinstance(option, dict):
             continue
         value = str(option.get("value") or "").strip()

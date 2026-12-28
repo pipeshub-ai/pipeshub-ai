@@ -130,6 +130,14 @@ def test_every_custom_field_is_restricted_until_field_grants_exist() -> None:
     assert found.restricted == len(found.definitions)
 
 
+@pytest.mark.parametrize("options", [7, "EMEA", {"value": "EMEA"}], ids=["number", "string", "object"])
+def test_a_malformed_picklist_value_list_reads_as_no_options(options: Any) -> None:  # noqa: ANN401
+    raw = {SOBJECT_KEY: "Case", "name": "Tier__c", "label": "Tier", "type": "picklist", "custom": True,
+           "picklistValues": options}
+    spec = SOURCE.field_spec(raw)
+    assert spec is not None and spec.enum_values == ()
+
+
 def test_a_field_of_an_object_whose_records_are_not_stored_is_not_an_attribute() -> None:
     account = {SOBJECT_KEY: "Account", "name": "Tier__c", "label": "Tier", "type": "string", "custom": True}
     assert SOURCE.field_spec(account) is None
@@ -253,6 +261,40 @@ class TestDefinitionsPass:
         assert len(await GenerationalCatalogStore(connector.config_service).load(ORG)) == len(
             salesforce_world.ATTRIBUTE_IDS)
         assert connector._with_attribute_fields("Opportunity", OPPORTUNITY_SOQL) == OPPORTUNITY_SOQL
+
+    @staticmethod
+    def _unmappable(monkeypatch: pytest.MonkeyPatch) -> None:
+        """The map raises on a Task field: a describe whose optional metadata it cannot read."""
+        spec = custom_fields.SalesforceAttributeSource.field_spec
+
+        def field_spec(self: Any, raw: Any) -> Any:  # noqa: ANN401
+            if raw.get(SOBJECT_KEY) == "Task":
+                raise TypeError("unreadable field metadata")
+            return spec(self, raw)
+
+        monkeypatch.setattr(custom_fields.SalesforceAttributeSource, "field_spec", field_spec)
+
+    async def test_a_describe_the_map_cannot_read_never_fails_the_sync(self, monkeypatch) -> None:
+        self._unmappable(monkeypatch)
+        connector = _connector(_Describes())
+        await connector._load_attribute_fields("59.0")
+        assert await GenerationalCatalogStore(connector.config_service).load(ORG) == []
+
+    async def test_an_object_whose_describe_the_map_cannot_read_is_never_bare(self, values_on, monkeypatch) -> None:
+        # Read as bare, its records' values would be cleared although its fields may all still exist.
+        self._unmappable(monkeypatch)
+        connector = _connector(_Describes())
+        await connector._load_attribute_fields("59.0")
+        assert not connector._attribute_fields_read and connector._attribute_bare == frozenset()
+        task = connector._build_task_record(SalesforceTask.model_validate({"Id": "00TA", "Subject": "Call"}))
+        assert task.source_attributes is None
+
+    async def test_a_malformed_picklist_value_list_keeps_the_field(self, values_on) -> None:
+        bad = {"name": "Tier__c", "label": "Tier", "type": "picklist", "custom": True, "picklistValues": 7}
+        connector = _connector(_Describes(extra={"Task": [bad]}))
+        await connector._load_attribute_fields("59.0")
+        assert connector._attribute_fields_read
+        assert "Task.Tier__c" in connector._attribute_fields
 
     async def test_the_record_queries_select_their_object_s_fetched_fields(self, values_on) -> None:
         connector = _connector(_Describes())
@@ -428,6 +470,8 @@ class TestQueryLength:
 
     async def test_a_failed_demotion_writes_no_values_so_nothing_is_dropped(self, values_on) -> None:
         connector = await self._pushed_out(coverage_down=True)
+        assert not connector._attribute_fields_read, "no value was read, so no step may advance as if it were"
+        assert all(connector._values_owed(sobject) for sobject in custom_fields.SOBJECTS)
         states = await CoverageStore(connector.config_service).load(ORG, CONN)
         assert states[_key("Opportunity.Region__c")] == INDEXED
         opp = connector._with_attribute_fields(
@@ -668,6 +712,25 @@ async def test_a_run_whose_cases_and_tasks_read_from_their_checkpoints_leaves_ev
     connector = await _full_sync(_Org.make(), checkpoints=frozenset({"cases", "tasks"}))
     states = await CoverageStore(connector.config_service).load(ORG, CONN)
     assert states and set(states.values()) == {BUILDING}
+
+
+def _full_sync_running(connector: Any) -> None:  # noqa: ANN401
+    from unittest.mock import MagicMock
+
+    connector.data_entities_processor.full_sync_running = MagicMock(return_value=True)
+
+
+async def test_a_full_sync_whose_checkpoint_reset_failed_leaves_every_key_building(values_on) -> None:
+    # The steps page from the checkpoints the reset left behind, so older cases and tasks are not read again.
+    connector = await _full_sync(_Org.make(), checkpoints=frozenset({"cases", "tasks"}), prepare=_full_sync_running)
+    states = await CoverageStore(connector.config_service).load(ORG, CONN)
+    assert states and set(states.values()) == {BUILDING}
+
+
+async def test_a_full_sync_whose_checkpoints_were_cleared_marks_the_keys_indexed(values_on) -> None:
+    connector = await _full_sync(_Org.make(), prepare=_full_sync_running)
+    states = await CoverageStore(connector.config_service).load(ORG, CONN)
+    assert states and set(states.values()) == {INDEXED}
 
 
 # ---------------------------------------------------------------- values that a run could not read
