@@ -288,7 +288,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, connectors-core, sharepoint, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, box, messaging, connectors-core, sharepoint, sharepoint-access, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
 
     steps:
       - name: Checkout code
