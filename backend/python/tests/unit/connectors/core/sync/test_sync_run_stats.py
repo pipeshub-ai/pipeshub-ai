@@ -234,6 +234,22 @@ class TestABatchSentAgainFileByFile:
         assert passed_over.call_count == (0 if held else 3), "what the notice to people counts"
 
 
+    async def test_an_outage_during_the_retries_keeps_the_count_of_the_files_not_tried_again(self) -> None:
+        connector = OneDriveConnector.__new__(OneDriveConnector)
+        connector.logger, connector.data_entities_processor = _log(), _processor()
+        connector.data_entities_processor._write_records_slice = AsyncMock(
+            side_effect=[RuntimeError("the store refused it"), ConnectionRefusedError("the store is down")])
+        page = [(_make_record(external_record_id=name), []) for name in ("one", "two", "three")]
+        stats = SyncRunStats()
+        token = bind_run_stats(stats)
+        try:
+            with pytest.raises(DrivePageIncompleteError):
+                await connector._save_new_records(page, hold_page_on_failure=False)
+        finally:
+            reset_run_stats(token)
+        assert stats.records[RecordOutcome.FAILED] == 3
+
+
 class TestCountsOnTheEndLine:
     async def test_a_successful_run_carries_its_counts_and_p7a_fields(self, records) -> None:
         proc = _processor()

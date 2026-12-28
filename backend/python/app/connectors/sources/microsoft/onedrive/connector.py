@@ -105,6 +105,7 @@ from app.connectors.core.registry.types import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.run_context import (
     log_sync_finished,
+    note_failed_records,
     note_unread_parts,
     unread_parts,
     withhold_from_reindex,
@@ -1413,11 +1414,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 raise DrivePageIncompleteError("new items could not be saved just now") from e
             self.logger.warning("OneDrive items could not be saved together; saving them one by one: %s", failure_reason(e))
         failed: list[tuple[Record, Exception]] = []
-        for record, permissions in records:
+        for tried, (record, permissions) in enumerate(records, start=1):
             try:
                 await self._save_and_count_refused([(record, permissions)])
             except Exception as e:
                 if classify_error(e) == "unavailable":
+                    note_failed_records(len(records) - tried)
                     raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
                 failed.append((record, e))
         # One file that always times out must not hold its drive for good; the store is at fault when none gets through.

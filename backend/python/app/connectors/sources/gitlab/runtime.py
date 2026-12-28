@@ -552,9 +552,7 @@ class RuntimeHelper:
                 if cause:
                     raise CallsStopped(cause)
                 clear_rate_limit_signal()
-                # Read by the client's ``send``: the thread cannot be cancelled, so it stops asking by itself.
-                with deadline_after(waits):
-                    outcome = op()
+                outcome = op()
                 if inspect.isawaitable(outcome):
                     raise RuntimeError(
                         "GitLab sync op returned a coroutine; use _ds_call_async instead."
@@ -566,7 +564,11 @@ class RuntimeHelper:
                 return outcome  # type: ignore[return-value]
             loop = asyncio.get_running_loop()
             # Runs in a copy of this task's context, so a line logged in the worker keeps the bound ids.
-            coro = loop.run_in_executor(self._executor, contextvars.copy_context().run, _invoke_sync_op)
+            # The deadline, set before the op queues for a worker, is read by the client's ``send``: a thread cannot be
+            # cancelled, so it stops asking by itself.
+            with deadline_after(waits):
+                context = contextvars.copy_context()
+            coro = loop.run_in_executor(self._executor, context.run, _invoke_sync_op)
 
         try:
             response = await asyncio.wait_for(coro, timeout=budget)
@@ -763,11 +765,15 @@ class RuntimeHelper:
             # On the event loop, outside the batch's wall-clock budget: a hold is not GitLab being slow.
             await waits.hold()
             left = person_waits()
-            budget = _GITLAB_PAGE_BATCH_TIMEOUT_SECONDS if left is None else min(_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS, left)
+            # While a person waits, each item is a batch: a batch over several pages would not see that they keep coming.
+            size, budget = (
+                (progress_every, _GITLAB_PAGE_BATCH_TIMEOUT_SECONDS) if left is None
+                else (1, min(_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS, left))
+            )
             try:
                 batch, done, err, signal = await asyncio.wait_for(
                     loop.run_in_executor(
-                        self._executor, contextvars.copy_context().run, _drain, paged_iter, progress_every
+                        self._executor, contextvars.copy_context().run, _drain, paged_iter, size
                     ),
                     timeout=budget,
                 )

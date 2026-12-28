@@ -405,7 +405,7 @@ from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
-from app.utils.request_deadline import PersonWaiting
+from app.utils.request_deadline import PersonWaiting, person_waits
 from app.utils.retry import retry_async
 from app.utils.spool import SpoolFull, SpoolHandle
 from app.utils.streaming import create_stream_record_response, start_streaming_response
@@ -9675,8 +9675,8 @@ async def get_connector_instance_filters(
 
 # Saved values one filter options call may look up (``ids``).
 MAX_FILTER_LABEL_IDS = 100
-# How long a filter list waits for a source that does not answer, before it says so. Only GitHub and GitLab, whose
-# calls retry for minutes, read it (``person_waits``).
+# How long a filter list waits for a source that does not answer, before it says so. Of the source calls, only
+# those of GitHub and GitLab, which retry for minutes, read it (``person_waits``).
 FILTER_OPTIONS_WAIT_SECONDS = 15.0
 
 
@@ -10239,7 +10239,14 @@ async def _ensure_connector_initialized(
     if hasattr(container, "connectors_map") and connector_id in container.connectors_map:
         return container.connectors_map.get(connector_id)
 
-    async with connector_init_lock(connector_id):
+    lock = connector_init_lock(connector_id)
+    try:
+        # Another caller may be starting it, with nobody waiting there. Giving up here leaves that start alone.
+        async with asyncio.timeout(person_waits()):
+            await lock.acquire()
+    except TimeoutError as e:
+        raise connection_failure(e) from e
+    try:
         return await _build_and_store_connector(
             container=container,
             connector_id=connector_id,
@@ -10252,6 +10259,8 @@ async def _ensure_connector_initialized(
             logger=logger,
             for_file_read=for_file_read,
         )
+    finally:
+        lock.release()
 
 
 def _changed_while_loading() -> HTTPException:

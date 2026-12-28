@@ -9,23 +9,28 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from concurrent.futures import Future
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import requests
+from fastapi import HTTPException
 
 from app.connectors.api import router as routes
+from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.sources.github_teams import runtime as github_runtime
 from app.connectors.sources.github_teams.filters import FiltersHelper as GitHubFilters
 from app.connectors.sources.github_teams.runtime import RuntimeHelper as GitHubRuntime
 from app.connectors.sources.gitlab.filters import FiltersHelper as GitLabFilters
 from app.connectors.sources.gitlab.runtime import RuntimeHelper as GitLabRuntime
 from app.sources.client.github.github import GitHubResponse
-from app.sources.client.gitlab.gitlab import GitLabClientViaToken
+from app.sources.client.gitlab.gitlab import GitLabClientViaToken, GitLabResponse
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
 from app.utils.request_deadline import PersonWaiting, person_waits, source_answered
+from tests.support.settle import settle
 from tests.unit.connectors.api.test_router_filter_options_failures import _options_for
 
 if TYPE_CHECKING:
@@ -91,52 +96,60 @@ def _http(request: Any, status: int, body: bytes = b"[]", **headers: str) -> req
     return response
 
 
-async def _timed(connector: Any, key: str, **kw: Any) -> tuple[int, str, dict[str, Any], float]:  # noqa: ANN401
-    started = time.monotonic()
-    code, detail, headers = await asyncio.wait_for(_options_for(connector, key, **kw), 20)
-    return code, str(detail), headers, time.monotonic() - started
+async def _ask(connector: Any, key: str, **kw: Any) -> tuple[int, str, dict[str, Any]]:  # noqa: ANN401
+    code, detail, headers = await settle(_options_for(connector, key, **kw))
+    return code, str(detail), headers
 
 
 @pytest.mark.parametrize(("key", "search"), [("org_ids", None), ("repo_ids", None), ("repo_ids", "widg")])
 async def test_a_silent_github_is_told_once_the_wait_is_over(key: str, search: str | None) -> None:
+    asked: list[int] = []
+
     async def silent(*_: object, **__: object) -> GitHubResponse:
-        await asyncio.sleep(30)
+        asked.append(1)
+        await asyncio.Event().wait()
 
-    code, detail, _, took = await _timed(_github(silent), key, search=search)
+    code, detail, _ = await _ask(_github(silent), key, search=search)
     assert code == 504 and "timed out" in detail
-    assert took < WAIT + 1, "every organisation and search shares one wait"
+    assert len(asked) == 1, "one wait for the whole list: the next organisation or search is not asked"
 
 
-async def test_a_busy_github_says_so_at_once_and_leaves_the_running_sync_alone() -> None:
+@pytest.mark.parametrize("seconds", [30, 3600])
+async def test_a_busy_github_says_so_at_once_and_leaves_the_running_sync_alone(seconds: int) -> None:
+    asked: list[int] = []
+
     async def busy(*_: object, **__: object) -> GitHubResponse:
-        return GitHubResponse(success=False, status_code=429, retry_after_seconds=30, error="slow down")
+        asked.append(1)
+        return GitHubResponse(success=False, status_code=429, retry_after_seconds=seconds, error="slow down")
 
     connector = _github(busy)
-    code, detail, headers, took = await _timed(connector, "org_ids")
-    assert (code, headers.get("Retry-After")) == (429, "30") and "Too many requests" in detail
-    assert took < WAIT
+    code, detail, headers = await _ask(connector, "org_ids")
+    assert (code, headers.get("Retry-After")) == (429, str(seconds)) and "Too many requests" in detail
+    assert len(asked) == 1
     assert connector.run_state.rate_limited is False
 
 
 async def test_a_spent_search_budget_is_told_not_waited_for() -> None:
-    connector = _github(AsyncMock())
+    search = AsyncMock()
+    connector = _github(search)
     connector.runtime._search_call_times.extend([time.monotonic()] * github_runtime.GITHUB_SEARCH_WINDOW_BUDGET)
-    code, _, headers, took = await _timed(connector, "repo_ids", search="widg")
+    code, _, headers = await _ask(connector, "repo_ids", search="widg")
     assert code == 429 and int(headers["Retry-After"]) > 30
-    assert took < WAIT
+    search.assert_not_awaited()
 
 
 async def test_a_slow_list_that_keeps_coming_is_not_cut() -> None:
     async def slow(org: str, *_: object, **__: object) -> GitHubResponse:
-        await asyncio.sleep(WAIT * 0.6)
+        await asyncio.sleep(WAIT * 0.3)
         return GitHubResponse(success=True, data=[SimpleNamespace(full_name=f"{org}/app")])
 
     connector = _github(slow)
+    connector.users._resolve_target_orgs = AsyncMock(return_value=(list("abcdef"), True))
     started = time.monotonic()
     with PersonWaiting(WAIT):
         answer = await connector.get_filter_options("repo_ids")
     assert time.monotonic() - started > WAIT, "longer than one wait in all"
-    assert [o.id for o in answer.options] == ["a/app", "b/app", "c/app"]
+    assert [o.id for o in answer.options] == [f"{org}/app" for org in "abcdef"]
 
 
 @pytest.mark.parametrize(("key", "group_path"), [("group_ids", None), ("project_ids", "team"), ("branch", "team/app")])
@@ -150,9 +163,8 @@ async def test_a_silent_gitlab_is_told_and_its_thread_stops(
         time.sleep(timeout)
         raise requests.exceptions.ReadTimeout("no answer")
 
-    code, detail, _, took = await _timed(gitlab(silent), key, group_path=group_path)
+    code, detail, _ = await _ask(gitlab(silent), key, group_path=group_path)
     assert code == 504 and "timed out" in detail
-    assert took < WAIT + 1
     assert max(timeouts) <= WAIT, "the thread cannot be cancelled, so its request ends by itself"
     sent = len(timeouts)
     await asyncio.sleep(WAIT)
@@ -170,7 +182,7 @@ async def test_a_gitlab_that_is_down_gives_its_own_answer_after_fewer_retries(
         return _http(request, 503)
 
     connector = gitlab(down)
-    code, detail, _, _ = await _timed(connector, "group_ids")
+    code, detail, _ = await _ask(connector, "group_ids")
     assert code == 502 and "Could not reach" in detail
     assert len(sent) == 7
 
@@ -180,11 +192,72 @@ async def test_a_gitlab_that_is_down_gives_its_own_answer_after_fewer_retries(
 
 
 async def test_a_busy_gitlab_says_so_at_once_and_leaves_the_running_sync_alone(gitlab: Callable[..., Any]) -> None:
-    connector = gitlab(lambda request, _: _http(request, 429, Retry_After="30"))
-    code, _, headers, took = await _timed(connector, "group_ids")
+    sent: list[int] = []
+
+    def busy(request: object, _: float) -> requests.Response:
+        sent.append(1)
+        return _http(request, 429, Retry_After="30")
+
+    connector = gitlab(busy)
+    code, _, headers = await _ask(connector, "group_ids")
     assert (code, headers.get("Retry-After")) == (429, "30")
-    assert took < WAIT
+    assert len(sent) == 1
     assert connector.run_state.rate_limited is False
+
+
+async def test_a_gitlab_call_that_queued_past_the_wait_is_not_sent(
+    gitlab: Callable[..., Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("gitlab.utils.time.sleep", lambda _: None)
+    sent: list[int] = []
+
+    def answer(request: object, _: float) -> requests.Response:
+        sent.append(1)
+        return _http(request, 200)
+
+    connector = gitlab(answer)
+    connector.runtime.shutdown()
+    queued: list[Callable[[], object]] = []
+
+    def submit(fn: Callable[..., object], *args: object) -> Future:
+        queued.append(partial(fn, *args))
+        return Future()
+
+    connector.runtime._executor = SimpleNamespace(submit=submit, shutdown=lambda **_: None)
+    with PersonWaiting(WAIT):
+        response = await settle(connector.runtime.ds_call(connector.data_source.list_groups, get_all=False))
+    assert response.status_code == 504
+
+    late = await asyncio.to_thread(queued[0])  # a worker takes it only now
+    assert late.success is False
+    assert sent == []
+
+
+async def test_gitlab_pages_that_keep_coming_are_not_cut(gitlab: Callable[..., Any]) -> None:
+    connector = gitlab(lambda request, _: _http(request, 200))
+
+    def pages(**_: object) -> GitLabResponse:
+        def rows() -> Iterator[int]:
+            for n in range(6):
+                time.sleep(WAIT * 0.3)
+                yield n
+        return GitLabResponse(success=True, data=rows())
+
+    with PersonWaiting(WAIT):
+        response = await settle(connector.runtime.paged_list(pages, progress_label="groups"))
+    assert (response.success, response.data) == (True, list(range(6)))
+
+
+async def test_a_start_somebody_else_makes_is_not_waited_for_past_the_wait() -> None:
+    lock = connector_init_lock("c-starting")
+    with pytest.raises(HTTPException) as told:
+        async with lock:
+            with PersonWaiting(WAIT):
+                await settle(routes._ensure_connector_initialized(
+                    SimpleNamespace(connectors_map={}), "c-starting", "GitHub", MagicMock(), AsyncMock(), "u", "o",
+                    is_admin=True, logger=LOG))
+    assert told.value.status_code == 504
+    assert not lock.locked()
 
 
 async def test_a_call_nobody_waits_for_keeps_its_time() -> None:

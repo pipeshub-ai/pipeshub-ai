@@ -168,6 +168,11 @@ class RuntimeHelper:
         # concurrent workers from all resuming on the same tick.
         return seconds + 1 + random.random() * min(5.0, seconds * 0.1)
 
+    def _mark_run_rate_limited(self) -> None:
+        # A filter list shares ``run_state`` with a sync that may be running, whose notices the mark silences.
+        if person_waits() is None:
+            self.c.run_state.rate_limited = True
+
     def _count_refusal(self, response: GitHubResponse) -> bool:
         """Count a call left to a later retry; True for the first one of its reset window.
 
@@ -376,7 +381,7 @@ class RuntimeHelper:
         confirm = await self._execute_github_op(c.data_source.get_authenticated, op_label="confirm credentials")
         if self._is_rate_limited(confirm):
             # The caller gets the original 401, which does not show the limit that cut the check short.
-            c.run_state.rate_limited = True
+            self._mark_run_rate_limited()
             return
         if not self._is_auth_error(confirm):
             return
@@ -552,7 +557,7 @@ class RuntimeHelper:
                 # Returned as a 429, not waited out: a sync aborts with its
                 # checkpoint withheld, and a stream answers 429 so indexing retries.
                 if wait is None:
-                    self.c.run_state.rate_limited = True
+                    self._mark_run_rate_limited()
                     if self._count_refusal(response):
                         self.logger.warning(
                             "GitHub rate limit on %s (%s); resets at %s, later than this call waits. "
@@ -567,7 +572,7 @@ class RuntimeHelper:
                         )
                     return response
                 if attempt == _GITHUB_MAX_RETRIES:
-                    self.c.run_state.rate_limited = True
+                    self._mark_run_rate_limited()
                     self.logger.warning(
                         "GitHub rate limit on %s (%s) still in force after %s attempts; resets at %s.",
                         label, reason, attempt, resets_at,
@@ -606,7 +611,7 @@ class RuntimeHelper:
         if refreshed and self._is_auth_error(response):
             await self._note_rejected_credentials(label, response, "also after a token refresh")
         elif self._is_rate_limited(response):
-            self.c.run_state.rate_limited = True
+            self._mark_run_rate_limited()
         return response
 
     # ------------------------------------------------------------------
