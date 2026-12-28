@@ -980,7 +980,7 @@ export const withViewerSources = async <C extends { messages?: unknown }>(
 
 /**
  * A conversation on its way to `viewer` in a turn's frame or a JSON answer, as a fetch shows it: each answer judged
- * for them (`redactConversationFor`), then the sources other people's messages name.
+ * for them (`redactConversationFor`), then the sources other people's messages name, and the title as it is shown.
  */
 export const conversationForViewer = async <C extends { messages?: unknown }>(
   appConfig: AppConfig,
@@ -1020,12 +1020,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
       ? (conversation.messages as object[])
       : undefined,
   );
-  return Array.isArray(sourced.messages)
-    ? {
-        ...sourced,
-        messages: viewWriters(sourced.messages as object[], viewer.userId),
-      }
-    : sourced;
+  return {
+    ...sourced,
+    ...('title' in sourced && {
+      title: conversationExtensions().views.displayTitle(
+        sourced.title as string | undefined,
+        conversation,
+        viewer.userId,
+      ),
+    }),
+    ...(Array.isArray(sourced.messages) && {
+      messages: viewWriters(sourced.messages as object[], viewer.userId),
+    }),
+  };
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */

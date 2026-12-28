@@ -1251,7 +1251,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       };
 
       /** `ann` asks through the streaming handler, and the AI service answers `answer`, calling all it used known. */
-      const answered = async (org: string, ann: string, chat: ToldChat, answer: string, body: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const answered = async (org: string, ann: string, chat: ToldChat, answer: string, body: Record<string, unknown>, frames?: string[]): Promise<Record<string, unknown>> => {
         accessCheckBreakers.reset();
         const ai = new FakeAIBackend();
         ai.install();
@@ -1284,6 +1284,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         ai.send('RUN_FINISHED', { runId: 'run-root', result: { answer, citations: [], confidence: 'High', sourcesRead: known.sourcesRead, label: { complete: true, sources: [] } } });
         ai.finish();
         await done;
+        // The last frame is written once the answer is stored.
+        if (frames) {
+          await res.ended;
+          frames.push(res.body);
+        }
         sinon.restore();
         expect(res.body).to.contain(answer);
         const isStored = async () => (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), ann)).some(({ dto }) => dto.content === answer);
@@ -1333,6 +1338,27 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       const NAMES = ['plover', 'threaded', 'following', 'quoting'];
       const named = (rows: ReadonlyArray<{ content?: unknown }>): string[] => NAMES.filter((name) => rows.some((row) => row.content === `${name} answered`));
 
+      /** The same chat as a release before the typed words were kept alone stored it: its rows say nothing of what was read. */
+      const storedBefore = async (org: string, ann: string, bob: string, form: string, kind: 'chat' | 'agent'): Promise<ToldChat> =>
+        inOrg(
+          org,
+          async (): Promise<ToldChat> => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: form.slice(0, 100), lastActivityAt: Date.now(), status: 'Complete', ...(kind === 'agent' ? ofAgent : { sessionType: 'chat' }) } as never,
+              plainTurn('plover')[0]!,
+            );
+            await repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, _id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org });
+            const rows = await repo.appendMessages(_id, org, [
+              plainTurn('plover')[1]!,
+              ...plainTurn('threaded', {}, { content: form }),
+              ...plainTurn('following'),
+              ...plainTurn('quoting', {}, { content: QUOTING }),
+            ]);
+            return { chatId: _id, lastAnswer: rows.at(-1)!._id, ...(kind === 'agent' && { agentKey: AGENT }) };
+          },
+          ann,
+        );
+
       /** What each view of the chat shows `user` of its three answers. */
       const seenBy = async (org: string, ann: string, user: string, chat: ToldChat): Promise<Record<string, string[]>> => {
         /** A view that refuses the reader the whole chat. */
@@ -1347,6 +1373,15 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         const quotes = (view: unknown): string[] => (JSON.stringify(view).includes('threaded answered') ? ['threaded'] : []);
         const pageQuotes = quotes(await pageShownTo(org, user, chat));
         const newestQuotes = quotes(await pageShownTo(org, user, chat, [], 2));
+        /** The views that hold what the thread itself said. */
+        const holding: string[] = [];
+        const look = (name: string, view: unknown): void => {
+          const at = (v: unknown, path: string): string[] =>
+            typeof v === 'string' ? (/threadonly|SLACK THREAD|Slack thread context/.test(v) ? [path] : []) : v && typeof v === 'object' ? Object.entries(JSON.parse(JSON.stringify(v)) as object).flatMap(([k, x]) => at(x, `${path}.${k}`)) : [];
+          holding.push(...at(view, name));
+        };
+        look('page', await pageShownTo(org, user, chat));
+        look('page of the newest', await pageShownTo(org, user, chat, [], 2));
         const newest = named(await shownTo(org, user, chat, [], 1));
         const viewer = viewerOf(user, org);
         const reading = async <T>(read: () => Promise<T>): Promise<T> => {
@@ -1372,10 +1407,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         const ended = await reading(() => searchUtils.redactRunConversationFor(appConfig, viewer, { ...session, messages: rows } as never, { citationsDecided: false, checkFailed: false }));
         const frame = await reading(async () =>
           searchUtils.conversationForViewer(appConfig, viewer, (await searchUtils.attachPopulatedCitations(await repo.findById(chat.chatId), [], [], null, user)) as never));
+        for (const [name, view] of Object.entries({ 'end of a run': ended, "a turn's frame": frame })) look(name, view);
         const finds = async (archived: boolean): Promise<string[]> => {
           const out: string[] = [];
-          for (const name of NAMES) {
-            const req = { query: { search: `${name} answered`, page: '1', limit: '20', ...(!archived && { source: user === ann ? 'owned' : 'shared' }) } };
+          for (const name of [...NAMES, 'threadonly']) {
+            const req = { query: { search: name === 'threadonly' ? name : `${name} answered`, page: '1', limit: '20', ...(!archived && { source: user === ann ? 'owned' : 'shared' }) } };
             visibility.configureVisibility({ appConfig: () => appConfig });
             const { conversations } = await handled(org, user, archived
               ? behind(realGuards().listScope('chat', { archived: 'only' }), searchArchivedConversations(appConfig) as never)
@@ -1390,6 +1426,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           visibility.configureVisibility({ appConfig: () => appConfig });
           const text = JSON.stringify(await handled(org, user, behind(realGuards().listScope(kind, scope as never), handler as never), { query: { page: '1', limit: '20' }, params: { ...(chat.agentKey && { agentKey: chat.agentKey }) }, ...req }));
           listed.push(text.includes(chat.chatId));
+          look('a list', text);
           return NAMES.filter((name) => text.includes(`${name} answered`));
         };
         const listed: boolean[] = [];
@@ -1401,7 +1438,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           ? { 'a copy': copy }
           : await (async () => {
               const shown = await pageShownTo(org, user, copy);
-              const next = named(await told('follow-up', org, user, copy));
+              look('a copy', shown);
+              look('the copied chat', await inOrg(org, () => repo.findById(copy.chatId), user));
+              const toldNext = await told('follow-up', org, user, copy);
+              look("the model of a copy's next turn", toldNext);
+              const next = named(toldNext);
               sinon.restore();
               const sent = JSON.stringify(await sentFor('follow-up', org, user, copy, { query: 'Quoted excerpt:\n"""\nplover answered\n"""\n\nwhat of it' }));
               sinon.restore();
@@ -1423,7 +1464,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           search: found, ...ofCopy, 'search of the archive': archive, 'an archived page': archivedPage,
           'the quote on the page': pageQuotes, 'the quote on the newest page': newestQuotes,
           'the quote at the end of a run': quotes(ended), "the quote in a turn's frame": quotes(frame),
-          'the chat list': history, 'the archive list': archivedList, 'in the lists': listed.map(String),
+          'the chat list': history, 'the archive list': archivedList, 'in the lists': listed.map(String), 'the words of the thread': holding,
         };
       };
 
@@ -1444,6 +1485,37 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
               expect(names, view).to.not.include('threaded');
               expect(names, view).to.not.include('following');
               expect(names, view).to.not.include('quoting');
+            }
+          });
+
+      for (const [form, content] of [['others write in', asked], ['its person is alone in', alone]] as const)
+        for (const kind of ['chat', 'agent'] as const)
+          it(`stored by an earlier release, of a thread ${form}, ${kind === 'agent' ? "an agent's chat" : 'a plain chat'}: the other person is given none of it, nor of the thread's words`, async () => {
+            const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+            const own = await seenBy(org, ann, ann, await storedBefore(org, ann, bob, content, kind));
+            const other = await seenBy(org, ann, bob, await storedBefore(org, ann, bob, content, kind));
+            expect(own.page).to.deep.equal(NAMES);
+            // Rows as they are stored, before the page puts each after the ones it was given: only the thread's own answer.
+            const { 'stored rows': stored, 'one stored row': one, ...views } = other;
+            for (const rows of [stored, one]) expect(rows).to.not.include('threaded');
+            for (const [view, names] of Object.entries(views))
+              for (const name of ['threaded', 'following', 'quoting', 'threadonly']) expect(names, view).to.not.include(name);
+            expect(other['the words of the thread']).to.deep.equal([]);
+            expect(own['the words of the thread']).to.deep.equal([]);
+          });
+
+      for (const [form, content] of [['others write in', asked], ['its person is alone in', alone]] as const)
+        for (const kind of ['chat', 'agent'] as const)
+          it(`stored by an earlier release, of a thread ${form}, ${kind === 'agent' ? "an agent's chat" : 'a plain chat'}, and someone else's since: the frames of their own turn hold nothing of the thread`, async () => {
+            const org = fx.newId(), ann = fx.newId(), bob = fx.newId(), cem = fx.newId();
+            const chat = await storedBefore(org, ann, bob, content, kind);
+            expect(await inOrg(org, () => repo.transferOwners(org, [chat.chatId], ann, cem), cem)).to.deep.equal([chat.chatId]);
+            const frames: string[] = [];
+            const sent = await answered(org, cem, chat, 'next answered', { query: 'next asked' }, frames);
+            expect(frames[0], 'the last frame holds the chat').to.match(/"RUN_FINISHED".*plover asked/);
+            for (const out of [frames[0]!, JSON.stringify(sent)]) {
+              expect(out).to.not.match(/threadonly|SLACK THREAD|Slack thread context/);
+              for (const name of ['threaded', 'following']) expect(out).to.not.include(`${name} answered`);
             }
           });
     });
