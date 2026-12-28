@@ -241,6 +241,22 @@ describe('sending invites', () => {
     expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
   });
 
+  it('adds no error beside the setup card when the server wants an embedding model first', async () => {
+    usersApi.inviteUsers.mockRejectedValue(
+      httpError(424, {
+        error: { code: 'SETUP_REQUIRED', message: 'Set up an embedding model first', details: { missing: ['embedding'] } },
+      }),
+    );
+    openPanel(tags(['a@x.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(usersApi.inviteUsers).toHaveBeenCalledTimes(1));
+    await act(async () => undefined);
+    expect(toasts()).toHaveLength(0);
+    expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
+  });
+
   it('shows the reason, not "already members", when an account is being permanently deleted', async () => {
     const message = 'This account is being permanently deleted; try again later.';
     usersApi.inviteUsers.mockRejectedValue(httpError(409, { error: { code: 'HTTP_CONFLICT', message } }));

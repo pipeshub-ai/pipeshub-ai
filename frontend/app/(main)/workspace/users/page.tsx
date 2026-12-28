@@ -405,8 +405,11 @@ function UsersPageContent() {
   const onInviteClick = async () => {
     const configured = isSmtpConfigured || (await checkSmtp());
     if (!onPage.current) return;
-    if (configured) navigateToInvitePanel();
-    else if (configured === false) askForEmailSetup();
+    if (configured) {
+      // Email is set. An invitation also needs an embedding model: a member cannot add one, and would be stuck.
+      const ready = await UsersApi.isInviteReady();
+      if (ready && onPage.current) navigateToInvitePanel();
+    } else if (configured === false) askForEmailSetup();
     else addToast({ variant: 'error', title: t('common.errorOccurred') });
   };
 
@@ -601,6 +604,8 @@ function UsersPageContent() {
   }, [selectedUsersList, reportBulkResult, refreshCurrentView]);
 
   const handleBulkResendInvite = useCallback(async () => {
+    // Asked once for the whole batch, so each person is not refused with the same card.
+    if (!(await UsersApi.isInviteReady())) return;
     const batch = selectedUsersList;
     const startedOn = currentBulkListView();
     const result = await UsersApi.bulkResendInvites(batch.map((u) => u.userId));
