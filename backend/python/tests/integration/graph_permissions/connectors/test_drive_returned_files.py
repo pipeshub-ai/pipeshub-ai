@@ -19,6 +19,10 @@ from collections.abc import AsyncIterator, Callable
 import google_behaviour_fakes as fakes
 import googleapiclient.http
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from drive_world import FOLDER, GDOC, DriveWorld
+
 from app.config.constants.arangodb import CollectionNames, Connectors, DeleteSource
 from app.connectors.core.base.data_store.graph_data_store import GraphTransactionStore
 from app.connectors.core.base.sync_point.sync_point import (
@@ -38,9 +42,6 @@ from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import
 )
 from app.core.org_context import OrgContext, bind
 from app.models.entities import RecordType
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from drive_world import FOLDER, GDOC, DriveWorld
 
 from ...graph_db.postgres.pg_support import OrgBound
 from ..processor_harness import build_processor

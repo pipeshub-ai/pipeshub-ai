@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from googleapiclient.errors import HttpError
+
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     is_permission_denied_403,
 )
 from app.services.graph_db.common.record_visibility import in_connector_trash
-from googleapiclient.errors import HttpError
 
 if TYPE_CHECKING:
     from app.models.entities import Record

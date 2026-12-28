@@ -5,8 +5,9 @@ On Neo4j and ArangoDB here, on PostgreSQL in ``graph_db/postgres/test_drive_unco
 
 
 import pytest
-from app.connectors.sources.google.drive.team import connector as team_connector
 from drive_world import FOLDER
+
+from app.connectors.sources.google.drive.team import connector as team_connector
 
 from .test_drive_returned_files import (  # noqa: F401
     ADMIN,

@@ -10,6 +10,9 @@ from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
+
 from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
@@ -30,8 +33,6 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from google.auth.exceptions import RefreshError
-from googleapiclient.errors import HttpError
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
