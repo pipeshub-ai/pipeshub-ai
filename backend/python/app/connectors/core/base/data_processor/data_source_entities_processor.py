@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import contextvars
 import functools
+import itertools
 import logging
 import uuid
 from collections.abc import (
@@ -5143,18 +5144,26 @@ class DataSourceEntitiesProcessor:
     async def publish_record_events(self, events: list[tuple[Record, str]]) -> list[str]:
         """Publish ``(record, eventType)`` after their write has committed. Returns the
         ids that were not published; the stranded-record sweep sends those again."""
-        published: list[str] = []
+        messages: list[tuple[str, dict[str, Any]]] = []
         failed: list[str] = []
         for record, event_type in events:
             try:
-                if await self.messaging_producer.send_message(
-                    "record-events", self._record_event(record, event_type), key=record.id,
-                ) is False:
-                    raise RuntimeError("the message broker did not accept the event")
-                published.append(record.id)
+                messages.append((record.id, self._record_event(record, event_type)))
             except Exception as e:
                 self.logger.error("Record %s committed but %s was not published: %s", record.id, event_type, e)
                 failed.append(record.id)
+        published: list[str] = []
+        if messages:
+            # In one call: a producer that paces an organization then waits once, not once for each record.
+            try:
+                taken = await self.messaging_producer.send_messages("record-events", messages)
+            except Exception as e:
+                self.logger.error("Events of committed records were not published: %s", e)
+                taken = []
+            for (record_id, _), ok in itertools.zip_longest(messages, taken, fillvalue=False):
+                (published if ok else failed).append(record_id)
+        if failed:
+            self.logger.error("%d of %d records committed but were not published: %s", len(failed), len(events), ", ".join(failed))
         if published:
             await self._mark_queued_after_publish(published)
         return failed
