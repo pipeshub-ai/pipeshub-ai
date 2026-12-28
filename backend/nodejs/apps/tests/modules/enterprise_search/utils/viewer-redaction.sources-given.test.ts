@@ -87,6 +87,17 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
   })
 
+  it('a record its run only counted is judged as one it read, and the next answer keeps that it was only counted', async () => {
+    const counts = { sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true, counted: ['rec-2'] }, sourcesGiven: NONE, citations: [cite('rec-1')] }
+    expect(await verdict(CAROL, settled('rec-1'), counts)).to.deep.equal(LOST)
+    expect(await verdict(CAROL, settled('rec-1', 'rec-2'), counts)).to.equal(undefined)
+    const given = (...rows: Row[]) => sourcesGivenBy(viewerOf(DANA, ORG), rows, rows)
+    expect((await given(ask(1), answer(2, counts))).counted).to.deep.equal(['rec-2'])
+    // Another answer used it, or a question brought it.
+    expect(await given(ask(1), answer(2, counts), ask(3), answer(4, { citations: [cite('rec-2')], sourcesRead: NONE, sourcesGiven: NONE }))).to.not.have.property('counted')
+    expect(await given({ ...ask(1), attachments: [{ recordId: 'rec-2' }] }, answer(2, counts))).to.not.have.property('counted')
+  })
+
   // In a private chat of Dana's, copied from one she shared with Carol: the rows name nobody but by their note.
   const inCopy = (partAuthorId: unknown, over: Record<string, unknown> = {}) => ({
     copied: true, requestedBy: undefined, metadata: { partAuthorId }, citations: [cite('rec-1')],

@@ -169,6 +169,7 @@ import {
 } from './types';
 import { orgOfCall } from './mongo-org';
 import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
+import { readsDeleted } from '../../../modules/agent-harness/domain/sources-given';
 
 const DUPLICATE_KEY = 11000;
 
@@ -183,6 +184,7 @@ export type RedactRow = RedactableFields & {
   inReplyTo?: unknown;
   citations?: Array<{ citationId?: unknown }>;
   sourcesRead?: { recordIds?: unknown } | null;
+  sourcesGiven?: unknown;
 };
 export const REDACT_ROW_FIELDS = {
   _id: 1,
@@ -197,6 +199,7 @@ export const REDACT_ROW_FIELDS = {
   referenceData: 1,
   citations: 1,
   sourcesRead: 1,
+  sourcesGiven: 1,
   sourceRemoved: 1,
   notFound: 1,
   limits: 1,
@@ -4251,9 +4254,7 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     // The rules that found a row, judged again on the row as it is written: a regenerate may have replaced its answer.
     const names = (row: RedactRow): boolean => {
-      const read = row.sourcesRead?.recordIds;
-      if (Array.isArray(read) && read.some((r) => gone.has(String(r))))
-        return true;
+      if (readsDeleted(row, gone)) return true;
       if ((row.citations ?? []).some((c) => citing.has(String(c.citationId))))
         return true;
       const session = String(row.sessionId);
@@ -4270,7 +4271,7 @@ export class MongoConversationRepository implements ConversationRepository {
       const change = rowWithoutRecords(
         row,
         goneRecords,
-        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)),
+        readsDeleted(row, gone),
       );
       approvals.push(...redactionExpiredApprovals(change?.parts ?? row.parts));
       return change;
@@ -4626,10 +4627,12 @@ export class MongoConversationRepository implements ConversationRepository {
       }
     }
     const sessions = new Set(citing);
+    const gone = new Set(recordIds);
     for (const r of await ChatSessionMessage.find(
       { orgId: org, 'sourcesRead.recordIds': { $in: [...recordIds] } },
-      { _id: 1, sessionId: 1 },
+      { _id: 1, sessionId: 1, sourcesRead: 1, sourcesGiven: 1 },
     ).lean()) {
+      if (!readsDeleted(r, gone)) continue;
       rows.add(String(r._id));
       sessions.add(String(r.sessionId));
     }

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,6 +27,8 @@ from app.agents.actions.knowledge_graph.ops.people import (
 )
 from app.agents.actions.knowledge_graph.ops.values import execute_find_records_by_value
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
+from app.modules.agents.privacy.sources_read import sources_read_of_state
+from app.modules.named_entities.linking.candidates import Candidate, CandidateSource
 from app.modules.named_entities.linking.records import (
     NEARBY,
     NameRecords,
@@ -206,6 +209,41 @@ class TestSearchByEntities:
         assert "Merger plan" not in text
         assert not re.search(r"\d", text)
         assert noted == known == set()
+
+    @pytest.mark.parametrize("numbers", [True, False], ids=["with numbers", "without"])
+    @pytest.mark.parametrize("says", ["the name", "partly searched", "alias", "namesakes", "left_out", "rejected", "unchecked"])
+    async def test_what_they_say_is_in_the_answers_list_and_what_they_do_not_say_is_not(
+        self, choose: Callable[..., None], monkeypatch: pytest.MonkeyPatch, says: str, numbers: bool,
+    ) -> None:
+        """r2 spells the name. Of r1 and r3 the lines say only that they are among those counted."""
+        source = CandidateSource.ALIAS if says == "alias" else CandidateSource.EXACT
+        link = _result("Lucas", LinkStatus.MATCHED, accepted=[Candidate("e1", "person", "Lucas", source, ({"_key": "r2"},), False)])
+        if says in ("namesakes", "left_out", "rejected", "unchecked"):
+            link = replace(link, **{says: [Candidate("e9", "person", "Lucas Berg", CandidateSource.PREFIX, ({"_key": "x9"},), False)]})
+        ids = ["r1", "r2", "r3"]
+        scope = RecordScope(
+            per_name=[NameRecords("Lucas", ids, True)], record_ids=ids, virtual_record_ids=["v1", "v2", "v3"],
+            note="Only 500 of the 731 were searched. " if says == "partly searched" else "",
+        )
+        monkeypatch.setattr(entity_search, "knowledge_graph_policy_in", lambda _s: value.full_mode(named_entities=True))
+        monkeypatch.setattr(entity_search, "load_entity_access_context", AsyncMock(return_value=value._context()))
+        monkeypatch.setattr(entity_search, "build_linker", lambda *_a, **_k: AsyncMock(link=AsyncMock(return_value=_linking(link))))
+        monkeypatch.setattr(entity_search, "readable_records", AsyncMock(return_value=scope))
+        monkeypatch.setattr(entity_search, "execute_search", AsyncMock(side_effect=lambda _s, _q, **kwargs: kwargs["preamble"]))
+        if not numbers:
+            choose()
+
+        text = await execute_search_by_entities(state := _names_state(), mentions=[{"name": "Lucas"}])
+
+        assert isinstance(text, str)
+        assert ("mentioned in 3 readable records" in text) is numbers
+        assert (PARTLY_SEARCHED_NOTE in text) is (says == "partly searched" and not numbers)
+        assert ("Lucas Berg" in text) is (says in ("namesakes", "left_out", "rejected", "unchecked"))
+        told = {"alias": ids, "partly searched": ["r1", "r2"]}.get(says, ["r1", "r2"] if numbers else ["r2"])
+        expected: dict[str, Any] = {"recordIds": ids if numbers else told, "complete": "Lucas Berg" not in text}
+        if numbers and told != ids:
+            expected["counted"] = ["r3"]
+        assert sources_read_of_state(state) == expected
 
     def test_neither_do_the_people_who_share_a_name(self) -> None:
         links = [LinkResult(_result("Lucas", LinkStatus.MATCHED).mention, status, accepted=accepted, namesakes=[_person("e1", "Lucas Adeyemi", records=12)])

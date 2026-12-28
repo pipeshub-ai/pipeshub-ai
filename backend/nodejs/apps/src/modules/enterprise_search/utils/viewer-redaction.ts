@@ -4504,6 +4504,7 @@ export const sourcesGivenBy = async (
         | 'olderText'
         | 'tooMany'
         | 'asAgents'
+        | 'counted'
         | 'unopened'
         | 'memories'
         | 'memoriesNamed'
@@ -4516,6 +4517,7 @@ export const sourcesGivenBy = async (
         | 'olderText'
         | 'tooMany'
         | 'asAgents'
+        | 'counted'
         | 'memories'
         | 'memoriesNamed'
       > = {
@@ -4562,6 +4564,13 @@ export const sourcesGivenBy = async (
           .filter((id) => !unopened.has(id)),
       );
     }
+    // What its sources, its question or a file named: no record its run only counted (`SourcesRead.counted`).
+    const named = new Set([
+      ...part.recordIds,
+      ...part.read,
+      ...part.picked,
+      ...broughtByAny,
+    ]);
     if (mine)
       part.recordIds.push(
         ...readUnshown(m, brought, opts.agentChat === true),
@@ -4602,6 +4611,7 @@ export const sourcesGivenBy = async (
         (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
       );
       const whole = read.complete && ids.length === read.recordIds.length;
+      part.counted = (read.counted ?? []).filter((id) => !named.has(id));
       if (mine) {
         part.read.push(...ids);
         // It may have been read as the agent itself: not known to be the asker's.

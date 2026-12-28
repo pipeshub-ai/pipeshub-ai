@@ -55,6 +55,12 @@ export interface SourcesRead {
    */
   told?: string[];
   /**
+   * Those of `recordIds` that the run only counted ("it is in 1,000 records"): nothing in them was shown, so the answer
+   * keeps its text once one of them is deleted (`readsDeleted`). Whoever may read the answer is judged by them as by the
+   * rest.
+   */
+  counted?: string[];
+  /**
    * Whether a memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none.
    * Absent on a list stored before lists said so: its label and its run's journal tell.
    */
@@ -78,6 +84,8 @@ const ANSWER_FINALIZED = 'x.pipeshub.answer.finalized';
 const RECORD_ID_KEYS = ['recordId', 'record_id', 'id', '_key'] as const;
 /** Among `skillLabels`: the worker's list of all that reached the answer it is written with. It told the run nothing. */
 const ANSWER_SOURCES = 'harness/answer_sources';
+/** Among `skillLabels`: the records of its event that the call only counted (`SourcesRead.counted`). */
+const COUNTED = 'harness/counted';
 /** Among `skillLabels`: a memory the run looked up (`memory:<id>`). */
 const LOOKED_UP_MEMORY = 'memory:';
 
@@ -113,6 +121,7 @@ class Collector {
   private readonly ids = new Set<string>();
   /** What earlier turns had read, whoever read it: it doesn't change whom this run read as. */
   private readonly told = new Set<string>();
+  private readonly counted = new Set<string>();
   private complete = true;
   /** Whether every id so far was read as the agent, and whether the next ones are. */
   private asAgent = true;
@@ -176,6 +185,14 @@ class Collector {
     }
   }
 
+  /** Records whose ids alone were used, for a count. */
+  count(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.counted.add(id);
+      if (!this.agentReads) this.asAgent = false;
+    }
+  }
+
   unknown(): void {
     this.complete = false;
   }
@@ -184,24 +201,34 @@ class Collector {
     if (other === undefined) return;
     this.readBy(other.asAgent === true);
     const told = new Set(other.told ?? []);
+    const counted = new Set(other.counted ?? []);
+    this.count(counted);
     for (const id of other.recordIds) {
       if (told.has(id)) this.told.add(id);
-      else this.add(id);
+      else if (!counted.has(id)) this.add(id);
     }
     if (!other.complete) this.complete = false;
   }
 
   result(): SourcesRead | undefined {
-    const sorted = [...new Set([...this.ids, ...this.told])].sort();
+    const sorted = [
+      ...new Set([...this.ids, ...this.told, ...this.counted]),
+    ].sort();
     if (sorted.length === 0 && this.complete) return undefined;
-    const asAgent = this.asAgent && this.ids.size > 0;
+    const asAgent = this.asAgent && this.ids.size + this.counted.size > 0;
     const recordIds = sorted.slice(0, MAX_SOURCES_READ);
-    const told = recordIds.filter((id) => !this.ids.has(id));
+    const told = recordIds.filter(
+      (id) => !this.ids.has(id) && !this.counted.has(id),
+    );
+    const counted = recordIds.filter(
+      (id) => this.counted.has(id) && !this.ids.has(id) && !this.told.has(id),
+    );
     return {
       recordIds,
       complete: this.complete && sorted.length <= MAX_SOURCES_READ,
       ...(asAgent && { asAgent }),
       ...(told.length > 0 && { told }),
+      ...(counted.length > 0 && { counted }),
     };
   }
 }
@@ -210,6 +237,8 @@ type RunEvent = Pick<JournalEvent, 'type' | 'runId' | 'data'>;
 
 const listsAnswer = (entry: unknown): entry is Json =>
   isObject(entry) && entry.skill === ANSWER_SOURCES;
+const listsCounted = (entry: unknown): entry is Json =>
+  isObject(entry) && entry.skill === COUNTED;
 
 /**
  * `read` with `allNamed` when the worker listed, right before the answer the run ended with, all that reached it, and
@@ -335,13 +364,24 @@ export function sourcesReadOfRun(
       const list = data[field];
       if (Array.isArray(list)) for (const item of list) out.item(item);
     }
+    const labels: unknown = data.skillLabels;
+    const counted = new Set(
+      (Array.isArray(labels) ? labels : [])
+        .filter(listsCounted)
+        .flatMap((entry) => parseTurnLabel(entry.label)?.sources ?? [])
+        .flatMap((source) => (source.kind === 'live' ? [] : [source.recordId])),
+    );
+    out.count(counted);
     const known = data.knownRecordIds;
-    if (Array.isArray(known)) for (const id of known) out.id(id);
-    if (data.skillLabels !== undefined)
+    if (Array.isArray(known))
+      for (const id of known) if (!counted.has(id as string)) out.id(id);
+    if (labels !== undefined)
       out.earlier(
-        Array.isArray(data.skillLabels)
-          ? data.skillLabels.filter((entry) => !listsAnswer(entry))
-          : data.skillLabels,
+        Array.isArray(labels)
+          ? labels.filter(
+              (entry) => !listsAnswer(entry) && !listsCounted(entry),
+            )
+          : labels,
       );
   }
   for (const child of children) {
@@ -454,6 +494,13 @@ export const withMemories = (
   reached = true,
 ): SourcesRead | undefined => read && { ...read, memories: reached };
 
+/** A stored `counted` list; none when it is absent or malformed: every id then counts as read. */
+export const countedIds = (value: unknown): string[] =>
+  Array.isArray(value) &&
+  value.every((id) => typeof id === 'string' && id !== '')
+    ? (value as string[])
+    : [];
+
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */
 export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   if (!isObject(value) || !Array.isArray(value.recordIds)) return undefined;
@@ -467,6 +514,7 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   const told = Array.isArray(value.told)
     ? value.told.filter((id): id is string => typeof id === 'string')
     : [];
+  const counted = complete ? countedIds(value.counted) : [];
   return {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
@@ -474,6 +522,7 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     ...(value.callsCounted === true && { callsCounted: true as const }),
     ...(value.asAgent === true && { asAgent: true }),
     ...(told.length > 0 && { told }),
+    ...(counted.length > 0 && { counted }),
     ...(typeof value.memories === 'boolean' && { memories: value.memories }),
   };
 }
