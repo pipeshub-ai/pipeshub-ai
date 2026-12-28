@@ -44,7 +44,7 @@ async def test_unique_violation(pg_db, org_ctx, org, caplog) -> None:
 
 async def test_syntax_error(pg_db, org_ctx, org, caplog) -> None:
     with org_ctx(org), caplog.at_level(logging.DEBUG, logger="app.core.db.uow"), pytest.raises(asyncpg.PostgresSyntaxError):
-        await pg_db.run(lambda tx: tx.fetch("SELEC id FROM graph.nodes WHERE doc->>'email' = $1", EMAIL))
+        await pg_db.run(lambda tx: tx.fetch("SELECT id FRM graph.nodes WHERE doc->>'email' = $1", EMAIL))
     (record,) = _records(caplog)
     fields = log_record_fields(record)
     assert record.levelno == logging.ERROR and fields["code"] == "42601" and fields["error_class"] == "internal"
@@ -81,7 +81,7 @@ async def test_bad_value_is_bad_request_and_never_logged(pg_db, org_ctx, org, ca
 
 
 async def lookup_in_transaction(pg_provider, txn: str) -> object:
-    return await pg_provider._q(lambda tx: tx.fetch("/* pipeshub:test.query_log_txn */ SELEC 1"), txn)
+    return await pg_provider._q(lambda tx: tx.fetch("/* pipeshub:test.query_log_txn */ SELECT 1 1"), txn)
 
 
 async def test_caller_inside_a_provider_transaction(pg_provider, org_ctx, org, caplog) -> None:

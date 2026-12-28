@@ -176,10 +176,10 @@ def _heir_of(payload: dict) -> str | None:
 def _superseded_by_a_newer_toggle(payload: dict, app_doc: dict) -> bool:
     """Whether a toggle numbered after this event's turned the connector back on.
 
-    Only a sync toggle numbers its event; any other appDisabled (a refresh token gone
-    bad, a delete) carries no number and always disables. A newer toggle that left the
-    connector off is not a reason to skip: disabling again stops what the first one
-    should have, and writes the same value."""
+    A sync toggle numbers its event. A delete's carries the number of the last toggle, and
+    putting the connector back takes the next one. An appDisabled without a number always
+    disables. A newer toggle that left the connector off is not a reason to skip: disabling
+    again stops what the first one should have, and writes the same value."""
     sent = payload.get(ConnectorStateKeys.TOGGLE_SEQ)
     current = app_doc.get(ConnectorStateKeys.TOGGLE_SEQ)
     if sent is None or current is None:
@@ -484,7 +484,7 @@ class EntityEventService(BaseEventService):
         helper = StorageCleanupHelper(self.logger, self.graph_provider, config_service)
         producer = c.messaging_producer
 
-        async def release_storage(kb_id: str) -> bool:
+        async def release_storage(kb_id: str) -> bool | None:
             return await release_connector_storage(self.logger, helper, config_service, org_id=org_id, connector_id=kb_id)
 
         async def purge_paid_results(org: str) -> None:
@@ -499,7 +499,7 @@ class EntityEventService(BaseEventService):
             if not connector_id:
                 raise ValueError("request_connector_delete needs the connector's id")
             await request_connector_delete(self.graph_provider, producer, org, connector_id, app,
-                                           actor=ORG_PURGE_ACTOR, logger=self.logger)
+                                           config_service=config_service, actor=ORG_PURGE_ACTOR, logger=self.logger)
 
         async def remove_org_kv(org: str) -> None:
             sole_org = await self._is_sole_org(org)
@@ -853,11 +853,14 @@ class EntityEventService(BaseEventService):
 
                 note_sync_started(connector_id)
                 await mark(ConnectorStateKeys.LAST_SYNC_STARTED_AT, ConnectorStateKeys.USER_LINK_STARTED_AT)
-                link = org_context.spawn_in_request(connector.link_new_users(), name="connector_link_users")
+                # Under the prefix that deleting the connector or turning it off already stops: a pass that ran on would
+                # write groups for a connector that is gone. The lock keeps two passes apart, not the name.
+                link = await reindex_task_manager.start_sync(f"reindex:{connector_id}:link-users:{uuid4().hex}", connector.link_new_users())
                 try:
                     while not (await asyncio.wait({link}, timeout=USER_LINK_MARK_TTL_MS / 4000))[0]:
                         await mark(ConnectorStateKeys.USER_LINK_STARTED_AT)
-                    await link
+                    if not link.cancelled():
+                        await link
                 finally:
                     if not link.done():
                         link.cancel()

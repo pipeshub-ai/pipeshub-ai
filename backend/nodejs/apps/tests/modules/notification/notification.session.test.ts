@@ -60,7 +60,9 @@ describe('notification sockets and sessions that end', () => {
 
     await service.recheckSessions()
 
-    expect(ended.emit.calledOnceWith('force_logout', { reason: 'session_ended' })).to.equal(true)
+    expect(
+      ended.emit.calledOnceWith('force_logout', { reason: 'session_ended', message: 'Session expired, please login again' }),
+    ).to.equal(true)
     expect(ended.disconnect.calledOnceWith(true)).to.equal(true)
     expect(live.emit.called).to.equal(false)
     expect(live.disconnect.called).to.equal(false)

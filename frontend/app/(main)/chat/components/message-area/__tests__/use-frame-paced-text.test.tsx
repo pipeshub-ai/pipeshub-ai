@@ -32,6 +32,14 @@ describe('revealEnd', () => {
     expect(at('| a | b |\n| --- | --- |\n| one | two |\n| three', 30)).toBe('| a | b |\n| --- | --- |\n| one | two |');
   });
 
+  it('a row with only some of its cells is not whole, though it ends with a |', () => {
+    const table = '| a | b |\n| --- | --- |\n| one | two |';
+    expect(at(`${table}\n| three |`, 60)).toBe(`${table}\n`);
+    expect(at(`${table}\n| three | four |`, 60)).toBe(`${table}\n| three | four |`);
+    // A short row, once its line is done.
+    expect(at(`${table}\n| three |\n`, 60)).toBe(`${table}\n| three |\n`);
+  });
+
   it('takes a bracket a finished line never closed as plain text', () => {
     expect(at('The range [0, 10) is open.\nNext line here', 12)).toBe('The range [0, 10) is open.');
   });

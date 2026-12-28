@@ -12,14 +12,19 @@ The status of a connector comes from ``live_app_status`` (a graph read with ``ra
 exception means unknown, and unknown connectors are skipped whole. ``EBUSY``/``ENOTEMPTY`` on removal is a retry on
 the next run, never an error. It never touches ``content.git``'s packs for a live connector (the content part evicts), nor a
 live connector's ``history.git`` (the commit-date backfill removes it once it is no longer needed).
+
+``run_once`` is part of a connector's own syncs. ``remove_gone`` is for the connectors service itself: on a host whose last
+connector with a cache was deleted, no sync runs again.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import errno
 import logging
 import os
+import re
 import shutil
 import socket
 from dataclasses import dataclass, field
@@ -28,7 +33,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 from urllib.parse import unquote
 
 from app.connectors.core.base.content_cache import layout
-from app.connectors.core.base.content_cache.access import CacheAccess
+from app.connectors.core.base.content_cache.access import STAMP_FILE, CacheAccess
 from app.connectors.core.base.content_cache.lifecycle import APP_STATUS_DELETING
 from app.connectors.core.base.content_cache.owner import (
     HeartbeatWatcher,
@@ -56,6 +61,8 @@ GONE_TOMBSTONE_TTL_S: Final = 7 * 86400.0
 # connector type (``source_choice.ledger_root``); this is GitHub's.
 OWED_ROOT: Final = ledger_root("github")
 _RETRY: Final = {errno.EBUSY, errno.ENOTEMPTY, errno.EACCES, errno.ESTALE}
+_REPO_PARTS: Final = {"listing", "content.git", "history.git", "staging"}
+_TRASHED: Final = re.compile(r"[0-9a-f]{16}")  # as ``access`` names what it moves into the trash
 
 
 @dataclass(slots=True)
@@ -132,10 +139,45 @@ class Sweeper:
             report.ledger_rows_reaped = self.ledger.reap()
         return report
 
+    async def remove_gone(
+        self, now: float, live_app_status: Callable[[str, str], Awaitable[str | None]], *, dry_run: bool = False
+    ) -> SweepReport:
+        """Only what no sync will remove: the dirs of connectors that are gone or DELETING, the trash, their old marks and
+        dead processes' indexes. A live connector's dir is left to its own syncs. Removals run in a thread: a cache can hold
+        many files. ``dry_run`` names the connector dirs and removes nothing."""
+        report = SweepReport()
+        for org, connector, directory in self._connectors():
+            try:
+                status = await live_app_status(org, connector)
+            except Exception as exc:
+                logger.warning("sweeper.status_unreadable error_class=%s", type(exc).__name__)
+                report.skipped_unknown += 1
+                continue
+            if status is not None and status != APP_STATUS_DELETING:
+                continue
+            if not _is_cache(directory):
+                logger.warning("sweeper.not_a_cache_dir: left alone, the cache root holds other things")
+                report.skipped_unknown += 1
+            elif dry_run:
+                report.removed.append(f"{org}/{connector}")
+            else:
+                try:
+                    await asyncio.to_thread(self._remove_connector, directory, report)
+                except OSError as exc:  # the others still go
+                    logger.warning("sweeper.remove_failed error_class=%s", type(exc).__name__)
+                    report.retry_later += 1
+        if dry_run:
+            return report
+        await asyncio.to_thread(self._empty_trash, [])
+        await self._sweep_tombstones(now, live_app_status, report)
+        if self.scratch is not None:
+            await asyncio.to_thread(self._sweep_indexes, self.scratch, now, report)
+        return report
+
     def _empty_trash(self, connectors: list[tuple[str, str, Path]]) -> None:
         """Repositories the access check could not delete in place (``.trash`` of the cache, ``.trash.*`` beside the
         repositories): removed here, with write permission given back to what the sweeper's own user owns."""
-        paths = _children(self.cache / layout.TRASH_DIR) + [
+        paths = [p for p in _children(self.cache / layout.TRASH_DIR) if _TRASHED.fullmatch(p.name)] + [
             e for _o, _c, directory in connectors for e in _children(directory) if e.name.startswith(f"{layout.TRASH_DIR}.")
         ]
         for path in paths:
@@ -362,6 +404,17 @@ def _children(directory: Path) -> list[Path]:
         return sorted(Path(e.path) for e in os.scandir(directory))
     except OSError:
         return []
+
+
+def _is_cache(connector_dir: Path) -> bool:
+    """Whether each repository dir has a part only this cache writes (or is empty), and each hidden entry is the cache's own:
+    the operator chooses the cache root, and a folder of something else looks like a connector the graph does not know."""
+    hidden = (layout.IDLE_AGE_FILE, f"{layout.TRASH_DIR}.", STAMP_FILE, ".claim-", ".refused.")  # the last three: ``access``, GitLab's sync
+    return all(
+        repo.name.startswith(hidden) if repo.name.startswith(".")
+        else repo.is_dir() and (not (parts := {e.name for e in _children(repo) if not e.name.startswith("owner.")}) or bool(parts & _REPO_PARTS))
+        for repo in _children(connector_dir)
+    )
 
 
 def _working_dirs(connector_dir: Path) -> list[Path]:
