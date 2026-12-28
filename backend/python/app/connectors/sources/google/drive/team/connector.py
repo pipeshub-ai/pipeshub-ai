@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
+from http.client import HTTPException as HttpClientError
 from logging import Logger
 from typing import TYPE_CHECKING, AsyncGenerator, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -271,6 +272,8 @@ RESEED_SHARED_WITH_ME = "reseed_shared_with_me"
 # checkpoint that moves on past a failure gives nothing up. Past the cap the listing itself is read again instead.
 FAILED_ITEMS = "failed_items"
 MAX_FAILED_ITEMS = 500
+# After so many reads by id in a row without any answer the run asks for no more of them and goes on to its feed.
+MAX_READS_WITHOUT_ANSWER = 3
 # On a user's checkpoint: items of their change feed that still failed when the feed stopped holding for them (after
 # MAX_HELD_RUNS), read again by id on later runs like FAILED_ITEMS. Kept apart from FAILED_ITEMS, which belongs to
 # the shared-with-me re-read.
@@ -695,6 +698,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holders_checked: set[str] = set()
         # The check a refused re-index owes per file, until the list has it (`_owe_check_of_refused_write`).
         self._checks_to_list: dict[str, str] = {}
+        # Items whose last read by id got no answer: asked for last. A restart forgets them, which costs one run.
+        self._ids_without_answer: set[str] = set()
         self._sync_notes = _ItemNotes()
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
         self._holder_recheck_lock = asyncio.Lock()
@@ -2132,14 +2137,30 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """The items a listing failed on, fetched again by id as the same user. One that is gone or out of their
         reach is dropped, since their change feed reports that; one in the trash is deleted if it was ever written,
         and never written now; one that fails again is kept to retry, unless we don't hold it and ``refused`` says that
-        Drive refused it on each of the last runs: its next change or a full sync brings it."""
+        Drive refused it on each of the last runs: its next change or a full sync brings it. One without an answer
+        (a timeout, say) is asked for after the others from then on; a sign-in that fails ends the run."""
         found: list[dict] = []
-        for file_id in ids:
+
+        def keep(file_id: str) -> None:
+            self._sync_ledger.fail_item(file_id)
+            if (failed := _failed_items.get()) is not None:
+                failed.add(file_id)
+
+        without_answer = 0
+        ids = sorted(ids, key=lambda i: i in self._ids_without_answer)
+        for n, file_id in enumerate(ids):
+            if without_answer >= MAX_READS_WITHOUT_ANSWER:
+                self.logger.warning(f"{len(ids) - n} waiting item(s) are read again next run: Google does not answer")
+                for later in ids[n:]:
+                    keep(later)
+                break
             try:
                 metadata = await source.files_get(
                     fileId=file_id, supportsAllDrives=True, fields=DRIVE_WORKSPACE_FILE_GET_FIELDS
                 )
             except HttpError as e:
+                without_answer = 0
+                self._ids_without_answer.discard(file_id)
                 if e.resp.status == HttpStatusCode.NOT_FOUND.value:
                     if refused is not None:
                         refused.clear(file_id)
@@ -2162,14 +2183,22 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     f"Reading a failed item again by id failed (HTTP {e.resp.status}: {reasons}); it is read again "
                     "next run"
                 )
-                self._sync_ledger.fail_item(file_id)
-                if (failed := _failed_items.get()) is not None:
-                    failed.add(file_id)
+                keep(file_id)
                 continue
-            except Exception:
+            except Exception as e:
                 if refused is not None:
                     refused.clear(file_id)  # a timeout, say: no refusal either
-                raise
+                if not isinstance(e, (OSError, HttpLib2Error, HttpClientError)):
+                    raise
+                without_answer += 1
+                self._ids_without_answer.add(file_id)
+                self.logger.warning(
+                    f"Reading a failed item again by id got no answer ({type(e).__name__}); it is read again next run"
+                )
+                keep(file_id)
+                continue
+            without_answer = 0
+            self._ids_without_answer.discard(file_id)
             if refused is not None:
                 refused.clear(file_id)
             if metadata.get("trashed"):

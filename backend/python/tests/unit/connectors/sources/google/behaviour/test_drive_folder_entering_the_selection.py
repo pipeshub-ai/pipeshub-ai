@@ -260,6 +260,86 @@ async def test_only_five_refusals_in_a_row_end_the_waiting(selection: Callable[.
     assert drive.stored("f") == [between != "nothing"]
 
 
+async def test_a_file_that_never_answers_does_not_keep_other_changes_waiting(selection: Callable[..., Selection]) -> None:
+    drive = selection("f", "g")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    never = {"on": True}
+
+    def read(request: ApiRequest) -> object:
+        if never["on"]:
+            raise TimeoutError("timed out")
+        return drive.world._files_get(request)
+
+    drive.http.route("GET", "/drive/v3/files/f", read)
+    for run in range(4):
+        drive.world.add_item(f"n{run}", f"n{run}.txt", parent="picked", owner=drive.owner)
+        await drive.harness.sync()
+        assert drive.harness.incomplete and drive.stored("f", "g", f"n{run}") == [False, True, True], run
+    never["on"] = False
+    await drive.harness.sync()
+    await drive.harness.sync()
+    assert drive.stored("f") == [True] and not drive.harness.incomplete
+
+
+@pytest.mark.parametrize("selection", [h for h in HOMES if h.startswith("Workspace")], indirect=True)
+async def test_files_that_never_answer_do_not_stand_before_the_others(selection: Callable[..., Selection]) -> None:
+    """Three of them come first; the fourth file only waits."""
+    hang, files = {"f0", "f1", "f2"}, ["f0", "f1", "f2", "f3"]
+    drive = selection(*files)
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    drive.http.fail("GET", r"/drive/v3/files/f\d", 503, "backendError")
+    await drive.harness.sync()
+    assert drive.stored("box", *files) == [True] + [False] * 4
+    drive.http.clear_faults()
+    asked: list[str] = []
+
+    def read(request: ApiRequest) -> object:
+        asked.append(request.path.rsplit("/", 1)[-1])
+        if asked[-1] in hang:
+            raise TimeoutError("timed out")
+        return drive.world._files_get(request)
+
+    drive.http.route("GET", r"/drive/v3/files/f\d", read)
+    for run in range(2):
+        drive.world.add_item(f"n{run}", f"n{run}.txt", parent="picked", owner=drive.owner)
+        await drive.harness.sync()
+        assert drive.stored(f"n{run}") == [True] and drive.harness.incomplete, run
+    assert drive.stored(*files) == [False, False, False, True]
+    hang.clear()
+    await drive.harness.sync()
+    await drive.harness.sync()
+    assert all(drive.stored(*files)) and not drive.harness.incomplete
+
+
+@pytest.mark.parametrize("selection", [h for h in HOMES if h.startswith("Workspace")], indirect=True)
+async def test_a_sign_in_that_fails_still_ends_the_run(selection: Callable[..., Selection]) -> None:
+    from google.auth.exceptions import RefreshError
+
+    drive = selection("f0", "f1")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    drive.http.fail("GET", r"/drive/v3/files/f\d", 503, "backendError")
+    await drive.harness.sync()
+    drive.http.clear_faults()
+    asked: list[str] = []
+
+    def read(request: ApiRequest) -> object:
+        asked.append(request.path)
+        raise RefreshError("invalid_grant")
+
+    drive.http.route("GET", r"/drive/v3/files/f\d", read)
+    drive.world.add_item("new", "new.txt", parent="picked", owner=drive.owner)
+    with contextlib.suppress(Exception):
+        await drive.harness.sync()
+    assert len(set(asked)) == 1 and drive.stored("new", "f0", "f1") == [False] * 3
+    drive.http.route("GET", r"/drive/v3/files/f\d", drive.world._files_get)
+    for _ in range(3):
+        await drive.harness.sync()
+    assert all(drive.stored("new", "f0", "f1")) and not drive.harness.incomplete
+
+
 @pytest.mark.parametrize("selection", [h for h in HOMES if h != "Workspace, My Drive"], indirect=True)
 async def test_a_file_that_could_not_be_read_is_read_again_after_a_later_write_failed(
     selection: Callable[..., Selection],
