@@ -36,7 +36,10 @@ def goes_and_comes_back(world: World, name: str, how: str) -> Iterator[Person]:
     place = f"/api/v1/users/{claims(person._session or '')['userId']}"
     if how == "removed":
         admin.change("DELETE", place)
+        gone = time.time()
         yield person
+        # A link's issue time is in whole seconds, and a link from the second of the removal is refused as an older one.
+        time.sleep(max(0, gone + 1.1 - time.time()))
         yield world.org.invite(name)
     else:
         admin.change("PUT", f"{place}/deactivate")

@@ -284,5 +284,6 @@ def _plain(value: object, record: str) -> object:
     if isinstance(value, list):
         return [_plain(v, record) for v in value]
     if isinstance(value, str):
+        value = re.sub(r"Request id: [\w-]+", "Request id: <id>", value)  # some tools say it in the text
         return re.sub(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", "<id>", value.replace(record, "<id>") if record else value)
     return value
