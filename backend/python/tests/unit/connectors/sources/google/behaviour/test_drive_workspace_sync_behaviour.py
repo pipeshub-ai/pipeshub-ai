@@ -4106,6 +4106,55 @@ async def test_a_refusal_waits_for_the_answer_of_who_could_not_be_asked(ws: Work
     assert not _questions(ws, before), "everybody answered"
 
 
+@pytest.mark.parametrize("fails", ["in the first questions", "when asked again"])
+async def test_a_removal_that_fails_does_not_keep_the_next_refused_person(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, fails: str,
+) -> None:
+    """Google refuses Bob and Dan, and Carol opens the files. Bob's grant can't be removed at first."""
+    dan, items = "dan@example.com", ("f1", "f2")
+    ws.world.add_user(dan)
+    _team_files(ws, None)
+    ws.records.active_users += [User(id=f"u-{who}", email=who, is_active=True) for who in (CAROL, dan)]
+    for item in items:
+        ws.world.files[item].perms[:] = [reader(BOB), reader(dan), reader(CAROL)]
+    await ws.sync()
+    ws.world.drives["sd-1"]["members"][ALICE] = "reader"
+    for item in items:
+        ws.world.files[item].perms[:] = [reader(CAROL)]
+    ws.http.fail("GET", "/drive/v3/files/f[12]", 403, "insufficientFilePermissions", when=lambda r: r.identity in (BOB, dan))
+    remove, now = ws.records.delete_permission_from_record, {"carol": "opens", "removals": "fail"}
+    tried: list[str] = []
+
+    async def failing(record_id: str, user_email: str, connector_id: str) -> object:
+        tried.append(user_email)
+        if user_email == BOB and now["removals"] == "fail":
+            raise RuntimeError("the store went away")
+        return await remove(record_id, user_email, connector_id)
+
+    monkeypatch.setattr(ws.records, "delete_permission_from_record", failing)
+    ws.http.fail("GET", "/drive/v3/files/f[12]", 500, "backendError", when=lambda r: r.identity == CAROL and now["carol"] == "silent")
+    if fails == "when asked again":
+        now["carol"] = "silent"
+    ws.sync_points.prepare_full_sync()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    await ws.sync()
+    ws.records.full_sync_seen = None
+    if fails == "when asked again":
+        assert not {BOB, dan} & {*tried} and all({BOB, dan} <= ws.records.perm_emails(item) for item in items)
+        now["carol"] = "opens"
+        await ws.sync()
+    assert BOB in tried
+    for item in items:
+        assert {BOB, dan, CAROL} & ws.records.perm_emails(item) == {BOB, CAROL}
+    assert ws.sync_points.value("drive_holder_recheck")["items"] == ["f1::round", "f2::round"]
+
+    now["removals"] = "work"
+    await ws.sync()
+    for item in items:
+        assert {BOB, dan, CAROL} & ws.records.perm_emails(item) == {CAROL}
+    assert not ws.sync_points.value("drive_holder_recheck")["items"]
+
+
 async def test_a_later_check_of_an_item_replaces_the_one_the_questions_left(ws: Workspace) -> None:
     """The check a re-index beside a sync leaves asks by itself: there a refusal is enough. The other item keeps its own."""
     await _nobody_synced_in_a_restricted_drive(ws)

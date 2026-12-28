@@ -1344,7 +1344,11 @@ class GoogleDriveWorkspacePermissionsMixin:
                 # A refusal does not say the item is gone: it takes a grant once somebody opens the item, as in
                 # `_settle_stored_grants`. An item left without any grant would count as gone.
                 for email in refused if opens else ():
-                    await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
+                    try:
+                        await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
+                    except Exception as e:
+                        unanswered.add(f"{record.external_record_id}::{ASKED_AS_IN_ROUND}")
+                        self.logger.debug(f"A grant on item {record.external_record_id} stays for now: {_failure_summary(e)}")
                 if limited and record.id == limited_at:
                     limited = False
                     unanswered.add(f"{record.external_record_id}::{ASKED_AS_IN_ROUND}")
@@ -1747,7 +1751,10 @@ class GoogleDriveWorkspacePermissionsMixin:
             except Exception as e:
                 failure = failure or e
         for email in refused if opens else ():
-            await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
+            try:
+                await self.data_entities_processor.delete_permission_from_record(record.id, email, self.connector_id)
+            except Exception as e:
+                failure = failure or e
         if failure is not None:
             raise failure
 
