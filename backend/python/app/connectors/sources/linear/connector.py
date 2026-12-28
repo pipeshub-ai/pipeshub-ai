@@ -954,7 +954,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 self.config_service,
                 "linear",
                 self.connector_id,
-                self.logger
+                self.logger,
+                required=True,
             )
             self.logger.info(f"📋 Loaded filters - Sync: {self.sync_filters}, Indexing: {self.indexing_filters}")
             self._refreshed_issue_ids = set()
@@ -6171,7 +6172,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             # A reindex writes what changed at the source; what the filters leave out must not be
             try:
                 self.sync_filters, self.indexing_filters = await load_connector_filters(
-                    self.config_service, "linear", self.connector_id, self.logger)
+                    self.config_service, "linear", self.connector_id, self.logger, required=True)
             except Exception as e:
                 self.logger.warning(f"Could not read the sync filters; reindexing with the last ones read: {e}")
 

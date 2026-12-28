@@ -1330,7 +1330,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.config_service,
                 "jira",
                 self.connector_id,
-                self.logger
+                self.logger,
+                required=True,
             )
 
             # 3. Require active PipesHub users (ACL targets). A failed read raises: read as none, the sync would stop

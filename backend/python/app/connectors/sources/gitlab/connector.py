@@ -620,7 +620,7 @@ class GitLabConnector(BaseConnector):
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitLab sync")
             self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "gitlab", self.connector_id, self.logger
+                self.config_service, "gitlab", self.connector_id, self.logger, required=True
             )
             self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each project runs
             self._gitlab_included_group_paths = None

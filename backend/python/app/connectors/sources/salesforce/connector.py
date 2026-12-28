@@ -2992,7 +2992,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 self.logger.info("Starting Salesforce full sync.")
 
                 self.sync_filters, self.indexing_filters = await load_connector_filters(
-                    self.config_service, "salesforce", self.connector_id, self.logger
+                    self.config_service, "salesforce", self.connector_id, self.logger, required=True
                 )
 
                 # Each datetime filter from the framework is a (start, end) tuple where
